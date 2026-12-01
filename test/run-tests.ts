@@ -37,7 +37,8 @@ const base=join(tmpdir(),'herdr-factory-tests');
 await reapStoppedSuites(base);
 const run=createSuiteScratch(base),gate=join(run.root,'start');
 // Factory commands under test never start a dashboard for their scratch state.
-const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,HERDR_FACTORY_DASHBOARD:'off'};
+const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,
+ SWC_NATIVE_BINDING_CACHE:join(run.temporary,'swc-cache'),HERDR_FACTORY_DASHBOARD:'off'};
 delete env.NODE_TEST_CONTEXT;
 const log=openSync(join(run.root,'output.log'),'wx');let bytes=0,code=1;
 const child=spawn(process.execPath,[fileURLToPath(new URL('./suite-worker.ts',import.meta.url)),gate,

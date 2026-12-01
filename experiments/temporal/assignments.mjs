@@ -17,9 +17,15 @@ export function bindContributionReview(input,base){
   return input.slice(0,start)+JSON.stringify({...task,base,assignment:{...task.assignment,base}},null,2)+input.slice(end);
 }
 
-export async function readAssignments(invocation,base,effect,retainedKeys=[],acceptedBrief){
+export async function readAssignments(invocation,base,effect,retainedKeys=[],acceptedBrief,allowRulingRequest){
   try{
     const returned=roleResult(invocation.directory);
+    if(allowRulingRequest&&returned.rulingRequest!==undefined){
+      const {class:cls,term,inputClass}=returned.rulingRequest??{};
+      if(![cls,term,inputClass].every(value=>typeof value==='string'&&value.trim()))
+        return {finding:'A ruling request must name the mechanism, undefined term and covered inputs.'};
+      return {rulingRequest:{class:cls.trim().slice(0,200),reason:`The ticket does not define "${term.trim().slice(0,120)}" for ${inputClass.trim().slice(0,500)}.`}};
+    }
     if((acceptedBrief&&returned.waiting!==undefined)||returned.waiting?.kind==='external'){
       const candidate=await new GitDelivery().candidate(invocation.cwd).catch(()=>undefined);
       return {candidate,waiting:assignmentWait(returned.waiting,acceptedBrief?[acceptedBrief.outcome,...acceptedBrief.acceptance]:[])};

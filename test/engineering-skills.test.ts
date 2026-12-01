@@ -26,7 +26,8 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
   const implement=readFileSync(resolve('roles/skills/implement/SKILL.md'),'utf8');
   assert.match(implement,/report the defect class fixed/);
   const developer=readFileSync(resolve('roles/developer.md'),'utf8');
-  assert.match(developer,/After two findings at different edges of the same defect, stop patching individual cases\. Fix and test the class if the brief permits it\./);
+  assert.match(developer,/For input-parsing repairs, apply the accepted rule or state the rule you implement in the result\. Generate tests across the covered class through the real entry point\./);
+  assert.match(developer,/"rulingRequest":\{"class":"same mechanism as the finding","term":"undefined term","inputClass"/);
   assert.match(developer,/Compare every supplied prior finding[^\r\n]*identify the round compared/);
   const adaptation=readFileSync(resolve('roles/engineering-developer.md'),'utf8');
   assert.match(adaptation,/Every behaviour-changing ticket[\s\S]*reconciles `ARCHITECTURE\.md` and the affected ADR/);
@@ -35,7 +36,7 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
 
 test('Developer guidance reserves requirements Waiting for a demonstrated exact two-string contradiction',()=>{
   const developer=readFileSync(resolve('roles/developer.md'),'utf8');
-  assert.match(developer,/On repair, use requirements Waiting only for a demonstrated contradiction\. Quote two distinct strings verbatim from the combined `outcome` and `acceptance` fields\./);
+  assert.match(developer,/Use requirements Waiting for a demonstrated contradiction\. Quote two distinct strings verbatim from the combined `outcome` and `acceptance` fields\./);
   assert.match(developer,/If a decision still blocks repair without that contradiction, preserve the draft and identify the missing decision/);
   const implement=readFileSync(resolve('roles/skills/implement/SKILL.md'),'utf8');
   assert.match(implement,/If blocked, follow the Developer's output contract\./);
@@ -126,13 +127,15 @@ test('Verifier guidance asks for actionable evidence and reviews recurring cause
   const verifier=readFileSync(resolve('roles/verifier.md'),'utf8');
   assert.match(verifier,/one-sentence outcome, then the changed evidence/);
   assert.match(verifier,/Use the existing finding text to state whether the candidate can fix it/);
-  assert.match(verifier,/include the retained `repairReview` verdict when comparing supplied prior findings/);
+  assert.match(verifier,/On re-review, compare the ledger and retained `repairReview` verdict/);
   // The findings ledger: exhaustive sweep, class notes, settled rulings and historical gaps as decisions.
   assert.match(verifier,/Sweep every changed boundary[^\r\n]*return every instance you find/);
-  assert.match(verifier,/Do not re-raise a settled point \(`settled-by-owner` or `settled-by-orchestrator`\) unless it contradicts a cited acceptance line or invariant; then reject, say so, and add `"contradicts"/);
-  assert.match(verifier,/Judge a class the brief or a ruling defines by that definition: a case outside it is one finding against the generator or the definition/);
-  assert.match(verifier,/A new finding on unchanged code says why it was not reported earlier/);
-  assert.match(verifier,/`ledger` has one note per finding[^\r\n]*"class":"boundary: Feed pubDate parsing"[^\r\n]*kind \(criterion, boundary or consequence\) and the mechanism[^\r\n]*`repeatOf`[^\r\n]*`historicalUnavailable:true`/);
+  assert.match(verifier,/Re-raise a settled point only for a contradiction with a cited requirement[\s\S]*"contradicts"/);
+  assert.match(verifier,/Judge inputs by the applied rule and honor its out-of-scope line/);
+  assert.match(verifier,/For a finding on unchanged code, say why it was missed earlier/);
+  assert.match(verifier,/"kind":"undefined-term","term":[^\r\n]+"inputClass"[^\r\n]+who would have to do what/);
+  assert.match(verifier,/one `ledger` note per finding[^\r\n]*kind \(criterion, boundary or consequence\) and the mechanism[^\r\n]*"class":"boundary: Feed pubDate parsing"[^\r\n]*"readingPoint":"publication_instant"[^\r\n]*`repeatOf` for an earlier finding with the same class and reading point or term[^\r\n]*`historicalUnavailable:true`/);
+  assert.match(verifier,/Runner owns command execution for required checks[^\r\n]*separately authorized focused probes through the supplied `checkScheduler`[^\r\n]*wait and retry[^\r\n]*Never report contention as a finding/);
   assert.match(verifier,/irrecoverable historical evidence gap `historicalUnavailable` in `ledger`; as the only blocker it goes to the owner for a decision/);
   assert.doesNotMatch(verifier,/historical evidence gaps in `followUps`/);
   assert.match(verifier,/Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted\./);

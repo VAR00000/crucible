@@ -278,6 +278,12 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     outcomes:[outcome({key:'capture',title:'Enforce provider-wide capture limits',ticket:ticket('24','Enforce provider-wide capture limits'),
       needs:{kind:'replan',id:'H2',reason:'Needs re-planning: 3 rounds for one class of finding (boundary: Feed pubDate parsing).',ask},
       events:[event('Working',80),event('Rejected',60,'w/verifier'),event('Triage',3,'w/triage'),event('NeedsOwner',1)]})]});
+  const askingForRule = {...asking,outcomes:asking.outcomes.map(item=>({...item,needs:{...item.needs!,ask:{
+    ...ask,ruleCard:{summary:['Secrets in imported text kept getting through.','Check imported text for three supported forms.',
+      'Would refuse: files that contain a password.'] as [string,string,string],why:'The proposal still needs an independent check.',
+    fullRule:'Check only the three supported forms.\n\n'+('A long description of how the rule applies near the limit. '.repeat(28))+'End of rule.'},
+    suggestions:[{...ask.suggestions[0]!,label:'Use the proposed rule',why:'Gives the work a concrete rule.',consequence:'Apply the proposed limit.'},
+      {...ask.suggestions[1]!,label:'Keep trying under the current wording',consequence:'Work may stop again.'}]}}}))};
   const decision = {id:'D-5e1f2a9c',kind:'rule' as const,title:'One total market-data reader per record',by:'orchestrator' as const,status:'active' as const,at:at(12),
     text:'Settled by Orchestrator (conservative), ruling 1 for "boundary: market data": One total market-data reader per record.\nRule: every price and action record is parsed once into a typed record or a scoped rejection.',
     impact:{nowRejected:['booleans as amounts','timezone-free timestamps'],nowAccepted:[],acceptanceLinesTouched:[],invariantsTouched:[],verifierScope:'judges malformed records by the one reader'},
@@ -289,6 +295,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       team:[{name:'developer-generated-tests',tail:{role:'Developer',text:'Editing tests/test_reader_shapes.py',at:at(0.2)}},
         {name:'developer-adr',tail:{role:'Developer',text:'Editing docs/adr/0004-market-data-reader.md',at:at(0.5)}}]})]});
   return {
+    'proposed-rule':dashboardView(views([askingForRule]),context()),
     idle:dashboardView(views([...history,draft]),context()),
     'check-repair':dashboardView(views([checkRepair,...history]),context()),
     'multi-done':dashboardView(views([multiDone,...history]),context()),

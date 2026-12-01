@@ -26,10 +26,10 @@ export function checkRuns(outcome:string,depth=3):CheckRun[]{
   let entries;try{entries=readdirSync(outcome,{withFileTypes:true});}catch{return runs;}
   for(const entry of entries){
     if(!entry.isDirectory())continue;
-    const path=join(outcome,entry.name),match=/^check-(\d+)(-integration)?(?:-fixture-[\da-f-]+|-recheck)?$/.exec(entry.name);
+    const path=join(outcome,entry.name),match=/^check-(\d+)(-integration)?(?:-(?:fixture|busy)-[\da-f-]+|-recheck)?$/.exec(entry.name);
     if(match){
       const spec=json(join(path,'invocation.json')),result=json(join(path,'result.json'));
-      if(!result||result.failureCode)continue;
+      if(!result||result.failureCode||result.checkContention?.peers?.length)continue;
       const timing=result.verificationTiming,started=json(join(path,'started.json'));
       const runMs=Number.isFinite(timing?.runMs)?timing.runMs:Date.parse(result.completedAt)-Date.parse(started?.startedAt);
       runs.push({index:Number(match[1]),integration:!!match[2],name:spec?.checkName,tier:spec?.checkTier,candidate:spec?.checkAdmission?.candidate,base:spec?.checkAdmission?.base,

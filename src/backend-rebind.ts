@@ -1,7 +1,7 @@
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {Invocation} from './herdr.ts';
-import {sameBackendBinding,sameBackendCommand,type BackendBinding,type BackendSelection,type CliBackend,type FactoryRole} from './backend-config.ts';
+import {sameBackendBinding,sameBackendCommand,triageBindings,type BackendBinding,type BackendSelection,type CliBackend,type DecisionRole,type FactoryRole} from './backend-config.ts';
 import type {CliCommand} from './cli-runtime.ts';
 import {claudeRoleArgs} from './backend-command.ts';
 
@@ -12,20 +12,18 @@ import {claudeRoleArgs} from './backend-command.ts';
  * compares the scheduled spec, while the launched process and native recovery use the selected provider.
  */
 export const BACKEND_REBIND_FILE='backend-rebind.json';
-export interface BackendRebind {version:1;id:string;role:FactoryRole;from:BackendBinding|{cli:'copilot'};backend:BackendBinding;backendCommand:CliCommand;executable:string;args:string[]}
+export interface BackendRebind {version:1;id:string;role:FactoryRole|DecisionRole;from:BackendBinding|{cli:'copilot'};backend:BackendBinding;backendCommand:CliCommand;executable:string;args:string[]}
 
-type Spec=Pick<Invocation,'id'|'directory'|'executable'|'args'|'agent'|'backend'|'backendCommand'|'backendAdmitted'|'nativeCopilot'|'nativeResume'>;
-
-function role(spec:Spec):FactoryRole|undefined{
- if(!spec.backend&&!spec.nativeCopilot)return; // Checks, publications and other plain commands have no model backend.
- return spec.agent?.role??'orchestrator';
-}
+type Spec=Pick<Invocation,'id'|'directory'|'executable'|'args'|'agent'|'decisionRole'|'backend'|'backendCommand'|'backendAdmitted'|'nativeCopilot'|'nativeResume'>;
 
 /** Pure: the native execution the current selection requires, or undefined when the capture already matches or cannot move. */
 export function backendRebind(spec:Spec,selection:BackendSelection|undefined):BackendRebind|undefined{
- if(spec.backendAdmitted)return;
- const selected=role(spec),desired=selected&&selection?.configuration?.roles[selected],selectedCommand=desired&&selection!.commands[desired.cli];
- if(!selected||!desired||!selectedCommand)return;
+ if(spec.backendAdmitted||!selection?.configuration||(!spec.backend&&!spec.nativeCopilot))return;
+ const agentRole=spec.agent?.role??'orchestrator';
+ const selected=spec.decisionRole??agentRole;
+ const desired=spec.decisionRole?triageBindings(selection.configuration)[spec.decisionRole]:selection.configuration.roles[agentRole];
+ const selectedCommand=desired&&selection.commands[desired.cli];
+ if(!desired||!selectedCommand)return;
  // Moving to another provider or executable never changes the permissions the work was admitted with.
  const command=spec.backendCommand?withAdmittedPermissions(selectedCommand,spec.backendCommand):selectedCommand;
  if(sameBackendBinding(spec.backend,desired)&&sameBackendCommand(spec.backendCommand,command))return;

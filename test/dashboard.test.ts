@@ -12,7 +12,11 @@ import {attachWorkerViews,finishedWorkerMessage} from '../src/herdr-view.ts';
 import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
+import {checkRuns,checkTiming} from '../src/check-budget.ts';
 import {figure,graphNode,liveRows,projectBlocks,status,stepDuration} from '../tools/dashboard/view.js';
+import {openTickets} from '../src/tickets.ts';
+import {fakeTrackerTools} from './fake-tracker.ts';
+import {nextIssue} from '../src/issues.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const at = (minutes:number) => new Date(NOW-minutes*60_000).toISOString();
@@ -27,6 +31,125 @@ const goal = (extra:Partial<GoalFacts>={}):GoalFacts => ({id:'g1',project:'p',pr
   admitted:true,status:'RUNNING',startedAt:at(28),outcomes:[outcome()],...extra});
 const context = {at:new Date(NOW).toISOString(),state:'S',build:'b',temporalUi:'http://localhost:8233/',projects:[{id:'p',name:'testbed',canStart:true}],
   health:{temporal:'up' as const,worker:'up' as const}};
+
+test('planning questions remain answerable while another ticket is delivering',()=>{
+  const question='Which export format should the second stage support?';
+  const current=goalView(goal({lastSpeaker:'assistant',lastReply:question,openPlanningQuestion:question,
+    outcomes:[outcome({events:[event('Working',1)]})]}),NOW);
+  const view=dashboardView([current],context);
+  assert.equal(view.running[0]?.id,'g1');
+  assert.equal(view.needsYou[0]?.need?.kind,'question');
+  assert.equal(view.needsYou[0]?.question,question);
+  assert.equal(view.needsYou[0]?.need?.suggestions.find(item=>item.primary)?.action,'answer');
+  assert.ok(current.actions.includes('reply'));
+});
+
+test('the dashboard sends a planning answer by intake ID while delivery is active', async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-linked-intake-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const file=join(state,'crucible.json');
+  try{
+    const project={id:'p',repo:state,target:'main',checks:[],configFile:file,tracker:{type:'github' as const,repo:'acme/widgets'}};
+    const assigned={...ticket('8'),url:'https://github.com/acme/widgets/issues/8'},{env}=fakeTrackerTools(state);
+    const draft=store.createIntake('p',`Build capture in ${assigned.url} and plan reporting.`,{project});
+    const intake=store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,
+      brief:{outcome:'Capture records',acceptance:['Records captured'],dependencies:[]},
+      sources:[{url:assigned.url,message:0,status:'read',observedAt:'now',invocation:'i',directory:state}],
+      temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0},
+      messages:[...draft.messages,{role:'assistant',content:'Capture is starting. Which export format should reporting support?'}]});
+    assert.equal((await openTickets(store,intake.id,{env})).tickets[0]?.ticket?.url,assigned.url);
+    const launches:string[][]=[];
+    const {performAction}=await import('../src/dashboard-actions.ts');
+    const answer=await performAction(state,{kind:'reply',intake:intake.id,text:'Use JSON.'},{launch:async args=>{launches.push(args);}});
+    assert.equal(answer.ok,true);
+    assert.deepEqual(launches[0]?.filter((_,index)=>index!==2),['intake',file,intake.id]);
+    assert.equal(readFileSync(launches[0]![2]!,'utf8'),'Use JSON.');
+    const linked=store.continueIntakePlanning(intake.id,intake.revision,'Use JSON.',project,null);
+    assert.equal(linked.sources,undefined);
+    assert.equal(nextIssue(linked),undefined,'the inherited conversation does not reread the parent issue');
+    const data=new DashboardData(state,'http://localhost:8233/');
+    const facts=await data.goalFacts(store,linked,'Fixture',new Map([[assigned.url,assigned]]));
+    assert.equal(facts.continuationOf,intake.id);
+    assert.equal(facts.title,'Use JSON');
+    assert.deepEqual(facts.tickets,[],'copied context does not bind the running ticket to the linked intake');
+    const brief={outcome:'Export reporting as JSON',acceptance:['JSON reports'],dependencies:[]};
+    assert.doesNotThrow(()=>store.assertContinuationScope({...linked,brief}));
+    assert.throws(()=>store.assertContinuationScope({...linked,brief:{...brief,ticket:{ref:'#8'}}}),/repeats work/);
+    const planned=store.updateIntake(linked.id,linked.revision,{pending:false,ready:true,brief,sources:intake.sources});
+    const bound=await openTickets(store,planned.id,{env});
+    assert.equal(bound.tickets[0]?.created,true,'the differently titled single outcome opens its own ticket');
+    assert.notEqual(bound.tickets[0]?.ticket?.url,assigned.url);
+    assert.equal(store.tickets(intake.id)[0]?.settlement,undefined,'the parent ticket is still running');
+    assert.throws(()=>store.assertContinuationScope({...linked,brief:{...brief,ticket:{ref:'#9'}}}),/explicitly name/);
+    assert.doesNotThrow(()=>store.assertContinuationScope({...linked,messages:[...linked.messages,{role:'user',content:'Use #9.'}],brief:{...brief,ticket:{ref:'#9'}}}));
+  }finally{store.close();}
+});
+
+test('check contention shows one suggestion without a check repair or flaky check',t=>{
+  const suggestion='Concurrent runs of system were observed. Mark this check exclusive.';
+  const events=[event('Working',30),event('CheckContention',20,'a/check',{detail:suggestion}),
+    event('CheckContention',19,'a/check-retry',{detail:suggestion}),event('CheckPassed',18,'a/check-retry')];
+  const item=goalView(goal({outcomes:[outcome({events})]}),NOW).outcomes[0]!;
+  assert.deepEqual(item.pipeline.filter(step=>step.name==='Shared check resource').map(step=>step.note),[suggestion]);
+  assert.equal(item.rounds,0);
+  const directory=mkdtempSync(join(tmpdir(),'hf-contended-receipts-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  for(const [name,result] of [['check-0',{exitCode:1,checkContention:{peers:[{pid:123,identity:'123'}]}}],
+    ['check-0-busy-abcdef',{exitCode:0}]] as const){
+    const path=join(directory,name);mkdirSync(path);
+    writeFileSync(join(path,'invocation.json'),JSON.stringify({checkName:'system',checkAdmission:{candidate:'candidate',base:'base'}}));
+    writeFileSync(join(path,'result.json'),JSON.stringify({...result,verificationTiming:{runMs:1000}}));
+  }
+  assert.deepEqual(checkTiming(checkRuns(directory),[{name:'system'}]),{fast:1,over:[],flaky:[]});
+});
+
+test('an answerable repair cap offers re-check before any other action',()=>{
+  const stopped=outcome({key:'first',ticket:ticket('13'),needs:{kind:'recheck',reason:'Stopped after 1 repair round; the check still fails.'},
+    events:[event('Working',10),event('Verified',5),event('NeedsOwner',1)]});
+  const dependent=outcome({key:'second',ticket:ticket('14'),dependencies:['first']});
+  const current=goalView(goal({outcomes:[stopped,dependent]}),NOW);
+  const view=dashboardView([current],context);
+  assert.equal(view.needsYou[0]?.need?.suggestions.find(item=>item.primary)?.action,'recheck');
+  assert.equal(view.needsYou[0]?.need?.ticket,'#13');
+  assert.equal(current.outcomes[1]?.phase,'waits-for-ticket');
+  assert.equal(current.active,true);
+  const withQuestion=goalView(goal({openPlanningQuestion:'Which format is next?',outcomes:[stopped,dependent]}),NOW);
+  const combined=dashboardView([withQuestion],context).needsYou[0]!;
+  assert.equal(combined.need?.suggestions.find(item=>item.primary)?.action,'recheck');
+  assert.equal(combined.question,'Which format is next?');
+  assert.ok(combined.actions.includes('reply'));
+});
+
+test('a retained hold message cannot offer Re-check after the workflow clears it',()=>{
+  const history=outcome({ticket:ticket('13'),events:[event('Working',10),event('NeedsOwner',1,'a/developer',
+    {detail:'The check failed. Re-check?'})]});
+  const current=goalView(goal({outcomes:[history]}),NOW);
+  assert.ok(!current.actions.includes('recheck'));
+  assert.ok(!needOf(current)?.suggestions.some(item=>item.action==='recheck'));
+});
+
+test('an answered owner hold shows as waiting and keeps the answer without asking again',()=>{
+  const decision={id:'D-00000001',kind:'rule',title:'Accept alternate evidence',text:'Use the retained fixture as evidence.',
+    at:at(2),by:'owner',status:'active'} as const;
+  const history=outcome({ticket:ticket('13'),events:[event('Working',10),event('NeedsOwner',3)],decided:[decision]});
+  const queuedCheck=event('Checking',1,'a/check',{check:{position:1,total:1,phase:'candidate'}});
+  for(const events of [history.events,[...history.events,event('Waiting',1,'a/check',{detail:'Waiting for the check slot'})],
+    [...history.events,queuedCheck]]){
+    const current=goalView(goal({outcomes:[{...history,events}]}),NOW);
+    const view=dashboardView([current],context);
+    assert.deepEqual(view.needsYou,[]);
+    const item=view.running[0]?.outcomes[0];
+    assert.equal(item?.phase,'external-wait');
+    assert.equal(item?.state,'waiting');
+    assert.deepEqual(item?.decisions,[decision]);
+    assert.equal(item?.pipeline.findLast(step=>step.owner)?.state,'done');
+  }
+  const cleared=goalView(goal({outcomes:[{...history,decided:undefined,needs:null}]}),NOW);
+  assert.equal(cleared.needsYou,false,'a live workflow can clear a hold without recording a rule');
+  const newHold=goalView(goal({outcomes:[{...history,events:[...history.events,event('NeedsOwner',1)]}]}),NOW);
+  assert.equal(newHold.needsYou,true,'an old answer does not clear a later question');
+});
 
 test('contribution verdicts and an owner hold appear across dashboard views',t=>{
   const directory = mkdtempSync(join(tmpdir(),'hf-dash-contribution-'));
@@ -234,6 +357,18 @@ test('blocked and waiting work lands in Needs you with a reason and a next actio
     event('Waiting',1,'a/check',{detail:'Required check fixture is missing'})]})]}),NOW);
   assert.deepEqual([prerequisite.state,prerequisite.needsYou],['waiting',true]);
   assert.match(prerequisite.reason!,/fixture/);
+});
+
+test('an expired owner hold shows the terminal blocker and the next attempt',()=>{
+  const reason='Commit the outstanding README edit.';
+  const resumeCondition='The owner response window expired. Start a new attempt on this ticket when its blocker is resolved.';
+  const view=goalView(goal({status:'COMPLETED',closedAt:at(60),outcomes:[outcome({
+    events:[event('NeedsOwner',90),event('Unavailable',61,'a/developer',{detail:resumeCondition})],
+    receipt:{status:'Blocked'},stop:{status:'unavailable',findings:[reason],resumeCondition},
+  })]}),NOW);
+  assert.deepEqual([view.state,view.active,view.needsYou],['blocked',false,true]);
+  assert.equal(view.reason,reason);
+  assert.equal(view.next,resumeCondition);
 });
 
 test('a provider usage limit is a wait with its resume time, not a failure and not a request for the owner',()=>{
@@ -1402,6 +1537,37 @@ test('the Orchestrator\'s question is the need, each answer names its question a
   assert.equal(finished.outcomes[0]!.decisions!.length,1,'a completed ticket keeps its decision history');
 });
 
+test('a failed owner split leads with the filing error and recommends retrying the same answer',()=>{
+  const reason='The tracker is unavailable';
+  const amendment='Settled by the owner: keep the parser here and file the documentation separately.';
+  const ask={question:'Split this ticket?',ruleCard:{
+    summary:['The work has two parts.','Split the ticket.','A second ticket covers the documentation.'] as [string,string,string],
+    fullRule:'Keep the parser here and file the documentation separately.',why:'This proposal needs your decision.',
+  },failedAnswer:{id:'A1',reason},suggestions:[
+    {id:'A1',label:'Split as proposed',consequence:'The documentation gets its own ticket.',amendment},
+    {id:'A2',label:'Keep the acceptance',consequence:'Repair continues.',amendment:'Keep the acceptance as written.',recommended:true as const},
+  ]};
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'replan',id:'H4',reason:'The ticket needs a split.',ask},
+    events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.need;
+  assert.equal(need?.summary,'The split could not be filed: The tracker is unavailable. Nothing was changed.');
+  assert.equal(need?.ruleCard,undefined);
+  assert.deepEqual(need?.suggestions.map(item=>[item.label,item.action,item.outcome,item.hold,item.answer,item.primary]),[
+    ['Retry split','amend','a','H4','A1',true],['Keep the acceptance','amend','a','H4','A2',undefined],
+    ['Ask the Orchestrator','compose',undefined,undefined,undefined,undefined],
+  ]);
+  assert.equal(need?.suggestions[0]?.text,amendment);
+});
+
+test('a failed triage preparation shows the unreadable requirement on the owner hold',async()=>{
+  const {needOf}=await import('../src/dashboard-model.ts');
+  const finding='Cannot read requirement source "docs/adr/oversized.md": exceeds the 8 MiB output limit';
+  const held=goalView(goal({outcomes:[outcome({ticket:ticket('24'),needs:{kind:'replan',class:'boundary: validation',
+    reason:finding+'\nThe ticket does not define the date format.',findings:[finding]},events:[event('NeedsOwner',1)]})]}),NOW);
+  assert.equal(held.needsYou,true);
+  assert.deepEqual(needOf(held)?.findings,[finding]);
+});
+
 test('a finished ticket reads its decision history from the ledger kept for its tracker ticket',async()=>{
   const {ticketDecisions} = await import('../src/dashboard-data.ts');
   const {createHash} = await import('node:crypto');
@@ -1430,4 +1596,48 @@ test('archiving hides a project and keeps its history; it is refused while work 
     assert.deepEqual(archivedProjects(state),[]);
     assert.equal(setArchived(state,'testbed',true),true);assert.equal(setArchived(state,'testbed',true),false,'idempotent');
   } finally {rmSync(state,{recursive:true,force:true});}
+});
+
+test('a proposed source text rule names its effect, recommended answer, and waiting tickets',()=>{
+  const ruleCard = {summary:['Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.'] as [string,string,string],
+    why:'The proposal still needs an independent check.',fullRule:'Check source text for an exact match.'};
+  const ask = {question:'An internal finding class',ruleCard,suggestions:[
+    {id:'A1',label:'Use the proposed rule',recommended:true as const,why:'It gives the work a concrete rule.',consequence:'Use the proposed limit.',amendment:'Internal amendment'},
+    {id:'A2',label:'Keep trying under the current wording',consequence:'Work may stop again.',amendment:'Keep the brief'}]};
+  const view = goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('NeedsOwner',1)],
+    needs:{kind:'replan',id:'H1',reason:'boundary: imported text',ask}}),
+    outcome({key:'reporting',ticket:ticket('42'),dependencies:['source']})]}),NOW);
+  const need=needOf(view);
+  assert.deepEqual(need?.ruleCard?.summary,ruleCard.summary);
+  assert.equal(need?.ruleCard?.blocked,'#42 waits for this decision.');
+  assert.deepEqual(need?.suggestions.filter(item=>item.primary).map(item=>[item.label,item.answer]),[['Use the proposed rule','A1']]);
+  const recheck=needOf(goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('NeedsOwner',1)],
+    needs:{kind:'recheck',id:'H1',reason:'The check needs an available service.',ask}})]}),NOW));
+  assert.deepEqual(recheck?.suggestions.find(item=>item.action==='recheck')?.outcome,'source');
+  assert.equal(recheck?.kind,'re-check');
+});
+
+test('a Re-check rule card shows the check stop alongside the proposed ruling',()=>{
+  const reason='The full check failed after a clean review.';
+  const ask={question:'Apply the proposed format?',ruleCard:{summary:['The date was ambiguous.','Use one format.','Other forms are refused.'] as [string,string,string],
+    fullRule:'Accept RFC 1123.',why:'This proposal needs your decision.'},
+    suggestions:[{id:'A1',label:'Use the proposed rule',consequence:'Apply the format.',amendment:'Use RFC 1123.'}]};
+  const held=goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('NeedsOwner',1)],
+    needs:{kind:'recheck',id:'H1',reason,ask}})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.outcomes[0]?.need;
+  assert.equal(need?.recheckReason,reason);
+  assert.deepEqual(need?.ruleCard?.summary,ask.ruleCard.summary);
+  assert.deepEqual(need?.suggestions.slice(0,2).map(item=>[item.action,item.outcome]),[['amend','source'],['recheck','source']]);
+});
+
+test('the owner hold exposes the dry-run outcome without changing the card summary or action',()=>{
+  const autoApply={wouldApply:true,reason:'The runtime and independent reviewer cleared the proposal.'};
+  const ask={question:'Use the proposed rule?',ruleCard:{summary:['The input stopped work.','Use one format.','Other forms are refused.'] as [string,string,string],
+    fullRule:'Accept this format.',why:'This proposal needs your decision.'},
+    suggestions:[{id:'A1',label:'Use the proposed rule',consequence:'Apply the format.',recommended:true as const,amendment:'Use it.'}]};
+  const need=needOf(goalView(goal({outcomes:[outcome({events:[event('NeedsOwner',1)],
+    needs:{kind:'replan',id:'H1',reason:'The input stopped work.',ask,autoApply}})]}),NOW));
+  assert.deepEqual(need?.autoApply,autoApply);
+  assert.equal(need?.summary,ask.ruleCard.summary.join('\n'));
+  assert.equal(need?.suggestions.find(item=>item.primary)?.answer,'A1');
 });

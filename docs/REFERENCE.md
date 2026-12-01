@@ -12,7 +12,7 @@ Put `crucible.json` at the repository root. Discovery prefers it over `herdr-fac
 | `kind` | `"test"` (default) runs a command. `"affected"` selects commands from changed paths. |
 | `executable` and `args` | Program and string argument array for an ordinary check. |
 | `tier` | `"fast"` (default) runs at candidate verification. `"full"` runs at integration. |
-| `exclusive` | Set `true` when checks need a shared port, database or device. Runs of the same named project check take turns. |
+| `exclusive` | Set `true` when checks need a shared port, database or device. Runs of the same named project check take turns. Configured full-tier checks and agent evidence commands for them already share this queue. |
 | `timeoutMs` | Overrides `timeouts.check` in milliseconds. `0` disables the deadline. |
 | `runOnContribution` | Set `false` to defer the check from internal contributions to the owning delivery. |
 | `runOnIntegration` | Set `true` to require fresh integration execution when the check would otherwise be eligible for reuse. |
@@ -86,9 +86,13 @@ Use one `--check "<name>=<command line>"` per explicit check. Without those flag
 
 The Developer receives actionable findings and check failure evidence. Crucible retains findings and decisions with the ticket. The ledger gives findings stable IDs and tracks repeats and resolved findings across runs of the ticket. A Developer rebuttal can get a fresh assessment of the same candidate. Matching evidence can carry forward when the runtime verifies that it still applies.
 
-For eligible holds, the Orchestrator can request a re-check, propose a conservative ruling, split the ticket or ask the owner. A proposed ruling goes through independent review. `autonomy: "conservative"` is the default and allows validated conservative decisions. `autonomy: "ask"` asks the owner about proposed decisions. When the dashboard offers **Override**, it revokes the recorded decision and asks how to continue.
+For eligible holds, the Orchestrator can request a re-check, propose a conservative ruling, split the ticket or ask the owner. A proposed ruling goes through independent review. With automatic application enabled, `autonomy: "conservative"` allows validated conservative decisions and `autonomy: "ask"` asks the owner about proposed decisions. When the dashboard offers **Override**, it revokes the recorded decision and asks how to continue.
+
+Set the boolean `triage.autoApply` in the global `config.json` or override it in the project `crucible.json`. It defaults to `false` because independent reviews found that a proposal could clear despite changing a requirement. [Issue 593](https://github.com/VAR00000/crucible/issues/593)
 
 A check that ran and failed after a passed review can run once more on the same candidate and base before it goes back to the Developer. Repeated failure on unchanged source can leave the ticket held for **Re-check**. Fix the prerequisite and choose that action to rerun the necessary checks on the retained candidate. **Run again** asks the Orchestrator to start a new run of a stopped ticket. Availability depends on ticket state.
+
+`holds.ownerTimeoutHours` defaults to 168 hours (seven days) and can be set in the global `config.json` or overridden in the project `crucible.json`. When the owner hold expires, the outcome ends Blocked with its blocker and dependent reasons preserved, and Crucible comments on the tracker ticket with instructions for starting another attempt.
 
 ## Tickets and intake route
 
@@ -119,7 +123,12 @@ See the [usage list](../README.md#operating-crucible). The source entry point is
 | `run --intake <intake-id>` | Restore the worker for the retained admission or issued planning turn. |
 | `pause` or `resume` with `--intake <intake-id> <control-revision> <request-id> [outcome]` | Control the whole goal or the named outcome. Use the current control revision and a stable request ID. |
 | `cancel --intake <intake-id> [outcome]` | Withdraw a goal or named outcome. |
+| `recheck --intake <intake-id> <outcome>` | Re-run the required checks for a reviewed candidate waiting for a Re-check in the same goal. |
 | `amend --intake <intake-id> <control-revision> <request-id> <message.txt> [outcome]` | Apply revised instructions at the current control revision. |
+
+A ticket that has exhausted its repair allowance waits in its goal. Its dependents stay queued. Use Re-check when review passed and the required checks failed, or use `amend` to apply an owner ruling and run another round. Use `cancel --intake <intake-id>` to withdraw the goal.
+
+If the Orchestrator left planning questions open when delivery began, answer with `crucible intake <project.json> <answers.txt> <intake-id>` or from Needs you. The reply names a linked intake that carries the planning conversation and handles the remaining scope. Use its ID for subsequent replies.
 | `dashboard --origin <origin>` and `dashboard --revoke` | Print a link for a configured external origin or revoke browser sessions for this state. |
 | `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
 

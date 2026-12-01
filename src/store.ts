@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 export const RUNNER_PROTOCOL=81;
-export const TEMPORAL_WORKER_PROTOCOL=98;
+export const TEMPORAL_WORKER_PROTOCOL=100;
 import { DatabaseSync } from 'node:sqlite';
 import type { Workspace } from './git.ts';
 import type { Invocation, Handle, VerificationTiming } from './herdr.ts';
@@ -14,6 +14,7 @@ import type {ModelChoice} from './native-model.ts';
 import type {BackendBinding} from './backend-config.ts';
 import type { IssueRequest, IssueSource } from './issues.ts';
 import { validatePlan,isInformationalReply } from './planning.ts';
+import {openIntakeQuestion} from './intake-workflow.ts';
 import { goalReview, type GoalReview } from './goal-review.ts';
 import { RepositoryOwnership } from './repository-ownership.ts';
 import type {InstructionSnapshot} from './engineering-skills.ts';
@@ -21,6 +22,7 @@ import {verifiedResult,type AssignmentResult,type AssignmentWait} from './assign
 import {validateAssignments,type AssignmentOrigin} from './assignments.ts';
 import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './native-goal-clear.ts';
 import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts';
+import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 
 export interface Brief {
   effect?:'change'|'result';
@@ -125,6 +127,8 @@ export interface TemporalAdmission {
 }
 
 export interface Intake {
+  continuationOf?: string;
+  continuationMessageIndex?: number;
   automaticRecovery?: { intake:string; sourceFingerprint:string; workflowId:string; runId:string; outcome:string; revision:string; blocked?:string };
   temporalAdmission?: TemporalAdmission;
   temporalGoalManifest?: {revision:number;path:string;sha256:string;routeAttempt:string};
@@ -479,6 +483,72 @@ export class FactoryStore {
     return intake;
   }
 
+  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend']):Intake {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const parent=this.intake(id);
+      if(parent.revision!==revision)throw Error('Stale intake revision');
+      this.assertTemporalProject(parent.project,project);
+      if(!message.trim()||!openIntakeQuestion(parent))throw Error('This goal has no unanswered planning question. Start separate work with crucible intake <project.json> <message.txt>.');
+      const existing=this.intakes(parent.project).find(item=>item.continuationOf===id&&!item.dashboardDismissedAt);
+      if(existing){
+        if(existing.messages[existing.continuationMessageIndex??parent.messages.length]?.content!==message)
+          throw Error(`Continue the open planning turn with crucible intake <project.json> <answers.txt> ${existing.id}.`);
+        this.database.exec('COMMIT');
+        return existing;
+      }
+      const assigned=parent.plan??(parent.brief?[parent.brief]:[]);
+      const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
+      const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
+        continuationMessageIndex:parent.messages.length,
+        messages:[...parent.messages,{role:'user',content:message}],pending:true,ready:false,
+        notes:[parent.notes,`Planning continuation of ${id}. Work already assigned there: ${assigned.map(item=>item.outcome).concat(tickets).join(', ')}. Plan only the unanswered part of the request. Use the existing goal's controls for any change to assigned work.`].filter(Boolean).join('\n\n'),
+        instructions:parent.instructions,temporalBackend:backend,temporalProject:project,
+        projectConfigFile:parent.projectConfigFile??project.configFile};
+      this.database.prepare('INSERT INTO intakes VALUES (?, ?)').run(linked.id,JSON.stringify(linked));
+      this.database.exec('COMMIT');
+      return linked;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  assertContinuationScope(intake:Pick<Intake,'continuationOf'|'continuationMessageIndex'|'messages'|'sources'|'brief'|'plan'|'temporalProject'>):void {
+    if(!intake.continuationOf)return;
+    const parent=this.intake(intake.continuationOf);
+    const assigned=parent.plan??(parent.brief?[parent.brief]:[]);
+    const normalize=(text:string)=>text.trim().replace(/\s+/g,' ').toLowerCase();
+    const previousTitles=new Set(assigned.flatMap(item=>[item.outcome,item.ticket?.title]).filter((title):title is string=>!!title).map(normalize));
+    const project=intake.temporalProject??this.project(parent.project);
+    const tracker=openTracker(projectTracker(project),project.repo);
+    const reference=(ref:string)=>{
+      const ticket=tracker?.parseRef(ref);
+      return tracker&&ticket&&ticketIdentity(tracker,ticket);
+    };
+    const bound=new Set<string>(),existingRefs=new Set<string>();
+    for(const {ticket,settlement} of this.tickets(parent.id))if(ticket&&tracker){
+      const identity=ticketIdentity(tracker,ticket);
+      if(!identity)continue;
+      bound.add(identity);
+      if(!settlement?.closed)existingRefs.add(identity);
+    }
+    for(const item of assigned){
+      const identity=item.ticket?.ref&&reference(item.ticket.ref);
+      if(identity&&!bound.has(identity))existingRefs.add(identity);
+    }
+    const start=intake.continuationMessageIndex??parent.messages.length;
+    const named=new Set(intake.messages.slice(start).flatMap(message=>message.role==='user'?
+      [...message.content.matchAll(/https:\/\/[^\s<>"'`]+|\bAB#\d+|#\d+|\b(?:ticket|issue|work item)\s+(\d+)\b/gi)]
+        .map(match=>reference(match[1]??match[0].replace(/[\]),.;!?]+$/,''))):[]));
+    for(const item of intake.plan??(intake.brief?[intake.brief]:[])){
+      const source=!intake.plan&&intake.sources?.find(entry=>entry.message>=start&&entry.status==='read'&&tracker?.parseRef(entry.url));
+      const ref=item.ticket?.ref||(source?source.url:undefined);
+      const identity=ref&&reference(ref);
+      if(previousTitles.has(normalize(item.outcome))||item.ticket?.title&&previousTitles.has(normalize(item.ticket.title))||
+        identity&&existingRefs.has(identity))
+        throw Error(`The linked plan repeats work already assigned in ${parent.id}. Continue only the unanswered work or use crucible amend --intake ${parent.id} <revision> <request-id> <message.txt> <outcome>.`);
+      if(identity&&!named.has(identity))throw Error(`The continuation must explicitly name ticket ${ref} in a human reply before binding it.`);
+    }
+  }
+
   automaticRecoverySourceHold(id:string):string|undefined {
     const source=this.intake(id);
     const related=[source,...this.intakes(source.project).filter(item=>item.id!==id&&
@@ -658,6 +728,19 @@ export class FactoryStore {
   claimTicket(binding: import('./tickets.ts').TicketBinding): boolean {
     return Number(this.database.prepare('INSERT OR IGNORE INTO tickets VALUES (?, ?, ?)')
       .run(binding.intake, binding.outcome, JSON.stringify(binding)).changes) === 1;
+  }
+
+  /** Claim an owner-hold notice before calling the external tracker. */
+  claimTicketNotice(intake:string,outcome:string,notice:string):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.answerableNotice',?)
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement') IS NULL
+      AND json_extract(document,'$.answerableNotice') IS NOT ?`).run(notice,intake,outcome,notice).changes===1;
+  }
+
+  /** Give a failed post back to the next caller without clearing a newer claim. */
+  releaseTicketNotice(intake:string,outcome:string,notice:string):void{
+    this.database.prepare(`UPDATE tickets SET document=json_remove(document,'$.answerableNotice')
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.answerableNotice')=?`).run(intake,outcome,notice);
   }
 
   /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */

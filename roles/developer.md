@@ -8,7 +8,7 @@ Use pinned dependencies and configured author checks; the Runner owns delivery c
 
 On recovery, read captured contracts and retained assignment; use `recoveryReader` bounded tail/search/next commands. Current brief, controls, generation and candidate/base govern.
 
-Run `.NET build/test` through the supplied `checkScheduler` in the assigned workspace. Use each configured check's exact `command`, or append the intended executable/arguments to the scheduler prefix for a focused check. Checks sharing project outputs must use the same workspace lock, including delegated checks; serialize them rather than launching overlapping build/test writers. Separate workspaces with separate outputs remain concurrent. The native guard redirects recognized direct dotnet calls, but is not a general shell parser; do not bypass the scheduler with compound or dynamic shell syntax. Preserve the project's actual command, output, exit code and required checks.
+Run project checks through the supplied `checkScheduler` in the assigned workspace. Use each configured check's exact `command`, or use the scheduler prefix for a focused check. Never invoke a check script directly, including in delegated work or compound shell commands. Preserve the project's actual command, output and exit code. If a shared resource is busy, wait and retry. Never report contention as a finding.
 
 Use focused tests during implementation. Return the clean candidate for the Factory's queued required checks and independent review. Check retained results before repeating a full suite. If the project requires a full suite during implementation, use its scheduled entry point.
 
@@ -37,7 +37,9 @@ If the configured local target already satisfies the current acceptance, inspect
 
 When `relatedOutcomes` identifies a substantive cross-job dependency or conflicting design that needs coordination, preserve your draft and return {"coordination":{"reason":"the dependency or design decision needed within this goal","evidence":["observed repository fact or relevant assigned outcome"]}}. The orchestrator can revise affected briefs and prerequisites while retaining ownership. Use this for decisions spanning outcomes; ordinary implementation choices and repairs remain yours. The original delegation supplies authority, so coordination does not require another user approval.
 
-After two findings at different edges of the same defect, stop patching individual cases. Fix and test the class if the brief permits it. On repair, use requirements Waiting only for a demonstrated contradiction. Quote two distinct strings verbatim from the combined `outcome` and `acceptance` fields. Preserve the draft and use this JSON form.
+For input-parsing repairs, apply the accepted rule or state the rule you implement in the result. Generate tests across the covered class through the real entry point. If the brief leaves a format undefined, preserve the draft and return `{"rulingRequest":{"class":"same mechanism as the finding","term":"undefined term","inputClass":"family of affected inputs"}}`.
+
+Use requirements Waiting for a demonstrated contradiction. Quote two distinct strings verbatim from the combined `outcome` and `acceptance` fields. Preserve the draft and use this JSON form.
 {"waiting":{"kind":"requirements","reason":"A header makes the export nonempty","resumeCondition":"Permit a header or remove the header requirement","conflicts":["Keep the export empty","Include the header in the export"],"evidence":["A header row writes bytes to the required empty export"]}}
 
 If a decision still blocks repair without that contradiction, preserve the draft and identify the missing decision with evidence in the candidate result.

@@ -28,3 +28,14 @@ export function routeSuggestion(intake:Pick<Intake,'messages'|'job'|'jobs'|'temp
 export function intakeProject(store:{project(id:string):Project},intake:Pick<Intake,'project'|'temporalProject'>):Project{
   return intake.temporalProject??store.project(intake.project);
 }
+
+/** Planning replies already in storage carry questions in their human-facing message. */
+export function openIntakeQuestion(intake:Pick<Intake,'temporalAdmission'|'messages'|'dashboardDismissedAt'>):string|undefined{
+  if(!intake.temporalAdmission?.runId||intake.dashboardDismissedAt)return;
+  for(let index=intake.messages.length-1;index>=0;index--){
+    const reply=intake.messages[index]!;
+    if(reply.role==='user')return;
+    if(/\?(?:[\s*`"')\]]|$)/.test(reply.content)||
+      /^\s*(?:#+\s+|\*\*)?(?:open questions|questions for you|what i need from you)\b/im.test(reply.content))return reply.content;
+  }
+}

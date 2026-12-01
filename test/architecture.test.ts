@@ -119,6 +119,14 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
       assert.ok(prompt.includes(JSON.stringify(join(repo,'docs','adr'))),`${role} receives the decision records path`);
       assert.doesNotMatch(prompt,/Unique decision marker qz7|Long text marker zz9/,'Documents are referenced, not inlined');
       assert.ok(prompt.includes('"rule": "Amounts are integer cents everywhere."'),'Only the short invariants section is inlined, as numbered rules');
+      if(role==='developer'){
+        assert.match(prompt,/project checks through the supplied `checkScheduler`/i);
+        assert.match(prompt,/never invoke a check script directly/i);
+      }else{
+        assert.match(prompt,/Runner owns command execution for required checks/i);
+        assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`/i);
+      }
+      assert.ok(/wait and retry.*never report .* as a finding/i.test(prompt),`${role} waits for shared resources`);
     }
     assert.match(copilotCommand('verifier',job,project).stdin!,/breaks a recorded invariant or decision[^\r\n]*Earlier violations set no precedent/);
     assert.match(copilotCommand('developer',job,project).stdin!,/supplies `architecture`, read it first/);

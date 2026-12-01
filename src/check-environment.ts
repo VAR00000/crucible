@@ -380,11 +380,12 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
           }
         }
       }
-      const workspace=args[scriptIndex+1],child=args[scriptIndex+2];
+      const workspaceIndex=scriptIndex+1+Number(/^--(?:exclusive|shared)=[a-f0-9]{64}$/.test(args[scriptIndex+1]??''));
+      const workspace=args[workspaceIndex],child=args[workspaceIndex+1];
       if(!/^serialized-check-cli\.[jt]s$/.test(basename(entry))||!workspace||!child)break;
       cwd=resolve(cwd,workspace);
       command=child;
-      args=args.slice(scriptIndex+3);
+      args=args.slice(workspaceIndex+2);
     }
     const hash=createHash('sha256');
     for(const path of paths){

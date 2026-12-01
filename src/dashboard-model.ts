@@ -3,6 +3,7 @@ import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
 import type {Invariant} from './invariant-verdict.ts';
 import type {CodebaseMemoryUsage} from './codebase-memory-hooks.ts';
+import type {OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
 
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean}
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
@@ -44,8 +45,8 @@ export interface OutcomeFacts {
     /** Prerequisites that stopped, so this ticket never started. */
     blockedBy?:string[]};
   paused?:boolean; activityWait?:string;
-  /** The outcome waits in its workflow for the owner: Re-check, a decision or re-planning. */
-  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]};
+  /** The workflow's owner request. Null means the workflow reports no open hold. */
+  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision}|null;
   /** Ready to start but held by the machine's parallelism limit. */
   queued?:'machine limit';
   /** Live contributors of a ticket with a team, besides its lead. */
@@ -70,6 +71,8 @@ export interface OutcomeFacts {
 }
 /** The Orchestrator's one question to the owner and its suggested answers; `amendment` is applied when the owner picks it. */
 export interface OwnerAsk {question:string; why?:string; review?:{verdict:string;objection?:string};
+  ruleCard?:OwnerRuleCard;
+  failedAnswer?:{id:string;reason:string};
   suggestions:{id:string;label:string;consequence:string;recommended?:true;why?:string;amendment:string;revoke?:string}[]}
 /** A decision record of a ticket: what was decided, by whom, its impact, the reviewer's answer, and whether it still applies. */
 export interface Decided {id:string; kind:'rule'|'split'|'narrow'; title:string; text:string; at:string; by:'orchestrator'|'owner'; status:'active'|'revoked';
@@ -83,7 +86,9 @@ export interface Approval {invocation:string; thread:string; requestId:string|nu
   answered?:'accept'|'decline'}
 export interface GoalFacts {
   id:string; project:string; projectName:string; title:string; target:string;
+  continuationOf?:string;
   pending:boolean; lastSpeaker?:'user'|'assistant'; lastReply?:string; planningError?:string; noWork:boolean;
+  openPlanningQuestion?:string;
   turns:{at?:string; end?:string}[]; ticketsAt?:string; tickets:TicketLink[];
   admitted:boolean; status?:string; startedAt?:string; closedAt?:string; paused?:'user'|'pausing'|'paused';
   /** When the dashboard first saw this goal paused: a paused goal's timer counts from here. */
@@ -134,11 +139,13 @@ export interface OutcomeView {
   repairKinds?:RepairKinds;
   /** What the owner is asked for while the ticket waits in its goal. */
   needsOwner?:'recheck'|'decision'|'replan';
+  resumingAfterHold?:true;
   need?:Need;
   holdClass?:string;
   holdFindings?:string[];
   /** The Orchestrator's question while the ticket waits for the owner. */
   ask?:OwnerAsk;
+  autoApply?:TriageAutoApplyDecision;
   /** Live contributors besides the lead, each with its own worker line. */
   team?:{name:string;tail?:Tail}[];
   /** The latest active decision, shown on the Now tab with Override; never a need by itself. */
@@ -182,6 +189,7 @@ export interface GoalView {
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
   reason?:string; next?:string; question?:string; startedAt?:string; endedAt?:string; temporal?:string;
+  openPlanningQuestion?:string;
   active:boolean; needsYou:boolean; tail?:Tail; stale?:boolean;
   /** The outcome key a Re-check action addresses. */
   recheck?:string;
@@ -229,6 +237,9 @@ export interface Need {
   ticket?:string;
   /** At most two lines from the latest findings, for re-planning. */
   findings?:string[];
+  ruleCard?:OwnerRuleCard&{blocked:string};
+  recheckReason?:string;
+  autoApply?:TriageAutoApplyDecision;
   /** Primary first; empty when nothing on the dashboard can help (a provider limit resumes by itself). */
   suggestions:Suggestion[];
 }
@@ -558,15 +569,19 @@ const plural = (count:number,word:string) => count+' '+word+(count===1?'':'s');
 
 export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'target'|'pausedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'>>,
   titles:Map<string,string>, settled:Set<string>):OutcomeView {
-  const related = facts.relatedSteps ?? [];
+  const contention = [...new Map(facts.events.flatMap(event=>event.stage==='CheckContention'&&event.detail?
+    [[event.detail,event] as const]:[])).values()];
+  const related:StepView[] = [...facts.relatedSteps??[],...contention.map(event=>({name:'Shared check resource',state:'done' as const,at:event.at,note:event.detail}))];
   const hasContributionVerdict = related.some(step=>step.contribution&&step.verdict);
   const events = hasContributionVerdict ? facts.events.filter(event=>event.stage!=='Unavailable'||!/^developer/.test(leaf(event.directory))||
     facts.events.some(other=>other.stage==='Verifying'&&other.directory===event.directory)) : facts.events;
   const all = rounds(events);
   const last = facts.events.at(-1);
   const holdEvent = facts.events.findLast(event=>event.stage==='NeedsOwner');
-  const needs:OutcomeFacts['needs'] = facts.needs ?? (last?.stage==='NeedsOwner' ? {
-    kind:/re-?plan/i.test(last.detail??'')?'replan':/re-?check/i.test(last.detail??'')?'recheck':'decision',
+  const answer = facts.decided?.findLast(decision=>decision.by==='owner'&&!!holdEvent?.at&&Date.parse(decision.at)>=Date.parse(holdEvent.at));
+  const holdCleared = facts.needs===null || !facts.needs&&!!answer;
+  const needs:OutcomeFacts['needs'] = facts.needs ?? (!holdCleared && last?.stage==='NeedsOwner' ? {
+    kind:/re-?plan/i.test(last.detail??'')?'replan':'decision',
     reason:last.detail??'The ticket is waiting for your decision.'
   } : undefined);
   const receipt = facts.receipt?.status;
@@ -680,9 +695,18 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (needs) {
     return {...base,state:'waiting',step:'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
       reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
+      ...(needs.autoApply?{autoApply:needs.autoApply}:{}),
       ...(needs.class?{holdClass:needs.class}:{}),...(needs.findings?.length?{holdFindings:needs.findings}:{}),
       next:needs.kind==='recheck'?'Re-check runs its checks again on the same candidate; the tickets waiting for it continue in this goal.'
         :'Amend the ticket (the Orchestrator can split or narrow it); it then continues in this goal.'};
+  }
+  if (holdCleared && holdEvent && last && (last.stage==='NeedsOwner'||last.stage==='Waiting'||last.stage==='Checking'&&!last.check?.startedAt) &&
+    facts.events.slice(facts.events.lastIndexOf(holdEvent)+1).every(event=>event.stage==='Waiting'||event.stage==='Checking')) {
+    hold();
+    const ownerStep = pipeline.findLast(step=>step.owner);
+    if (ownerStep?.state==='waiting') Object.assign(ownerStep,{state:'done',note:answer?.title??'Hold cleared',end:answer?.at});
+    const progress = last===holdEvent ? {step:'Waiting to resume',since:answer?.at??holdEvent.at} : now;
+    return {...base,...progress,state:'waiting',resumingAfterHold:true,pipeline,next:'Factory resumes it automatically.',tail:facts.tail};
   }
   if (facts.activityWait) return {...base,state:'running',step:now.step+' · waiting for the Temporal worker',since:facts.activityWait,pipeline,tail:facts.tail};
   if (last?.stage==='Waiting') return {...base,state:'waiting',...now,pipeline,reason:last.detail,
@@ -751,6 +775,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   }
   const base = {id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
+    ...(goal.openPlanningQuestion?{openPlanningQuestion:goal.openPlanningQuestion}:{}),
     ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.permission?{permission:goal.permission}:{}),
     ...(goal.workers?.length?{workers:goal.workers}:{}),
     ...(goal.outcomes.length>1?{split:{count:goal.outcomes.length,...(goal.route?{route:goal.route}:{})}}:{})};
@@ -816,12 +841,13 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const state:GoalState = !live.length && waiting.length ? 'waiting' : 'running';
     // A worker waiting on the owner needs them even while other tickets keep running.
     const asking = owed ?? waiting.find(outcome=>outcome.approval||/terminal prompt/.test(outcome.step));
-    const attention = blocked[0] ?? asking ?? (state==='waiting' && !/provider limit/.test(waiting[0]!.step) ? waiting[0] : undefined);
+    const attention = blocked[0] ?? asking ?? (state==='waiting' ? waiting.find(outcome=>!outcome.resumingAfterHold&&!/provider limit/.test(outcome.step)) : undefined);
     const explain = attention ?? (state==='waiting' ? waiting[0] : undefined);
     const approval = outcomes.find(outcome=>outcome.approval)?.approval;
     const worker = [...live,...waiting].some(outcome=>/^(Developer|Verifier)/.test(outcome.step)) || !!approval?.declineOnly;
     const control:Action[] = goal.paused ? ['resume','cancel'] : [...(approval&&!approval.answered?approval.declineOnly?['decline' as const]:['approve' as const,'decline' as const]:[]),
       ...(owed?.needsOwner==='recheck'?['recheck' as const]:[]),'pause','cancel',...(worker?['open' as const]:[])];
+    if(goal.openPlanningQuestion)control.push('reply');
     return {...base,state:goal.paused?'waiting':state,step,since,rounds,pipeline,active:true,needsYou:!!attention,...(finalReview?{finalReview}:{}),
       ...(owed?.needsOwner==='recheck'?{recheck:owed.key}:{}),
       reason:explain?.reason,next:explain?.next,tail:single?.tail,actions:control,...(approval&&!goal.paused?{approval}:{})};
@@ -872,7 +898,7 @@ const ordered = (list:(Suggestion|false|undefined)[]):Suggestion[] => {
 };
 
 /** What a goal waits for and how the owner resolves it, derived from its state; undefined for work that needs nobody. */
-export function needOf(goal:GoalView):Need|undefined {
+export function needOf(goal:GoalView,selected?:OutcomeView):Need|undefined {
   const label = (outcome?:OutcomeView) => outcome?.ticket?.label ?? (goal.tickets.length===1 ? goal.tickets[0]!.label : undefined);
   const named = (outcome?:OutcomeView) => [label(outcome),outcome?.title ?? goal.title].filter(Boolean).join(' ');
   const ask = (text:string):Suggestion => ({label:'Ask the Orchestrator',action:'compose',why:'Opens Start work with this case written out for the Orchestrator.',text});
@@ -886,7 +912,7 @@ export function needOf(goal:GoalView):Need|undefined {
         {label:'Answer',action:'answer',why:'Opens the conversation with a reply box.',...(quick.length?{}:{primary:true as const})},
         goal.actions.includes('discard')&&{label:'Discard',action:'discard',rare:true}])};
   }
-  const owed = goal.outcomes.find(outcome=>outcome.phase==='needs-owner');
+  const owed = selected??goal.outcomes.find(outcome=>outcome.phase==='needs-owner');
   const holdFindings = owed?.holdFindings?.slice(0,2).map(line=>clip(plain(line),160));
   const findingClass = owed?.holdClass ? ` The finding class is ${clip(owed.holdClass,140)}.` : '';
   if (goal.approval && !goal.approval.answered) {
@@ -897,21 +923,54 @@ export function needOf(goal:GoalView):Need|undefined {
       suggestions:ordered([{label:'Review',action:'review',primary:true,why:'Shows the exact command, its directory and permissions; approve or decline there.'},
         goal.actions.includes('open')&&{label:'Open terminal',action:'open',why:'Answer it in the worker terminal.'}])};
   }
-  const prompted = goal.outcomes.find(outcome=>/terminal prompt/.test(outcome.step));
+  const prompted = (selected?[selected]:goal.outcomes).find(outcome=>/terminal prompt/.test(outcome.step));
   if (prompted && goal.needsYou) return {kind:'approval',summary:sentence(prompted.reason),ticket:label(prompted),
     suggestions:ordered([goal.actions.includes('open')?{label:'Open terminal',action:'open',primary:true,why:'Answer the prompt where the worker shows it.'}
       :{...ask(`${named(prompted)} waits at a terminal prompt: ${plain(prompted.reason)}`),primary:true}])};
   if (owed?.ask) {
     // The Orchestrator already looked: one question, and its answers as buttons; the chosen one is applied as the amendment.
     // Each button names the question and its answer; the line under it is the exact amendment it applies.
-    const answers = owed.ask.suggestions.map(item=>({label:item.label,action:'amend' as const,outcome:owed.key,hold:owed.hold,answer:item.id,
-      text:item.revoke?`Revokes decision ${item.revoke}.`:item.amendment,
-      why:item.consequence+(item.recommended&&item.why?' '+item.why:''),...(item.recommended?{primary:true as const}:{})}));
+    const failure=owed.ask.failedAnswer;
+    const answers = owed.ask.suggestions.map(item=>{
+      const retry=item.id===failure?.id;
+      const primary=failure?retry:item.recommended;
+      return {label:retry?'Retry split':item.label,action:'amend' as const,outcome:owed.key,hold:owed.hold,answer:item.id,
+        text:item.revoke?`Revokes decision ${item.revoke}.`:item.amendment,
+        why:retry?'Tries to file the remainder ticket again.':item.consequence+(primary&&item.why?' '+item.why:''),
+        ...(primary?{primary:true as const}:{})};
+    });
+    const recheck=owed.needsOwner==='recheck'&&{label:'Re-check',action:'recheck' as const,outcome:owed.key,why:'Runs its checks again on the same candidate; nothing is rebuilt.'};
+    const kind=owed.needsOwner==='recheck'?'re-check':owed.needsOwner==='replan'?'re-planning':'owner-decision';
+    const autoApply=owed.autoApply?{autoApply:owed.autoApply}:{};
+    if(failure){
+      const reason=plain(failure.reason);
+      const summary=`The split could not be filed: ${reason}${/[.!?]$/.test(reason)?'':'.'} Nothing was changed.`;
+      return {kind,ticket:label(owed),...autoApply,summary,
+        suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${summary}`)])};
+    }
+    if(owed.ask.ruleCard){
+      const {ruleCard}=owed.ask;
+      const waiting = new Set([owed.key]);
+      for(let changed=true;changed;){
+        const size=waiting.size;
+        for(const candidate of goal.outcomes)
+          if(candidate.phase==='waits-for-ticket'&&candidate.dependsOn?.some(key=>waiting.has(key)))waiting.add(candidate.key);
+        changed=waiting.size!==size;
+      }
+      const dependents=goal.outcomes.filter(item=>item!==owed&&waiting.has(item.key)).map(item=>label(item)??item.title);
+      const unfinished=goal.outcomes.filter(item=>item.phase!=='delivered');
+      const blocked=dependents.length?`${dependents.join(' and ')} ${dependents.length===1?'waits':'wait'} for this decision.`
+        :unfinished.length===1?'The last ticket in this run waits for your decision.':'Work on this ticket waits for your decision.';
+      return {kind,ticket:label(owed),...autoApply,
+        summary:ruleCard.summary.join('\n'),ruleCard:{...ruleCard,blocked},
+        ...(recheck&&owed.reason?{recheckReason:owed.reason}:{}),
+        suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${ruleCard.summary.join(' ')}`)])};
+    }
     const objection = owed.ask.review && owed.ask.review.verdict!=='no-conflict' ? ` The reviewer: ${owed.ask.review.objection ?? owed.ask.review.verdict}.` : '';
-    return {kind:owed.needsOwner==='recheck'?'re-check':owed.needsOwner==='replan'?'re-planning':'owner-decision',ticket:label(owed),
+    return {kind,ticket:label(owed),...autoApply,
       summary:(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
       ...(holdFindings?{findings:holdFindings}:{}),
-      suggestions:ordered([...answers,owed.needsOwner==='recheck'&&{label:'Re-check',action:'recheck',outcome:owed.key,why:'Runs its checks again on the same candidate; nothing is rebuilt.'},
+      suggestions:ordered([...answers,recheck,
         ask(`${named(owed)}: ${plain(owed.ask.question)} ${plain(owed.reason)}`)])};
   }
   if (owed?.needsOwner==='recheck') return {kind:'re-check',ticket:label(owed),
@@ -991,10 +1050,15 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
     const need = needOf(goal);
     if (need) goal.need = need;
     for (const outcome of goal.outcomes.filter(item=>item.phase==='needs-owner'))
-      outcome.need = needOf({...goal,approval:undefined,outcomes:[outcome]});
+      outcome.need = needOf({...goal,approval:undefined},outcome);
   }
   const running = goals.filter(goal=>goal.active).sort((a,b)=>(Date.parse(a.startedAt??'')||0)-(Date.parse(b.startedAt??'')||0));
-  const needsYou = goals.filter(goal=>goal.needsYou).sort(newest);
+  const needsYou = goals.flatMap(goal=>{
+    if(!goal.openPlanningQuestion)return goal.needsYou?[goal]:[];
+    const question:GoalView={...goal,state:'question',step:'Waiting for your reply',needsYou:true,
+      question:goal.openPlanningQuestion,actions:[...new Set<Action>([...goal.actions,'reply'])]};
+    return [{...question,need:goal.needsYou&&goal.need?goal.need:needOf(question)}];
+  }).sort(newest);
   const drafts = goals.filter(goal=>goal.draft).sort(newest);
   const history = goals.filter(goal=>!goal.active&&!goal.needsYou&&!goal.draft).sort(newest);
   const recent = history.slice(0,5);

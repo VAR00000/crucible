@@ -12,6 +12,45 @@ export type TrackerConfig =
 export const defaultWorkItemType='Issue',defaultClosedState='Done';
 
 export interface TicketRef {tracker:'github'|'azure-devops'; id:string; url:string}
+const itemId=(id:string)=>id.replace(/^0+(?=\d)/,'');
+const githubIssueUrl=/^https:\/\/(?:github\.com\/|api\.github\.com\/repos\/)([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?(?:[?#].*)?$/i;
+
+function azureAddress(text:string):{scope:string;path:string}|undefined{
+  try{
+    const url=new URL(text);
+    if(url.protocol!=='https:'||url.port||url.username||url.password)return;
+    const path=decodeURIComponent(url.pathname).replace(/\/+$/,'').toLowerCase();
+    const legacy=/^([^.]+)\.visualstudio\.com$/.exec(url.hostname);
+    return legacy?{scope:'dev.azure.com',path:'/'+legacy[1]+path.replace(/^\/defaultcollection(?=\/|$)/,'')}
+      :{scope:url.hostname,path};
+  }catch{return;}
+}
+
+function azureWorkItem(text:string){
+  const address=azureAddress(text);
+  if(!address)return;
+  const item=/^(.*?)\/(?:_workitems\/edit|_apis\/wit\/workitems)\/(\d+)$/.exec(address.path);
+  if(item)return {scope:address.scope,path:item[1]!,id:itemId(item[2]!)};
+}
+
+/** Identity of the validated destination used for delivery. */
+export function ticketIdentity(tracker:Tracker,ref:TicketRef):string|undefined{
+  const parsed=validatedTicketRef(tracker,ref);
+  if(!parsed)return;
+  if(tracker.config.type==='github'){
+    const issue=githubIssueUrl.exec(parsed.url);
+    if(issue)return JSON.stringify([parsed.tracker,'github.com',issue[1]!.toLowerCase(),parsed.id]);
+  }else{
+    const organization=azureAddress(tracker.config.organization);
+    if(organization)return JSON.stringify([parsed.tracker,organization.scope,organization.path,parsed.id]);
+  }
+}
+
+export function validatedTicketRef(tracker:Tracker,ref:TicketRef):TicketRef|undefined{
+  const parsed=tracker.parseRef(ref.url);
+  if(parsed?.tracker===ref.tracker&&parsed.id===itemId(ref.id))return parsed;
+}
+
 export type TrackerResult<T>={ok:true;value:T}|{ok:false;reason:string};
 export interface Tracker {
   config:Exclude<TrackerConfig,{type:'none'}>;
@@ -127,10 +166,11 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
   };
   const issueUrl=(id:string)=>config.repo?`https://github.com/${config.repo}/issues/${id}`:undefined;
   const parseRef=(value:string):TicketRef|undefined=>{
-    const trimmed=value.trim(),url=/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?$/i.exec(trimmed);
-    if(url)return {tracker:'github',id:url[2]!,url:`https://github.com/${url[1]}/issues/${url[2]}`};
-    const number=/^#?(\d+)$/.exec(trimmed)?.[1],address=number&&issueUrl(number);
-    return address?{tracker:'github',id:number,url:address}:undefined;
+    const trimmed=value.trim(),url=githubIssueUrl.exec(trimmed);
+    const number=url?.[2]??/^#?(\d+)$/.exec(trimmed)?.[1];
+    if(!number)return;
+    const id=itemId(number),address=url?`https://github.com/${url[1]}/issues/${id}`:issueUrl(id);
+    if(address)return {tracker:'github',id,url:address};
   };
   return {config,parseRef,
     async create({title,body}){
@@ -180,11 +220,13 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
     try{return {ok:true,value:JSON.parse(result.stdout)};}catch{return {ok:false,reason:`az boards ${args.slice(0,2).join(' ')} returned invalid JSON.`};}
   };
   const web=(id:string)=>`${config.organization}/${encodeURIComponent(config.project)}/_workitems/edit/${id}`;
+  const organization=azureAddress(config.organization);
   const parseRef=(value:string):TicketRef|undefined=>{
-    const trimmed=value.trim(),url=/^https:\/\/[^\s]+\/_workitems\/edit\/(\d+)\/?$/i.exec(trimmed);
-    if(url)return {tracker:'azure-devops',id:url[1]!,url:trimmed.replace(/\/$/,'')};
-    const number=/^(?:AB)?#?(\d+)$/i.exec(trimmed)?.[1];
-    return number?{tracker:'azure-devops',id:number,url:web(number)}:undefined;
+    const trimmed=value.trim(),url=azureWorkItem(trimmed);
+    if(url&&(!organization||url.scope!==organization.scope||
+      url.path!==organization.path&&url.path.slice(0,url.path.lastIndexOf('/'))!==organization.path))return;
+    const number=url?.id??/^(?:AB)?#?(\d+)$/i.exec(trimmed)?.[1];
+    if(number){const id=itemId(number);return {tracker:'azure-devops',id,url:web(id)};}
   };
   const update=(ref:TicketRef,fields:string[])=>az(['work-item','update','--id',ref.id,...fields]);
   return {config,parseRef,

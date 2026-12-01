@@ -94,7 +94,11 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
   const base=await git.target(project),workspace=await git.create(project,randomUUID(),join(root,'owner'));
   const launcher=join(workspace.path,launcherDirectory,tool+'.cmd');
   if(launcherCheck)mkdirSync(dirname(launcher),{recursive:true});
-  const server=await service(root),connection=await NativeConnection.connect({address:server.address});
+  const server=await service(root);
+  const connection=await NativeConnection.connect({address:server.address}).catch(async error=>{
+    await server.close();
+    throw error;
+  });
   const client=new Client({connection:server.connection}),id=randomUUID();
   const amendment='Complete the revised usage example.';
   const child={id:randomUUID(),directory:join(root,'child'),cwd:root,executable:process.execPath,timeoutMs:15000,
@@ -299,11 +303,11 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         return interruptedRepair&&prepared.stdinArtifact
           ?{...prepared,backend:{cli:'codex'},agent:{role:'developer',name:'Repair interruption fixture'}}:prepared;
       }}});
-    const workflow=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,
-      workflowExecutionTimeout:'3 minutes',args:[owner,[{invocation:child}],{invocation:reviewer,base,project,repair:true,
-      ...(frozen?{team:{id,outcome:expected,acceptance:[freeze,expected],directory:join(root,'team'),project}}:{}),
-      ...(deliver?{deliver:true}:{})}]});
     await worker.runUntil(async()=>{
+      const workflow=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,
+        workflowExecutionTimeout:'3 minutes',args:[owner,[{invocation:child}],{invocation:reviewer,base,project,repair:true,
+        ...(frozen?{team:{id,outcome:expected,acceptance:[freeze,expected],directory:join(root,'team'),project}}:{}),
+        ...(deliver?{deliver:true}:{})}]});
       if(delayedRecovery){
         const until=Date.now()+120000;
         let waiting;
@@ -568,13 +572,16 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
     assert.equal(readFileSync(join(root,'contributions'),'utf8'),amendedRepair?'contribution\ncontribution\n':'contribution\n');
     assert.equal(await git.target(project),deliver&&!launcherMissing&&!legacyCheck?await git.candidate(workspace.path):base);
   }finally{
-    for(const entry of readdirSync(root,{withFileTypes:true}).filter(entry=>entry.isDirectory())){
-      const directory=join(root,entry.name);
-      if(!existsSync(join(directory,'invocation.json')))continue;
-      const invocation=JSON.parse(readFileSync(join(directory,'invocation.json'),'utf8')),adapter=new HerdrAdapter(),handle=await adapter.find(invocation);
-      if(handle&&(await adapter.observe(handle)).state==='running')await adapter.stop(handle);
+    try{
+      for(const entry of readdirSync(root,{withFileTypes:true}).filter(entry=>entry.isDirectory())){
+        const directory=join(root,entry.name);
+        if(!existsSync(join(directory,'invocation.json')))continue;
+        const invocation=JSON.parse(readFileSync(join(directory,'invocation.json'),'utf8')),adapter=new HerdrAdapter(),handle=await adapter.find(invocation);
+        if(handle&&(await adapter.observe(handle)).state==='running')await adapter.stop(handle);
+      }
+    }finally{
+      try{await connection.close();}finally{await server.close();}
     }
-    await connection.close();await server.close();
   }
 });
 }

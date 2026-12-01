@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadProject } from '../src/project.ts';
+import { resolveOwnerTimeoutHours } from '../src/backend-config.ts';
 
 const load = (extra: Record<string, unknown>) => {
   const root = mkdtempSync(join(tmpdir(), 'hf-autonomy-')), file = join(root, 'crucible.json');
@@ -23,4 +24,16 @@ test('parallelism is auto or explicit positive caps', () => {
   assert.deepEqual(load({ parallelism: { maxParallelTickets: 1, maxLocalJobs: 1 } }).parallelism, { maxParallelTickets: 1, maxLocalJobs: 1 });
   for (const bad of ['fast', { maxParallelTickets: 0 }, { tickets: 2 }, [2]])
     assert.throws(() => load({ parallelism: bad }), /parallelism must be "auto"/);
+});
+
+test('owner holds default to seven days and the project file overrides the global setting', () => {
+  const project = load({ holds: { ownerTimeoutHours: 2 } });
+  assert.equal(project.holds?.ownerTimeoutHours, 2);
+  const localAppData = mkdtempSync(join(tmpdir(), 'hf-hold-config-'));
+  assert.equal(resolveOwnerTimeoutHours(localAppData), 168);
+  const home = join(localAppData, 'crucible');
+  mkdirSync(home);
+  writeFileSync(join(home, 'config.json'), '{"version":1,"holds":{"ownerTimeoutHours":48}}');
+  assert.equal(resolveOwnerTimeoutHours(localAppData), 48);
+  assert.equal(resolveOwnerTimeoutHours(localAppData, project.holds), 2);
 });

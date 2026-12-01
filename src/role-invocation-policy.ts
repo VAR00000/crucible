@@ -23,7 +23,7 @@ export function roleInvocationPolicy(
     ...(hasMvpReviewPolicy(job.instructions) ? {
       mvpMode: role === 'verifier' ? 'review' : 'change',
       mvpChecks: role==='verifier'?[]:project.checks.flatMap(check => [
-        [check.executable, ...check.args].join(' ').trim(), serializedCheckShell(job.workspace!.path, check),
+        [check.executable, ...check.args].join(' ').trim(), serializedCheckShell(job.workspace!.path, check, project.repo),
       ]),
     } : {}),
     agent: { role, name: factoryPaneTitle(role==='verifier'?'Verifier':'Developer',job.outcome), task: job.outcome, parent },

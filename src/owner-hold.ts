@@ -1,0 +1,16 @@
+export const DEFAULT_OWNER_TIMEOUT_HOURS = 168;
+export const MILLISECONDS_PER_HOUR = 60 * 60_000;
+export const expiredOwnerResponse = 'The owner response window expired. Start a new attempt on this ticket when its blocker is resolved.';
+
+export interface HoldSettings { ownerTimeoutHours?: number }
+
+export function parseHoldSettings(value: unknown): HoldSettings {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('holds must be a JSON object');
+  const { ownerTimeoutHours } = value as Record<string, unknown>;
+  if (ownerTimeoutHours === undefined) return {};
+  if (typeof ownerTimeoutHours === 'number') {
+    const timeMs = Math.round(ownerTimeoutHours * MILLISECONDS_PER_HOUR);
+    if (Number.isSafeInteger(timeMs) && timeMs > 0) return { ownerTimeoutHours };
+  }
+  throw Error('holds.ownerTimeoutHours must be a positive number of hours');
+}

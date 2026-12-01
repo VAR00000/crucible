@@ -7,6 +7,9 @@ import type { Intake, Job, TemporalAdmission } from './store.ts';
 import type { Project } from './project.ts';
 import { migratedIdentity } from './state-home.ts';
 
+// Route reads share the rollback-journal database with dispatch and publication writes.
+const ownershipReadOptions={readOnly:true,timeout:5000} as const;
+
 function canonicalPath(path: string): string {
   const resolved = realpathSync.native(path);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -117,7 +120,7 @@ export class RepositoryOwnership {
     if (!common) return;
     const file = join(common, 'herdr-factory-owner.sqlite');
     if (!existsSync(file)) return;
-    using ownership = new DatabaseSync(file, { readOnly: true });
+    using ownership = new DatabaseSync(file, ownershipReadOptions);
     return this.readTemporalRoute(ownership);
   }
 
@@ -139,7 +142,7 @@ export class RepositoryOwnership {
   }
 
   temporalAdmissionControl(repo:string){
-    using ownership=new DatabaseSync(join(commonDirectory(repo),'herdr-factory-owner.sqlite'),{readOnly:true});
+    using ownership=new DatabaseSync(join(commonDirectory(repo),'herdr-factory-owner.sqlite'),ownershipReadOptions);
     const route=this.readTemporalRoute(ownership);
     if(!route)throw Error('Temporal admission control needs the selected repository route');
     return this.readTemporalAdmissionControl(ownership,route);
@@ -216,7 +219,7 @@ export class RepositoryOwnership {
     if (!admission.routeAttempt || !admission.runId || !admission.address || admission.startIssued !== true) return;
     const file = join(commonDirectory(repo), 'herdr-factory-owner.sqlite');
     if (!existsSync(file)) return;
-    using ownership = new DatabaseSync(file, { readOnly: true });
+    using ownership = new DatabaseSync(file, ownershipReadOptions);
     ownership.exec('BEGIN');
     if (this.matchesRetiredTemporalClaim(ownership, intake, admission)) return this.state;
   }
@@ -263,7 +266,7 @@ export class RepositoryOwnership {
   boundState(repo: string): string | undefined {
     const common = commonDirectory(repo), file = join(common, 'herdr-factory-owner.sqlite');
     if (!existsSync(file)) return;
-    const ownership = new DatabaseSync(file, { readOnly: true });
+    const ownership = new DatabaseSync(file, ownershipReadOptions);
     try {
       const row = ownership.prepare("SELECT 1 FROM sqlite_schema WHERE name='ownership'").get()
         ? ownership.prepare('SELECT document FROM ownership WHERE id=1').get() : undefined;

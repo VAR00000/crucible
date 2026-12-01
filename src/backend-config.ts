@@ -6,6 +6,8 @@ import {projectFileCandidates,type Project} from './project.ts';
 import {permissionsSection,resolvePermissionLayers,resolvePermissions} from './permissions.ts';
 import {parseDashboardOrigins} from './dashboard-auth.ts';
 import {globalConfigFile} from './state-home.ts';
+import {parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
+import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 
 export type CliBackend='copilot'|'codex'|'claude';
 export const CLI_BACKENDS=['copilot','codex','claude'] as const satisfies readonly CliBackend[];
@@ -72,9 +74,9 @@ export type BackendSource='project role'|'project default'|'global role'|'global
 type BindingSources=Record<keyof BackendBinding,BackendSource>;
 export type BackendSources=Record<FactoryRole,BindingSources>&Partial<Record<DecisionRole,BindingSources>>;
 
-/** Validate the global file (which carries `version: 1`; `permissions` and `dashboard` are read elsewhere) or a project config's `backend` section. */
+/** Validate the global file (which carries `version: 1`) or a project config's `backend` section. */
 export function parseBackendLayer(value:unknown,level:'global'|'project'):BackendLayer{
- const object=record(value,level==='global'?['version','default','roles','permissions','dashboard']:['default','roles']);
+ const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds']:['default','roles']);
  if(level==='global'&&object.version!==1)throw Error('version must be 1');
  const roles=object.roles===undefined?{}:record(object.roles,[...BACKEND_ROLES]);
  return {default:object.default===undefined?{}:binding(object.default),
@@ -83,6 +85,14 @@ export function parseBackendLayer(value:unknown,level:'global'|'project'):Backen
 
 export function readGlobalBackendLayer(localAppData:string):BackendLayer|undefined{
  return readGlobalConfiguration(localAppData)?.backend;
+}
+
+export function readTriageAutoApply(localAppData:string|undefined,project?:TriageSettings):boolean{
+ return project?.autoApply??(localAppData?readGlobalConfiguration(localAppData)?.triage?.autoApply:undefined)??false;
+}
+
+export function resolveOwnerTimeoutHours(localAppData:string|undefined,project?:HoldSettings):number{
+ return project?.ownerTimeoutHours??(localAppData?readGlobalConfiguration(localAppData)?.holds?.ownerTimeoutHours:undefined)??DEFAULT_OWNER_TIMEOUT_HOURS;
 }
 
 function readGlobalConfiguration(localAppData:string){
@@ -96,9 +106,11 @@ function readGlobalConfiguration(localAppData:string){
  try{
   const value=JSON.parse(contents);
   const layer=parseBackendLayer(value,'global');
-  // A file that only sets permissions selects no backend: the built-in default stays in force.
+  // A file without backend settings leaves the built-in default in force.
   if(value.dashboard!==undefined)parseDashboardOrigins(value.dashboard);
-  return {file,value,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
+  const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
+  const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
+  return {file,value,triage,holds,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
  }
  catch(error){throw Error(`Invalid backend configuration ${file}: ${String(error)}`);}
 }

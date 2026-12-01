@@ -201,6 +201,17 @@ test('running goals and a named Orchestrator block activation, and force stops o
   assert.deepEqual(readdirSync(join(root,'.factory')),[]);
 });
 
+test('activation refusal names the owner-held goal and ticket and how to unblock activation',async t=>{
+  const {activate}=await script();
+  const {root,next,options,active}=releaseFixture(t);
+  const ticket='https://github.com/acme/widgets/issues/13';
+  const running=async()=>[{state:active,workflowId:'factory-intake-held',runId:'held',intake:'fixture-intake',
+    blockedTickets:[{key:'export',url:ticket}]}];
+  await assert.rejects(activate(root,next,{...options,running}),error=>error instanceof Error&&
+    error.message.includes('factory-intake-held')&&error.message.includes(ticket)&&/answer or re-check/i.test(error.message)&&
+    /cancel/i.test(error.message));
+});
+
 test('a listener with a relative dashboard entry blocks activation before any changes, even with force',async t=>{
   const {activate}=await script();
   const {root,previous,next,calls,options,must}=releaseFixture(t);

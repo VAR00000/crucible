@@ -3,6 +3,8 @@ import {join} from 'node:path';
 
 interface IntakeReplyDocument {
  id:string;revision:number;ready:boolean;next:string;lastError?:string;
+ continuationOf?:string;
+ status?:{status:string};
  messages:{role:string;content:string}[];
  started?:{tickets?:{outcome:string;url?:string}[];ticketNotice?:string};
 }
@@ -29,9 +31,12 @@ export function failedTurn(document:Pick<IntakeReplyDocument,'messages'|'lastErr
 
 export function intakeReplyText(document:IntakeReplyDocument,file:string):string{
  const failure=failedTurn(document);
- if(failure)return [`The planning turn failed: ${failure}`,`Full record: ${file}`,`Retry or reply with: ${document.next}`].join('\n');
+ const link=document.continuationOf?`Linked intake ${document.id} continues planning from ${document.continuationOf}.`:undefined;
+ if(failure)return [`The planning turn failed: ${failure}`,...(link?[link]:[]),`Full record: ${file}`,`Retry or reply with: ${document.next}`].join('\n');
  const reply=turnReply(document)??'(The Orchestrator sent no message.)';
  const lines=[reply,''];
+ if(link)lines.push(link);
+ if(document.status)lines.push(`Goal is ${document.status.status}.`);
  if(document.started?.ticketNotice)lines.push(document.started.ticketNotice);
  for(const ticket of document.started?.tickets??[])if(ticket.url)lines.push(`Ticket for ${ticket.outcome}: ${ticket.url}`);
  lines.push(`Full reply: ${file}`);

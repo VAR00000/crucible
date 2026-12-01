@@ -1,19 +1,38 @@
 // The Orchestrator's triage of a stopped ticket: building its turn and the independent ruling review, reading
 // their answers, and the ticket's decision records (kept with its findings ledger across reruns).
-import {existsSync,readFileSync,readdirSync} from 'node:fs';
-import {join} from 'node:path';
+import {existsSync,readFileSync,readdirSync,statSync} from 'node:fs';
+import {isAbsolute,join,relative,resolve} from 'node:path';
 import {architectureRules} from '../../src/architecture.ts';
 import {backendIntakeCommand} from '../../src/backend-command.ts';
-import {modelFamily,triageBindings} from '../../src/backend-config.ts';
-import {ledgerText,revokeRuling,rulingsView,upsertDecision} from '../../src/findings-ledger.ts';
+import {CLI_BACKENDS,modelFamily,readTriageAutoApply,triageBindings} from '../../src/backend-config.ts';
+import {applyBackendRebind} from '../../src/backend-rebind.ts';
+import {isRuling,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../../src/findings-ledger.ts';
+import {GitDelivery} from '../../src/git.ts';
 import {judgeRulingReview,parseTriageDecision,rulingReviewPrompt,settleTriage,triagePrompt} from '../../src/orchestrator-triage.ts';
-import {roleResult} from '../../src/role-result.ts';
+import {finalReviewVerdict,RoleFormatError,roleResult} from '../../src/role-result.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {commentTicketDecision,createRemainderTicket} from '../../src/tickets.ts';
 import {invocationTimeouts} from '../../src/timeouts.ts';
 import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
 
 const read=(path,limit)=>{try{return readFileSync(path,'utf8').slice(0,limit);}catch{return '';}};
+const requirementLimit=8*1024*1024;
+const requirementFailure=(source,error)=>new Error(`Cannot read requirement source "${source}": ${error.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+  ?'exceeds the 8 MiB output limit':error.message}`);
+
+function diskRequirement(source,path,optional=false){
+  try{
+    const info=statSync(path);
+    if(!info.isFile())throw Error('is not a file');
+    if(info.size>requirementLimit)throw Error('exceeds the 8 MiB output limit');
+    const data=readFileSync(path);
+    if(data.length>requirementLimit)throw Error('exceeds the 8 MiB output limit');
+    return [{source,text:data.toString('utf8')}];
+  }catch(error){
+    if(optional&&error.code==='ENOENT')return [];
+    throw requirementFailure(source,error);
+  }
+}
 
 /** ARCHITECTURE.md, the ADRs and the house rules of the ticket's worktree, bounded. */
 function architectureText(cwd,project){
@@ -24,8 +43,35 @@ function architectureText(cwd,project){
   return parts.join('\n\n').slice(0,8000)||undefined;
 }
 
+async function projectRequirements(cwd,project,base){
+  const configured=project.architecture?.rules, rules=configured??'.factory/architecture.md';
+  const contract=resolve(cwd,rules),local=relative(cwd,contract).replaceAll('\\','/');
+  const inProject=local&&!isAbsolute(local)&&local!=='..'&&!local.startsWith('../');
+  const names=['ARCHITECTURE.md','CONTEXT.md',...(inProject?[local]:[]),'docs/adr'];
+  if(base){
+    const git=new GitDelivery();
+    const pinned=async(source,...args)=>{
+      try{return await git.command(cwd,...args);}
+      catch(error){throw requirementFailure(source,error);}
+    };
+    const files=(await pinned('pinned source list','--literal-pathspecs','ls-tree','-r','--name-only','-z',base,'--',...names)).split('\0').filter(Boolean);
+    if(configured&&(!inProject||!files.includes(local)))
+      throw requirementFailure(configured,Error('file is absent from the pinned tree'));
+    const sources=files.filter(source=>names.includes(source)||source.startsWith('docs/adr/')&&/\.md$/i.test(source));
+    const requirements=[];
+    for(const source of sources)requirements.push({source,text:await pinned(source,'show',`${base}:${source}`)});
+    return requirements;
+  }
+  const adr=join(cwd,'docs','adr');
+  let decisions=[];
+  try{decisions=readdirSync(adr,{withFileTypes:true}).filter(entry=>entry.isFile()&&/\.md$/i.test(entry.name)).map(entry=>`docs/adr/${entry.name}`).sort();}
+  catch(error){if(error.code!=='ENOENT')throw requirementFailure('docs/adr',error);}
+  return [...names.slice(0,-1).flatMap(source=>diskRequirement(source,join(cwd,source),!configured||source!==local)),
+    ...decisions.flatMap(source=>diskRequirement(source,join(cwd,source))),...(inProject?[]:diskRequirement(rules,contract))];
+}
+
 /** A read-only turn on the triage or ruling-review backend (falling back to the orchestrator and verifier), built like a planning turn. */
-function roleTurn(team,owner,role,prompt,request){
+function roleTurn(team,owner,role,prompt,request,bounded){
   const configuration=team.backend?.configuration;
   if(!configuration)return {finding:`No configured ${role} backend`};
   const bound={...configuration,roles:{...configuration.roles,orchestrator:triageBindings(configuration)[role]}};
@@ -33,6 +79,7 @@ function roleTurn(team,owner,role,prompt,request){
   try{command=backendIntakeCommand(bound,team.backend.commands??{})({id:'triage',messages:[],notes:'',sources:[],instructions:owner.instructions},team.project);}
   catch(error){return {finding:String(error?.message??error)};}
   return {invocation:{...command,stdin:prompt,id:request.id,directory:request.directory,cwd:owner.cwd,
+    ...(bounded?{decisionRole:role}:{}),
     modelObservation:1,timeoutMs:invocationTimeouts(team.project).verifier||30*60_000}};
 }
 
@@ -42,21 +89,120 @@ const orchestratorDecisions=ledger=>(ledger.decisions??[]).filter(record=>record
 /** The triage turn with the Orchestrator's configured backend, and the context it decides on (ledger and decision count from the ticket). */
 export async function prepareOrchestratorTriage(request){
   const {team,owner,location}=request,project=team.project,ledger=readFindingsLedger(location);
-  const context={stop:request.stop,reason:request.reason,brief:{outcome:team.outcome,acceptance:team.acceptance},
-    ledger:ledgerText(ledger),verdicts:request.verdicts,
+  const previous=request.bounded?request.context:undefined;
+  const priorRules=()=>ledger.entries.filter(entry=>isRuling(entry)&&entry.class.toLowerCase()===request.recurringClass?.toLowerCase()).map(entry=>
+      ledger.decisions?.find(record=>record.id===entry.decision&&record.status==='active')?.text??entry.summary);
+  const context=previous?{...previous,previousError:request.previousError,previousAnswer:request.previousAnswer}
+    :{stop:request.stop,reason:request.reason,brief:{outcome:team.outcome,acceptance:team.acceptance},
+    ledger:request.ledger??ledgerText(ledger,request.bounded?request.recurringClass:undefined),verdicts:request.verdicts,
     ...(request.checkTail?{checkTail:request.checkTail}:{}),...(request.recurringClass?{recurringClass:request.recurringClass}:{}),
-    architecture:architectureText(owner.cwd,project),autonomy:request.autonomy??project.autonomy??'conservative',rulings:orchestratorDecisions(ledger)};
-  const turn=roleTurn(team,owner,'triage',triagePrompt(context),request);
+    ...(request.bounded?{bounded:true,
+      ...(request.afterRuling?{afterRuling:true,priorRules:priorRules()}:{}),
+      ...(request.contradiction?{contradiction:request.contradiction}:{})}
+      :{architecture:architectureText(owner.cwd,project)}),
+    autonomy:request.autonomy??project.autonomy??'conservative',rulings:orchestratorDecisions(ledger)};
+  if(request.bounded&&!previous){
+    try{
+      context.autoApply=readTriageAutoApply(process.env.LOCALAPPDATA,project.triage);
+      context.requirements=await projectRequirements(owner.cwd,project,request.base);
+    }
+    catch(error){return {finding:String(error.message),context};}
+  }
+  const turn=roleTurn(team,owner,'triage',triagePrompt(context),request,context.bounded);
   return {...turn,context};
 }
 
 /** The independent review of a proposed ruling on the Verifier's configured backend and model. */
 export async function prepareRulingReview(request){
+  const turn=roleTurn(request.team,request.owner,'rulingReview',rulingReviewPrompt(request.context,request.ruling),request,request.context.bounded);
+  if(request.context.bounded)return turn;
   const configuration=request.team.backend?.configuration;
-  // Independent only on another model family (provider and model line) than the triage turn's.
+  // Keep the earlier activity contract for pre-patch histories.
   const bindings=configuration&&triageBindings(configuration);
   const independent=!!bindings&&modelFamily(bindings.triage)!==modelFamily(bindings.rulingReview);
-  return {...roleTurn(request.team,request.owner,'rulingReview',rulingReviewPrompt(request.context,request.ruling),request),independent};
+  return {...turn,independent};
+}
+
+/** Use only provider evidence tied to the completed invocation, including a retained rebinding. */
+export function observedRulingModel(invocation){
+  return decisionEvidence(invocation)?.model;
+}
+
+function decisionEvidence(invocation,review=false){
+  try{
+    const spec=applyBackendRebind(invocation),{directory,id}=spec;
+    const launch=JSON.parse(readFileSync(join(directory,'native-session.json'),'utf8'));
+    if(launch.id!==id||!CLI_BACKENDS.includes(launch.provider)||launch.provider!==(spec.backend?.cli??(spec.nativeCopilot?'copilot':undefined))||
+      typeof launch.session!=='string')return;
+    const evidence=launch.provider==='codex'?codexDecision(directory,id,launch.session,review)
+      :launch.provider==='copilot'?copilotDecision(directory,review)
+      :claudeDecision(directory,id,launch.session,review);
+    const model=evidence?.model;
+    if(typeof model==='string'&&model.trim()){
+      const observed=model.trim().replace(/^(?:openai|anthropic)[/:]/i,'');
+      const cli=/^(gpt|o[0-9])/i.test(observed)?'codex':/^(claude[-_]|opus|sonnet|haiku|fable)/i.test(observed)?'claude':launch.provider;
+      if(observed)return {...evidence,model:modelFamily({cli,model:observed})};
+    }
+  }catch{/* Unknown execution identity cannot clear a ruling. */}
+}
+
+const journal=directory=>readFileSync(join(directory,'stdout.log'),'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)).filter(event=>!event.agentId);
+const assistantMessages=events=>events.filter(event=>event.type==='assistant.message');
+const content=event=>typeof event?.data?.content==='string'?event.data.content.trim():'';
+const hasOtherAnswer=events=>events.some(event=>content(event)&&(!event.data.toolRequests?.length||/(?<!\\)"verdict"\s*:/.test(content(event))));
+
+function claudeDecision(directory,id,session,review){
+  const receipt=JSON.parse(readFileSync(join(directory,'claude-completion.json'),'utf8'));
+  if(receipt.version!==1||receipt.provider!=='claude'||receipt.id!==id||receipt.session!==session)return;
+  if(!review)return {model:receipt.model};
+  const events=journal(directory),start=events.findLastIndex(event=>event.type==='session.start'&&event.provider==='claude');
+  const messages=assistantMessages(events.slice(start+1));
+  const final=messages.pop();
+  if(final?.provider!=='claude'||final.final!==true||final.data?.toolRequests?.length)return;
+  const model=receipt.model;
+  if(events[start]?.data?.model&&events[start].data.model!==model||
+    [...messages,final].some(event=>event.data?.model&&event.data.model!==model))return;
+  // Claude's worker publishes the terminal result after the streamed assistant message it repeats.
+  if(content(messages.at(-1))===content(final)&&!messages.at(-1)?.data.toolRequests?.length)messages.pop();
+  if(hasOtherAnswer(messages))return;
+  return {model,verdict:finalReviewVerdict(content(final))};
+}
+
+function codexDecision(directory,id,session,review){
+  const checkpoint=JSON.parse(readFileSync(join(directory,'native-checkpoint.json'),'utf8'));
+  const receipt=JSON.parse(readFileSync(join(directory,'native-receipts.json'),'utf8'));
+  if(checkpoint.id!==id||checkpoint.provider!=='codex'||checkpoint.session!==session||!isAbsolute(checkpoint.path)||
+    receipt.thread!==session||typeof receipt.turn!=='string'||!receipt.turn)return;
+  const rows=readFileSync(checkpoint.path,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line));
+  if(rows[0]?.type!=='session_meta'||rows[0].payload?.id!==session)return;
+  const models=new Set(rows.filter(row=>row.type==='turn_context'&&row.payload?.turn_id===receipt.turn).map(row=>row.payload.model));
+  if(models.size!==1)return;
+  const model=[...models][0];
+  if(!review)return {model};
+  const [final,...other]=assistantMessages(journal(directory)).reverse();
+  if(other.length||final?.provider!=='codex'||final.threadId!==session||final.turnId!==receipt.turn||final.data?.toolRequests?.length)return;
+  const messages=final.data?.reviewMessages;
+  if(!Array.isArray(messages)||messages.length!==1||messages[0]!==final.data.content)return;
+  return {model,verdict:finalReviewVerdict(content(final))};
+}
+
+function copilotDecision(directory,review){
+  const events=journal(directory);
+  const end=events.findLastIndex(event=>event.type==='assistant.turn_end');
+  const turn=events[end]?.data?.turnId;
+  if(typeof turn!=='string'||!turn||events[end].data.aborted||events.slice(end+1).some(event=>
+    ['assistant.turn_start','assistant.message'].includes(event.type)))return;
+  const start=events.findLastIndex(event=>event.type==='assistant.turn_start'&&event.data?.turnId===turn);
+  const messages=assistantMessages(events.slice(start+1,end));
+  const final=messages.pop();
+  if(!content(final)||final.data?.turnId!==turn||final.data.toolRequests?.length)return;
+  const usage=events.filter(event=>event.type==='session.usage_record'&&event.data?.turnId===turn);
+  const models=new Set(usage.map(event=>event.data.usage?.model));
+  if(models.size!==1||events.slice(start+1,end).some(event=>event.type==='session.model_change'))return;
+  const model=[...models][0];
+  if(!review)return {model};
+  if(hasOtherAnswer(messages))return;
+  return {model,verdict:finalReviewVerdict(content(final))};
 }
 
 /** The last JSON object of a role's answer that has `field`. */
@@ -71,14 +217,24 @@ function answer(directory,field){
 
 /** The decision the runtime may apply, after validation; a ruling still goes to the reviewer. */
 export async function readOrchestratorTriage(directory,context){
-  const raw=answer(directory,'decision');
+  let raw;
+  try{raw=context.bounded?roleResult(directory,'decision'):answer(directory,'decision');}
+  catch(error){
+    if(error instanceof RoleFormatError)return {kind:'invalid',finding:error.message,...(error.reply?{previousAnswer:error.reply.slice(0,10_000)}:{})};
+  }
   if(!raw)return {kind:'invalid',finding:'The Orchestrator returned no decision'};
-  return settleTriage(parseTriageDecision(raw),context);
+  const decision=settleTriage(parseTriageDecision(raw,context.bounded===true),context);
+  return decision.kind==='invalid'&&context.bounded?{...decision,previousAnswer:JSON.stringify(raw).slice(0,10_000)}:decision;
 }
 
 /** The reviewer's answer as the runtime checked it: citations verbatim, every case of the class decided. */
-export async function readRulingReview(directory,context,independent=true){
-  return judgeRulingReview(directory?answer(directory,'verdict'):undefined,context,{independent});
+export async function readRulingReview(directory,context,independent=true,execution){
+  if(!context.bounded)return judgeRulingReview(directory?answer(directory,'verdict'):undefined,context,{independent});
+  const proposer=execution&&observedRulingModel(execution.proposed);
+  const evidence=directory&&execution?.reviewed?.directory===directory?decisionEvidence(execution.reviewed,true):undefined;
+  const reviewer=evidence?.model;
+  return judgeRulingReview(evidence?.verdict,context,{independent:!!proposer&&!!reviewer&&proposer!==reviewer,
+    ruling:execution?.ruling,models:{proposer,reviewer}});
 }
 
 /** The ticket's decision records. */

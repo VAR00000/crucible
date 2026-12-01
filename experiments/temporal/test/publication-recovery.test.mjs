@@ -17,12 +17,12 @@ import {HerdrAdapter} from '../../../src/herdr.ts';
 import {temporalPublicationProcess} from '../../../src/repository-ownership.ts';
 import {processIdentity} from '../../../src/process-identity.ts';
 import {deliverCandidate,preparePolicy,readVerification} from '../activities.mjs';
-import {postgresService,service} from './service.mjs';
+import {factoryWorkflows,postgresService,service} from './service.mjs';
 
 // Publication runs in a separate Herdr-launched process; a loaded host can delay it well beyond normal latency.
 // The deadline bounds only a genuine failure, so it is generous rather than tuned to an idle machine.
 async function until(check){
-  const deadline=Date.now()+180000;
+  const deadline=Date.now()+90_000;
   while(Date.now()<deadline){if(await check())return;await setTimeout(100);}
   assert.fail('Expected publication effect was not observed');
 }
@@ -31,6 +31,16 @@ async function stop(child){
 }
 
 const priorWorkflows=process.env.HERDR_TEMPORAL_PREVIOUS_WORKFLOWS;
+let bundlePath;
+
+async function recoveryBundle(){
+  if(!bundlePath){
+    const {workflowBundle}=await factoryWorkflows();
+    bundlePath=join(mkdtempSync(join(tmpdir(),'hf-publication-bundle-')),'workflow.js');
+    writeFileSync(bundlePath,workflowBundle.code);
+  }
+  return bundlePath;
+}
 
 test('delivery heartbeat reports the owned publication throughout native observation',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-publication-beat-')),repo=join(root,'repo'),git=new GitDelivery();
@@ -100,6 +110,7 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
   const postgres=mode==='postgres-replacement'?postgresService(root,`herdr-temporal-publication-${id}`):undefined;
   const upgrade=mode==='worker-upgrade';
   const serviceReplacement=upgrade||mode==='service-replacement'||Boolean(postgres);
+  const bundle=upgrade?undefined:await recoveryBundle();
   let previousWorkflowHash;
   if(upgrade){
     assert.ok(isAbsolute(priorWorkflows),'Supply the absolute path to the prior Workflow source');
@@ -122,11 +133,12 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
     const configured=workflowOnly?'workflow-only':retryAmendment?'retry-amend-reconciliation':lostPublicationAck?'delay-publication-ack':
       ({'slow-cleanup':'slow-cleanup','amend-second-pause':'pause-after-reconciliation'}[mode]);
     const child=spawn(process.execPath,[fileURLToPath(new URL('./worker.mjs',import.meta.url)),server.address,id,
-      workflowSource,...(configured?[configured]:[])],{windowsHide:true,stdio:['ignore',log,log,'ipc']});
+      workflowSource,configured??'',...(bundle?[bundle]:[])],{windowsHide:true,stdio:['ignore',log,log,'ipc']});
     closeSync(log);return child;
   };
   const publicationLocation=temporalPublicationProcess(owner);
   let first,second,third,workflow,server;
+  const resultWithin=()=>server.connection.withDeadline(Date.now()+60_000,()=>workflow.result());
   try{
     server=await (postgres?.start()??service(root));
     first=worker('first',false,upgrade?priorWorkflows:workflowsPath);
@@ -156,7 +168,7 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
           }
           const retained=database.prepare('SELECT document FROM ownership WHERE id=1').get().document,target=await git.target(project);
           await workflow.signal('amend','Use revised wording in README.md.');await workflow.signal('resume');
-          const result=await workflow.result();assert.equal(result.delivery.status,'unavailable');
+          const result=await resultWithin();assert.equal(result.delivery.status,'unavailable');
           assert.equal(database.prepare('SELECT document FROM ownership WHERE id=1').get().document,retained);
           assert.equal(await git.target(project),target);assert.equal(await git.candidate(workspace.path),candidate);
           assert.equal(readFileSync(join(workspace.path,'README.md'),'utf8'),'Updated');assert.equal(readFileSync(ready,'utf8'),'effect');
@@ -174,11 +186,16 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
       await workflow.signal('amend','Use revised wording in README.md.');
       if(mode==='amend-second-pause'){
         await until(()=>existsSync(join(owner.directory,'resume-blocked')));
+        const resume=(await workflow.fetchHistory()).events.find(event=>event.activityTaskScheduledEventAttributes?.activityType?.name==='prepareResume');
+        assert.ok(Number(resume?.activityTaskScheduledEventAttributes.heartbeatTimeout?.seconds)>0,'Resume reconciliation must have a heartbeat deadline');
         await workflow.signal('pause');await until(async()=>(await workflow.query('controlState')).phase==='Paused');
         assert.equal((await workflow.query('controlState')).pendingAmendments,1);await workflow.signal('resume');
-      }else await until(async()=>(await workflow.query('controlState')).revision===1);
+      }else await until(async()=>{
+        if((await workflow.describe()).status.name!=='RUNNING')await resultWithin();
+        return (await workflow.query('controlState')).revision===1;
+      });
       assert.notEqual(processIdentity(pid),identity,'The old publication must be fenced before correction');
-      writeFileSync(release,'release subsequent hooks');const result=await workflow.result();
+      writeFileSync(release,'release subsequent hooks');const result=await resultWithin();
       assert.equal(result.delivery?.status,'delivered',result.delivery?.finding);
       const amended=await git.candidate(workspace.path);assert.notEqual(amended,candidate);
       assert.equal(await git.target(project),amended);assert.equal(readFileSync(join(repo,'README.md'),'utf8'),'Revised');
@@ -188,6 +205,9 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
       assert.equal(readFileSync(ready,'utf8'),'effecteffect');
       if(retryAmendment){
         const history=await workflow.fetchHistory();
+        const published=history.events.find(event=>event.activityTaskScheduledEventAttributes?.activityType?.name==='deliverCandidate');
+        assert.ok(history.events.some(event=>String(event.activityTaskTimedOutEventAttributes?.scheduledEventId)===String(published.eventId)),
+          'The interrupted publication must lose its cancellation acknowledgement to a heartbeat timeout');
         const scheduled=history.events.find(event=>event.activityTaskScheduledEventAttributes?.activityType?.name==='reconcileAmendedPublication');
         assert.ok(history.events.some(event=>String(event.activityTaskStartedEventAttributes?.scheduledEventId)===String(scheduled.eventId)&&event.activityTaskStartedEventAttributes.attempt>=2));
       }
@@ -215,7 +235,7 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
       await stop(first);second=worker('paused-replacement');
       assert.equal((await workflow.query('controlState')).phase,'Paused');
       writeFileSync(release,'release future hooks');await workflow.signal('resume');
-      const result=await workflow.result();
+      const result=await resultWithin();
       if(mode==='pause-check-failure'){
         assert.equal(result.verification.status,'rejected');assert.equal(result.delivery,undefined);
         assert.equal(reservation(),retainedReservation);assert.equal(await git.target(project),expectedTarget);
@@ -248,7 +268,7 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
         assert.equal((await workflow.describe()).status.name,'RUNNING','Cancellation must await durable native cleanup');
         third=worker('cleanup');
       }
-      await assert.rejects(workflow.result(),/cancel/i);
+      await assert.rejects(resultWithin(),/cancel/i);
       assert.notEqual((await adapter.observe(handle)).state,'running');
       assert.notEqual(processIdentity(pid),identity,'Cancellation must stop the native Git hook, not merely its Activity');
       if(mode==='slow-cleanup'){
@@ -303,7 +323,7 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
         assert.equal(defaultPayloadConverter.fromPayload(input).stdin,legacyInput,
           'The run must retain the original non-compacted publication input');
       }
-      await Worker.runReplayHistory({workflowsPath},history,id);
+      await Worker.runReplayHistory(await factoryWorkflows(),history,id);
       assert.equal(processIdentity(pid),identity);
       assert.equal(readFileSync(join(publication.directory,'child.json'),'utf8'),nativeIdentity);
       assert.equal(readFileSync(ready,'utf8'),'effect');
@@ -329,7 +349,7 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
       }finally{database.close();}
     }
     writeFileSync(release,'finish hook');
-    const result=await workflow.result();
+    const result=await resultWithin();
     assert.equal(result.delivery.status,'delivered',result.delivery.finding);
     assert.equal((await workflow.describe()).runId,runId);
     assert.equal(await git.target(project),candidate);
@@ -343,7 +363,7 @@ for(const mode of ['worker-upgrade','replacement','service-replacement','postgre
       assert.equal(schedules.length,1);
       assert.equal(schedules[0].activityTaskScheduledEventAttributes.activityId,initialActivity.activityId);
       assert.equal(history.events.filter(event=>String(event.activityTaskCompletedEventAttributes?.scheduledEventId)===String(schedules[0].eventId)).length,1);
-      await Worker.runReplayHistory({workflowsPath},history,id);
+      await Worker.runReplayHistory(await factoryWorkflows(),history,id);
       t.diagnostic(JSON.stringify({runId,base,candidate,publication:publication.id,storage:postgres?'postgresql':'sqlite',previousWorkflowHash,replayed:['unfinished','completed'],targetUpdates:1}));
     }
   }finally{

@@ -9,8 +9,41 @@ import { Connection, isGrpcDeadlineError, isGrpcServiceError } from '@temporalio
 import { localTemporalDeployment } from '../../../deploy/temporal/compose-service.mjs';
 import { probeTemporalStartup } from '../worker-readiness.ts';
 import { temporalFixtureCli } from '../../../src/temporal-fixture-path.ts';
+import { checkEnvironment, checkInputFiles } from '../../../src/check-environment.ts';
+import { failedCheckOutput } from '../../../src/check-output.ts';
+import { Context } from '@temporalio/activity';
 
 const execute = promisify(execFile);
+
+/** Execute a fixture's short Node commands and retain the receipts read by the real assessment activities. */
+export async function executeFixtureCommand(spec) {
+  if(spec.executable!==process.execPath||spec.args[0]!=='-e')throw Error('Expected an isolated Node fixture command');
+  const context=Context.current();
+  const options={cwd:spec.cwd,windowsHide:true,timeout:15_000,signal:context.cancellationSignal};
+  const beat=()=>context.heartbeat({invocation:spec.id,directory:spec.directory});
+  beat();
+  const heartbeat=setInterval(beat,1000);
+  try{
+    mkdirSync(spec.directory,{recursive:true});
+    writeFileSync(join(spec.directory,'invocation.json'),JSON.stringify(spec));
+    const checkInputs=spec.checkAdmission?checkInputFiles(spec):undefined;
+    if(spec.checkAdmission)
+      writeFileSync(join(spec.directory,'verification-started.json'),JSON.stringify({id:spec.id,checkInputs}));
+    const processResult=execute(spec.executable,spec.args,options);
+    writeFileSync(join(spec.directory,'started.json'),JSON.stringify({id:spec.id,startedAt:new Date().toISOString(),
+      ...(spec.checkAdmission?{checkEnvironment:checkEnvironment()}:{})}));
+    processResult.child.stdin?.end(spec.stdin);
+    const result=await processResult.catch(error=>{
+      if(typeof error.code!=='number')throw error;
+      return error;
+    });
+    const exitCode=result.code??0;
+    writeFileSync(join(spec.directory,'stdout.log'),result.stdout);
+    writeFileSync(join(spec.directory,'stderr.log'),result.stderr);
+    writeFileSync(join(spec.directory,'result.json'),JSON.stringify({id:spec.id,exitCode,checkInputs}));
+    return {state:'completed',directory:spec.directory,exitCode,...(exitCode?{output:failedCheckOutput(spec.directory)}:{})};
+  }finally{clearInterval(heartbeat);}
+}
 
 export async function privateCheckRuntime(root, installer) {
   const runtime = join(root, 'runtime');

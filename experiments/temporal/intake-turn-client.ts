@@ -108,6 +108,8 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const { message, notes, ready, start, brief, plan } = validateIntakeReply(context, false, {
     version: reply.validation === 3 ? 3 : reply.validation === 2 ? 2 : 1,
   });
+  if(ready&&latest.continuationOf)try{store.assertContinuationScope({...latest,brief,plan});}
+  catch(error){return store.updateIntake(id,latest.revision,{pending:false,ready:false,lastError:(error as Error).message});}
   // "proceed" or "skip" on a suggested route or scope line asks for the work to be done; some models settle it without start.
   const goAhead = ready && isGoAhead([...latest.messages].reverse().find(item => item.role === 'user')?.content);
   return store.updateIntake(id, latest.revision, {

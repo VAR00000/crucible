@@ -7,10 +7,14 @@ import {setTimeout} from 'node:timers/promises';
 import {writeFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {Context} from '@temporalio/activity';
+import {HerdrAdapter} from '../../../src/herdr.ts';
+import {checkEnvironment} from '../../../src/check-environment.ts';
+import {executeFixtureCommand} from './service.mjs';
 
 Runtime.install({logger:new DefaultLogger('WARN')});
 const connection=await NativeConnection.connect({address:process.argv[2]});
 try{
+  const fixtureBundle=process.argv[6];
   let delayed=false;
   const configured=process.argv[5]==='slow-cleanup'?{...activities,stopPublication:async(...args)=>{
     const original=GitDelivery.prototype.command;
@@ -24,7 +28,13 @@ try{
       for(;;){context.heartbeat({delayedPublication:args[0].id});await setTimeout(100,undefined,{signal:context.cancellationSignal});}
     }
     return result;
-  }}:process.argv[5]==='retry-amend-reconciliation'?{...activities,reconcileAmendedPublication:async(...args)=>{
+  }}:process.argv[5]==='retry-amend-reconciliation'?{...activities,deliverCandidate:async(...args)=>{
+    try{return await activities.deliverCandidate(...args);}
+    catch(error){
+      if(Context.current().cancellationSignal.aborted)await setTimeout(10_000);
+      throw error;
+    }
+  },reconcileAmendedPublication:async(...args)=>{
     const result=await activities.reconcileAmendedPublication(...args);
     if(!result.finding&&Context.current().info.attempt===1)throw Error('Simulated lost reconciliation acknowledgment');
     return result;
@@ -37,9 +47,13 @@ try{
     }
     return activities.prepareResume(...args);
   }}:activities;
+  // Publication recovery needs the real native Git writer. Its short Node
+  // inputs can run locally and retain the same command and input evidence.
+  const localCommands=fixtureBundle?{...configured,executeInvocation:executeFixtureCommand}:configured;
+  if(fixtureBundle)HerdrAdapter.prototype.checkEnvironment=async()=>checkEnvironment();
   const worker=await createFactoryWorker({connection,taskQueue:process.argv[3],
-    workflowsPath:process.argv[4]??fileURLToPath(new URL('../workflows.ts',import.meta.url)),
-    ...(process.argv[5]==='workflow-only'?{}:{activities:configured})});
+    ...(fixtureBundle?{workflowBundle:{codePath:fixtureBundle}}:{workflowsPath:process.argv[4]??fileURLToPath(new URL('../workflows.ts',import.meta.url))}),
+    ...(process.argv[5]==='workflow-only'?{}:{activities:localCommands})});
   process.on('message',message=>{if(message==='shutdown')worker.shutdown();});
   await worker.run();
 }finally{await connection.close();if(process.connected)process.disconnect();}

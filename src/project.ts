@@ -11,6 +11,8 @@ import {parseTrackerConfig,type TrackerConfig} from './tracker.ts';
 import {parseArchitectureSettings,type ArchitectureSettings} from './architecture.ts';
 import {parseCheckBudget,type CheckBudget,type CheckTier} from './check-budget.ts';
 import {parsePermissions,type Permissions} from './permissions.ts';
+import {parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
+import {parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 
 export interface CheckCommand {
   name: string;
@@ -29,6 +31,8 @@ export interface CheckCommand {
 }
 type CheckDeclaration=Omit<CheckCommand,'kind'> & {kind:'test'} |
   Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
+const checkCommandKeys=new Set<keyof CheckCommand>(['name','kind','executable','args','timeoutMs','runOnIntegration',
+  'runOnContribution','crossBaseInputs','verificationClass','exclusive','tier']);
 
 export function requiredProjectChecks(project:Pick<Project,'checks'>,internalContribution:boolean):CheckCommand[]{
   return internalContribution?project.checks.filter(check=>check.runOnContribution!==false):project.checks;
@@ -48,7 +52,7 @@ export interface Project extends GitProject {
   modelPreferences?:ModelPreferences;
   /** Defaults on for supported projects; false disables factory-managed graph sessions. */
   codebaseMemory?:boolean;
-  /** Verifier-driven repair rounds per assignment before it ends Blocked (default 5). */
+  /** Verifier-driven repair rounds per assignment before it stops for an owner decision (default 5). */
   maxRepairRounds?:number;
   /** A new repository without checks yet: its first delivery declares them in its own crucible.json. */
   bootstrap?:true;
@@ -68,8 +72,10 @@ export interface Project extends GitProject {
   permissions?:Permissions;
   /** firstPassVerifiers (default 1): independent Verifier passes on the first review, findings unioned. */
   review?:{firstPassVerifiers?:number};
-  /** conservative (default): the Orchestrator applies conservative rulings and splits to a stopped ticket itself; ask: it asks the owner first. */
+  /** With triage auto-apply enabled, conservative allows validated decisions and ask still requires the owner. */
   autonomy?:'ask'|'conservative';
+  triage?:TriageSettings;
+  holds?:HoldSettings;
   /** auto (default): the scheduler sizes itself from the machine; explicit caps bound it. */
   parallelism?:Parallelism;
 }
@@ -94,6 +100,7 @@ export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directo
     checkName:check.name,checkTier:check.tier??'fast',
     ...(verificationSlot ? { verificationSlot, ...shortCheckAdmission(check) } : {}),...(checkAdmission?{checkAdmission}:{}),
     ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,check.name)}:{}),
+    ...(repo?{sharedCheck:{key:exclusiveCheckKey(repo,check.name)}}:{}),
     ...(check.kind==='affected'?{affectedCheck:true as const}:{}),
     ...(policyHash&&checkAdmission?.target&&check.kind==='test'&&!check.runOnIntegration&&validCrossBaseInputs(check.crossBaseInputs)
       ?{crossBaseInputs:{...check.crossBaseInputs,policyHash}}:{}) }));
@@ -165,7 +172,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     }
     if(check.kind!=='test'||typeof check.executable!=='string'||!Array.isArray(check.args)||
       check.args.some((arg:unknown)=>typeof arg!=='string'))throw Error('Invalid project check command');
-    return check;
+    return Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand;
   });
   if (value.concurrency !== undefined && (!Number.isSafeInteger(value.concurrency) || value.concurrency < 1)) {
     throw new Error('Concurrency must be a positive integer');
@@ -187,6 +194,8 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     throw new Error('intake.workflow must be "suggest", "skip" or "auto"');
   const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
   const architecture=value.architecture===undefined?undefined:parseArchitectureSettings(value.architecture);
+  const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
+  const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
@@ -195,7 +204,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),
     ...(value.review?.firstPassVerifiers!==undefined?{review:{firstPassVerifiers:value.review.firstPassVerifiers as number}}:{}),
     ...(tracker?{tracker}:{}),...(architecture?{architecture}:{}),...(timeBudget?{checkBudget:timeBudget}:{}),...(permissions?{permissions}:{}),...(value.intake?{intake:{workflow:value.intake.workflow as IntakeWorkflow}}:{}),
-    ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(parallelism?{parallelism}:{}) };
+    ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}) };
   assertNotFactoryRepository(project.repo);
   const timeouts = invocationTimeouts(project);
   for (const check of project.checks) checkBudget(check, timeouts.check);

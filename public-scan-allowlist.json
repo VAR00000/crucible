@@ -1,0 +1,22 @@
+[
+  {
+    "path": "test/tracker.test.ts",
+    "pattern": "^(?:git@(?:github\\.com|ssh\\.dev\\.azure\\.com)|acme@dev\\.azure\\.com)$",
+    "reason": "Synthetic Git transport logins exercise the real tracker hostnames."
+  },
+  {
+    "path": "test/codex-connection.test.ts",
+    "pattern": "^t[o]ken:'private-local-capability$",
+    "reason": "Synthetic capability used with a fake WebSocket."
+  },
+  {
+    "path": "test/codex-public-policy.test.ts",
+    "pattern": "^HERDR_FACTORY_CODEX_WORKER_T[O]KEN:'controlled-test-capability$",
+    "reason": "Synthetic capability used to exercise the worker environment policy."
+  },
+  {
+    "path": "test/native-launch-environment.test.ts",
+    "pattern": "^GH_T[O]KEN:'SYNTHETIC_CALLER_CREDENTIAL$",
+    "reason": "Synthetic token used to assert the launch environment drops credentials."
+  }
+]

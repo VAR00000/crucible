@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import type {DecisionRole} from './backend-config.ts';
 import {invariantsReminder} from './invariant-verdict.ts';
 
 export class RoleFormatError extends Error {
@@ -14,17 +15,34 @@ function parseObject(text: string): Record<string, unknown> | undefined {
   } catch { return undefined; }
 }
 
+function parseUniqueObject(text:string):Record<string,unknown>|undefined {
+  const value=parseObject(text);
+  if(!value)return;
+  // The text is valid JSON. Consume strings as whole tokens and track keys per object, including objects in arrays.
+  const objects:Set<string>[]=[];
+  for(const [,brace,keyText,colon] of text.matchAll(/([{}])|("(?:\\.|[^"\\])*")(\s*:)?/g)){
+    if(brace==='{')objects.push(new Set());
+    else if(brace==='}')objects.pop();
+    else if(keyText&&colon){
+      const key:string=JSON.parse(keyText), keys=objects.at(-1)!;
+      if(keys.has(key))throw new RoleFormatError(`Duplicate JSON key ${JSON.stringify(key).slice(0,200)}`,text);
+      keys.add(key);
+    }
+  }
+  return value;
+}
+
 // Models sometimes put a short prose preamble or a fenced block around the
 // required JSON. Accept a reply only when it ends with one complete JSON
 // object that starts on its own line; prose alone is never a result.
-function structuredReply(content: string): Record<string, unknown> | undefined {
+function structuredReply(content: string, parse = parseObject): Record<string, unknown> | undefined {
   const text = content.trim();
-  const whole = parseObject(text.replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));
+  const whole = parse(text.replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));
   if (whole) return whole;
   const fenced = /```(?:json)?[ \t]*\r?\n((?:(?!```)[\s\S])*?)\r?\n\s*```$/.exec(text)?.[1];
-  if (fenced) { const value = parseObject(fenced); if (value) return value; }
+  if (fenced) { const value = parse(fenced); if (value) return value; }
   for (let index = text.indexOf('\n{'); index >= 0; index = text.indexOf('\n{', index + 1)) {
-    const value = parseObject(text.slice(index + 1));
+    const value = parse(text.slice(index + 1));
     if (value) return value;
   }
   return undefined;
@@ -33,13 +51,25 @@ function structuredReply(content: string): Record<string, unknown> | undefined {
 /** Whether a final message carries the structured JSON result the role contract requires. */
 export function hasStructuredReply(content: string): boolean { return structuredReply(content) !== undefined; }
 
+/** A ruling reviewer must end with one verdict object, optionally fenced. */
+export function finalReviewVerdict(content:string):Record<string,unknown>|undefined{
+  const trimmed=content.trim();
+  const text=/^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed)?.[1]??trimmed;
+  try{
+    const value=parseUniqueObject(text);
+    if(value&&!Array.isArray(value)&&Object.hasOwn(value,'verdict'))return value;
+  }catch(error){if(!(error instanceof RoleFormatError))throw error;}
+}
+
 export const FORMAT_REMINDER='Your last message did not contain the JSON result your instructions require. Reply again with only that JSON object, nothing else.';
 
 /**
  * The follow-up a role's final answer needs before the factory reads it: the missing JSON, then (for a Verifier
  * given invariants) the missing invariant reports. Each is asked once; `asked` records what was already sent.
  */
-export function roleReminder(answer: string, input: string | undefined, asked: Set<string>): string | undefined {
+export function roleReminder(answer: string, input: string | undefined, asked: Set<string>, decisionRole?:DecisionRole): string | undefined {
+  // The workflow corrects a malformed proposal once. The reviewer's final answer stands.
+  if(decisionRole)return;
   const reply = structuredReply(answer);
   const reminder = reply ? invariantsReminder(reply, input) : FORMAT_REMINDER;
   if (!reminder || asked.has(reminder)) return undefined;
@@ -47,22 +77,25 @@ export function roleReminder(answer: string, input: string | undefined, asked: S
   return reminder;
 }
 
-export function roleResult(directory: string): Record<string, unknown> {
+export function roleResult(directory: string, decisionField?:'decision'): Record<string, unknown> {
   const lines = readFileSync(join(directory, 'stdout.log'), 'utf8').trim().split(/\r?\n/);
   let response: Record<string, unknown> | undefined;
   let reply:string|undefined;
+  const parse=decisionField?parseUniqueObject:parseObject;
   for (const line of lines) {
     let value;
     try { value = JSON.parse(line); } catch { continue; }
-    if(value.agentId)continue;
+    if(!value||value.agentId)continue;
     if (value.type === 'assistant.message' && typeof value.data?.content === 'string') {
       const content = value.data.content.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '');
       if(content||value.data.toolRequests?.length)
         reply=content&&!value.data.toolRequests?.length&&!/^[\[{]/.test(content)?content:undefined;
       // Messages that also request tools are interim turns: only a whole-JSON reply counts there.
-      const parsed = value.data.toolRequests?.length ? parseObject(content) : structuredReply(value.data.content);
-      if (parsed) response = parsed; // A later message may contain the final result.
-    } else if (typeof value.candidate === 'string' || typeof value.message === 'string' || value.waiting || value.coordination) response = value;
+      const parsed = value.data.toolRequests?.length ? parse(content) : structuredReply(value.data.content,parse);
+      if (parsed && (!decisionField||Object.hasOwn(parsed,decisionField))) response = parsed; // A later message may contain the final result.
+    } else if(decisionField){
+      if(Object.hasOwn(value,decisionField))response=parse(line);
+    } else if (typeof value.candidate === 'string' || typeof value.message === 'string' || value.waiting || value.coordination || value.rulingRequest) response = value;
   }
   if (!response) throw new RoleFormatError('Role produced no structured result',reply);
   return response;

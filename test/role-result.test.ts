@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {roleResult,RoleFormatError} from '../src/role-result.ts';
+import {roleReminder,roleResult,RoleFormatError} from '../src/role-result.ts';
 
 function reply(...contents:string[]){
  const directory=mkdtempSync(join(tmpdir(),'hf-role-result-'));
@@ -54,4 +54,10 @@ test('a draft verdict in a tool-requesting message does not replace a prose-only
 test('the final fenced verdict is read after an earlier code fence',()=>{
  const content='See:\n```ts\nconst x = 1;\n```\nVerdict:\r\n```json\r\n'+JSON.stringify(verdict)+'\r\n```';
  assert.deepEqual(roleResult(reply(content)),verdict);
+});
+
+test('bounded triage owns the single correction for a malformed role answer',()=>{
+ const output='I would keep the existing rule.';
+ assert.equal(roleReminder(output,'Decide how to proceed.',new Set(),'triage'),undefined);
+ assert.match(roleReminder(output,'Return the role result.',new Set())!,/only that JSON object/);
 });

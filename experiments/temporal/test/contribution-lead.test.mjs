@@ -93,7 +93,7 @@ for(const mode of ['review','repair','collect','empty','noop','conflict','outsid
             ${mode==='hold'}||${mode==='repair'}&&!published?[${JSON.stringify(finding)}]:
             ${mode==='review'||mode==='conflict'}&&!published?['The lead field is missing']:[];
           console.log(JSON.stringify({candidate:head(),base:scope.base,pass:!findings.length,findings,
-            ledger:findings.length?[{finding:1,class:${JSON.stringify(mechanism)}}]:[],evidence:['Read the projection and publisher']}));`]}}};
+            ledger:findings.length?[{finding:1,class:${JSON.stringify(mechanism)},readingPoint:'projection reader'}]:[],evidence:['Read the projection and publisher']}));`]}}};
     }),
     executeInvocation:async spec=>{
       const result=await activities.executeInvocation(spec);
@@ -125,7 +125,9 @@ for(const mode of ['review','repair','collect','empty','noop','conflict','outsid
       const ruling={decision:'rule',title:'Use one projection format',mechanism,conservative:true,
         rule:'Render the value in its stored format.',readingPoint:'Use the projection formatter.',test:'Compare the rendered value with the stored format.',
         verifier:'Check the formatter output.',narrows:'Select the format implementation.',nowRejected:['Formatting twice'],nowAccepted:[],
-        acceptanceLinesTouched:[],invariantsTouched:[],verifierScope:'Review the formatting once.'};
+        acceptanceLinesTouched:[],invariantsTouched:[],verifierScope:'Review the formatting once.',
+        scope:{forms:['The stored format'],outOfScope:'Other formats are outside the projection.',risk:'ordinary'},
+        changesPublicBehavior:false,problemSummary:'The projection formats the value twice.',proposalSummary:'Use the stored format.'};
       return {context,invocation:{...role('triage',`console.log(${JSON.stringify(JSON.stringify(ruling))});`),
         id:request.id,directory:request.directory}};
     },
@@ -160,7 +162,7 @@ for(const mode of ['review','repair','collect','empty','noop','conflict','outsid
             assert.equal(needs.class,mechanism);
             assert.match(needs.ask.suggestions[0].amendment,/Render the value in its stored format/);
             assert.deepEqual(triages.map(item=>[item.verdicts,item.recurringClass]),[[[finding],mechanism]]);
-            assert.deepEqual(reviewed.map(review=>review.status),['rejected','rejected','rejected']);
+            assert.deepEqual(reviewed.map(review=>review.status),['rejected','rejected']);
           }finally{
             if(!terminal)await handle.cancel();
           }

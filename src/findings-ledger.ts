@@ -18,6 +18,9 @@ export interface LedgerEntry {
   briefRevision:number;
   candidate?:string;
   whyNotEarlier?:string;
+  readingPoint?:string;
+  term?:string;
+  undefinedTerm?:{term:string;inputClass:string};
   /** The decision record a ruling entry belongs to. */
   decision?:string;
 }
@@ -25,6 +28,7 @@ export interface LedgerEntry {
 export interface FindingsLedger {version:1;entries:LedgerEntry[];decisions?:DecisionRecord[]}
 /** What the Verifier says about one of its findings (1-based index into `findings`). */
 export interface LedgerNote {finding:number;summary?:string;class?:string;repeatOf?:string;historicalUnavailable?:true;whyNotEarlier?:string;
+  readingPoint?:string;kind?:'undefined-term';term?:string;inputClass?:string;
   /** The finding re-raises a settled point because the decision contradicts this cited acceptance line or invariant. */
   contradicts?:{decision:string;cites:string}}
 export interface LedgerRejection {run:string;round:number;briefRevision:number;findings:string[];notes:LedgerNote[];candidate?:string}
@@ -39,6 +43,7 @@ export interface LedgerView {
   rulings:boolean;
   /** A finding of this rejection says an active decision contradicts a cited acceptance line or invariant. */
   contradicted?:{decision:string;cites:string;finding:string};
+  triage?:{kind:'undefined-term'|'recurring'|'after-ruling';class:string;reason:string};
 }
 
 export const emptyLedger=():FindingsLedger=>({version:1,entries:[]});
@@ -48,7 +53,14 @@ const classKey=(value:string)=>clip(value,200).toLowerCase();
 export const isRuling=(entry:Pick<LedgerEntry,'status'>)=>entry.status==='settled-by-owner'||entry.status==='settled-by-orchestrator';
 /** A bare kind names no mechanism: every input edge of a ticket would land in it, so it is not counted as one class. */
 const coarse=(value:string)=>/^(criterion|boundary|consequence)s?$/i.test(value.trim());
+const namedMechanism=(value:string)=>/^[^:|]+[:|]\s*[^:|\s]/.test(value);
 const RULING_CLASS='owner ruling';
+
+function samePoint(left:Pick<LedgerEntry,'readingPoint'|'term'|'undefinedTerm'>,right:LedgerNote|LedgerEntry):boolean{
+  const term=left.term??left.undefinedTerm?.term;
+  return !!(left.readingPoint&&left.readingPoint===right.readingPoint||
+    term&&term===(right.term??('undefinedTerm' in right?right.undefinedTerm?.term:undefined)));
+}
 
 /** The Verifier's notes as given, keeping only well-formed ones. */
 export function ledgerNotes(value:unknown,findings:number):LedgerNote[]{
@@ -58,9 +70,12 @@ export function ledgerNotes(value:unknown,findings:number):LedgerNote[]{
     const note=item as Record<string,unknown>;
     if(!note||typeof note!=='object'||!Number.isSafeInteger(note.finding)||(note.finding as number)<1||(note.finding as number)>findings)return [];
     const summary=text(note.summary),cls=text(note.class,200),repeatOf=text(note.repeatOf,20),whyNotEarlier=text(note.whyNotEarlier);
+    const readingPoint=text(note.readingPoint,200),term=text(note.term,120),inputClass=text(note.inputClass,500);
     const said=note.contradicts as Record<string,unknown>|undefined,decision=text(said?.decision,40),cites=text(said?.cites,500);
     return [{finding:note.finding as number,...(summary?{summary}:{}),...(cls?{class:cls}:{}),...(repeatOf?{repeatOf}:{}),
       ...(note.historicalUnavailable===true?{historicalUnavailable:true as const}:{}),...(whyNotEarlier?{whyNotEarlier}:{}),
+      ...(readingPoint?{readingPoint}:{}),...(term&&(note.kind!=='undefined-term'||inputClass)?{term}:{}),
+      ...(note.kind==='undefined-term'&&term&&inputClass?{kind:'undefined-term' as const,inputClass}:{}),
       ...(decision&&cites?{contradicts:{decision,cites}}:{})}];
   });
 }
@@ -107,53 +122,73 @@ function sinceRuling(entries:LedgerEntry[],key:string):LedgerEntry[]{
  * Records one Verifier rejection: new entries for its findings, earlier open ones fixed when the candidate changed.
  * Idempotent per run, brief revision and round, so a retried activity or replay never counts a rejection twice.
  */
-/** `algorithm` 1 is the release-3 counting (a bare kind is a class, rulings restart nothing), kept for replayed workflows. */
-export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,algorithm:1|2=2):{ledger:FindingsLedger;view:LedgerView}{
+/** Algorithms 1 and 2 retain the counting rules of earlier workflows; 3 also returns the class to triage. */
+export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,algorithm:1|2|3=2):{ledger:FindingsLedger;view:LedgerView}{
   // One rejection is its run, brief revision and round: after an owner decision amends the brief, the same round number is a new rejection.
   const same=(entry:LedgerEntry)=>entry.run===rejection.run&&entry.briefRevision===rejection.briefRevision&&entry.round===rejection.round&&!isRuling(entry);
   const recorded=ledger.entries.some(same);
   let all=ledger.entries;
   if(!recorded){
     const known=new Map(ledger.entries.map(entry=>[entry.id,entry]));
-    const repeated=new Set(rejection.notes.flatMap(note=>note.repeatOf&&known.has(note.repeatOf)?[note.repeatOf]:[]));
+    const repeatOrigin=(note?:LedgerNote)=>{
+      const origin=note?.repeatOf?known.get(note.repeatOf):undefined;
+      if(algorithm!==3||origin&&note?.class&&classKey(note.class)===classKey(origin.class)&&samePoint(origin,note))return origin;
+    };
+    const repeated=new Set(rejection.notes.flatMap(note=>repeatOrigin(note)?.id??[]));
     const entries=ledger.entries.map(entry=>(entry.status==='open'||entry.status==='repeat-of')&&!repeated.has(entry.id)&&
       entry.candidate!==rejection.candidate?{...entry,status:'fixed' as const}:entry);
     for(const [index,finding] of rejection.findings.entries()){
       const note=rejection.notes.find(item=>item.finding===index+1);
-      const origin=note?.repeatOf?known.get(note.repeatOf):undefined;
+      const origin=repeatOrigin(note);
       const summary=note?.summary??clip(finding,300);
-      const named=origin?.class??note?.class;
-      entries.push({id:`F${entries.length+1}`,class:named&&(algorithm===1||!coarse(named))?named:`unclassified: ${named?named+': ':''}${clip(summary,80)}`,summary,
+      const undefinedTerm=algorithm===3&&note?.kind==='undefined-term'&&note.term&&note.inputClass?{term:note.term,inputClass:note.inputClass}:undefined;
+      const named=origin?.class??(undefinedTerm&&(!note?.class||!namedMechanism(note.class))?`format: ${undefinedTerm.term}`:note?.class);
+      const specific=named&&(algorithm===3?namedMechanism(named):algorithm===1||!coarse(named));
+      entries.push({id:`F${entries.length+1}`,class:specific?named:`unclassified: ${named?named+': ':''}${clip(summary,80)}`,summary,
         status:note?.historicalUnavailable?'historical-unavailable':origin?'repeat-of':'open',
-        ...(origin?{repeatOf:origin.id}:{}),run:rejection.run,round:rejection.round,briefRevision:rejection.briefRevision,
+        ...(origin?{repeatOf:origin.id}:{}),...(undefinedTerm?{undefinedTerm}:{}),
+        ...(algorithm===3&&note?.readingPoint?{readingPoint:note.readingPoint}:{}),
+        ...(algorithm===3&&note?.term&&!undefinedTerm?{term:note.term}:{}),run:rejection.run,round:rejection.round,briefRevision:rejection.briefRevision,
         ...(rejection.candidate?{candidate:rejection.candidate}:{}),...(note?.whyNotEarlier?{whyNotEarlier:note.whyNotEarlier}:{})});
     }
     all=entries;
   }
   const added=all.filter(same);
   let recurring:LedgerView['recurring'];
+  let firstUndefined:LedgerView['triage'],afterRuling:LedgerView['triage'];
   for(const entry of added){
     if(entry.status==='historical-unavailable'||entry.class.startsWith('unclassified: '))continue;
-    // One rejection counts once per class however many instances it reports; reruns of the same ticket count too.
-    const count=new Set((algorithm===1?all:sinceRuling(all,classKey(entry.class))).filter(other=>!isRuling(other)&&classKey(other.class)===classKey(entry.class))
+    if(algorithm===3&&!namedMechanism(entry.class))continue;
+    // One rejection counts once per class and reading point or term, including across ticket reruns.
+    const key=classKey(entry.class);
+    const count=new Set((algorithm===1?all:sinceRuling(all,key)).filter(other=>!isRuling(other)&&classKey(other.class)===key&&
+      (algorithm!==3||!['historical-unavailable','revoked'].includes(other.status)&&(other===entry||samePoint(other,entry))))
       .map(other=>other.run+'#'+other.briefRevision+'#'+other.round)).size;
     if(!recurring||count>recurring.count)recurring={class:entry.class,count};
+    const ruled=algorithm===3?all.slice(0,all.indexOf(entry)).findLastIndex(other=>isRuling(other)&&classKey(other.class)===key):-1;
+    if(ruled>=0&&all.slice(0,ruled).some(other=>!isRuling(other)&&classKey(other.class)===key&&samePoint(other,entry)))
+      afterRuling??={kind:'after-ruling',class:entry.class,reason:`The same problem returned after a rule was applied: ${entry.summary}`};
+    if(entry.undefinedTerm)
+      firstUndefined??={kind:'undefined-term',class:entry.class,reason:`The ticket does not define "${entry.undefinedTerm.term}" for ${entry.undefinedTerm.inputClass}.`};
   }
   const result={...ledger,version:1 as const,entries:all};
   const historicalOnly=added.length>0&&added.every(entry=>entry.status==='historical-unavailable');
   // A settled point re-raised with a cited contradiction goes to the owner, never to another automatic ruling.
   const active=new Set((ledger.decisions??[]).filter(record=>record.status==='active').map(record=>record.id));
-  const said=algorithm===2?rejection.notes.find(note=>note.contradicts&&active.has(note.contradicts.decision)):undefined;
+  const said=algorithm!==1?rejection.notes.find(note=>note.contradicts&&active.has(note.contradicts.decision)):undefined;
   const contradicted=said?{...said.contradicts!,finding:rejection.findings[said.finding-1]??''}:undefined;
-  return {ledger:result,view:{text:ledgerText(result),...(recurring?{recurring}:{}),historicalOnly,...(contradicted?{contradicted}:{}),
+  const triage=algorithm===3?(afterRuling??firstUndefined??(recurring&&recurring.count>=2?
+    {kind:'recurring' as const,class:recurring.class,reason:replanReason(recurring)}:undefined)):undefined;
+  return {ledger:result,view:{text:ledgerText(result),...(recurring?{recurring}:{}),historicalOnly,...(contradicted?{contradicted}:{}),...(triage?{triage}:{}),
     ...(historicalOnly?{decision:decisionReason(result)}:{}),rulings:all.some(isRuling)}};
 }
 
 /** The ledger as both roles read it: every owner ruling that still applies, then the latest findings, bounded. */
-export function ledgerText(ledger:FindingsLedger):string{
+export function ledgerText(ledger:FindingsLedger,focus?:string):string{
   const rulings=ledger.entries.filter(isRuling).slice(-20);
   const findings=ledger.entries.filter(entry=>!isRuling(entry)).slice(-(40-rulings.length));
-  const shown=[...rulings,...findings].sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
+  const focused=focus?ledger.entries.filter(entry=>classKey(entry.class)===classKey(focus)):[];
+  const shown=[...new Set([...rulings,...findings,...focused])].sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
   return JSON.stringify({omitted:ledger.entries.length-shown.length,entries:shown.map(({run:_run,...entry})=>entry)});
 }
 
