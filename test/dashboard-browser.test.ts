@@ -87,6 +87,28 @@ async function fromMore(scope:ReturnType<Page['locator']>,name:string) {
 }
 const overflow = (page:Page) => page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
 
+test('a long proposed rule stays readable at phone width',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const page=await open('proposed-rule',{width:360,height:800,mobile:true});
+  try{
+    const card=page.locator('.panel:not([hidden]) .need-rule');
+    assert.deepEqual(await card.locator('.need-summary').allInnerTexts(),[
+      'Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.']);
+    assert.deepEqual(await card.locator('button.primary').allInnerTexts(),['Use the proposed rule']);
+    assert.match(await card.innerText(),/concrete rule[\s\S]*last ticket/);
+    assert.doesNotMatch(await card.innerText(),/acceptance|finding class|boundary:|hold H1|End of rule/);
+    const disclosure=card.getByText('Show the full rule',{exact:true});
+    await disclosure.click();
+    assert.match(await card.locator('.full-rule').innerText(),/End of rule/);
+    const textWidth=(await card.locator('.need-summary').first().boundingBox())!.width;
+    assert.ok((await card.locator('.full-rule').boundingBox())!.width>=textWidth-2);
+    assert.equal(await overflow(page),0);
+    await card.getByRole('button',{name:'Use the proposed rule'}).click();
+    await recordedAction('amend');
+    assert.equal(recorded().at(-1)?.answer,'A1');
+  }finally{await page.close();}
+});
+
 test('dashboard connection stays steady across successful polls and recovers after failures',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('idle',{width:360});

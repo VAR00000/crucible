@@ -106,7 +106,7 @@ function listenerCommandLine(pid) {
   return processInventory(`$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`);
 }
 
-export async function runningGoals(states, temporal = () => import('@temporalio/client')) {
+export async function runningGoals(states, temporal = () => import('@temporalio/client'), { ownerHolds = true } = {}) {
   const groups = new Map();
   for (const state of states) {
     const file = join(state, 'factory.sqlite');
@@ -118,7 +118,10 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
           if (!work?.workflowId || (!work.runId && work.startIssued === false)) continue;
           const endpoint = JSON.stringify([work.address ?? '127.0.0.1:7233', work.namespace]);
           if (!groups.has(endpoint)) groups.set(endpoint, new Map());
-          groups.get(endpoint).set(JSON.stringify([state, work.workflowId, work.runId]), { ...work, state });
+          const tickets=ownerHolds&&work.workflowType==='goalWorkflow'?store.tickets(intake.id)
+            .flatMap(binding=>binding.ticket&&!binding.settlement?.closed?[{key:binding.outcome,url:binding.ticket.url}]:[]):[];
+          groups.get(endpoint).set(JSON.stringify([state, work.workflowId, work.runId]),
+            { ...work, state, intake:intake.id, title:intake.brief?.outcome, tickets });
         }
       }
     } finally { store.close(); }
@@ -134,11 +137,26 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
       const records = [...group.values()];
       for (let offset = 0; offset < records.length; offset += 12) {
         await connection.withDeadline(Date.now() + 5_000, () => Promise.all(records.slice(offset, offset + 12)
-          .map(async ({ state, workflowId, runId }) => {
+          .map(async ({ state, workflowId, runId, intake, title, tickets }) => {
             try {
               // Describe is authoritative even before a just-started execution appears in visibility.
-              const execution = await client.getHandle(workflowId, runId).describe();
-              if (!execution.closeTime) goals.push({ state, workflowId, runId: execution.runId });
+              const handle=client.getHandle(workflowId,runId);
+              const execution=await handle.describe();
+              if(execution.closeTime)return;
+              let blockedTickets=[];
+              if(tickets.length){
+                const outcomes=await handle.query('outcomeExecutions');
+                const held=await Promise.all(tickets.map(async ticket=>{
+                  const child=outcomes.find(outcome=>outcome.key===ticket.key);
+                  if(!child)return;
+                  try{
+                    const report=await client.getHandle(child.workflowId).query('workflowReports');
+                    if(report?.needs)return ticket;
+                  }catch(error){if(!(error instanceof WorkflowNotFoundError))throw error;}
+                }));
+                blockedTickets=held.filter(Boolean);
+              }
+              goals.push({state,workflowId,runId:execution.runId,...(blockedTickets.length?{intake,title,blockedTickets}:{})});
             } catch (error) { if (!(error instanceof WorkflowNotFoundError)) throw error; }
           })));
       }
@@ -233,9 +251,14 @@ export async function activate(root, target, {
   let scratch, step, mergeAttempted = false, keepBackups = false, address, stopped = 0;
   try {
     const candidates = [defaultState, ...states, join(factory, 'state'), factory, ...processes.map(process => process.state)];
-    const goals = await running([...new Map(candidates.filter(Boolean).map(state => [key(state), state])).values()]);
+    const goals = await running([...new Map(candidates.filter(Boolean).map(state => [key(state), state])).values()],
+      undefined, {ownerHolds:!force});
     for (const goal of goals) print('Running goal ' + goal.workflowId + ' (' + goal.runId + ') in ' + goal.state);
-    if (goals.length && !force) throw Error('Wait for running goals to finish before activating or pass --force.');
+    if (goals.length && !force) {
+      const blocked=goals.flatMap(goal=>(goal.blockedTickets??[]).map(ticket=>
+        `Goal ${goal.title?`"${goal.title}" (${goal.workflowId})`:goal.workflowId} is waiting on ${ticket.url}. Answer or Re-check it, or close the goal with \`crucible cancel --intake ${goal.intake} --state "${goal.state}"\`.`));
+      throw Error(blocked.length?blocked.join('\n'):'Wait for running goals to finish before activating or pass --force.');
+    }
     const foregrounds = processes.filter(process => process.kind === 'orchestrator');
     const name = process => process.name + ' (PID ' + process.pid + ')';
     if (foregrounds.length && !force) throw Error('Close ' + foregrounds.map(name).join(', ') + ' before activating or pass --force.');

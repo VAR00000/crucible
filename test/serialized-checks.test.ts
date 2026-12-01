@@ -11,6 +11,8 @@ import {evaluateMvpHook,type MvpHookPolicy} from '../src/mvp-hook.ts';
 import {serializedCheck,serializedCheckShell,checkWorkspaceKey} from '../src/serialized-check.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {processIdentity} from '../src/process-identity.ts';
+import {exclusiveCheckKey} from '../src/project.ts';
+import {observeSharedCheck} from '../src/shared-check.ts';
 
 const execute=promisify(execFile);
 
@@ -71,11 +73,26 @@ test('an abandoned workspace lock cannot outlive owned physical cleanup',async()
  }
 });
 
+for(const tier of ['fast','full'] as const)test(`a ${tier} agent check is visible to an overlapping Runner in another worktree`,async()=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-agent-check-peer-')),workspace=join(root,'workspace');mkdirSync(workspace);
+ const ready=join(root,'ready'),release=join(root,'release');
+ const spec=serializedCheck(workspace,{name:'system',tier,executable:process.execPath,args:['-e',
+   `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},'');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)}))clearInterval(timer);},20);`]},root);
+ const running=execute(spec.executable,spec.args,{windowsHide:true,timeout:15000});
+ try{
+  const end=Date.now()+8000;while(!existsSync(ready)&&Date.now()<end)await setTimeout(20);assert.ok(existsSync(ready));
+  const finish=observeSharedCheck(exclusiveCheckKey(root,'system'),{pid:process.pid,identity:processIdentity(process.pid)!});
+  const observed=finish(true);
+  assert.equal(observed?.peers?.length,1);
+  assert.equal(observed?.suggestExclusive,true);
+ }finally{writeFileSync(release,'');await running;}
+});
+
 test('a configured bare command that is a Windows batch shim (npm -> npm.cmd) runs through the serialized check',{skip:process.platform!=='win32'&&'Windows batch shims'},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-serialized-cmd-')),bin=join(root,'bin'),workspace=join(root,'work');
  mkdirSync(bin);mkdirSync(workspace);
  writeFileSync(join(bin,'fakenpm.cmd'),'@echo off\r\necho ran %1 %2\r\nexit /b 3\r\n');
- const spec=serializedCheck(workspace,{executable:'fakenpm',args:['run','check']});
+ const spec=serializedCheck(workspace,{name:'check',executable:'fakenpm',args:['run','check']},root);
  const env={...process.env,PATH:bin+';'+(process.env.PATH??'')};
  await assert.rejects(execute(spec.executable,spec.args,{windowsHide:true,env,timeout:30000}),error=>{
   const result=error as any;

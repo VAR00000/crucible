@@ -2,20 +2,34 @@ import {spawn} from 'node:child_process';
 import {realpathSync} from 'node:fs';
 import {readProcessIdentity,windowsJobExecutable} from './windows-job.ts';
 import {checkWorkspaceKey} from './serialized-check.ts';
-import {windowsExecutablePath} from './windows-command.ts';
+import {commandLaunch,windowsExecutablePath} from './windows-command.ts';
+import {observeSharedCheck} from './shared-check.ts';
 
 if(process.platform!=='win32')throw Error('Serialized project checks require native Windows containment');
 const supplied=process.argv.slice(2);
-const exclusive=supplied[0]?.startsWith('--exclusive=')?supplied.shift()!.slice('--exclusive='.length):undefined;
+const resource=/^--(exclusive|shared|observe)=([a-f0-9]{64})$/.exec(supplied[0]??'');
+if(resource)supplied.shift();
+const mode=resource?.[1],key=resource?.[2];
 const [workspace,executable,...args]=supplied;
 if(!workspace||!executable)throw Error('Serialized check needs its assigned workspace and executable');
 const cwd=realpathSync.native(workspace);
-if(exclusive&&!/^[a-f0-9]{64}$/.test(exclusive))throw Error('Invalid exclusive check key');
-// The native check holds an exclusive check itself, inside its contained job, so killing this wrapper cannot release it early.
-// The contained launcher starts the command with CreateProcess, which finds only .exe for a bare name;
-// resolve it the way a shell would, so a configured `npm` runs npm.cmd.
-const launched=windowsExecutablePath(executable,cwd)??executable;
-const child=spawn(windowsJobExecutable(),['check',checkWorkspaceKey(cwd),cwd,launched,...args],{cwd,windowsHide:true,stdio:'inherit',
-  ...(exclusive?{env:{...process.env,HERDR_FACTORY_EXCLUSIVE_CHECK:exclusive,HERDR_FACTORY_EXCLUSIVE_OWNER:`${process.pid}|${readProcessIdentity(process.pid)}`}}:{})});
+let finish:ReturnType<typeof observeSharedCheck>|undefined;
+let child;
+if(mode==='observe'){
+  // The native launcher sets the owner only after it acquires the locks and contains this process.
+  const [job,pid,identity]=(process.env.HERDR_FACTORY_CHECK_OWNER??'').split('|');
+  if(!job||!pid||!identity)throw Error('Shared project check needs its contained owner');
+  const launch=commandLaunch(windowsExecutablePath(executable,cwd)??executable,args,cwd);
+  finish=observeSharedCheck(key!,{pid:Number(pid),identity,job});
+  child=spawn(launch.executable,launch.args,{cwd,windowsHide:true,stdio:'inherit',windowsVerbatimArguments:launch.windowsVerbatimArguments});
+}else{
+  // Run the observer inside the native locks. Unnamed focused checks keep their workspace-only command path.
+  const command=key?[process.execPath,process.argv[1]!,`--observe=${key}`,cwd,executable,...args]:[windowsExecutablePath(executable,cwd)??executable,...args];
+  child=spawn(windowsJobExecutable(),['check',checkWorkspaceKey(cwd),cwd,...command],{cwd,windowsHide:true,stdio:'inherit',
+    ...(mode==='exclusive'?{env:{...process.env,HERDR_FACTORY_EXCLUSIVE_CHECK:key,HERDR_FACTORY_EXCLUSIVE_OWNER:`${process.pid}|${readProcessIdentity(process.pid)}`}}:{})});
+}
+child.once('close',()=>{
+  try{finish?.(false);}catch{/* The next run reconciles a stale owner once the job exits. */}
+});
 child.on('error',error=>{process.stderr.write('Serialized check unavailable: '+error.message+'\n');process.exitCode=1;});
 child.on('exit',code=>{process.exitCode=code??1;});

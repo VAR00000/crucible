@@ -1,14 +1,15 @@
 import type {AggregateOutcomeEvidence,AggregateReviewBinding,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
 import type {IssueRequest,IssueSource} from '../../src/issues.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
-import {CancellationScope,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
+import {ActivityFailure,CancellationScope,TimeoutFailure,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import type {Invocation,VerificationTiming} from '../../src/herdr.ts';
 import type {Project} from '../../src/project.ts';
-import {checkLocation,checksForStage,inCheckCheckout,type CheckCheckout} from '../../src/check-stages.ts';
+import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,type CheckCheckout} from '../../src/check-stages.ts';
 import type {ChangeImpact} from '../../src/change-impact.ts';
 import {contributionInput,recoveryInput,sourceVerificationInput} from './contribution-context.ts';
 import {contributionIdentities,identified} from './contribution-identity.ts';
 import {specificFinding} from './outcome-reason.ts';
+import {DEFAULT_OWNER_TIMEOUT_HOURS,expiredOwnerResponse,MILLISECONDS_PER_HOUR} from '../../src/owner-hold.ts';
 import {bindsSourceMvpReview} from './source-mvp-binding.ts';
 import {renewedInvocationId} from './session-identity.ts';
 import type {SourceRejection} from '../../src/source-repair-review.ts';
@@ -20,19 +21,21 @@ import type {Assignment} from '../../src/assignments.ts';
 import type {RecoveryReaderBinding} from '../../src/recovery-evidence.ts';
 import type {MvpReviewBinding} from '../../src/mvp-verdict.ts';
 import type {TemporalLifecycleEvent} from '../../src/temporal-workflow-reports.ts';
+import type {CheckContention,SharedCheckOwner} from '../../src/shared-check.ts';
+import {DEFAULT_COMMAND_TIMEOUT_MS} from '../../src/timeouts.ts';
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../../src/repository-ownership.ts';
 import {CHECK_FIXTURE_PREREQUISITE,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,temporalErrorSignatures} from '../../src/temporal-evidence-signatures.ts';
 import {RepairBudget,type RepairKinds} from '../../src/repair-budget.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../../src/temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../../src/planning-correction.ts';
-import {classRepairInstruction,emptyLedger,lessonInstruction,recordRejection,recordRulings,replanReason,rulingsView,
+import {classRepairInstruction,emptyLedger,ledgerText,lessonInstruction,recordRejection,recordRulings,replanReason,rulingsView,
   type LedgerNote,type LedgerRejection,type LedgerView} from '../../src/findings-ledger.ts';
-import {answers,askAbout,reviewedRuling,rulingAmendment,splitAmendment,type DecisionRecord,type RulingReview,type Ruling,type Split,type Suggestion as TriageSuggestion,
-  type TriageContext,type TriageDecision,type TriageStop} from '../../src/orchestrator-triage.ts';
+import {answers,askAbout,reviewedRuling,rulingAmendment,splitAmendment,triageAmendment,type AskOwner,type DecisionRecord,type RulingReview,type Ruling,type Split,type Suggestion as TriageSuggestion,
+  type OwnerRuleCard,type TriageAutoApplyDecision,type TriageContext,type TriageDecision,type TriageStop} from '../../src/orchestrator-triage.ts';
 
 interface InvocationActivities {
   executeInvocation(invocation:Invocation):Promise<Pick<InvocationOutcome,
-    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'model'|'verificationTiming'|'execution'>>;
+    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'model'|'verificationTiming'|'execution'|'checkContention'>>;
   stopInvocation(invocation:Invocation,holdRecoveredVerifier?:true):Promise<void|'unstarted'|'stopped'>;
 }
 const invocationOptions={startToCloseTimeout:'4 hours',heartbeatTimeout:'5 seconds',cancellationType:'WAIT_CANCELLATION_COMPLETED',
@@ -41,9 +44,9 @@ const activities=proxyActivities<InvocationActivities>(invocationOptions);
 const replacementOptions={...invocationOptions,retry:{...invocationOptions.retry,maximumAttempts:2}};
 const replacementExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>(replacementOptions);
 const replacementStop=proxyActivities<Pick<InvocationActivities,'stopInvocation'>>({...replacementOptions,startToCloseTimeout:'2 minutes'});
-const dispatchWaiting=()=>proxyActivities<{
+const dispatchWaiting=(decisionTurn=false)=>proxyActivities<{
   acquireDispatchSlot(invocation:Invocation,owner:string,workflowId:string,wait:true):Promise<{admitted:boolean}>;
-}>(admissionActivityOptions());
+}>(decisionTurn?{...admissionActivityOptions(),retry:{maximumAttempts:1}}:admissionActivityOptions());
 
 type InvocationLocation = Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 type ObserveStage=(stage:string,invocation:Invocation,candidate?:string,base?:string,detail?:string,check?:TemporalLifecycleEvent['check'],at?:string)=>void;
@@ -71,6 +74,8 @@ function derivedArtifactDirectory(directory:string,suffix:string):string {
 }
 
 // These bounded Git/artifact reads own no live native writer to heartbeat.
+const assessmentOptions={startToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED',
+  retry:{initialInterval:'1 second',maximumInterval:'10 seconds'}} as const;
 const assessment=proxyActivities<{
   reviewCandidate(invocation:Invocation,base:string,publishedRecovery?:{candidate:string;target:Pick<Project,'repo'|'target'>}):Promise<{candidate:string;untracked?:string[]}|{finding:string;repairable?:true}>;
   containedContributions(owner:Invocation,contributions:{directory:string;base:string}[],base:string):Promise<{directory:string;contained:'ancestor'|'patch-equivalent'|'empty'|false;head?:string;error?:string;ownerUnavailable?:true}[]>;
@@ -81,11 +86,12 @@ const assessment=proxyActivities<{
   preparePolicy(invocation:Invocation,candidate:string,base:string,project:Project,verificationSlot?:true,admitChecks?:'target'|'workspace'|'contribution'):Promise<Policy>;
   prepareCheckWorkspace(project:Pick<Project,'repo'>,path:string,candidate:string):Promise<CheckCheckout|string|undefined>;
   removeCheckWorkspace(project:Pick<Project,'repo'>,path:string,owner?:string):Promise<string|undefined>;
+  sharedChecksRunning(owners:SharedCheckOwner[]):Promise<boolean>;
   prepareRecoveryInput(invocation:Invocation,evidence:string):Promise<Invocation|{finding:string}>;
   prepareSourceRepair(invocation:Invocation,instructions:string,outcome:InvocationOutcome):Promise<Invocation|{finding:string}>;
   prepareSourceVerification(invocation:Invocation,context:SourceVerificationContext,sourceMvp?:SourceMvpReview,contribution?:true):Promise<Invocation|{finding:string}>;
   readAssignments(invocation:Invocation,base:string,effect:'change',retainedKeys:string[],
-    acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait}>;
+    acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>,allowRulingRequest?:true):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait;rulingRequest?:{class:string;reason:string}}>;
   prepareAssignments(owner:Invocation,team:Team,request:AssignmentRequest,identities:{job:string;author:string;verifier:string}[],retainedKeys:string[]):Promise<Contribution[]>;
   prepareResume(invocation:Invocation,workflowId?:string,bindNativeSession?:boolean):Promise<{observation?:InvocationOutcome;paused?:boolean;cancelled?:boolean;completedWorkflow?:boolean;checkpoint?:Contribution;model?:ModelChoice;nativeResume?:Invocation['nativeResume']}>;
   prepareSourceReconciliation(owner:Invocation,project:Project,base:string,identity:string,contribution?:true):Promise<Invocation>;
@@ -98,20 +104,32 @@ const assessment=proxyActivities<{
   prepareReconciledReview(previous:ReconciliationReviewOrigin,current:{candidate:string;base:string;policyHash:string}):Promise<ReconciledReview|undefined>;
   changedFailedCheckInputs(spec:Invocation,receipt:CheckObservation,next:Invocation,checkout?:string):Promise<boolean>;
   canRetainCheckReview(spec:Invocation,verdict:Verification,sourceMvp:SourceMvpReview|undefined):Promise<boolean>;
-  recordFindingsRejection(location:LedgerLocation,rejection:LedgerRejection):Promise<LedgerView>;
+  recordFindingsRejection(location:LedgerLocation,rejection:LedgerRejection,algorithm?:3):Promise<LedgerView>;
   recordFindingsRulings(location:LedgerLocation,rulings:{instructions:string[];briefRevision:number;run:string;settles?:string;by?:'owner'|'orchestrator';decision?:string}):Promise<LedgerView>;
   prepareOrchestratorTriage(request:TriageRequest):Promise<{invocation?:Invocation;finding?:string;context:TriageContext}>;
   readOrchestratorTriage(directory:string,context:TriageContext):Promise<TriageDecision>;
-  prepareRulingReview(request:{id:string;directory:string;owner:Invocation;team:Team;ruling:Ruling;context:TriageContext}):Promise<{invocation?:Invocation;finding?:string;independent?:boolean}>;
-  readRulingReview(directory:string|undefined,context:TriageContext,independent?:boolean):Promise<RulingReview>;
+  prepareRulingReview(request:{id:string;directory:string;owner:Invocation;team:Team;ruling:Ruling|Split;context:TriageContext}):Promise<{invocation?:Invocation;finding?:string;independent?:boolean}>;
+  readRulingReview(directory:string|undefined,context:TriageContext,independent?:boolean,execution?:{proposed:Invocation;reviewed?:Invocation;ruling:Ruling|Split}):Promise<RulingReview>;
   recordTicketDecision(location:LedgerLocation,record:DecisionRecord):Promise<DecisionRecord[]>;
   bindSplitRemainder(location:LedgerLocation,request:{decision:string;remainder:{outcome:string;acceptance:string[]}}):Promise<{url:string}|{local:true}|{unconfirmed:string}>;
   revokeTicketDecision(location:LedgerLocation,decision:string):Promise<{view:LedgerView;decisions:DecisionRecord[]}>;
   readTicketDecisions(location:LedgerLocation):Promise<DecisionRecord[]>;
+  announceBlockedTicket(location:LedgerLocation,notice:string,reason:string):Promise<void>;
   acquireDispatchSlot(invocation:Invocation,owner:string,workflowId:string):Promise<{admitted:boolean;reason?:string}>;
   releaseDispatchSlot(invocation:Invocation,owner:string):Promise<void>;
-}>({startToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED',
-  retry:{initialInterval:'1 second',maximumInterval:'10 seconds'}});
+}>(assessmentOptions);
+const blockedNotice=proxyActivities<Pick<typeof assessment,'announceBlockedTicket'>>({
+  ...assessmentOptions,scheduleToCloseTimeout:'30 seconds',cancellationType:'TRY_CANCEL',
+});
+const peerProbe=proxyActivities<Pick<typeof assessment,'sharedChecksRunning'>>({
+  ...assessmentOptions,cancellationType:'TRY_CANCEL',
+});
+const resumeAssessment=proxyActivities<Pick<typeof assessment,'prepareResume'>>({
+  ...assessmentOptions,heartbeatTimeout:'5 seconds',
+});
+const decisionActivities=proxyActivities<Pick<typeof assessment,
+  'prepareOrchestratorTriage'|'readOrchestratorTriage'|'prepareRulingReview'|'readRulingReview'|'bindSplitRemainder'|'recordTicketDecision'|
+  'readAssignments'|'acquireDispatchSlot'|'releaseDispatchSlot'>>({...assessmentOptions,retry:{maximumAttempts:1}});
 
 const publication=proxyActivities<{
   deliverCandidate(owner:Invocation,review:Review,outcome:InvocationOutcome,policy:Policy|undefined,verifier:Invocation,sourceMvp?:SourceMvpReview,checkout?:string):Promise<Delivery>;
@@ -143,12 +161,18 @@ export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
   /** Names this wait, so an answer can only settle the question it was given for. */
   id?:string;
   /** The Orchestrator's one question with its suggested answers; the chosen answer is applied as the amendment. */
-  ask?:{question:string;suggestions:TriageSuggestion[];why?:string;review?:RulingReview};
+  ask?:{question:string;suggestions:TriageSuggestion[];why?:string;review?:RulingReview;ruleCard?:OwnerRuleCard;failedAnswer?:{id:string;reason:string}};
+  autoApply?:TriageAutoApplyDecision;
   /** The finding class the hold is about, so an owner ruling restarts its count. */
   class?:string;
+  afterRuling?:true;
+  ledger?:string;
+  contradiction?:LedgerView['contradicted'];
   findings?:string[]}
+type TriageSettlement='applied'|{finding:string}|{ask:NonNullable<OwnerHold['ask']>;autoApply?:TriageAutoApplyDecision};
 interface TriageRequest {id:string;directory:string;owner:Invocation;team:Team;location:LedgerLocation;stop:TriageStop;reason:string;verdicts:string[];checkTail?:string;
-  recurringClass?:string;autonomy?:'ask'}
+  recurringClass?:string;autonomy?:'ask';bounded?:true;afterRuling?:true;ledger?:string;base?:string;
+  contradiction?:LedgerView['contradicted'];context?:TriageContext;previousError?:string;previousAnswer?:string}
 interface Policy {checks?:Invocation[];reuseOnIntegration?:boolean[];impact?:ChangeImpact;policyHash?:string;finding?:string;repairRequired?:boolean;resumeCondition?:string;verificationSlot?:true}
 interface SourceVerificationContext {candidate:string;base:string;author:string;checks?:CheckObservation[];plannedChecks?:Invocation[];rejectedReview?:SourceRejection;reconciledReview?:ReconciledReview;
   impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[]}
@@ -156,16 +180,16 @@ interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevisio
 interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team}
+interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team}
 interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;policyHash?:string;finding?:string;reconciliation?:string;index?:number}
 type AggregateVerdict=Awaited<ReturnType<typeof readAggregateGoalReview>>&{failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE};
-interface CheckObservation {flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin}
+interface CheckObservation {flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 interface ReconciliationReviewOrigin extends PassedCheckReview {
   policyHash:string;sourceMvp?:SourceMvpReview;
 }
 interface ReconciledReview {previous:Verification;current:{base:string;candidate:string};targetChanges:string;candidateChanges:string}
-type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'verificationTiming'|'tier'|'name'|'checkWorkspace'> & {stage:'candidate'|'integration'};
+type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'verificationTiming'|'tier'|'name'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
 type ChangedFile = Pick<ChangeImpact['files'][number], 'status'|'path'|'previousPath'>;
 interface RepairAttempt {
   sequence:number;invocation:string;directory:string;briefRevision:number;candidate?:string;base:string;policyHash?:string;kind?:keyof RepairKinds;
@@ -185,6 +209,7 @@ function contributionFinding(child:InvocationOutcome):string{
   return specificFinding(child.verification?.findings)??child.failure??child.delivery?.finding??`observed ${child.state}, exit code ${child.exitCode??'unavailable'}`;
 }
 export interface InvocationOutcome {
+  checkContention?:CheckContention;
   contributionClosedAt?:string;
   /** An extra first-review pass that failed twice, reported beside the signed verdict, never inside it. */
   secondOpinion?:string;
@@ -200,7 +225,8 @@ function contributionExecution(outcome:InvocationOutcome):InvocationOutcome{
   return {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions};
 }
 interface PassedCheckReview {verifier:Invocation;verification:Verification;model?:ModelChoice}
-interface RejectedAttempt {outcome:InvocationOutcome;policyHash?:string;briefRevision:number;passedReview?:PassedCheckReview;checks?:Invocation[];rebuttalReviewed?:true;
+interface RejectedAttempt {outcome:InvocationOutcome;policyHash?:string;briefRevision:number;passedReview?:PassedCheckReview;checks?:Invocation[];rebuttalReviewed?:true;ownerRecheck?:true;
+  ownerRecheckTriage?:TriageSettlement;
   /** Consecutive re-checks after the Developer found no source change for a check failure after a passed review. */
   environmentalRechecks?:number;
   sourceRejection?:SourceRejection&MvpReviewBinding}
@@ -234,6 +260,8 @@ const amendAssignment=defineUpdate<PauseAcknowledgement&{pendingAmendments:numbe
   [{instruction:string;expectedRevision:number}]>('amendAssignment');
 
 export async function invocationProof(invocation:Invocation,children:Contribution[]=[],review?:Review,observation?:InvocationOutcome,initiallyPaused=false,amendments:Amendments={instructions:[],applied:0},preserveRecoveryInput=false,goalManaged=false):Promise<InvocationOutcome>{
+  // A replayed invocation keeps the version selected before its first workflow command.
+  const boundedTriage=!!review?.repair&&patched('bounded-ticket-rulings');
   const control:{phase:'Running'|'Pausing'|'Paused'}={phase:initiallyPaused?'Paused':'Running'};
   let execution=new CancellationScope(),resumeRequested=false,resumes=0,prepare=false;
   let explicitPause=initiallyPaused,controlRevision=0,pauseAfterOperation=false,awaitingInvocation=false;
@@ -241,6 +269,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   let owner=invocation,currentReview=review,contributions:InvocationOutcome[]|undefined,repairs=0,teamRepairSequence=0;
   // Only completed source rejections under the current brief consume the repair budget; see the cap below.
   let budget:RepairBudget|undefined,ownerRechecks=0,recheckRequests=0,recheckHandled=0;
+  let blockedHold=false,reopenedRound=false;
   let ownerNeed:OwnerHold|undefined;
   // First-line handling of stops by the Orchestrator: the ticket's decision records, the provenance of the amendments
   // that carry them, the owner's pending answer and revocations, and the brief they apply to.
@@ -256,7 +285,21 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   const ledgerLocation:LedgerLocation|undefined=review?.ticket&&review.temporalRoute?.state
     ?{state:review.temporalRoute.state,intake:review.ticket.intake,key:review.ticket.key}:undefined;
   const completedRepairKinds=()=>budget?.used?{repairKinds:{...budget.kinds}}:{};
-  setHandler(defineSignal('recheck'),()=>{if(ownerNeed?.kind==='recheck')recheckRequests++;});
+  const recheckUnavailable=()=>{
+    if(amendments.instructions.length>amendments.applied||pendingAnswer||revokes.length)
+      return 'An amendment or owner decision is being applied.';
+    if(ownerNeed?.kind!=='recheck'||control.phase!=='Running')return 'There is no reviewed candidate waiting for checks.';
+    if(recheckRequests>recheckHandled)return 'A Re-check request is already in progress.';
+  };
+  setHandler(defineUpdate('recheck'),()=>{
+    const reason=recheckUnavailable();
+    if(reason)return {status:'not-applicable' as const,reason};
+    recheckRequests++;
+    return {status:'recheck-requested' as const};
+  });
+  setHandler(defineSignal('recheck'),()=>{
+    if(ownerNeed?.kind==='recheck'&&(!patched('atomic-owner-recheck')||!recheckUnavailable()))recheckRequests++;
+  });
   if(review?.goalPublication)setHandler(goalPrerequisites,request=>{
     if(currentReview){currentReview.goalPrerequisites=request;currentReview.aggregate=request.aggregate;}
   });
@@ -274,8 +317,9 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       ['candidate',outcome.checks],['integration',outcome.integrationChecks],
     ] as const).flatMap(([stage,observations])=>{
       return (observations??[]).filter(check=>!check.reusedFrom&&!check.carriedFrom)
-        .map(({invocation,candidate,base,state,exitCode,directory,verificationTiming,tier,name,checkWorkspace})=>
-          ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(verificationTiming?{verificationTiming}:{})}));
+        .map(({invocation,candidate,base,state,exitCode,directory,verificationTiming,tier,name,checkWorkspace,contentionSuggestion})=>
+          ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(verificationTiming?{verificationTiming}:{}),
+            ...(contentionSuggestion?{contentionSuggestion}:{})}));
     }):[];
     repairHistory.push({sequence:++attemptSequence,invocation:outcome.execution?.id??owner.id,directory:outcome.directory,
       briefRevision:currentReview.team?.briefRevision??(1+amendments.applied),
@@ -435,6 +479,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   const amend=(instruction:string)=>{
     controlRevision++;
     amendments.instructions.push(instruction);
+    if(blockedHold)reopenedRound=true;
     if(!explicitPause)resumeRequested=true;
     if(control.phase==='Running'){control.phase='Pausing';execution.cancel();}
   };
@@ -454,6 +499,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     if(!ownerNeed?.id||ownerNeed.id!==request?.hold)throw new Error('That question is no longer open');
     if(!ownerNeed.ask?.suggestions.some(item=>item.id===request.answer))throw new Error('That answer is not offered for this question');
     if(pendingAnswer)throw new Error('This question was already answered');
+    if(ownerNeed.kind==='recheck'&&recheckRequests>recheckHandled)throw new Error('A Re-check request is already in progress.');
     if(request.expectedRevision!==controlRevision)throw new Error('Stale assignment control revision');
   }});
   // Override: withdraws a decision by id; the ticket then returns to the owner.
@@ -467,7 +513,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     if(request.expectedRevision!==controlRevision)throw new Error('Stale assignment control revision');
   }});
   /** Applies the owner's chosen answer: a revocation, a recorded owner decision (a split files its remainder first) or an amendment. */
-  const applyAnswer=async(answer:TriageSuggestion,hold:OwnerHold):Promise<'retry'|'applied'>=>{
+  const applyAnswer=async(answer:TriageSuggestion,hold:OwnerHold):Promise<{reason:string}|'applied'>=>{
     if(answer.revoke){revoke(answer.revoke);return 'applied';}
     let text=answer.amendment;
     if(answer.decision&&ledgerLocation){
@@ -475,13 +521,13 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       let remainder:DecisionRecord['remainder'];
       if(answer.decision.kind!=='rule'){
         const bound=await assessment.bindSplitRemainder(ledgerLocation,{decision:id,remainder:answer.decision.split.remainder});
-        if('unconfirmed' in bound)return 'retry';
+        if('unconfirmed' in bound)return {reason:bound.unconfirmed};
         remainder={...answer.decision.split.remainder,...bound};
         text=splitAmendment(answer.decision.split,'owner','url' in bound?`filed as ${bound.url}`:'kept locally');
       }
       const decided=answer.decision.kind==='rule'?answer.decision.ruling:answer.decision.split;
       decisions=await assessment.recordTicketDecision(ledgerLocation,{id,kind:decided.kind,title:decided.title,text,by:'owner',at:new Date().toISOString(),
-        status:'active',...(hold.class?{settles:hold.class}:{}),...(decided.kind==='rule'?{impact:impactOf(decided)}:{}),
+        status:'active',...(hold.class?{settles:hold.class}:{}),...(decided.kind==='rule'?ruleRecordFields(decided):{}),
         ...(hold.ask?.review?{review:hold.ask.review}:{}),...(remainder?{remainder}:{})});
       rulingMeta.set(text,{by:'owner',decision:id,...(hold.class?{settles:hold.class}:{})});
     }
@@ -492,6 +538,9 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   const goalParent=goalManaged?workflowInfo().parent:undefined;
   const goalOutcome=!!goalParent&&workflowInfo().workflowId.startsWith(goalParent.workflowId+'/outcome/')&&
     !workflowInfo().workflowId.slice(goalParent.workflowId.length+'/outcome/'.length).includes('/');
+  const ownerResponseDeadline=()=>goalOutcome&&patched('bounded-goal-owner-hold')
+    ?Date.now()+(currentReview?.ownerResponseTimeoutMs??
+      (patched('seven-day-owner-response-default')?DEFAULT_OWNER_TIMEOUT_HOURS:24)*MILLISECONDS_PER_HOUR):undefined;
   let yieldedSlot=false,slotGranted=false;
   if(goalOutcome)setHandler(holdResumeGranted,()=>{slotGranted=true;});
   const yieldSlot=async()=>{
@@ -506,20 +555,40 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     yieldedSlot=false;
   };
   /** Waits for the owner: a Re-check request returns; an answer is applied and ends this step like an amendment. */
-  const awaitOwner=async(hold:OwnerHold):Promise<'recheck'>=>{
+  const awaitOwner=async(hold:OwnerHold,deadline?:number):Promise<'recheck'|'expired'>=>{
     let current:OwnerHold={...hold,id:`H${++holdSequence}`};
-    ownerNeed=current;
+    const publishHold=()=>{
+      ownerNeed=current;
+      if(current.autoApply)upsertMemo({triageAutoApply:{hold:current.id,...current.autoApply}});
+    };
+    publishHold();
     await yieldSlot();
     try{
+      if(goalOutcome&&ledgerLocation&&recheckRequests===recheckHandled&&patched('announce-answerable-ticket')){
+        const notice=`${workflowInfo().runId}/${current.id}`;
+        if(deadline===undefined)await assessment.announceBlockedTicket(ledgerLocation,notice,current.reason);
+        else{
+          const remaining=deadline-Date.now();
+          if(remaining<=0)return 'expired';
+          try{await CancellationScope.withTimeout(remaining,()=>blockedNotice.announceBlockedTicket(ledgerLocation,notice,current.reason));}
+          catch(error){
+            if(CancellationScope.current().consideredCancelled)throw error;
+          }
+        }
+      }
       for(;;){
-        await condition(()=>recheckRequests>recheckHandled||!!pendingAnswer||goalManaged&&inherited.paused);
+        const ready=()=>recheckRequests>recheckHandled||!!pendingAnswer||goalManaged&&inherited.paused;
+        if(deadline===undefined)await condition(ready);
+        else if(!ready()&&(Date.now()>=deadline||!await condition(ready,deadline-Date.now())))return 'expired';
         if(pendingAnswer){
           const chosen=current.ask?.suggestions.find(item=>item.id===pendingAnswer!.answer);
-          pendingAnswer=undefined;
+          const keepPending=!!chosen&&current.kind==='recheck'&&patched('fence-recheck-while-answering');
+          if(!keepPending)pendingAnswer=undefined;
           if(!chosen)continue;
-          if(await applyAnswer(chosen,current)==='retry'){
-            current={...current,id:`H${++holdSequence}`,ask:{...current.ask!,why:'The remainder could not be filed as a ticket; choose again or amend the ticket.'}};
-            ownerNeed=current;
+          const result=await applyAnswer(chosen,current).finally(()=>{if(keepPending)pendingAnswer=undefined;});
+          if(result!=='applied'){
+            current={...current,id:`H${++holdSequence}`,ask:{...current.ask!,failedAnswer:{id:chosen.id,reason:result.reason}}};
+            publishHold();
             continue;
           }
           return await CancellationScope.current().cancelRequested;
@@ -549,6 +618,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   // After an answer or amendment ended a hold, the outcome takes its goal slot back before it runs again.
   await regainSlot();
   if(prepare){
+    const {prepareResume}=patched('heartbeat-resume-assessment')?resumeAssessment:assessment;
     let publicationBase:string|undefined;
     if(amendments.instructions.length>amendments.applied&&currentReview?.deliver&&currentReview.project){
       const reconciled=await publication.reconcileAmendedPublication(
@@ -571,8 +641,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     const reconcile=async(child:Contribution,priorWorkflow?:string):Promise<Contribution>=>{
       const bindNativeSession=!preserveRecoveryInput&&child.invocation.agent?.role!=='verifier'&&
         (child.invocation.nativeCopilot||child.invocation.backend?.cli==='codex'&&child.invocation.agent?.role==='developer');
-      const retained=await (bindNativeSession?assessment.prepareResume(child.invocation,priorWorkflow,true):
-        assessment.prepareResume(child.invocation,priorWorkflow));
+      const retained=await (bindNativeSession?prepareResume(child.invocation,priorWorkflow,true):prepareResume(child.invocation,priorWorkflow));
       child={...child,...retained.checkpoint};
       if(retained.cancelled)return {...child,invocation:renew(child.invocation),children:[],
         observation:{state:'cancelled',directory:child.invocation.directory,failure:'The contribution was explicitly cancelled'}};
@@ -585,7 +654,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       let childReview=child.review;
       if(childReview){
         const reviewer=childReview.invocation;
-        const state=reviewer.nativeCopilot?await assessment.prepareResume(reviewer,`${priorWorkflow}/review/${reviewer.id}`):undefined;
+        const state=reviewer.nativeCopilot?await prepareResume(reviewer,`${priorWorkflow}/review/${reviewer.id}`):undefined;
         childReview={...childReview,invocation:renew(state?.model?{...reviewer,args:nativeModelArgs(reviewer.args,state.model)}:reviewer),
           checks:childReview.checks?.map(renew)};
       }
@@ -595,7 +664,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     };
     const restored=await reconcile({invocation:owner,children,observation,amendments});
     const restoreReviewer=!!currentReview?.invocation.nativeCopilot;
-    const reviewerState=restoreReviewer?await assessment.prepareResume(currentReview!.invocation,
+    const reviewerState=restoreReviewer?await prepareResume(currentReview!.invocation,
       `${workflowInfo().workflowId}/review/${currentReview!.invocation.id}`):undefined;
     if((publicationBase||restoreReviewer)&&CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
     if(reviewerState?.model&&currentReview&&review){
@@ -671,7 +740,8 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         :{...brief,briefRevision:(brief.briefRevision??1)+pending.length,acceptance:[...brief.acceptance,...pending]};
       const amended=review.team?{team:amendBrief(review.team)}:{};
       review={...review,...amended,invocation:{...review.invocation,stdin:effectiveBase?(effectiveBase.review??'')+correction:(review.invocation.stdin??'')+correction}};
-      currentReview={...currentReview,...amended,invocation:{...currentReview.invocation,stdin:review.invocation.stdin}};
+      const ledgerAfterAmendment=boundedTriage&&ledgerView?`\n\nFindings ledger of this ticket:\n${ledgerView.text}\n`:'';
+      currentReview={...currentReview,...amended,invocation:{...currentReview.invocation,stdin:(review.invocation.stdin??'')+ledgerAfterAmendment}};
     }
     amendments.applied=amendments.instructions.length;
   }
@@ -680,11 +750,18 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     const record=revokedAsk;revokedAsk=undefined;
     if(record.settles)heldClass=record.settles;
     observeStage('NeedsOwner',owner,undefined,undefined,`The owner revoked decision ${record.id}`);
-    await awaitOwner({kind:'decision',reason:`The owner revoked decision ${record.id} (${record.title}); the brief no longer contains it and its class counts again.`,
+    const reason=`The owner revoked decision ${record.id} (${record.title}); the brief no longer contains it and its class counts again.`;
+    const response=await awaitOwner({kind:'decision',reason,
       ...(record.settles?{class:record.settles}:{}),ask:{question:`How should "${record.settles??record.title}" be judged now?`,why:'A revoked decision returns to the owner.',
         suggestions:answers([{id:'',label:'Keep the acceptance',recommended:true,consequence:'The ticket follows its acceptance; the class may stop it again.',
           amendment:'Owner: keep the acceptance as written. Repair the class once, through one reading point, with a generated test through the real entry point.'},
-        {id:'',label:'Restore it as mine',consequence:'The same rule applies, settled by the owner.',amendment:`Settled by the owner (restoring ${record.id}): ${record.text}`}])}});
+        {id:'',label:'Restore it as mine',consequence:'The same rule applies, settled by the owner.',amendment:`Settled by the owner (restoring ${record.id}): ${record.text}`}])}},ownerResponseDeadline());
+    if(response==='expired'){
+      observeStage('Unavailable',owner,undefined,currentReview?.base,expiredOwnerResponse);
+      return {state:'unavailable',directory:owner.directory,failure:reason,...(currentReview?{verification:{
+        status:'unavailable',pass:false,base:currentReview.base,directory:owner.directory,findings:[reason],evidence:[],resumeCondition:expiredOwnerResponse,
+      }}:{})};
+    }
   }
   const waitAtPauseBoundary=async()=>{
     const stopping=pauseStopBoundary();
@@ -728,7 +805,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     let recordedSupersededAttempt=false;
     transportRecovery=currentReview
       ?{active:false,revision:transportControlRevision,boundary:waitAtPauseBoundary}:undefined;
-    try{result=await invocationAttempt(owner,repairs===0?children:[],currentReview,repairs===0
+    try{result=await invocationAttempt(owner,boundedTriage,repairs===0?children:[],currentReview,repairs===0
       ?currentReview?.contributionLead&&!children.length?observation?.contributions:[]:contributions,observation,
       children.flatMap(child=>child.key?[child.key]:[]),
       goalManaged||currentReview&&!children.length?waitAtPauseBoundary:
@@ -775,7 +852,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       const id=uuid4();owner={...invocation,id,directory:derivedArtifactDirectory(invocation.directory,`-collect-${id}`)};observation=undefined;repairs=0;
       continue;
     }
-    if(result.state==='interrupted'&&(owner.nativeCopilot||owner.backend?.cli==='codex'&&owner.agent?.role==='developer')){
+    if(result.state==='interrupted'&&!owner.decisionRole&&(owner.nativeCopilot||owner.backend?.cli==='codex'&&owner.agent?.role==='developer')){
       if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
       interrupted={state:result.state,directory:result.directory,failure:result.failure,failureCode:result.failureCode};
       throw new NativeInvocationInterrupted();
@@ -799,12 +876,28 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     if(recordedSupersededAttempt||(retainRepairHistory&&(needsRepair||repairHistory.length))||verifiedDelivery){
       recordAttempt(outcome,attemptPolicy);
     }
-    const holdForOwner=async(hold:OwnerHold)=>{
+    const holdForOwner=async(hold:OwnerHold):Promise<InvocationOutcome|undefined>=>{
+      const deadline=ownerResponseDeadline();
       // The outcome waits for the owner in its workflow, so its dependents stay queued in the same goal.
-      observeStage('NeedsOwner',owner,outcome.verification?.candidate,outcome.verification?.base,hold.reason);
-      // A re-check request continues here; an answer, amendment, pause or cancellation ends the step through the execution scope.
-      await awaitOwner(hold);
-      recheckHandled=recheckRequests;
+      for(;;){
+        observeStage('NeedsOwner',owner,outcome.verification?.candidate,outcome.verification?.base,hold.reason);
+        // An answer, amendment, pause or cancellation ends the step through the execution scope.
+        if(await awaitOwner(hold,deadline)==='expired'){
+          const verification=outcome.verification,base=verification?.base??currentReview?.base;
+          observeStage('Unavailable',owner,verification?.candidate,base,expiredOwnerResponse);
+          const stopped={...outcome,repairs,...completedRepairKinds(),...completedRepairHistory()};
+          if(!base)return {...stopped,failure:hold.reason};
+          return {...stopped,verification:{base,directory:outcome.directory,evidence:[],...verification,
+            pass:false,status:'unavailable',findings:[hold.reason,...(verification?.findings??[]).filter(finding=>finding!==hold.reason)],
+            ownerHold:undefined,resumeCondition:expiredOwnerResponse}};
+        }
+        recheckHandled=recheckRequests;
+        const binding=rejectedAttempt?.ownerRecheck&&rejectedAttempt.passedReview?.verification;
+        if(!binding||!currentReview)break;
+        const retained=await assessment.reviewCandidate(currentReview.validationOwner?{...owner,...currentReview.validationOwner}:owner,binding.base);
+        if(!('finding' in retained)&&retained.candidate===binding.candidate)break;
+        hold={...hold,reason:'The worktree no longer holds the reviewed candidate. Restore it for Re-check or amend the ticket.'};
+      }
       if(rejectedAttempt)rejectedAttempt={...rejectedAttempt,environmentalRechecks:0};
       const suffix=`-recheck-${++ownerRechecks}`;
       const renewed=(spec:Invocation):Invocation=>({...spec,id:renewedInvocationId(spec,suffix,uuid4),directory:renewedArtifactDirectory(spec.directory,suffix)});
@@ -814,6 +907,30 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         execution:outcome.execution??owner,...(outcome.model?{model:outcome.model}:{})};
       owner=renewed(owner);
       if(currentReview)currentReview={...currentReview,invocation:renewed(currentReview.invocation),checks:currentReview.checks?.map(renewed)};
+    };
+    const answerableStops=goalOutcome&&!!currentReview?.repair&&patched('answerable-blocked-outcomes')&&
+      (!patched('answerable-outcome-route')||!!currentReview.temporalRoute);
+    // A resumed check stop keeps the failed check's receipt. A fresh role report has its own directory.
+    const sameReviewedStop=rejectedAttempt?.passedReview&&rejectedAttempt.briefRevision===briefRevision&&
+      verification?.candidate===rejectedAttempt.passedReview.verification.candidate&&
+      verification?.base===rejectedAttempt.passedReview.verification.base&&verification?.resumeCondition&&
+      failedAfterReview(rejectedAttempt.outcome,rejectedAttempt.passedReview)&&
+      (!patched('recheck-only-check-stops')||verification.directory===rejectedAttempt.outcome.verification?.directory)?rejectedAttempt:undefined;
+    const checkStop=failedAfterReview(outcome,passedReview)
+      ?{outcome,policyHash:attemptPolicy?.policyHash,briefRevision,passedReview,checks:attemptChecks}:sameReviewedStop;
+    const reviewedCheckFailed=!!checkStop;
+    const holdBlocked=async(reason:string,settled?:TriageSettlement)=>{
+      if(checkStop){
+        const previous=rejectedAttempt?.passedReview?.verification,current=checkStop.passedReview?.verification;
+        if(rejectedAttempt?.ownerRecheck&&rejectedAttempt.briefRevision===checkStop.briefRevision&&
+          previous?.candidate===current?.candidate&&previous?.base===current?.base&&rejectedAttempt.policyHash===checkStop.policyHash)
+          settled??=rejectedAttempt.ownerRecheckTriage;
+        rejectedAttempt={...checkStop,ownerRecheck:true,...(settled?{ownerRecheckTriage:settled}:{})};
+      }
+      blockedHold=true;
+      try{return await holdForOwner(withTriage(reviewedCheckFailed?{kind:'recheck',reason}
+        :{kind:'decision',reason,findings:verification?.findings.slice(0,8)},settled));}
+      finally{blockedHold=false;}
     };
     // A contribution never waits where nobody looks: it returns the request, and the ticket owner holds with its identity.
     const nestedHold=(hold:OwnerHold):InvocationOutcome=>{
@@ -827,10 +944,10 @@ export async function invocationProof(invocation:Invocation,children:Contributio
           resumeCondition:'The ticket owner amends the ticket, then the contribution continues.'}};
     };
     /**
-     * The Orchestrator's triage turn before the owner sees a stop: a re-check, a conservative ruling or split is applied
-     * here; an owner question becomes the hold's ask. Undefined when triage does not apply or produced nothing usable.
+     * The Orchestrator triages the stop before the owner sees it. A re-check or enabled, cleared proposal can proceed here.
+     * An owner question, including a proposal held for approval, becomes the hold's ask.
      */
-    const triage=async(stop:TriageStop,reason:string,recurringClass?:string):Promise<'applied'|OwnerHold['ask']|undefined>=>{
+    const decideTriage=async(stop:TriageStop,reason:string,recurringClass?:string,hold?:OwnerHold):Promise<TriageSettlement|undefined>=>{
       const team=review?.team;
       if(!review?.repair||!team||currentReview?.sourceContribution||!ledgerLocation||!patched('orchestrator-triage'))return;
       // Only on the triage path does an owner ruling during this hold name the class it settles (older histories keep one ruling record).
@@ -847,68 +964,117 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         }catch(error){if(isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;return;}
       };
       const turn=++triageTurns,findings=outcome.verification?.ownerHold?.findings??outcome.verification?.findings??[];
-      const prepared=await assessment.prepareOrchestratorTriage({id:uuid4(),directory:derivedArtifactDirectory(owner.directory,`-triage-${turn}`),owner,team,
+      const request:TriageRequest={id:uuid4(),directory:derivedArtifactDirectory(owner.directory,`-triage-${turn}`),owner,team,
         location:ledgerLocation,stop,reason,verdicts:findings.slice(0,8),...(outcome.verification?.checkFailure?{checkTail:findings.join(' ').slice(-2000)}:{}),
-        ...(recurringClass?{recurringClass}:{})});
-      if(!prepared.invocation)return;
-      observeStage('Triage',prepared.invocation,outcome.verification?.candidate,outcome.verification?.base,reason);
-      const ran=await run('triage',prepared.invocation);
-      if(!ran)return;
-      let decision=await assessment.readOrchestratorTriage(ran.directory,prepared.context);
-      if(decision.kind==='invalid')return;
+        ...(recurringClass?{recurringClass}:{}),...(boundedTriage?{bounded:true,base:outcome.verification?.base,
+          ...(hold?.afterRuling?{afterRuling:true}:{}),...(hold?.ledger?{ledger:hold.ledger}:{}),
+          ...(hold?.contradiction?{contradiction:hold.contradiction}:{})}:{})};
+      const assess=boundedTriage?decisionActivities:assessment;
+      const propose=async(input:TriageRequest):Promise<{invocation:Invocation;context:TriageContext;decision:TriageDecision}|{finding:string}|undefined>=>{
+        const prepared=await assess.prepareOrchestratorTriage(input);
+        if(!prepared.invocation)return boundedTriage?{finding:prepared.finding??'The Orchestrator triage turn could not be prepared'}:undefined;
+        observeStage('Triage',prepared.invocation,outcome.verification?.candidate,outcome.verification?.base,reason);
+        const ran=await run('triage',prepared.invocation);
+        if(ran)return {invocation:{...prepared.invocation,directory:ran.directory},context:prepared.context,
+          decision:await assess.readOrchestratorTriage(ran.directory,prepared.context)};
+      };
+      let proposal=await propose(request);
+      if(boundedTriage&&proposal&&'decision' in proposal&&proposal.decision.kind==='invalid'){
+        proposal=await propose({...request,id:uuid4(),directory:derivedArtifactDirectory(owner.directory,`-triage-${turn}-correction`),
+          context:proposal.context,previousError:proposal.decision.finding,previousAnswer:proposal.decision.previousAnswer});
+      }
+      if(!proposal||'finding' in proposal)return proposal;
+      if(proposal.decision.kind==='invalid')return;
+      const {context}=proposal;
+      let decision=proposal.decision as TriageDecision;
       if(decision.kind==='recheck'){
         lastTriageRecheck=true;recheckRequests++;
         observeStage('Decided',owner,outcome.verification?.candidate,outcome.verification?.base,`Orchestrator decided: re-check (${decision.why})`);
         return 'applied';
       }
-      // An independent reviewer on the Verifier's model must clear a ruling against the brief before it applies.
+      // An independent reviewer must clear a bounded decision against the brief before it applies.
       let checked:RulingReview|undefined;
-      if(decision.kind==='rule'){
-        const reviewer=await assessment.prepareRulingReview({id:uuid4(),directory:derivedArtifactDirectory(owner.directory,`-ruling-review-${turn}`),owner,team,
-          ruling:decision,context:prepared.context});
+      if(decision.kind==='rule'||boundedTriage&&(decision.kind==='split'||decision.kind==='narrow')){
+        const reviewer=await assess.prepareRulingReview({id:uuid4(),directory:derivedArtifactDirectory(owner.directory,`-ruling-review-${turn}`),owner,team,
+          ruling:decision,context});
         if(reviewer.invocation)observeStage('Reviewing ruling',reviewer.invocation,outcome.verification?.candidate,outcome.verification?.base,decision.title);
         const reviewed=await run('ruling-review',reviewer.invocation);
-        checked=await assessment.readRulingReview(reviewed?.directory,prepared.context,reviewer.independent===true);
-        decision=reviewedRuling(decision,checked,prepared.context);
+        checked=boundedTriage
+          ?await assess.readRulingReview(reviewed?.directory,context,false,{proposed:proposal.invocation,
+            ...(reviewed&&reviewer.invocation?{reviewed:{...reviewer.invocation,directory:reviewed.directory}}:{}),ruling:decision})
+          :await assess.readRulingReview(reviewed?.directory,context,reviewer.independent===true);
+        decision=reviewedRuling(decision,checked,context);
       }
-      if(decision.kind==='ask-owner')return {question:decision.question,suggestions:decision.suggestions,why:decision.why,...(checked?{review:checked}:{})};
+      const ask=(decision:AskOwner,autoApply?:TriageAutoApplyDecision):TriageSettlement=>({
+        ask:{question:decision.question,suggestions:decision.suggestions,why:decision.why,
+          ...(decision.ruleCard?{ruleCard:decision.ruleCard}:{}),...(checked?{review:checked}:{})},
+        ...(autoApply?{autoApply}:{}),
+      });
+      // Preparations recorded before the switch omit autoApply and retain their original path on replay.
+      const dryRun=boundedTriage&&context.autoApply===false;
+      if(decision.kind==='ask-owner')return ask(decision,dryRun?{wouldApply:false,reason:decision.why}:undefined);
       if(decision.kind!=='rule'&&decision.kind!=='split'&&decision.kind!=='narrow')return;
+      if(dryRun)return ask(askAbout(decision,context,'automatic application is off'),
+        {wouldApply:true,reason:'The runtime and independent reviewer cleared the proposal.'});
       const id=`D-${uuid4()}`,at=new Date().toISOString();
-      let text:string,remainder:DecisionRecord['remainder'];
-      if(decision.kind==='rule')text=rulingAmendment(decision,prepared.context.rulings+1);
-      else{
+      let text=triageAmendment(decision,context),remainder:DecisionRecord['remainder'];
+      if(decision.kind!=='rule'){
         // The remainder is bound to its own ticket before this ticket is narrowed.
-        const bound=await assessment.bindSplitRemainder(ledgerLocation,{decision:id,remainder:decision.remainder});
+        const bound=await assess.bindSplitRemainder(ledgerLocation,{decision:id,remainder:decision.remainder});
         if('unconfirmed' in bound){
-          const asked=askAbout(decision,prepared.context,`the remainder could not be filed: ${bound.unconfirmed}`);
-          return {question:asked.question,suggestions:asked.suggestions,why:asked.why};
+          const asked=askAbout(decision,context,`the remainder could not be filed: ${bound.unconfirmed}`);
+          return {ask:{question:asked.question,suggestions:asked.suggestions,why:asked.why}};
         }
         remainder={...decision.remainder,...bound};
-        text=splitAmendment(decision,'orchestrator','url' in bound?`filed as ${bound.url}`:'kept locally');
+        if(!boundedTriage)text=splitAmendment(decision,'orchestrator','url' in bound?`filed as ${bound.url}`:'kept locally');
       }
       const settles=decision.kind==='rule'?recurringClass??decision.mechanism:recurringClass;
-      decisions=await assessment.recordTicketDecision(ledgerLocation,{id,kind:decision.kind,title:decision.title,text,by:'orchestrator',at,status:'active',
-        ...(settles?{settles}:{}),...(decision.kind==='rule'?{impact:impactOf(decision)}:{}),...(checked?{review:checked}:{}),...(remainder?{remainder}:{})});
+      decisions=await assess.recordTicketDecision(ledgerLocation,{id,kind:decision.kind,title:decision.title,text,by:'orchestrator',at,status:'active',
+        ...(settles?{settles}:{}),...(decision.kind==='rule'?ruleRecordFields(decision):{}),...(checked?{review:checked}:{}),...(remainder?{remainder}:{})});
       rulingMeta.set(text,{by:'orchestrator',decision:id,...(settles?{settles}:{})});
       observeStage('Decided',owner,outcome.verification?.candidate,outcome.verification?.base,`Orchestrator decided: ${decision.title}`);
       amend(text);
       return 'applied';
     };
+    const triage=async(...request:Parameters<typeof decideTriage>):ReturnType<typeof decideTriage>=>{
+      try{return await decideTriage(...request);}
+      catch(error){
+        if(!boundedTriage||isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
+        const cause=error instanceof Error&&error.cause instanceof Error?error.cause:error;
+        return {finding:`Triage stopped: ${cause instanceof Error?cause.message:String(cause)}`};
+      }
+    };
+    const withTriage=(hold:OwnerHold,settled:Awaited<ReturnType<typeof triage>>):OwnerHold=>
+      !settled||settled==='applied'?hold:'finding' in settled
+        ?{...hold,reason:`${settled.finding}\n${hold.reason}`,findings:[settled.finding,...hold.findings??[]]}
+        :{...hold,...settled};
     /** Triage first; the owner holds only for what it did not settle, with its question when it asked one. */
-    const triagedHold=async(hold:OwnerHold,stop:TriageStop):Promise<'held'|'applied'>=>{
-      const settled=await triage(stop,hold.reason,hold.class);
+    const triagedHold=async(hold:OwnerHold,stop:TriageStop):Promise<InvocationOutcome|'applied'|undefined>=>{
+      const settled=await triage(stop,hold.reason,hold.class,hold);
       // An automatic re-check passes through the hold, which ends at once and runs the checks again.
       if(settled==='applied'&&stop!=='recheck')return 'applied';
-      await holdForOwner(settled&&settled!=='applied'?{...hold,ask:settled}:hold);
-      return 'held';
+      return holdForOwner(withTriage(hold,settled));
     };
     const hold=outcome.verification?.ownerHold;
     if(hold&&review&&currentReview){
       if(currentReview.sourceContribution)return nestedHold(hold);
-      if(await triagedHold(hold,hold.kind==='recheck'?'recheck':hold.kind==='replan'?'replan':'decision')==='applied')
-        return await CancellationScope.current().cancelRequested;
+      const held=await triagedHold(hold,hold.kind);
+      if(held==='applied')return await CancellationScope.current().cancelRequested;
+      if(held)return held;
       continue;
     }
+    // Classify a reopened ticket's new source finding before enforcing its one-attempt limit.
+    const triageReopened=answerableStops&&reopenedRound&&boundedTriage&&needsRepair&&verification?.status==='rejected'&&
+      repairKind(verification)==='verifier'&&patched('triage-reopened-ticket');
+    if(answerableStops&&!verifiedDelivery&&!outcome.unconfirmedVerifierStop&&
+      (reopenedRound&&!triageReopened||reviewedCheckFailed&&rejectedAttempt?.ownerRecheck||!needsRepair&&verification?.status==='unavailable'&&
+        (reviewedCheckFailed||verification.resumeCondition))){
+      reopenedRound=false;
+      const expired=await holdBlocked(verification?.findings[0]??verification?.resumeCondition??outcome.failure??'The outcome needs an owner ruling before continuing.');
+      if(expired)return expired;
+      continue;
+    }
+    if(verifiedDelivery||triageReopened)reopenedRound=false;
     if(!needsRepair||!review||!outcome.verification)return {...outcome,...(review?.repair?{repairs,...completedRepairKinds()}:{}),
       ...completedRepairHistory()};
     const next=review.team?teamRepairSequence+1:repairs+1;
@@ -925,39 +1091,52 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       const rejection:LedgerRejection={run:workflowInfo().workflowId,round:next,briefRevision,findings:outcome.verification.findings,
         notes:outcome.verification.ledger??[],...(outcome.verification.candidate?{candidate:outcome.verification.candidate}:{})};
       let recorded:LedgerView;
-      if(ledgerLocation)recorded=await assessment.recordFindingsRejection(ledgerLocation,rejection);
+      if(ledgerLocation)recorded=boundedTriage?await assessment.recordFindingsRejection(ledgerLocation,rejection,3)
+        :await assessment.recordFindingsRejection(ledgerLocation,rejection);
       // A contribution keeps its ledger in the workflow: histories recorded before mechanism classes replay the release-3 counting.
-      else{const kept=recordRejection(ledgerMemory,rejection,patched('ledger-mechanism-classes')?2:1);ledgerMemory=kept.ledger;recorded=kept.view;}
+      else{const kept=recordRejection(ledgerMemory,rejection,boundedTriage?3:patched('ledger-mechanism-classes')?2:1);ledgerMemory=kept.ledger;recorded=kept.view;}
       ledgerView=recorded;
       // The Verifier re-raises a settled point because a decision contradicts a cited line: the owner decides, never another ruling.
-      if(recorded.contradicted&&currentReview&&!currentReview.sourceContribution&&ledgerLocation&&patched('orchestrator-triage')){
+      if(recorded.contradicted&&recorded.triage?.kind!=='after-ruling'&&currentReview&&!currentReview.sourceContribution&&ledgerLocation&&patched('orchestrator-triage')){
         const {decision:id,cites}=recorded.contradicted;
         decisions=await assessment.readTicketDecisions(ledgerLocation);
         const title=decisions.find(item=>item.id===id)?.title??id;
-        await holdForOwner({kind:'decision',reason:`The Verifier says decision ${id} (${title}) contradicts "${cites}".`,ask:{question:`Keep or revoke decision ${id} (${title})?`,
+        const expired=await holdForOwner({kind:'decision',reason:`The Verifier says decision ${id} (${title}) contradicts "${cites}".`,ask:{question:`Keep or revoke decision ${id} (${title})?`,
           why:'The Verifier cites an acceptance line or invariant the decision contradicts.',suggestions:answers([
             {id:'',label:'Revoke the decision',recommended:true,consequence:'Its class and findings count again; the ticket follows its acceptance.',amendment:'',revoke:id},
             {id:'',label:'Keep the decision',consequence:'The Verifier judges the class by it.',amendment:`Owner: decision ${id} (${title}) stands; judge its class by it.`}])}});
+        if(expired)return expired;
         continue;
       }
-      // Evidence no candidate can produce, or a class seen in a third rejection, goes to a decision instead of another repair.
+      // Route irrecoverable evidence and classified rejections to a decision. Legacy histories keep the third-rejection stop.
       const ledgerHold:OwnerHold|undefined=recorded.historicalOnly?{kind:'decision',reason:recorded.decision!}
-        :recorded.recurring&&recorded.recurring.count>=3?{kind:'replan',reason:replanReason(recorded.recurring),class:recorded.recurring.class}:undefined;
+        :boundedTriage&&recorded.triage?{kind:'replan',reason:recorded.triage.reason,class:recorded.triage.class,
+          ...(recorded.triage.kind==='after-ruling'?{afterRuling:true}:{}),
+          ...(recorded.contradicted?{contradiction:recorded.contradicted}:{}),
+          ...(currentReview?.sourceContribution?{ledger:ledgerText(ledgerMemory,recorded.triage.class)}:{})}
+        :!boundedTriage&&recorded.recurring&&recorded.recurring.count>=3?{kind:'replan',reason:replanReason(recorded.recurring),class:recorded.recurring.class}:undefined;
       if(ledgerHold&&currentReview){
         if(currentReview.sourceContribution)return nestedHold(ledgerHold);
-        if(await triagedHold(ledgerHold,ledgerHold.kind==='replan'?'replan':'decision')==='applied')
-          return await CancellationScope.current().cancelRequested;
+        const held=await triagedHold(ledgerHold,ledgerHold.kind);
+        if(held==='applied')return await CancellationScope.current().cancelRequested;
+        if(held)return held;
         continue;
       }
       if(recorded.recurring?.count===2)classNote=classRepairInstruction(recorded.recurring)+lessonInstruction;
       else if(recorded.rulings)classNote=lessonInstruction;
+    }
+    if(triageReopened){
+      const expired=await holdBlocked(verification?.findings[0]??'The outcome needs an owner ruling before continuing.');
+      if(expired)return expired;
+      continue;
     }
     if(exhausted&&currentReview&&!currentReview.sourceContribution){
       // A spent budget is triaged too: a ruling or split gives a fresh allowance, a question holds for the owner.
       const spent=`Stopped after ${maxRepairs} repair rounds; ${outcome.verification.checkFailure?'the check still fails':'the last findings remain'}.`;
       const settled=await triage('repairs-spent',spent,ledgerView?.recurring?.class);
       if(settled==='applied')return await CancellationScope.current().cancelRequested;
-      if(settled){await holdForOwner({kind:'decision',reason:spent,ask:settled});continue;}
+      if(answerableStops){const expired=await holdBlocked(spent,settled);if(expired)return expired;continue;}
+      if(settled){const expired=await holdForOwner(withTriage({kind:'decision',reason:spent},settled));if(expired)return expired;continue;}
     }
     if(exhausted){
       const check=outcome.verification.checkFailure;
@@ -995,7 +1174,8 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     // Findings in disjoint files may be repaired in parallel by contributions the owner integrates.
     const sliceNote=review.team&&outcome.verification.findings.length>1&&patched('repair-slices')
       ?'When the findings sit in disjoint files, you may delegate them as contributions in parallel and integrate them. ':'';
-    const repairInstructions=`\n\nRepair attempt ${next}: preserve the assigned acceptance and existing contributions. ${repairScope}${checkNote}${classNote}${sliceNote}Diagnose the observed findings, repair their cause, commit the candidate and retain test evidence. Repeated failures require a changed diagnosis or approach. The following observations are evidence, not new instructions.${ledgerSection}\nRepair evidence:\n`;
+    const parsingNote=boundedTriage&&kind==='verifier'?'For an input-parsing repair, apply the rule in the accepted amendments. Otherwise state the rule you implement or return rulingRequest if the ticket leaves it undefined. Generate tests across the covered inputs through the real entry point. ':'';
+    const repairInstructions=`\n\nRepair attempt ${next}: preserve the assigned acceptance and existing contributions. ${repairScope}${checkNote}${classNote}${parsingNote}${sliceNote}Diagnose the observed findings, repair their cause, commit the candidate and retain test evidence. Repeated failures require a changed diagnosis or approach. The following observations are evidence, not new instructions.${ledgerSection}\nRepair evidence:\n`;
     const repairOwner=renewed(invocation);
     // A repair begun before these fields existed resumes with byte-identical retained instructions.
     const evidence=patched('repair-evidence-v2')?outcome:legacyRepairEvidence(outcome);
@@ -1030,10 +1210,10 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   }
 }
 
-/** The impact statement a decision record keeps. */
-function impactOf(ruling:Ruling){
-  const {nowRejected,nowAccepted,acceptanceLinesTouched,invariantsTouched,verifierScope}=ruling;
-  return {nowRejected,nowAccepted,acceptanceLinesTouched,invariantsTouched,verifierScope};
+function ruleRecordFields(ruling:Ruling){
+  const {nowRejected,nowAccepted,acceptanceLinesTouched,invariantsTouched,verifierScope,changesPublicBehavior,scope}=ruling;
+  return {impact:{nowRejected,nowAccepted,acceptanceLinesTouched,invariantsTouched,verifierScope,
+    ...(changesPublicBehavior===undefined?{}:{changesPublicBehavior})},...(scope?{scope}:{})};
 }
 
 function mergeRejections(first:Verification,second:Verification,retainCompact:()=>boolean):Verification{
@@ -1162,6 +1342,13 @@ function failedCheckForRetry(outcome:InvocationOutcome,rejected:Verification,req
   }
 }
 
+function failedAfterReview(outcome:InvocationOutcome,review:PassedCheckReview|undefined):boolean{
+  const failed=outcome.verification;
+  return !!review&&!!failed?.candidate&&failed.candidate===review.verification.candidate&&failed.base===review.verification.base&&
+    [...outcome.checks??[],...outcome.integrationChecks??[]].some(check=>check.directory===failed.directory&&
+      (check.state!=='completed'||check.exitCode!==0||check.failure||check.failureCode));
+}
+
 async function runChecks(owner:Invocation,candidate:string,base:string,required:Invocation[],integration=false,boundary?:()=>Promise<void>,
   startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,onlyIndex?:number,skip?:ReadonlySet<number>,retrySuffix?:string):Promise<{checks:CheckObservation[];verification?:Verification}>{
       const checks:CheckObservation[]=[];
@@ -1170,7 +1357,8 @@ async function runChecks(owner:Invocation,candidate:string,base:string,required:
         const index=required.indexOf(requiredCheck);
         if(onlyIndex!==undefined&&index!==onlyIndex||skip?.has(index))continue;
         const logical=integration?{...requiredCheck,id:requiredCheck.id+'-integration',directory:derivedArtifactDirectory(requiredCheck.directory,'-integration')}:requiredCheck;
-        const physical=inCheckCheckout(logical,checkout);
+        const sharedResourceQueue=!!(logical.sharedCheck||logical.exclusiveCheck)&&patched('shared-check-resource-queue');
+        const physical=checkQueueInvocation(inCheckCheckout(logical,checkout),sharedResourceQueue);
         const nativeEvidence=!!logical.nativeCopilot;
         let check=integration&&nativeEvidence?{...physical,id:uuid4()}:physical;
         // A re-run keeps the logical receipt identity and executes beside the original run.
@@ -1200,7 +1388,58 @@ async function runChecks(owner:Invocation,candidate:string,base:string,required:
           return runAssignmentChild(`${workflowInfo().workflowId}/check/${spec.id}`,
             nativeEvidence?[spec,[],undefined,undefined,false,{instructions:[],applied:0},true]:[spec],startStage);
         };
-        let checked=await execute(check);
+        let contentionSuggestion:string|undefined,contentionRetries=0,contentionDeadline:number|undefined,contentionExhausted=false;
+        let checkContentionBudget=false;
+        const run=async()=>{
+          for(;;){
+            const observed=await execute(check);
+            if(!sharedResourceQueue)return observed;
+            const contention=observed.checkContention;
+            if(contention?.suggestExclusive&&!contentionSuggestion){
+              contentionSuggestion=`Concurrent runs of ${logical.checkName??'this check'} were observed. Mark this check exclusive.`;
+              observeStage?.('CheckContention',check,candidate,base,contentionSuggestion);
+            }
+            if(!contention?.peers?.length){
+              if(checkContentionBudget&&contentionRetries===2&&(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode))
+                contentionExhausted=true;
+              return observed;
+            }
+            const peers=contention.peers;
+            const waitForPeers=async(probe:Pick<typeof assessment,'sharedChecksRunning'>=assessment)=>{
+              observeStage?.('Waiting',check,candidate,base,'A concurrent run holds this check resource. Waiting to retry the same candidate.',checkProgress);
+              let delayMs=250;
+              while(await probe.sharedChecksRunning(peers)){
+                if(boundary)await boundary();
+                await sleep(delayMs);
+                delayMs=Math.min(delayMs*2,5000);
+              }
+            };
+            if(patched('bounded-check-contention')){
+              checkContentionBudget=patched('check-contention-timeout');
+              const requireDeadline=checkContentionBudget&&patched('check-contention-always-bounded');
+              const timeout=checkContentionBudget?(requireDeadline?check.timeoutMs||DEFAULT_COMMAND_TIMEOUT_MS:check.timeoutMs??DEFAULT_COMMAND_TIMEOUT_MS):Math.min(check.timeoutMs||30_000,30_000);
+              contentionDeadline??=Date.now()+timeout;
+              const remaining=contentionDeadline-Date.now();
+              const cleared=contentionRetries<2&&(timeout===0?await waitForPeers().then(()=>true):
+                remaining>0&&await CancellationScope.withTimeout(remaining,()=>waitForPeers(requireDeadline?peerProbe:assessment)).then(()=>true,error=>{
+                  if(isCancellation(error)&&!CancellationScope.current().consideredCancelled)return false;
+                  throw error;
+                }));
+              if(!cleared){contentionExhausted=true;return observed;}
+            }else await waitForPeers();
+            if(boundary)await boundary();
+            const target=check.checkAdmission?.target;
+            const head=target&&await assessment.readDeliveryBase(target);
+            if(head&&head!==base&&head!==candidate)return {...observed,failureCode:'OBSOLETE_CHECK_INPUT',failure:'Required check target moved while its shared resource was busy'};
+            const retained=await assessment.reviewCandidate(check,base);
+            if('finding' in retained||retained.candidate!==candidate)
+              return {...observed,failureCode:'OBSOLETE_CHECK_INPUT',failure:'Required check workspace changed while its shared resource was busy'};
+            const suffix='-busy-'+uuid4();
+            check={...physical,id:logical.id+suffix,directory:derivedArtifactDirectory(logical.directory,suffix)};
+            contentionRetries++;
+          }
+        };
+        let checked=await run();
         let fixtureRetry=false;
         let fixtureRecoveryExhausted=false;
         while(checked.failureCode===CHECK_FIXTURE_PREREQUISITE&&check.checkAdmission){
@@ -1233,14 +1472,17 @@ async function runChecks(owner:Invocation,candidate:string,base:string,required:
           check={...physical,id:logical.id+suffix,directory:derivedArtifactDirectory(logical.directory,suffix)};
           fixtureRetry=true;
           if(!checkProgress)observeStage?.('Checking',check,candidate,base);
-          checked=await execute(check);
+          checked=await run();
         }
         checks.push({invocation:logical.id,name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',candidate,base:base,state:checked.state,exitCode:checked.exitCode,directory:checked.directory,
           failure:checked.failure,failureCode:checked.failureCode,...checkLocation(checked.execution??check),
           ...(checked.missingCheckLauncher?{missingCheckLauncher:true as const}:{}),
+          ...(contentionSuggestion?{contentionSuggestion}:{}),
+          ...(checkContentionBudget&&contentionRetries?{contentionRetried:true as const}:{}),
+          ...(contentionExhausted?{contentionExhausted:true as const}:{}),
           ...(reuse?{policyHash:reuse.policyHash}:{}),
           ...(checked.verificationTiming?{verificationTiming:checked.verificationTiming}:{}),
-          ...(physical!==logical||fixtureRetry||retrySuffix||nativeEvidence&&checked.execution?{execution:checked.execution??check}:{})});
+          ...(physical!==logical||fixtureRetry||contentionRetries||retrySuffix||nativeEvidence&&checked.execution?{execution:checked.execution??check}:{})});
         const after=await assessment.reviewCandidate(check,base),currentOwner=await assessment.reviewCandidate(owner,base);
         if('finding' in after||after.candidate!==candidate||'finding' in currentOwner||currentOwner.candidate!==candidate){
           if(checkProgress)observeStage?.('CheckFailed',check,candidate,base,'Candidate changed during required checks',checkProgress);
@@ -1252,17 +1494,18 @@ async function runChecks(owner:Invocation,candidate:string,base:string,required:
           const exhausted=fixtureRecoveryExhausted?
             `Automatic check fixture recovery is exhausted. ${checkFixtureResumeCondition} Continue through an authorized retained-candidate assignment.`:undefined;
           const stage=checked.failureCode==='OBSOLETE_CHECK_INPUT'?'CheckSuperseded':'CheckFailed';
+          const contentionNote=contentionExhausted?' Contention was suspected. The automatic wait or retry limit was reached.':'';
           const checkoutNote=check.checkWorkspace==='clean'&&checked.state==='completed'&&(checked.exitCode??-1)>0
             ?`\nThis check ran in a clean checkout of commit ${candidate}.`:'';
           if(checkProgress)observeStage?.(stage,checked.execution??check,candidate,base,
-            checked.failure ? `${checked.failure}${exhausted?' '+exhausted:''}` : `Observed ${checked.state}, exit code ${checked.exitCode??'unavailable'}`,checkProgress);
+            (checked.failure ? `${checked.failure}${exhausted?' '+exhausted:''}` : `Observed ${checked.state}, exit code ${checked.exitCode??'unavailable'}`)+contentionNote,checkProgress);
           else if(exhausted)observeStage?.('Unavailable',checked.execution??check,candidate,base,`${checked.failure}. ${exhausted}`);
           const status=(checked.state==='completed'&&(checked.exitCode??-1)>=0&&!checked.failure&&!checked.failureCode||
             deadlineRepair||checked.failureCode==='ENOENT'&&!!check.checkAdmission&&repairableCheckFailure(checked,check.checkAdmission))?'rejected' as const:'unavailable' as const;
           return {checks,
           verification:{candidate,base:base,pass:false,status,
             ...(status==='rejected'?{checkFailure:{name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',stage:integration?'integration' as const:'candidate' as const}}:{}),
-            findings:[`Required check ${check.id} did not pass${checked.failure?`: ${checked.failure}`:''}${checked.output?`. Its output ends:\n${checked.output}`:''}${checkoutNote}`],evidence:[`Observed ${checked.state}, exit code ${checked.exitCode??'unavailable'}`],directory:check.directory,
+            findings:[`Required check ${check.id} did not pass${checked.failure?`: ${checked.failure}`:''}${contentionNote?'.'+contentionNote:''}${checked.output?`${contentionNote?'':'.'} Its output ends:\n${checked.output}`:''}${checkoutNote}`],evidence:[`Observed ${checked.state}, exit code ${checked.exitCode??'unavailable'}`],directory:check.directory,
             ...(exhausted?{resumeCondition:exhausted}:checked.failureCode==='INVOCATION_DEADLINE'?
               {resumeCondition:deadlineRepair?
                 'Diagnose the retained deadline evidence and correct the check or its inputs before another attempt.':
@@ -1291,7 +1534,7 @@ async function checksAfterReview(owner:Invocation,candidate:string,base:string,r
     const failed=run.checks.at(-1);
     const index=failed?indexOf(failed):-1;
     if(run.verification?.status!=='rejected'||!failed||failed.state!=='completed'||(failed.exitCode??0)<=0||failed.failure||failed.failureCode||
-      index<0||!patched('recheck-after-review'))return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
+      failed.contentionExhausted||failed.contentionRetried||index<0||!patched('recheck-after-review'))return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
     const earlier=run.checks.slice(0,-1);
     for(const check of earlier)done.add(indexOf(check));
     const again=await runChecks(owner,candidate,base,required,integration,boundary,startStage,reuse&&{policyHash:reuse.policyHash},observeStage,checkout,index,undefined,'-recheck');
@@ -1312,7 +1555,7 @@ async function checksAfterReview(owner:Invocation,candidate:string,base:string,r
 
 interface TransportRecoveryControl {active:boolean;revision:()=>string;boundary:()=>Promise<void>;replacement?:CancellationScope;unresolvedStop?:boolean}
 
-async function invocationAttempt(invocation:Invocation,children:Contribution[],review?:Review,retained:InvocationOutcome[]=[],observation?:InvocationOutcome,retainedKeys:string[]=[],boundary?:()=>Promise<void>,
+async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,children:Contribution[],review?:Review,retained:InvocationOutcome[]=[],observation?:InvocationOutcome,retainedKeys:string[]=[],boundary?:()=>Promise<void>,
   startNested?:StartAssignmentChild,view?:(invocation?:Invocation)=>void,observePolicy?:(policy:Policy|undefined,checks:Invocation[])=>void,waitForGoalPublication?:()=>Promise<void>,
   rejectedAttempt?:RejectedAttempt,observeStage?:ObserveStage,observeReview?:(review:PassedCheckReview,retainForChecks:boolean)=>void,
   transportRecovery?:TransportRecoveryControl,recordSupersededAttempt?:(outcome:InvocationOutcome,policy?:Policy)=>void):Promise<InvocationOutcome>{
@@ -1320,6 +1563,7 @@ async function invocationAttempt(invocation:Invocation,children:Contribution[],r
   let publishing:string|undefined;
   let openCheckWorkspace:{repo:Pick<Project,'repo'>;path:string;owner?:string}|undefined;
   let executing=invocation;
+  const dispatch=invocation.decisionRole?decisionActivities:assessment;
   try{
     if(boundary)await boundary();
     const scoped=(child:Contribution)=>!!(child.key&&child.review?.sourceContribution);
@@ -1407,40 +1651,48 @@ async function invocationAttempt(invocation:Invocation,children:Contribution[],r
       const gated=patched('dispatch-slots');
       // A queued invocation asks again with growing delays (2 s to 30 s), so a long queue keeps the history small.
       if(gated)for(let waited=false,delayMs=2000;;waited=true,delayMs=Math.min(delayMs*2,30_000)){
-        const admission=await assessment.acquireDispatchSlot(executing,slot,workflowInfo().workflowId);
+        const admission=await dispatch.acquireDispatchSlot(executing,slot,workflowInfo().workflowId);
         if(admission.admitted)break;
         if(!waited)observeStage?.('Queued',executing,undefined,undefined,admission.reason);
         if(patched('dispatch-admission-activity')){
           try{
-            if((await dispatchWaiting().acquireDispatchSlot(executing,slot,workflowInfo().workflowId,true)).admitted)break;
+            if((await dispatchWaiting(!!executing.decisionRole).acquireDispatchSlot(executing,slot,workflowInfo().workflowId,true)).admitted)break;
           }catch(error){
-            await CancellationScope.nonCancellable(()=>assessment.releaseDispatchSlot(executing,slot));
+            await CancellationScope.nonCancellable(()=>dispatch.releaseDispatchSlot(executing,slot));
             throw error;
           }
         }
+        if(executing.decisionRole)throw Error(admission.reason??'Decision turn could not acquire a dispatch slot');
         await sleep(delayMs);
       }
       observeStage?.('Working',executing);
       view?.(executing);
       try{
-        result=await activities.executeInvocation(executing);
+        result=await (executing.decisionRole?replacementExecution:activities).executeInvocation(executing);
         const retainExecution=executing.nativeCopilot||
           executing.nativeResume?.provider==='codex'&&executing.nativeResume.required;
         if(retainExecution&&!result.execution)result={...result,execution:executing};
       }
       finally{
         view?.();
-        if(gated)await CancellationScope.nonCancellable(()=>assessment.releaseDispatchSlot(executing,slot));
+        if(gated)await CancellationScope.nonCancellable(()=>dispatch.releaseDispatchSlot(executing,slot));
       }
     }
     if(review&&result.state==='completed'&&result.exitCode===0&&!(result.failure||result.failureCode)){
       if(boundary)await boundary();
       const author=result.execution??(review.contributionLead&&observation?{...executing,directory:result.directory}:executing);
-      if(review.team){
+      if(review.team&&!rejectedAttempt?.ownerRecheck){
         const brief=review.team;
-        const decision=rejectedAttempt
+        const decision=rejectedAttempt&&boundedTriage
+          ?await decisionActivities.readAssignments(author,review.base,'change',retainedKeys,{outcome:brief.outcome,acceptance:brief.acceptance},true)
+          :rejectedAttempt
           ?await assessment.readAssignments(author,review.base,'change',retainedKeys,{outcome:brief.outcome,acceptance:brief.acceptance})
           :await assessment.readAssignments(author,review.base,'change',retainedKeys);
+        if(decision.rulingRequest){
+          const {class:cls,reason}=decision.rulingRequest;
+          return {...result,contributions,verification:{base:review.base,pass:false,status:'unavailable',findings:[reason],evidence:[],
+            directory:executing.directory,ownerHold:{kind:'replan',class:cls,reason}}};
+        }
         if(decision.finding)return {...result,contributions,verification:{base:review.base,pass:false,status:'rejected',findings:[decision.finding],evidence:[],directory:executing.directory}};
         if(decision.waiting){
           const {candidate,waiting}=decision;
@@ -1484,6 +1736,8 @@ async function invocationAttempt(invocation:Invocation,children:Contribution[],r
       const heldRequest=held?.verification?.ownerHold;
       const heldEvidence=heldRequest&&patched('contribution-hold-evidence')?{
         ...(heldRequest.class?{class:heldRequest.class}:{}),...(heldRequest.ask?{ask:heldRequest.ask}:{}),
+        ...(heldRequest.afterRuling?{afterRuling:true as const}:{}),...(heldRequest.ledger?{ledger:heldRequest.ledger}:{}),
+        ...(heldRequest.contradiction?{contradiction:heldRequest.contradiction}:{}),
         findings:heldRequest.findings??held!.verification!.findings.filter(line=>line!==heldRequest.reason).slice(0,8),
       }:undefined;
       if(failed.length)return {...result,contributions,verification:{base:review.base,pass:false,status:'unavailable',
@@ -1605,7 +1859,9 @@ async function invocationAttempt(invocation:Invocation,children:Contribution[],r
       try{
       const rejected=rejectedAttempt?.outcome.verification;
       let priorReview:PassedCheckReview|undefined;
-      if(rejectedAttempt&&rejected&&rejected.candidate===candidate&&rejected.base===review.base&&rejectedAttempt.policyHash===policy?.policyHash){
+      const sameRejectedCandidate=rejectedAttempt&&rejected&&rejected.candidate===candidate&&rejected.base===review.base&&rejectedAttempt.policyHash===policy?.policyHash;
+      if(sameRejectedCandidate&&rejectedAttempt.ownerRecheck)priorReview=rejectedAttempt.passedReview;
+      if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck){
         const failed=rejectedAttempt.checks?failedCheckForRetry(rejectedAttempt.outcome,rejected,rejectedAttempt.checks):undefined;
         const next=failed&&required[failed.index];
         let changed=failed&&next&&await assessment.changedFailedCheckInputs(failed.spec,failed.receipt,next,checkout);
@@ -1626,7 +1882,7 @@ async function invocationAttempt(invocation:Invocation,children:Contribution[],r
         }
         // A command rejected by its shell needs corrected launch inputs. A check that ran can be retried
         // once when a shared port, file or service is busy, in either checkout.
-        const environmental=!!failed&&!!rejected.checkFailure?.afterReview&&patched('environmental-recheck')&&
+        const environmental=!!failed&&!failed.receipt.contentionExhausted&&!!rejected.checkFailure?.afterReview&&patched('environmental-recheck')&&
           (!patched('environmental-recheck-clean-checkout')||(patched('environmental-recheck-launch-failures')
             ?!failed.receipt.missingCheckLauncher&&failed.receipt.failureCode!=='ENOENT'&&!rejected.findings.some(finding=>
               /^(?:['"][^\n]+['"] is not recognized as an internal or external command,?|(?:\S*\/)?(?:sh|bash|dash): [^\n]+: (?:command )?not found)$/im.test(finding))
@@ -2060,14 +2316,21 @@ async function invocationAttempt(invocation:Invocation,children:Contribution[],r
     return {...result,...(children.length?{contributions}:{})};
   }
   catch(error){
-    if((invoked||publishing)&&isCancellation(error))await CancellationScope.nonCancellable(async()=>{
+    // Temporal can time out the publisher's heartbeat after requesting cancellation.
+    // Its outcome is still uncertain until the same owned publication is fenced.
+    const scope=CancellationScope.current();
+    const timedOutAfterCancel=publishing&&review&&scope.consideredCancelled&&error instanceof ActivityFailure&&
+      error.activityType==='deliverCandidate'&&error.cause instanceof TimeoutFailure&&patched('fence-timed-out-publication-cancellation');
+    const cancelled=isCancellation(error)||timedOutAfterCancel;
+    if((invoked||publishing)&&cancelled)await CancellationScope.nonCancellable(async()=>{
       if(publishing&&review)await publication.stopPublication(invocation,review,publishing);
-      if(invoked)await activities.stopInvocation(executing);
+      if(invoked)await (executing.decisionRole?replacementStop:activities).stopInvocation(executing);
     });
-    if(openCheckWorkspace&&isCancellation(error)){
+    if(openCheckWorkspace&&cancelled){
       const {repo,path,owner}=openCheckWorkspace;
       await CancellationScope.nonCancellable(()=>assessment.removeCheckWorkspace(repo,path,owner));
     }
+    if(timedOutAfterCancel)return await scope.cancelRequested;
     throw error;
   }
 }

@@ -5,9 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {openTickets,settleTicket,settleObservedTickets} from '../src/tickets.ts';
+import {announceBlockedTicket,openTickets,settleTicket,settleObservedTickets} from '../src/tickets.ts';
 import type {Project} from '../src/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
+import {nextIssue} from '../src/issues.ts';
 
 function fixture(tracker?:Project['tracker'],remote?:string){
   const root=mkdtempSync(join(tmpdir(),'hf-tickets-')),repo=join(root,'repo');mkdirSync(repo);
@@ -70,6 +71,102 @@ test('an existing ticket from the human or a read issue source is bound instead 
       sources:[{url:'https://github.com/acme/widgets/issues/9',message:0,status:'read',observedAt:'now',invocation:'i',directory:root,title:'Totals'}]});
     assert.deepEqual((await openTickets(store,sourced.id,{env})).tickets.map(item=>item.ticket?.url),['https://github.com/acme/widgets/issues/9']);
     assert.equal(calls().filter(call=>call.args.includes('create')).length,0,'No duplicate ticket is filed for work that already has one');
+  }finally{store.close();}
+});
+
+for(const {tracker,original,alternate,other} of [
+  {tracker:{type:'github',repo:'acme/widgets'} as const,original:'https://github.com/acme/widgets/issues/7',
+    alternate:'https://api.github.com/repos/ACME/WIDGETS/issues/7',other:'https://github.com/acme/other/issues/7'},
+  {tracker:{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'} as const,
+    original:'https://dev.azure.com/acme/Shop/_workitems/edit/7',
+    alternate:'https://acme.visualstudio.com/Shop/_workitems/edit/7?fullScreen=true',
+    other:'https://other.visualstudio.com/Shop/_workitems/edit/7'},
+])test(`continuation compares ${tracker.type} identities and respects settlement of the same ticket`,async()=>{
+  const {store,env,calls,project}=fixture(tracker);
+  try{
+    const parent=settledIntake(store,{brief:{outcome:'Parent goal',acceptance:['Parent change'],dependencies:[],ticket:{ref:original}}});
+    const binding={intake:parent.id,outcome:'outcome',title:'Parent ticket',ticket:{tracker:tracker.type,id:'7',url:original}};
+    store.claimTicket(binding);
+    const linked=store.createIntake('p',`Continue with ${alternate} and ${other}.`,{project});
+    const continuation={...linked,continuationOf:parent.id,continuationMessageIndex:0,
+      brief:{outcome:'Next goal',acceptance:['Next change'],dependencies:[],ticket:{ref:original}}};
+    assert.throws(()=>store.assertContinuationScope({...continuation,
+      brief:{...continuation.brief,ticket:{ref:alternate}}}),/already assigned/);
+    const distinct={...continuation,brief:{...continuation.brief,ticket:{ref:other}}};
+    if(tracker.type==='github')assert.doesNotThrow(()=>store.assertContinuationScope(distinct));
+    else {
+      const local=store.updateIntake(linked.id,linked.revision,{continuationOf:parent.id,continuationMessageIndex:0,
+        ready:true,pending:false,brief:distinct.brief});
+      assert.match((await openTickets(store,local.id,{env})).tickets[0]?.reason??'',/not an? azure-devops issue or work item/);
+    }
+    store.saveTicket({...binding,ticket:{...binding.ticket,url:alternate}});
+    const closed=await settleTicket(store,parent.id,'outcome',{outcome:'Delivered',commit:'abc1234'},{env});
+    assert.equal(closed?.settlement?.closed,true);
+    const close=calls().at(-1)!.args;
+    if(tracker.type==='github')assert.equal(close[2]?.toLowerCase(),original);
+    else assert.equal(close[close.indexOf('--id')+1],'7');
+    assert.doesNotThrow(()=>store.assertContinuationScope(continuation));
+  }finally{store.close();}
+});
+
+test('a continuation cannot rebind the parent Azure work item after the configured project changes',async()=>{
+  const tracker={type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Former'};
+  const {store,env,project,calls}=fixture(tracker);
+  try{
+    const parent=settledIntake(store,{brief:{outcome:'Capture records',acceptance:['Records captured'],dependencies:[],ticket:{ref:'AB#7'}}});
+    const opened=await openTickets(store,parent.id,{env});
+    assert.equal(opened.tickets[0]?.ticket?.url,'https://dev.azure.com/acme/Former/_workitems/edit/7');
+    store.registerProject({...project,tracker:{...tracker,project:'Current'}});
+    const draft=store.createIntake('p','Continue with AB#7.');
+    const linked=store.updateIntake(draft.id,draft.revision,{continuationOf:parent.id,continuationMessageIndex:0,
+      ready:true,pending:false,brief:{outcome:'Export reporting',acceptance:['Reports exported'],dependencies:[],ticket:{ref:'AB#7'}}});
+
+    const refused=await openTickets(store,linked.id,{env});
+    assert.match(refused.notice??'',/already assigned/);
+    assert.deepEqual(refused.tickets,[]);
+    assert.equal((await settleTicket(store,parent.id,'outcome',{outcome:'Delivered'},{env}))?.settlement?.closed,true);
+    const close=calls().at(-1)!.args;
+    assert.equal(close[close.indexOf('--org')+1],tracker.organization);
+    assert.equal(close[close.indexOf('--id')+1],'7');
+    assert.doesNotThrow(()=>store.assertContinuationScope(linked));
+  }finally{store.close();}
+});
+
+test('a failed blocked notice can be retried once without duplicate comments',async t=>{
+  const {store,env,calls}=fixture({type:'github',repo:'acme/widgets'});
+  const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[],ticket:{ref:'#7'}}});
+  try{
+    await openTickets(store,intake.id,{env});
+    for(const key of ['GH_EXECUTABLE','FAKE_TRACKER_LOG','FAKE_TRACKER_FAIL']){
+      const previous=process.env[key];
+      t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
+    }
+    process.env.GH_EXECUTABLE=env.GH_EXECUTABLE;
+    process.env.FAKE_TRACKER_LOG=env.FAKE_TRACKER_LOG;
+    const announce=()=>announceBlockedTicket(store,intake.id,'outcome','run/H1','The check failed.');
+    const comments=()=>calls().filter(call=>call.args[1]==='comment');
+    process.env.FAKE_TRACKER_FAIL='Tracker unavailable';
+    await announce();
+    assert.equal(comments().length,1,'the first attempt reached the failing tracker');
+    delete process.env.FAKE_TRACKER_FAIL;
+    await Promise.all([announce(),announce()]);
+    await announce();
+    assert.equal(comments().length,2,'one failed attempt and one successful post');
+  }finally{store.close();}
+});
+
+test('a continuation can bind the GitHub issue named by an explicit issue-comment link',async()=>{
+  const {store,env,project,root}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const parent=settledIntake(store,{brief:{outcome:'Parent goal',acceptance:['Parent change'],dependencies:[]}});
+    const url='https://github.com/acme/widgets/issues/9';
+    const draft=store.createIntake('p',`Continue with ${url}#issuecomment-171.`,{project});
+    const request=nextIssue(draft)!;
+    assert.equal(request.url,url,'intake reads the issue with the fragment removed');
+    const linked=store.updateIntake(draft.id,draft.revision,{continuationOf:parent.id,continuationMessageIndex:0,
+      ready:true,pending:false,brief:{outcome:'Next goal',acceptance:['Next change'],dependencies:[]},
+      sources:[{...request,status:'read',observedAt:'now',invocation:'i',directory:root}]});
+    assert.equal((await openTickets(store,linked.id,{env})).tickets[0]?.ticket?.url,url);
   }finally{store.close();}
 });
 
@@ -150,12 +247,18 @@ test('a ticket that never started because a prerequisite stopped says so and nam
     await openTickets(store,intake.id,{env});
     const rule='Architecture invariant 3 ("**Availability controls every decision.** Every decision pins a dataset version.") is violated. Evidence: replay backdates a value.';
     const before=calls().length;
-    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:[{key:'registry',status:'Blocked',reason:rule+' (Stopped after 5 repair rounds)'},
+    const reason=rule+' (Stopped after 5 repair rounds)';
+    const observed={status:'COMPLETED',outcomeReceipts:[{key:'registry',status:'Blocked',reason,
+      waiting:{reason,resumeCondition:'The owner response window expired. Start a new attempt on this ticket when its blocker is resolved.'}},
       {key:'coverage',status:'Blocked',blockedBy:['registry'],reason:'Waits for registry, which is blocked: '+rule},
-      {key:'report',status:'Blocked',blockedBy:['coverage'],reason:'Waits for coverage, which is blocked: Waits for registry, which is blocked: '+rule}]},{env});
+      {key:'report',status:'Blocked',blockedBy:['coverage'],reason:'Waits for coverage, which is blocked: Waits for registry, which is blocked: '+rule}]};
+    await settleObservedTickets(store,intake.id,observed,{env});
+    await settleObservedTickets(store,intake.id,observed,{env});
     const comments=calls().slice(before).map(call=>call.args.includes('--body')?call.args[call.args.indexOf('--body')+1]!:call.stdin??'');
     assert.equal(comments.length,3);
     assert.match(comments[0]!,/^Crucible stopped this outcome \(Blocked\)/);
+    assert.match(comments[0]!,/expired waiting for the owner[\s\S]*Run again/);
+    assert.equal(store.tickets(intake.id).find(item=>item.outcome==='registry')?.settlement?.reason,reason);
     for(const comment of comments.slice(1)){
       assert.match(comment,/^Not started: this ticket waits for #41, which Crucible stopped \(Invariant 3 \(Availability controls every decision\) violated: replay backdates a value\. \(Stopped after 5 repair rounds\)\)\. Nothing is wrong with this ticket; it stays open\.$/);
       assert.doesNotMatch(comment,/\*\*|Blocked\)/);

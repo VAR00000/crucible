@@ -14,6 +14,7 @@ import { prepareProject, repositoryOrchestrator, repositoryState, rememberState 
 import {watchWorker} from './worker-watch.ts';
 import {openWorkerView} from './herdr-view.ts';
 import {failedTurn,intakeReplyText,writeIntakeReply} from './intake-output.ts';
+import {openIntakeQuestion} from './intake-workflow.ts';
 import {nativeChat} from './native-frontend.ts';
 import {nativeChildEnvironment} from './native-launch-environment.ts';
 import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendBinding,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './backend-config.ts';
@@ -51,7 +52,7 @@ let startupConfiguration:BackendConfiguration|undefined;
 const startupCommand=args[0]??'chat';
 const nativeMode=!plain&&(nativeRequested||!!(process.stdin.isTTY&&process.stdout.isTTY));
 const temporalIntakeCommand = args[1] === '--intake' &&
-  ['run', 'status', 'pause', 'resume', 'amend', 'cancel'].includes(startupCommand);
+  ['run', 'status', 'pause', 'resume', 'amend', 'recheck', 'cancel'].includes(startupCommand);
 try{
   if(startupCommand==='config'||startupCommand==='init'){
     const warning=windowsLongPathWarning();
@@ -253,11 +254,12 @@ try {
       throw new Error(`Continue this conversation with its project file ${previous.projectConfigFile}`);
     ensureTemporalRoute(store, project);
     {
-      if (previous && (!store.temporalRouteForIntake(previous.id) || previous.native || previous.job ||
-          previous.jobs?.length || previous.temporalAdmission || previous.invocation)) {
-        throw new Error('File-based Temporal planning needs an unassigned console intake on the selected route');
+      const continuing=previous?.temporalAdmission?.runId&&!!openIntakeQuestion(previous);
+      if (previous && (!store.temporalRouteForIntake(previous.id) || !continuing && (previous.native || previous.job ||
+          previous.jobs?.length || previous.temporalAdmission || previous.invocation))) {
+        throw new Error(`Start separate work with crucible intake "${args[1]}" "${args[2]}"${stateOption>=0?` --state "${state}"`:''}. To change an assigned outcome, use crucible amend --intake ${previous.id} <revision> <request-id> <message.txt> <outcome>.`);
       }
-      if (previous?.pending && (previous.messages.at(-1)?.role !== 'user' || previous.messages.at(-1)?.content !== message)) {
+      if (!continuing && previous?.pending && (previous.messages.at(-1)?.role !== 'user' || previous.messages.at(-1)?.content !== message)) {
         throw new Error('Wait for the current intake turn before replying');
       }
       // A pending turn, or one without a qualified selection, keeps its captured permissions unless a flag explicitly asks for a change.
@@ -276,6 +278,8 @@ try {
       let intake = previous;
       if (!intake) {
         intake = store.createIntake(project.id, message, { backend: backend ?? null, project });
+      } else if (continuing) {
+        intake = store.continueIntakePlanning(intake.id,intake.revision,message,project,backend??null);
       } else if (!intake.pending) {
         intake = store.requestIntakeMessage(intake.id, message, { revision: intake.revision, backend: backend ?? null, project });
       } else if (!intake.temporalProject || (intake.temporalBackend === undefined && !intake.temporalTurnInvocation)) {
@@ -285,9 +289,12 @@ try {
           ...(!intake.temporalTurnInvocation ? { temporalBackend: backend ?? null } : {}),
         });
       }
-      console.error(`Planning turn retained as intake ${intake.id}.`);
-      const { processTemporalConsoleTurn } = await import('./temporal-delegation.ts');
-      const result = await processTemporalConsoleTurn(store, state, intake.id, new AbortController().signal);
+      let result = intake;
+      if(!intake.temporalAdmission){
+        console.error(`Planning turn retained as intake ${intake.id}.`);
+        const {processTemporalConsoleTurn}=await import('./temporal-delegation.ts');
+        result=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
+      }
       const { temporalTurnInvocation: _invocation, ...visible } = result;
       const stateSuffix = stateOption >= 0 ? ` --state "${state}"` : '';
       // Text for the human at the terminal; --json returns the complete document on stdout instead.
@@ -307,6 +314,11 @@ try {
         const { delegateSelectedTemporalIntake } = await import('./temporal-delegation.ts');
         const receipt = await delegateSelectedTemporalIntake(store, state, result.id, result.revision, yoloFlag);
         printReply({ ...visible, started: receipt, next: `crucible status --intake ${result.id}${stateSuffix}` });
+      } else if(result.temporalAdmission){
+        const {temporalConversationStatus}=await import('./temporal-assignment-status.ts');
+        const status=await temporalConversationStatus(store,result.id,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233');
+        printReply({...visible,started:status&&'tickets' in status?{tickets:status.tickets}:{},status,
+          next:`crucible status --intake ${result.id}${stateSuffix}`});
       } else {
         const next = result.ready ? `crucible delegate ${result.id} ${result.revision}${stateSuffix}`
           : `crucible intake <project.json> <reply.txt> ${result.id}${stateSuffix}`;
@@ -332,7 +344,7 @@ try {
     const intake = args[2];
     if (!intake) throw new Error('Factory needs an intake ID after --intake');
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
-    const { historyUnavailable, inspectTemporalIntake, missingHistory, requestTemporalControl } = await import('./temporal-assignment-status.ts');
+    const { historyUnavailable, inspectTemporalIntake, missingHistory, requestTemporalControl, requestTemporalRecheck } = await import('./temporal-assignment-status.ts');
     if (command === 'run') {
       const { restoreTemporalWorker } = await import('./temporal-delegation.ts');
       if (!await restoreTemporalWorker(store, state, intake)) {
@@ -348,6 +360,15 @@ try {
       console.log(JSON.stringify(status, null, 2));
     } else if (command === 'cancel') {
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, { kind: 'cancel', outcome: args[3] }), null, 2));
+    } else if(command==='recheck'){
+      const outcome=args[3];
+      if(!outcome)throw Error('Usage: crucible recheck --intake <intake-id> <outcome>');
+      const result=await requestTemporalRecheck(store,intake,address,outcome);
+      console.log(JSON.stringify({...result,intake,outcome},null,2));
+      if(result.status==='not-applicable'){
+        console.error(result.reason);
+        process.exitCode=1;
+      }
     } else {
       const expectedRevision = Number(args[3]);
       const updateId = args[4];
@@ -406,7 +427,7 @@ try {
       }
     }
   } else {
-    throw new Error('Usage: factory init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--force] | chat [project.json] [intake-id] | intake <project.json> <message.txt> [intake-id] [--json] | send <intake-id> <session-id> <request-uuid> <message.txt> | conversation [intake-id] | delegate <intake-id> <revision> | submit <project.json> <brief.json> | status | dashboard [--no-open] | project archive|unarchive <project-id> | open <intake-id> | config [project.json] | cleanup [project.json] | release [project.json] | run|status|pause|resume|cancel|amend --intake <intake-id>; optional --state <directory>');
+    throw new Error('Usage: factory init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--force] | chat [project.json] [intake-id] | intake <project.json> <message.txt> [intake-id] [--json] | send <intake-id> <session-id> <request-uuid> <message.txt> | conversation [intake-id] | delegate <intake-id> <revision> | submit <project.json> <brief.json> | status | dashboard [--no-open] | project archive|unarchive <project-id> | open <intake-id> | config [project.json] | cleanup [project.json] | release [project.json] | run|status|pause|resume|cancel|amend --intake <intake-id> | recheck --intake <intake-id> <outcome>; optional --state <directory>');
   }
 } catch (error) {
   console.error(String(error));

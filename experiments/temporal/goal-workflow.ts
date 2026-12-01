@@ -4,6 +4,7 @@ import {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../../src/temporal-evidence-sig
 import type {GoalRoleInvocationIds} from '../../src/native-model.ts';
 import type {GoalOutcomeReceipt} from '../../src/assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
+import {expiredOwnerResponse} from '../../src/owner-hold.ts';
 import type {AggregateOutcomeEvidence} from './goal-preparation.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
 import {acknowledgeGoalPause,aggregateReviewActivities,aggregateReviewBinding,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
@@ -18,6 +19,9 @@ const goalPreparation=proxyActivities<{
   goalSlotYielded():Promise<void>;
   prepareGoalOutcome(manifest:GoalManifest,outcome:GoalOutcome,identity:string,roleIds?:GoalRoleInvocationIds):Promise<Parameters<typeof invocationProof>>;
 }>({startToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+const ownerExpiry=proxyActivities<{
+  settleExpiredOwnerHold(state:string,intake:string,key:string,reason:string):Promise<void>;
+}>({startToCloseTimeout:'30 seconds',scheduleToCloseTimeout:'30 seconds'});
 const waitForAdmission=()=>proxyActivities<{
   acquireGoalSlot(manifest:GoalManifest,owner:string,wait:true):Promise<boolean>;
 }>(admissionActivityOptions());
@@ -213,7 +217,13 @@ export async function goalWorkflow(manifest:GoalManifest) {
           evidence.set(item.key,{...receipt,candidate:result.verification.candidate,
             briefRevision:1+(result.amendment?.revision??0),amendments:result.amendment?.instructions});
         }
-        return settle(receipt);
+        settle(receipt);
+        const binding=args[2]?.ticket,state=args[2]?.temporalRoute?.state;
+        if(binding&&state&&receipt.waiting?.resumeCondition===expiredOwnerResponse&&patched('settle-expired-owner-hold')){
+          try{await ownerExpiry.settleExpiredOwnerHold(state,binding.intake,binding.key,receipt.waiting.reason);}
+          catch(error){if(CancellationScope.current().consideredCancelled)throw error;}
+        }
+        return receipt;
       };
       // A final author waits for its siblings' receipts while holding capacity.
       // Keep it out of the queue until every unfinished sibling has a slot.

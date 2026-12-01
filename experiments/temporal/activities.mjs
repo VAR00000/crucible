@@ -1,5 +1,6 @@
 import {assertTemporalIssueSources,retainIssue} from '../../src/issues.ts';
 import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationProgress,readInvocationResult} from '../../src/herdr.ts';
+import {sharedCheckActive} from '../../src/shared-check.ts';
 import {retainedNativeModel} from '../../src/native-worker-model.ts';
 import {readNativeRoleCheckpoint} from '../../src/native-role-resume.ts';
 import {readCodexResumeRollout} from '../../src/codex-instructions.ts';
@@ -29,7 +30,7 @@ import {processIdentity} from '../../src/process-identity.ts';
 import {isPublicationReservationOwner,isTemporalPublicationDirectoryAbsent,temporalPublicationProcess} from '../../src/repository-ownership.ts';
 import {inspectWorkerJob,readWorkerJobScope} from '../../src/windows-job.ts';
 import {preparePolicy} from './policy.mjs';
-import {checkLocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../../src/check-stages.ts';
+import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../../src/check-stages.ts';
 import {assertRetainedContributionInvocation} from './contribution-input.mjs';
 import {fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../../src/check-receipt.ts';
 import {checkInputFiles} from '../../src/check-environment.ts';
@@ -37,7 +38,7 @@ import {readAffectedPaths} from '../../src/affected-checks.ts';
 import {failedCheckOutput} from '../../src/check-output.ts';
 import {CHECK_FIXTURE_PREREQUISITE,PROVIDER_WAIT_PAUSED} from '../../src/temporal-evidence-signatures.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {settleTicket} from '../../src/tickets.ts';
+import {announceBlockedTicket as announceTicket,settleTicket} from '../../src/tickets.ts';
 import {deliveryCheckNotes} from '../../src/check-budget.ts';
 import {temporalEvidenceScope} from '../../src/recovery-evidence.ts';
 import {RECOVERED_VERIFIER_PAUSED,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED} from '../../src/temporal-evidence-signatures.ts';
@@ -67,13 +68,30 @@ export {prepareSourceVerification} from './contribution-input.mjs';
 export {readAssignments,prepareAssignments} from './assignments.mjs';
 export {readGoalPlan,readGoalConcurrency,acquireGoalSlot,releaseGoalSlot,goalSlotYielded,prepareGoalOutcome,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
 
+export const sharedChecksRunning=owners=>owners.some(sharedCheckActive);
+
+export async function announceBlockedTicket({state,intake,key},notice,reason){
+  const store=new FactoryStore(state);
+  try{await announceTicket(store,intake,key,notice,reason);}
+  finally{store.close();}
+}
+
+export async function settleExpiredOwnerHold(state,intake,key,reason){
+  const store=new FactoryStore(state);
+  try{await settleTicket(store,intake,key,{outcome:'Blocked',reason,ownerHoldExpired:true});}
+  finally{store.close();}
+}
+
 function matchingCheckExecution(spec,execution){
   if(!execution)return true;
   const generated=execution.checkLogicalCwd!==undefined;
   if(generated&&(spec.checkWorkspace!=='clean'||!isCheckCheckout(spec.cwd,execution.cwd)))return false;
-  if(!isDeepStrictEqual({...execution,id:spec.id,directory:spec.directory},inCheckCheckout(spec,generated?execution.cwd:undefined)))return false;
-  return generated&&execution.id===spec.id&&execution.directory===spec.directory||
-    spec.nativeCopilot||!!spec.checkAdmission&&(execution.id.startsWith(spec.id+'-fixture-')||execution.id===spec.id+'-recheck')&&
+  const expected=inCheckCheckout(spec,generated?execution.cwd:undefined);
+  const asCommand=value=>JSON.parse(JSON.stringify(value));
+  const actual=asCommand({...execution,id:spec.id,directory:spec.directory});
+  if(![expected,checkQueueInvocation(expected,!!execution.waitForExclusiveCheck)].some(option=>isDeepStrictEqual(actual,asCommand(option))))return false;
+  return execution.id===spec.id&&execution.directory===spec.directory||
+    spec.nativeCopilot||!!spec.checkAdmission&&(execution.id.startsWith(spec.id+'-fixture-')||execution.id.startsWith(spec.id+'-busy-')||execution.id===spec.id+'-recheck')&&
     execution.directory===suffixedArtifactDirectory(spec.directory,execution.id.slice(spec.id.length));
 }
 
@@ -587,7 +605,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     // A pre-tier policy dispatched manifests without display metadata. Rebuild
     // their exact identities from the freshly captured command contract.
     const legacy=policy.checks?.length>0&&policy.checks.every(spec=>spec.checkName===undefined&&spec.checkTier===undefined);
-    const configured=legacy?current.checks.map(({checkName,checkTier,...spec})=>spec):current.checks;
+    const configured=legacy?current.checks.map(({checkName,checkTier,sharedCheck,...spec})=>spec):current.checks;
     if(legacy&&!isDeepStrictEqual(configured,policy.checks)){
       if(!reservation)return {status:'refresh'};
       throw Error('Retained check contract changed while publication remains reserved');
@@ -1015,6 +1033,20 @@ async function noLaunchAtOverlongLocation(adapter,invocation){
 }
 
 export async function prepareResume(invocation,workflowId,bindNativeSession=false){
+  let context;
+  try{context=Context.current();}catch{/* Also used to read retained evidence outside a Worker. */}
+  const beat=()=>context.heartbeat({resuming:invocation.id,directory:invocation.directory});
+  context?.cancellationSignal.throwIfAborted();
+  if(context)beat();
+  const heartbeat=context&&globalThis.setInterval(beat,1000);
+  try{
+    const retained=await readResume(invocation,workflowId,bindNativeSession,context?.cancellationSignal);
+    context?.cancellationSignal.throwIfAborted();
+    return retained;
+  }finally{if(heartbeat)globalThis.clearInterval(heartbeat);}
+}
+
+async function readResume(invocation,workflowId,bindNativeSession,signal){
   let paused=false,cancelled=false,checkpoint;
   if(workflowId){
     try{
@@ -1031,7 +1063,7 @@ export async function prepareResume(invocation,workflowId,bindNativeSession=fals
         }
         if(satisfied){
           const latest=JSON.parse(readFileSync(join(result.directory,'invocation.json'),'utf8'));
-          const actual=await prepareResume({...invocation,id:latest.id,directory:result.directory});
+          const actual=await readResume({...invocation,id:latest.id,directory:result.directory},undefined,false,signal);
           if(!actual.observation)throw Error('Completed child Workflow no longer has successful native evidence');
           return {observation:result,completedWorkflow:true,checkpoint,model:actual.model};
         }
@@ -1093,6 +1125,7 @@ export async function prepareResume(invocation,workflowId,bindNativeSession=fals
       observation:{...observed,directory:invocation.directory,execution:actual,...(model?{model}:{})}};
   }
   if(!existsSync(join(invocation.directory,'started.json')))throw Error('Resume launch remains unacknowledged');
+  signal?.throwIfAborted();
   await adapter.stop(retained);
   if((await adapter.observe(retained)).state==='running')throw Error('Resume cannot replace a live writer');
   let nativeResume;
@@ -1198,8 +1231,8 @@ export async function retainIntakeReply(directory, correctable = false) {
 }
 
 /** Appends one Verifier rejection, idempotent per run and round, and returns the bounded view. */
-export async function recordFindingsRejection(location,rejection){
-  return updateFindingsLedger(location,ledger=>recordRejection(ledger,rejection));
+export async function recordFindingsRejection(location,rejection,algorithm){
+  return updateFindingsLedger(location,ledger=>recordRejection(ledger,rejection,algorithm));
 }
 
 /** Records amendments as settled entries, idempotent per run and brief revision; `settles`, `by` and `decision` name the class, who ruled and the decision record. */

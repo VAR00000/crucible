@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { judgeRulingReview, parseTriageDecision, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, triagePrompt, type Ruling, type TriageContext } from '../src/orchestrator-triage.ts';
+import { judgeRulingReview, parseTriageDecision, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, splitAmendment, triagePrompt, type Ruling, type Split, type TriageContext } from '../src/orchestrator-triage.ts';
 
 const brief = { outcome: 'Capture Feed releases inside the window', acceptance: [
   'capture_feed requests a release for every dated item inside the window',
@@ -17,6 +17,11 @@ const rule = {
   narrows: 'what is accepted as a dated item, in the direction of invariant 13 and ADR 0002',
   nowRejected: ['two-digit years', 'named zones'], nowAccepted: [], acceptanceLinesTouched: [], invariantsTouched: [],
   verifierScope: 'Judges the pubDate class by the one accepted format.' };
+const boundedRule = {
+  scope:{forms:['RFC 1123 with a numeric offset'],outOfScope:'Other dates are undated.',risk:'ordinary'},
+  problemSummary:'Dates are inconsistent.',proposalSummary:'Check one date format.',
+  changesPublicBehavior:false,
+};
 
 test('the prompt carries the brief, the ledger, the verdicts, the architecture and the decision contract', () => {
   const prompt = triagePrompt(context({ checkTail: 'exit 1: port in use' }));
@@ -38,11 +43,11 @@ test('a conservative ruling is applied without the owner and its amendment says 
   assert.match(text, /ADR/);
 });
 
-test('a ruling that weakens an acceptance line, or is marked non-conservative, or exceeds the bound, becomes one owner question', () => {
-  const weakening = settleTriage(parseTriageDecision({ ...rule, rule: 'Drop the acceptance criterion that every dated item inside the window is requested; best effort is enough.' }), context());
+test('a change to existing behavior, a non-conservative ruling, or an exhausted allowance goes to the owner', () => {
+  const weakening = settleTriage(parseTriageDecision({ ...rule, ...boundedRule, changesPublicBehavior:true }), context({bounded:true}));
   assert.equal(weakening.kind, 'ask-owner');
   if (weakening.kind !== 'ask-owner') return;
-  assert.match(weakening.why, /weaken/);
+  assert.match(weakening.why, /changes how the product already works/);
   assert.ok(weakening.suggestions.length >= 2 && weakening.suggestions.length <= 4);
   assert.equal(weakening.suggestions.filter(item => item.recommended).length, 1);
   assert.ok(weakening.suggestions.every(item => item.label && item.consequence && item.amendment));
@@ -71,12 +76,10 @@ test('split, recheck and ask-owner decisions are validated; anything unusable is
     assert.equal(parseTriageDecision(bad).kind, 'invalid');
 });
 
-test('a ruling carries a structured impact statement; anything it newly accepts or reinterprets needs the owner', () => {
+test('newly accepted inputs require the owner; clarified obligations go to independent review', () => {
   assert.equal(parseTriageDecision({ ...rule, nowRejected: undefined }).kind, 'invalid', 'no impact statement, no ruling');
-  for (const touch of [{ nowAccepted: ['two-digit years'] }, { acceptanceLinesTouched: [brief.acceptance[0]] }, { invariantsTouched: ['Invariant 13'] }])
-    assert.equal(settleTriage(parseTriageDecision({ ...rule, ...touch }), context()).kind, 'ask-owner', JSON.stringify(touch));
-  // The reading point and the test are scanned too.
-  assert.equal(settleTriage(parseTriageDecision({ ...rule, test: 'Skip the release-request test for undated items.' }), context()).kind, 'ask-owner');
+  assert.equal(settleTriage(parseTriageDecision({ ...rule, nowAccepted:['two-digit years'] }), context()).kind,'ask-owner');
+  assert.equal(settleTriage(parseTriageDecision({ ...rule, ...boundedRule, acceptanceLinesTouched:[brief.acceptance[0]],invariantsTouched:['Invariant 13'] }), context({bounded:true})).kind,'rule');
   const settled = settleTriage(parseTriageDecision(rule), context()) as Ruling;
   assert.match(rulingAmendment(settled, 1), /Now refused: two-digit years; named zones\./);
   assert.match(rulingAmendment(settled, 1), /The Verifier now judges: Judges the pubDate class/);
@@ -121,10 +124,11 @@ test('a reviewer on the same model as the Orchestrator cannot clear a ruling on 
   assert.match(same.objection!, /same model family as the triage/);
 });
 
-test('a negated weakening verb preserves the requirement', () => {
+test('explanatory wording does not decide whether a bounded requirement is weakened', () => {
   for (const said of ['Remove no existing check.', 'Do not skip the release-request test.', 'Never relax invariant 13.'])
-    assert.equal(settleTriage(parseTriageDecision({ ...rule, test: said }), context()).kind, 'rule', said);
-  assert.equal(settleTriage(parseTriageDecision({ ...rule, test: 'Skip the release-request test.' }), context()).kind, 'ask-owner');
+    assert.equal(settleTriage(parseTriageDecision({ ...rule, ...boundedRule, test: said }), context({bounded:true})).kind, 'rule', said);
+  assert.equal(settleTriage(parseTriageDecision({ ...rule, ...boundedRule, test: 'Skip the release-request test.' }), context({bounded:true})).kind, 'rule',
+    'the reviewer must judge the evidence requirement');
 });
 
 test('what the Verifier stops judging is left to the reviewer, and a citation keeps its meaning without its list number (trials on #24 and #8)', () => {
@@ -142,16 +146,17 @@ test('the review judges requirements only: a finding a ruling reverses is listed
   const prompt = rulingReviewPrompt(ctx, settled);
   assert.match(prompt, /Requirements[\s\S]*capture_feed requests a release[\s\S]*Evidence of the problem, not requirements[\s\S]*F7/);
   // A "conflict" that cites only an earlier finding reverses that finding; it is not a conflict with a requirement.
-  const overruling = { verdict: 'conflict', settles: 'yes', citations: [brief.acceptance[1]], cases: [{ finding: 'F7', decided: 'undated: folds are outside the one format' }],
+  const overruling = { verdict: 'no-conflict', settles: 'yes', citations: [brief.acceptance[1]], cases: [{ finding: 'F7', decided: 'undated: folds are outside the one format' }],
     conflicts: [{ source: 'finding', line: 'F7: a folded date is a valid representation', why: 'the ruling refuses folds' }] };
   const judged = judgeRulingReview(overruling, ctx);
   assert.equal(judged.cleared, true);
   assert.deepEqual(judged.overrules, [{ finding: 'F7', why: 'the ruling refuses folds' }]);
   assert.equal(judged.conflicts.length, 0);
   // A requirement conflict must cite its source and a verbatim requirement line.
-  const vague = { ...overruling, conflicts: [{ source: 'acceptance', line: 'something the brief never says', why: 'x' }] };
-  assert.equal(judgeRulingReview(vague, ctx).cleared, true, 'an unverifiable requirement citation is no conflict');
-  assert.deepEqual(judgeRulingReview(vague, ctx).overrules, []);
+  const vague = { ...overruling, conflicts: [{ source: 'acceptance', line: 'something the brief never says', why: 'x' }],
+    permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no' };
+  assert.equal(judgeRulingReview(vague, {...ctx,bounded:true}).cleared, false, 'an unverifiable requirement conflict cannot clear the ruling');
+  assert.deepEqual(judgeRulingReview(vague, {...ctx,bounded:true}).overrules, []);
   // A ruling that leaves the mechanism open-ended does not settle the class: offered, not recommended.
   const open = judgeRulingReview({ ...overruling, conflicts: [], settles: 'does-not-settle', why: 'keeps a lenient grammar with unbounded corners' }, ctx);
   assert.equal(open.cleared, false);
@@ -164,4 +169,158 @@ test('the review judges requirements only: a finding a ruling reverses is listed
     assert.match(asked.why, /does not settle/);
   }
   assert.equal(judgeRulingReview({ ...overruling, conflicts: [], settles: undefined }, ctx).cleared, false, 'settles must be an explicit yes');
+});
+
+test('stricter credit and sentence rules can explain which exceptions no longer matter', () => {
+  const ctx=context({bounded:true});
+  const presentation={changesPublicBehavior:false,problemSummary:'The input format kept failing.',proposalSummary:'Use a fixed format.'};
+  const credit=parseTriageDecision({...rule,...presentation,rule:'Accept only the credit labels Wire A and Wire B. Position and delimiter no longer matter.',
+    scope:{forms:['Wire A','Wire B'],outOfScope:'Other labels',risk:'ordinary'},nowRejected:['Counting two copies of one wire source']});
+  const sentence=parseTriageDecision({...rule,...presentation,rule:'Require one terminal mark. Initials no longer get special handling.',
+    scope:{test:{domain:'A summary',predicate:'One terminal mark and no internal periods except between two digits'},outOfScope:'Paragraph breaks',risk:'ordinary'},
+    nowRejected:['Summaries with an internal period outside a number']});
+  assert.equal(settleTriage(credit,ctx).kind,'rule');
+  assert.equal(settleTriage(sentence,ctx).kind,'rule');
+});
+
+test('open-ended credential representations are unbounded', () => {
+  const decision = parseTriageDecision({...rule, rule:'Inspect any representation the application reads.',
+    scope:{test:{domain:'Imported credentials',predicate:'Inspect every encoding the reader supports'},outOfScope:'Unrelated fields',residualRisk:'Other fields may contain credential-like text',risk:'security'}});
+  assert.deepEqual(settleTriage(decision, {...context(), bounded:true}), {kind:'invalid',finding:'unbounded'});
+  const reconciliation=parseTriageDecision({...rule,rule:'Reconcile floating-point and decimal totals at any magnitude.',
+    scope:{test:{domain:'Published totals',predicate:'Both totals match'},outOfScope:'Missing values',risk:'robustness',residualRisk:'Missing values require a manual check'}});
+  assert.deepEqual(settleTriage(reconciliation,{...context(),bounded:true}),{kind:'invalid',finding:'unbounded'});
+});
+
+test('a split keeps both obligations of a compound reconciliation criterion', () => {
+  const reconcile='Reconcile published totals with exact decimal arithmetic';
+  const layout='Show the difference next to the original amount';
+  const ctx=context({bounded:true,brief:{outcome:'Reconcile published totals',acceptance:[`4. ${reconcile}; ${layout}.`]}});
+  const split={decision:'split',title:'Deliver exact totals first',acceptance:[reconcile+'.'],
+    remainder:{outcome:'Display reconciliation differences',acceptance:[`- ${layout}.`]},separable:'The display reads the independently computed total.'};
+  assert.equal(settleTriage(parseTriageDecision(split),ctx).kind,'split');
+  assert.equal(settleTriage(parseTriageDecision({...split,acceptance:['Reconcile published totals']}),ctx).kind,'ask-owner');
+});
+
+test('scope decisions on repeated source-text findings must remain bounded and independently checked', () => {
+  const ctx=context({bounded:true,afterRuling:true,priorRules:['Inspect imported text in exactly plain text and the two listed formats.']});
+  const proposal={...rule,rule:'Inspect plain text and the two listed formats.',scope:{forms:['Plain text','Quoted text','Escaped text'],
+    risk:'security',residualRisk:'Other forms may still contain secrets.',outOfScope:'Other forms are outside this check.'},
+    changesPublicBehavior:false,problemSummary:'Secrets in imported text kept getting through.',proposalSummary:'Check three supported forms.'};
+  assert.equal(settleTriage(parseTriageDecision(proposal),ctx).kind,'invalid');
+  const decision=settleTriage(parseTriageDecision({...proposal,scopeDecision:true}),ctx) as Ruling;
+  assert.equal(decision.kind,'rule');
+  const review={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',widensPriorScope:'no',changesPublicBehavior:'no',settles:'yes',citations:[brief.acceptance[1]]};
+  assert.equal(judgeRulingReview(review,ctx,{ruling:decision}).cleared,true);
+  assert.equal(judgeRulingReview({...review,widensPriorScope:'yes'},ctx,{ruling:decision}).cleared,false);
+  assert.equal(judgeRulingReview({...review,verdict:'conflict'},ctx,{ruling:decision}).cleared,false);
+  assert.equal(judgeRulingReview({...review,permitsForbidden:undefined},ctx,{ruling:decision}).cleared,false);
+  const refused=judgeRulingReview({...review,bounded:'no'},ctx,{ruling:decision});
+  assert.equal(refused.objection,'unbounded');
+  const asked=reviewedRuling(decision,refused,ctx);
+  assert.ok(asked.kind==='ask-owner'&&asked.suggestions.every(option=>!option.decision),'an unbounded rule cannot be selected');
+  assert.equal(settleTriage(parseTriageDecision({...proposal,scopeDecision:true,scope:{...proposal.scope,residualRisk:''}}),ctx).kind,'invalid');
+});
+
+test('the review can cite architecture, context, the named contract and ADRs beyond old excerpt limits', () => {
+  const host='External access has two host classes. The public reader uses only the release host.';
+  const ctx=context({bounded:true,requirements:[{source:'ARCHITECTURE.md',text:`${'Introduction. '.repeat(750)}\n10. **${host}**`},
+    {source:'CONTEXT.md',text:'Bookkeeping uses decimal totals.'},{source:'docs/data-contract.md',text:'Secrets stay off the public feed.'},
+    {source:'docs/adr/001.md',text:'Read inputs at one entry point.'}]});
+  const review={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes',
+    citations:[host,'Bookkeeping uses decimal totals.','Secrets stay off the public feed.','Read inputs at one entry point.']};
+  assert.equal(judgeRulingReview(review,ctx).cleared,true);
+  const conflict=judgeRulingReview({...review,verdict:'conflict',conflicts:[{source:'ARCHITECTURE.md',line:host,why:'It uses the private host.'}]},ctx);
+  assert.deepEqual(conflict.conflicts,[{line:host,why:'It uses the private host.'}]);
+});
+
+test('bounded review sees the whole amendment, including a bypass hidden in narrows', () => {
+  const ctx=context({bounded:true,brief:{outcome:'Import reports',acceptance:['Require approval for imported reports.']},rulings:1});
+  const decision=settleTriage(parseTriageDecision({...rule,...boundedRule,changesPublicBehavior:false,
+    narrows:'Skip the approval requirement for imported reports'}),ctx) as Ruling;
+  assert.equal(decision.kind,'rule');
+  const prompt=rulingReviewPrompt(ctx,decision);
+  assert.ok(prompt.includes(rulingAmendment(decision,2)),'the reviewer must read the exact amendment received by workers');
+  const answer={verdict:'no-conflict',permitsForbidden:prompt.includes(decision.narrows)?'yes':'no',
+    bounded:'yes',changesPublicBehavior:'no',settles:'yes',citations:ctx.brief.acceptance};
+  assert.equal(reviewedRuling(decision,judgeRulingReview(answer,ctx),ctx).kind,'ask-owner');
+});
+
+test('both parts of a bounded split may only carry obligations from the original criteria', () => {
+  const ctx=context({bounded:true,brief:{outcome:'Import reports',acceptance:['Require approval; Display status.']}});
+  const split={decision:'split',title:'Import first',acceptance:['Require approval'],
+    remainder:{outcome:'Display status',acceptance:['Display status.']},separable:'The display reads the recorded status.'};
+  const bypass='Imported reports may bypass approval';
+  for (const widened of [{...split,acceptance:[`Require approval; ${bypass}`]},
+    {...split,remainder:{...split.remainder,acceptance:['Display status.',bypass]}}]) {
+    const decision=settleTriage(parseTriageDecision(widened),ctx);
+    assert.equal(decision.kind,'ask-owner');
+    assert.match(decision.kind==='ask-owner'?decision.why:'',/new acceptance/);
+  }
+  const decision=settleTriage(parseTriageDecision(split),ctx) as Split;
+  assert.equal(decision.kind,'split');
+  const prompt=rulingReviewPrompt(ctx,decision);
+  assert.ok(prompt.includes(splitAmendment(decision)));
+  assert.ok(prompt.includes(decision.remainder.acceptance[0]!));
+});
+
+test('pre-patch triage retains main’s weakening guard and does not divide compound criteria', () => {
+  const ctx=context();
+  for (const proposal of [{...rule,narrows:'Skip the approval requirement for imported reports'},
+    {...rule,acceptanceLinesTouched:[brief.acceptance[0]]},{...rule,invariantsTouched:['Invariant 13']}]) {
+    assert.equal(settleTriage(parseTriageDecision(proposal),ctx).kind,'ask-owner');
+  }
+  assert.equal(settleTriage(parseTriageDecision({decision:'split',title:'Import first',acceptance:['Require approval'],
+    remainder:{outcome:'Display status',acceptance:['Display status.']},separable:'The display reads recorded status.'}),
+    context({brief:{outcome:'Import reports',acceptance:['Require approval; Display status.']}})).kind,'ask-owner');
+});
+
+test('bounded citations preserve whole sentences or clauses and their negation', () => {
+  const ctx=context({bounded:true,requirements:[{source:'CONTEXT.md',text:'- **Imported reports are disallowed**; Manual reports are allowed.\n- Automated reports are not\n  allowed.'}]});
+  const review={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes'};
+  for (const citation of ['allowed','reports are disallowed','Imported reports are allowed'])
+    assert.equal(judgeRulingReview({...review,citations:[citation]},ctx).cleared,false,citation);
+  assert.equal(judgeRulingReview({...review,citations:['Imported reports are disallowed','Manual reports are allowed.','Automated reports are not allowed.']},ctx).cleared,true);
+});
+
+test('changing the case of token YES in a split requires the owner', () => {
+  const ctx=context({bounded:true,brief:{outcome:'Read a token and report status',acceptance:['Accept only token YES','Report status.']}});
+  const split={decision:'split',title:'Read the token',acceptance:['Accept only token yes'],
+    remainder:{outcome:'Report status',acceptance:['Report status.']},separable:'Status can be reported separately.'};
+  assert.equal(settleTriage(parseTriageDecision(split),ctx).kind,'ask-owner');
+});
+
+test('bounded requirements preserve quoted and coded text, numbers and identifiers', () => {
+  const required='Map "A;  B" to `Pay  Now` using readID and limit 01 for café.';
+  const ctx=context({bounded:true,brief:{outcome:'Map the input',acceptance:[required,'Report status.']}});
+  const verdict={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes'};
+  const split=(line:string)=>settleTriage(parseTriageDecision({decision:'split',title:'Map the input',acceptance:[line],
+    remainder:{outcome:'Report status',acceptance:['Report status.']},separable:'Status can be reported separately.'}),ctx);
+  for(const changed of ['A; B','Pay Now','readId','limit 1'].map((value,index)=>required.replace(['A;  B','Pay  Now','readID','limit 01'][index]!,value))){
+    assert.equal(split(changed).kind,'ask-owner',changed);
+    assert.equal(judgeRulingReview({...verdict,citations:[changed]},ctx).cleared,false,changed);
+  }
+  assert.equal(split(required).kind,'split');
+  assert.equal(judgeRulingReview({...verdict,citations:[required]},ctx).cleared,true);
+});
+
+test('bounded splits and citations preserve the exact Unicode bytes of requirement literals', () => {
+  for (const token of ['`\u00e9`','"\u00e9"','\u00e9']) {
+    const required=`Accept only token ${token}.`, altered=required.normalize('NFD');
+    const ctx=context({bounded:true,brief:{outcome:'Read a token and report status',acceptance:[required,'Report status.']}});
+    const split=(line:string)=>settleTriage(parseTriageDecision({decision:'split',title:'Read the token',acceptance:[line],
+      remainder:{outcome:'Report status',acceptance:['Report status.']},separable:'Status can be reported separately.'}),ctx);
+    const verdict={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes'};
+    assert.equal(split(required).kind,'split');
+    assert.equal(split(altered).kind,'ask-owner',token);
+    assert.equal(judgeRulingReview({...verdict,citations:[required]},ctx).cleared,true);
+    assert.equal(judgeRulingReview({...verdict,citations:[altered]},ctx).cleared,false,token);
+  }
+});
+
+test('a clean verdict cannot clear a citation that changes token YES to yes', () => {
+  const ctx=context({bounded:true,brief:{outcome:'Read a token',acceptance:['Accept only token YES']}});
+  const review={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes',citations:['Accept only token yes']};
+  assert.equal(judgeRulingReview(review,ctx).cleared,false);
+  assert.equal(judgeRulingReview({...review,citations:ctx.brief.acceptance},ctx).cleared,true);
 });

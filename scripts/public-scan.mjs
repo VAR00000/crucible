@@ -1,0 +1,172 @@
+import {execFileSync} from 'node:child_process';
+import {lstatSync, readFileSync, readlinkSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {gunzipSync} from 'node:zlib';
+
+const genericUsers = new Set(['dev', 'developer', 'user', 'example', 'test', 'runner', 'worker', 'me']);
+const exampleDomains = new Set(['example.com', 'example.org', 'localhost',
+  'users.noreply.github.com', 'noreply.github.com', 'users.noreply.gitlab.com', 'noreply.gitlab.com']);
+const isExample = domain => exampleDomains.has(domain) || /(?:^|\.)(?:invalid|test)$/.test(domain);
+const rules = [
+  {id: 'user-path', pattern: /\b[A-Z]:[\\/]+Users[\\/]+([^\\/<>:"'\r\n]+)(?=[\\/])/gi,
+    applies: match => !genericUsers.has(match[1].toLowerCase()) && match[1].toLowerCase() !== 'public'},
+  {id: 'user-path', pattern: /(?<![\w./:-])\/(?:home|Users|[a-z]\/Users)\/([^\\/<>:"'\r\n]+)(?=[\\/])/gi,
+    applies: match => !genericUsers.has(match[1].toLowerCase())},
+  {id: 'tailnet-host', pattern: /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net\b/gi},
+  {id: 'email', pattern: /(?<![\w.%+-])[\w.%+-]{1,64}@((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|localhost)\b/gi,
+    applies: match => !isExample(match[1].toLowerCase())},
+  {id: 'github-token', secret: true, pattern: /\b(?:gh[pousr]_[a-z0-9]{36,}|github_pat_[a-z0-9_]{40,})\b/gi},
+  {id: 'sk-key', secret: true, pattern: /(?<![\w-])sk-[a-z0-9_-]{20,}/gi},
+  {id: 'private-key', secret: true, pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g},
+  {id: 'assigned-secret', secret: true,
+    pattern: /(?<![\w.-])[\w.-]*(?:token|secret|password|api[_-]?key)["']?[ \t]*[:=][ \t]*["']?[a-z0-9+/_-]{24,}={0,2}(?![\w+/-])/gi},
+];
+const escapeRegex = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+
+function readOptional(path) {
+  try { return readFileSync(path, 'utf8'); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+export function createPublicScan(root, info = console.log) {
+  const denylistPath = process.env.CRUCIBLE_PUBLIC_DENYLIST ?? join(homedir(), '.crucible', 'public-denylist.txt');
+  const denylist = readOptional(resolve(denylistPath));
+  if (denylist === undefined) info('Private deny-list was not found. Running generic rules only.');
+  const entries = (denylist ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const active = entries.length ? [...rules, {
+    id: 'private-denylist', pattern: new RegExp(entries.map(escapeRegex).join('|'), 'gi'),
+  }] : rules;
+  const exceptions = new Map();
+  const allowlistPath = join(root, 'public-scan-allowlist.json');
+  const allowlistStat = lstatSync(allowlistPath, {throwIfNoEntry: false});
+  if (allowlistStat && !allowlistStat.isFile()) throw Error('The public scan allow-list must be a regular file.');
+  for (const {path, pattern, reason} of JSON.parse(readOptional(allowlistPath) ?? '[]')) {
+    if (typeof path !== 'string' || !path || typeof pattern !== 'string' || !pattern
+        || typeof reason !== 'string' || !reason.trim()) throw Error('Invalid public scan exception');
+    const patterns = exceptions.get(path) ?? [];
+    patterns.push(new RegExp(pattern));
+    exceptions.set(path, patterns);
+  }
+
+  function scanText(path, content, source = '', firstLine = 1) {
+    const hits = [];
+    const allowed = exceptions.get(path) ?? [];
+    for (const {id, secret, pattern, applies} of active) {
+      if (path.startsWith('vendor/') && !secret) continue;
+      let line = firstLine;
+      let newline = content.indexOf('\n');
+      for (const match of content.matchAll(pattern)) {
+        if ((applies && !applies(match)) || allowed.some(exception => exception.test(match[0]))) continue;
+        if (!source.startsWith('base64 ')) {
+          while (newline !== -1 && newline < match.index) {
+            line++;
+            newline = content.indexOf('\n', newline + 1);
+          }
+        }
+        hits.push({path, line, rule: id, source});
+      }
+    }
+    return hits;
+  }
+
+  function scanBytes(path, bytes, source, firstLine = 1) {
+    const hits = scanText(path, bytes.toString('utf8'), source, firstLine);
+    if (!bytes.includes(0)) return hits;
+    for (const offset of [0, 1]) {
+      const end = bytes.length - (bytes.length - offset) % 2;
+      const words = bytes.subarray(offset, end);
+      hits.push(...scanText(path, words.toString('utf16le'), source, firstLine));
+      hits.push(...scanText(path, Buffer.from(words).swap16().toString('utf16le'), source, firstLine));
+    }
+    return hits;
+  }
+
+  function scanFile(path) {
+    const hits = scanText(path, path, 'filename');
+    const absolute = join(root, path);
+    const stat = lstatSync(absolute, {throwIfNoEntry: false});
+    if (!stat) return hits;
+    if (stat.isSymbolicLink()) return [...hits, ...scanText(path, readlinkSync(absolute), 'link target')];
+    if (!stat.isFile()) throw Error(path + ':1: unsupported file type');
+    const bytes = readFileSync(absolute);
+    hits.push(...scanBytes(path, bytes, ''));
+    const compressed = /\.gz$/i.test(path) || (bytes[0] === 0x1f && bytes[1] === 0x8b);
+    let content = bytes;
+    if (compressed) {
+      try { content = gunzipSync(bytes); }
+      catch { throw Error(path + ':1: gzip decode failed'); }
+    }
+    if (compressed) hits.push(...scanBytes(path, content, 'gzip'));
+    for (const {encoded, line} of historyPayloads(content.toString('utf8'))) {
+      hits.push(...scanBytes(path, Buffer.from(encoded, 'base64'), 'base64 payload', line));
+    }
+    return hits;
+  }
+
+  return {scanText, scanFiles: paths => paths.flatMap(scanFile)};
+}
+
+function* historyPayloads(text) {
+  if (!text.trimStart().startsWith('{')) return;
+  let document;
+  try { document = JSON.parse(text); }
+  catch { return; }
+  if (!(Array.isArray(document.events) || document.history || document.histories)) return;
+  const encoded = new Set();
+  function collect(payload) {
+    for (const field of [payload?.data, ...Object.values(payload?.metadata ?? {})]) {
+      if (typeof field === 'string' && /^[a-z0-9+/_-]{4,}={0,2}$/i.test(field)) encoded.add(field);
+    }
+  }
+  const pending = [document];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== 'object') continue;
+    if (Array.isArray(value.payloads)) {
+      for (const payload of value.payloads) collect(payload);
+    }
+    if (typeof value.data === 'string' && value.metadata) collect(value);
+    for (const child of Object.values(value)) pending.push(child);
+  }
+  if (!encoded.size) return;
+  let line = 1;
+  let newline = text.indexOf('\n');
+  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+    const value = match[0].includes('\\') ? JSON.parse(match[0]) : match[0].slice(1, -1);
+    if (!encoded.has(value)) continue;
+    while (newline !== -1 && newline < match.index) {
+      line++;
+      newline = text.indexOf('\n', newline + 1);
+    }
+    yield {encoded: value, line};
+  }
+}
+
+export function reportHits(hits) {
+  for (const {path, line, rule, source} of hits) {
+    console.error(path.replace(/[\r\n]/g, ' ') + ':' + line + ': ' + rule + (source ? ' (' + source + ')' : ''));
+  }
+}
+
+function main() {
+  const git = (...args) => execFileSync('git', args, {encoding: 'utf8', windowsHide: true,
+    env: {...process.env, GIT_OPTIONAL_LOCKS: '0'}});
+  const root = git('rev-parse', '--show-toplevel').trim();
+  const paths = [...new Set(git('-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    .split('\0').filter(Boolean))];
+  const hits = createPublicScan(root).scanFiles(paths);
+  reportHits(hits);
+  if (hits.length) process.exitCode = 1;
+  else console.log('Public scan passed (' + paths.length + ' paths).');
+}
+
+if (import.meta.main) {
+  try { main(); }
+  catch (error) {
+    console.error('Public scan failed. ' + error.message);
+    process.exitCode = 1;
+  }
+}

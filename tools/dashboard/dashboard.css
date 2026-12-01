@@ -457,6 +457,12 @@ a.badge:hover { text-decoration:underline; }
 .need-summary { margin:2px 0 0; font-size:1rem; font-weight:550; overflow-wrap:anywhere; }
 .need-findings { margin:6px 0 0; padding-left:18px; color:var(--muted); font-size:1rem; }
 .need-findings li { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+.need-rule { min-width:0; }
+.need-rule .action-secondary { display:block; }
+.need-rule .rule-note { margin:8px 0; color:var(--muted); }
+.need-rule .text-link { border:0; padding:8px 0; background:none; color:inherit; text-decoration:underline; cursor:pointer; }
+.full-rule { width:100%; min-width:0; }
+.full-rule > div { margin-top:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
 
 /* ---------- One action area everywhere: one primary, equal secondary buttons, rare ones behind More ---------- */
 .action-bar { display:grid; gap:8px; margin-top:10px; }

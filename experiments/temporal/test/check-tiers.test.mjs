@@ -8,12 +8,14 @@ import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../create-worker.mjs';
 import {GitDelivery} from '../../../src/git.ts';
+import {HerdrAdapter} from '../../../src/herdr.ts';
+import {checkEnvironment} from '../../../src/check-environment.ts';
 import * as activities from '../activities.mjs';
-import {factoryWorkflows,service} from './service.mjs';
+import {executeFixtureCommand,factoryWorkflows,service} from './service.mjs';
 
 for(const mode of ['unchanged target','integration repair','moved target','untiered','two outcomes',
   'moved at publication','final repair round','fresh fast integration','publication recheck failure','ignored generated input']){
-  test('check stages with '+mode,async t=>{
+  test('check stages with '+mode,{timeout:90_000},async t=>{
     const root=mkdtempSync(join(tmpdir(),'hf-tiers-')),repo=join(root,'repo'),git=new GitDelivery();
     mkdirSync(repo);
     const command=(...args)=>git.command(repo,...args);
@@ -52,6 +54,7 @@ for(const mode of ['unchanged target','integration repair','moved target','untie
       if(repair)require('node:assert/strict').match(fs.readFileSync(0,'utf8'),/system: missing repair/);
       fs.writeFileSync('change.txt',repair?'fixed':'submitted');git('add','change.txt');git('commit','-m',repair?'repair':'candidate');`);
     const verifier=role('verifier',"console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['Read the committed change']}));");
+    t.mock.method(HerdrAdapter.prototype,'checkEnvironment',async()=>checkEnvironment());
     const server=await service(root);
     t.after(()=>server.close());
     const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
@@ -74,7 +77,7 @@ for(const mode of ['unchanged target','integration repair','moved target','untie
         return activities.deliverCandidate(...request);
       },
       executeInvocation:async spec=>{
-        const observation=await activities.executeInvocation(spec);
+        const observation=await executeFixtureCommand(spec);
         if(mode==='moved target'&&!moved&&spec.id===author.id+'-check-1'&&observation.exitCode===0){
           await advance();
         }

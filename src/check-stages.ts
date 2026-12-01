@@ -21,3 +21,10 @@ export function checkLocation({cwd,checkLogicalCwd,checkWorkspace}:Pick<Invocati
 export function checksForStage<T extends {checkTier?:CheckTier}>(required:T[],stage:'candidate'|'integration'):T[]{
   return stage==='candidate'?required.filter(check=>check.checkTier!=='full'):required;
 }
+/** Older workflow histories keep their original check scheduling contract. */
+export function checkQueueInvocation(spec:Invocation,enabled:boolean):Invocation{
+  if(!enabled)return spec.sharedCheck?{...spec,sharedCheck:undefined}:spec;
+  const exclusive=spec.exclusiveCheck??(spec.checkTier==='full'?spec.sharedCheck?.key:undefined);
+  if(!exclusive)return spec;
+  return {...spec,exclusiveCheck:exclusive,waitForExclusiveCheck:true,...(spec.exclusiveCheck?{sharedCheck:undefined}:{})};
+}

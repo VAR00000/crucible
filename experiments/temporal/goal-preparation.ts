@@ -15,7 +15,8 @@ import { roleInvocationPolicy } from '../../src/role-invocation-policy.ts';
 import { roleResult } from '../../src/role-result.ts';
 import { namesCandidate } from '../../src/source-verdict.ts';
 import { invocationTimeouts } from '../../src/timeouts.ts';
-import type { BackendSelection } from '../../src/backend-config.ts';
+import { MILLISECONDS_PER_HOUR } from '../../src/owner-hold.ts';
+import { resolveOwnerTimeoutHours, type BackendSelection } from '../../src/backend-config.ts';
 import { GitDelivery } from '../../src/git.ts';
 import { validatePlan } from '../../src/planning.ts';
 import type { Project } from '../../src/project.ts';
@@ -219,6 +220,7 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     throw ApplicationFailure.nonRetryable('Goal outcome needs distinct native role invocation UUIDs');
   }
   assertTemporalIssueSources(goal.intake.sources, 'goal outcome preparation');
+  const ownerResponseTimeoutMs = Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA, goal.project.holds) * MILLISECONDS_PER_HOUR);
   const directory = join(goal.directory, identity);
   mkdirSync(directory, { recursive: true });
   // Preserve the outcome identity even when cancellation leaves no receipt.
@@ -242,7 +244,7 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
   });
   if (!review?.team) throw ApplicationFailure.nonRetryable('Goal outcome needs its prepared review and team');
-  return [owner, children, { ...review, temporalRoute: goal.route, ticket: { intake: goal.intake.id, key: outcome.key } }] as const;
+  return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket: { intake: goal.intake.id, key: outcome.key } }] as const;
 }
 
 export interface AggregateOutcomeEvidence extends Omit<GoalOutcomeReceipt,'status'> {

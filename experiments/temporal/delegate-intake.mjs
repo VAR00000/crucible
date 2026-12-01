@@ -20,6 +20,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   }
   store.assertTemporalDispatchOpen(id, 'temporalAdmission');
   if (!initial.temporalAdmission?.startIssued && !initial.temporalAdmission?.runId) {
+    store.assertContinuationScope(initial);
     assertTemporalIssueSources(initial.sources, 'goal delegation');
   }
   // The instructions are pinned when the settled plan is approved, even if worker startup then fails.

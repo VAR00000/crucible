@@ -623,15 +623,31 @@ type AssignmentControl = ({ kind: 'pause'|'resume'; updateId: string; expectedRe
   { kind: 'amend'; updateId: string; expectedRevision: number; instruction: string } |
   { kind: 'cancel' }) & { outcome?: string };
 
+function closedOutcome(intake:string,key:string):Error {
+  return Error(`Outcome ${key} in goal ${intake} is closed. To run it again, start a new intake with crucible intake <project.json> <message.txt> and name the existing ticket.`);
+}
+
+async function openGoalOutcome(client:WorkflowClient,goal:Awaited<ReturnType<typeof recordedTemporalAssignment>>,intake:string,key:string){
+  try{
+    const outcome=await recordedGoalOutcome(client,goal,key);
+    if(outcome.execution.status.name!=='RUNNING')throw closedOutcome(intake,key);
+    return outcome;
+  }catch(error){
+    if(missingHistory(error))throw closedOutcome(intake,key);
+    throw error;
+  }
+}
+
 export async function controlRoutedAssignment(client: WorkflowClient, store: FactoryStore, intake: string, command: AssignmentControl, assertCurrent?: () => void) {
   const goal = await recordedTemporalAssignment(client, store, intake);
   if (goal.execution.type === 'goalWorkflow' && command.kind === 'amend' && !command.outcome) {
     throw new Error('A goal amendment needs the affected outcome key');
   }
-  const { handle, execution } = command.outcome ? await recordedGoalOutcome(client, goal, command.outcome) : goal;
+  const { handle, execution } = command.outcome ? await openGoalOutcome(client, goal, intake, command.outcome) : goal;
   assertCurrent?.();
   if (command.kind === 'cancel') {
-    await handle.cancel();
+    try{await handle.cancel();}
+    catch(error){if(command.outcome&&missingHistory(error))throw closedOutcome(intake,command.outcome);throw error;}
     return { status: 'cancellation-requested' as const, runId: execution.runId };
   }
   if (!command.updateId.trim()) throw new Error('Assignment control needs a stable update identity');
@@ -639,9 +655,14 @@ export async function controlRoutedAssignment(client: WorkflowClient, store: Fac
   const amendment = command.kind === 'amend';
   const name = amendment ? 'amendAssignment' : 'setAssignmentPaused';
   const request = amendment ? { expectedRevision, instruction: command.instruction } : { expectedRevision, paused: command.kind === 'pause' };
-  const update = await temporalReadbackRpc(`Temporal UpdateWorkflowExecution (${name})`,
-    () => handle.startUpdate(name, { updateId, args: [request], waitForStage: WorkflowUpdateStage.ACCEPTED }));
-  return temporalReadbackRpc(`Temporal PollWorkflowExecutionUpdate (${name})`, () => update.result());
+  try{
+    const update = await temporalReadbackRpc(`Temporal UpdateWorkflowExecution (${name})`,
+      () => handle.startUpdate(name, { updateId, args: [request], waitForStage: WorkflowUpdateStage.ACCEPTED }));
+    return await temporalReadbackRpc(`Temporal PollWorkflowExecutionUpdate (${name})`, () => update.result());
+  }catch(error){
+    if(command.outcome&&missingHistory(error))throw closedOutcome(intake,command.outcome);
+    throw error;
+  }
 }
 
 export async function requestTemporalControl(store: FactoryStore, intake: string, address: string, command: AssignmentControl, assertCurrent?: () => void) {
@@ -653,6 +674,7 @@ export async function requestTemporalControl(store: FactoryStore, intake: string
     }
     return result;
   } catch (error) {
+    if(command.outcome&&missingHistory(error))throw closedOutcome(intake,command.outcome);
     if (command.kind !== 'cancel' && error instanceof TemporalRpcError) {
       throw new Error(`Temporal ${command.kind} request ${command.updateId} is unconfirmed. ${error.message}. Retry the same request ID and expected revision ${command.expectedRevision}.`, { cause: error });
     }
@@ -708,13 +730,13 @@ export async function requestTemporalAnswer(store:FactoryStore,intake:string,add
   });
 }
 
-/** The owner's Re-check: the outcome waiting on an environmental check failure runs its checks again on the same candidate. */
-export async function requestTemporalRecheck(store:FactoryStore,intake:string,address:string,key:string):Promise<void>{
-  await withTemporalIntake(store,intake,address,async client=>{
+/** Re-check the reviewed candidate of an answerable outcome. */
+export async function requestTemporalRecheck(store:FactoryStore,intake:string,address:string,key:string){
+  return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
-    const child=await recordedGoalOutcome(client,goal,key);
-    const report=await child.handle.query<{needs?:{kind:string}}>('workflowReports');
-    if(report.needs?.kind!=='recheck')throw Error('That ticket is not waiting for a re-check.');
-    await child.handle.signal('recheck');
-  });
+    const child=await openGoalOutcome(client,goal,intake,key);
+    const result=await child.handle.executeUpdate<{status:'recheck-requested'}|{status:'not-applicable';reason:string},[]>('recheck');
+    return result.status==='recheck-requested'?result:{...result,
+      reason:`${result.reason} If the outcome needs a ruling, use crucible amend --intake ${intake} <revision> <request-id> <message.txt> ${key}.`};
+  }).catch(error=>{if(missingHistory(error))throw closedOutcome(intake,key);throw error;});
 }

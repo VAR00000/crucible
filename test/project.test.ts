@@ -5,11 +5,37 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { loadProject, projectCheckInvocations, requiredProjectChecks } from '../src/project.ts';
+import { exclusiveCheckKey, loadProject, projectCheckInvocations, requiredProjectChecks } from '../src/project.ts';
 import { invocationTimeouts } from '../src/timeouts.ts';
 import { hasPassingCheckReceipt } from '../src/check-receipt.ts';
 import { checkInputFiles, failedCheckInputs } from '../src/check-environment.ts';
 import { serializedCheck } from '../src/serialized-check.ts';
+import { checkQueueInvocation } from '../src/check-stages.ts';
+import { busyCheckOutput } from '../src/shared-check.ts';
+
+test('named project checks share a machine key and only built-in output patterns indicate contention', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'hf-busy-policy-'));
+  try {
+    const config = join(cwd, 'crucible.json');
+    const declaration = {id:'p',repo:cwd,target:'main',checks:[{name:'full',executable:process.execPath,args:[]}]};
+    const project = loadProject(config, JSON.stringify(declaration));
+    const first = projectCheckInvocations({id:'a',directory:cwd,cwd}, project.checks, 1000, true, undefined, undefined, cwd)[0]!;
+    const second = projectCheckInvocations({id:'b',directory:cwd,cwd}, project.checks, 1000, true, undefined, undefined, cwd)[0]!;
+    assert.match(first.sharedCheck!.key, /^[a-f0-9]{64}$/);
+    assert.equal(first.sharedCheck!.key, second.sharedCheck?.key);
+    const evidence = serializedCheck(cwd, {...project.checks[0]!,tier:'full'}, cwd);
+    const queued = checkQueueInvocation({...first,checkTier:'full'},true);
+    assert.equal(queued.exclusiveCheck,exclusiveCheckKey(cwd,'full'));
+    assert.equal(queued.waitForExclusiveCheck,true);
+    assert.ok(evidence.args.includes('--exclusive='+queued.exclusiveCheck));
+    assert.equal(checkQueueInvocation(first,true).exclusiveCheck,undefined);
+    for (const output of ['Error: address already in use', 'bind failed', 'resource lock already held', 'EADDRINUSE'])
+      assert.equal(busyCheckOutput(output),true);
+    assert.equal(busyCheckOutput('AssertionError: expected 10, got 20'),false);
+    assert.equal(busyCheckOutput('✔ EADDRINUSE is handled (1ms)\nAssertionError: expected 10, got 20'),false);
+    assert.equal(busyCheckOutput('PASS handles bind failed and resource lock held\nError: unrelated failure'),false);
+  } finally { rmSync(cwd, {recursive:true,force:true}); }
+});
 
 test('the affected delivery check fingerprints the exact declared Temporal executable', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-delivery-input-'));

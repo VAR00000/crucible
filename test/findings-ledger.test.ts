@@ -79,6 +79,13 @@ test('concurrent outcomes of one ticket append to the stored ledger without losi
   assert.deepEqual(views.map(view => view.recurring!.count).sort((a: number, b: number) => a - b), [1, 2, 3, 4, 5, 6, 7, 8]);
   const retried = await recordFindingsRejection(location, { run: 'run-0', round: 1, briefRevision: 2, candidate: 'c0', findings: ['Restore keeps old proof'], notes: [{ finding: 1, class: boundary }] });
   assert.equal(JSON.parse(retried.text).entries.length, 9, 'one ruling and eight rejections, the retry added nothing');
+  const upgraded:LedgerView = await recordFindingsRejection(location,
+    {run:'new-worker',round:1,briefRevision:2,findings:['Restore keeps old proof'],notes:[{finding:1,class:boundary,readingPoint:'restore'}]},3);
+  assert.equal(upgraded.triage,undefined,'retained findings without a reading point do not establish recurrence');
+  assert.equal(JSON.parse(upgraded.text).entries.at(-1).id,'F10');
+  const confirmed:LedgerView = await recordFindingsRejection(location,
+    {run:'another-worker',round:1,briefRevision:2,findings:['Restore keeps an expired proof'],notes:[{finding:1,class:boundary,readingPoint:'restore'}]},3);
+  assert.equal(confirmed.triage?.kind,'recurring');
 });
 
 test('after an owner decision, a rejection in the same round number is a new rejection, not a retry', () => {
@@ -131,4 +138,46 @@ test('a workflow recorded before mechanism classes keeps its ledger algorithm on
   const ruled = recordRulings(ledger, ['Owner: one format.'], 2, 'r', { settles: 'boundary' });
   assert.equal(recordRejection(ruled, { run: 'r', round: 1, briefRevision: 2, candidate: 'd', findings: ['edge'], notes: [{ finding: 1, class: 'boundary' }] }, 1).view.recurring?.count, 4,
     'version 1 does not restart a class at a ruling');
+});
+
+test('an undefined sentence format routes immediately and an active ruling routes its first recurrence', () => {
+  const cls = 'boundary: summary sentence parsing';
+  const notes = ledgerNotes([{finding:1,class:cls,kind:'undefined-term',term:'one sentence',inputClass:'summaries with internal punctuation'}],1);
+  const reject = {run:'run',round:1,briefRevision:1,findings:['Summary with an abbreviation was refused'],notes};
+  const first = recordRejection(emptyLedger(),reject,3);
+  assert.equal(first.view.triage?.kind,'undefined-term');
+  assert.match(first.view.triage!.reason,/one sentence.*internal punctuation/);
+  const second = recordRejection(first.ledger,{...reject,round:2,notes:[{finding:1,class:cls,term:'one sentence'}]},3);
+  assert.equal(second.view.triage?.kind,'recurring');
+  const decided = recordRulings(first.ledger,['Only end punctuation counts'],2,'run',{settles:cls});
+  const after = recordRejection(decided,{...reject,round:2,briefRevision:2,notes:[{finding:1,class:cls,term:'one sentence'}]},3);
+  assert.equal(after.view.triage?.kind,'after-ruling');
+  assert.match(after.view.text,/Only end punctuation counts/);
+  assert.deepEqual(ledgerNotes([{finding:1,class:cls,kind:'undefined-term',term:'one sentence'}],1),[{finding:1,class:cls}]);
+});
+
+test('bounded recurrence needs the same class and reading point or named term', () => {
+  const reject=(ledger:ReturnType<typeof emptyLedger>,round:number,finding:string,cls:string,repeatOf?:string,readingPoint?:string)=>
+    recordRejection(ledger,{run:'run',round,briefRevision:1,findings:[finding],notes:[{finding:1,class:cls,repeatOf,readingPoint}]},3);
+  const first=reject(emptyLedger(),1,'Date reader accepts invalid dates','validation');
+  const second=reject(first.ledger,2,'Amount writer emits invalid totals','validation','F1');
+  assert.equal(second.view.triage,undefined);
+  const reader=reject(second.ledger,3,'Date reader accepts invalid dates','validation: readDate',undefined,'readDate');
+  const writer=reject(reader.ledger,4,'Amount writer emits invalid totals','validation: writeAmount','F3','writeAmount');
+  assert.equal(writer.view.triage,undefined,'an explicit different reading point cannot inherit another class');
+  const repeated=reject(writer.ledger,5,'Date reader accepts another invalid date','validation: readDate',undefined,'readDate');
+  assert.equal(repeated.view.triage?.kind,'recurring');
+});
+
+test('a date-reader finding and an amount-writer finding do not recur under boundary: validation', () => {
+  const reject=(ledger:ReturnType<typeof emptyLedger>,round:number,finding:string,readingPoint:string,repeatOf?:string)=>
+    recordRejection(ledger,{run:'run',round,briefRevision:1,findings:[finding],
+      notes:ledgerNotes([{finding:1,class:'boundary: validation',readingPoint,repeatOf}],1)},3);
+  const reader=reject(emptyLedger(),1,'Date reader accepts invalid dates','readDate');
+  const writer=reject(reader.ledger,2,'Amount writer emits invalid totals','writeAmount','F1');
+  assert.equal(writer.view.triage,undefined);
+  assert.equal(writer.ledger.entries[1]!.repeatOf,undefined);
+  const repeat=reject(writer.ledger,3,'Date reader accepts another invalid date','readDate','F1');
+  assert.equal(repeat.view.recurring?.count,2);
+  assert.equal(repeat.view.triage?.kind,'recurring');
 });

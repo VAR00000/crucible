@@ -24,6 +24,7 @@ import {readInvocationInput} from './invocation-input.ts';
 import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import type {CodebaseMemoryUsage} from './codebase-memory-hooks.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
+import {openIntakeQuestion} from './intake-workflow.ts';
 
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
@@ -519,9 +520,14 @@ export class DashboardData {
       const known = new Map(intakes.flatMap(intake=>store.tickets(intake.id)).sort((a,b)=>Number(!!a.created)-Number(!!b.created))
         .map(ticketLink).filter((item):item is TicketLink=>!!item).map(item=>[item.url,item]));
       const facts = await Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,known)));
+      const continued=new Set(intakes.filter(intake=>!intake.dashboardDismissedAt).map(intake=>intake.continuationOf));
+      for(const [index,intake] of intakes.entries()){
+        const question=!continued.has(intake.id)&&openIntakeQuestion(intake);
+        if(question)facts[index]!.openPlanningQuestion=question.trim().slice(0,6000);
+      }
       // A later goal on the same ticket, or with the same title in the same project, supersedes an earlier stopped one.
       for (const [index,goal] of facts.entries()) {
-        const later = facts.slice(index+1).filter(other=>other.project===goal.project);
+        const later = facts.slice(index+1).filter(other=>other.project===goal.project&&other.continuationOf!==goal.id);
         goal.superseded = goal.tickets.some(ticket=>later.some(other=>other.tickets.some(item=>item.url===ticket.url)))
           || later.some(other=>other.title.toLowerCase()===goal.title.toLowerCase());
       }
@@ -548,14 +554,14 @@ export class DashboardData {
     const report = sample?.value;
     const project = intake.temporalProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
     const bindings = store.tickets(intake.id);
-    const named = bindings.length ? [] : [...known.values()].filter(item=>intake.messages?.some(message=>message.role==='user'&&message.content.includes(item.url))).map(({closed:_closed,...item})=>item);
+    const messages = intake.messages ?? [], scopedMessages=messages.slice(intake.continuationMessageIndex??0);
+    const named = bindings.length ? [] : [...known.values()].filter(item=>scopedMessages.some(message=>message.role==='user'&&message.content.includes(item.url))).map(({closed:_closed,...item})=>item);
     const titled = (binding:TicketBinding) => {const link = ticketLink(binding);return link && binding.created===false && known.get(link.url) ? {...link,title:known.get(link.url)!.title} : link;};
     const tickets = bindings.length ? bindings.map(titled).filter((item):item is TicketLink=>!!item) : named.slice(0,1);
     const native = this.artifactRoot(intake.id);
-    const messages = intake.messages ?? [];
     const lastSpeaker = messages.at(-1)?.role;
     const reply = [...messages].reverse().find(message=>message.role==='assistant')?.content;
-    const firstUser = messages.find(message=>message.role==='user')?.content;
+    const firstUser = scopedMessages.find(message=>message.role==='user')?.content;
     const single = bindings.length===1 ? bindings[0] : undefined;
     const title = (single ? titled(single)?.title ?? single.title : undefined) ?? (bindings.length ? undefined : tickets[0]?.title) ?? intake.brief?.ticket?.title ?? shortTitle(intake.brief?.outcome?.trim() || firstUser || 'Factory goal');
     const plan = intake.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
@@ -628,7 +634,7 @@ export class DashboardData {
         ...(receipt?{receipt:{status:receipt.status,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
           ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
         paused:child?.paused,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
-        ...(child?.needs?{needs:child.needs}:{}),...(team.length?{team}:{}),...(!child&&report?.queued?.includes(key)?{queued:'machine limit' as const}:{}),...((child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key))?.length?{decided:child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)}:{}),
+        ...(child?{needs:child.needs??null}:{}),...(team.length?{team}:{}),...(!child&&report?.queued?.includes(key)?{queued:'machine limit' as const}:{}),...((child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key))?.length?{decided:child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)}:{}),
         ...(stop?{stop:{findings:stop.verification?.findings?.map(trimFinding).slice(0,8),failure:stop.failure??stop.checkFailure??stop.deliveryFailure,
           status:stop.verification?.status,resumeCondition:stop.verification?.resumeCondition}}:{}),
         repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at})}:{}),
@@ -654,6 +660,7 @@ export class DashboardData {
     const modes = launched.map(launchedMode).filter((mode):mode is 'yolo'|'sandboxed'=>!!mode);
     const permission = modes.includes('sandboxed') ? (modes.includes('yolo') ? 'mixed' : 'sandboxed') : modes.length ? 'yolo' : captured;
     return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
+      ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
       ...(workers.length?{workers}:{}),
       pending:intake.pending,starting:!!intake.start&&!intake.dashboardDismissedAt,lastSpeaker,lastReply:reply?.trim().slice(0,6000),
       planningError:intake.lastError,ready:intake.ready,revision:intake.revision,

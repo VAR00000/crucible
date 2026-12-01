@@ -10,6 +10,7 @@ import { processIdentity } from './process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS } from './timeouts.ts';
 import {checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from './temporal-evidence-signatures.ts';
+import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './shared-check.ts';
 import {runCodexWorker} from './codex-worker.ts';
 import {runClaudeWorker} from './claude-worker.ts';
 import {commandLaunch} from './windows-command.ts';
@@ -57,6 +58,19 @@ const deadlineAt = timeoutMs===0||invocation.verificationSlot?null:Date.parse(st
 const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs, deadlineAt,
   checkEnvironment:checkEnvironment() };
 record('started', started);
+let finishSharedCheck:ReturnType<typeof observeSharedCheck>|undefined;
+function settleSharedCheck(failed:boolean):CheckContention|undefined{
+  const finish=finishSharedCheck;
+  finishSharedCheck=undefined;
+  if(!finish)return;
+  let busy=false;
+  try{busy=!invocation.exclusiveCheck&&failed&&retainedBusyCheckOutput(invocation.directory);}
+  catch(error){record('check-contention-error',{id:invocation.id,error:String(error)});}
+  try{
+    const overlap=finish(busy);
+    if(busy)return overlap;
+  }catch(error){record('check-contention-error',{id:invocation.id,error:String(error)});}
+}
 async function admitInvocationStartup(): Promise<void> {
   attachWorkerJob(invocation.id, process.pid, started.wrapperIdentity!);
   record('containment', { id: invocation.id, version: 1, wrapperPid: process.pid, wrapperIdentity: started.wrapperIdentity,
@@ -73,7 +87,9 @@ async function admitInvocationStartup(): Promise<void> {
 function commandDeadline(expires: number | null) {
   if (expires===null) return;
   return setTimeout(() => {
+    const checkContention=settleSharedCheck(true);
     record('deadline', { id: invocation.id, timeoutMs, deadlineAt: expires, timedOutAt: new Date().toISOString(),
+      ...(checkContention?{checkContention}:{}),
       verificationTiming: completedVerificationTiming() });
     if (invocation.verificationSlot) {
       try {
@@ -202,6 +218,11 @@ function memoryUsage(){
 }
 let journal:NativeWorkerJournal|undefined,args=invocation.args;
 let child;
+const observeCheck=()=>{
+  const key=invocation.sharedCheck?.key??invocation.exclusiveCheck;
+  if(key&&started.wrapperIdentity)finishSharedCheck=observeSharedCheck(key,
+    {pid:process.pid,identity:started.wrapperIdentity,job:invocation.id});
+};
 try{
   await admitInvocationStartup();
   const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
@@ -234,7 +255,7 @@ try{
     const queuedAt = new Date().toISOString(), queueStart = performance.now();
     record('verification-queued', { id: invocation.id, queuedAt });
     // Take the exclusive check first, so waiting for it never holds a machine slot.
-    if (invocation.exclusiveCheck) await acquireExclusiveCheck(invocation.exclusiveCheck, invocation.id, timeoutMs);
+    if (invocation.exclusiveCheck) await acquireExclusiveCheck(invocation.exclusiveCheck, invocation.id, invocation.waitForExclusiveCheck?0:timeoutMs);
     const slot = await acquireVerificationSlot(watcher?.owner, invocation.verificationClass);
     await captureCheckInputs();
     verificationRunStart = performance.now();
@@ -246,6 +267,7 @@ try{
   }else if(invocation.checkAdmission){
     await captureCheckInputs();
   }
+  observeCheck();
   // Agents and native sessions name executables; configured checks may name a Windows batch shim such as npm.
   const launch=invocation.agent||invocation.nativeCopilot?{executable:invocation.executable,args}:commandLaunch(invocation.executable,args,invocation.cwd);
   child=spawn(launch.executable, launch.args, {
@@ -255,6 +277,7 @@ try{
       ...(invocation.checkAdmission?{env:{...process.env,HERDR_CHECK_BASE:invocation.checkAdmission.base,
         HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}}:{})}),
 });}catch(error){
+  try{finishSharedCheck?.(false);}catch{/* Report the command startup failure below. */}
   const failure=error as NodeJS.ErrnoException;
   clearTimeout(deadline);
   record('result',{id:invocation.id,exitCode:-1,failure:failure.message,failureCode:failure.code,
@@ -329,8 +352,10 @@ child.once('close', async (exitCode, signal) => {
   closeSync(stderr);
   const ownedCompletion=exitRequested&&nativeJournal?.complete&&!nativeJournal.error&&!failure;
   const completedCode=ownedCompletion?0:failure&&exitCode===0?-1:exitCode??-1;
+  const checkContention=settleSharedCheck(completedCode!==0);
   record('result', {
     id: invocation.id, exitCode: completedCode, signal, failure, failureCode, ...memoryUsage(),
+    ...(checkContention?{checkContention}:{}),
     ...(completedCode!==0&&missingCheckLauncher?{missingCheckLauncher:true}:{}),
     ...(checkInputs?{checkInputs}:{}),
     ...(retryCheckInputs?{retryCheckInputs}:{}),

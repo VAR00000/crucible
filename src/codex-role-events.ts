@@ -18,14 +18,16 @@ export class CodexRoleEvents {
  private turn:string|undefined;
  private pending:CodexNotification[]=[];
  private answer:string|undefined;
+ private reviewMessages?:string[];
  private children=new Set<string>();
  private activity=0;
  private changes=new Map<string,number>();
  private nativeParents=new Map<string,string>();
  private resources?:ReturnType<typeof codexResourceReads>;
  private progressObserver?: (turn:string)=>void;
- constructor(thread:string,emit:(value:Record<string,unknown>)=>void){
+ constructor(thread:string,emit:(value:Record<string,unknown>)=>void,rulingReview=false){
   this.thread=thread;this.emit=emit;this.settled=new Promise(resolve=>{this.settle=resolve;});
+  if(rulingReview)this.reviewMessages=[];
  }
  observeResources(binding:{invocation:string;snapshot:InstructionSnapshot}):void{
   if(this.resources||this.turn||this.activity)throw Error('Captured resource observation must precede native role activity');
@@ -59,7 +61,8 @@ export class CodexRoleEvents {
   for(const receipt of collected)this.emit({type:'assistant.message',provider:'codex',agentId:receipt.child,threadId:receipt.child,
    parentThreadId:receipt.parent,turnId:receipt.turn,data:{content:receipt.content,nativeReceipt:{actor:receipt.actor,parentTurn:receipt.parentTurn,
     receivedAt:receipt.receivedAt,source:receipt.source}}});
-  this.emit({type:'assistant.message',provider:'codex',threadId:this.thread,turnId:this.turn,data:{content:this.answer}});this.published=true;
+  this.emit({type:'assistant.message',provider:'codex',threadId:this.thread,turnId:this.turn,data:{content:this.answer,
+   ...(this.reviewMessages?{reviewMessages:this.reviewMessages}:{})}});this.published=true;
  }
  get resultText():string|undefined{return this.answer;}
  get activityRevision():number{return this.activity;}
@@ -117,6 +120,8 @@ export class CodexRoleEvents {
    this.error=String(params.turn.error?.message??`Codex role turn ${params.turn.status}`);this.settle();return;
   }
   for(const item of params.turn.items)this.item(item);
+  if(this.reviewMessages)this.reviewMessages=params.turn.items.filter((item:any)=>item.type==='agentMessage'&&
+   typeof item.text==='string'&&item.text.trim()).map((item:any)=>item.text);
   if(this.children.size){this.collectionNeeded=[...this.children];this.settle();return;}
   if(!this.answer){this.error='Codex role completed without a final answer';this.settle();return;}
   this.complete=true;this.settle();

@@ -60,7 +60,7 @@ export const githubIssueCommand: IssueCommand = url => ({ executable: process.en
 export function nextIssue(intake: Intake): IssueRequest | undefined {
   const supplied = new Map<string, number>();
   for (const [index, message] of intake.messages.entries()) {
-    if (message.role !== 'user') continue;
+    if (message.role !== 'user' || index < (intake.continuationMessageIndex ?? 0)) continue;
     for (const match of message.content.matchAll(/https:\/\/[^\s<>"']+/g)) {
       try {
         const url = new URL(match[0].replace(/[\]),.;!?]+$/, ''));

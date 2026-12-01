@@ -47,17 +47,21 @@ for(const fail of [false,true])test(`standard test command removes bulky scratch
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const fixture=join(root,'fixture.test.mjs'),marker=join(root,'scratch.txt');
  writeFileSync(fixture,`import {test} from 'node:test';import {mkdtempSync,writeFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
- test('leaking fixture',()=>{const scratch=mkdtempSync(join(tmpdir(),'hf-leaking-'));writeFileSync(${JSON.stringify(marker)},scratch);writeFileSync(join(scratch,'build.bin'),Buffer.alloc(1024*1024));${fail?"throw Error('expected fixture failure');":''}});`);
+ test('leaking fixture',()=>{const scratch=mkdtempSync(join(tmpdir(),'hf-leaking-'));writeFileSync(${JSON.stringify(marker)},JSON.stringify({scratch,swcCache:process.env.SWC_NATIVE_BINDING_CACHE}));writeFileSync(join(scratch,'build.bin'),Buffer.alloc(1024*1024));${fail?"throw Error('expected fixture failure');":''}});`);
  const command=JSON.parse(readFileSync(resolve('package.json'),'utf8')).scripts.test.split(' ') as string[];
  assert.equal(command.shift(),'node');
  const args=command.filter(part=>part!=='test/*.test.ts');
  let code=0;
- const env:NodeJS.ProcessEnv={...process.env,TEMP:root,TMP:root,TMPDIR:root};delete env.NODE_TEST_CONTEXT;
+ const cache=join(root,'unusable-cache');writeFileSync(cache,'A file cannot be a cache directory.');
+ const env:NodeJS.ProcessEnv={...process.env,TEMP:root,TMP:root,TMPDIR:root,SWC_NATIVE_BINDING_CACHE:cache};delete env.NODE_TEST_CONTEXT;
  try{await execute(process.execPath,[...args,fixture],{env,windowsHide:true,timeout:30000});}
  catch(error){code=(error as {code:number}).code;}
  assert.equal(code,fail?1:0,'Original suite verdict is preserved');
- const scratch=readFileSync(marker,'utf8');
- try{assert.equal(existsSync(scratch),false,'Completed tests must not retain temporary build trees');}
+ const {scratch,swcCache}=JSON.parse(readFileSync(marker,'utf8'));
+ try{
+  assert.equal(swcCache,join(dirname(scratch),'swc-cache'),'SWC must use disposable, writable suite scratch');
+  assert.equal(existsSync(scratch),false,'Completed tests must not retain temporary build trees');
+ }
  finally{rmSync(scratch,{recursive:true,force:true});}
 });
 

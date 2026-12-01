@@ -1,5 +1,6 @@
 import type {FactoryStore} from './store.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
+import type {TriageAutoApplyDecision} from './orchestrator-triage.ts';
 import {readPendingNativeApprovals} from './native-command-approvals.ts';
 import {readScopedInvocationArtifact} from './invocation-input.ts';
 import {join} from 'node:path';
@@ -14,7 +15,8 @@ export interface TemporalProgress {
  key:string;workflowId:string;runId:string;revision:number;controlRevision:number;paused:boolean;
  events:TemporalLifecycleEvent[];invocation?:{id:string;directory:string};
  /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
- needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];ask?:import('./dashboard-model.ts').OwnerAsk};
+ needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];
+  ask?:import('./dashboard-model.ts').OwnerAsk;autoApply?:TriageAutoApplyDecision};
  /** Decisions the Orchestrator applied to the ticket without the owner. */
  decided?:import('./dashboard-model.ts').Decided[];
  activityWait?:{name:string;at?:string};
@@ -63,6 +65,7 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
 }
 
 interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;checkWorkspace?:'clean'|'developer';
+ contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
 interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;verification?:{status:string;directory?:string};checks?:TerminalCheck[]}
 interface TerminalContribution {
@@ -100,6 +103,7 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
     const end=timing?.startedAt&&Number.isFinite(timing.runMs)?new Date(Date.parse(timing.startedAt)+timing.runMs!).toISOString():undefined;
     push('Checking',check.directory,{invocation:check.invocation,...(timing?.queuedAt?{at:timing.queuedAt}:{}),
      check:{...position,...(timing?.startedAt?{startedAt:timing.startedAt}:{})}});
+    if(check.contentionSuggestion)push('CheckContention',check.directory,{detail:check.contentionSuggestion,...(end?{at:end}:{})});
     const passed=check.state==='completed'&&check.exitCode===0&&!check.failure;
     push(passed?'CheckPassed':'CheckFailed',check.directory,{invocation:check.invocation,...(end?{at:end}:{}),check:position,
      ...(passed?{}:{detail:check.failure??`Exit code ${check.exitCode??'unavailable'}`})});
@@ -209,7 +213,7 @@ export async function collectTemporalWorkflowReports(store:FactoryStore,id:strin
      `outcome ${clean(progress.key)} ${event.stage}${event.candidate?' at '+clean(event.candidate):''}.`+
       (event.detail?' '+event.detail.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,1000):''),
      {outcome:progress.key,workflowId:progress.workflowId,childRunId:progress.runId,...event},
-     ['Rejected','Unavailable','Waiting','NeedsOwner'].includes(event.stage)?'warning':'info');
+     ['Rejected','Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
    }
   }
   for(const receipt of snapshot.receipts){

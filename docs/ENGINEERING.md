@@ -59,3 +59,19 @@ Built-in invariant enforcement uses the rules supplied in the Verifier's assignm
 The captured `checks` are the project's delivery policy. Coverage, mutation testing and other measurements are ordinary configured commands. The runtime reports missing required evidence as unresolved. A matching passing receipt can be reused after the runtime verifies its inputs.
 
 Mark slower integration commands `full` and focused commands `fast`. The runtime checks the candidate and makes sure the candidate that reaches the target still has valid evidence. See [project checks](REFERENCE.md#project-checks) and [local verification](REFERENCE.md#local-verification).
+
+Export a Temporal history with `temporal workflow show --workflow-id <id> --output json` and save it outside the repository.
+Run `node scripts/replay-history.mjs <history.json> [...]` to replay the files using the current worker workflows.
+Each file reports its workflow type, event count and replay result. Any failure sets a nonzero exit code.
+
+## Publishing releases
+
+Develop in a private working repository and publish release snapshots to a public repository with separate history.
+Choose a commit on private `main` after the complete suite passes for that revision.
+`npm run check` scans tracked and pending files, including compressed and encoded history fixtures.
+Keep private terms in `CRUCIBLE_PUBLIC_DENYLIST` or `~/.crucible/public-denylist.txt`. Vendor files receive secret checks.
+Use a clean public clone on current `main` with its own local Git name and email.
+Preview from the working repository with `npm run publish-public -- <revision> --public <clone> --dry-run`.
+Omit `--dry-run` to scan the export, publish `release/<short-commit>` and open a pull request.
+`PUBLISHED` records the release commit and UTC date. Subsequent releases include up to ten screened commit subjects.
+Use `--message` for one additional screened line and `--merge` to squash the pull request and fast-forward the public clone.

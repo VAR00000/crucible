@@ -9,6 +9,7 @@ import {factoryRoot} from './dashboard-launch.ts';
 import {approvalPresentation,writeApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
 import {invocationDirectories} from './dashboard-data.ts';
 import {repositoryProjectFile} from './backend-config.ts';
+import {openIntakeQuestion} from './intake-workflow.ts';
 
 /**
  * The live invocation whose approval record holds this request, still pending and within its wait.
@@ -155,7 +156,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
     switch (request.kind) {
       case 'reply': {
         if (!text) return {ok:false,message:'Write a reply first.'};
-        if (admitted || intake.pending) return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
+        if (admitted ? !openIntakeQuestion(intake) : intake.pending) return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
         const project = intake.temporalProject ?? store.project(intake.project);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
         if (!file) return {ok:false,message:`No project file is known for ${project.id}; reply with crucible intake.`};
@@ -206,8 +207,9 @@ export async function performAction(state:string,request:ActionRequest,options:{
         if (typeof request.outcome!=='string' || !request.outcome) return {ok:false,message:'No ticket was named.'};
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
         const status = await import('./temporal-assignment-status.ts');
-        await status.requestTemporalRecheck(store,intake.id,address,request.outcome);
-        return {ok:true,message:'Re-check requested; the checks run again on the same candidate.'};
+        const result=await status.requestTemporalRecheck(store,intake.id,address,request.outcome);
+        return result.status==='recheck-requested'?{ok:true,message:'Re-check requested. The checks run again on the same candidate.'}
+          :{ok:false,message:result.reason};
       }
       case 'amend': case 'revoke': {
         if (!admitted) return {ok:false,message:'This goal is not running.'};

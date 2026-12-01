@@ -292,7 +292,7 @@ function replyForm(goal) {
  * One primary (full width on a phone) with its one-line why underneath; secondary actions as equal buttons, at most three;
  * rare and destructive ones, and any beyond three, behind More. Items can include the exact amendment an answer applies.
  */
-function actionBar(items, label) {
+function actionBar(items, label, showAlternatives=false) {
   if (!items.length) return null;
   const primary = items.find(item=>item.primary);
   const common = items.filter(item=>item!==primary && !item.rare && !item.danger);
@@ -304,7 +304,8 @@ function actionBar(items, label) {
     primary ? h('div',{class:'action-primary'},button(primary,'primary'),
       primary.why||primary.amendment?h('p',{class:'action-why'},primary.why,amendment(primary)):null) : null,
     shown.length||hidden.length ? h('div',{class:'action-secondary'},
-      shown.map(item=>item.amendment?h('div',{class:'action-option'},button(item,'secondary'),amendment(item)):button(item,'secondary')),
+      shown.map(item=>item.amendment||showAlternatives?h('div',{class:'action-option'},button(item,'secondary'),
+        showAlternatives?h('p',{class:'action-why'},item.why):amendment(item)):button(item,'secondary')),
       hidden.length?moreMenu(hidden,label):null) : null);
 }
 /** More: the rare actions as a short menu; each says what it does. */
@@ -340,11 +341,29 @@ function suggestionItem(goal, suggestion) {
 function needBlock(goal, inSheet=false) {
   const need = goal.need;
   if (!need) return null;
+  const measurement = inSheet&&need.autoApply ? h('p',{class:'hint'},
+    'Would have applied: '+(need.autoApply.wouldApply?'yes':'no')+' · '+need.autoApply.reason) : null;
+  if(need.ruleCard){
+    const card=need.ruleCard;
+    const items=need.suggestions.map(suggestion=>({...suggestionItem(goal,suggestion),amendment:undefined}));
+    const ask=items.find((_,index)=>need.suggestions[index].action==='compose');
+    const answer=need.suggestions.find(item=>item.hold);
+    const ruleKey='rule:'+goal.id+':'+answer?.outcome+':'+answer?.hold;
+    const fullRule=h('details',{class:'full-rule',open:opened.has(ruleKey),ontoggle:()=>fullRule.open?opened.add(ruleKey):opened.delete(ruleKey)},
+      h('summary',null,'Show the full rule'),h('div',null,card.fullRule));
+    return h('div',{class:'need need-rule','data-need':need.kind},
+      ...card.summary.map(line=>h('p',{class:'need-summary'},line)),
+      h('p',{class:'rule-note'},card.why),
+      need.recheckReason?h('p',{class:'rule-note'},need.recheckReason):null,
+      actionBar(items.filter(item=>item!==ask),goal.title,true),
+      ask?h('button',{type:'button',class:'text-link',onclick:event=>void ask.run(event.currentTarget)},ask.label):null,
+      h('p',{class:'rule-note'},card.blocked),fullRule,measurement);
+  }
   return h('div',{class:'need need-'+need.kind,'data-need':need.kind},
     h('p',{class:'need-summary'},need.summary),
     need.findings?.length?h('ul',{class:'need-findings'},need.findings.map(line=>h('li',null,line))):null,
     // Inside the detail an approval is answered beside the request itself, not from here.
-    inSheet&&need.kind==='approval' ? null : actionBar(need.suggestions.map(item=>suggestionItem(goal,item)),goal.title));
+    inSheet&&need.kind==='approval' ? null : actionBar(need.suggestions.map(item=>suggestionItem(goal,item)),goal.title),measurement);
 }
 /** The goal's own controls (pause, resume, cancel, the worker terminal) that its need does not already offer. */
 function controls(goal) {

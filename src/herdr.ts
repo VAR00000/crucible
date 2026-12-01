@@ -15,6 +15,8 @@ export interface Invocation {
   verificationClass?: 'short';
   /** Serialises this check with every other run of the same exclusive project check (see exclusiveCheckKey). */
   exclusiveCheck?: string;
+  sharedCheck?: {key:string};
+  waitForExclusiveCheck?: true;
   checkName?:string;
   checkTier?: import('./check-budget.ts').CheckTier;
   checkAdmission?: {candidate:string;base:string;target?:import('./git.ts').GitProject};
@@ -25,6 +27,7 @@ export interface Invocation {
   /** Declarative component selection requires fresh integration execution. */
   affectedCheck?: true;
   agent?: {role:'developer'|'verifier';name:string;task?:string;parent?:string};
+  decisionRole?:import('./backend-config.ts').DecisionRole;
   nativeCopilot?: boolean;
   /** An attended Codex role can require its native viewer before its first turn. */
   codexViewerRequired?: true;
@@ -72,6 +75,7 @@ export interface Observation {
   failureCode?: string;
   missingCheckLauncher?: true;
   verificationTiming?: VerificationTiming;
+  checkContention?: import('./shared-check.ts').CheckContention;
 }
 
 export const INVOCATION_DEADLINE='INVOCATION_DEADLINE';
@@ -109,7 +113,8 @@ function deadlineObservation(handle:Pick<Handle,'id'|'directory'>,path:string):O
     failure:`Invocation deadline exceeded after ${elapsed} ms (budget ${record.timeoutMs} ms).`+
       (latest?` Last output: ${latest.name}, ${latest.bytes} bytes at ${latest.modifiedAt}.`:'')+
       ` Retained deadline evidence: ${path}`,
-    ...(record.verificationTiming?{verificationTiming:record.verificationTiming}:{})};
+    ...(record.verificationTiming?{verificationTiming:record.verificationTiming}:{}),
+    ...(record.checkContention?{checkContention:record.checkContention}:{})};
 }
 
 export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, deadlineFile?:'deadline.json'|'deadline-observed.json'): Observation {
@@ -123,6 +128,7 @@ export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, d
   const result = JSON.parse(readFileSync(resultPath, 'utf8'));
   if (result.id !== handle.id || !Number.isInteger(result.exitCode)) throw new Error('Invalid invocation completion record');
   return { state: 'completed', exitCode: result.exitCode,
+    ...(result.checkContention?{checkContention:result.checkContention}:{}),
     ...(result.missingCheckLauncher===true?{missingCheckLauncher:true as const}:{}),
     ...(result.verificationTiming ? { verificationTiming: result.verificationTiming } : {}),
     ...(result.failure || result.failureCode ? { failure: result.failure, failureCode: result.failureCode } : {}) };
@@ -504,7 +510,7 @@ export class HerdrAdapter {
             deadlineAt:Date.parse(commandStart.startedAt)+timeout,timedOutAt,
             verificationTiming:manifest.verificationSlot?{...commandStart,runMs:elapsed}:undefined}));
           await this.stop(handle);
-          return deadlineObservation(handle,path);
+          return manifest.sharedCheck?readInvocationResult(handle):deadlineObservation(handle,path);
         }
       }
       return { state: 'running' };

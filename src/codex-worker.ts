@@ -107,11 +107,11 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
     })]);
    }
   }
-  events=new CodexRoleEvents(session.thread,value=>writeSync(stdout,JSON.stringify(value)+'\n'));
+  events=new CodexRoleEvents(session.thread,value=>writeSync(stdout,JSON.stringify(value)+'\n'),invocation.decisionRole==='rulingReview');
   if(invocation.instructions)events.observeResources({invocation:invocation.id,snapshot:invocation.instructions});
   if(!source)throw Error('Native Codex role instruction source is unavailable');
   await Promise.race([collectCodexRole(session.connection,session.thread,invocation.backend,events,record,{id:invocation.id,prompt:rolePrompt,source,resumed:!!resuming},
-   {input:invocation.stdin,authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
+   {input:invocation.stdin,decisionRole:invocation.decisionRole,authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
    observeCodexWorkerModel(session.connection,session.thread,invocation.directory,record,modelObservation.signal),
    session.closed.then(end=>{throw end.error??Error(`Native Codex ${end.component} exited before role completion (${end.code})`);}),
    session.connection.ended.then(end=>{throw end.reason;})]);
@@ -122,7 +122,7 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
 /** The request boundary is native app-server RPC; events remain bound to its acknowledged root turn. */
 export async function collectCodexRole(connection:Pick<CodexConnection,'request'>,thread:string,backend:BackendBinding,events:CodexRoleEvents,
  record:(name:string,value:unknown)=>void,instructions?:{id:string;prompt:string;source:CodexInstructionSource;resumed?:boolean},
- followUp:{input?:string;sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
+ followUp:{input?:string;decisionRole?:Invocation['decisionRole'];sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
  const asked=new Set<string>();let waits=0,reminded=false;
  const expected=instructions?.prompt.trim(),sha256=instructions?createHash('sha256').update(instructions.prompt).digest('hex'):undefined;
  const observation=instructions?codexInstructionJournal(instructions.source,{applicationAssignment:instructions.resumed,validate:()=>{
@@ -193,7 +193,7 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
     events.requireCollection(receipts.outstanding);
     if(events.complete){
      // A final answer without the JSON result (or a verdict without every invariant) gets one reminder each in the same thread.
-     const reminder=followUp.input===undefined?undefined:roleReminder(events.resultText!,followUp.input,asked);
+     const reminder=followUp.input===undefined?undefined:roleReminder(events.resultText!,followUp.input,asked,followUp.decisionRole);
      if(reminder){record('codex-format-retry',{id:instructions?.id,thread,reminder,requestedAt:new Date().toISOString()});events.beginFollowUp();text=reminder;reminded=true;break;}
      const resources=events.resourceEvidence(family.threads);if(resources)record('native-resource-evidence',resources);
      observe(turn.turn.id);events.publish(receipts.receipts);return;

@@ -356,7 +356,8 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  let answer=await attempt(resuming?session:undefined,invocation.stdin);
  // A final answer without the required JSON (or a verdict without every invariant) gets one reminder each in the same session.
  const asked=new Set<string>();
- for(let reminder=roleReminder(answer,invocation.stdin,asked);reminder;reminder=roleReminder(answer,invocation.stdin,asked)){
+ const nextReminder=()=>roleReminder(answer,invocation.stdin,asked,invocation.decisionRole);
+ for(let reminder=nextReminder();reminder;reminder=nextReminder()){
   record('claude-format-retry',{id:invocation.id,session,reminder,requestedAt:new Date().toISOString()});
   answer=await attempt(session,reminder);
  }
