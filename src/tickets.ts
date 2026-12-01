@@ -1,0 +1,192 @@
+import type {FactoryStore,Intake,TicketSpec} from './store.ts';
+import type {Project} from './project.ts';
+import {blockedRoots,shortReason} from './outcome-text.ts';
+import {ACCEPTANCE_END,ACCEPTANCE_START,checklist,openTracker,projectTracker,type AcceptanceItem,type TicketRef,type Tracker} from './tracker.ts';
+
+/** One goal outcome's tracker ticket. Without `ticket` the brief stayed local for `reason`. */
+export interface TicketBinding {
+  intake:string; outcome:string; title:string;
+  ticket?:TicketRef; created?:boolean; reason?:string; pending?:true;
+  settlement?:{outcome:'Delivered'|'Blocked'|'Cancelled'; commit?:string; closed:boolean; at:string; reason?:string; error?:string; pending?:true};
+}
+/** `met` is the Verifier's per-criterion result in acceptance order; a delivery without it met every criterion. */
+export type TicketResult={outcome:'Delivered';commit?:string;met?:boolean[];notes?:string[]}|{outcome:'Blocked'|'Cancelled';reason:string;met?:boolean[];
+  /** A ticket that never started because these tickets (labels) were stopped: nothing is wrong with it. */
+  waitsFor?:string[]};
+interface Options {env?:NodeJS.ProcessEnv}
+
+const noTracker='No tracker is configured or inferable from the origin remote; the brief stays local.';
+const project=(store:FactoryStore,intake:Intake):Project=>intake.temporalProject??store.project(intake.project);
+function trackerFor(store:FactoryStore,intake:Intake,options:Options):Tracker|undefined{
+  const selected=project(store,intake);
+  return openTracker(projectTracker(selected),selected.repo,options.env??process.env);
+}
+
+interface Outcome {key:string;outcome:string;acceptance:string[];dependencies:string[];ticket?:TicketSpec;changesDecision?:number[]}
+/** Plan outcomes in dependency order (or the single `outcome` key the goal workflow uses), so prerequisites get tickets first. */
+function outcomes(intake:Intake):Outcome[]{
+  const brief=intake.brief!;
+  if(!intake.plan){
+    // Run again names the ticket it reruns: bind it even when the planner wrote a new ticket instead of its ref.
+    const rerun=brief.ticket?.ref?undefined:[...intake.messages].reverse().find(item=>item.role==='user')?.content.match(/\(ticket ref (\S+?)\)/)?.[1];
+    return [{key:'outcome',outcome:brief.outcome,acceptance:brief.acceptance,dependencies:[],ticket:rerun?{ref:rerun}:brief.ticket,changesDecision:brief.changesDecision}];
+  }
+  const ordered:Outcome[]=[],seen=new Set<string>();
+  const visit=(item:Outcome)=>{
+    if(seen.has(item.key))return;seen.add(item.key);
+    for(const key of item.dependencies){const dependency=intake.plan!.find(other=>other.key===key);if(dependency)visit(dependency);}
+    ordered.push(item);
+  };
+  for(const item of intake.plan)visit(item);
+  return ordered;
+}
+
+const firstSentence=(text:string)=>{
+  const line=text.trim().split(/\r?\n/)[0]!.replace(/\s+/g,' ');
+  return line.length<=100?line:line.slice(0,97).replace(/\s+\S*$/,'')+'...';
+};
+
+function ticketBody(intake:Intake,item:Outcome,dependencies:string[]):string{
+  const description=item.ticket?.body?.trim()||[item.outcome,intake.plan||!intake.notes.trim()?'':`## Decisions\n${intake.notes.trim()}`].filter(Boolean).join('\n\n');
+  return [description,`${ACCEPTANCE_START}\n## Acceptance\n${item.acceptance.map(criterion=>`- [ ] ${criterion}`).join('\n')}\n${ACCEPTANCE_END}`,
+    ...(item.changesDecision?.length?[`Changes recorded architecture decision: invariant ${item.changesDecision.join(', ')}. The delivery updates ARCHITECTURE.md or its decision record.`]:[]),
+    ...(dependencies.length?[dependencies.map(url=>`Depends on: ${url}`).join('\n')]:[]),
+    `_Crucible intake ${intake.id}, outcome \`${item.key}\`. The factory comments the delivering commit and closes this ticket when the outcome is delivered._`].join('\n\n');
+}
+
+/**
+ * Binds each outcome of a settled goal to a ticket before dispatch: an existing ticket the human named, a read issue source,
+ * or a new one. Never throws; an unavailable tracker is recorded and reported once in `notice`.
+ */
+export async function openTickets(store:FactoryStore,id:string,options:Options={}):Promise<{tickets:TicketBinding[];notice?:string}>{
+  const failures:string[]=[];
+  try{
+    const intake=store.intake(id);
+    if(!intake.brief)return {tickets:store.tickets(id)};
+    let tracker:Tracker|undefined|null=null;
+    for(const item of outcomes(intake)){
+      const title=item.ticket?.title?.trim()||firstSentence(item.outcome);
+      if(!store.claimTicket({intake:id,outcome:item.key,title,pending:true}))continue;
+      tracker??=trackerFor(store,intake,options);
+      const binding:TicketBinding={intake:id,outcome:item.key,title};
+      const source=!intake.plan?intake.sources?.find(entry=>entry.status==='read'&&tracker?.parseRef(entry.url)):undefined;
+      const existing=item.ticket?.ref??source?.url;
+      if(!tracker)binding.reason=noTracker;
+      else if(existing){
+        const ref=tracker.parseRef(existing);
+        if(ref){
+          // An existing ticket keeps its own title; the outcome text is only the fallback when it cannot be read.
+          const read=await tracker.read(ref).catch(()=>undefined);
+          Object.assign(binding,{ticket:ref,created:false,...(read?.ok&&read.value.title.trim()?{title:read.value.title.trim()}:{})});
+        }
+        else binding.reason=`The named ticket ${JSON.stringify(existing)} is not a ${tracker.config.type} issue or work item.`;
+      }else{
+        const linked=item.dependencies.map(key=>store.tickets(id).find(other=>other.outcome===key)?.ticket?.url).filter((url):url is string=>!!url);
+        const created=await tracker.create({title,body:ticketBody(intake,item,linked)});
+        if(created.ok)Object.assign(binding,{ticket:created.value,created:true});
+        else{binding.reason=created.reason;failures.push(created.reason);}
+      }
+      store.saveTicket(binding);
+    }
+  }catch(error){failures.push(String(error));}
+  const reasons=[...new Set(failures)];
+  return {tickets:store.tickets(id),...(reasons.length?{notice:`No ticket was created: ${reasons.join(' ')} The brief stays local and delivery continues.`}:{})};
+}
+
+/** What the human and the Orchestrator see of a binding. */
+export const ticketView=(item:TicketBinding)=>({outcome:item.outcome,title:item.title,...(item.ticket?{url:item.ticket.url,created:item.created}:{local:item.reason}),
+  ...(item.settlement?{settled:item.settlement.outcome,closed:item.settlement.closed,...(item.settlement.error?{error:item.settlement.error}:{})}:{})});
+
+function settlementText(result:TicketResult,target:string,items:AcceptanceItem[],listed:boolean):string{
+  if(result.outcome==='Delivered')return `Delivered by Crucible${result.commit?` in commit ${result.commit}`:''} on \`${target}\`.`+
+    (listed&&items.length?`\n\nAcceptance, as the independent review confirmed it:\n${checklist(items)}`:'')+
+    (result.notes?.length?`\n\nWarnings (not blocking):\n${result.notes.map(note=>`- ${note}`).join('\n')}`:'');
+  const unmet=result.met?items.filter(item=>!item.met).map(item=>item.text):[];
+  const missing=unmet.length?`\n\nNot met in the last review:\n${unmet.map(text=>`- ${text}`).join('\n')}`:'';
+  if(result.outcome==='Blocked'&&result.waitsFor?.length)
+    return `Not started: this ticket waits for ${result.waitsFor.join(' and ')}, which Crucible stopped (${result.reason}). Nothing is wrong with this ticket; it stays open.`;
+  return result.outcome==='Blocked'
+    ?`Crucible stopped this outcome (Blocked): ${result.reason}. The ticket stays open.${missing}`
+    :`Crucible cancelled this outcome: ${result.reason}. The ticket stays open.`;
+}
+/** The acceptance the factory wrote for this outcome, with each criterion's result. */
+function acceptanceItems(intake:Intake,key:string,result:TicketResult):AcceptanceItem[]{
+  const planned=intake.plan?.find(item=>item.key===key);
+  const acceptance=planned?.acceptance??(key==='outcome'?intake.brief?.acceptance:undefined)??[];
+  // Only a criterion the plan validator tagged as a factory obligation shows as done at delivery; the rest stays as the Verifier judged it.
+  const tagged=new Set(planned?.factoryObligations??[]);
+  return acceptance.map((text,index)=>result.outcome==='Delivered'&&tagged.has(index)?{text:text+' (done by Crucible at delivery)',met:true}
+    :{text,met:result.met?result.met[index]===true:result.outcome==='Delivered'});
+}
+
+/** Comments and closes (Delivered) or comments and leaves open (Blocked, Cancelled) once per outcome. Never throws. */
+export async function settleTicket(store:FactoryStore,id:string,key:string,result:TicketResult,options:Options={}):Promise<TicketBinding|undefined>{
+  try{
+    const binding=store.tickets(id).find(item=>item.outcome===key);
+    if(!binding||binding.settlement)return binding;
+    const at=new Date().toISOString();
+    const reason='reason' in result?result.reason:undefined,commit='commit' in result?result.commit:undefined;
+    const claimed:TicketBinding={...binding,settlement:{outcome:result.outcome,closed:false,at,pending:true,...(commit?{commit}:{}),...(reason?{reason}:{})}};
+    if(!store.saveTicket(claimed,{unsettled:true}))return store.tickets(id).find(item=>item.outcome===key);
+    const {pending:_pending,...settlement}=claimed.settlement!;
+    if(!binding.ticket){store.saveTicket({...binding,settlement});return {...binding,settlement};}
+    const intake=store.intake(id),tracker=trackerFor(store,intake,options);
+    const items=acceptanceItems(intake,key,result);
+    // Only the factory's own checklist is ticked; a human's ticket, or a list edited away, gets the result in the comment.
+    const marked=tracker&&result.outcome==='Delivered'&&binding.created&&items.length
+      ?await tracker.markAcceptance(binding.ticket,items).catch(()=>({ok:false as const,reason:'acceptance update failed'})):undefined;
+    const text=settlementText(result,project(store,intake).target,items,!(marked?.ok&&marked.value));
+    const done=!tracker?{ok:false as const,reason:noTracker}
+      :result.outcome==='Delivered'?await tracker.close(binding.ticket,text):await tracker.comment(binding.ticket,text);
+    const final:TicketBinding={...binding,settlement:{...settlement,closed:done.ok&&result.outcome==='Delivered',...(done.ok?{}:{error:done.reason})}};
+    store.saveTicket(final);
+    return final;
+  }catch{return store.tickets(id).find(item=>item.outcome===key);}
+}
+
+/** A goal status the factory observed (CLI status, Orchestrator context); settles what the delivery activity did not. */
+export interface ObservedGoal {status:string;outcomeReceipts?:{key:string;status:string;waiting?:{reason:string};reason?:string;blockedBy?:string[]}[];aggregate?:{pass?:boolean;finding?:string}}
+export async function settleObservedTickets(store:FactoryStore,id:string,goal:ObservedGoal|undefined,options:Options={}):Promise<TicketBinding[]>{
+  try{
+    const open=store.tickets(id).filter(item=>!item.settlement);
+    if(!goal||!open.length||!['COMPLETED','CANCELLED','FAILED','TERMINATED'].includes(goal.status))return store.tickets(id);
+    const receipts=goal.outcomeReceipts??[];
+    for(const item of open){
+      const receipt=receipts.find(entry=>entry.key===item.outcome);
+      const roots=receipt?.status==='Blocked'?blockedRoots(receipts,item.outcome):[];
+      const label=(key:string)=>{const url=store.tickets(id).find(entry=>entry.outcome===key)?.ticket?.url;return /\/(\d+)$/.exec(url??'')?.[1]?'#'+/\/(\d+)$/.exec(url!)![1]:key;};
+      const result:TicketResult=receipt?.status==='Delivered'?{outcome:'Delivered'}
+        :roots.length?{outcome:'Blocked',waitsFor:roots.map(label),reason:shortReason(roots.map(key=>{const root=receipts.find(entry=>entry.key===key)!;return root.waiting?.reason??root.reason??'';}).join('; '))}
+        :receipt?.status==='Blocked'?{outcome:'Blocked',reason:receipt.waiting?.reason??receipt.reason??goal.aggregate?.finding??`it did not pass verification or delivery; details: crucible status --intake ${id} ${item.outcome}`}
+        :goal.status==='COMPLETED'?{outcome:'Blocked',reason:goal.aggregate?.finding??`the goal ended without delivering it; details: crucible status --intake ${id}`}
+        :{outcome:'Cancelled',reason:goal.status==='CANCELLED'?'the goal was cancelled':`the goal workflow ended ${goal.status}`};
+      await settleTicket(store,id,item.outcome,result,options);
+    }
+  }catch{/* Ticket settlement never affects status reporting. */}
+  return store.tickets(id);
+}
+
+
+/** Comments a decision applied to a stopped ticket on that ticket. Never throws. */
+export async function commentTicketDecision(store:FactoryStore,id:string,key:string,text:string,options:Options={}):Promise<{commented:boolean;reason?:string}>{
+  try{
+    const intake=store.intake(id),binding=store.tickets(id).find(item=>item.outcome===key),tracker=trackerFor(store,intake,options);
+    if(!tracker)return {commented:false,reason:noTracker};
+    if(!binding?.ticket)return {commented:false,reason:'The outcome has no ticket'};
+    const done=await tracker.comment(binding.ticket,text);
+    return {commented:done.ok,...(done.ok?{}:{reason:done.reason})};
+  }catch(error){return {commented:false,reason:String(error)};}
+}
+
+/** Files a split's remainder as its own ticket, or records it locally when the project keeps briefs local. Never throws. */
+export async function createRemainderTicket(store:FactoryStore,id:string,key:string,decision:string,remainder:{outcome:string;acceptance:string[]},
+  options:Options={}):Promise<{url:string}|{local:true;reason:string}|{failed:string}>{
+  try{
+    const intake=store.intake(id),binding=store.tickets(id).find(item=>item.outcome===key),tracker=trackerFor(store,intake,options);
+    if(!tracker)return {local:true,reason:noTracker};
+    const created=await tracker.create({title:firstSentence(remainder.outcome),body:[remainder.outcome,
+      `${ACCEPTANCE_START}\n## Acceptance\n${remainder.acceptance.map(criterion=>`- [ ] ${criterion}`).join('\n')}\n${ACCEPTANCE_END}`,
+      `_Split by decision ${decision} from ${binding?.ticket?.url??`outcome \`${key}\``} (Crucible intake ${id})._`].join('\n\n')});
+    return created.ok?{url:created.value.url}:{failed:created.reason};
+  }catch(error){return {failed:String(error)};}
+}

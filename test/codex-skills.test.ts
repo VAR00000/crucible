@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,mkdirSync,readFileSync,renameSync,symlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,dirname} from 'node:path';
+import {captureInstructions,engineeringMethods} from '../src/engineering-skills.ts';
+import {prepareCodexThread} from '../src/codex-session.ts';
+
+for(const fault of ['none','resumed','no-record','legacy','missing','disabled','duplicate','foreign-cwd','lost-ack','tampered','extra-file','escaping-link','late-extra','catalog-error'])test(`captured native skill catalog: ${fault}`,async()=>{
+ const cwd=mkdtempSync(join(tmpdir(),'hf-codex-skills-')),instructions=captureInstructions(join(cwd,'state'));
+ if(fault==='legacy'){
+  const digest=(text:string)=>createHash('sha256').update(text).digest('hex'),file=join(instructions.directory,'instructions.json');
+  const manifest=JSON.parse(readFileSync(file,'utf8'));
+  manifest.files=manifest.files.filter((entry:{path:string})=>!entry.path.startsWith('skills/')&&!entry.path.startsWith('roles/skills/'));
+  const profiles=JSON.parse(readFileSync(join(instructions.directory,'profiles.json'),'utf8'));profiles.verifier.embedded=[];
+  const content=JSON.stringify(profiles);writeFileSync(join(instructions.directory,'profiles.json'),content);
+  manifest.files.find((entry:{path:string})=>entry.path==='profiles.json').sha256=digest(content);
+  writeFileSync(file,JSON.stringify(manifest));instructions.revision=digest(JSON.stringify(manifest.files));
+  assert.doesNotMatch(engineeringMethods('verifier',instructions).prompt,/### code-review|parallel sub-agents/);
+ }
+ const root=join(instructions.directory,fault==='legacy'?'vendor/matt-pocock/.github/skills':'skills');
+ const bundle=JSON.parse(readFileSync(join(instructions.directory,'vendor/matt-pocock/bundle.json'),'utf8'));
+ const skills=[...Object.keys(bundle.skills),...(fault==='legacy'?[]:['architecture','codebase-memory'])].map(name=>({name,path:join(root,name,'SKILL.md'),enabled:true}));
+ const expected=skills.length,calls:{method:string;params:Record<string,any>}[]=[],records:{name:string;value:any}[]=[];
+ if(fault==='missing')skills.splice(0,1);
+ if(fault==='disabled')skills[0]!.enabled=false;
+ if(fault==='duplicate')skills.push({...skills[0]!});
+ if(fault==='tampered')writeFileSync(skills[0]!.path,'Changed captured method');
+ if(fault==='extra-file'){
+  const extra=join(root,'extra');mkdirSync(extra);writeFileSync(join(extra,'SKILL.md'),'---\nname: extra\ndescription: Noncaptured method\n---\nUse other instructions.');
+ }
+ if(fault==='escaping-link'){
+  const source=dirname(skills[0]!.path),outside=join(cwd,'outside');renameSync(source,outside);symlinkSync(outside,source,'junction');
+ }
+ const connection={async request<T>(method:string,params:Record<string,any>):Promise<T>{
+  calls.push({method,params});
+  if(method==='skills/extraRoots/set'){
+   if(fault==='lost-ack')throw Error('Native skill root acknowledgment lost');return {} as T;
+  }
+  if(method==='skills/list'){
+   if(fault==='late-extra'){const extra=join(root,'extra');mkdirSync(extra);writeFileSync(join(extra,'SKILL.md'),'Unmanifested late method');}
+   return {data:[{cwd:fault==='foreign-cwd'?join(cwd,'foreign'):cwd,errors:fault==='catalog-error'?[{path:skills[0]!.path,message:'Parse failure'}]:[],skills:[
+    {name:'code-review',path:join(cwd,'personal-code-review/SKILL.md'),enabled:true},...skills]}]} as T;
+  }
+  assert.equal(method,fault==='resumed'?'thread/resume':'thread/start');return {thread:{id:'native-thread',cliVersion:'0.166.0'},model:'gpt-6-luna',reasoningEffort:'low'} as T;
+ }};
+ const options={binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const,cwd,prompt:'Use the captured applicable engineering methods.',instructions,
+  ...(fault==='resumed'?{session:'native-thread'}:{}),...(fault==='no-record'?{}:{record:(name:string,value:unknown)=>records.push({name,value})})};
+ if(['none','resumed','no-record','legacy'].includes(fault)){
+  await prepareCodexThread(connection,options);
+  assert.deepEqual(calls.map(c=>c.method),['skills/extraRoots/set','skills/list',fault==='resumed'?'thread/resume':'thread/start']);
+  assert.deepEqual(calls[0]!.params,{extraRoots:[root]});assert.deepEqual(calls[1]!.params,{cwds:[cwd],forceReload:true});
+  if(fault!=='legacy')for(const name of ['implement','code-review'])assert.equal(readFileSync(join(root,name,'SKILL.md'),'utf8'),
+   readFileSync(join(instructions.directory,'roles/skills',name,'SKILL.md'),'utf8'));
+  if(fault!=='no-record'){
+   const evidence=records.find(r=>r.name==='native-skills')!.value;
+   assert.equal(evidence.revision,instructions.revision);assert.equal(evidence.skills.length,expected);
+   assert.ok(evidence.skills.every((skill:{path:string})=>skill.path.startsWith(root)));
+  }
+ }else{
+  await assert.rejects(prepareCodexThread(connection,options),/skill|instruction|revision/i);
+  assert.ok(!calls.some(c=>c.method==='thread/start'),'Unproven skill discovery cannot start the native thread');
+  if(fault==='lost-ack')assert.equal(calls.length,1,'An uncertain root-setting write cannot be retried');
+  if(['tampered','extra-file','escaping-link'].includes(fault))assert.equal(calls.length,0);
+ }
+});

@@ -1,0 +1,21 @@
+{
+  "id": "my-python-project",
+  "repo": "C:/work/my-python-project",
+  "target": "delivery",
+  "checks": [
+    {
+      "name": "tests",
+      "kind": "test",
+      "executable": "C:/work/crucible/.tools/python-quality/Scripts/python.exe",
+      "args": ["-m", "unittest", "discover", "-s", "tests", "-v"]
+    }
+  ],
+  "quality": {
+    "language": "python",
+    "python": "C:/work/crucible/.tools/python-quality/Scripts/python.exe",
+    "duplication": "C:/work/crucible/.tools/jscpd/jscpd.exe",
+    "sources": ["src"],
+    "tests": ["tests"],
+    "testArgs": ["-m", "unittest", "discover", "-s", "tests", "-v"]
+  }
+}

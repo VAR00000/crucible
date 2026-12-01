@@ -1,0 +1,48 @@
+import type {BackendCatalog} from './backend-preflight.ts';
+import type {CliCommand} from './cli-runtime.ts';
+import {runBackendInspection} from './backend-inspection.ts';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+export async function inspectCopilotCatalog(command:CliCommand,localAppData:string,timeoutMs=15_000):Promise<BackendCatalog>{
+ return runBackendInspection({cli:'copilot',command,localAppData,timeoutMs});
+}
+
+/** Runs only inside the contained one-shot inspection worker. */
+export async function collectCopilotCatalog(command:CliCommand,localAppData:string,timeoutMs:number):Promise<BackendCatalog>{
+ const versionResult=await promisify(execFile)(command.executable,[...command.args,'--version'],
+  {windowsHide:true,timeout:timeoutMs,maxBuffer:1024*1024});
+ const version=/^GitHub Copilot CLI (\d+\.\d+\.\d+)\./m.exec(versionResult.stdout)?.[1];
+ if(!version)throw Error('Cannot identify the Copilot CLI version');
+ const sdk=join(localAppData,'copilot/pkg','win32-'+process.arch,version,'copilot-sdk/index.js');
+ if(!existsSync(sdk))throw Error(`Installed Copilot ${version} SDK is unavailable; cannot inspect authentication and models`);
+ const {CopilotClient}=await import(pathToFileURL(sdk).href);
+ const client=new CopilotClient({connection:{kind:'stdio',path:command.executable,args:command.args}});
+ try{
+   await client.start();
+   const auth=await client.getAuthStatus();
+   if(typeof auth?.isAuthenticated!=='boolean')throw Error('Invalid Copilot authentication metadata');
+   if(!auth.isAuthenticated)return {cli:'copilot',version,authenticated:false,models:[]};
+   const listed=await client.listModels();
+   if(!Array.isArray(listed))throw Error('Invalid Copilot model catalog');
+   const models:BackendCatalog['models']=[],seen=new Set<string>();
+   for(const model of listed){
+    const reasoning=model?.supportedReasoningEfforts??[];
+    if(typeof model?.id!=='string'||!model.id.trim()||seen.has(model.id)||!Array.isArray(reasoning)
+     ||reasoning.some((effort:unknown)=>typeof effort!=='string'||!effort.trim()))throw Error('Invalid Copilot model catalog entry');
+    seen.add(model.id);models.push({id:model.id,reasoning,enabled:model.policy?.state!=='disabled'});
+   }
+   return {cli:'copilot',version,authenticated:true,models};
+ }finally{
+  try{
+   const errors=await client.stop();
+   if(!Array.isArray(errors)||errors.length)throw Error('Copilot catalog process did not stop cleanly');
+  }catch{
+   await client.forceStop();
+   throw Error('Copilot catalog cleanup required forced shutdown; preflight is unavailable');
+  }
+ }
+}

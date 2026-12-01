@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.factory/
+.tools/
+*.tsbuildinfo
+*.log
+__pycache__/
+scripts/source-shape/obj/
+scripts/source-shape/bin/

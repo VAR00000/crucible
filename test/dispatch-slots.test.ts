@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+// @ts-expect-error The slot store is plain JavaScript.
+import { admitDispatch, releaseDispatch } from '../experiments/temporal/dispatch-slots.mjs';
+import { GB } from '../src/parallelism.ts';
+import { RepositoryOwnership } from '../src/repository-ownership.ts';
+import { rememberState, repositoryState } from '../src/startup.ts';
+import { FactoryStore } from '../src/store.ts';
+
+// Agent and local-job caps hold at the moment an invocation starts, counting what really runs.
+test('dispatch admits agents per ticket and local jobs up to their caps, and a release admits the next', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'hf-dispatch-'));
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  const sample = { cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.2, at: Date.now() };
+  const admit = (owner: string, kind: 'agent' | 'local', ticket: string, parallelism: unknown = { maxAgentsPerTicket: 1, maxLocalJobs: 1 }) =>
+    admitDispatch({ repo, owner, kind, ticket, parallelism, sample });
+  assert.equal((await admit('t1/verifier', 'agent', 't1')).admitted, true);
+  const second = await admit('t1/pass-2', 'agent', 't1');
+  assert.equal(second.admitted, false, 'one agent per ticket');
+  assert.match(second.reason, /queued: machine limit/);
+  assert.equal((await admit('t2/developer', 'agent', 't2')).admitted, true, 'another ticket has its own agent');
+  assert.equal((await admit('t1/check-0', 'local', 't1')).admitted, true, 'a check is a local job, not an agent');
+  assert.equal((await admit('t2/check-0', 'local', 't2')).admitted, false, 'one local job on this machine');
+  assert.equal((await admit('t1/verifier', 'agent', 't1')).admitted, true, 'a retried admission keeps its slot');
+  await releaseDispatch({ repo, owner: 't1/verifier' });
+  assert.equal((await admit('t1/pass-2', 'agent', 't1')).admitted, true, 'the release admits the queued pass');
+  await releaseDispatch({ repo, owner: 't1/check-0' });
+  assert.equal((await admit('t2/check-0', 'local', 't2')).admitted, true);
+  // Auto on four cores: two local jobs at most.
+  assert.equal((await admit('t3/check-0', 'local', 't3', 'auto')).admitted, true);
+  assert.equal((await admit('t4/check-0', 'local', 't4', 'auto')).admitted, false);
+});
+
+test('dispatch upgrades a slot-only database without inventing an ownership record', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'hf-dispatch-'));
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  using database = new DatabaseSync(join(repo, '.git', 'herdr-factory-owner.sqlite'));
+  database.exec('CREATE TABLE dispatch_slots (owner TEXT PRIMARY KEY, kind TEXT NOT NULL, ticket TEXT NOT NULL, at INTEGER NOT NULL)');
+  database.prepare('INSERT INTO dispatch_slots VALUES (?, ?, ?, ?)').run('t1/agent', 'agent', 't1', 1);
+  const ownership = new RepositoryOwnership(repo);
+  assert.equal(ownership.selectedTemporalRoute(repo), undefined);
+  const state = mkdtempSync(join(tmpdir(), 'hf-dispatch-state-'));
+  const store = new FactoryStore(join(state, 'factory.sqlite'));
+  try { store.registerProject({ id: 'legacy-dispatch', repo, target: 'main', checks: [] }); }
+  finally { store.close(); }
+  await rememberState(repo, state);
+  assert.equal(await repositoryState(repo, join(state, 'fallback')), state);
+  assert.deepEqual(await admitDispatch({
+    repo, owner: 't1/agent', kind: 'agent', ticket: 't1',
+    sample: { cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.2, at: Date.now() },
+  }), { admitted: true });
+  assert.equal(database.prepare('SELECT document FROM ownership').get(), undefined);
+  assert.equal(database.prepare('SELECT at FROM dispatch_slots').get()?.at, 1);
+});

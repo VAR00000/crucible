@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {captureInstructions} from '../src/engineering-skills.ts';
+import {authorizeProviderRetry,ClaudeStream,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,providerLimit,runClaudeWorker} from '../src/claude-worker.ts';
+import {roleResult} from '../src/role-result.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
+import {requestWorkerModelRead} from '../src/worker-model-observation.ts';
+import {readNativeRoleCheckpoint} from '../src/native-role-resume.ts';
+import type {Invocation} from '../src/herdr.ts';
+
+const fake=fileURLToPath(new URL('./fixtures/fake-claude.mjs',import.meta.url));
+const state=mkdtempSync(join(tmpdir(),'hf-claude-worker-state-')),snapshot=captureInstructions(state);
+
+function fixture(role:'developer'|'verifier'='developer',extra:Partial<Invocation>={},shared?:{cwd:string;config:string}){
+ const root=mkdtempSync(join(tmpdir(),'hf-claude-worker-')),cwd=shared?.cwd??join(root,'worktree'),directory=join(root,'invocation'),config=shared?.config??join(root,'claude-home');
+ mkdirSync(cwd,{recursive:true});mkdirSync(directory);
+ const invocation={id:randomUUID(),directory,cwd,executable:process.execPath,
+  args:[fake,'--model','claude-haiku-5-5','--effort','low','--permission-mode','bypassPermissions'],
+  stdin:'ROLE PROMPT',backend:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'},instructions:snapshot,
+  agent:{role,name:'Dev "one"'},mvpMode:role==='developer'?'change':'review',...extra} as Invocation;
+ const records=new Map<string,unknown>();
+ return {invocation,records,config,argsFile:join(root,'args.json'),record:(name:string,value:unknown)=>{records.set(name,value);writeFileSync(join(directory,name+'.json'),JSON.stringify(value));}};
+}
+
+async function withClaudeHome<T>(config:string,action:()=>T|Promise<T>,extra:Record<string,string>={}):Promise<T>{
+ const keys=['CLAUDE_CONFIG_DIR','FAKE_CLAUDE_SCENARIO','FAKE_CLAUDE_ARGS'],saved=keys.map(key=>process.env[key]);
+ Object.assign(process.env,{CLAUDE_CONFIG_DIR:config,...extra});
+ try{return await action();}
+ finally{keys.forEach((key,index)=>{if(saved[index]===undefined)delete process.env[key];else process.env[key]=saved[index];});}
+}
+
+async function run(f:ReturnType<typeof fixture>,scenario='complete',sleep?:(ms:number)=>Promise<void>){
+ const stdout=openSync(join(f.invocation.directory,'stdout.log'),'w'),stderr=openSync(join(f.invocation.directory,'stderr.log'),'w');
+ try{await withClaudeHome(f.config,()=>runClaudeWorker(f.invocation,stdout,stderr,f.record,{sleep}),{FAKE_CLAUDE_SCENARIO:scenario,FAKE_CLAUDE_ARGS:f.argsFile});}
+ finally{closeSync(stdout);closeSync(stderr);}
+}
+
+test('a Claude worker completes only on the final result after background tasks settle and keeps the role contract',async()=>{
+ const f=fixture();
+ await run(f);
+ const launched=JSON.parse(readFileSync(f.argsFile,'utf8'));
+ assert.equal(launched.stdin,'ROLE PROMPT');
+ assert.equal(launched.cwd.toLowerCase(),f.invocation.cwd.toLowerCase());
+ const plugin=join(f.invocation.directory,'claude-plugin');
+ assert.deepEqual(launched.args,['--model','claude-haiku-5-5','--effort','low','--permission-mode','bypassPermissions','-p','--output-format','stream-json','--verbose',
+  '--session-id',f.invocation.id,'--plugin-dir',plugin,'--add-dir',f.invocation.directory,'--strict-mcp-config','--name','Dev one']);
+ assert.deepEqual(roleResult(f.invocation.directory),{candidate:'abc123',summary:'done'},'the interim waiting result is not the role answer');
+ const events=readFileSync(join(f.invocation.directory,'stdout.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.ok(events.some(event=>event.agentId==='toolu_bg'&&event.data.content==='child report'),'subagent output keeps its parent tool identity');
+ assert.deepEqual(f.records.get('native-session'),{id:f.invocation.id,provider:'claude',session:f.invocation.id,version:'2.1.332'});
+ const checkpoint=f.records.get('native-checkpoint') as {path:string};
+ assert.equal(checkpoint.path,claudeTranscriptPath(f.invocation.id,f.invocation.cwd,{CLAUDE_CONFIG_DIR:f.config}));
+ assert.deepEqual({...(f.records.get('claude-completion') as object),completedAt:undefined},
+  {version:1,id:f.invocation.id,session:f.invocation.id,provider:'claude',model:'claude-haiku-5-5',effort:'low',completedAt:undefined});
+ assert.ok(existsSync(join(f.invocation.directory,'claude-stream.jsonl')),'raw provider evidence is retained separately');
+});
+
+test('an admitted sandboxed Claude worker still runs print mode with bypassed prompts under the guard and rejects any other mode',async()=>{
+ const f=fixture('developer',{backendAdmitted:true,backendCommand:{executable:process.execPath,args:[]}});
+ await run(f);
+ assert.equal((roleResult(f.invocation.directory) as {candidate:string}).candidate,'abc123');
+ const prompting=fixture('developer',{backendAdmitted:true,backendCommand:{executable:process.execPath,args:[]}});
+ prompting.invocation.args[prompting.invocation.args.indexOf('--permission-mode')+1]='default';
+ await assert.rejects(run(prompting),/permission mode is default/);
+});
+
+test('the factory plugin carries pinned skills and the Claude guard hook bound to this invocation policy',()=>{
+ for(const role of ['developer','verifier'] as const){
+  const f=fixture(role),plugin=prepareClaudePlugin(f.invocation);
+  assert.equal(JSON.parse(readFileSync(join(plugin,'.claude-plugin','plugin.json'),'utf8')).name,'herdr-factory-worker');
+  assert.ok(existsSync(join(plugin,'skills','tdd','SKILL.md')));
+  const hooks=JSON.parse(readFileSync(join(plugin,'hooks','hooks.json'),'utf8')).hooks;
+  const command:string=hooks.PreToolUse[0].hooks[0].command;
+  assert.equal(hooks.PreToolUse[0].matcher,'*');
+  assert.match(command,/mvp-hook-cli\.(ts|js)" "claude" ".*mvp-guard\/policy\.json"$/);
+  assert.ok(!command.includes('\\'),'shell-neutral forward-slash paths');
+  const policy=JSON.parse(readFileSync(join(f.invocation.directory,'mvp-guard','policy.json'),'utf8'));
+  assert.equal(policy.codeOnlyReview,role==='verifier'?true:undefined);
+ }
+});
+
+test('a Verifier cannot delegate and a same-provider restart resumes the retained transcript',async()=>{
+ const first=fixture();await run(first);
+ const resume=await withClaudeHome(first.config,()=>readNativeRoleCheckpoint(first.invocation,first.invocation.cwd,'claude'));
+ assert.equal(resume?.provider,'claude');assert.equal(resume?.session,first.invocation.id);
+ const second=fixture('verifier',{nativeResume:resume},{cwd:first.invocation.cwd,config:first.config});
+ await run(second);
+ const args=JSON.parse(readFileSync(second.argsFile,'utf8')).args as string[];
+ assert.equal(args[args.indexOf('--resume')+1],first.invocation.id);
+ assert.ok(!args.includes('--session-id'));
+ assert.deepEqual(args.slice(args.indexOf('--disallowedTools'),args.indexOf('--disallowedTools')+2),['--disallowedTools','Agent']);
+ assert.equal((second.records.get('native-session') as {session:string}).session,first.invocation.id);
+});
+
+test('model observation answers the Runner read request with the configured selection once evidence proves it',async()=>{
+ const f=fixture();
+ f.invocation.backend={cli:'claude',model:'haiku',reasoning:'low'};
+ requestWorkerModelRead(f.invocation.directory,f.invocation.id,'7');
+ await run(f);
+ const selection=f.records.get('model-selection') as Record<string,unknown>;
+ assert.equal(selection.modelId,'haiku');assert.equal(selection.reasoningEffort,'low');
+ assert.equal(selection.resolvedModel,'claude-haiku-5-5');assert.equal(selection.request,'7');
+});
+
+for(const [scenario,expected] of [
+ ['orphaned-task',/background tasks outstanding/],
+ ['failed',/turn failed \(error_during_execution\)/],
+ ['wrong-model',/started claude-sonnet-5-5, not the configured claude-haiku-5-5/],
+ ['wrong-effort',/effort high, not the configured low/],
+ ['prompting',/permission mode is default/],
+] as const)test(`a Claude worker never completes on ${scenario}`,async()=>{
+ const f=fixture();
+ await assert.rejects(run(f,scenario),expected);
+ assert.equal(f.records.has('claude-completion'),false);
+});
+
+test('stream normalization rejects foreign sessions and alias matching never crosses families',()=>{
+ const stream=new ClaudeStream(randomUUID());
+ stream.accept(JSON.stringify({type:'system',subtype:'init',session_id:randomUUID(),cwd:'x',model:'m',claude_code_version:'2.1.332',permissionMode:'bypassPermissions'}));
+ assert.match(stream.error!,/another session/);
+ assert.equal(claudeModelMatches('opus','claude-opus-5-5'),true);
+ assert.equal(claudeModelMatches('opus','claude-sonnet-5-5'),false);
+ assert.equal(claudeModelMatches('claude-opus-5-5','claude-opus-5-5'),true);
+ assert.equal(claudeModelMatches('gpt-6-luna','claude-gpt-6-luna-x'),false);
+});
+
+test('a final answer without the JSON result gets one reminder in the same session',async()=>{
+ const f=fixture();
+ await run(f,'prose');
+ assert.deepEqual(roleResult(f.invocation.directory),{candidate:'abc123',summary:'done'});
+ assert.ok(f.records.has('claude-format-retry'));
+ const second=JSON.parse(readFileSync(f.argsFile,'utf8'));
+ assert.equal(second.args[second.args.indexOf('--resume')+1],f.invocation.id,'the reminder resumes the role session');
+ assert.match(second.stdin,/only that JSON object/);
+});
+
+test('a verdict that skips a supplied invariant gets one reminder for the complete invariants list',async()=>{
+ const stdin='GUIDE'+ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',architecture:{invariants:[{index:1,rule:'Amounts are integer cents.'}]}})+ROLE_EVIDENCE+', evidence.';
+ const f=fixture('verifier',{stdin});
+ await run(f,'invariants');
+ assert.deepEqual(roleResult(f.invocation.directory).invariants,[{index:1,status:'held',evidence:'cents only'}]);
+ assert.match((f.records.get('claude-format-retry') as {reminder:string}).reminder,/every supplied architecture invariant/);
+ const g=fixture('verifier',{stdin:'GUIDE'+ROLE_ASSIGNMENT+JSON.stringify({role:'verifier'})+ROLE_EVIDENCE});
+ await run(g,'invariants');
+ assert.equal(g.records.has('claude-format-retry'),false,'no invariants supplied, no reminder');
+});
+
+test('a usage limit waits for the stated reset and continues the same session instead of failing',async()=>{
+ const f=fixture(),waited:number[]=[];
+ await run(f,'limit',async ms=>{waited.push(ms);assert.ok(f.records.has('provider-wait'),'the wait is recorded before it starts');});
+ assert.deepEqual(roleResult(f.invocation.directory),{candidate:'abc123',summary:'done'});
+ const wait=f.records.get('provider-wait') as {reason:string;resumeAt:string;attempt:number};
+ assert.match(wait.reason,/hit your 5-hour limit/);
+ assert.equal(wait.attempt,1);
+ assert.equal(waited.length,1);
+ assert.ok(waited[0]!>=60_000&&waited[0]!<=6*3600_000,'waits until the reset, bounded');
+ assert.ok(f.records.has('provider-wait-ended'));
+ const resumed=JSON.parse(readFileSync(f.argsFile,'utf8'));
+ assert.equal(resumed.args[resumed.args.indexOf('--resume')+1],f.invocation.id,'the same session continues');
+ assert.match(resumed.stdin,/usage limit has reset/);
+});
+
+test('a stop requested during a Claude provider wait prevents a second launch',async()=>{
+ const f=fixture();
+ await assert.rejects(run(f,'limit',async()=>{
+  f.record('stop-requested',{id:f.invocation.id});
+ }),/stopped during a provider wait/);
+ assert.equal(JSON.parse(readFileSync(f.argsFile,'utf8')).stdin,'ROLE PROMPT');
+});
+
+test('provider retry waits for a fresh permit for the exact invocation and attempt',async()=>{
+ const f=fixture(),id=f.invocation.id;
+ f.record('provider-wait-control',{id,attempt:1,decision:'resume',expiresAt:Date.now()+60_000});
+ let released=false;
+ const retry=authorizeProviderRetry(f.invocation,2,f.record).then(()=>{released=true;});
+ try{
+  assert.deepEqual(f.records.get('provider-wait-ready'),{id,attempt:2});
+  await new Promise(resolve=>setTimeout(resolve,150));
+  assert.equal(released,false);
+  f.record('provider-wait-control',{id,attempt:2,decision:'resume',expiresAt:Date.now()-1});
+  await new Promise(resolve=>setTimeout(resolve,150));
+  assert.equal(released,false);
+  f.record('provider-wait-control',{id,attempt:2,decision:'resume',expiresAt:Date.now()+60_000});
+  await retry;
+ }finally{
+  if(!released){f.record('stop-requested',{id});await retry.catch(()=>{});}
+ }
+});
+
+test('limit messages give a reset time when they state one',()=>{
+ const now=Date.parse('2026-11-27T12:30:00Z');
+ assert.equal(providerLimit("You've hit your 5-hour limit · resets 3pm (Europe/Berlin)",now)?.resumeAt,'2026-11-27T14:00:00.000Z');
+ assert.equal(providerLimit("You've hit your 5-hour limit · resets 1pm (Europe/Berlin)",now)?.resumeAt,'2026-11-28T12:00:00.000Z','a passed time is tomorrow');
+ assert.equal(providerLimit('Claude AI usage limit reached|1795800000',now)?.resumeAt,new Date(1795800000*1000).toISOString());
+ assert.deepEqual(providerLimit('Rate limit reached, try later',now),{reason:'Rate limit reached, try later'});
+ assert.equal(providerLimit('API error: overloaded',now),undefined);
+});
+
+test('Codex limit messages give a reset time too',()=>{
+ const now=Date.parse('2026-11-27T12:00:00Z');
+ assert.equal(providerLimit("You've hit your usage limit. Try again in 3 hours 10 minutes.",now)!.resumeAt,new Date(now+3*3600_000+10*60_000).toISOString());
+ const dated=providerLimit("You've hit your usage limit. Upgrade to Pro, or try again at Nov 28th, 2026 3:45 PM.",now)!;
+ assert.equal(new Date(dated.resumeAt!).getTime(),new Date('Nov 28, 2026 3:45 PM').getTime());
+ assert.ok(providerLimit("You've hit your usage limit. Try again at 3:45 PM.",now)!.resumeAt);
+});

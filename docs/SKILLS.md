@@ -1,0 +1,52 @@
+# Engineering skills
+
+[Back to README](../README.md#the-engineering-method) · [Intake routes and invariant example](SKILL-WORKFLOW.md)
+
+## Source and pin
+
+Crucible bundles 16 skills from Matt Pocock under `vendor/matt-pocock/.github/skills/`. The local catalogue records the upstream commit `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`. `bundle.json` names the selected files and their Git blob hashes, including supporting references and the MIT license. The loader checks the hashes after normalizing line endings. [Pinned upstream](https://github.com/mattpocock/skills/tree/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d) · [Vendor attribution](../vendor/matt-pocock/README.md) · [Bundle manifest](../vendor/matt-pocock/bundle.json)
+
+Crucible keeps its adaptations of `implement`, `tdd` and `code-review` under `roles/skills/`, beside its `architecture` and `codebase-memory` skills. The runtime captures the upstream files, effective skills, role guidance and role profiles under `instructions/<revision>/` in Factory state. The revision is a hash of the manifest, which contains each file's SHA-256. Resumed work uses its assigned capture. Required methods resolve to exact captured paths or prompt text. There is no upstream fetch at launch. [Capture implementation](../src/engineering-skills.ts)
+
+## Skill catalogue
+
+| Skill | What it does |
+| --- | --- |
+| `grill-with-docs` | Combine the decision interview and domain modeling to capture agreed terms and decisions. |
+| `grilling` | Work through unresolved decisions in rounds, with recommended answers. |
+| `domain-modeling` | Define shared domain terms and record consequential decisions in glossary and ADR formats. |
+| `to-spec` | Turn a settled conversation into a spec covering behavior, implementation choices and testing. |
+| `to-tickets` | Split a spec or request into independently verifiable slices with explicit dependencies. |
+| `research` | Answer a specific factual question with primary sources and citations. |
+| `prototype` | Use a throwaway UI or logic model to settle a design question. |
+| `diagnosing-bugs` | Reproduce, narrow and explain a failure, then establish the regression check. |
+| `codebase-design` | Design module interfaces and find the public seam through which to test them. |
+| `improve-codebase-architecture` | Survey module boundaries, present improvements and explore the option the owner chooses. |
+| `implement` | In Crucible's adaptation, own the scoped implementation, assemble contributions and return the committed result with evidence. |
+| `tdd` | In Crucible's adaptation, work in small public-interface RED/GREEN slices and retain evidence. |
+| `code-review` | In Crucible's adaptation, review acceptance and standards together against the exact committed candidate. |
+| `pr` | Write a pull request description grounded in the diff, validation and merge risks. |
+| `retro` | Review a coding session and identify changes that would improve later work. |
+| `writing-for-agents` | Write concise, actionable guidance for agents and check where they receive it. |
+| `architecture` | Write or update a grounded architecture document and ADRs, with numbered invariants and evidence requirements. Crucible-owned. |
+| `codebase-memory` | Find definitions and trace callers through the optional worktree graph, then confirm evidence in source. Crucible adaptation of the Codebase Memory MCP skill. |
+| `stop-that-shit` | Apply the Stop Ladder to keep planning and implementation tied to the requested work and real obligations. Separately pinned. |
+
+## Developer and Verifier routing
+
+| Who | Embedded method | Exact references and role guidance |
+| --- | --- | --- |
+| Orchestrator, controlled intake | `grill-with-docs`, `grilling`, `domain-modeling`, `architecture` | `to-spec`, `to-tickets`, `diagnosing-bugs`, `research`, `prototype`, `codebase-design`, `improve-codebase-architecture`, `writing-for-agents`. The intake prompt selects the route and preserves decisions for delegation. |
+| Orchestrator, native foreground | Same four intake methods | Same references, plus `code-review`, `pr` and `retro` for requested review, publication or retrospective work. |
+| Developer | Adapted `implement` and `tdd` | `diagnosing-bugs` for bugs, regressions or repeated failures, `codebase-design` for interfaces and testability, `domain-modeling` for terminology and decisions, and `writing-for-agents` for agent instructions. Repairs can supply required full-read paths in place of repeating the method text. |
+| Verifier | Adapted `code-review` on current captures | The Verifier role prompt and independent review guidance. Review the candidate's acceptance, source, relevant project standards and retained evidence in one context. Report each supplied architecture invariant. |
+
+The worker prompt builder assembles these role-specific methods and includes the ticket and project context. Native discovery is a separate path. Codex registers the captured skill root, and native Copilot and Claude plugin staging copies the effective skills. Discovery makes the catalogue available. The role prompt says which methods to use, and the role reports the action and evidence for each method it actually applied. Codebase Memory also has its own startup guidance when the index is available. [Role profiles](../src/engineering-skills.ts) · [Worker prompts](../src/copilot.ts) · [Backend routing](../src/backend-command.ts)
+
+## Stop That Shit
+
+Crucible separately bundles the English `stop-that-shit` skill and guard modules from `lennney/stop-that-shit`, tag `0.2.5`, commit `8bc1ac558167121e7f28d9fb0bec05c039952206`. The capture checks the file blobs in its pin. [Stop That Shit pin](../vendor/stop-that-shit/pin.json)
+
+The Orchestrator applies the Stop Ladder alongside any Pocock skill used for planning, in the same conversation. Keep work grounded in the request, existing guarantees, an observed problem or a material risk. Prefer a direct design and one accountable owner. Split only when independent outcomes need it, preserve required behavior and checks, and finish once the plan covers the settled requirements. The Developer gets the same skill for implementation scope. This planning guidance adds no approval round. [Pinned skill](../vendor/stop-that-shit/skills/stop-that-shit/SKILL.md) · [Crucible planning scope](../roles/planning-scope.md)
+
+The Stop Ladder is prompt guidance. Separately, the worker guard uses pinned modules to screen supported tool calls against the invocation's mode and path scope. Native Verifier hooks restrict calls to source and evidence reads. Candidate review can return evidence-backed blockers and record optional findings as `FOLLOW-UP` or `SPECULATIVE`. [Worker hooks](../src/mvp-native-hooks.ts) · [Guard](../src/mvp-hook.ts) · [Verifier contract](../roles/verifier.md)

@@ -1,0 +1,763 @@
+import {createHash} from 'node:crypto';
+import {readParallelism} from './machine-probe.ts';
+import {execFile,execFileSync} from 'node:child_process';
+import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,writeFileSync} from 'node:fs';
+import {basename,dirname,isAbsolute,join,relative} from 'node:path';
+import {promisify} from 'node:util';
+import {codexLog,roleLog} from './dashboard-activity.ts';
+import {roleResult} from './role-result.ts';
+import {readableText} from './outcome-text.ts';
+import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
+import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
+import {RepositoryOwnership} from './repository-ownership.ts';
+import type {TicketBinding} from './tickets.ts';
+import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+import {projectFile} from './dashboard-actions.ts';
+import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButton} from './dashboard-orchestrator.ts';
+import {checkRuns,checkTiming} from './check-budget.ts';
+import {dashboardView,goalView,shortTitle,verdictView,type CheckTime,type GoalFacts,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent} from './dashboard-model.ts';
+import {liveWorkerModel} from './native-worker-model.ts';
+import {archivedProjects} from './dashboard-archive.ts';
+import {documentInvariants,invariantExcerpt} from './architecture.ts';
+import type {Invocation} from './herdr.ts';
+import {readInvocationInput} from './invocation-input.ts';
+import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
+import type {CodebaseMemoryUsage} from './codebase-memory-hooks.ts';
+import {windowsLongPathWarning} from './windows-long-paths.ts';
+
+const run = promisify(execFile);
+const now = () => new Date().toISOString();
+const validTime = (value?:string):value is string => typeof value==='string' && Number.isFinite(Date.parse(value));
+interface Sample<T> {value?:T; at?:string; unavailable?:boolean}
+type Report = TemporalReportSnapshot;
+
+function json<T>(path:string):T|undefined {
+  try {
+    if (statSync(path).size>4*1024*1024) return;
+    return JSON.parse(readFileSync(path,'utf8').replace(/^﻿/,''));
+  } catch {return;}
+}
+function contains(root:string,path:string) {
+  try {
+    const local = relative(realpathSync(root),realpathSync(path));
+    return !!local && !isAbsolute(local) && !local.startsWith('..');
+  } catch {return false;}
+}
+
+/** Temporal run IDs are UUIDv7: their first 48 bits are the start time in milliseconds. */
+export function runStartedAt(runId?:string):string|undefined {
+  if (!runId || runId[14]!=='7') return;
+  const ms = parseInt(runId.replace(/-/g,'').slice(0,12),16);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
+/** A ticket's decision records, kept with its findings ledger across reruns; a finished ticket shows them from there. */
+export function ticketDecisions(state:string,identity:string):import('./dashboard-model.ts').Decided[]|undefined {
+  try {
+    const ledger = JSON.parse(readFileSync(join(state,'ledgers',createHash('sha256').update(identity).digest('hex').slice(0,32)+'.json'),'utf8')) as {decisions?:import('./dashboard-model.ts').Decided[]};
+    return ledger.decisions?.filter(item=>item.text);
+  } catch {return undefined;}
+}
+export function ticketLink(binding:TicketBinding|undefined):TicketLink|undefined {
+  if (!binding?.ticket) return;
+  const {tracker,id,url} = binding.ticket;
+  return {label:tracker==='github'?'#'+id:'AB#'+id,url,title:binding.title,
+    ...(binding.settlement?.closed?{closed:true}:{})};
+}
+
+/** The findings the repairing Developer received: the evidence JSON appended to its input after "Repair evidence:". */
+export function repairEvidence(directory:string):Omit<Repair,'round'|'at'>|undefined {
+  let input:string;
+  try {
+    const path = join(directory,'stdin.txt');
+    const {size} = statSync(path);
+    if (size>16*1024*1024) return;
+    input = readFileSync(path,'utf8');
+  } catch {return;}
+  const marker = input.lastIndexOf('Repair evidence:\n');
+  if (marker<0) return;
+  try {
+    const evidence = JSON.parse(input.slice(marker+'Repair evidence:\n'.length));
+    const findings = (evidence?.verification?.findings ?? []).filter((item:unknown)=>typeof item==='string').map(trimFinding).slice(0,8);
+    const check = findings.some((item:string)=>/^(Required check |Check failed after a passed review)/.test(item));
+    const merge = findings.some((item:string)=>/^Reconcile the candidate with the current target/.test(item));
+    return {cause:merge?'Merge':check?'Check':'Verifier',findings};
+  } catch {return;}
+}
+/** Long findings keep their start and the end of any command output, which is where failures show. */
+function trimFinding(text:string):string {
+  const value = text.replace(/\r/g,'').trim();
+  if (value.length<=1600) return value;
+  const split = value.indexOf('Its output ends:');
+  if (split>=0) return value.slice(0,Math.min(split,400))+'\n…\n'+value.slice(-1100);
+  return value.slice(0,1500)+'…';
+}
+
+const roleOf = (directory:string) => {
+  const name = basename(directory);
+  if (/-triage-\d+$/.test(name)) return 'Orchestrator';
+  if (/^(verifier|developer|check)(?:-|$)/.test(name) || /-ruling-review-\d+$/.test(name)) {
+    return contributionName(directory) ?? (/^verifier|-ruling-review-\d+$/.test(name)?'Verifier':/^developer/.test(name)?'Developer':'Runner');
+  }
+  const role = json<{agent?:{role?:string}}>(join(directory,'invocation.json'))?.agent?.role;
+  return role ? role[0]!.toUpperCase()+role.slice(1) : 'Worker';
+};
+
+/** The input a role invocation received: its retained launch input, else the stdin it was given. */
+function invocationInput(directory:string):string|undefined {
+  try {
+    const spec = json<Invocation>(join(directory,'invocation.json'));
+    const input = spec ? readInvocationInput({...spec,directory}) : undefined;
+    if (input) return input;
+  } catch {/* The retained input is gone or changed; fall back to stdin. */}
+  try {
+    const path = join(directory,'stdin.txt');
+    return statSync(path).size<=16*1024*1024 ? readFileSync(path,'utf8') : undefined;
+  } catch {return;}
+}
+
+function contributionName(directory:string):string|undefined {
+  const parent = dirname(directory);
+  if (basename(dirname(parent))!=='team') return;
+  const assignment = suppliedAssignment(invocationInput(directory))?.assignment;
+  const key = (assignment as {key?:unknown}|undefined)?.key;
+  return typeof key==='string'&&key ? 'Helper '+key : undefined;
+}
+
+const committed = new Map<string,Invariant[]>();
+/**
+ * The invariants a review was judged against: the ones its own assignment carried, or, when that input is not retained,
+ * the ARCHITECTURE.md at the reviewed candidate, read the same way the Factory supplies it. Empty when neither is known.
+ */
+export function reviewedInvariants(directory:string,candidate?:string,repo?:string):Invariant[] {
+  const assignment = suppliedAssignment(invocationInput(directory));
+  if (assignment) return suppliedInvariants(assignment).invariants;
+  if (!repo || !candidate || !/^[0-9a-f]{7,64}$/i.test(candidate)) return [];
+  const key = repo+'\0'+candidate;
+  if (!committed.has(key)) {
+    let document = '';
+    try {document = execFileSync('git',['-C',repo,'show',candidate+':ARCHITECTURE.md'],{encoding:'utf8',windowsHide:true,timeout:5000,stdio:['ignore','pipe','ignore'],maxBuffer:4*1024*1024});}
+    catch {/* No such commit or no architecture document there. */}
+    committed.set(key,invariantExcerpt(documentInvariants(document).invariants));
+  }
+  return committed.get(key)!;
+}
+
+/** A Verifier's verdict JSON; a verdict recorded against the author's directory belongs to its sibling Verifier. */
+/** The largest Verifier log the dashboard parses; a larger one reads as no valid verdict. */
+export const VERDICT_LOG_LIMIT = 8*1024*1024;
+/** Parses of role logs, for tests: each file version is parsed once. */
+export const verdictReads = {count:0};
+const verdicts = new Map<string,{key:string;value:Record<string,unknown>|undefined}>();
+/** A role's structured result, parsed once per file version (device, inode, size, modification time) and never past the size bound. */
+export function roleOutcome(directory:string):Record<string,unknown>|undefined {
+  const path = join(directory,'stdout.log');
+  let stat;
+  try {stat = statSync(path,{bigint:true});} catch {return;}
+  const key = [stat.dev,stat.ino,stat.size,stat.mtimeNs].join(':');
+  const known = verdicts.get(path);
+  if (known?.key===key) return known.value;
+  let value:Record<string,unknown>|undefined;
+  if (stat.size<=BigInt(VERDICT_LOG_LIMIT)) {
+    verdictReads.count++;
+    try {value = roleResult(directory);} catch {value = undefined;}
+  }
+  verdicts.set(path,{key,value});
+  if (verdicts.size>800) verdicts.delete(verdicts.keys().next().value!);
+  return value;
+}
+function readVerdict(native:string,directory:string,rejected=false,repo?:string){
+  const name = basename(directory);
+  const candidates = /^developer/.test(name) ? [join(dirname(directory),name.replace(/^developer/,'verifier')),join(dirname(directory),'verifier')] : [directory];
+  for (const candidate of candidates) {
+    if (!contains(native,candidate)) continue;
+    const raw = roleOutcome(candidate);
+    if (!raw) continue;
+    const reported = Array.isArray(raw?.invariants) && raw.invariants.length;
+    try {return verdictView(raw,rejected,reported?reviewedInvariants(candidate,typeof raw?.candidate==='string'?raw.candidate:undefined,repo):[]);}
+    // One unreadable verdict reads as such; it never leaves the whole dashboard on its last snapshot.
+    catch {return {pass:raw.pass===true&&!rejected,summary:'Verdict unreadable',points:[],followUps:[],details:[]};}
+  }
+  return;
+}
+
+/** Event times come from the invocation receipts when the workflow did not stamp them. */
+export function timedEvents(native:string,events:NonNullable<Report['progress']>[number]['events'],closedAt?:string,repo?:string):TimedEvent[] {
+  const timed = events.map((event,index)=>{
+    const readable = contains(native,event.directory);
+    const started = readable ? json<{id:string;startedAt?:string}>(join(event.directory,'started.json')) : undefined;
+    // A resumed Developer reports the invocation it resumes; the newest Working directory's own receipt still gives its start.
+    if (event.stage==='Working' && !event.at && started?.startedAt && event.invocation && started.id!==event.invocation &&
+      !events.slice(index+1).some(other=>other.stage==='Working')) event = {...event,at:started.startedAt};
+    const result = readable ? json<{id:string;completedAt?:string;codebaseMemoryUsage?:CodebaseMemoryUsage}>(join(event.directory,'result.json')) : undefined;
+    // Events rebuilt from a finished result carry no invocation ID; their directory alone identifies the receipt.
+    const start = !event.invocation||started?.id===event.invocation ? started?.startedAt : undefined;
+    const end = !event.invocation||result?.id===event.invocation ? result?.completedAt : undefined;
+    const usage = !event.invocation||result?.id===event.invocation ? result?.codebaseMemoryUsage : undefined;
+    const at = event.at ?? (['Submitted','Verified','Rejected','Unavailable'].includes(event.stage) ? end :
+      event.stage==='Contribution integrated' ? closedAt :
+      ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
+    return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
+      ...(['Working','Submitted','Verifying','Triage'].includes(event.stage)&&validTime(end)?{end}:{}),...(usage?{codebaseMemoryUsage:usage}:{}),
+      ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
+      ...(event.candidate?{candidate:event.candidate}:{}),...(event.check?{check:event.check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
+      ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
+  });
+  // A hold for the owner starts when the rejection that caused it came back, not when its Developer started.
+  timed.forEach((event,index)=>{if (event.stage==='NeedsOwner' && !events[index]!.at && index) {const before = timed.slice(0,index).flatMap(item=>[item.at,item.end]).filter(validTime).sort().at(-1);if (before) event.at = before; else delete event.at;}});
+  return timed;
+}
+
+/**
+ * The invocations of a ticket that ran before the workflow's own events begin (an earlier run of the same outcome, or one
+ * resumed after an amendment), rebuilt in time order from their receipts: each Developer and each Verifier with its verdict.
+ */
+/**
+ * A path under the artifact root, or undefined: the directory and (when named) the file must be real, not a link (a symbolic
+ * link, a junction, or a file with more than one hard link), and both must resolve inside the root.
+ */
+export function contained(root:string,directory:string,file?:string):string|undefined {
+  try {
+    const folder = lstatSync(directory);
+    if (folder.isSymbolicLink() || !folder.isDirectory() || !contains(root,directory)) return;
+    if (!file) return directory;
+    const path = join(directory,file), entry = lstatSync(path);
+    if (entry.isSymbolicLink() || !entry.isFile() || entry.nlink>1 || !contains(root,path)) return;
+    return path;
+  } catch {return;}
+}
+
+/** Contribution reviews and triage can run outside the ticket's reported delivery rounds. */
+export function ticketRelatedSteps(native:string,events:TimedEvent[],active:string[]=[],closedAt?:string,repo?:string):StepView[] {
+  const author = events.find(event=>event.stage==='Working'&&contains(native,event.directory));
+  if (!author) return [];
+  const root = dirname(author.directory), team = join(root,'team');
+  const hold = events.findLast(event=>event.stage!=='Contribution integrated');
+  const cutoff = closedAt ?? (hold?.stage==='NeedsOwner'?hold.at:undefined);
+  const directories = invocationDirectories(team,'started.json').filter(directory=>
+    dirname(dirname(directory))===team&&/^verifier(?:-|$)/.test(basename(directory)) ||
+    dirname(dirname(dirname(directory)))===team&&/^developer(?:-|$)/.test(basename(dirname(directory)))&&/^reconcile-/.test(basename(directory)));
+  try {
+    directories.push(...readdirSync(root,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&/-triage-\d+$/.test(entry.name))
+      .map(entry=>join(root,entry.name)));
+  } catch {/* No retained triage directories. */}
+  const steps = directories.flatMap((directory):StepView[]=>{
+    const read = <T>(file:string) => {const path=contained(native,directory,file);return path?json<T>(path):undefined;};
+    const started = read<{id?:string;startedAt?:string}>('started.json');
+    const result = read<{id?:string;completedAt?:string;exitCode?:number;failure?:string;failureCode?:string}>('result.json');
+    const at = started?.startedAt, end = started?.id===result?.id ? result?.completedAt : undefined;
+    if (!validTime(at) || (cutoff&&(at>cutoff||end&&end>cutoff)) || (!validTime(end)&&!active.includes(directory))) return [];
+    const id = 'related-'+createHash('sha256').update(relative(root,directory)).digest('hex').slice(0,16);
+    if (basename(directory).startsWith('reconcile-')) {
+      const invocation = read<{id?:string;args?:string[]}>('invocation.json');
+      // The retained command binds this successful merge to the lead head it was given.
+      const base = /'Reconcile contribution with lead head','--',"([a-f0-9]{40,64})"\]/.exec(invocation?.args?.[1]??'')?.[1];
+      if (!base || !started?.id || invocation?.id!==started.id || !validTime(end) || result?.exitCode!==0 || result.failure || result.failureCode) return [];
+      const developer = dirname(directory);
+      const contribution = contributionName(developer)??'Helper '+basename(dirname(developer));
+      return [{id,name:contribution,contribution,state:'done',at,end,note:'reconciled onto lead head '+base}];
+    }
+    const raw = end&&contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
+    if (dirname(directory)===root) {
+      const title = typeof raw?.title==='string' ? raw.title : undefined;
+      const note = title && ['rule','split','narrow'].includes(String(raw?.decision)) ? 'proposed: '+title
+        : raw?.decision==='ask' ? 'asked for your decision' : raw?.decision==='recheck' ? 'requested a re-check' : undefined;
+      return [{id,name:'Orchestrator triage',state:end?'done':'current',at,end,note}];
+    }
+    const contribution = contributionName(directory)??'Helper '+basename(dirname(directory));
+    const broken = Array.isArray(raw?.invariants) && raw.invariants.some(item=>item&&['violated','changed'].includes(item.status));
+    const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||broken,repo) : undefined;
+    return [{id,name:contribution+' · Verifier',contribution,state:!end?'current':verdict?.pass?'done':'failed',at,end,verdict,
+      note:verdict?(verdict.pass?'passed: ':'rejected: ')+verdict.summary:end?'no valid verdict':undefined}];
+  });
+  const integrated = new Map<string,StepView>();
+  for (const event of events) {
+    if (event.stage!=='Contribution integrated'||!event.detail||!contained(native,event.directory)||!contains(team,event.directory)||
+      (cutoff&&event.at&&event.at>cutoff)) continue;
+    const contribution = 'Helper '+event.detail;
+    const id = 'integrated-'+createHash('sha256').update(relative(root,event.directory)+'\0'+event.at).digest('hex').slice(0,16);
+    integrated.set(id,{id,name:contribution,contribution,state:'done',at:event.at,note:'closed as integrated'});
+  }
+  const timestamp = (step:StepView) => step.at ? Date.parse(step.at) : Infinity;
+  return [...steps,...integrated.values()].sort((a,b)=>timestamp(a)-timestamp(b));
+}
+/**
+ * The newest final review of a split request: the aggregate Verifier the goal workflow starts once every ticket is checked
+ * (a run directory with aggregate-base.txt beside the outcome directories). Running while it has no result.
+ */
+export function aggregateReview(native:string):NonNullable<GoalFacts['aggregateReview']>|undefined {
+  let runs:string[];
+  try {runs = readdirSync(native).filter(name=>/^temporal-\d+$/.test(name));} catch {return;}
+  let newest:NonNullable<GoalFacts['aggregateReview']>|undefined;
+  for (const run of runs) {
+    let names:string[];
+    try {names = readdirSync(join(native,run));} catch {continue;}
+    for (const name of names) {
+      const base = join(native,run,name), directory = join(base,'verifier');
+      if (!contained(native,base,'aggregate-base.txt')) continue;
+      const startedPath = contained(native,directory,'started.json');
+      const started = startedPath ? json<{startedAt?:string}>(startedPath) : undefined;
+      if (!validTime(started?.startedAt) || newest && Date.parse(newest.at)>=Date.parse(started.startedAt)) continue;
+      const resultPath = contained(native,directory,'result.json');
+      const end = resultPath ? json<{completedAt?:string}>(resultPath)?.completedAt : undefined;
+      const raw = end && contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
+      const findings = Array.isArray(raw?.findings) ? raw.findings : [];
+      newest = {directory,at:started.startedAt,...(validTime(end)?{end}:{}),
+        ...(typeof raw?.pass==='boolean'?{pass:raw.pass&&!findings.length}:{}),
+        ...(typeof raw?.summary==='string'&&raw.summary.trim()?{summary:readableText(raw.summary.trim())}:{}),
+        ...(typeof raw?.repairOutcome==='string'?{sendsBack:raw.repairOutcome}:{})};
+    }
+  }
+  if (newest && !newest.end) {const live = latestActivity([newest.directory],newest.directory);if (live?.now) newest.tail = {role:'Verifier',text:live.now,at:live.at};}
+  return newest;
+}
+export function earlierInvocations(native:string,events:TimedEvent[],repo?:string):TimedEvent[] {
+  const first = events.find(event=>/^(developer|verifier)/.test(basename(event.directory)));
+  if (!first || !contains(native,first.directory)) return [];
+  const parent = dirname(first.directory), known = new Set(events.map(event=>basename(event.directory)));
+  const begins = Date.parse(first.at ?? json<{startedAt?:string}>(join(first.directory,'started.json'))?.startedAt ?? '');
+  if (!Number.isFinite(begins)) return [];
+  let names:string[];
+  try {names = readdirSync(parent);} catch {return [];}
+  const rebuilt = names.filter(name=>/^(developer|verifier)/.test(name) && !/-(?:triage|ruling-review)-\d+$/.test(name) && !known.has(name)).flatMap(name=>{
+    const directory = join(parent,name);
+    // Every candidate and every file is checked before it is opened: a sibling junction or a linked receipt is not this ticket's.
+    if (!contained(native,directory)) return [];
+    const read = <T>(file:string) => {const path = contained(native,directory,file);return path ? json<T>(path) : undefined;};
+    const started = read<{startedAt?:string}>('started.json'), result = read<{completedAt?:string}>('result.json');
+    if (!validTime(started?.startedAt) || Date.parse(started.startedAt)>=begins) return [];
+    const done = validTime(result?.completedAt) ? result.completedAt : undefined;
+    const raw = contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
+    // A Developer submitted only when its result names a candidate; a run that merely ended says the result is unavailable.
+    if (name.startsWith('developer')) return [{stage:'Working',directory,at:started.startedAt},
+      ...(done?[{stage:typeof raw?.candidate==='string'&&raw.candidate||raw?.coordination?'Submitted':'Ended',directory,at:done}]:[])];
+    if (!done) return [{stage:'Verifying',directory,at:started.startedAt}];
+    // The run ended but left no readable verdict: say so, never a pass.
+    if (typeof raw?.pass!=='boolean') return [{stage:'Verifying',directory,at:started.startedAt},{stage:'Unavailable',directory,at:done}];
+    // The Factory enforces invariants itself: a raw pass with a broken invariant was a rejection.
+    const broken = Array.isArray(raw.invariants) && raw.invariants.some(item=>!!item&&typeof item==='object'&&['violated','changed'].includes((item as {status?:unknown}).status as string));
+    const passed = raw.pass && !broken;
+    const verdict = readVerdict(native,directory,!passed,repo);
+    return [{stage:'Verifying',directory,at:started.startedAt},{stage:passed?'Verified':'Rejected',directory,at:done,...(verdict?{verdict}:{})}];
+  });
+  return rebuilt.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+}
+
+export const missingRetry = 30*60_000;
+export function runNotFound(error:unknown):boolean {
+  for (let cause=error as {message?:unknown;cause?:unknown}|undefined,depth=0; cause&&depth<5; cause=cause.cause as typeof cause,depth++) {
+    if (/not ?found/i.test(String(cause.message??''))) return true;
+  }
+  return false;
+}
+/** 0 skips a run this refresh; higher values are read first. Live runs lead, then stale RUNNING caches, then unread runs. */
+export function readPriority(run:string|undefined,reports:Map<string,Sample<Report>>,running:Set<string>,
+  missing:Map<string,number>,at=Date.now()):number {
+  if (!run) return 0;
+  if (running.has(run)) return 4;
+  const known = reports.get(run)?.value;
+  if (known?.status==='RUNNING') return 3;
+  if (known) return 0;
+  const lost = missing.get(run);
+  return lost!==undefined && at-lost<missingRetry ? 0 : lost!==undefined ? 1 : 2;
+}
+
+export class DashboardData {
+  readonly reports = new Map<string,Sample<Report>>();
+  readonly missing = new Map<string,number>();
+  readonly turnEnds = new Map<string,string>();
+  readonly turnMissing = new Set<string>();
+  /** Temporal reports no pause time; the first refresh that saw a run paused stands in for it. */
+  readonly pausedSince = new Map<string,string>();
+  /** The last ten distinct activities of each live ticket, kept across refreshes for the detail's scrolling tail. */
+  readonly activity = new Map<string,{role:string;text:string;at?:string}[]>();
+  remember(key:string,tail:{role:string;text:string;at?:string}|undefined) {
+    const list = this.activity.get(key) ?? [];
+    if (tail && list.at(-1)?.text!==tail.text) {list.push(tail);if (list.length>10) list.shift();this.activity.set(key,list);}
+    if (this.activity.size>400) this.activity.delete(this.activity.keys().next().value!);
+    return list;
+  }
+  readonly pushed = new Map<string,boolean>();
+  readonly reading = new Set<string>();
+  health:Sample<{runs:Set<string>}> = {};
+  readonly retainedFile:string;
+  retainedKey = '';
+
+  readonly state:string;
+  readonly temporalUi:string;
+  readonly build:string;
+  readonly longPathWarning:string|undefined;
+  /** A preview of a copied state reads, read-only, the live state its workflows name: the Temporal route its repositories record
+   * and the invocation artifacts (receipts with every step's start and end) under that state's paths. */
+  routeState?:string;
+  /** Where an intake's invocation artifacts are: the directories its workflow events name lie inside it. */
+  artifactRoot(intake:string) {return join(this.routeState??this.state,'native',intake,'artifacts');}
+
+  constructor(state:string, temporalUi:string, build='', checkLongPaths=windowsLongPathWarning) {
+    this.state = state;
+    this.temporalUi = temporalUi;
+    this.build = build;
+    this.longPathWarning = checkLongPaths();
+    this.retainedFile = join(state,'dashboard','retained-reports.json');
+    // Finished reports outlive Temporal's retention, so old work keeps its final stage and history.
+    const saved = json<{reports?:Record<string,{value:Report;at:string}>;turns?:Record<string,string>}>(this.retainedFile);
+    const reports = saved?.reports ?? (saved && !saved.turns ? saved as Record<string,{value:Report;at:string}> : {});
+    for (const [run,entry] of Object.entries(reports)) {
+      if (entry?.value?.runId===run && entry.value.status!=='RUNNING' && !entry.value.progressUnavailable) this.reports.set(run,{value:entry.value,at:entry.at});
+    }
+    for (const [run,end] of Object.entries(saved?.turns??{})) if (validTime(end)) this.turnEnds.set(run,end);
+  }
+
+  /** A running goal's invocation directories as last read from Temporal. */
+  activeInvocations(runId:string):string[]|undefined {
+    const report=this.reports.get(runId)?.value;
+    return report && report.status!=='RUNNING' ? [] : report?.invocations?.map(item=>item.directory);
+  }
+
+  retain() {
+    const finished = [...this.reports].filter(([,entry])=>entry.value && entry.value.status!=='RUNNING' && entry.at)
+      .sort(([,a],[,b])=>Date.parse(b.at!)-Date.parse(a.at!)).slice(0,500);
+    const key = finished.map(([run,entry])=>run+entry.at).join()+'|'+this.turnEnds.size;
+    if (key===this.retainedKey) return;
+    try {
+      mkdirSync(dirname(this.retainedFile),{recursive:true});
+      const temporary = this.retainedFile+'.tmp';
+      writeFileSync(temporary,JSON.stringify({reports:Object.fromEntries(finished.map(([run,entry])=>[run,{value:entry.value,at:entry.at}])),
+        turns:Object.fromEntries(this.turnEnds)}));
+      renameSync(temporary,this.retainedFile);
+      this.retainedKey = key;
+    } catch {/* Retention is best effort; the live view does not depend on it. */}
+  }
+
+  /** Lists running workflows and closes finished planning turns, one connection per Temporal binding. */
+  async observeTemporal(bindings:Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>[],turns:TemporalAdmission[]) {
+    const runs = new Set<string>();
+    try {
+      const {Client,Connection} = await import('@temporalio/client');
+      const groups = new Map<string,{binding:typeof bindings[number];turns:TemporalAdmission[]}>();
+      for (const binding of bindings) groups.set(JSON.stringify([binding.address??'127.0.0.1:7233',binding.namespace]),{binding,turns:[]});
+      for (const turn of turns) groups.get(JSON.stringify([turn.address??'127.0.0.1:7233',turn.namespace]))?.turns.push(turn);
+      if (!groups.size) groups.set('default',{binding:{address:'127.0.0.1:7233',namespace:'default',taskQueue:''},turns:[]});
+      await Promise.all([...groups.values()].map(async ({binding,turns:pending})=>{
+        const connection = Connection.lazy({address:binding.address??'127.0.0.1:7233',connectTimeout:2500});
+        try {
+          const workflow = new Client({connection,namespace:binding.namespace}).workflow;
+          await connection.withDeadline(Date.now()+5000,async ()=>{
+            await connection.ensureConnected();
+            for await (const execution of workflow.list({query:'ExecutionStatus = "Running"'})) runs.add(execution.runId);
+            for (const turn of pending.slice(0,10)) {
+              try {
+                const described = await workflow.getHandle(turn.workflowId,turn.runId).describe();
+                if (described.closeTime) this.turnEnds.set(turn.runId!,described.closeTime.toISOString());
+              } catch {this.turnMissing.add(turn.runId!);/* A purged turn keeps no end time. */}
+            }
+          });
+        } finally {await connection.close();}
+      }));
+      this.health = {value:{runs},at:now()};
+    } catch {
+      this.health = {...this.health,unavailable:true};
+    }
+  }
+
+  async commitLink(repo:string,sha:string,ticket?:TicketLink):Promise<{sha:string;url?:string}> {
+    const base = /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/issues\/\d+$/.exec(ticket?.url??'')?.[1];
+    const short = {sha:sha.slice(0,10)};
+    if (!base) return short;
+    if (!this.pushed.has(sha)) {
+      try {
+        const {stdout} = await run('git',['-C',repo,'branch','-r','--contains',sha],{windowsHide:true,timeout:5000});
+        this.pushed.set(sha,!!stdout.trim());
+      } catch {this.pushed.set(sha,false);}
+    }
+    return this.pushed.get(sha) ? {...short,url:`${base}/commit/${sha}`} : short;
+  }
+
+  async refresh() {
+    const store = new FactoryStore(join(this.state,'factory.sqlite'),{readOnly:true});
+    if (this.routeState) Object.assign(store as unknown as {repositories:RepositoryOwnership},{repositories:new RepositoryOwnership(join(this.routeState,'factory.sqlite'))});
+    try {
+      const projects = store.projects();
+      const intakes = store.intakes();
+      const owner = store.runnerOwner();
+      const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
+      for (const binding of [owner?.temporal,...intakes.map(intake=>intake.temporalAdmission??intake.temporalTurn)]) {
+        if (binding) bindings.set(JSON.stringify([binding.address??'127.0.0.1:7233',binding.namespace]),binding);
+      }
+      const turnsToClose = intakes.flatMap(intake=>turnsOf(intake)).filter(turn=>turn.runId&&!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId)).reverse();
+      await this.observeTemporal([...bindings.values()],turnsToClose);
+      const running = this.health.value?.runs ?? new Set<string>();
+      const toRead = intakes.filter(intake=>!this.reading.has(intake.temporalAdmission?.runId??'')&&readPriority(intake.temporalAdmission?.runId,this.reports,running,this.missing)>0)
+        .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing));
+      const reads = this.health.unavailable ? [] : toRead.slice(0,12).map(async intake=>{
+        const runId = intake.temporalAdmission!.runId!;
+        this.reading.add(runId);
+        try {
+          const {inspectTemporalGoalReports} = await import('./temporal-assignment-status.ts');
+          const value = await inspectTemporalGoalReports(store,intake.id,'127.0.0.1:7233','dashboard');
+          const prior = this.reports.get(runId)?.value;
+          if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),unavailable:true});
+          else {
+            const progress = value.progressUnavailable && prior?.progress?.length ? prior.progress : value.progress;
+            this.reports.set(runId,{value:{...value,progress},at:now(),...(value.progressUnavailable?{unavailable:true}:{})});
+            this.missing.delete(runId);
+          }
+        } catch (error) {
+          if (runNotFound(error)) this.missing.set(runId,Date.now());
+          this.reports.set(runId,{...this.reports.get(runId),unavailable:true});
+        } finally {this.reading.delete(runId);}
+      });
+      // A run without a live worker can take many seconds to answer; it lands in a later refresh instead of holding this one.
+      await Promise.race([Promise.all(reads),new Promise(resolve=>setTimeout(resolve,4000).unref())]);
+      this.retain();
+      let worker:Health['worker'] = 'down';
+      try {worker = owner && store.runnerIsAlive() ? 'up' : 'down';} catch {worker = 'unknown';}
+      const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',worker,longPathWarning:this.longPathWarning};
+      const names = new Map(projects.map(project=>[project.id,basename(project.repo)||project.id]));
+      // A request that names a ticket the factory already bound shows as that ticket before its own binding exists.
+      // Tickets the factory created carry their real title; a later binding by reference reuses it.
+      const known = new Map(intakes.flatMap(intake=>store.tickets(intake.id)).sort((a,b)=>Number(!!a.created)-Number(!!b.created))
+        .map(ticketLink).filter((item):item is TicketLink=>!!item).map(item=>[item.url,item]));
+      const facts = await Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,known)));
+      // A later goal on the same ticket, or with the same title in the same project, supersedes an earlier stopped one.
+      for (const [index,goal] of facts.entries()) {
+        const later = facts.slice(index+1).filter(other=>other.project===goal.project);
+        goal.superseded = goal.tickets.some(ticket=>later.some(other=>other.tickets.some(item=>item.url===ticket.url)))
+          || later.some(other=>other.title.toLowerCase()===goal.title.toLowerCase());
+      }
+      checkTrends(facts);
+      const goals = facts.filter(goal=>goal.admitted||goal.turns.length||goal.pending).map(goal=>goalView(goal));
+      const archived = archivedProjects(this.state);
+      return dashboardView(goals,{at:now(),state:this.state,build:this.build,temporalUi:this.temporalUi,health,
+        projects:await Promise.all(projects.map(async project=>{
+          // The Open Orchestrator button: shown when one runs, blocked with the first missing prerequisite, otherwise open.
+          const file = projectFile(this.state,project);
+          const capacity = capacityProblem(fileProject(file) ?? project);
+          const button = orchestratorButton(await liveOrchestrator(store,project.id).catch(()=>undefined),capacity?[capacity]:await missingFor(file));
+          // The scheduler's last decision for this project, while it is recent.
+          const scheduled = readParallelism(this.state,project.id), fresh = scheduled && Date.now()-Date.parse(scheduled.at)<10*60_000;
+          return {id:project.id,name:names.get(project.id)!,canStart:!!file,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
+            ...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
+        }))});
+    } finally {store.close();}
+  }
+
+  async goalFacts(store:FactoryStore,intake:Intake,projectName:string,known=new Map<string,TicketLink>()):Promise<GoalFacts> {
+    const admission = intake.temporalAdmission;
+    const sample = admission?.runId ? this.reports.get(admission.runId) : undefined;
+    const report = sample?.value;
+    const project = intake.temporalProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
+    const bindings = store.tickets(intake.id);
+    const named = bindings.length ? [] : [...known.values()].filter(item=>intake.messages?.some(message=>message.role==='user'&&message.content.includes(item.url))).map(({closed:_closed,...item})=>item);
+    const titled = (binding:TicketBinding) => {const link = ticketLink(binding);return link && binding.created===false && known.get(link.url) ? {...link,title:known.get(link.url)!.title} : link;};
+    const tickets = bindings.length ? bindings.map(titled).filter((item):item is TicketLink=>!!item) : named.slice(0,1);
+    const native = this.artifactRoot(intake.id);
+    const messages = intake.messages ?? [];
+    const lastSpeaker = messages.at(-1)?.role;
+    const reply = [...messages].reverse().find(message=>message.role==='assistant')?.content;
+    const firstUser = messages.find(message=>message.role==='user')?.content;
+    const single = bindings.length===1 ? bindings[0] : undefined;
+    const title = (single ? titled(single)?.title ?? single.title : undefined) ?? (bindings.length ? undefined : tickets[0]?.title) ?? intake.brief?.ticket?.title ?? shortTitle(intake.brief?.outcome?.trim() || firstUser || 'Factory goal');
+    const plan = intake.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
+    const children = report?.progress ?? [];
+    const keys = [...new Set([...plan.map(item=>item.key),...children.map(child=>child.key),...(report?.receipts??[]).map(receipt=>receipt.key)])];
+    const temporal = (workflowId:string,runId:string) => admission
+      ? new URL(`/namespaces/${encodeURIComponent(admission.namespace)}/workflows/${encodeURIComponent(workflowId)}/${encodeURIComponent(runId)}`,this.temporalUi).href : undefined;
+    const paused = report?.controlPhase==='Pausing'?'pausing':report?.pausedByUser?'user':report?.paused?'paused':undefined;
+    if (admission?.runId) {
+      if (paused && !this.pausedSince.has(admission.runId)) this.pausedSince.set(admission.runId,now());
+      if (!paused) this.pausedSince.delete(admission.runId);
+    }
+    const ended = report?.status==='RUNNING' && !!this.health.value && !this.health.unavailable && !this.health.value.runs.has(admission!.runId!);
+    const launched:string[] = [];
+    const outcomes:OutcomeFacts[] = await Promise.all(keys.map(async key=>{
+      const item = plan.find(entry=>entry.key===key);
+      const child = children.find(entry=>entry.key===key);
+      const receipt = report?.receipts.find(entry=>entry.key===key);
+      const binding = bindings.find(entry=>entry.outcome===key);
+      const ticket = binding ? titled(binding) : undefined;
+      const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
+      const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
+      const contributionEvents = reported.filter(event=>event.stage==='Contribution integrated');
+      const events = [...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents];
+      // Every Developer invocation after the first is a repair, numbered in the order they ran, resumes included.
+      const repairs:Repair[] = [];
+      const developers = [...new Set(events.filter(event=>event.stage==='Working'&&/^developer/.test(basename(event.directory))).map(event=>event.directory))];
+      developers.slice(1).forEach((directory,index)=>{
+        if (!contains(native,directory)) return;
+        const evidence = repairEvidence(directory);
+        if (evidence) repairs.push({round:index+1,at:events.find(event=>event.directory===directory&&event.stage==='Working')?.at,...evidence});
+      });
+      // A worker waiting for its provider's usage limit records it; the dashboard shows the wait and its reset.
+      const working = events.at(-1);
+      if (report?.status==='RUNNING' && !receipt && working && contains(native,working.directory)) {
+        const wait = json<{reason?:string;resumeAt?:string;since?:string;attempt?:number}>(join(working.directory,'provider-wait.json'));
+        const ended = json<{attempt?:number}>(join(working.directory,'provider-wait-ended.json'));
+        if (wait?.attempt && wait.attempt>(ended?.attempt??0)) events.push({stage:'Waiting',directory:working.directory,
+          ...(validTime(wait.since)?{at:wait.since}:{}),detail:'Provider usage limit: '+(wait.reason??'reached'),...(validTime(wait.resumeAt)?{resumeAt:wait.resumeAt}:{})});
+      }
+      const last = events.at(-1);
+      // Every live invocation of this ticket, the Developer's delegated team members included.
+      const workers = report?.status==='RUNNING' && !ended && !receipt && last && contains(native,last.directory) ? liveInvocations(native,events,report?.invocations) : [];
+      launched.push(...workers);
+      const asking = workers.flatMap(directory=>pendingApprovals(directory)).sort((a,b)=>Date.parse(a.at??'')-Date.parse(b.at??''))[0];
+      const prompt = asking ? undefined : workers.map(terminalPrompt).find(Boolean);
+      const live = report?.status==='RUNNING' && !ended && !receipt && last && contains(native,last.directory) && (workers.length>0 || ['Working','Verifying','Waiting'].includes(last.stage)) ? latestActivity(workers,last.directory) : undefined;
+      // A ticket with a team: every live contributor besides the lead gets its own line.
+      const team = workers.length>1 ? workers.filter(directory=>directory!==last?.directory).map(directory=>{
+        const activity = latestActivity([directory],directory);
+        return {name:contributionName(directory)??basename(directory),...(activity?.now?{tail:{role:activity.role,text:activity.now,at:activity.at}}:{})};
+      }) : [];
+      const delivered = [...events].reverse().find(event=>event.stage==='Delivered')?.candidate ?? binding?.settlement?.commit;
+      const stop = child?.stop;
+      const judged = [...events].reverse().find(event=>['Verified','Rejected'].includes(event.stage));
+      const said = judged && !live && contains(native,judged.directory) ? roleLog(judged.directory)?.final : undefined;
+      // A verdict that was only its JSON says nothing; the Verifier's recorded evidence does.
+      const verdict = said && !/^Returned a /.test(said) ? said : child?.stop?.verification?.evidence?.length ? child.stop.verification.evidence.join('\n') : said;
+      const aggregate = stop?.aggregate;
+      const reviewDirectory = aggregate?.directory && contains(native,aggregate.directory) ? aggregate.directory : undefined;
+      const finalReview = aggregate ? {...(reviewDirectory?(times=>times)({at:json<{startedAt?:string}>(join(reviewDirectory,'started.json'))?.startedAt,
+        end:json<{completedAt?:string}>(join(reviewDirectory,'result.json'))?.completedAt}):{}),
+        verdict:(reviewDirectory?(()=>{try {const raw = roleResult(reviewDirectory);
+          return verdictView(raw,false,Array.isArray(raw.invariants)&&raw.invariants.length?reviewedInvariants(reviewDirectory,typeof raw.candidate==='string'?raw.candidate:undefined,project?.repo):[]);} catch {return undefined;}})():undefined)
+          ?? {pass:aggregate.pass,summary:aggregate.pass?'Passed: the delivered tickets together meet the goal.':'Rejected: the delivered tickets together do not meet the goal.',points:[],followUps:[],details:[]}} : undefined;
+      return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
+        ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
+        relatedSteps:ticketRelatedSteps(native,[...events,...contributionEvents],workers,report?.closedAt,project?.repo),
+        workerActive:workers.length>0,
+        ...(receipt?{receipt:{status:receipt.status,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
+          ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
+        paused:child?.paused,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
+        ...(child?.needs?{needs:child.needs}:{}),...(team.length?{team}:{}),...(!child&&report?.queued?.includes(key)?{queued:'machine limit' as const}:{}),...((child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key))?.length?{decided:child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)}:{}),
+        ...(stop?{stop:{findings:stop.verification?.findings?.map(trimFinding).slice(0,8),failure:stop.failure??stop.checkFailure??stop.deliveryFailure,
+          status:stop.verification?.status,resumeCondition:stop.verification?.resumeCondition}}:{}),
+        repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at})}:{}),
+        ...(asking?{approval:asking}:{}),...(prompt?{prompt}:{}),
+        ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket)}:{}),
+        ...(delivered&&project?(timing=>timing?{checkTime:timing}:{})(deliveryCheckTime(native,events,project,delivered)):{}),
+        ...(child?{temporal:temporal(child.workflowId,child.runId)}:{})};
+    }));
+    const turns = turnsOf(intake).map(turn=>({at:runStartedAt(turn.runId),end:turn.runId?this.turnEnds.get(turn.runId):undefined}));
+    const turnDirectory = intake.temporalTurnInvocation?.directory;
+    const planning = intake.pending && turnDirectory ? roleLog(turnDirectory) : undefined;
+    const workers=report?.status==='RUNNING'&&!ended ? [...new Set([...launched,
+      ...(report.invocations??[]).map(item=>item.directory).filter(directory=>contains(native,directory))])].flatMap(directory=>liveWorkerModel(directory)??[])
+      : intake.pending&&intake.temporalTurnInvocation ? [liveWorkerModel(intake.temporalTurnInvocation.directory,intake.temporalTurnInvocation.id)].flatMap(worker=>worker??[]) : [];
+    const ticketsAt = bindings.length ? runStartedAt(admission?.runId) : undefined;
+    // The route the Orchestrator suggested or announced, in its own words.
+    const route = messages.filter(message=>message.role==='assistant').map(message=>/(?:Suggested route|Route|Method):\s*([^.\n]+?)(?:\s+-\s|\.|\n)/i.exec(message.content)?.[1]?.trim()).find(Boolean);
+    // Sandboxed only when a Codex worker role runs without --yolo; Claude and Copilot workers never stop for approvals.
+    const selection = intake.temporalBackend ?? undefined;
+    const roles = (['developer','verifier'] as const).map(role=>selection?.configuration?.roles[role].cli??'copilot');
+    const captured = admission?.runId && selection ? roles.some(cli=>cli==='codex'&&!selection.commands.codex?.args.includes('--yolo')) ? 'sandboxed' as const : 'yolo' as const : undefined;
+    // What the live workers were actually launched with wins over the capture.
+    const modes = launched.map(launchedMode).filter((mode):mode is 'yolo'|'sandboxed'=>!!mode);
+    const permission = modes.includes('sandboxed') ? (modes.includes('yolo') ? 'mixed' : 'sandboxed') : modes.length ? 'yolo' : captured;
+    return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
+      ...(workers.length?{workers}:{}),
+      pending:intake.pending,starting:!!intake.start&&!intake.dashboardDismissedAt,lastSpeaker,lastReply:reply?.trim().slice(0,6000),
+      planningError:intake.lastError,ready:intake.ready,revision:intake.revision,
+      dismissed:!!intake.dashboardDismissedAt,
+      // A closed request records why in its outcome; a question can carry an empty placeholder brief.
+      noWork:!admission && !!intake.brief?.outcome?.trim() && !intake.brief.acceptance?.length,
+      turns,ticketsAt,tickets,admitted:!!admission?.runId,status:report?.status,
+      startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
+      paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
+      ended,unavailable:sample?.unavailable,
+      temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
+      ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
+      ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),
+      // A split request that resolves a parent ticket names it, so the project graph can show the parent resolved.
+      ...((ref=>{const id = ref && /\/issues\/(\d+)$/.exec(ref)?.[1];return id && plan.length>1 ? {parent:{label:'#'+id,url:ref!,title:intake.brief?.ticket?.title??''}} : {};})(intake.brief?.ticket?.ref)),
+      ...(outcomes.length>1&&report?.status==='RUNNING'?(review=>review?{aggregateReview:review}:{})(aggregateReview(native)):{}),
+      outcomes};
+  }
+}
+
+/** Invocation directories under one ticket's artifact root that have started and not finished (bounded walk). */
+export function liveInvocations(native:string,events:TimedEvent[],active?:{directory:string}[]):string[] {
+  const author = events.find(event=>event.stage==='Working'&&contains(native,event.directory));
+  if (!author) return [];
+  const root = dirname(author.directory);
+  const live = (directory:string) => {try {return statSync(join(directory,'started.json')).isFile() && !statSync(join(directory,'result.json'),{throwIfNoEntry:false});} catch {return false;}};
+  // The run's active invocations from Temporal, at any delegation depth.
+  if (active) return active.map(item=>item.directory).filter(directory=>(directory===root||contains(root,directory))&&live(directory));
+  return invocationDirectories(root).filter(live);
+}
+/** Every invocation directory under a root, without a depth limit (bounded by the number of directories visited). */
+export function invocationDirectories(root:string, marker='invocation.json'):string[] {
+  const found:string[] = [];let visited = 0;
+  const walk = (directory:string) => {
+    if (++visited>5000) return;
+    let entries;
+    try {entries = readdirSync(directory,{withFileTypes:true});} catch {return;}
+    if (entries.some(entry=>entry.name===marker)) found.push(directory);
+    for (const entry of entries) if (entry.isDirectory() && !['work','mvp-guard','native-tmp','artifacts'].includes(entry.name)) walk(join(directory,entry.name));
+  };
+  walk(root);
+  return found;
+}
+type Approval = NonNullable<OutcomeFacts['approval']>;
+const powershellScript = (command:string) => /^"[^"]*powershell(?:\.exe)?"\s+-Command\s+(['"])([\s\S]*)\1$/i.exec(command)?.[2]?.replace(/\\"/g,'"') ?? command;
+/** A live model worker's launch mode from its retained manifest and any backend rebinding: sandboxed only for Codex without --yolo. */
+export function launchedMode(directory:string):'yolo'|'sandboxed'|undefined {
+  const spec = json<{backend?:{cli?:string};args?:string[];backendCommand?:{args?:string[]};nativeCopilot?:boolean}>(join(directory,'invocation.json'));
+  const rebind = json<{backend?:{cli?:string};args?:string[]}>(join(directory,'backend-rebind.json'));
+  const cli = rebind?.backend?.cli ?? spec?.backend?.cli ?? (spec?.nativeCopilot?'copilot':undefined);
+  if (!cli) return;
+  const args = rebind?.args ?? spec?.args ?? spec?.backendCommand?.args ?? [];
+  return cli==='codex' && !args.includes('--yolo') ? 'sandboxed' : 'yolo';
+}
+/** Requests a worker is waiting on a person for, with what it asks to do and why. */
+export function pendingApprovals(directory:string):Approval[] {
+  const record = json<{invocation?:string;requests?:NativeApprovalView[]}>(join(directory,'native-approvals.json'));
+  return (record?.requests??[]).filter(item=>item.status==='pending'&&typeof item.thread==='string'&&item.requestId!==undefined&&record?.invocation).map(item=>{
+    // The owner approves exactly what is shown: a request too long to show in full, or one the page cannot represent, is declined here or answered in the terminal.
+    const {command,cwd,scopes,truncated,declineOnly}=approvalPresentation(item);
+    const answered = readApprovalAnswer(directory,{...item,invocation:record!.invocation!})?.decision;
+    return {invocation:record!.invocation!,thread:item.thread!,requestId:item.requestId!,method:item.method??'',role:roleOf(directory),
+      ...(command?{command}:{}),...(cwd?{cwd}:{}),...(scopes?{scopes}:{}),
+      ...(item.reason?{reason:item.reason.slice(0,2000)}:{}),
+      ...(validTime(item.observedAt)?{at:item.observedAt}:{}),...(validTime(item.waitUntil)?{until:item.waitUntil}:{}),
+      ...(truncated?{truncated:true}:{}),...(answered==='accept'||answered==='decline'?{answered}:{}),
+      ...(declineOnly?{declineOnly:true}:{})};
+  });
+}
+/** A prompt the worker terminal shows (Herdr reports it blocked) that no recorded request explains. */
+function terminalPrompt(directory:string):OutcomeFacts['prompt'] {
+  const status = json<{state?:string;kind?:string;at?:string}>(join(directory,'terminal-prompt.json'));
+  return status?.state==='blocked' ? {role:roleOf(directory),kind:status.kind??'prompt',...(validTime(status.at)?{at:status.at}:{})} : undefined;
+}
+/** The newest thing any live worker of the ticket did: Claude and Copilot write stdout.log as they go; Codex writes it per turn, so its event journal leads. */
+function latestActivity(directories:string[],fallback:string):{now?:string;at?:string;role:string}|undefined {
+  const newest = (list:string[]) => list.flatMap(directory=>{
+    return [codexLog(directory),roleLog(directory)]
+      .flatMap(item=>item?.now?[{now:item.now,at:item.at,role:roleOf(directory)}]:[]);
+  }).sort((a,b)=>(Date.parse(b.at??'')||0)-(Date.parse(a.at??'')||0))[0];
+  const log = roleLog(fallback);
+  return newest(directories) ?? newest([fallback]) ?? (log ? {...log,role:roleOf(fallback)} : undefined);
+}
+
+/** How long the delivered candidate's checks took per tier, read from the outcome's retained check receipts. */
+function deliveryCheckTime(native:string,events:TimedEvent[],project:{checks:{name:string;tier?:'fast'|'full'}[];checkBudget?:import('./check-budget.ts').CheckBudget},delivered:string):CheckTime|undefined {
+  const author = events.find(event=>event.stage==='Working'&&contains(native,event.directory));
+  if (!author || !project.checks?.length) return;
+  const timing = checkTiming(checkRuns(dirname(author.directory)),project.checks,project.checkBudget,delivered);
+  if (timing.fast===undefined && timing.full===undefined && !timing.flaky.length) return;
+  return {...timing,...(events.at(-1)?.at?{at:events.at(-1)!.at}:{})};
+}
+/** Each delivery's check time carries its project's last eight deliveries, oldest first, so a slowdown shows as a trend. */
+function checkTrends(goals:GoalFacts[]):void {
+  const byProject = new Map<string,CheckTime[]>();
+  for (const goal of goals) for (const outcome of goal.outcomes) if (outcome.checkTime)
+    byProject.set(goal.project,[...(byProject.get(goal.project)??[]),outcome.checkTime]);
+  for (const times of byProject.values()) {
+    const trend = times.sort((a,b)=>(Date.parse(a.at??'')||0)-(Date.parse(b.at??'')||0)).slice(-8).map(({fast,full})=>({fast,full}));
+    for (const time of times) time.trend = trend;
+  }
+}
+
+function turnsOf(intake:Intake):TemporalAdmission[] {
+  const all = [...(intake.temporalTurnHistory??[]),...(intake.temporalTurn?[intake.temporalTurn]:[])];
+  return all.filter((turn,index)=>turn.runId && all.findIndex(other=>other.runId===turn.runId)===index);
+}

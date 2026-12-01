@@ -1,0 +1,357 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {promisify} from 'node:util';
+import {execFile} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
+import {copyFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {homedir,tmpdir} from 'node:os';
+import {isAbsolute,join,resolve} from 'node:path';
+import {downloadFile,downloadVerifiedAsset,latestReleaseVersion,sha256File as sha256} from './github-release.ts';
+import type {CliBackend} from './backend-config.ts';
+import {processIdentity} from './process-identity.ts';
+
+export const CODEBASE_MEMORY_SERVER='herdr_factory_codebase_memory_mcp';
+export const CODEBASE_MEMORY_TOOLS=['index_status','check_index_coverage','search_graph','trace_path','get_code_snippet','get_architecture','search_code'];
+export const CODEBASE_MEMORY_RELEASES='https://github.com/DeusData/codebase-memory-mcp/releases';
+const ARCHIVES={x64:'codebase-memory-mcp-windows-amd64.zip',arm64:'codebase-memory-mcp-windows-arm64.zip'} as const;
+const run=promisify(execFile);
+/** The Windows bsdtar reads zip archives; a Git for Windows GNU tar earlier on PATH cannot. */
+export const windowsTar=()=>join(process.env.SystemRoot??String.raw`C:\Windows`,'System32','tar.exe');
+
+const WINDOWS_PROFILE_DIRECTORY='.herdr-factory-cbm';
+export function codebaseMemoryCacheRoot(environment:NodeJS.ProcessEnv=process.env):string{
+ const home=environment.USERPROFILE||environment.HOME||homedir();
+ // The Windows server validates ancestor ACLs. Codex can grant
+ // sandbox users Modify on .cache and AppData/Local.
+ const fallback=process.platform==='win32'?join(home,WINDOWS_PROFILE_DIRECTORY,'cache'):join(home,'.cache','codebase-memory-mcp');
+ return resolve(environment.CBM_CACHE_DIR||fallback);
+}
+export function codebaseMemoryRuntimeRoot(environment:NodeJS.ProcessEnv=process.env):string{
+ const home=environment.USERPROFILE||environment.HOME||homedir();
+ const fallback=process.platform==='win32'?join(home,WINDOWS_PROFILE_DIRECTORY,'runtime')
+  :environment.LOCALAPPDATA||join(environment.USERPROFILE||homedir(),'AppData','Local');
+ return resolve(environment.CBM_RUNTIME_DIR||fallback);
+}
+
+/** Direct CLI calls must read the same account roots as the configured MCP server. */
+function cliEnvironment(environment:NodeJS.ProcessEnv):NodeJS.ProcessEnv{
+ return {...environment,CBM_CACHE_DIR:codebaseMemoryCacheRoot(environment),CBM_RUNTIME_DIR:codebaseMemoryRuntimeRoot(environment)};
+}
+
+/** One atomic lease name for the same canonical account cache and project, independent of runtime selection. */
+export function codebaseMemoryIndexLeasePath(cache:string,project:string):string{
+ const key=createHash('sha256').update(`${resolve(cache).toLowerCase()}\0${project}`).digest('hex');
+ return join(resolve(cache),'herdr-factory-index-leases',`${key}.json`);
+}
+
+/** A stable graph identity for one canonical source root, shared by its CLI sessions. */
+export function codebaseMemoryProjectId(workspace:string):string{
+ return `factory-worktree-${createHash('sha256').update(resolve(workspace).toLowerCase()).digest('hex').slice(0,16)}`;
+}
+
+export const downloadPinnedArchive=downloadFile;
+
+/** Arguments that attach the graph server to one real workspace. */
+export function codebaseMemoryProviderArgs(cli:CliBackend,cwd:string,executable:string,enabled=true,environment:NodeJS.ProcessEnv=process.env):string[]{
+ if(!enabled)return [];
+ if(!cwd||!executable)throw Error('Codebase Memory requires an executable and requesting workspace');
+ const cache=codebaseMemoryCacheRoot(environment),runtime=codebaseMemoryRuntimeRoot(environment);
+ if(cli==='codex')return [
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.command=`+JSON.stringify(executable),
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.args=[]`,
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.cwd=`+JSON.stringify(cwd),
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.startup_timeout_sec=60`,
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.enabled_tools=`+JSON.stringify(CODEBASE_MEMORY_TOOLS),
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.env.CBM_CACHE_DIR=`+JSON.stringify(cache),
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.env.CBM_RUNTIME_DIR=`+JSON.stringify(runtime)
+ ];
+ if(cli==='claude')return ['--mcp-config',JSON.stringify({mcpServers:{[CODEBASE_MEMORY_SERVER]:{
+  type:'stdio',command:executable,args:['--tool-profile=analysis'],env:{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtime}
+ }}})];
+ return ['--additional-mcp-config='+JSON.stringify({mcpServers:{[CODEBASE_MEMORY_SERVER]:{
+  type:'local',command:executable,args:[],cwd,tools:CODEBASE_MEMORY_TOOLS,timeout:60000,env:{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtime}
+ }}})];
+}
+
+export interface CodebaseMemoryStatus {status:'disabled'|'degraded'|'ready';reason?:string;version?:string;executable?:string;workspace?:string}
+export interface CodebaseMemorySetupOptions {localAppData?:string;downloadTimeoutMs?:number;releases?:string}
+export interface CodebaseMemoryInstall {version:string;executable:string;sha256:string}
+export interface CodebaseMemoryRuntimeStatus {status:'starting'|'ready'|'failed'|'cancelled';reason?:string}
+export interface CodebaseMemoryExpectation {executable:string;workspace:string;cache:string;runtime:string;project?:string;providerArgs?:string[]}
+export interface NativeMcpStartupObservation {threadId?:string;name:string;status:'starting'|'ready'|'failed'|'cancelled';reason?:string}
+export interface CodebaseMemoryProjectObservation {project:string;workspace:string;status:'absent'|'present'|'root-mismatch';rootPath?:string}
+export interface CodebaseMemoryIndexLease {path:string;token:string;invocation:string;workspace:string;project:string;cache:string;runtime:string;executable:string;
+ executableSha256:string;ownerPid:number;ownerIdentity:string;priorStatus?:'absent'|'present'|'root-mismatch'}
+const activeIndexLeaseLocks=new Map<string,{database:DatabaseSync;token:string}>();
+
+function beginIndexLeaseLock(cache:string,project:string):DatabaseSync|undefined{
+ const databasePath=codebaseMemoryIndexLeasePath(cache,project).replace(/\.json$/i,'.sqlite');let database:DatabaseSync;
+ try{database=new DatabaseSync(databasePath);database.exec('PRAGMA busy_timeout=0');database.exec('BEGIN IMMEDIATE');return database;}catch{try{database!.close();}catch{}return;}
+}
+
+function finishIndexLeaseLock(database:DatabaseSync,commit:boolean):void{
+ try{database.exec(commit?'COMMIT':'ROLLBACK');}catch{}finally{database.close();}
+}
+
+/** Hold the same cache/project lock while resolving hooks or retiring the graph. */
+export async function withCodebaseMemoryProjectLock<T>(workspace:string,environment:NodeJS.ProcessEnv,action:()=>Promise<T>):Promise<T|undefined>{
+ const cache=codebaseMemoryCacheRoot(environment),project=codebaseMemoryProjectId(workspace);
+ mkdirSync(join(cache,'herdr-factory-index-leases'),{recursive:true});
+ const database=beginIndexLeaseLock(cache,project);if(!database)return;
+ try{return await action();}finally{finishIndexLeaseLock(database,false);}
+}
+
+function indexLeaseIsLive(path:string,remainingMs?:()=>number):boolean{
+ if(!existsSync(path))return false;
+ // An unreadable lease or an owner whose identity cannot be established stays ambiguous.
+ try{
+  const previous=JSON.parse(readFileSync(path,'utf8')) as Partial<CodebaseMemoryIndexLease>;
+  return typeof previous.ownerPid!=='number'||!previous.ownerIdentity||
+   processIdentity(previous.ownerPid,remainingMs)===previous.ownerIdentity;
+ }catch{return true;}
+}
+
+function replaceLeaseFile(path:string,lease:CodebaseMemoryIndexLease):void{
+ const temporary=`${path}.${randomUUID()}.tmp`;writeFileSync(temporary,JSON.stringify(lease),{flag:'wx'});renameSync(temporary,path);
+}
+
+/** Last startup state per required server, fenced to the acknowledged native thread. */
+export function nativeMcpStartupStatus(observations:NativeMcpStartupObservation[],threadId:string,servers:string[]):
+ {server:string;status?:NativeMcpStartupObservation['status'];reason?:string}[]{
+ return servers.map(server=>{
+  const last=[...observations].reverse().find(item=>item.threadId===threadId&&item.name===server);
+  return {server,...(last?{status:last.status,...(last.reason?{reason:last.reason}:{})}:{})};
+ });
+}
+
+export function codebaseMemoryStartupDisposition(observations:NativeMcpStartupObservation[],threadId:string):
+ {status:'ready'|'degraded'|'starting';reason?:string}{
+ const state=nativeMcpStartupStatus(observations,threadId,[CODEBASE_MEMORY_SERVER])[0]!;
+ if(state.status==='ready')return {status:'ready'};
+ if(state.status==='failed'||state.status==='cancelled')return {status:'degraded',reason:state.reason??`MCP startup ${state.status}`};
+ return {status:'starting',reason:'MCP startup was not observed before the bounded readiness deadline'};
+}
+
+/** Recheck a guarded test binding after the worker independently prepares its MCP server. */
+export function assertExpectedCodebaseMemory(actual:CodebaseMemoryStatus,expected:CodebaseMemoryExpectation,
+ environment:NodeJS.ProcessEnv=process.env,providerArgs?:string[]):void{
+ if(actual.status!=='ready')throw Error(`Codebase Memory worker setup is ${actual.status}: ${actual.reason??'no readiness reason'}`);
+ const same=(left:string,right:string)=>resolve(left).replaceAll('\\','/').toLowerCase()===resolve(right).replaceAll('\\','/').toLowerCase();
+ if(!actual.executable||!same(actual.executable,expected.executable))throw Error('Codebase Memory worker executable differs from the prepared binding');
+ if(!actual.workspace||!same(actual.workspace,expected.workspace))throw Error('Codebase Memory worker workspace differs from the prepared binding');
+ if(expected.project&&expected.project!==codebaseMemoryProjectId(expected.workspace))throw Error('Codebase Memory project identity differs from the prepared workspace');
+ if(!isAbsolute(expected.cache)||!same(codebaseMemoryCacheRoot(environment),expected.cache))throw Error('Codebase Memory worker cache root differs from the prepared binding');
+ if(!isAbsolute(expected.runtime)||!same(codebaseMemoryRuntimeRoot(environment),expected.runtime))throw Error('Codebase Memory worker runtime root differs from the prepared binding');
+ if(expected.providerArgs&&JSON.stringify(providerArgs)!==JSON.stringify(expected.providerArgs))throw Error('Codebase Memory worker provider arguments differ from the prepared binding');
+}
+
+export function codebaseMemoryRuntimeStatus(event:{method:string;params?:unknown}):CodebaseMemoryRuntimeStatus|undefined{
+ if(event.method!=='mcpServer/startupStatus/updated'||!event.params||typeof event.params!=='object')return;
+ const params=event.params as Record<string,unknown>,name=params.name??params.serverName;
+ if(name!==CODEBASE_MEMORY_SERVER||!['starting','ready','failed','cancelled'].includes(String(params.status)))return;
+ const status=params.status as CodebaseMemoryRuntimeStatus['status'];
+ return {status,...(typeof params.error==='string'&&params.error?{reason:params.error}:{}),
+  ...(typeof params.failureReason==='string'&&params.failureReason?{reason:params.failureReason}:{})};
+}
+
+function installRoot(localAppData:string):string{return join(localAppData,'Programs','codebase-memory-mcp');}
+
+/** The recorded install, accepted only while its executable still has the recorded digest. */
+export async function installedCodebaseMemory(localAppData=process.env.LOCALAPPDATA):Promise<CodebaseMemoryInstall|undefined>{
+ if(!localAppData)return;
+ const root=installRoot(localAppData),candidates:CodebaseMemoryInstall[]=[];
+ try{candidates.push(JSON.parse(readFileSync(join(root,'installed.json'),'utf8')) as CodebaseMemoryInstall);}catch{}
+ // Installs made before versions were resolved left a sidecar next to each executable.
+ try{for(const entry of readdirSync(root,{withFileTypes:true}))if(entry.isDirectory()){
+  const executable=join(root,entry.name,'codebase-memory-mcp.exe');
+  try{const sidecar=JSON.parse(readFileSync(executable+'.herdr.json','utf8')) as {version:string;sha256:string};candidates.push({version:sidecar.version,executable,sha256:sidecar.sha256});}catch{}
+ }}catch{}
+ for(const install of candidates){
+  try{if(typeof install.version==='string'&&isAbsolute(install.executable)&&existsSync(install.executable)&&await sha256(install.executable)===install.sha256)return install;}catch{}
+ }
+ return;
+}
+
+/** Install one release of the Windows executable, verified against that release's published checksums. */
+export async function installCodebaseMemory(localAppData:string,version?:string,options:CodebaseMemorySetupOptions={}):Promise<CodebaseMemoryInstall>{
+ const arch=process.arch==='x64'?'x64':process.arch==='arm64'?'arm64':undefined;
+ if(!arch)throw Error('unsupported-Windows-architecture:'+process.arch);
+ const releases=options.releases??CODEBASE_MEMORY_RELEASES,timeoutMs=options.downloadTimeoutMs??60000;
+ const resolved=version??await latestReleaseVersion(releases,timeoutMs);
+ const scratch=join(tmpdir(),'herdr-cbm-'+process.pid+'-'+Date.now()),unpacked=join(scratch,'unpacked');
+ try{
+  mkdirSync(unpacked,{recursive:true});
+  const archive=await downloadVerifiedAsset(releases,resolved,ARCHIVES[arch],scratch,timeoutMs);
+  await run(windowsTar(),['-xf',archive.path,'-C',unpacked],{windowsHide:true,timeout:120000});
+  const binary=findBinary(unpacked);if(!binary)throw Error('release archive has no codebase-memory-mcp.exe');
+  const reported=await run(binary,['--version'],{windowsHide:true,timeout:15000});
+  if(!reported.stdout.includes(resolved))throw Error('executable does not report version '+resolved);
+  const target=join(installRoot(localAppData),resolved,'codebase-memory-mcp.exe');mkdirSync(join(target,'..'),{recursive:true});
+  const staged=target+'.'+process.pid+'.tmp';copyFileSync(binary,staged);renameSync(staged,target);
+  const install={version:resolved,executable:target,sha256:await sha256(target)};
+  writeFileSync(target+'.herdr.json',JSON.stringify({owner:'herdr-factory',...install}));
+  const record=join(installRoot(localAppData),'installed.json'),temporary=record+'.'+process.pid+'.tmp';
+  writeFileSync(temporary,JSON.stringify(install));renameSync(temporary,record);
+  return install;
+ }finally{rmSync(scratch,{recursive:true,force:true});}
+}
+
+/** Move the recorded install to the publisher's latest release. */
+export async function updateCodebaseMemory(localAppData=process.env.LOCALAPPDATA,options:CodebaseMemorySetupOptions={}):Promise<{status:'current'|'updated';version:string;previous?:string}>{
+ if(!localAppData)throw Error('LOCALAPPDATA is unavailable');
+ const current=await installedCodebaseMemory(localAppData),latest=await latestReleaseVersion(options.releases??CODEBASE_MEMORY_RELEASES,options.downloadTimeoutMs);
+ if(current?.version===latest)return {status:'current',version:latest};
+ await installCodebaseMemory(localAppData,latest,options);
+ return {status:'updated',version:latest,...(current?{previous:current.version}:{})};
+}
+
+const exportedGraphReason='existing-exported-graph-may-be-rewritten; preserving source and using current-source investigation';
+const hasExportedGraph=(workspace:string)=>existsSync(join(workspace,'.codebase-memory','graph.db.zst'));
+
+/** Prepare the recorded executable (installing the latest release when none exists) and Factory's runtime directory. */
+export async function prepareCodebaseMemory(cwd:string,enabled=true,options:CodebaseMemorySetupOptions={}):Promise<CodebaseMemoryStatus>{
+ if(!enabled)return {status:'disabled',reason:'disabled-by-project',workspace:cwd};
+ const localAppData=options.localAppData??process.env.LOCALAPPDATA;
+ if(!localAppData)return {status:'degraded',reason:'LOCALAPPDATA is unavailable; use current-source investigation',workspace:cwd};
+ // Indexing can rewrite an already-exported artifact. Preserve it and use direct source.
+ if(hasExportedGraph(cwd))return {status:'degraded',reason:exportedGraphReason,workspace:cwd};
+ let install=await installedCodebaseMemory(localAppData);
+ if(!install){
+  try{install=await installCodebaseMemory(localAppData,undefined,options);}
+  catch(error){return {status:'degraded',reason:'install-failed:'+String(error)+'; use current-source investigation',workspace:cwd};}
+ }
+ try{
+  // The server creates its rendezvous directory inside an existing runtime parent.
+  if(process.platform==='win32'&&!process.env.CBM_RUNTIME_DIR)mkdirSync(codebaseMemoryRuntimeRoot(),{recursive:true});
+  return {status:'ready',version:install.version,executable:install.executable,workspace:cwd};
+ }catch(error){return {status:'degraded',reason:'runtime-directory-unavailable:'+String(error)+'; use current-source investigation',workspace:cwd};}
+}
+
+/** Excludes concurrent Factory index writers for one exact project in the canonical account cache. */
+export async function acquireCodebaseMemoryIndexLease(directory:string,invocation:string,workspace:string,executable:string,
+ environment:NodeJS.ProcessEnv=process.env,remainingMs?:()=>number):Promise<CodebaseMemoryIndexLease|undefined>{
+ const identityBudget=remainingMs&&(()=>Math.min(15_000,remainingMs()));
+ const identity=processIdentity(process.pid,identityBudget);if(!identity)return;
+ const project=codebaseMemoryProjectId(workspace),cache=codebaseMemoryCacheRoot(environment),runtime=codebaseMemoryRuntimeRoot(environment);
+ const executableSha256=await sha256(executable,remainingMs&&Math.min(30_000,remainingMs()));
+ remainingMs?.();
+ const path=codebaseMemoryIndexLeasePath(cache,project),leaseDirectory=join(cache,'herdr-factory-index-leases');
+ mkdirSync(leaseDirectory,{recursive:true});
+ const database=beginIndexLeaseLock(cache,project);if(!database)return;
+ const lease:CodebaseMemoryIndexLease={path,token:randomUUID(),invocation,workspace:resolve(workspace),project,cache,runtime:resolve(runtime),executable:resolve(executable),
+  executableSha256,ownerPid:process.pid,ownerIdentity:identity};
+ try{
+  if(existsSync(path)){
+   if(indexLeaseIsLive(path,identityBudget))return;
+   unlinkSync(path);
+  }
+  writeFileSync(path,JSON.stringify(lease),{flag:'wx'});
+  try{writeFileSync(join(directory,'codebase-memory-index-lease.json'),JSON.stringify(lease),{flag:'wx'});activeIndexLeaseLocks.set(lease.token,{database,token:lease.token});return lease;}
+  catch{try{const current=JSON.parse(readFileSync(path,'utf8')) as CodebaseMemoryIndexLease;if(current.token===lease.token&&current.ownerIdentity===identity)unlinkSync(path);}catch{}return;}
+ }finally{if(!activeIndexLeaseLocks.has(lease.token))finishIndexLeaseLock(database,false);}
+}
+
+/** Release only the matching invocation's lease after its native session is confirmed stopped. */
+export function releaseCodebaseMemoryIndexLease(directory:string,invocation:string,remainingMs?:()=>number):boolean{
+ try{
+  const receipt=JSON.parse(readFileSync(join(directory,'codebase-memory-index-lease.json'),'utf8')) as CodebaseMemoryIndexLease;
+  if(receipt.invocation!==invocation)return false;
+  const held=activeIndexLeaseLocks.get(receipt.token),database=held?.database??beginIndexLeaseLock(receipt.cache,receipt.project);if(!database)return false;
+  let released=false;
+  try{
+   const current=JSON.parse(readFileSync(receipt.path,'utf8')) as CodebaseMemoryIndexLease;
+   if(current.invocation!==invocation||receipt.token!==current.token||receipt.path!==current.path||current.ownerIdentity!==receipt.ownerIdentity)return false;
+   if(!held&&processIdentity(current.ownerPid,remainingMs&&(()=>Math.min(15_000,remainingMs())))===current.ownerIdentity)return false;
+   unlinkSync(receipt.path);unlinkSync(join(directory,'codebase-memory-index-lease.json'));released=true;return true;
+  }finally{if(released){activeIndexLeaseLocks.delete(receipt.token);finishIndexLeaseLock(database,true);}else if(!held)finishIndexLeaseLock(database,false);}
+ }catch{return false;}
+}
+
+/** Update the exact held lease after the full cache listing completed under its exclusivity. */
+export function bindCodebaseMemoryIndexLeaseObservation(directory:string,lease:CodebaseMemoryIndexLease,priorStatus:CodebaseMemoryIndexLease['priorStatus']):CodebaseMemoryIndexLease{
+ const current=JSON.parse(readFileSync(lease.path,'utf8')) as CodebaseMemoryIndexLease;
+ if(current.token!==lease.token||current.invocation!==lease.invocation||current.ownerIdentity!==lease.ownerIdentity)
+  throw Error('Codebase Memory index lease changed during project observation');
+ const updated={...lease,priorStatus};replaceLeaseFile(lease.path,updated);replaceLeaseFile(join(directory,'codebase-memory-index-lease.json'),updated);return updated;
+}
+
+function findBinary(directory:string):string|undefined{
+ for(const entry of readdirSync(directory,{withFileTypes:true})){
+  const path=join(directory,entry.name);
+  if(entry.isDirectory()){const nested=findBinary(path);if(nested)return nested;}
+  else if(entry.isFile()&&entry.name.toLowerCase()==='codebase-memory-mcp.exe')return path;
+ }
+ return undefined;
+}
+
+/** Shared guidance for every role: the Factory has (or has not) just indexed this exact workspace. */
+export function codebaseMemoryGuidance(status:CodebaseMemoryStatus,project?:string,indexed=false):string{
+ if(status.status!=='ready')return `Codebase Memory capability is ${status.status}: ${status.reason??'unavailable'}. Continue with current-source investigation; do not claim graph use.`;
+ const projectId=project??codebaseMemoryProjectId(status.workspace!);
+ const state=indexed?'Factory-indexed graph project':'Graph may be missing or stale for project';
+ return `Codebase Memory. ${state} ${projectId}. Find the symbol with search_graph, open its exact definition with get_code_snippet, and use trace_path in both directions for callers and callees before using Grep, Glob, rg or cat. Read only the returned line range. If the graph has no useful result, search current source. See the codebase-memory skill for arguments and coverage checks.`;
+}
+
+type RunCommand=(executable:string,args:string[],options?:Record<string,unknown>)=>Promise<{stdout:string}>;
+const runCli:RunCommand=async(path,args,options)=>{const result=await run(path,args,options);return {stdout:String(result.stdout)};};
+
+function cliText(stdout:string):string{
+ const envelope=JSON.parse(stdout) as {isError?:boolean;content?:{type:string;text?:string}[]};
+ const text=envelope.content?.find(item=>item.type==='text')?.text??'';
+ if(envelope.isError===true)throw Error(`Codebase Memory CLI error: ${text||'isError'}`);
+ return text;
+}
+
+export interface CodebaseMemoryIndexResult {status:'indexed'|'failed';project:string;workspace:string;ms:number;nodes?:number;reason?:string}
+
+/** Build or refresh the exact workspace graph before a role starts. Bounded and never throws: a failure only means no graph. */
+export async function refreshCodebaseMemoryIndex(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,timeoutMs=60_000,
+ runCommand:RunCommand=runCli):Promise<CodebaseMemoryIndexResult>{
+ const project=codebaseMemoryProjectId(workspace),started=performance.now(),ms=()=>Math.round(performance.now()-started);
+ try{
+  if(hasExportedGraph(workspace))throw Error(exportedGraphReason);
+  const text=cliText((await runCommand(executable,['cli','--quiet','--json','index_repository',JSON.stringify({repo_path:resolve(workspace),name:project})],
+   {windowsHide:true,timeout:timeoutMs,env:cliEnvironment(environment)})).stdout);
+  let nodes:number|undefined;try{const value=JSON.parse(text) as {nodes?:unknown};if(typeof value.nodes==='number')nodes=value.nodes;}catch{}
+  return {status:'indexed',project,workspace:resolve(workspace),ms:ms(),...(nodes===undefined?{}:{nodes})};
+ }catch(error){return {status:'failed',project,workspace:resolve(workspace),ms:ms(),reason:String(error)};}
+}
+
+/** Retire only the exact worktree graph, and keep indexing excluded through worktree removal. */
+export async function retireCodebaseMemoryProject(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,
+ runCommand:RunCommand=runCli,removeWorktree?:()=>Promise<unknown>):Promise<'deleted'|'absent'|'preserved'|'failed'|'busy'>{
+ return await withCodebaseMemoryProjectLock(workspace,environment,async()=>{
+  const path=codebaseMemoryIndexLeasePath(codebaseMemoryCacheRoot(environment),codebaseMemoryProjectId(workspace));
+  if(indexLeaseIsLive(path))return 'busy';
+  const retire=async()=>{
+   try{
+    const observed=await observeCodebaseMemoryProject(executable,workspace,environment,runCommand);
+    if(observed.status==='absent')return 'absent';
+    if(observed.status!=='present')return 'preserved';
+    cliText((await runCommand(executable,['cli','--quiet','--json','delete_project',JSON.stringify({project:observed.project})],
+     {windowsHide:true,timeout:15000,env:cliEnvironment(environment)})).stdout);
+    return 'deleted';
+   }catch{return 'failed';}
+  };
+  await removeWorktree?.();
+  return retire();
+ })??'busy';
+}
+
+/** Whether the account cache already holds a graph for this exact workspace. */
+export async function observeCodebaseMemoryProject(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,
+ runCommand:RunCommand=runCli,remainingMs=()=>15_000):Promise<CodebaseMemoryProjectObservation>{
+ const project=codebaseMemoryProjectId(workspace),projects:{name?:string;root_path?:string}[]=[];
+ for(let page=0;;page++){
+  if(page===200)throw Error('Codebase Memory project listing exceeded the bounded pagination limit');
+  const text=cliText((await runCommand(executable,['cli','--quiet','--json','list_projects','--format','json','--limit','500','--offset',String(page*500)],
+   {windowsHide:true,timeout:Math.min(15_000,remainingMs()),env:cliEnvironment(environment)})).stdout);
+  const listing=JSON.parse(text) as {projects?:{name?:string;root_path?:string}[]};
+  if(!Array.isArray(listing.projects)||listing.projects.length>500)throw Error('Codebase Memory project listing is incomplete');
+  projects.push(...listing.projects);if(listing.projects.length<500)break;
+ }
+ const existing=projects.find(item=>item.name===project);
+ if(!existing)return {project,workspace,status:'absent'};
+ if(typeof existing.root_path!=='string')return {project,workspace,status:'root-mismatch'};
+ const rootPath=resolve(existing.root_path);
+ return {project,workspace,rootPath,status:rootPath.toLowerCase()===resolve(workspace).toLowerCase()?'present':'root-mismatch'};
+}

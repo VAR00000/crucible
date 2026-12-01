@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {captureInstructions,engineeringGuidance} from '../src/engineering-skills.ts';
+import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
+import {CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
+
+const state=mkdtempSync(join(tmpdir(),'hf-mvp-guard-'));
+const codebaseMemoryProjectId=(workspace:string)=>`factory-worktree-${createHash('sha256').update(workspace.toLowerCase()).digest('hex').slice(0,16)}`;
+const snapshot=captureInstructions(state);
+const policy=(mode:'review'|'change',allowedPaths:string[]|null=null):MvpHookPolicy=>({
+ version:1,mode,cwd:state,invocation:'invocation-1',snapshot,allowedPaths
+});
+
+test('complete English upstream skill is pinned and supplied in captured guidance',()=>{
+ const text=readFileSync(join(snapshot.directory,'vendor/stop-that-shit/skills/stop-that-shit/SKILL.md'),'utf8');
+ assert.match(text,/## Follow the Stop Ladder/);
+ assert.doesNotMatch(text,/\p{Script=Han}/u);
+ const prompt=engineeringGuidance('developer',snapshot).prompt;
+ assert.ok(prompt.includes(text));
+ assert.match(prompt,/Pinned Stop That Shit skill/);
+});
+
+test('Copilot pre-tool hook rejects source edits under verifier mode and permits a read',()=>{
+ const edit=evaluateMvpHook(policy('review'),'copilot',{toolName:'edit',toolArgs:JSON.stringify({path:'src/app.ts',new_string:'altered'})});
+ assert.equal(edit.allowed,false);
+ assert.equal((mvpHookResponse('copilot',edit) as any).permissionDecision,'deny');
+ const view=evaluateMvpHook(policy('review'),'copilot',{toolName:'view',toolArgs:{path:'src/app.ts'}});
+ assert.equal(view.allowed,true);
+ const controlled=evaluateMvpHook(policy('review'),'copilot',{toolName:'factory_read_startup_observe',toolArgs:{}});
+ assert.equal(controlled.allowed,true,'The bounded fixture must use the production-admitted read-only observation tool');
+ assert.equal(evaluateMvpHook(policy('review'),'copilot',{toolName:'factory_startup_observe',toolArgs:{}}).allowed,false,
+  'The fixture must not bypass read-only tool classification');
+});
+
+test('Codex apply_patch is denied in verifier mode and allowed for developer',()=>{
+ const payload={hook_event_name:'PreToolUse',tool_name:'apply_patch',tool_input:{patch:'*** Begin Patch\n*** Update File: src/app.ts\n@@\n-old\n+new\n*** End Patch'}};
+ const review=evaluateMvpHook(policy('review'),'codex',payload);
+ assert.equal(review.allowed,false);
+ assert.equal((mvpHookResponse('codex',review) as any).hookSpecificOutput.permissionDecision,'deny');
+ assert.equal(evaluateMvpHook(policy('change'),'codex',payload).allowed,true);
+});
+
+test('native command-shaped patches retain Developer path scope and Verifier read-only policy',()=>{
+ const patch='*** Begin Patch\n*** Add File: src/allowed.ts\n+probe\n*** End Patch';
+ const payload={hook_event_name:'PreToolUse',tool_name:'apply_patch',tool_input:{command:patch}};
+ assert.equal(evaluateMvpHook(policy('change',['src/allowed.ts']),'codex',payload).allowed,true);
+ assert.equal(evaluateMvpHook(policy('change',['src/other.ts']),'codex',payload).allowed,false);
+ assert.equal(evaluateMvpHook(policy('review'),'codex',payload).allowed,false);
+ for(const tool_input of [{command:'echo arbitrary shell'}, {command:42},{command:patch,patch},{command:patch,patch:patch.replace('allowed','different')},
+  {command:patch,extra:'unqualified'},{command:patch+'\ntrailing command'}]){
+  assert.equal(evaluateMvpHook(policy('change'),'codex',{...payload,tool_input}).allowed,false,'Only the exact native patch envelope is recognized');
+ }
+ const outside=patch.replace('src/allowed.ts','../outside.ts');
+ assert.equal(evaluateMvpHook(policy('change'),'codex',{...payload,tool_input:{command:outside}}).allowed,false);
+});
+
+test('explicit allowed file boundaries apply to developer edits',()=>{
+ assert.equal(evaluateMvpHook(policy('change',['src/allowed.ts']),'copilot',{
+  toolName:'edit',toolArgs:{path:'src/allowed.ts'}}).allowed,true);
+ assert.equal(evaluateMvpHook(policy('change',['src/allowed.ts']),'copilot',{
+  toolName:'edit',toolArgs:{path:'src/other.ts'}}).allowed,false);
+});
+
+test('unknown mutability is denied for reviews and only exact configured checks are permitted',()=>{
+ const review=policy('review');
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'Remove-Item src/app.ts'}}).allowed,false);
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'npm test'}}).allowed,false);
+ review.checks=['npm test'];
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'npm test'}}).allowed,true);
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'npm test; Remove-Item src/app.ts'}}).allowed,false);
+});
+
+test('Codebase Memory read tools require the pinned server, project and workspace while graph query stays denied',()=>{
+ const root=join(state,'worktree'),memory={server:CODEBASE_MEMORY_SERVER,project:codebaseMemoryProjectId(root),
+  executable:join(state,'codebase-memory-mcp.exe'),workspace:root,cache:join(state,'cache'),runtime:join(state,'runtime'),providerArgs:['--additional-mcp-config=bound']};
+ const bound=Object.assign({...policy('review'),cwd:root},{codebaseMemory:memory});
+ for(const tool of ['index_status','check_index_coverage','search_graph','trace_path']){
+  assert.equal(evaluateMvpHook(bound,'copilot',{toolName:`${CODEBASE_MEMORY_SERVER}-${tool}`,toolArgs:{project:memory.project}}).allowed,true,`${tool} is a known structural read`);
+  assert.equal(evaluateMvpHook(bound,'codex',{hook_event_name:'PreToolUse',tool_name:`mcp__${CODEBASE_MEMORY_SERVER}__${tool}`,
+   tool_input:{project:memory.project}}).allowed,true,`${tool} is admitted through the Codex host seam`);
+ }
+ assert.equal(evaluateMvpHook(bound,'copilot',{toolName:`${CODEBASE_MEMORY_SERVER}-search_graph`,toolArgs:{project:memory.project,unrecognized:true}}).allowed,false,
+  'Structural reads reject arguments absent from the pinned tool contract');
+ assert.equal(evaluateMvpHook(bound,'copilot',{toolName:`${CODEBASE_MEMORY_SERVER}-search_graph`,toolArgs:{project:'another-project'}}).allowed,false);
+ assert.equal(evaluateMvpHook(bound,'copilot',{toolName:`other_server-search_graph`,toolArgs:{project:memory.project}}).allowed,false);
+ assert.equal(evaluateMvpHook(bound,'copilot',{toolName:`${CODEBASE_MEMORY_SERVER}-query_graph`,toolArgs:{project:memory.project,query:'MATCH (n) RETURN n'}}).allowed,false,
+  'Do not admit arbitrary graph query text');
+ assert.equal(evaluateMvpHook(policy('review'),'copilot',{toolName:`${CODEBASE_MEMORY_SERVER}-search_graph`,toolArgs:{project:memory.project}}).allowed,false,
+  'A Codebase Memory tool call without a launch binding remains denied');
+ assert.equal(evaluateMvpHook(Object.assign({...policy('change'),cwd:root}),'copilot',
+  {toolName:`${CODEBASE_MEMORY_SERVER}-search_graph`,toolArgs:{project:memory.project}}).allowed,false,
+  'An unbound Codebase Memory read remains denied in change mode');
+ assert.equal(evaluateMvpHook(Object.assign({...policy('change'),cwd:root},{codebaseMemory:memory}),'copilot',
+  {toolName:`${CODEBASE_MEMORY_SERVER}-query_graph`,toolArgs:{project:memory.project,query:'MATCH (n) RETURN n'}}).allowed,false,
+  'Unbound and non-allowlisted Codebase Memory tools stay denied in change mode too');
+ assert.equal(evaluateMvpHook(Object.assign({...policy('change'),cwd:root},{codebaseMemory:memory}),'copilot',
+  {toolName:`${CODEBASE_MEMORY_SERVER}-delete_project`,toolArgs:{project:memory.project}}).allowed,false,
+  'Unknown Codebase Memory tools stay denied in change mode too');
+});
+
+test('Codebase Memory snippet, architecture and text reads use bounded arguments on every worker',()=>{
+ const root=join(state,'worktree'),project=codebaseMemoryProjectId(root),memory={server:CODEBASE_MEMORY_SERVER,project,
+  executable:join(state,'cbm.exe'),workspace:root,cache:join(state,'cache'),runtime:join(state,'runtime'),providerArgs:['--bound']};
+ for(const provider of ['claude','codex','copilot'] as const){
+  const bound={...policy('review'),cwd:root,codeOnlyReview:true as const,codebaseMemory:memory};
+  const call=(tool:string,args:Record<string,unknown>)=>evaluateMvpHook(bound,provider,provider==='copilot'
+   ?{toolName:CODEBASE_MEMORY_SERVER+'-'+tool,toolArgs:JSON.stringify(args)}
+   :{hook_event_name:'PreToolUse',tool_name:'mcp__'+CODEBASE_MEMORY_SERVER+'__'+tool,tool_input:args}).allowed;
+  for(const [tool,args] of [
+   ['get_code_snippet',{qualified_name:'project.src.Example',start_line:2,max_lines:20}],
+   ['get_architecture',{aspects:['overview']}],
+   ['search_code',{pattern:'Example',limit:10}],
+   ['search_graph',{name_pattern:'Example',label:'Class',file_pattern:'src/.*'}],
+  ] as const){
+   assert.equal(call(tool,{project,...args}),true,provider+' '+tool);
+   assert.equal(call(tool,{...args,project:'other'}),false);
+   assert.equal(call(tool,{project,...args,repo_path:'elsewhere'}),false);
+  }
+  assert.equal(call('get_code_snippet',{project,qualified_name:'Example',max_lines:501}),false);
+  assert.equal(call('get_architecture',{project,aspects:['all']}),false);
+  assert.equal(call('search_code',{project,pattern:{foreign:true}}),false);
+  assert.equal(call('search_code',{project,pattern:'Example',path_filter:'../other'}),false);
+  assert.equal(call('index_repository',{repo_path:root,name:project,status:true}),false);
+ }
+});
+
+test('a worker cannot index even its own worktree',()=>{
+ const root=join(state,'worktree'),project=codebaseMemoryProjectId(root);
+ const bound={...policy('change'),cwd:root,codebaseMemory:{server:CODEBASE_MEMORY_SERVER,project,
+  executable:join(state,'cbm.exe'),workspace:root,cache:join(state,'cache'),runtime:join(state,'runtime'),providerArgs:['--bound']}};
+ for(const option of [{async:true},{status:true}])assert.equal(evaluateMvpHook(bound,'copilot',
+  {toolName:CODEBASE_MEMORY_SERVER+'-index_repository',toolArgs:{repo_path:root,name:project,...option}}).allowed,false);
+});
+
+test('PowerShell guard accepts exact read-only Git HEAD inspection but keeps compound commands denied',()=>{
+ const review=policy('review');
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git rev-parse HEAD'}}).allowed,true);
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git status --short'}}).allowed,true);
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git rev-parse HEAD; git status --short'}}).allowed,false);
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git rev-parse HEAD & Set-Content marker.txt x'}}).allowed,false);
+});
+
+test('malformed payloads do not grant authority',()=>{
+ assert.equal(evaluateMvpHook(policy('review'),'copilot',{toolName:'edit',toolArgs:'{broken json'}).allowed,false);
+ assert.equal(evaluateMvpHook(policy('review'),'codex',{hook_event_name:'PostToolUse',tool_name:'Bash',tool_input:{command:'rm app.ts'}}).allowed,false);
+});
+
+test('native raw patches retain change authority and review/file boundaries',()=>{
+ const patch='*** Begin Patch\n*** Update File: src/app.ts\n@@\n-old\n+new\n*** End Patch';
+ for(const provider of ['copilot','codex'] as const){
+  const input=provider==='copilot'?{toolName:'apply_patch',toolArgs:patch}
+   :{hook_event_name:'PreToolUse',tool_name:'apply_patch',tool_input:patch};
+  assert.equal(evaluateMvpHook(policy('change'),provider,input).allowed,true);
+  assert.equal(evaluateMvpHook(policy('review'),provider,input).allowed,false);
+  assert.equal(evaluateMvpHook({...policy('change'),mode:'answer'},provider,input).allowed,false);
+  assert.equal(evaluateMvpHook(policy('change',['src/other.ts']),provider,input).allowed,false);
+  assert.equal(evaluateMvpHook(policy('change',['src/app.ts']),provider,input).allowed,true);
+ }
+});
+
+
+test('result reports can be written in the assigned artifact directory, not source',()=>{
+ const review=policy('review');
+ review.artifactDirectory=join(state,'reports');
+ const report=evaluateMvpHook(review,'copilot',{toolName:'create',
+  toolArgs:{path:join(review.artifactDirectory,'result.md')}});
+ assert.equal(report.allowed,true);
+ const escaped=evaluateMvpHook(review,'copilot',{toolName:'create',
+  toolArgs:{path:join(review.artifactDirectory,'..','src','app.ts')}});
+ assert.equal(escaped.allowed,false);
+ const source=evaluateMvpHook(review,'copilot',{toolName:'edit',toolArgs:{path:'src/app.ts'}});
+ assert.equal(source.allowed,false);
+});
+
+test('authorized editing tools share the owned workspace boundary',()=>{
+ const change=policy('change');
+ for(const file of ['../outside.ts',join(state,'..','outside.ts')]){
+  for(const toolName of ['edit','create','write']){
+   assert.equal(evaluateMvpHook(change,'copilot',{toolName,toolArgs:{path:file}}).allowed,false);
+  }
+  const patch=`*** Begin Patch\n*** Add File: ${file}\n+data\n*** End Patch`;
+  assert.equal(evaluateMvpHook(change,'copilot',{toolName:'apply_patch',toolArgs:patch}).allowed,false);
+ }
+ for(const toolName of ['edit','create','write']){
+  assert.equal(evaluateMvpHook(change,'copilot',{toolName,toolArgs:{path:'inside.ts'}}).allowed,true);
+ }
+ const locked=policy('change',['inside.ts']);
+ assert.equal(evaluateMvpHook(locked,'copilot',{toolName:'powershell',toolArgs:{command:"[IO.File]::WriteAllText('../outside.ts','data')"}}).allowed,false);
+ assert.equal(evaluateMvpHook(change,'copilot',{cwd:join(state,'..'),toolName:'edit',toolArgs:{path:'../outside.ts'}}).allowed,false);
+});

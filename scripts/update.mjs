@@ -1,0 +1,53 @@
+// Update everything that follows upstream: npm dependencies, the Temporal images and running
+// services, the Codebase Memory executable and the Temporal CLI used by the Factory's own tests.
+// Usage: npm run update [-- npm temporal codebase-memory temporal-cli]   (default: all steps)
+// The Matt Pocock skills stay pinned: npm run update:skills
+import {execFileSync} from 'node:child_process';
+import {copyFileSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {updateTemporalDeployment} from '../deploy/temporal/compose-service.mjs';
+import {updateCodebaseMemory,windowsTar} from '../src/codebase-memory.ts';
+import {downloadVerifiedAsset,latestReleaseVersion} from '../src/github-release.ts';
+import {factoryHome} from '../src/state-home.ts';
+
+const root=fileURLToPath(new URL('..',import.meta.url));
+const failures=[];
+const selected=process.argv.slice(2);
+async function step(key,name,action){
+ if(selected.length&&!selected.includes(key))return;
+ console.log(`\n== ${name}`);
+ try{const result=await action();if(result)console.log(result);}
+ catch(error){failures.push(name);console.error(`${name} failed: ${error?.message??error}`);}
+}
+
+await step('npm','npm dependencies',()=>{
+ execFileSync(process.env.ComSpec??'cmd.exe',['/d','/s','/c','npm update'],{cwd:root,stdio:'inherit',windowsHide:true});
+});
+await step('temporal','Temporal images and services',()=>updateTemporalDeployment({directory:join(factoryHome(process.env.LOCALAPPDATA??''),'temporal')}));
+await step('codebase-memory','Codebase Memory',async()=>{
+ const result=await updateCodebaseMemory();
+ return result.status==='current'?`already at ${result.version}`:`updated ${result.previous??'(none)'} -> ${result.version}`;
+});
+await step('temporal-cli','Temporal CLI test fixture',async()=>{
+ const releases='https://github.com/temporalio/cli/releases',version=await latestReleaseVersion(releases);
+ const target=join(root,'.factory','temporal-tools','cli'),record=join(target,'installed.json');
+ let current;try{current=JSON.parse(readFileSync(record,'utf8')).version;}catch{}
+ if(current===version)return `already at ${version}`;
+ const arch=process.arch==='arm64'?'arm64':'amd64',scratch=join(tmpdir(),`herdr-temporal-cli-${process.pid}`),unpacked=join(scratch,'unpacked');
+ mkdirSync(unpacked,{recursive:true});
+ try{
+  const archive=await downloadVerifiedAsset(releases,version,`temporal_cli_${version}_windows_${arch}.zip`,scratch,120000);
+  execFileSync(windowsTar(),['-xf',archive.path,'-C',unpacked],{windowsHide:true});
+  const reported=execFileSync(join(unpacked,'temporal.exe'),['--version'],{encoding:'utf8',windowsHide:true});
+  if(!reported.includes(version))throw Error(`temporal.exe does not report ${version}`);
+  mkdirSync(target,{recursive:true});
+  copyFileSync(join(unpacked,'temporal.exe'),join(target,'temporal.exe.tmp'));renameSync(join(target,'temporal.exe.tmp'),join(target,'temporal.exe'));
+  writeFileSync(record,JSON.stringify({version,archiveSha256:archive.sha256}));
+  return `updated ${current??'(none)'} -> ${version}`;
+ }finally{rmSync(scratch,{recursive:true,force:true});}
+});
+
+console.log(failures.length?`\nUpdate finished with failures: ${failures.join(', ')}`:'\nUpdate finished.');
+process.exitCode=failures.length?1:0;

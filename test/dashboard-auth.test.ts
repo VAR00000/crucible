@@ -1,0 +1,410 @@
+// Exercise the bootstrap exchange and origin-bound owner sessions against the real fixture HTTP server.
+import assert from 'node:assert/strict';
+import {after,before,test} from 'node:test';
+import {execFile,execFileSync,spawn,type ChildProcess} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {createServer,request as httpRequest} from 'node:http';
+import {once} from 'node:events';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+import {DashboardSessions,SESSION_MS,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
+import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,recordDashboard} from '../src/dashboard-launch.ts';
+import {processIdentity} from '../src/process-identity.ts';
+import {stopOwnedProcess} from '../src/windows-job.ts';
+import {fixtureStates} from './dashboard-fixtures.ts';
+
+const root = fileURLToPath(new URL('../',import.meta.url));
+const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-auth-'));
+const fixture = join(directory,'state.json'), app = join(directory,'app');
+const instance=randomUUID(),remoteOrigin='https://desk.example.com';
+let server:ChildProcess|undefined, port = 0, key = '', cookieName = '';
+
+before(async()=>{
+  mkdirSync(join(app,'herdr-factory'),{recursive:true});
+  writeFileSync(join(app,'herdr-factory','config.json'),JSON.stringify({version:1,dashboard:{origins:['https://desk.example.com']}}));
+  writeFileSync(fixture,JSON.stringify(fixtureStates().approval));
+  server = spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--fixture',fixture,'--port','0','--launch-id',instance],
+    {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:app}});
+  port = await new Promise<number>((resolve,reject)=>{
+    server!.stdout!.on('data',chunk=>{const found = /127\.0\.0\.1:(\d+)/.exec(String(chunk))?.[1];if (found) resolve(Number(found));});
+    server!.once('exit',code=>reject(Error('fixture server exited '+code)));
+  });
+  key = readFileSync(join(dashboardCredentials(fixture,directory),'owner-key'),'utf8');
+  cookieName = ownerCookie(fixture,port);
+});
+after(async()=>{
+  if(server?.exitCode===null&&server.signalCode===null){const exited=once(server,'close');server.kill();await exited;}
+  rmSync(directory,{recursive:true,force:true});
+});
+
+function call(path:string,{method='GET',headers={},body}:{method?:string;headers?:Record<string,string>;body?:string}={}) {
+  return new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:string}>((resolve,reject)=>{
+    const request = httpRequest({host:'127.0.0.1',port,path,method,headers:{host:'127.0.0.1:'+port,...headers}},response=>{
+      let text = '';response.on('data',chunk=>text+=chunk);response.on('end',()=>resolve({status:response.statusCode!,headers:response.headers,body:text}));
+    });
+    request.once('error',reject);request.end(body);
+  });
+}
+const local=()=>ownerOrigin(fixture,port);
+const localHost=()=>new URL(local()).host;
+const bootstrap=(origin:string,now?:number)=>new URL(ownerLink(origin,key,instance,now)).search;
+const proof=(location:string|string[]|undefined)=>String(location).split('#owner=')[1]??'';
+const action = (headers:Record<string,string>) => call('/api/action',{method:'POST',body:JSON.stringify({kind:'approve',intake:'a1'}),
+  headers:{'content-type':'application/json',host:localHost(),origin:local(),...headers}});
+
+test('a bootstrap is single-use and exchanges for a separate HttpOnly, SameSite=Strict session',async()=>{
+  assert.equal((await action({})).status,401,'a same-origin request without a session cannot act');
+  assert.equal((await action({cookie:cookieName+'=wrong'})).status,401);
+  const query=bootstrap(local()),host=localHost();
+  assert.ok(!query.includes(key),'the durable key is absent from the URL');
+  const opened = await call('/'+query+'&project=p',{headers:{host}});
+  assert.equal(opened.status,303);
+  assert.match(String(opened.headers.location),/^\/\?project=p#owner=[A-Za-z0-9_-]{43}$/);
+  const cookie = String(opened.headers['set-cookie']);
+  assert.ok(cookie.startsWith(cookieName+'='),'one cookie per state');
+  assert.match(cookie,/^hf_owner_[0-9a-f]{16}=[^;]+; HttpOnly; SameSite=Strict; Path=\//);
+  assert.equal((await action({cookie:cookie.split(';')[0]!})).status,401,'a cookie forwarded from a different port cannot act by itself');
+  assert.equal((await action({cookie:cookie.split(';')[0]!,'x-hf-owner-origin':proof(opened.headers.location)})).status,200);
+  assert.equal((await call('/'+query,{headers:{host}})).headers['set-cookie'],undefined);
+  assert.ok(!cookie.includes(key),'the durable key is absent from the session');
+  assert.equal((await action({cookie:cookieName+'='+key})).status,401,'the durable key is not a session');
+  assert.equal((await call('/?bootstrap=wrong',{headers:{host}})).headers['set-cookie'],undefined);
+  assert.equal((await call('/'+bootstrap(local(),Date.now()-5*60_000),{headers:{host}})).headers['set-cookie'],undefined,'an expired link cannot be exchanged');
+  assert.doesNotMatch((await call('/api/dashboard')).body,new RegExp(key),'the key is never in the snapshot');
+});
+
+test('external Host, Origin and proxies require an origin-bound session',async()=>{
+  assert.equal((await call('/api/dashboard')).status,200,'a direct loopback read needs no key');
+  assert.equal((await call('/api/dashboard',{headers:{'x-forwarded-for':'192.0.2.2'}})).status,401);
+  assert.equal((await call('/api/dashboard',{headers:{host:'evil.example'}})).status,403,'unknown hosts are refused');
+  const external = {host:'desk.example.com','x-forwarded-for':'192.0.2.2','x-forwarded-proto':'https'};
+  assert.equal((await call('/api/dashboard',{headers:{host:external.host}})).status,401,'external Host requires a session even without forwarding headers');
+  assert.equal((await call('/api/dashboard',{headers:{origin:'https://desk.example.com'}})).status,401,'external Origin requires a session even on the loopback listener');
+  assert.equal((await call('/api/dashboard',{headers:external})).status,401);
+  const query=bootstrap(remoteOrigin);
+  assert.equal((await call('/'+query,{headers:{host:localHost()}})).headers['set-cookie'],undefined,'the bootstrap is bound to the remote origin');
+  const opened = await call('/'+query,{headers:external});
+  assert.match(String(opened.headers['set-cookie']),/; Secure$/,'over tailscale serve the cookie is Secure');
+  const cookie = String(opened.headers['set-cookie']).split(';')[0]!;
+  const session={cookie,'x-hf-owner-origin':proof(opened.headers.location)};
+  assert.equal((await call('/api/dashboard',{headers:{...external,cookie}})).status,401);
+  assert.equal((await call('/api/dashboard',{headers:{...external,...session}})).status,200);
+  assert.equal((await action({...external,...session,origin:remoteOrigin})).status,200,'actions work through the configured origin');
+  assert.equal((await action(session)).status,401,'the remote session cannot act at the loopback origin');
+  assert.equal((await action({...external,cookie,origin:'https://other.example.com'})).status,403);
+  assert.throws(()=>parseDashboardOrigins({origins:['https://desk.example.com/path']}),/bare origin/);
+});
+
+test('a malformed or garbage credential is no credential and cannot take the dashboard down',async()=>{
+  for (const cookie of [cookieName+'=%E0%A4%A',cookieName+'=%','\u00ff\u00fe;;==;'+cookieName+'=%%zz','a'.repeat(8000)]) {
+    assert.equal((await action({cookie})).status,401,JSON.stringify(cookie.slice(0,40)));
+    assert.equal((await call('/api/dashboard',{headers:{cookie,'x-forwarded-for':'192.0.2.2'}})).status,401);
+  }
+  assert.equal((await call('/api/dashboard')).status,200,'the server still answers');
+});
+
+test('a failed action handler logs its stack and leaves the HTTP listener healthy',async()=>{
+  const log = join(directory,'dashboard','dashboard.log');
+  const opened = await call('/'+bootstrap(local()),{headers:{host:localHost()}});
+  const cookie = String(opened.headers['set-cookie']).split(';')[0]!;
+  const journal = fixture+'.actions.jsonl';
+  rmSync(journal,{force:true});
+  mkdirSync(journal);
+  try {
+    assert.equal((await action({cookie,'x-hf-owner-origin':proof(opened.headers.location)})).status,500);
+    assert.equal((await call('/api/health')).status,200);
+    const output = readFileSync(log,'utf8');
+    assert.match(output,/"event":"start".*"build":"[a-f0-9]+".*"port":\d+/);
+    assert.match(output,/"event":"action".*"kind":"approve".*"intake":"a1".*"ok":false.*"stack":".*(EISDIR|EPERM|EACCES)/);
+  } finally {rmSync(journal,{recursive:true,force:true});}
+});
+
+test('a snapshot serialization error leaves the poll loop and listener running',async()=>{
+  const state = join(directory,'poll-state'), preload = join(directory,'poll-fixture.mjs');
+  mkdirSync(state);
+  const store = new DatabaseSync(join(state,'factory.sqlite'));store.close();
+  writeFileSync(preload,`
+    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    let tick = 0;
+    DashboardData.prototype.refresh = async () => {
+      if (++tick === 2) return {bad:1n};
+      if (tick === 3) {
+        void Promise.reject(Error('fixture rejection'));
+        setImmediate(() => {throw Error('fixture exception');});
+      }
+      return {tick};
+    };
+  `);
+  const child = spawn(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,join(root,'src','dashboard.ts'),'--state',state,'--port','0'],
+    {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:app}});
+  const exited = once(child,'close');
+  try {
+    const at = await new Promise<number>((resolve,reject)=>{
+      child.stdout!.on('data',chunk=>{const found = /127\.0\.0\.1:(\d+)/.exec(String(chunk))?.[1];if (found) resolve(Number(found));});
+      child.once('exit',code=>reject(Error('poll server exited '+code)));
+    });
+    const url = 'http://127.0.0.1:'+at;
+    const deadline = Date.now()+10_000;
+    while (Date.now()<deadline) {
+      const snapshot = await (await fetch(url+'/api/dashboard')).json() as {snapshot?:{tick?:number}};
+      if ((snapshot.snapshot?.tick??0)>=3) {
+        const log = readFileSync(join(state,'dashboard','dashboard.log'),'utf8');
+        assert.match(log,/"event":"poll-error".*"stack":"TypeError: .*BigInt/);
+        assert.match(log,/"event":"unhandledRejection".*"stack":"Error: fixture rejection/);
+        assert.match(log,/"event":"uncaughtException".*"stack":"Error: fixture exception/);
+        assert.equal((await fetch(url+'/api/health')).status,200);
+        return;
+      }
+      await delay(200);
+    }
+    assert.fail('poll did not recover');
+  } finally {
+    if (child.exitCode===null&&child.signalCode===null) child.kill();
+    await exited;
+  }
+});
+
+test('the owner key fails closed when its file is invalid, and each state and port has its own cookie',()=>{
+  const state = mkdtempSync(join(tmpdir(),'hf-owner-key-'));
+  try {
+    const credentials=dashboardCredentials(state,state);
+    const created = ownerKey(credentials);
+    assert.equal(ownerKey(credentials),created);
+    writeFileSync(join(credentials,'owner-key'),created.slice(0,20));
+    assert.throws(()=>ownerKey(credentials),/owner key .* is invalid/,'a truncated key is never accepted or silently replaced');
+    assert.notEqual(ownerCookie(join(state,'a'),8240),ownerCookie(join(state,'b'),8240));
+    assert.notEqual(ownerCookie(state,8240),ownerCookie(state,8241));
+  } finally {rmSync(state,{recursive:true,force:true});}
+});
+
+test('Windows rejects a key with an ACL granting another principal read access',()=>{
+  const credentials=dashboardCredentials(join(directory,'acl-state'),directory);
+  ownerKey(credentials);
+  const file=join(credentials,'owner-key');
+  execFileSync(join(process.env.SystemRoot!,'System32','icacls.exe'),[file,'/grant','*S-1-1-0:(R)'],{windowsHide:true});
+  assert.throws(()=>ownerKey(credentials),{message:'The dashboard credential directory and files must be accessible only to your Windows account.'});
+});
+
+test('the explicit launcher bypasses an unrelated listener claiming this state and verifies its own child',async()=>{
+  const state=join(directory,'launch-state');
+  const fake=createServer((_request,response)=>response.end(JSON.stringify({state,identity:codeIdentity(),root,pid:process.pid})));
+  let fakePort=DEFAULT_PORT+1;
+  for(;fakePort<DEFAULT_PORT+20;fakePort++){
+    try{fake.listen(fakePort,'127.0.0.1');await once(fake,'listening');break;}
+    catch(error){if((error as NodeJS.ErrnoException).code!=='EADDRINUSE')throw error;}
+  }
+  assert.ok(fake.listening,'found a port for the fixture listener');
+  const env={...process.env,LOCALAPPDATA:app,HC_TERMINAL_ID:'',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'};
+  const credentials=dashboardCredentials(state,app),record=join(credentials,'server.json');
+  try{
+    const {stdout}=await promisify(execFile)(process.execPath,['--no-warnings',join(root,'src','cli.ts'),'dashboard','--state',state,'--no-open'],
+      {env,encoding:'utf8',windowsHide:true,timeout:15_000});
+    const link=new URL(stdout.trim());
+    const claimed=JSON.parse(readFileSync(record,'utf8'));
+    assert.notEqual(Number(link.port),fakePort);
+    assert.equal(Number(link.port),claimed.port);
+    assert.equal(claimed.processIdentity,processIdentity(claimed.pid));
+    const healthy=await fetch('http://127.0.0.1:'+claimed.port+'/api/health');
+    assert.equal((await healthy.json() as {pid:number}).pid,claimed.pid);
+    assert.ok(fake.listening);
+  }finally{
+    fake.close();
+    if(existsSync(record)){
+      const claimed=JSON.parse(readFileSync(record,'utf8'));
+      if(claimed.pid!==process.pid&&claimed.root===root)stopOwnedProcess(claimed.pid,claimed.processIdentity);
+    }
+  }
+});
+
+test('the worker health check replaces a failed recorded dashboard on its original port',async()=>{
+  const state = join(directory,'supervision-state'), credentials = dashboardCredentials(state,app);
+  mkdirSync(state);
+  const store = new DatabaseSync(join(state,'factory.sqlite'));store.close();
+  const record = join(credentials,'server.json');
+  const identity = codeIdentity();
+  let healthy = true;
+  const fake = createServer((request,response)=>{
+    assert.equal(request.url,'/api/health');
+    response.writeHead(healthy?200:503).end(JSON.stringify({state,identity,root,pid:process.pid,instance}));
+  });
+  let fakePort = DEFAULT_PORT+1;
+  for (;fakePort<DEFAULT_PORT+20;fakePort++) {
+    try {fake.listen(fakePort,'127.0.0.1');await once(fake,'listening');break;}
+    catch(error){if((error as NodeJS.ErrnoException).code!=='EADDRINUSE')throw error;}
+  }
+  assert.ok(fake.listening);
+  const previousApp = process.env.LOCALAPPDATA, previousTerminal = process.env.HC_TERMINAL_ID;
+  process.env.LOCALAPPDATA = app;
+  delete process.env.HC_TERMINAL_ID;
+  try {
+    ownerKey(credentials);
+    const calls:unknown[] = [];
+    const ensure:typeof ensureDashboard = async (...args)=>{calls.push(args);return undefined;};
+    await checkDashboard(state,{ensure});
+    assert.deepEqual(calls,[],'no recorded dashboard means no supervision');
+    recordDashboard(credentials,fakePort,identity,instance);
+    await checkDashboard(state,{ensure});
+    assert.deepEqual(calls,[],'a healthy dashboard is left alone');
+    healthy = false;
+    await checkDashboard(state,{ensure});
+    assert.deepEqual(calls,[[state,{restart:JSON.parse(readFileSync(record,'utf8'))}]],'a failed dashboard is handed to the existing launcher');
+    await new Promise<void>(resolve=>fake.close(()=>resolve()));
+    const recovered = await checkDashboard(state,{ensure:(state,options)=>ensureDashboard(state,{...options,force:true})});
+    assert.equal(recovered?.port,fakePort);
+    assert.equal(recovered.started,true);
+    const health = await (await fetch(recovered.url+'api/health')).json() as {instance:string;lastRestartAt:string};
+    assert.equal(health.instance,recovered.instance);
+    assert.ok(Number.isFinite(Date.parse(health.lastRestartAt)));
+    assert.match(readFileSync(join(state,'dashboard','dashboard.log'),'utf8'),new RegExp('"event":"restart".*"lastRestartAt":"'+health.lastRestartAt+'"'));
+  } finally {
+    if (previousApp===undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = previousApp;
+    if (previousTerminal!==undefined) process.env.HC_TERMINAL_ID = previousTerminal;
+    fake.close();
+    if (existsSync(record)){
+      const claimed=JSON.parse(readFileSync(record,'utf8'));
+      if(claimed.pid!==process.pid&&claimed.root===root)stopOwnedProcess(claimed.pid,claimed.processIdentity);
+    }
+  }
+});
+
+test('a session lasts 30 days, slides on use, survives a dashboard restart and ends on sign-out or revoke',()=>{
+  const credentials=dashboardCredentials(join(directory,'session-state'),directory);
+  const key=ownerKey(credentials),origin='https://desk.example.com',cookie='hf_owner_test';
+  const now=Date.now();
+  const first=new DashboardSessions(key,randomUUID(),credentials);
+  const token=new URL(ownerLink(origin,key,(first as unknown as {instance:string}).instance,now)).searchParams.get('bootstrap')!;
+  const signed=first.exchange(token,origin,now)!;
+  assert.ok(signed);
+  assert.match(sessionCookie(cookie,signed.credential,true),/; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000; Secure$/);
+  assert.equal(SESSION_MS,30*86400_000);
+  const request=(extra:Record<string,string>={})=>({headers:{cookie:cookie+'='+signed.credential,'x-hf-owner-origin':signed.proof,...extra}});
+  assert.equal(first.isOwner(request(),cookie,origin,true),true);
+  assert.ok(!readFileSync(join(credentials,'sessions.json'),'utf8').includes(signed.credential),'only a hash of the secret is stored');
+  // A restarted dashboard (a new launch identity) reads the same sessions.
+  const restarted=new DashboardSessions(key,randomUUID(),credentials);
+  assert.equal(restarted.isOwner(request(),cookie,origin,true),true);
+  assert.equal(restarted.renew(request(),cookie,origin,now+60_000),undefined,'a fresh session is not rewritten on every request');
+  assert.equal(restarted.renew(request(),cookie,origin,now+2*3600_000),signed.credential,'an hour later its lifetime slides forward');
+  assert.equal(restarted.isOwner(request(),cookie,origin,true),true);
+  assert.equal(new DashboardSessions(key,randomUUID(),credentials).renew(request(),cookie,origin,now+31*86400_000),undefined,'30 days unused end it');
+  assert.equal(restarted.isOwner(request(),cookie,'http://127.0.0.1:8240',true),false,'a session is bound to its origin');
+  revokeSessions(credentials);
+  assert.equal(restarted.isOwner(request(),cookie,origin,true),false,'revoke signs out every device at once');
+  const again=restarted.exchange(new URL(ownerLink(origin,key,(restarted as unknown as {instance:string}).instance)).searchParams.get('bootstrap')!,origin)!;
+  const own={headers:{cookie:cookie+'='+again.credential,'x-hf-owner-origin':again.proof}};
+  assert.equal(restarted.signOut(own,cookie,origin),true);
+  assert.equal(restarted.isOwner(own,cookie,origin,true),false);
+});
+
+test('revocation waits for an in-progress session mutation and removes its result',async()=>{
+  const credentials=join(directory,'revoke-race');
+  mkdirSync(credentials);
+  const sessions=join(credentials,'sessions.json');
+  writeFileSync(sessions,'{}');
+  const lock=new DatabaseSync(sessions+'.lock');
+  lock.exec('BEGIN IMMEDIATE');
+  const module=new URL('../src/dashboard-auth.ts',import.meta.url).href;
+  const child=spawn(process.execPath,['--input-type=module','-e',
+    `import {revokeSessions} from ${JSON.stringify(module)}; console.log('revoking'); revokeSessions(process.argv[1]);`,credentials],
+    {windowsHide:true,stdio:['ignore','pipe','pipe']});
+  const exited=once(child,'exit');
+  try{
+    assert.equal(String((await once(child.stdout,'data'))[0]).trim(),'revoking');
+    assert.equal(await Promise.race([exited.then(()=>false),delay(400,true)]),true,'revocation waits for the writer');
+    writeFileSync(sessions,'{"renewed":true}');
+  }finally{lock.close();await exited;}
+  assert.equal(child.exitCode,0);
+  assert.equal(existsSync(sessions),false);
+});
+
+test('a Tailscale login signs in only through Tailscale Serve on a configured origin and only when allow-listed',()=>{
+  const config={origins:['https://desk.example.com'],tailscaleUsers:['owner@example.com']};
+  const request=(headers:Record<string,string>,remoteAddress='127.0.0.1')=>({headers,socket:{remoteAddress}}) as unknown as Parameters<typeof tailscaleOwner>[0];
+  const served={host:'desk.example.com','tailscale-user-login':'Owner@Example.com','x-forwarded-for':'192.0.2.2'};
+  assert.equal(tailscaleOwner(request(served),'https://desk.example.com',config),true);
+  assert.equal(tailscaleOwner(request({...served,'tailscale-user-login':'other@example.com'}),'https://desk.example.com',config),false,'a login not on the list');
+  assert.equal(tailscaleOwner(request(served,'192.0.2.2'),'https://desk.example.com',config),false,'a request that did not come through the local proxy');
+  assert.equal(tailscaleOwner(request(served),'http://127.0.0.1:8240',config),false,'the header on an origin that is not configured');
+  assert.equal(tailscaleOwner(request({...served,origin:'https://evil.example'}),'https://desk.example.com',config),false);
+  assert.equal(tailscaleOwner(request(served),'https://desk.example.com',{...config,tailscaleUsers:[]}),false,'without an allow-list the link is the only way in');
+  assert.deepEqual(parseDashboardConfig({origins:['https://desk.example.com'],tailscaleUsers:['owner@example.com']}),config);
+  assert.throws(()=>parseDashboardConfig({origins:[],tailscaleUsers:['not a login']}),/tailscaleUsers/);
+});
+
+test('through the server: an allow-listed Tailscale login reads and acts without a link; anyone else is told they are signed out',async()=>{
+  writeFileSync(join(app,'herdr-factory','config.json'),JSON.stringify({version:1,dashboard:{origins:[remoteOrigin],tailscaleUsers:['owner@example.com']}}));
+  try{
+    const served={host:'desk.example.com','x-forwarded-for':'192.0.2.2','x-forwarded-proto':'https'};
+    assert.equal((await call('/api/dashboard',{headers:{...served,'tailscale-user-login':'owner@example.com'}})).status,200);
+    assert.equal((await action({...served,'tailscale-user-login':'owner@example.com',origin:remoteOrigin})).status,200);
+    const refused=await call('/api/dashboard',{headers:{...served,'tailscale-user-login':'other@example.com'}});
+    assert.equal(refused.status,401);
+    assert.deepEqual({...JSON.parse(refused.body),problem:undefined},{signedOut:true,problem:undefined,remote:true,tailscale:true,tailscaleLogin:true});
+    assert.equal((await call('/',{headers:served})).status,200,'the page itself loads so it can say how to sign in');
+    const used=await call('/?bootstrap=wrong',{headers:served});
+    assert.equal(used.headers.location,'/?signin=expired');
+  }finally{
+    writeFileSync(join(app,'herdr-factory','config.json'),JSON.stringify({version:1,dashboard:{origins:[remoteOrigin]}}));
+  }
+});
+
+test('a read-only preview answers every action itself and admits its own origin and tailnet login only for that instance',async()=>{
+  const previewOrigin = 'https://preview.example.com:8443', login = 'owner@example.com';
+  const env = {HF_DASHBOARD_ORIGINS:previewOrigin,HF_DASHBOARD_TAILSCALE_USERS:login};
+  const start = async (extra:Record<string,string>) => {
+    const child = spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--fixture',fixture,'--port','0','--launch-id',randomUUID()],
+      {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:app,...env,...extra}});
+    const at = await new Promise<number>((resolve,reject)=>{
+      child.stdout!.on('data',chunk=>{const found = /127\.0\.0\.1:(\d+)/.exec(String(chunk))?.[1];if (found) resolve(Number(found));});
+      child.once('exit',code=>reject(Error('preview server exited '+code)));
+    });
+    return {child,at};
+  };
+  const ask = (at:number,path:string,options:{method?:string;body?:string}={}) => new Promise<{status:number;body:string}>((resolve,reject)=>{
+    const sent = httpRequest({host:'127.0.0.1',port:at,path,method:options.method??'GET',headers:{host:new URL(previewOrigin).host,origin:previewOrigin,
+      'content-type':'application/json','tailscale-user-login':login,'x-forwarded-for':'192.0.2.2'}},response=>{
+      let text = '';response.on('data',chunk=>text+=chunk);response.on('end',()=>resolve({status:response.statusCode!,body:text}));
+    });
+    sent.once('error',reject);sent.end(options.body);
+  });
+  const recorded = fixture+'.actions.jsonl';
+  rmSync(recorded,{force:true});
+  const preview = await start({HF_DASHBOARD_PREVIEW:'1'}), plain = await start({});
+  try {
+    assert.equal((await ask(preview.at,'/api/dashboard')).status,200,'the preview origin and login read without a link');
+    const acted = await ask(preview.at,'/api/action',{method:'POST',body:JSON.stringify({kind:'cancel',intake:'a1'})});
+    assert.equal(acted.status,409);
+    assert.match(JSON.parse(acted.body).message,/^Read-only preview: "cancel" was not sent to the Factory\.$/);
+    assert.equal(existsSync(recorded),false,'nothing reached the action backend');
+    assert.equal((await ask(plain.at,'/api/dashboard')).status,403,'without HF_DASHBOARD_PREVIEW the extra origin is ignored');
+  } finally {
+    for (const {child} of [preview,plain]) {const exited = once(child,'close');child.kill();await exited;}
+  }
+});
+
+test('the Crucible logo, favicons, Apple touch icon and web app manifest are served to a signed-out phone',async()=>{
+  const page=await call('/');
+  assert.match(page.body,/<title>Crucible<\/title>/);
+  assert.match(page.body,/<link rel="apple-touch-icon" href="\/apple-touch-icon\.png">/);
+  assert.match(page.body,/<link rel="manifest" href="\/manifest\.webmanifest">/);
+  assert.match(page.body,/<img src="\/logo-64\.png" srcset="\/logo-64\.png 1x, \/logo-128\.png 2x"/);
+  assert.match(String(page.headers['content-security-policy']),/manifest-src 'self'/);
+  const manifest=await call('/manifest.webmanifest');
+  assert.equal(manifest.status,200);
+  assert.match(String(manifest.headers['content-type']),/^application\/manifest\+json/);
+  const parsed=JSON.parse(manifest.body);
+  assert.equal(parsed.name,'Crucible');
+  assert.deepEqual(parsed.icons.map((icon:{sizes:string})=>icon.sizes),['192x192','512x512']);
+  for(const path of ['/favicon.ico','/favicon-16.png','/favicon-32.png','/apple-touch-icon.png','/logo-64.png','/logo-128.png',...parsed.icons.map((icon:{src:string})=>icon.src)]){
+    const icon=await call(path);
+    assert.equal(icon.status,200,path);
+    assert.match(String(icon.headers['content-type']),path.endsWith('.ico')?/^image\/x-icon$/:/^image\/png$/,path);
+    assert.ok(icon.body.length>100,path);
+  }
+  assert.equal((await call('/goulash-mark.svg')).status,404);
+});

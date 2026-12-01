@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {failedTurn,intakeReplyText,turnReply,writeIntakeReply} from '../src/intake-output.ts';
+
+test('the file-based intake reply reads as text for a human, with the full JSON kept in a file',()=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-intake-output-'));
+ try{
+  const document={id:'goal-1',revision:3,ready:false,messages:[{role:'user',content:'Build it'},{role:'assistant',content:'Which database?\n1. SQLite\n2. Postgres'}],
+   next:'crucible intake <project.json> <reply.txt> goal-1'};
+  const file=writeIntakeReply(root,document);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),document);
+  const text=intakeReplyText(document,file);
+  assert.match(text,/^Which database\?\n1\. SQLite\n2\. Postgres\n/);
+  assert.doesNotMatch(text,/[{}]|"messages"/);
+  assert.ok(text.includes(`Full reply: ${file}`));
+  assert.match(text,/Reply with: crucible intake <project\.json> <reply\.txt> goal-1$/);
+  const started=intakeReplyText({...document,ready:true,messages:[...document.messages,{role:'assistant',content:'Starting.'}],
+   started:{tickets:[{outcome:'api',url:'https://github.com/o/r/issues/7'},{outcome:'ui'}]},next:'crucible status --intake goal-1'},file);
+  assert.match(started,/^Starting\.\n/);
+  assert.match(started,/Ticket for api: https:\/\/github\.com\/o\/r\/issues\/7/);
+  assert.match(started,/Follow it with: crucible status --intake goal-1$/);
+  assert.match(intakeReplyText({...document,ready:true,next:'crucible delegate goal-1 3'},file),/Start delivery with: crucible delegate goal-1 3$/);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('a failed planning turn reports its error, never the previous turn\'s question',()=>{
+  const document={id:'i',revision:4,ready:false,next:'crucible intake <project.json> <reply.txt> i',lastError:'Planning worker exited before replying',
+    messages:[{role:'user',content:'Build it'},{role:'assistant',content:'Q1: which format?'},{role:'user',content:'CSV'}]};
+  assert.equal(failedTurn(document),'Planning worker exited before replying');
+  assert.equal(turnReply(document),undefined,'turn one\'s question is not this turn\'s reply');
+  const text=intakeReplyText(document,'C:/state/intake-replies/i-r4.json');
+  assert.match(text,/^The planning turn failed: Planning worker exited before replying\nFull record: /);
+  assert.doesNotMatch(text,/Q1: which format/);
+  // A turn that answered despite an earlier recorded error shows its answer.
+  const answered={...document,messages:[...document.messages,{role:'assistant',content:'CSV it is.'}]};
+  assert.equal(failedTurn(answered),undefined);assert.match(intakeReplyText(answered,'f'),/^CSV it is\./);
+});

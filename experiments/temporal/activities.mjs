@@ -1,0 +1,1208 @@
+import {assertTemporalIssueSources,retainIssue} from '../../src/issues.ts';
+import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationProgress,readInvocationResult} from '../../src/herdr.ts';
+import {retainedNativeModel} from '../../src/native-worker-model.ts';
+import {readNativeRoleCheckpoint} from '../../src/native-role-resume.ts';
+import {readCodexResumeRollout} from '../../src/codex-instructions.ts';
+import {nativeWorkerJournalPath} from '../../src/native-worker.ts';
+import {ApplicationFailure,Context} from '@temporalio/activity';
+import {setTimeout} from 'node:timers/promises';
+import {closeSync,existsSync,openSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync,mkdirSync} from 'node:fs';
+import {recordRejection,recordRulings,rulingsView} from '../../src/findings-ledger.ts';
+import {dirname,join} from 'node:path';
+import {stateLocation} from '../../src/path-identity.ts';
+import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {isDeepStrictEqual} from 'node:util';
+import {clearPublication,publicationOwnership,reservePublication} from './publication-ownership.mjs';
+import {GitDelivery,UncommittedChangesError} from '../../src/git.ts';
+import {createHash} from 'node:crypto';
+import {validateIntakeReply} from '../../src/planning.ts';
+import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../../src/invocation-input.ts';
+import {hasNativeLaunchEvidence,invocationStartupDecision} from '../../src/invocation-startup.ts';
+import {recoveryInput} from './contribution-context.ts';
+import {RoleFormatError,roleResult} from '../../src/role-result.ts';
+import {assignmentWait,evidenceStrings} from '../../src/assignment-result.ts';
+import {validateMvpReview} from '../../src/mvp-verdict.ts';
+import {invariantFindings,isArchitectureRecord,suppliedAssignment,suppliedInvariants} from '../../src/invariant-verdict.ts';
+import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../../src/source-verdict.ts';
+import {processIdentity} from '../../src/process-identity.ts';
+import {isPublicationReservationOwner,isTemporalPublicationDirectoryAbsent,temporalPublicationProcess} from '../../src/repository-ownership.ts';
+import {inspectWorkerJob,readWorkerJobScope} from '../../src/windows-job.ts';
+import {preparePolicy} from './policy.mjs';
+import {checkLocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../../src/check-stages.ts';
+import {assertRetainedContributionInvocation} from './contribution-input.mjs';
+import {fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../../src/check-receipt.ts';
+import {checkInputFiles} from '../../src/check-environment.ts';
+import {readAffectedPaths} from '../../src/affected-checks.ts';
+import {failedCheckOutput} from '../../src/check-output.ts';
+import {CHECK_FIXTURE_PREREQUISITE,PROVIDER_WAIT_PAUSED} from '../../src/temporal-evidence-signatures.ts';
+import {FactoryStore} from '../../src/store.ts';
+import {settleTicket} from '../../src/tickets.ts';
+import {deliveryCheckNotes} from '../../src/check-budget.ts';
+import {temporalEvidenceScope} from '../../src/recovery-evidence.ts';
+import {RECOVERED_VERIFIER_PAUSED,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED} from '../../src/temporal-evidence-signatures.ts';
+import {temporalWorkflowTimeout} from '../../src/temporal-rpc.ts';
+import {temporalVerifierArtifactLocation} from '../../src/temporal-artifact-path.ts';
+import {effectiveProvider,recordBackendRebind} from '../../src/backend-rebind.ts';
+import {suffixedArtifactDirectory} from '../../src/temporal-planning-artifact.ts';
+import {claimVerifierTransport,inspectCandidate,verifierDispatchCancelled,verifierDispatchRecorded,verifierRevisionMatches,verifierRevisionReason,
+  verifierStartupCancelled,verifierStopReason,verifierStopRecorded} from '../../src/verifier-transport-dispatch.ts';
+export {preparePolicy};
+export async function prepareCheckWorkspace(project,path,candidate){
+  try{return await new GitDelivery().prepareDetachedWorktree(project.repo,path,candidate,process.env.HERDR_TEMPORAL_FACTORY_STATE);}
+  catch(error){return `Cannot prepare the clean checkout of commit ${candidate}: ${error.message}`;}
+}
+
+// The retired marker lets the worker sweep retry this after a sharing violation or restart.
+export async function removeCheckWorkspace(project,path,owner){
+  if(!owner)return;
+  try{await new GitDelivery().removeDetachedWorktree(project.repo,path,owner,process.env.HERDR_TEMPORAL_FACTORY_STATE);}
+  catch(error){
+    const message=`The clean checkout ${path} could not be removed yet: ${error.message}`;
+    console.warn(message);
+    return message;
+  }
+}
+export {prepareSourceVerification} from './contribution-input.mjs';
+export {readAssignments,prepareAssignments} from './assignments.mjs';
+export {readGoalPlan,readGoalConcurrency,acquireGoalSlot,releaseGoalSlot,goalSlotYielded,prepareGoalOutcome,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
+
+function matchingCheckExecution(spec,execution){
+  if(!execution)return true;
+  const generated=execution.checkLogicalCwd!==undefined;
+  if(generated&&(spec.checkWorkspace!=='clean'||!isCheckCheckout(spec.cwd,execution.cwd)))return false;
+  if(!isDeepStrictEqual({...execution,id:spec.id,directory:spec.directory},inCheckCheckout(spec,generated?execution.cwd:undefined)))return false;
+  return generated&&execution.id===spec.id&&execution.directory===spec.directory||
+    spec.nativeCopilot||!!spec.checkAdmission&&(execution.id.startsWith(spec.id+'-fixture-')||execution.id===spec.id+'-recheck')&&
+    execution.directory===suffixedArtifactDirectory(spec.directory,execution.id.slice(spec.id.length));
+}
+
+export async function canReuseCheck(spec,receipt,candidate,base,policyHash,checkout){
+  const execution=receipt.execution??spec;
+  if(!matchingCheckExecution(spec,receipt.execution)||receipt.invocation!==spec.id||receipt.directory!==execution.directory||receipt.candidate!==candidate||receipt.base!==base||
+    receipt.policyHash!==policyHash||receipt.state!=='completed'||receipt.exitCode!==0||receipt.failure||receipt.failureCode)return false;
+  try{
+    const current=checkout?inCheckCheckout(spec,checkout):execution;
+    if(!hasPassingCheckReceipt(execution,false,current))return false;
+    const adapter=new HerdrAdapter(),environment=retainedCheckEnvironment(execution);
+    if(!environment||environment!==await adapter.checkEnvironment(current.cwd))return false;
+    const handle=await adapter.find(execution)??{...execution,address:`retained:${execution.id}`};
+    const observed=await adapter.observe(handle);
+    return observed.state==='completed'&&observed.exitCode===0&&!observed.failure&&!observed.failureCode;
+  }catch{return false;}
+}
+
+export async function carryCheckReceipt(spec,origin,policyHash,checkout){
+  try{
+    const {id,directory:_directory,checkAdmission:binding,...contract}=spec;
+    const {spec:previous,receipt}=origin;
+    const {id:_oldId,directory:_oldDirectory,checkAdmission:old,...oldContract}=previous;
+    if(!binding||!old||!isDeepStrictEqual(binding.target,old.target)||!isDeepStrictEqual(contract,oldContract)||
+      receipt.carriedFrom||receipt.reusedFrom) return;
+    const current=inCheckCheckout(spec,checkout);
+    if(binding.base===old.base){
+      if(binding.candidate!==old.candidate||previous.id===id)return;
+    }else{
+      if(!binding.target||spec.crossBaseInputs&&spec.crossBaseInputs.policyHash!==policyHash)return;
+      const git=new GitDelivery(),cwd=current.cwd;
+      if(!await git.hasCommitAncestor(cwd,old.base,binding.base)||
+         !await git.hasCommitAncestor(cwd,old.candidate,binding.candidate))return;
+      // Only a check that declares its excluded inputs can carry a receipt across bases.
+      if(!spec.crossBaseInputs||
+        readAffectedPaths(cwd,old.candidate,binding.candidate).some(path=>!spec.crossBaseInputs.exclude.includes(path)))return;
+    }
+    const execution=receipt.execution??previous,inputs=retainedCheckInputs(execution);
+    if(!inputs||inputs!==retainedCheckInputs(execution,'verification-started.json')||
+       inputs!==checkInputFiles(current)||!await canReuseCheck(previous,receipt,old.candidate,old.base,policyHash,checkout))return;
+    return {invocation:id,directory:receipt.directory,candidate:binding.candidate,base:binding.base,policyHash,
+      state:'completed',exitCode:0,carriedFrom:origin,...checkLocation(execution)};
+  }catch{/* Missing or changed evidence requires a current execution. */}
+}
+
+export async function changedFailedCheckInputs(spec,receipt,next,checkout){
+  const location=receipt.execution??spec;
+  if(receipt.invocation!==spec.id||location.directory!==receipt.directory||!matchingCheckExecution(spec,receipt.execution))return false;
+  const sameCommand=(a,b)=>a.cwd===b.cwd&&a.executable===b.executable&&isDeepStrictEqual(a.args,b.args)&&
+    a.timeoutMs===b.timeoutMs&&a.affectedCheck===b.affectedCheck&&isDeepStrictEqual(a.checkAdmission,b.checkAdmission);
+  if(!sameCommand(spec,next))return false;
+  try{
+    const retrySpec={...inCheckCheckout(next,checkout),id:location.id,directory:location.directory};
+    const retained=JSON.parse(readFileSync(join(location.directory,'invocation.json'),'utf8'));
+    if(retained.id!==location.id||retained.directory!==location.directory||!sameCommand(retained,location))return false;
+    const deadline=receipt.failureCode===INVOCATION_DEADLINE;
+    // The observer and the command wrapper can both record the same deadline.
+    // Verify the record that actually produced the retained workflow event.
+    const deadlineFile=deadline&&['deadline.json','deadline-observed.json'].find(name=>
+      receipt.failure?.endsWith('Retained deadline evidence: '+join(location.directory,name)));
+    if(deadline&&!deadlineFile)return false;
+    const observed=readInvocationResult(location,deadlineFile||undefined);
+    const duration=deadline&&/^Invocation deadline exceeded after \d+ ms \(budget \d+ ms\)\./.exec(observed.failure)?.[0];
+    if(observed.state!==(deadline?'interrupted':'completed')||observed.state!==receipt.state||
+      observed.exitCode!==receipt.exitCode||observed.exitCode===0||
+      observed.failureCode!==receipt.failureCode||
+      (deadline?!duration||!receipt.failure.startsWith(duration):observed.failure!==receipt.failure))return false;
+    const adapter=new HerdrAdapter();
+    if(deadline&&adapter.inspectInvocationProcesses(location)!=='NO_LIVE_PROCESSES')return false;
+    if(receipt.failureCode===CHECK_FIXTURE_PREREQUISITE){
+      return await fixtureCheckReady(retrySpec,adapter,location.cwd);
+    }
+    const before=retainedCheckEnvironment(location);
+    const current=before&&await adapter.checkEnvironment(retrySpec.cwd);
+    if(current&&current!==before)return true;
+    const inputs=retainedCheckInputs(location,deadline?'verification-started.json':'result.json','retryCheckInputs');
+    const actual=inputs&&await adapter.checkRetryInputs(retrySpec);
+    return Boolean(actual&&actual!==inputs);
+  }catch{return false;}
+}
+
+export async function canRetainCheckReview(spec,verdict,sourceMvp){
+  try{
+    if(readFileSync(join(spec.directory,'invocation.json'),'utf8')!==JSON.stringify(spec))return false;
+    const observed=readInvocationResult(spec);
+    if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)return false;
+    const current=await readVerification(spec,verdict.candidate,verdict.base,sourceMvp,true);
+    return current.pass&&isDeepStrictEqual(current,verdict);
+  }catch{return false;}
+}
+
+export async function reviewCandidate(invocation,base,publishedRecovery){
+  try{
+    const git=new GitDelivery(),candidate=await git.candidate(invocation.cwd);
+    // Exit 1 means "not an ancestor"; any other failure (a missing object, a broken worktree) is not the Developer's to fix.
+    try{await git.command(invocation.cwd,'merge-base','--is-ancestor',base,candidate);}
+    catch(error){
+      if(error?.code===1&&!publishedRecovery)
+        return {finding:`The candidate does not contain its assignment base ${base}; merge or rebase onto that base, commit, and submit again.`,repairable:true};
+      throw error;
+    }
+    if(publishedRecovery){
+      const git=new GitDelivery(),target=await git.target(publishedRecovery.target);
+      if(!await git.hasCommitAncestor(invocation.cwd,publishedRecovery.candidate,target))
+        throw Error('Retained source recovery target no longer contains the captured published candidate');
+      if(!await git.hasCommitAncestor(invocation.cwd,publishedRecovery.candidate,candidate))
+        throw Error('Retained source recovery worktree no longer contains the captured published candidate');
+      if(!await git.hasCommitAncestor(invocation.cwd,candidate,target))
+        throw Error(`Retained source recovery found unpublished source commit ${candidate}; preserve it and use an ordinary source assignment. Observed target: ${target}`);
+    }
+    // The Developer must account for source left outside the commit. Ignored outputs may stay in the worktree.
+    const untracked=await git.untracked(invocation.cwd);
+    if(untracked.length)return {finding:`Commit these files or add them to .gitignore, then submit again: ${untracked.slice(0,20).join(', ')}${untracked.length>20?` and ${untracked.length-20} more`:''}`,repairable:true};
+    return {candidate};
+  }
+  catch(error){
+    // What the Developer can fix in its own worktree is a repair finding, not the end of the outcome.
+    if(error instanceof UncommittedChangesError)return {finding:error.message,repairable:true};
+    return {finding:`Candidate capture is unresolved: ${error.message}`};
+  }
+}
+
+/**
+ * For contributions that did not pass on their own: whether the owner's candidate already holds their commits
+ * (their worktree HEAD is an ancestor of the owner's, or every commit has a patch-equivalent there).
+ */
+export async function containedContributions(owner,contributions,base){
+  const git=new GitDelivery();
+  // Each contribution is judged from its own base (the owner draft it started on); a plain directory uses the owner's base.
+  const items=contributions.map(item=>typeof item==='string'?{directory:item,base}:{directory:item.directory,base:item.base??base});
+  let ownerHead;
+  // A permanent lookup failure is an answer (nothing is contained), not an error to retry.
+  try{ownerHead=await git.command(owner.cwd,'rev-parse','HEAD');}
+  catch(error){return items.map(({directory})=>({directory,contained:false,ownerUnavailable:true,error:`The owner candidate is unreadable: ${String(error?.message??error)}`}));}
+  return Promise.all(items.map(async ({directory,base})=>{
+    try{
+      const {cwd}=JSON.parse(readFileSync(join(directory,'invocation.json'),'utf8'));
+      const head=await git.command(cwd,'rev-parse','HEAD');
+      return {directory,contained:await git.containedIn(owner.cwd,head,ownerHead,base),head};
+    }catch(error){return {directory,contained:false,error:String(error?.message??error)};}
+  }));
+}
+
+export async function assessVerifierTransport(verifier,cause,scope){
+  const {id,directory}=verifier;
+  const failure={cause,invocation:id,directory};
+  const held=reason=>({failure,reason});
+  try{
+    const receipt=readInvocationResult(verifier);
+    if(receipt.state!=='completed'||receipt.exitCode!==-1||receipt.failure!==`Error: ${cause}`||receipt.failureCode)
+      return held('Reconcile the retained verifier completion receipt');
+    const checkpoint=readNativeRoleCheckpoint(verifier,verifier.cwd,'codex');
+    const acknowledged=JSON.parse(readFileSync(join(directory,'native-checkpoint-outcome.json'),'utf8'));
+    if(!checkpoint||acknowledged.invocation!==id||acknowledged.session!==checkpoint.session||acknowledged.status!=='acknowledged')
+      return held('Establish the exact acknowledged verifier session');
+    failure.session=checkpoint.session;
+    if(verifierStopRecorded(verifier))return held(verifierStopReason);
+    if(readFileSync(join(directory,'stdout.log')).length)
+      return held('Assess the retained verifier output before replacing the verifier');
+    if(new HerdrAdapter().inspectInvocationProcesses(verifier)!=='NO_LIVE_PROCESSES')
+      return held('Confirm the exact verifier and its contained processes have stopped');
+    if(!scope.project||!scope.policyHash)return held('Establish the captured verification policy');
+    if(verifier.cwd!==scope.owner.cwd||!await verifierRevisionMatches(verifier,{
+      candidate:scope.candidate,base:scope.base,target:scope.deliver?scope.project:undefined,
+    }))return held(verifierRevisionReason);
+    const policy=await preparePolicy(scope.owner,scope.candidate,scope.base,scope.project,true,scope.admission);
+    if(policy.finding||policy.policyHash!==scope.policyHash)return held('Reconcile the captured verification policy');
+    assertTemporalIssueSources(verifier.temporalIssueSources,'verifier transport recovery');
+    readInvocationInput(verifier);
+    return {failure};
+  }catch{
+    return held('Reconcile the retained verifier checkpoint, source identity and input evidence');
+  }
+}
+
+export async function readVerification(invocation,candidate,base,sourceMvp,compactLargeEvidence,contribution){
+  return readBoundVerification(invocation,candidate,base,sourceMvp,compactLargeEvidence,true,contribution);
+}
+
+function verifierFindings(result){
+  return Array.isArray(result.findings)?result.findings.filter(item=>typeof item==='string'&&item.trim()):[];
+}
+
+const unspecifiedSourceFinding='The independent Verifier rejected the candidate without a specific finding; read its evidence and report.';
+
+async function readBoundVerification(invocation,candidate,base,sourceMvp,compactLargeEvidence,checkWorkspace,contribution){
+  const rejected=findings=>({candidate,base,pass:false,status:'unavailable',
+    findings:compactLargeEvidence&&exceedsInlineSourceVerdict(findings)
+      ?['Independent verification is unavailable. Full diagnostics are retained in the verifier invocation.']:findings,
+    evidence:[],directory:invocation.directory});
+  try{
+    if(checkWorkspace&&await inspectCandidate(invocation,base)!==candidate)return rejected(['Verifier changed the candidate']);
+    const result=roleResult(invocation.directory);
+    if(result.waiting?.kind==='external'){
+      const waiting=assignmentWait(result.waiting,[]);
+      return {...rejected([waiting.reason]),evidence:waiting.evidence,resumeCondition:waiting.resumeCondition};
+    }
+    // The verdict binds to the exact candidate; its other fields are read as given.
+    if(!namesCandidate(result.candidate,candidate)||typeof result.pass!=='boolean')
+      return rejected(['Independent verdict lacks the matching candidate or a pass value']);
+    if(contribution&&[result.base,result.mvpReview?.binding?.base].some(reported=>reported!==undefined&&!namesCandidate(reported,base)))
+      return rejected(['Independent verdict names a different contribution base']);
+    const findings=verifierFindings(result);
+    // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
+    // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
+    const architecture=await readInvariantsVerdict(invocation,candidate,base,result);
+    if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence);
+    const contributionVerdict=async (pass,findings,locations,structured=false)=>{
+      const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured);
+      if(!contribution||pass)return verdict;
+      const outside=await outsideContribution(invocation.cwd,base,candidate,locations).catch(()=>false);
+      return {...verdict,...(outside?{outsideContribution:true}:{}),
+        ...(verdict.verdictSha256?{findingSummaries:findings.slice(0,8).map(finding=>finding.split(/\r?\n/,1)[0].slice(0,900))}:{})};
+    };
+    if(sourceMvp?.binding.candidate===candidate&&sourceMvp.binding.base===base&&result.mvpReview!==undefined){
+      const reviewed=validateMvpReview(result.mvpReview,sourceMvp.binding,sourceMvp.acceptance);
+      if(reviewed.valid&&reviewed.blockers.length)return await contributionVerdict(false,
+        reviewed.blockers.map(finding=>finding.summary),reviewed.blockers.map(finding=>finding.location),true);
+    }
+    const pass=result.pass&&findings.length===0;
+    return await contributionVerdict(pass,!pass&&!findings.length?[unspecifiedSourceFinding]:findings,findings);
+  }catch(error){return rejected([`Independent verification is unresolved: ${error.message}`]);}
+}
+
+// Only route findings with explicit, tracked locations wholly outside the reviewed diff.
+async function outsideContribution(cwd,base,candidate,locations){
+  const cited=locations.map(location=>Array.from(location.matchAll(/(?:^|[\s,(\[])(?:`([^`:\r\n]+)`?|([^\s`:,()[\]]+)):\d+/g),
+    match=>(match[1]??match[2]).replaceAll('\\','/').replace(/^\.\//,'')));
+  if(!cited.length||cited.some(paths=>!paths.length))return false;
+  const paths=[...new Set(cited.flat())];
+  if(paths.some(path=>path.split('/').some(part=>!part||part==='.'||part==='..')))return false;
+  const changed=new Set(readAffectedPaths(cwd,base,candidate));
+  if(paths.some(path=>changed.has(path)))return false;
+  const tracked=(await new GitDelivery().command(cwd,'--literal-pathspecs','ls-tree','-r','--full-tree','--name-only','-z',base,'--',...paths)).split('\0');
+  return paths.every(path=>tracked.includes(path));
+}
+
+/** Invariant findings for a verdict, from the invariants and decision changes the Verifier was actually given. */
+async function readInvariantsVerdict(invocation,candidate,base,result){
+  // The workflow passes only the location; the launched spec with its input is retained beside the verdict.
+  const manifest=join(invocation.directory,'invocation.json');
+  const spec=existsSync(manifest)?JSON.parse(readFileSync(manifest,'utf8')):invocation;
+  const {invariants,changesDecision,reference}=suppliedInvariants(suppliedAssignment(readInvocationInput(spec)));
+  if(!invariants.length)return [];
+  let recordChanged=false;
+  if(result.invariants?.some?.(item=>item?.status==='changed')){
+    const changed=await new GitDelivery().command(spec.cwd,'diff','--name-only','--no-renames',reference??base,candidate,'--');
+    recordChanged=changed.split(/\s+/).some(isArchitectureRecord);
+  }
+  return invariantFindings(invariants,result.invariants,{changesDecision,recordChanged});
+}
+
+export async function prepareReconciledReview(previous,current){
+  try{
+    const {verifier,verification,sourceMvp}=previous;
+    if(!verification.pass||previous.policyHash!==current.policyHash||verification.base===current.base||
+      readFileSync(join(verifier.directory,'invocation.json'),'utf8')!==JSON.stringify(verifier)) return;
+    const observed=readInvocationResult(verifier);
+    if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)return;
+    const input=readInvocationInput(verifier),marker='\n\nVerification candidate:\n';
+    const start=input?.lastIndexOf(marker)??-1;
+    if(start<0)return;
+    const context=JSON.parse(input.slice(start+marker.length));
+    if(context.candidate!==verification.candidate||context.base!==verification.base||context.policyHash!==current.policyHash)return;
+    const verdict=await readBoundVerification(verifier,verification.candidate,verification.base,sourceMvp,
+      Boolean(verification.verdictSha256),false);
+    if(!isDeepStrictEqual(verdict,verification))return;
+    const cwd=verifier.cwd,git=new GitDelivery();
+    if(await inspectCandidate(verifier,current.base)!==current.candidate||
+       !await git.hasCommitAncestor(cwd,verification.base,current.base)||
+       !await git.hasCommitAncestor(cwd,verification.candidate,current.candidate))return;
+    const delta=(from,to)=>git.command(cwd,'--no-replace-objects','diff','--no-ext-diff','--no-renames',
+      '--ignore-submodules=none','--name-status',from,to,'--');
+    const [targetChanges,candidateChanges]=await Promise.all([
+      delta(verification.base,current.base),delta(verification.candidate,current.candidate)]);
+    if(Buffer.byteLength(targetChanges)+Buffer.byteLength(candidateChanges)>64*1024)return;
+    return {previous:verdict,current:{base:current.base,candidate:current.candidate},targetChanges,candidateChanges};
+  }catch{/* A current independent verification can proceed with its normal input. */}
+}
+
+export async function prepareSourceRepair(invocation,instructions,outcome){
+  try{
+    const {verification}=outcome;
+    const references=verification.verdictReferences??(verification.verdictSha256?[verification]:[]);
+    const {candidate,base}=verification;
+    if(verification.status!=='rejected'||!references.length||await inspectCandidate(invocation,base)!==candidate)
+      throw Error('Rejected source candidate or verdict reference changed');
+    const retained=await Promise.all(references.map(async ({directory,verdictSha256,structuredBlockers})=>{
+      const result=readRetainedSourceVerdict(directory,verdictSha256);
+      if(!namesCandidate(result.candidate,candidate))throw Error('Retained independent verdict candidate changed');
+      const findings=structuredBlockers
+        ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
+        :[...await readInvariantsVerdict({directory,cwd:invocation.cwd},candidate,base,result),...verifierFindings(result)];
+      return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
+    }));
+    const restore=(items,placeholder,field)=>{
+      let index=0;
+      const expanded=items.flatMap(item=>item===placeholder?retained[index++]?.[field]??[]:[item]);
+      if(index!==retained.length)throw Error('Retained independent verdict does not match the repair evidence');
+      return expanded;
+    };
+    const evidence={...outcome,verification:{...verification,
+      findings:restore(verification.findings,retainedSourceFindings,'findings'),
+      evidence:restore(verification.evidence,retainedSourceEvidence,'evidence')}};
+    const {stdinArtifact:_,...launch}=invocation;
+    return retainInvocationInput({...launch,stdin:(readInvocationInput(invocation)??'')+instructions+JSON.stringify(evidence)});
+  }catch(error){return {finding:`Source repair evidence is unresolved: ${error.message}`};}
+}
+
+export async function prepareRecoveryInput(invocation,evidence){
+  try{
+    const {stdinArtifact:_,...launch}=invocation;
+    return retainInvocationInput({...launch,stdin:recoveryInput(readInvocationInput(invocation)??'',evidence)});
+  }catch(error){return {finding:`Recovery input is unresolved: ${error.message}`};}
+}
+
+function publicationInvocation(owner,project,candidate,base,database){
+  const identity=temporalPublicationProcess(owner);
+  return {...identity,cwd:project.repo,
+    executable:process.execPath,timeoutMs:300000,args:[fileURLToPath(new URL('./publication-worker.mjs',import.meta.url)),
+      JSON.stringify({database,invocation:owner.id,publication:identity.id,project:{repo:project.repo,target:project.target},candidate,base})]};
+}
+
+export async function stopPublication(owner,review,candidate){
+  const context=Context.current(),heartbeat=globalThis.setInterval(()=>context.heartbeat({stoppingPublication:owner.id}),1000);
+  try{
+  context.heartbeat({stoppingPublication:owner.id});
+  const directory=realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const database=join(directory,'herdr-factory-owner.sqlite'),publication=publicationInvocation(owner,review.project,candidate,review.base,database);
+  const lock=existsSync(database)?new DatabaseSync(database,{readOnly:true}):undefined;
+  let reservation;
+  try{
+    const row=lock?.prepare('SELECT document FROM ownership WHERE id=1').get();
+    ({reservation}=publicationOwnership(JSON.parse(row?.document??'null'),review.temporalRoute));
+  }finally{lock?.close();}
+  if(!existsSync(join(publication.directory,'invocation.json'))){
+    if(reservation?.effect?.invocation===owner.id)throw Error('Publication launch remains unacknowledged');
+    if(await new HerdrAdapter().find(publication))throw Error('Native publication exists without its launch manifest');
+    const scope=readWorkerJobScope();
+    if(scope&&!reservation&&isTemporalPublicationDirectoryAbsent(publication.directory)){
+      return {status:'not-launched',...temporalPublicationProcess(owner),scope};
+    }
+    return;
+  }
+  await stopInvocation(publication);
+  if(reservation?.state===owner.directory&&isPublicationReservationOwner(reservation.owner)&&
+    isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:owner.id,candidate,base:review.base,publication})){
+    return {status:'stopped',invocation:publication,reservationOwner:reservation.owner};
+  }
+  }finally{globalThis.clearInterval(heartbeat);}
+}
+
+export async function reconcileAmendedPublication(owner,review){
+  const context=Context.current(),git=new GitDelivery(),adapter=new HerdrAdapter();let lock;
+  const heartbeat=globalThis.setInterval(()=>context.heartbeat({reconcilingPublication:owner.id}),1000);
+  try{
+    context.cancellationSignal.throwIfAborted();
+    const directory=realpathSync.native(await git.command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const database=join(directory,'herdr-factory-owner.sqlite'),path=join(owner.directory,'publication-amendment-reconciliation.json');
+    if(!existsSync(database)){publicationOwnership(null,review.temporalRoute);return {base:review.base};}
+    lock=new DatabaseSync(database);lock.exec('PRAGMA busy_timeout=1000');
+    const retained=()=>JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
+    const document=retained(),{reservation}=publicationOwnership(document,review.temporalRoute);
+    const receipt=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):undefined;
+    let completedEffect;
+    if(!reservation&&!receipt){
+      for(const previous of [owner,...(review.priorOwners??[]).slice().reverse()]){
+        const manifest=join(previous.directory+'-publication','invocation.json');
+        if(!existsSync(manifest))continue;
+        const recorded=JSON.parse(readFileSync(manifest,'utf8')),input=JSON.parse(recorded.args[1]);
+        if(input.base!==review.base)continue;
+        const publication=publicationInvocation(previous,review.project,input.candidate,review.base,database);
+        if(!isDeepStrictEqual(recorded,publication))throw Error('Completed publication identity changed');
+        const handle=await adapter.find(publication)??{id:publication.id,directory:publication.directory,address:`retained:${publication.id}`};
+        const observed=await adapter.observe(handle),result=roleResult(publication.directory);
+        if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode||
+          result.candidate!==input.candidate||result.base!==review.base||result.publication!==publication.id)
+          throw Error('Cleared publication lacks matching successful native evidence');
+        completedEffect={state:previous.directory,effect:{kind:'temporal-delivery',invocation:previous.id,candidate:input.candidate,base:review.base,publication}};
+        break;
+      }
+    }
+    if(!reservation&&!receipt&&!completedEffect)return {base:review.base};
+    const previous=reservation??receipt?.reservation??completedEffect,effect=previous?.effect;
+    const prior=[owner,...(review.priorOwners??[])].find(item=>previous.state===item.directory&&effect?.invocation===item.id);
+    if(!prior||effect.base!==review.base||!isDeepStrictEqual(effect,{kind:'temporal-delivery',invocation:prior.id,
+      candidate:effect.candidate,base:review.base,publication:publicationInvocation(prior,review.project,effect.candidate,review.base,database)}))
+      throw Error('Amendment cannot reconcile unrelated publication ownership');
+    const publication=effect.publication;
+    if(readFileSync(join(publication.directory,'invocation.json'),'utf8')!==JSON.stringify(publication))throw Error('Prior publication identity changed');
+    const handle=await adapter.find(publication)??{id:publication.id,directory:publication.directory,address:`retained:${publication.id}`};
+    const observation=await adapter.observe(handle);
+    if(observation.state==='running')throw Error('Prior publication still owns a live native process');
+    await git.command(owner.cwd,'merge-base','--is-ancestor',review.base,effect.candidate);
+    lock.exec('BEGIN IMMEDIATE');
+    if(!isDeepStrictEqual(retained(),document))throw Error('Publication ownership changed during amendment reconciliation');
+    const base=await git.target(review.project);
+    if(base!==effect.base&&base!==effect.candidate)throw Error('Target moved beyond the interrupted publication');
+    await git.command(owner.cwd,'merge-base','--is-ancestor',base,await git.candidate(owner.cwd));
+    if(receipt&&(receipt.base!==base||!isDeepStrictEqual(receipt.reservation,previous)))throw Error('Amendment reconciliation evidence changed');
+    context.cancellationSignal.throwIfAborted();
+    mkdirSync(owner.directory,{recursive:true});
+    writeFileSync(path,JSON.stringify({purpose:'observed-effect-before-amendment',base,reservation:previous,observation},null,2));
+    clearPublication(lock,reservation);
+    lock.exec('COMMIT');
+    return {base,reconciliation:path};
+  }catch(error){context.cancellationSignal.throwIfAborted();return {base:review.base,finding:`Amended publication is unresolved: ${error.message}`};}
+  finally{globalThis.clearInterval(heartbeat);if(lock){if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}}
+}
+
+/** Comments the delivering commit on the outcome's ticket and closes it, detached so a tracker can never delay or fail delivery. */
+function closeDeliveredTicket(review,commit,verdictDirectory,owner){
+  if(!review.ticket||!review.temporalRoute?.state)return;
+  let store;try{store=new FactoryStore(review.temporalRoute.state);}catch{return;}
+  // The Verifier's per-criterion result, in acceptance order, ticks the ticket's checklist; a pass without it met them all.
+  let met;try{const criteria=verdictDirectory&&roleResult(verdictDirectory).criteria;
+    if(Array.isArray(criteria)&&criteria.every(item=>typeof item?.met==='boolean'))met=criteria.map(item=>item.met);}catch{/* A pass is a pass. */}
+  // Over-budget tiers and flaky checks are warnings on the ticket, never a block.
+  let notes=[];
+  try{
+    notes=deliveryCheckNotes(join(owner.directory,'..'),review.project,commit);
+  }catch{/* Timing is advisory. */}
+  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,...(met?{met}:{}),...(notes.length?{notes}:{})})
+    .catch(()=>{}).finally(()=>store.close());
+}
+
+/**
+ * Settles a reserved publication whose policy changed before it could be revalidated: once its native publication has
+ * stopped, the effect either reached the target (delivered under the policy it was verified with) or it did not
+ * (the reservation is released and the delivery refreshes under the current policy).
+ */
+async function reconcileReservedPublication({lock,selected,reservation,owner,project,candidate,base,database,policyHash,directory,review,verifier}){
+  const reserved=publicationInvocation(owner,project,candidate,base,database);
+  if(!isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:owner.id,candidate,base,publication:reserved}))
+    throw Error('Delivery policy or impact changed while another publication effect remains reserved');
+  const adapter=new HerdrAdapter();
+  if(existsSync(join(reserved.directory,'invocation.json'))){
+    if(readFileSync(join(reserved.directory,'invocation.json'),'utf8')!==JSON.stringify(reserved))throw Error('Reserved publication identity changed');
+    const handle=await adapter.find(reserved)??{id:reserved.id,directory:reserved.directory,address:`retained:${reserved.id}`};
+    if((await adapter.observe(handle)).state==='running')throw Error('Reserved publication still owns a live native process');
+  }
+  const git=new GitDelivery();
+  lock.exec('BEGIN IMMEDIATE');
+  if(!isDeepStrictEqual(selected().reservation,reservation))throw Error('Reserved publication ownership changed');
+  const target=await git.target(project);
+  if(target!==candidate&&target!==base)throw Error('Target moved beyond the reserved publication');
+  clearPublication(lock,reservation);lock.exec('COMMIT');
+  if(target!==candidate)return {status:'refresh'};
+  const reconciliation=join(directory,'publication-reconciliation.json');
+  mkdirSync(directory,{recursive:true});
+  writeFileSync(reconciliation,JSON.stringify({purpose:'reserved-effect-before-policy-change',candidate,base,policyHash,publication:reserved},null,2));
+  closeDeliveredTicket(review,candidate,verifier?.directory,owner);
+  return {status:'delivered',commit:candidate,base,policyHash,reconciliation};
+}
+
+export async function deliverCandidate(owner,review,outcome,policy,verifier,sourceMvp,checkout){
+  let lock;
+  const context=Context.current(),beat=()=>context.heartbeat({delivery:owner.id});
+  let heartbeat=globalThis.setInterval(beat,1000);
+  try{
+    beat();context.cancellationSignal.throwIfAborted();
+    if(outcome.failure||outcome.failureCode)throw Error('Delivery requires a successful author invocation');
+    const {project,base}=review,candidate=outcome.verification?.candidate,git=new GitDelivery();
+    if(!project||!policy?.policyHash||!candidate||outcome.verification?.pass!==true)throw Error('Delivery needs a configured project and independent candidate evidence');
+    const common=async cwd=>realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const directory=await common(project.repo);
+    if(await common(owner.cwd)!==directory||await common(verifier.cwd)!==directory)throw Error('Delivery evidence belongs to another repository');
+    const database=join(directory,'herdr-factory-owner.sqlite');
+    const publication=publicationInvocation(owner,project,candidate,base,database);
+    const effect={kind:'temporal-delivery',invocation:owner.id,candidate,base,publication};
+    // Reuse the repository ownership database as the local Git-effect mutex.
+    // An existing runner record, including unreconciled ownership, remains authoritative.
+    lock=new DatabaseSync(database);
+    lock.exec('PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)');
+    const retained=()=>JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
+    const selected=()=>publicationOwnership(retained(),review.temporalRoute);
+    let {reservation,route}=selected();
+    if(!reservation){lock.exec('BEGIN IMMEDIATE');({reservation,route}=selected());}
+    const prior=reservation&&review.priorOwners?.find(previous=>reservation.state===previous.directory&&
+      isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:previous.id,candidate,base,
+        publication:publicationInvocation(previous,project,candidate,base,database)}));
+    if(reservation&&!prior&&(reservation.state!==owner.directory||!isDeepStrictEqual(reservation.effect,effect))){
+      if(review.concurrentDelivery&&reservation.effect?.kind==='temporal-delivery')return {status:'busy'};
+      throw Error('Repository is retained by existing factory ownership');
+    }
+    if(!reservation&&review.concurrentDelivery){
+      const actual=await git.target(project);
+      if(actual!==base&&actual!==candidate)return {status:'moved',base:actual};
+    }
+    const bound=policy.checks?.[0]?.checkAdmission;
+    const current=await preparePolicy(owner,candidate,base,project,policy.verificationSlot,bound?(bound.target?'target':'workspace'):undefined,
+      policy.policyHash,policy.checks?.[0]?.checkWorkspace!==undefined);
+    if(current.finding)throw Error(current.finding);
+    if(current.policyHash!==policy.policyHash||!isDeepStrictEqual(current.impact,policy.impact)){
+      if(!reservation)return {status:'refresh'};
+      // A worker replacement changed the policy while this exact Git effect is reserved. Reconcile the effect first,
+      // so sibling publishers are not left busy behind a reservation nobody will clear.
+      return await reconcileReservedPublication({lock,selected,reservation,owner:prior??owner,project,candidate,base,database,
+        policyHash:policy.policyHash,directory:owner.directory,review,verifier});
+    }
+    const adapter=new HerdrAdapter();
+    const completed=async spec=>{
+      if(readFileSync(join(spec.directory,'invocation.json'),'utf8')!==JSON.stringify(spec))throw Error('Retained invocation identity changed');
+      const handle=await adapter.find(spec)??{id:spec.id,directory:spec.directory,address:`retained:${spec.id}`};
+      const observed=await adapter.observe(handle);
+      if(observed.state==='running')throw ApplicationFailure.create({type:'TemporalPublicationEvidencePending',
+        message:`Required invocation ${spec.id} is still observed running; retain its evidence and await terminal observation`});
+      if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)
+        throw Error(`Required invocation ${spec.id} has no successful terminal evidence: ${JSON.stringify(observed)}`);
+    };
+    // A pre-tier policy dispatched manifests without display metadata. Rebuild
+    // their exact identities from the freshly captured command contract.
+    const legacy=policy.checks?.length>0&&policy.checks.every(spec=>spec.checkName===undefined&&spec.checkTier===undefined);
+    const configured=legacy?current.checks.map(({checkName,checkTier,...spec})=>spec):current.checks;
+    if(legacy&&!isDeepStrictEqual(configured,policy.checks)){
+      if(!reservation)return {status:'refresh'};
+      throw Error('Retained check contract changed while publication remains reserved');
+    }
+    const required=[...(configured??[]),...(review.checks??[])];
+    const reconciled=review.candidateChecksBase!==undefined;
+    if(reconciled&&(!review.concurrentDelivery||review.candidateChecksBase===base))
+      throw Error('Integrated check scope does not follow the candidate base');
+    if(reconciled&&!await git.hasCommitAncestor(owner.cwd,review.candidateChecksBase,base)){
+      if(!reservation)return {status:'refresh'};
+      throw Error('Integrated check ancestry changed while publication remains reserved');
+    }
+    const candidateSpecs=reconciled?[]:checksForStage(required,'candidate');
+    if(outcome.checks?.length!==candidateSpecs.length||outcome.integrationChecks?.length!==required.length)
+      throw Error('Required check evidence is incomplete');
+    const candidateReceipts=new Map(candidateSpecs.map((spec,index)=>[spec.id,outcome.checks[index]]));
+    const validate=(spec,evidence)=>{
+      const execution=evidence.execution??spec;
+      if(!matchingCheckExecution(spec,evidence.execution))throw Error('Required check execution changed its contract');
+      if(evidence.invocation!==spec.id||evidence.directory!==execution.directory||evidence.candidate!==candidate||evidence.base!==base
+        ||(evidence.policyHash!==undefined&&evidence.policyHash!==current.policyHash)
+        ||evidence.cwd!==checkLocation(execution).cwd||evidence.checkWorkspace!==execution.checkWorkspace
+        ||evidence.state!=='completed'||evidence.exitCode!==0||evidence.failure||evidence.failureCode)throw Error('Required check evidence is stale');
+      return execution;
+    };
+    for(const [index,spec] of required.entries()){
+      const receipt=candidateReceipts.get(spec.id),integration=outcome.integrationChecks[index];
+      // A pre-tier publication already reserved this exact effect under its old
+      // gates. An unreserved legacy full receipt must prove a fresh integration run.
+      if(legacy&&!reservation&&current.checks[index]?.checkTier==='full'&&integration.reusedFrom!==undefined)
+        return {status:'refresh'};
+      const reusable=legacy&&reservation
+        ?(policy.reuseOnIntegration?.[index]??(!!project.checks[index]&&!project.checks[index].runOnIntegration))
+        :current.reuseOnIntegration?.[index]===true&&spec.checkTier!=='full';
+      const integratedSpec={...spec,id:spec.id+'-integration',directory:suffixedArtifactDirectory(spec.directory,'-integration')};
+      if(receipt?.carriedFrom||integration.carriedFrom){
+        const origin=receipt?.carriedFrom??integration.carriedFrom;
+        const expected=reusable&&await carryCheckReceipt(receipt?spec:integratedSpec,origin,current.policyHash,checkout);
+        if(!expected||(receipt&&!isDeepStrictEqual(receipt,expected))||
+          !isDeepStrictEqual(integration,receipt?{...expected,reusedFrom:spec.id}:expected))return {status:'refresh'};
+        continue;
+      }
+      if(integration.reusedFrom!==undefined){
+        if(!receipt||!reusable||!isDeepStrictEqual(integration,{...receipt,reusedFrom:spec.id})||
+          !await canReuseCheck(spec,receipt,candidate,base,current.policyHash,checkout))return {status:'recheck',index};
+        await completed(validate(spec,receipt));
+      }else{
+        if(receipt){
+          const execution=validate(spec,receipt);
+          // A freshly rechecked command can replace a candidate artifact lost since its successful run.
+          if(receipt.policyHash!==current.policyHash||hasPassingCheckReceipt(execution)||integration.policyHash!==current.policyHash)
+            await completed(execution);
+        }
+        await completed(validate(integratedSpec,integration));
+      }
+    }
+    await completed(verifier);
+    if(sourceMvp&&(sourceMvp.binding.policyHash!==current.policyHash||sourceMvp.binding.briefRevision!==(review.team?.briefRevision??1)||
+       !isDeepStrictEqual(sourceMvp.acceptance,review.team?.acceptance??[])))throw Error('Source MVP review brief or policy changed');
+    const verdict=await readVerification(verifier,candidate,base,sourceMvp,Boolean(outcome.verification.verdictSha256));
+    if(!verdict.pass||!isDeepStrictEqual(verdict,outcome.verification))throw Error('Independent verdict changed or did not pass');
+    if(await git.candidate(owner.cwd)!==candidate)throw Error('Candidate changed before publication');
+    context.cancellationSignal.throwIfAborted();
+    if(prior){
+      const previous=publicationInvocation(prior,project,candidate,base,database);
+      if(readFileSync(join(previous.directory,'invocation.json'),'utf8')!==JSON.stringify(previous))throw Error('Prior publication identity changed');
+      const handle=await adapter.find(previous)??{id:previous.id,directory:previous.directory,address:`retained:${previous.id}`};
+      const observed=await adapter.observe(handle);
+      if(observed.state==='running')throw Error('Prior publication still owns a live native process');
+      lock.exec('BEGIN IMMEDIATE');
+      if(!isDeepStrictEqual(selected().reservation,reservation))throw Error('Prior publication ownership changed');
+      if(await git.target(project)!==candidate)throw Error('Prior publication effect is not the verified target');
+      context.cancellationSignal.throwIfAborted();
+      const reconciliation=join(owner.directory,'publication-reconciliation.json');
+      writeFileSync(reconciliation,JSON.stringify({candidate,base,policyHash:current.policyHash,
+        publication:previous,observation:observed,checks:outcome.checks,integrationChecks:outcome.integrationChecks,verification:verdict},null,2));
+      clearPublication(lock,reservation);lock.exec('COMMIT');
+      closeDeliveredTicket(review,candidate,verifier?.directory,owner);
+      return {status:'delivered',commit:candidate,base,policyHash:current.policyHash,reconciliation};
+    }
+    // Commit uncertainty before spawning Git. A worker death must not release
+    // publication authority while a native Git child could still be running.
+    if(!reservation)reservePublication(lock,{state:owner.directory,
+      owner:{pid:process.pid,identity:processIdentity(process.pid)},effect},route);
+    if(lock.isTransaction)lock.exec('COMMIT');
+    context.cancellationSignal.throwIfAborted();
+    // The nested native observer heartbeats this same Temporal Activity with the publication identity.
+    globalThis.clearInterval(heartbeat);
+    const observed=await executeInvocation(publication);
+    beat();
+    heartbeat=globalThis.setInterval(beat,1000);
+    if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)
+      throw Error('Native publication has no successful terminal evidence');
+    const receipt=roleResult(publication.directory);
+    if(receipt.candidate!==candidate||receipt.base!==base||receipt.publication!==publication.id)throw Error('Publication receipt does not match its reservation');
+    lock.exec('BEGIN IMMEDIATE');
+    ({reservation}=selected());
+    if(reservation&&(reservation.state!==owner.directory||!isDeepStrictEqual(reservation.effect,effect)))throw Error('Publication ownership changed');
+    if(await git.target(project)!==candidate)throw Error('Target does not contain the verified candidate');
+    clearPublication(lock,reservation);lock.exec('COMMIT');
+    closeDeliveredTicket(review,candidate,verifier?.directory,owner);
+    return {status:'delivered',commit:candidate,base,policyHash:current.policyHash};
+  }catch(error){
+    Context.current().cancellationSignal.throwIfAborted();
+    if(error instanceof ApplicationFailure&&error.type==='TemporalPublicationEvidencePending')throw error;
+    if(review.concurrentDelivery&&error.errcode===5)return {status:'busy'};
+    return {status:'unavailable',finding:`Local delivery is unresolved: ${error.message}`};
+  }finally{globalThis.clearInterval(heartbeat);if(lock){if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}}
+}
+
+// The reconciliation is a retained native invocation, so Activity retry observes the same
+// process/effect rather than starting another Git writer in the source worktree.
+export async function prepareSourceReconciliation(owner,project,base,identity,contribution){
+  if(!/^[a-f0-9]{40,64}$/.test(base))throw Error('Invalid reconciliation base');
+  const git=new GitDelivery();
+  const common=cwd=>git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir');
+  if(realpathSync.native(await common(owner.cwd)).toLowerCase()!==realpathSync.native(await common(project.repo)).toLowerCase())
+    throw Error('Reconciliation belongs to another repository');
+  return {id:identity,directory:join(owner.directory,'reconcile-'+identity),cwd:owner.cwd,executable:process.execPath,timeoutMs:300000,
+    args:['-e',`const {execFileSync,spawnSync}=require('node:child_process');
+const env={...process.env};
+for(const role of ['AUTHOR','COMMITTER']){
+  const probe=spawnSync('git',['var','GIT_'+role+'_IDENT'],{encoding:'utf8',windowsHide:true,env});
+  if(probe.error)throw probe.error;
+  if(probe.status===0)continue;
+  if(!/identity unknown|unable to auto-detect email address|no (?:name|email) was given and auto-detection is disabled/i.test(probe.stderr??''))
+    throw Error('Git reconciliation identity lookup failed: '+(probe.stderr??'').trim());
+  env['GIT_'+role+'_NAME']='Herdr Factory';
+  env['GIT_'+role+'_EMAIL']='herdr-factory@localhost.invalid';
+  execFileSync('git',['var','GIT_'+role+'_IDENT'],{stdio:'pipe',windowsHide:true,env});
+  console.error('Git reconciliation: using command-scoped Factory '+role.toLowerCase()+' identity');
+}
+${contribution?`execFileSync('git',['-c','core.longpaths=true','merge','--no-overwrite-ignore','-m','Reconcile contribution with lead head','--',${JSON.stringify(base)}],{stdio:'inherit',windowsHide:true,env});`:`// The outcome's own commits are not on the target yet, so replaying them on the moved target keeps history linear.
+// A conflicting replay is abandoned for a merge, which leaves the conflict for the Developer as before.
+const rebase=spawnSync('git',['rebase',${JSON.stringify(base)}],{stdio:'inherit',windowsHide:true,env});
+if(rebase.error)throw rebase.error;
+if(rebase.status!==0){
+  spawnSync('git',['rebase','--abort'],{stdio:'inherit',windowsHide:true,env});
+  execFileSync('git',['merge','-m',${JSON.stringify(`Merge ${project.target} into this outcome before delivery`)},'--',${JSON.stringify(base)}],{stdio:'inherit',windowsHide:true,env});
+}`}`]};
+}
+
+export async function readDeliveryBase(project){return new GitDelivery().target(project);}
+
+export async function readContributionLead(cwd){
+  try{return {head:await new GitDelivery().command(cwd,'rev-parse','--verify','HEAD^{commit}')};}
+  catch(error){return {finding:`The contribution's lead head is unreadable: ${error.message}`};}
+}
+
+export async function contributionHasMerge(cwd,base){
+  return await new GitDelivery().command(cwd,'rev-parse','--verify','MERGE_HEAD').catch(()=>undefined)===base;
+}
+
+export async function contributionHasEmptyDiff(cwd,base,candidate){
+  return new GitDelivery().sameTree(cwd,base,candidate);
+}
+
+function recoveredVerifierPause(invocation,retain=false){
+  const path=join(invocation.directory,'recovered-verifier-pause.sha256');
+  if(!retain&&!existsSync(path))return false;
+  const binding=createHash('sha256').update(JSON.stringify(invocation)).digest('hex');
+  if(retain){
+    mkdirSync(invocation.directory,{recursive:true});
+    publishInvocationArtifact(path,binding);
+  }
+  if(readFileSync(path,'utf8')!==binding)throw Error('Recovered Verifier pause identity mismatch');
+  return true;
+}
+
+function observedCopilotModel(invocation){
+  const resume=invocation.nativeResume;
+  const session=resume&&(resume.required||existsSync(resume.path))?resume.session:invocation.id;
+  return retainedNativeModel(invocation.directory,session);
+}
+
+/** The active launch's backend, for an invocation of that launch's repository only: another project's launch never rebinds it. */
+export async function currentBackendSelection(invocation){
+  const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;if(!state)return;
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    const selection=store.selection();
+    if(selection.requested||!selection.backend||!selection.active)return;
+    const repo=store.projects().find(item=>item.id===selection.active)?.repo;
+    if(!repo)return;
+    const git=new GitDelivery(),common=async cwd=>realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    try{if(await common(invocation.cwd)!==await common(repo))return;}catch{return;}
+    return selection.backend;
+  }finally{store.close();}
+}
+
+export async function executeInvocation(scheduled){
+  const context=Context.current(),adapter=new HerdrAdapter();
+  context.cancellationSignal.throwIfAborted();
+  const invocation=temporalVerifierArtifactLocation(scheduled);
+  const recovered=invocation!==scheduled;
+  const execution=recovered?{execution:invocation}:{};
+  // A CLI-submitted goal joins the live Orchestrator's reports when its first role starts. The worker terminal
+  // is never that Orchestrator's sub-agent: only the Orchestrator is shown automatically. Presentation never owns execution.
+  if(invocation.agent&&invocation.mvpEvidenceReader)try{
+    const scope=temporalEvidenceScope(invocation.mvpEvidenceReader),store=new FactoryStore(scope.state);
+    try{
+      const source=store.intake(scope.intake),route=store.temporalRouteForIntake(source.id);
+      if(source.project===scope.project&&route?.attempt===scope.routeAttempt&&route.state===scope.state)store.temporalWorkerForeground(source.id);
+    }finally{store.close();}
+  }catch{/* Foreground reporting is optional. */}
+  let nextProgress=0,progress;
+  const heartbeatDetails=()=>({invocation:invocation.id,directory:invocation.directory,...(progress?{progress}:{})});
+  const beat=()=>context.heartbeat(heartbeatDetails());
+  beat();
+  const heartbeat=globalThis.setInterval(beat,1000);
+  try{
+    // This identity survives a lost launch or completion acknowledgement.
+    const predecessor=invocation.verifierTransportPredecessor;
+    const stopped=new Error(verifierStopReason);
+    const paused=new Error('The owning outcome paused the recovered Verifier');
+    const stale=new Error(verifierRevisionReason);
+    const deferred=new Error('Outcome controls changed during verifier transport recovery');
+    const controlsUnavailable=new Error('Restore the Temporal outcome control query');
+    const dispatchUnavailable=new Error('Reconcile the exact replacement verifier dispatch');
+    const admissionFailures=new Map([
+      [stopped,VERIFIER_TRANSPORT_STOPPED],[paused,RECOVERED_VERIFIER_PAUSED],[stale,VERIFIER_TRANSPORT_STALE],
+      [deferred,VERIFIER_TRANSPORT_DEFERRED],[controlsUnavailable,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE],
+      [dispatchUnavailable,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE],
+    ]);
+    const recoveredStop=()=>recovered&&(verifierDispatchCancelled(invocation)||verifierStartupCancelled(invocation));
+    const pauseRecorded=()=>recovered&&recoveredVerifierPause(invocation);
+    const settlePause=async()=>{
+      await stopInvocation(scheduled,true);
+      return {state:'unavailable',directory:invocation.directory,failure:paused.message,failureCode:RECOVERED_VERIFIER_PAUSED,...execution};
+    };
+    if(pauseRecorded())return await settlePause();
+    if(recoveredStop())
+      return {state:'unavailable',directory:invocation.directory,failure:stopped.message,failureCode:VERIFIER_TRANSPORT_STOPPED,...execution};
+    recordBackendRebind(invocation,await currentBackendSelection(invocation));
+    const provider=effectiveProvider(invocation),controlledWait=provider==='claude'||provider==='codex';
+    const waitControl=join(invocation.directory,'provider-wait-control.json');
+    const writeWaitControl=value=>{
+      const staging=waitControl+'.tmp';
+      writeFileSync(staging,JSON.stringify({id:invocation.id,...value}));
+      renameSync(staging,waitControl);
+    };
+    const handle=await adapter.launch(invocation,predecessor||recovered||controlledWait?async()=>{
+      if(controlledWait&&!existsSync(waitControl))writeWaitControl({});
+      if(!predecessor&&!recovered)return;
+      const checkStop=()=>{
+        if(recovered&&context.cancellationSignal.aborted)claimVerifierTransport(invocation,'startup','cancel');
+        context.cancellationSignal.throwIfAborted();
+        if(pauseRecorded())throw paused;
+        if(recoveredStop())throw stopped;
+        if(predecessor&&verifierStopRecorded(predecessor))throw stopped;
+      };
+      const checkControls=async({workflowId,runId,revision})=>{
+        let current;
+        try{
+          current=await context.client.withDeadline(Date.now()+temporalWorkflowTimeout,()=>
+            context.client.workflow.getHandle(workflowId,runId).query('verifierTransportAdmission'));
+        }catch{
+          checkStop();
+          throw controlsUnavailable;
+        }
+        checkStop();
+        if(current!==revision)throw deferred;
+      };
+      checkStop();
+      if(recovered){
+        const {workflowId,runId}=context.info.workflowExecution;
+        const held=await context.client.withDeadline(Date.now()+temporalWorkflowTimeout,async()=>{
+          const {parentExecution}=await context.client.workflow.getHandle(workflowId,runId).describe();
+          if(!parentExecution||workflowId!==`${parentExecution.workflowId}/review/${invocation.id}`)return false;
+          const state=await context.client.workflow.getHandle(parentExecution.workflowId,parentExecution.runId).query('controlState');
+          return state.pausedByUser||state.pausedByGoal;
+        });
+        checkStop();
+        if(held)throw paused;
+      }
+      const control=predecessor?.control;
+      if(control)await checkControls(control);
+      if(predecessor?.revision){
+        const matches=await verifierRevisionMatches(invocation,predecessor.revision);
+        checkStop();
+        if(!matches)throw stale;
+        if(control&&!predecessor.fenceDispatch)await checkControls(control);
+      }
+      if(predecessor?.fenceDispatch||recovered){
+        let claimed;
+        try{claimed=claimVerifierTransport(invocation,'dispatch','launch');}
+        catch{throw dispatchUnavailable;}
+        if(!claimed){
+          if(recoveredStop())throw stopped;
+          // A recovered Activity can lose its Worker before reaching Core. Its
+          // next attempt can submit the same named terminal. The wrapper owns startup.
+          if(!recovered)throw dispatchUnavailable;
+        }
+      }
+    }:undefined,recovered).catch(async error=>{
+      if(predecessor?.fenceDispatch)context.cancellationSignal.throwIfAborted();
+      if(error instanceof InvocationDirectoryError && context.info.activityType==='executeInvocation' && context.info.workflowExecution &&
+        await noLaunchAtOverlongLocation(adapter,invocation)){
+        context.cancellationSignal.throwIfAborted();
+        const {namespace,workflowExecution:execution,activityId:id}=context.info;
+        const reason=`${error.message}. Install a valid native artifact-directory mapping, then unpause this Activity.`;
+        await context.client.withDeadline(Date.now()+temporalWorkflowTimeout,async()=>{
+          // Reject a stale task token, cancellation, reset or an existing pause before requesting a hold.
+          await context.client.activity.heartbeat(context.info.taskToken,heartbeatDetails());
+          context.cancellationSignal.throwIfAborted();
+          await context.client.connection.workflowService.pauseActivity({namespace,execution,id,reason,identity:'herdr-factory'});
+        });
+      }
+      if(!admissionFailures.has(error))throw error;
+      if(error===paused)return error;
+      // A retried activity may have lost its earlier Core response. Fence that
+      // request before reporting a hold, even if its controls or Git now differ.
+      if(predecessor?.fenceDispatch&&verifierDispatchRecorded(invocation)&&await stopInvocation(invocation)==='stopped')
+        return dispatchUnavailable;
+      return error;
+    });
+    if(handle===paused)return await settlePause();
+    if(handle instanceof Error)return {state:'unavailable',directory:invocation.directory,failure:handle.message,
+      failureCode:admissionFailures.get(handle),...execution};
+    const readWait=(name='')=>{
+      try{
+        const value=JSON.parse(readFileSync(join(invocation.directory,'provider-wait'+name+'.json'),'utf8'));
+        if(value.id===invocation.id)return value;
+      }catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
+    };
+    // Only a provider-limited model role reads its owning workflow's controls; checks and publications have none.
+    const owner=controlledWait?context.info.workflowExecution:undefined;
+    const stopAtProviderWait=async()=>{
+      await adapter.stop(handle);
+      return {state:'interrupted',directory:invocation.directory,failureCode:PROVIDER_WAIT_PAUSED,...execution};
+    };
+    let nextWaitQuery=0,readyAttempt;
+    while(true){
+      context.cancellationSignal.throwIfAborted();
+      if(pauseRecorded())return await settlePause();
+      if(/-check-\d+(?:-integration)?$/.test(invocation.id)&&Date.now()>=nextProgress){
+        progress=invocationProgress(handle);
+        nextProgress=Date.now()+1000;
+      }
+      const observed=await adapter.observe(handle);
+      context.cancellationSignal.throwIfAborted();
+      // Stop may have recorded the pause and killed the role during observation.
+      if(pauseRecorded())return await settlePause();
+      // A failed check carries the end of its own output into the repair findings.
+      const output=!invocation.agent&&!invocation.nativeCopilot&&observed.state==='completed'&&observed.exitCode!==0
+        ?failedCheckOutput(observed.directory??invocation.directory):undefined;
+      const attempt=controlledWait?readWait()?.attempt:undefined;
+      if(Number.isSafeInteger(attempt)&&attempt!==readWait('-ended')?.attempt){
+        const saved=readWait('-control');
+        if(saved?.attempt===attempt&&saved.decision==='pause')return await stopAtProviderWait();
+        const ready=readWait('-ready')?.attempt===attempt;
+        if(ready&&readyAttempt!==attempt){readyAttempt=attempt;nextWaitQuery=0;}
+        if(observed.state==='running'&&Date.now()>=nextWaitQuery){
+          nextWaitQuery=Date.now()+1000;
+          const state=await context.client.withDeadline(Date.now()+2000,()=>context.client.workflow.getHandle(owner.workflowId,owner.runId).query('controlState'))
+            .catch(()=>undefined);
+          context.cancellationSignal.throwIfAborted();
+          if(state?.pausedByUser||state?.pausedByGoal){
+            writeWaitControl({attempt,decision:'pause'});
+            return await stopAtProviderWait();
+          }
+          if(ready&&state?.phase==='Running')writeWaitControl({attempt,decision:'resume',expiresAt:Date.now()+2000});
+        }
+      }
+      if(observed.state!=='running')return {...observed,directory:invocation.directory,...execution,...(output?{output}:{}),
+        ...(invocation.nativeCopilot?{model:observedCopilotModel(invocation)}:{})};
+      await setTimeout(100,undefined,{signal:context.cancellationSignal});
+    }
+  }finally{globalThis.clearInterval(heartbeat);}
+}
+
+function stoppedCopilotJournalShowsWork(session){
+  const path=nativeWorkerJournalPath(session);
+  if(!existsSync(path))return false;
+  try{
+    const events=readFileSync(path,'utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
+    if(!events.length)return false;
+    const start=events[0];
+    if(start.type!=='session.start'||start.agentId||start.data?.sessionId!==session)
+      throw Error('Journal does not start with the exact native session');
+    if(events.some(event=>typeof event?.type!=='string'))throw Error('Journal contains an invalid native event');
+    return events.some(event=>{
+      const idle=event.type==='assistant.idle'&&!event.agentId&&Object.keys(event.data??{}).length===0;
+      return !idle&&(event.type==='user.message'||/^(assistant|tool|subagent)\./.test(event.type));
+    });
+  }catch(error){throw ApplicationFailure.nonRetryable(`Native Copilot resume journal is unreadable: ${error.message}`,'NativeResumeCheckpoint');}
+}
+
+function nativeResumeProvider(invocation){
+  const provider=effectiveProvider(invocation);
+  return ['copilot','codex','claude'].includes(provider)?provider:undefined;
+}
+
+function requireStoppedNativeBinding(adapter,invocation,provider){
+  if(adapter.inspectInvocationProcesses(invocation)!=='NO_LIVE_PROCESSES')throw Error('Native resume checkpoint has no verified stopped owner');
+  try{
+    const binding=readNativeRoleCheckpoint(invocation,invocation.cwd,provider);
+    if(!binding)throw Error(`Required native ${{codex:'Codex',copilot:'Copilot',claude:'Claude'}[provider]} resume checkpoint is unavailable`);
+    const priorSession=invocation.nativeResume?.session??(provider==='copilot'?invocation.id:undefined);
+    if(priorSession&&binding.session!==priorSession)throw Error('Native resume checkpoint session does not match the stopped invocation');
+    if(provider==='codex'){
+      const prior=invocation.nativeResume;
+      if(prior?.required&&realpathSync.native(binding.path)!==realpathSync.native(prior.path))
+        throw Error('Native Codex rollout path changed during continuation');
+      if(prior?.required&&!prior.codexRollout)throw Error('Required native Codex predecessor has no bound rollout');
+      const codexRollout=readCodexResumeRollout(binding.path,binding.session,invocation.cwd,prior?.required?prior.codexRollout:undefined);
+      const receiptPath=join(invocation.directory,'native-context-source.json');
+      if(existsSync(receiptPath)){
+        const receipt=JSON.parse(readFileSync(receiptPath,'utf8'));
+        if(receipt.session!==binding.session||receipt.path!==binding.path||receipt.identity!==codexRollout.identity||
+          !Number.isSafeInteger(receipt.start)||receipt.start<0||receipt.start>codexRollout.bytes)
+          throw Error('Native Codex rollout does not match the recorded context source');
+      }
+      return {...binding,required:true,codexRollout};
+    }
+    return {...binding,required:true};
+  }catch(error){throw ApplicationFailure.nonRetryable(error.message,'NativeResumeCheckpoint');}
+}
+
+async function noLaunchAtOverlongLocation(adapter,invocation){
+  // A cancelled, paused Activity can omit its prior attempts from history. Check the actual native identity.
+  return exceedsWindowsComponentLimit(invocation.directory) &&
+    !existsSync(join(invocation.directory,'invocation.json')) && !hasNativeLaunchEvidence(invocation.directory) &&
+    !verifierDispatchRecorded(invocation) && !await adapter.find(invocation) && inspectWorkerJob(invocation.id)<=0;
+}
+
+export async function prepareResume(invocation,workflowId,bindNativeSession=false){
+  let paused=false,cancelled=false,checkpoint;
+  if(workflowId){
+    try{
+      const workflow=Context.current().client.workflow.getHandle(workflowId),description=await workflow.describe();
+      try{const state=await workflow.query('controlState');paused=state.pausedByUser??(state.phase==='Paused'||state.phase==='Pausing');}
+      catch(error){if(error.name!=='QueryNotRegisteredError')throw error;}
+      try{checkpoint=await workflow.query('resumeCheckpoint');invocation=checkpoint.invocation;}
+      catch(error){if(error.name!=='QueryNotRegisteredError')throw error;}
+      if(description.status.name==='COMPLETED'){
+        const result=await workflow.result(),pending=[result];let satisfied=true;
+        while(pending.length){const item=pending.pop();
+          if(item.state!=='completed'||item.exitCode!==0||item.failure||item.failureCode)satisfied=false;
+          pending.push(...(item.contributions??[]));
+        }
+        if(satisfied){
+          const latest=JSON.parse(readFileSync(join(result.directory,'invocation.json'),'utf8'));
+          const actual=await prepareResume({...invocation,id:latest.id,directory:result.directory});
+          if(!actual.observation)throw Error('Completed child Workflow no longer has successful native evidence');
+          return {observation:result,completedWorkflow:true,checkpoint,model:actual.model};
+        }
+      }
+      if(description.status.name==='CANCELLED'){
+        const history=await workflow.fetchHistory();
+        cancelled=history.events.some(event=>{
+          const request=event.workflowExecutionCancelRequestedEventAttributes;
+          return request&&!request.externalWorkflowExecution?.workflowId;
+        });
+      }
+    }
+    catch(error){if(error.name!=='WorkflowNotFoundError')throw error;}
+  }
+  const scheduled=invocation;
+  invocation=temporalVerifierArtifactLocation(scheduled);
+  const adapter=new HerdrAdapter(),manifest=join(invocation.directory,'invocation.json');
+  if(invocation!==scheduled&&verifierStartupCancelled(invocation)){
+    if(existsSync(manifest))assertRetainedContributionInvocation(invocation,JSON.parse(readFileSync(manifest,'utf8')));
+    else if(hasNativeLaunchEvidence(invocation.directory))
+      throw Error('Resume found native execution evidence without its retained manifest');
+    return {paused,cancelled,checkpoint};
+  }
+  const cancelledBeforeStartup=!exceedsWindowsComponentLimit(invocation.directory)&&invocationStartupDecision(invocation)==='cancel';
+  if(cancelledBeforeStartup&&existsSync(manifest))
+    assertRetainedContributionInvocation(invocation,JSON.parse(readFileSync(manifest,'utf8')));
+  const handle=cancelledBeforeStartup?undefined:await adapter.find(invocation);
+  if(invocation!==scheduled&&verifierDispatchCancelled(invocation)){
+    if(handle||hasNativeLaunchEvidence(invocation.directory))
+      throw Error('Resume found native execution evidence after cancellation before dispatch');
+    if(existsSync(manifest))assertRetainedContributionInvocation(invocation,JSON.parse(readFileSync(manifest,'utf8')));
+    return {paused,cancelled,checkpoint};
+  }
+  if(cancelledBeforeStartup||!existsSync(manifest)){
+    if(!cancelledBeforeStartup&&(handle||hasNativeLaunchEvidence(invocation.directory)))
+      throw Error('Resume found native execution evidence without its retained manifest');
+    const provider=nativeResumeProvider(invocation);
+    if(bindNativeSession&&!cancelled&&provider&&invocation.nativeResume?.required){
+      const binding=invocation.nativeResume;
+      const path=join(binding.directory,'invocation.json');
+      if(!existsSync(path))throw ApplicationFailure.nonRetryable('Required native predecessor manifest is unavailable','NativeResumeCheckpoint');
+      const previous=JSON.parse(readFileSync(path,'utf8'));
+      if(previous.id!==binding.invocation||previous.directory!==binding.directory||previous.cwd!==invocation.cwd||
+         nativeResumeProvider(previous)!==provider||!isDeepStrictEqual(requireStoppedNativeBinding(adapter,previous,provider),binding))
+        throw ApplicationFailure.nonRetryable('Native predecessor no longer matches the retained resume binding','NativeResumeCheckpoint');
+      return {paused,cancelled,checkpoint,nativeResume:binding};
+    }
+    return {paused,cancelled,checkpoint};
+  }
+  const actual=JSON.parse(readFileSync(manifest,'utf8'));
+  // Collection appends evidence to stdin; every execution identity field must
+  // still match the retained assignment supplied by the Workflow.
+  assertRetainedContributionInvocation(invocation,actual);
+  const retained=handle??{id:invocation.id,directory:invocation.directory,address:`retained:${invocation.id}`};
+  const observed=await adapter.observe(retained);
+  if(!cancelled&&observed.state==='completed'&&observed.exitCode===0&&!observed.failure&&!observed.failureCode){
+    const model=actual.nativeCopilot?observedCopilotModel(actual):undefined;
+    return {paused,checkpoint,...(model?{model}:{}),
+      observation:{...observed,directory:invocation.directory,execution:actual,...(model?{model}:{})}};
+  }
+  if(!existsSync(join(invocation.directory,'started.json')))throw Error('Resume launch remains unacknowledged');
+  await adapter.stop(retained);
+  if((await adapter.observe(retained)).state==='running')throw Error('Resume cannot replace a live writer');
+  let nativeResume;
+  const provider=nativeResumeProvider(actual);
+  const checkpointFiles=provider==='codex'?['native-checkpoint.json','native-context-source.json','native-ui-ready.json']:
+    ['native-checkpoint.json','native-session.json'];
+  if(bindNativeSession&&!cancelled&&provider&&
+     (actual.nativeResume?.required||checkpointFiles.some(file=>existsSync(join(actual.directory,file)))||
+      provider==='copilot'&&stoppedCopilotJournalShowsWork(actual.nativeResume?.session??actual.id)))
+    nativeResume=requireStoppedNativeBinding(adapter,actual,provider);
+  return {paused,cancelled,checkpoint,...(actual.nativeCopilot?{model:observedCopilotModel(actual)}:{}),
+    ...(nativeResume?{nativeResume}:{})};
+}
+
+export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
+  const context=Context.current(),adapter=new HerdrAdapter();
+  const invocation=temporalVerifierArtifactLocation(scheduled);
+  const recovered=invocation!==scheduled;
+  if(holdRecoveredVerifier){
+    if(!recovered)throw Error('The pause fence requires the original overlong Verifier invocation');
+    recoveredVerifierPause(invocation,true);
+  }
+  const manifest=join(invocation.directory,'invocation.json');
+  if(context.info.activityType==='stopInvocation' && await noLaunchAtOverlongLocation(adapter,invocation))return 'unstarted';
+  if(recovered){
+    if(existsSync(manifest)?readFileSync(manifest,'utf8')!==JSON.stringify(invocation):hasNativeLaunchEvidence(invocation.directory))
+      throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
+    // The wrapper can publish process records before competing for startup.
+    // Only the startup decision determines whether role work still needs stopping.
+    if(claimVerifierTransport(invocation,'startup','cancel'))return 'unstarted';
+  }
+  // Admission and cancellation share one exclusive dispatch decision, even
+  // if the launch activity lost its heartbeat before it could report a result.
+  const fenced=invocation.verifierTransportPredecessor?.fenceDispatch;
+  if(!recovered&&fenced&&claimVerifierTransport(invocation,'dispatch','cancel'))return 'unstarted';
+  // A late Core request cannot run the role after losing the startup claim.
+  // A wrapper that won it already published its exact containment receipt.
+  if(!recovered&&fenced&&claimVerifierTransport(invocation,'startup','cancel'))return 'unstarted';
+  const heartbeat=globalThis.setInterval(()=>context.heartbeat({stopping:invocation.id}),1000);
+  try{
+    const retainedManifest=existsSync(manifest);
+    if(retainedManifest?readFileSync(manifest,'utf8')!==JSON.stringify(invocation):hasNativeLaunchEvidence(invocation.directory))
+      throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
+    if(!fenced&&!recovered&&context.info.activityType==='stopInvocation'&&!exceedsWindowsComponentLimit(invocation.directory)&&
+      adapter.fenceUnstartedInvocation(invocation))return 'unstarted';
+    if(!retainedManifest)
+      throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
+    const exact={id:invocation.id,directory:invocation.directory,address:`retained:${invocation.id}`};
+    if(fenced||recovered||invocationStartupDecision(invocation)==='launch'){
+      // The Windows Job Object owns the wrapper and descendants even if Core
+      // cannot look up or retire the terminal after stopping the owned tree.
+      try{await adapter.stop(exact);}
+      catch(error){
+        if(adapter.inspectInvocationProcesses(invocation)!=='NO_LIVE_PROCESSES')throw error;
+        return 'stopped';
+      }
+      if(adapter.inspectInvocationProcesses(invocation)!=='NO_LIVE_PROCESSES')
+        throw Error('Native invocation still runs after cancellation');
+      return 'stopped';
+    }
+    const handle=await adapter.find(invocation);
+    if(!handle&&!existsSync(join(invocation.directory,'started.json')))
+      throw Error('An unacknowledged native launch remains unresolved');
+    const retained=handle??exact;
+    await adapter.stop(retained);
+    if((await adapter.observe(retained)).state==='running')throw Error('Native invocation still runs after cancellation');
+    return 'stopped';
+  }finally{globalThis.clearInterval(heartbeat);}
+}
+
+export {acquireDispatchSlot,releaseDispatchSlot,bindSplitRemainder,prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview,readTicketDecisions,recordTicketDecision,revokeTicketDecision} from './triage-activities.mjs';
+import {updateFindingsLedger} from './ledger-store.mjs';
+
+export function retainIntakeIssue(issue, invocation, directory, outcome) {
+  return retainIssue(issue, invocation, directory, outcome, { retainDigest: true });
+}
+
+export async function retainIntakeReply(directory, correctable = false) {
+  let result, reply;
+  try {
+    result = roleResult(directory);
+  } catch (error) {
+    if (correctable && error instanceof RoleFormatError) return { finding: error.message, correction: true };
+    if (!(error instanceof RoleFormatError) || !error.reply) return { finding: String(error.message ?? error) };
+    reply = { message: error.reply, ready: false };
+  }
+  if (result) {
+    try {
+      if (result.action != null || result.actions?.length) throw Error('A planning turn cannot change assignment controls');
+      reply = validateIntakeReply(result, false, { version: correctable ? 3 : 2 });
+    } catch (error) {
+      return { finding: String(error.message ?? error), ...(correctable ? { correction: true } : {}) };
+    }
+  }
+  const path = join(directory, 'intake-reply.json');
+  const bytes = JSON.stringify(reply);
+  try { writeFileSync(path, bytes, { flag: 'wx' }); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (readFileSync(path, 'utf8') !== bytes) return { finding: 'The retained intake reply changed' };
+  }
+  return { path, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/** Appends one Verifier rejection, idempotent per run and round, and returns the bounded view. */
+export async function recordFindingsRejection(location,rejection){
+  return updateFindingsLedger(location,ledger=>recordRejection(ledger,rejection));
+}
+
+/** Records amendments as settled entries, idempotent per run and brief revision; `settles`, `by` and `decision` name the class, who ruled and the decision record. */
+export async function recordFindingsRulings(location,{instructions,briefRevision,run,settles,by,decision}){
+  return updateFindingsLedger(location,ledger=>{const next=recordRulings(ledger,instructions,briefRevision,run,{settles,by,decision});return {ledger:next,view:rulingsView(next)};});
+}

@@ -1,0 +1,228 @@
+import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
+import {projectFileCandidates,type Project} from './project.ts';
+import {permissionsSection,resolvePermissionLayers,resolvePermissions} from './permissions.ts';
+import {parseDashboardOrigins} from './dashboard-auth.ts';
+import {globalConfigFile} from './state-home.ts';
+
+export type CliBackend='copilot'|'codex'|'claude';
+export const CLI_BACKENDS=['copilot','codex','claude'] as const satisfies readonly CliBackend[];
+export type FactoryRole='orchestrator'|'developer'|'verifier';
+export interface BackendBinding {cli:CliBackend;model:string;reasoning:string}
+/** Roles of one turn each: the Orchestrator's triage of a stopped ticket and the independent review of its ruling. */
+export type DecisionRole='triage'|'rulingReview';
+const ROLES=['orchestrator','developer','verifier'] as const satisfies readonly FactoryRole[];
+const DECISION_FALLBACKS={triage:'orchestrator',rulingReview:'verifier'} as const satisfies Record<DecisionRole,FactoryRole>;
+const DECISION_ROLES=Object.keys(DECISION_FALLBACKS) as DecisionRole[];
+export const BACKEND_ROLES=[...ROLES,...DECISION_ROLES] as const;
+/** `triage` and `rulingReview` are present only when configured; they fall back to the orchestrator and the verifier. */
+export interface BackendConfiguration {version:1;roles:Record<FactoryRole,BackendBinding>&Partial<Record<DecisionRole,BackendBinding>>}
+
+/** The triage turn's and the ruling review's backends: configured, or the orchestrator's and the verifier's. */
+export function triageBindings(configuration:BackendConfiguration):Record<DecisionRole,BackendBinding>{
+ return {triage:configuration.roles.triage??configuration.roles.orchestrator,rulingReview:configuration.roles.rulingReview??configuration.roles.verifier};
+}
+
+/**
+ * A model family is its provider and model line: `codex:astra` for gpt-6.2-astra and gpt-6.3-astra alike, `claude:opus` for
+ * opus and claude-opus-5-5. Versions of one line share their training lineage and blind spots; different lines (sol and
+ * astra, opus and sonnet) and different providers count as different families.
+ */
+export function modelFamily(binding:Pick<BackendBinding,'cli'|'model'>&Partial<BackendBinding>):string{
+ const model=binding.model.toLowerCase();
+ const line=binding.cli==='claude'?/(opus|sonnet|haiku|fable)/.exec(model)?.[1]??model
+  :model.replace(/^(gpt|o)-?[\d.]+-?/,'').replace(/-?\d[\d.-]*$/,'')||model;
+ return `${binding.cli}:${line}`;
+}
+export interface BackendSelection {
+ configuration?:BackendConfiguration;
+ commands:Partial<Record<CliBackend,import('./cli-runtime.ts').CliCommand>>;
+ admitted?:true;
+}
+
+export function sameBackendBinding(a:BackendBinding|undefined,b:BackendBinding|undefined):boolean{
+ return a?.cli===b?.cli&&a?.model===b?.model&&a?.reasoning===b?.reasoning;
+}
+
+/** Worker permissions carried on a command, with the defaults an older capture leaves implicit. */
+function workerPermissionKey(command:import('./cli-runtime.ts').CliCommand|undefined){
+ return command?[[...command.network??[]].sort(),command.approvalWaitMinutes??30]:null;
+}
+export function sameBackendCommand(a:import('./cli-runtime.ts').CliCommand|undefined,b:import('./cli-runtime.ts').CliCommand|undefined):boolean{
+ return a?.executable===b?.executable&&a?.codexPermissions?.cwd===b?.codexPermissions?.cwd&&
+  a?.codexPermissions?.fingerprint===b?.codexPermissions?.fingerprint&&JSON.stringify(a?.args)===JSON.stringify(b?.args)&&
+  JSON.stringify(workerPermissionKey(a))===JSON.stringify(workerPermissionKey(b));
+}
+
+export function sameBackendSelection(a:BackendSelection|undefined,b:BackendSelection|undefined):boolean{
+ const key=(value:BackendSelection|undefined)=>value===undefined?null:[
+  ...BACKEND_ROLES.map(role=>{
+   const binding=value.configuration?.roles[role];return binding?[binding.cli,binding.model,binding.reasoning]:null;
+  }),...CLI_BACKENDS.map(cli=>{
+   const command=value.commands[cli];return command?[command.executable,command.args,command.codexPermissions?.cwd,command.codexPermissions?.fingerprint,workerPermissionKey(command)]:null;
+  })];
+ return JSON.stringify(key(a))===JSON.stringify(key(b));
+}
+
+/** One configuration level: a partial default and partial role settings. */
+export interface BackendLayer {default:Partial<BackendBinding>;roles:Partial<Record<FactoryRole|DecisionRole,Partial<BackendBinding>>>}
+export type BackendSource='project role'|'project default'|'global role'|'global default';
+type BindingSources=Record<keyof BackendBinding,BackendSource>;
+export type BackendSources=Record<FactoryRole,BindingSources>&Partial<Record<DecisionRole,BindingSources>>;
+
+/** Validate the global file (which carries `version: 1`; `permissions` and `dashboard` are read elsewhere) or a project config's `backend` section. */
+export function parseBackendLayer(value:unknown,level:'global'|'project'):BackendLayer{
+ const object=record(value,level==='global'?['version','default','roles','permissions','dashboard']:['default','roles']);
+ if(level==='global'&&object.version!==1)throw Error('version must be 1');
+ const roles=object.roles===undefined?{}:record(object.roles,[...BACKEND_ROLES]);
+ return {default:object.default===undefined?{}:binding(object.default),
+  roles:Object.fromEntries(Object.entries(roles).map(([role,setting])=>[role,binding(setting)]))};
+}
+
+export function readGlobalBackendLayer(localAppData:string):BackendLayer|undefined{
+ return readGlobalConfiguration(localAppData)?.backend;
+}
+
+function readGlobalConfiguration(localAppData:string){
+ const file=globalConfigFile(localAppData);
+ let contents:string;
+ try{contents=readFileSync(file,'utf8');}
+ catch(error){
+  if((error as NodeJS.ErrnoException).code==='ENOENT')return;
+  throw Error(`Cannot read backend configuration ${file}: ${String(error)}`);
+ }
+ try{
+  const value=JSON.parse(contents);
+  const layer=parseBackendLayer(value,'global');
+  // A file that only sets permissions selects no backend: the built-in default stays in force.
+  if(value.dashboard!==undefined)parseDashboardOrigins(value.dashboard);
+  return {file,value,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
+ }
+ catch(error){throw Error(`Invalid backend configuration ${file}: ${String(error)}`);}
+}
+
+/** The `backend` section of a project config file (crucible.json, herdr-factory.json or a project.json), if any. */
+export function projectBackendLayer(file:string):BackendLayer|undefined{
+ return projectLayer(readProjectConfiguration(file),file);
+}
+
+function readProjectConfiguration(file:string,required=false):{backend?:unknown;permissions?:unknown;id?:unknown;repo?:unknown;target?:unknown}|undefined{
+ try{return JSON.parse(readFileSync(file,'utf8'));}
+ catch(error){if(!required&&(error as NodeJS.ErrnoException).code==='ENOENT')return;throw Error(`Cannot read project configuration ${file}: ${String(error)}`);}
+}
+
+function projectLayer(value:{backend?:unknown}|undefined,file:string):BackendLayer|undefined{
+ if(value?.backend===undefined)return;
+ try{return parseBackendLayer(value.backend,'project');}
+ catch(error){throw Error(`Invalid backend configuration in ${file}: ${String(error)}`);}
+}
+
+/**
+ * Most specific wins, per role and per field: project role > project default > global role > global default.
+ * The CLI is chosen first; a model or reasoning setting applies only from a level whose own or inherited CLI is that CLI.
+ * Without any configuration the built-in default (the legacy Copilot workflow) stays in force.
+ */
+export function resolveBackendConfiguration(global:BackendLayer|undefined,project:BackendLayer|undefined):{configuration?:BackendConfiguration;sources?:BackendSources}{
+ if(!global&&!project)return {};
+ const roles={} as BackendConfiguration['roles'],sources={} as BackendSources;
+ for(const role of ROLES){
+  const levels:[BackendSource,Partial<BackendBinding>|undefined][]=[['project role',project?.roles[role]],['project default',project?.default],
+   ['global role',global?.roles[role]],['global default',global?.default]];
+  const cli=levels.find(([,setting])=>setting?.cli);
+  if(!cli)throw Error(`Backend configuration selects no cli for the ${role}`);
+  const choice=cli[1]!.cli!;
+  // A level without its own cli refines the cli it would inherit: a role from the default beneath it, the project default from the global default.
+  const inherited:Record<BackendSource,CliBackend|undefined>={'project role':choice,'global role':global?.default.cli,
+   'project default':global?.default.cli,'global default':undefined};
+  const pick=(field:'model'|'reasoning')=>{
+   const found=levels.find(([source,setting])=>setting?.[field]&&(setting.cli??inherited[source])===choice);
+   if(!found)throw Error(`Backend configuration gives the ${role} (${choice}) no ${field}; set it next to the cli`);
+   return found;
+  };
+  const model=pick('model'),reasoning=pick('reasoning');
+  roles[role]={cli:choice,model:model[1]!.model!,reasoning:reasoning[1]!.reasoning!};
+  sources[role]={cli:cli[0],model:model[0],reasoning:reasoning[0]};
+ }
+ // A decision role refines the role it falls back to; a different cli needs its model and reasoning next to it.
+ for(const role of DECISION_ROLES){
+  const fallback=DECISION_FALLBACKS[role],base=roles[fallback];
+  const levels=[['project role',project?.roles[role]],['global role',global?.roles[role]]] as const;
+  if(!levels.some(([,setting])=>setting))continue;
+  const cli=levels.find(([,setting])=>setting?.cli);
+  const choice=cli?.[1]?.cli??base.cli;
+  const pick=(field:'model'|'reasoning')=>levels.find(([,setting])=>setting?.[field]&&(setting.cli??choice)===choice);
+  const modelLevel=pick('model'),reasoningLevel=pick('reasoning'),inherited=choice===base.cli?base:undefined;
+  const model=modelLevel?.[1]?.model??inherited?.model,reasoning=reasoningLevel?.[1]?.reasoning??inherited?.reasoning;
+  if(!model||!reasoning)throw Error(`Backend configuration gives the ${role} (${choice}) no ${model?'reasoning':'model'}; set it next to the cli`);
+  roles[role]={cli:choice,model,reasoning};
+  sources[role]={cli:cli?.[0]??sources[fallback].cli,model:modelLevel?.[0]??sources[fallback].model,
+   reasoning:reasoningLevel?.[0]??sources[fallback].reasoning};
+ }
+ return {configuration:{version:1,roles},sources};
+}
+
+/** Effective backend for one launch: the global file merged with the project's `backend` section. */
+export function readBackendConfiguration(localAppData:string,project?:BackendLayer):BackendConfiguration|undefined{
+ const global=readGlobalBackendLayer(localAppData);
+ try{return resolveBackendConfiguration(global,project).configuration;}
+ catch(error){throw Error(`Invalid backend configuration: ${String(error)}`);}
+}
+
+/** One read per file so a concurrent edit cannot mix backend and permission settings at admission. */
+export function readAdmissionConfiguration(localAppData:string,projectFile?:string,yolo?:boolean,expected?:Pick<Project,'id'|'repo'|'target'>){
+ const global=readGlobalConfiguration(localAppData);
+ const project=projectFile?readProjectConfiguration(projectFile,true):undefined;
+ if(expected&&(!projectFile||project?.id!==expected.id||project.target!==expected.target||
+   typeof project.repo!=='string'||resolve(dirname(projectFile),project.repo)!==resolve(expected.repo)))
+  throw Error(`Recorded project file ${projectFile} does not match the intake project ID, repository and target`);
+ const {configuration}=resolveBackendConfiguration(global?.backend,projectFile?projectLayer(project,projectFile):undefined);
+ const permissions=resolvePermissionLayers(global?permissionsSection(global.value,global.file):undefined,
+  projectFile?permissionsSection(project,projectFile):undefined,yolo);
+ return {configuration,permissions};
+}
+
+function record(value:unknown,keys:string[]):Record<string,unknown>{
+ if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected a JSON object');
+ const object=value as Record<string,unknown>;
+ for(const key of Object.keys(object))if(!keys.includes(key))throw Error(`unsupported field ${key}`);
+ return object;
+}
+
+/** A setting may name any subset of the fields; the merged result must be complete. */
+function binding(value:unknown):Partial<BackendBinding>{
+ const choice=record(value,['cli','model','reasoning']);
+ if(choice.cli!==undefined&&!(CLI_BACKENDS as readonly unknown[]).includes(choice.cli))throw Error('cli must be copilot, codex or claude');
+ for(const key of ['model','reasoning'])if(choice[key]!==undefined&&(typeof choice[key]!=='string'||!choice[key].trim()
+  ||choice[key]!==choice[key].trim()||/[\x00-\x1f\x7f]/.test(choice[key])))throw Error(`${key} must be a nonempty single-line selection`);
+ return Object.fromEntries(Object.entries(choice).filter(([,item])=>item!==undefined)) as Partial<BackendBinding>;
+}
+
+/** The project config whose `backend` section applies: an explicit project.json, else the repository's own config at cwd. */
+export function startupProjectFile(projectArgument:string|undefined,cwd=process.cwd()):string|undefined{
+ if(projectArgument?.toLowerCase().endsWith('.json'))return resolve(projectArgument);
+ let root:string;
+ try{root=execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore'],windowsHide:true}).trim();}catch{return;}
+ return repositoryProjectFile(root);
+}
+
+export function repositoryProjectFile(repo:string):string|undefined{
+ return projectFileCandidates(resolve(repo)).find(file=>existsSync(file));
+}
+
+/** Effective per-role backend and worker permissions with the level each value came from, for `config` and `init`. */
+export function describeBackendConfiguration(localAppData:string,projectFile?:string,yolo?:boolean){
+ const global=readGlobalBackendLayer(localAppData),project=projectFile?projectBackendLayer(projectFile):undefined;
+ const {configuration,sources}=resolveBackendConfiguration(global,project);
+ const permissions=resolvePermissions(localAppData,projectFile,yolo);
+ const roles=Object.fromEntries(BACKEND_ROLES.map(role=>{
+  const binding=configuration?.roles[role];
+  const fallback=role==='triage'||role==='rulingReview'?`falls back to ${DECISION_FALLBACKS[role]}`:'built-in default (Copilot)';
+  return [role,binding?{...binding,from:sources?.[role]}:fallback];
+ }));
+ return {global:globalConfigFile(localAppData),project:projectFile??null,
+  roles,
+  permissions:{yolo:{value:permissions.yolo,from:permissions.from.yolo},network:{value:permissions.network,from:permissions.from.network},
+   approvalWaitMinutes:{value:permissions.approvalWaitMinutes,from:permissions.from.approvalWaitMinutes}}};
+}

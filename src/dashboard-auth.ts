@@ -1,0 +1,275 @@
+import {execFileSync} from 'node:child_process';
+import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import type {IncomingMessage} from 'node:http';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {globalConfigFile,stateIdentity} from './state-home.ts';
+
+// A migrated state keeps its pre-migration identity, so its credential directory, cookies and sessions survive the move.
+const stateKey=(state:string)=>{
+ const path=stateIdentity(state);
+ return process.platform==='win32'?path.toLowerCase():path;
+};
+const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
+/** The credential directory as Herdr Factory named it; read while no Crucible-named one exists. */
+export const legacyDashboardCredentials=(state:string,base=process.platform==='win32'?process.env.LOCALAPPDATA:homedir())=>{
+ if(!base)throw Error('The dashboard needs a user-private credential directory.');
+ return join(base,'herdr-factory-dashboard-'+hash(stateKey(state)).slice(0,24));
+};
+export const dashboardCredentials=(state:string,base=process.platform==='win32'?process.env.LOCALAPPDATA:homedir())=>{
+ if(!base)throw Error('The dashboard needs a user-private credential directory.');
+ const current=join(base,'crucible-dashboard-'+hash(stateKey(state)).slice(0,24)),legacy=legacyDashboardCredentials(state,base);
+ return !existsSync(current)&&existsSync(legacy)?legacy:current;
+};
+const keyFile=(directory:string)=>join(directory,'owner-key');
+const ACL_ERROR='The dashboard credential directory and files must be accessible only to your Windows account.';
+
+function windowsPrivate(path:string,create=false):void{
+ // Create the directory with its final ACL, then verify owner, access rules and reparse-point status.
+ const script=`$ErrorActionPreference = 'Stop'
+$path = $env:HF_DASHBOARD_CREDENTIAL_PATH
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+if ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes' -and -not (Test-Path -LiteralPath $path)) {
+  $acl = New-Object Security.AccessControl.DirectorySecurity
+  $acl.SetOwner($sid)
+  $acl.SetAccessRuleProtection($true, $false)
+  $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+  $acl.AddAccessRule($rule)
+  [void][IO.Directory]::CreateDirectory($path, $acl)
+}
+$item = Get-Item -LiteralPath $path -Force
+if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
+if ($item.PSIsContainer -ne ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes')) { exit 1 }
+$acl = Get-Acl -LiteralPath $path
+# An elevated member of Administrators creates files owned by that group (the default on Windows Server).
+$owners = @($sid.Value)
+if ([Security.Principal.WindowsIdentity]::GetCurrent().Groups.Value -contains 'S-1-5-32-544') { $owners += 'S-1-5-32-544' }
+if ($owners -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -or ($item.PSIsContainer -and -not $acl.AreAccessRulesProtected)) { exit 1 }
+$rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+if ($rules.Count -eq 0 -or @($rules | Where-Object { $_.IdentityReference -ne $sid -or $_.AccessControlType -ne 'Allow' }).Count -ne 0) { exit 1 }
+`;
+ try{
+  execFileSync(join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
+   ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+   {env:{...process.env,HF_DASHBOARD_CREDENTIAL_PATH:path,HF_DASHBOARD_CREATE_DIRECTORY:create?'yes':'no'},stdio:'ignore',windowsHide:true,timeout:60_000});
+ }catch(error){
+  // A busy machine can take long to start PowerShell: that is not a bad ACL, but it still fails closed.
+  if((error as NodeJS.ErrnoException).code==='ETIMEDOUT')throw Error('The dashboard could not check its credential ACL in time; try again.');
+  throw Error(ACL_ERROR);
+ }
+}
+
+export function checkCredentialPath(path:string,createDirectory=false):void{
+ if(process.platform==='win32'){windowsPrivate(path,createDirectory);return;}
+ if(createDirectory){
+  try{mkdirSync(path,{mode:0o700});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+ }
+ const stat=lstatSync(path);
+ if((createDirectory?!stat.isDirectory():!stat.isFile())||stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)
+  throw Error('The dashboard credential directory and files must be accessible only to your account.');
+}
+
+const VALID_KEY=/^[A-Za-z0-9_-]{43}$/;
+/** The state's key; a present but invalid or truncated key file fails closed instead of being trusted or replaced. */
+export function ownerKey(directory:string):string{
+ checkCredentialPath(directory,true);
+ const file=keyFile(directory);
+ try{writeFileSync(file,randomBytes(32).toString('base64url'),{flag:'wx',mode:0o600});}
+ catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+ checkCredentialPath(file);
+ const key=readFileSync(file,'utf8').trim();
+ if(!VALID_KEY.test(key))throw Error(`The dashboard owner key ${file} is invalid.`);
+ return key;
+}
+const scope=(state:string,port:number)=>hash(JSON.stringify([stateKey(state),port])).slice(0,16);
+export const ownerCookie=(state:string,port:number)=>'hf_owner_'+scope(state,port);
+// Cookies use host scope. Give the local owner page a different host from ordinary loopback services.
+export const ownerOrigin=(state:string,port:number)=>`http://hf-${scope(state,port)}.localhost:${port}`;
+const BOOTSTRAP_MS=5*60_000;
+const sign=(key:string,parts:unknown[])=>createHmac('sha256',Buffer.from(key,'base64url')).update(JSON.stringify(parts)).digest('base64url');
+export function ownerLink(origin:string,key:string,instance:string,now=Date.now()):string{
+ const payload=randomBytes(32).toString('base64url')+'.'+(now+BOOTSTRAP_MS);
+ const token=payload+'.'+sign(key,[instance,origin,payload]);
+ const url=new URL('/',origin);
+ url.searchParams.set('bootstrap',token);
+ return url.href;
+}
+
+export const same=(a:string,b:string)=>{const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);};
+function cookieKey(request:Pick<IncomingMessage,'headers'>,cookieName:string):string|undefined{
+ for(const part of (request.headers.cookie??'').split(';')){
+  const [name,...value]=part.trim().split('=');
+  // A malformed credential is simply no credential.
+  if(name===cookieName)try{return decodeURIComponent(value.join('='));}catch{return;}
+ }
+ return;
+}
+/** A session lives this long and slides on use, so a phone stays signed in; renewal is written at most hourly. */
+export const SESSION_MS=30*86400_000;
+const RENEW_MS=3600_000;
+interface StoredSession {origin:string;expires:number;proof:string}
+const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
+function withSessionMutation<T>(file:string|undefined,change:()=>T):T{
+ if(!file)return change();
+ const lock=new DatabaseSync(file+'.lock');
+ try{lock.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');return change();}
+ finally{lock.close();}
+}
+/**
+ * Owner sessions, kept in the user-private credential directory as hashes of their secrets, so they survive a
+ * dashboard restart or an activation. `crucible dashboard --revoke` deletes the file: every device is signed out.
+ */
+export class DashboardSessions {
+ private readonly used=new Map<string,number>();
+ private sessions=new Map<string,StoredSession>();
+ private stamp="";
+ private readonly key:string;
+ private readonly instance:string;
+ private readonly file:string|undefined;
+ constructor(key:string,instance:string,directory?:string){this.key=key;this.instance=instance;this.file=directory?sessionFile(directory):undefined;this.load();}
+ private mutate<T>(change:()=>T):T{
+  return withSessionMutation(this.file,()=>{this.stamp="";return change();});
+ }
+ private load():void{
+  if(!this.file)return;
+  let current:string;
+  try{const stat=statSync(this.file);current=stat.mtimeMs+":"+stat.size;}
+  catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;this.sessions.clear();this.stamp="";return;}
+  if(current===this.stamp)return;
+  checkCredentialPath(this.file);
+  try{
+   const value=JSON.parse(readFileSync(this.file,"utf8")) as Record<string,StoredSession>;
+   this.sessions=new Map(Object.entries(value).filter(([id,item])=>/^[a-f0-9]{64}$/.test(id)&&typeof item?.origin==="string"
+     &&Number.isFinite(item.expires)&&/^[a-f0-9]{64}$/.test(item.proof)));
+  }catch{this.sessions.clear();}
+  this.stamp=current;
+ }
+ private save(now=Date.now()):void{
+  for(const [id,session] of this.sessions)if(session.expires<=now)this.sessions.delete(id);
+  if(!this.file)return;
+  const staging=this.file+"."+randomBytes(6).toString("hex")+".tmp";
+  writeFileSync(staging,JSON.stringify(Object.fromEntries(this.sessions)),{flag:"wx",mode:0o600});
+  renameSync(staging,this.file);
+  const stat=statSync(this.file);this.stamp=stat.mtimeMs+":"+stat.size;
+ }
+ exchange(token:string,origin:string,now=Date.now()):{credential:string;proof:string}|undefined{
+  const [nonce,expiry,signature,...rest]=token.split(".");
+  const expires=Number(expiry);
+  if(!nonce||!VALID_KEY.test(nonce)||!signature||rest.length||!/^\d+$/.test(expiry??"")||expires<=now||expires>now+BOOTSTRAP_MS
+    ||!same(signature,sign(this.key,[this.instance,origin,nonce+"."+expiry])))return;
+  for(const [id,end] of this.used)if(end<=now)this.used.delete(id);
+  if(this.used.has(nonce))return;
+  this.used.set(nonce,expires);
+  return this.mutate(()=>{
+   this.load();
+   const credential=randomBytes(32).toString("base64url");
+   const proof=randomBytes(32).toString("base64url");
+   this.sessions.set(digest(credential),{origin,expires:now+SESSION_MS,proof:digest(proof)});
+   this.save(now);
+   return {credential,proof};
+  });
+ }
+ private session(request:Pick<IncomingMessage,"headers">,cookieName:string,origin:string,requireProof:boolean,now=Date.now()){
+  this.load();
+  const credential=cookieKey(request,cookieName);
+  if(!credential)return;
+  const id=digest(credential),session=this.sessions.get(id);
+  const proof=request.headers["x-hf-owner-origin"];
+  return session&&session.origin===origin&&session.expires>now
+    &&(!requireProof||typeof proof==="string"&&same(digest(proof),session.proof))
+    &&(request.headers.origin===undefined||request.headers.origin===origin)?{id,session}:undefined;
+ }
+ isOwner(request:Pick<IncomingMessage,"headers">,cookieName:string,origin:string,requireProof:boolean):boolean{
+  return !!this.session(request,cookieName,origin,requireProof);
+ }
+ /** Slides an owner session forward; returns its credential when the cookie should be set again. */
+ renew(request:Pick<IncomingMessage,"headers">,cookieName:string,origin:string,now=Date.now()):string|undefined{
+  const due=()=>{
+   const found=this.session(request,cookieName,origin,false,now);
+   return found&&found.session.expires-now<=SESSION_MS-RENEW_MS?found.session:undefined;
+  };
+  if(!due())return;
+  return this.mutate(()=>{
+   const session=due();
+   if(!session)return;
+   session.expires=now+SESSION_MS;
+   this.save(now);
+   return cookieKey(request,cookieName);
+  });
+ }
+ signOut(request:Pick<IncomingMessage,"headers">,cookieName:string,origin:string):boolean{
+  return this.mutate(()=>{
+   const found=this.session(request,cookieName,origin,true);
+   if(!found)return false;
+   this.sessions.delete(found.id);
+   this.save();
+   return true;
+  });
+ }
+}
+const sessionFile=(directory:string)=>join(directory,"sessions.json");
+/** Signs out every device of this state. */
+export function revokeSessions(directory:string):void{
+ if(!lstatSync(directory,{throwIfNoEntry:false}))return;
+ const file=sessionFile(directory);
+ withSessionMutation(file,()=>rmSync(file,{force:true}));
+}
+export const sessionCookie=(name:string,credential:string,secure:boolean,maxAge=SESSION_MS/1000)=>
+ `${name}=${credential}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure?"; Secure":""}`;
+
+/** The Tailscale identity Tailscale Serve adds for a tailnet user, trusted only from the loopback proxy on a configured origin. */
+export function tailscaleOwner(request:Pick<IncomingMessage,"headers"|"socket">,addressed:string,config:{origins:readonly string[];tailscaleUsers:readonly string[]}):boolean{
+ const login=request.headers["tailscale-user-login"];
+ return typeof login==="string"&&!!login&&config.tailscaleUsers.some(user=>user.toLowerCase()===login.toLowerCase())
+  &&config.origins.includes(addressed)&&["127.0.0.1","::1","::ffff:127.0.0.1"].includes(request.socket.remoteAddress??"")
+  &&(request.headers.origin===undefined||request.headers.origin===addressed);
+}
+
+const FORWARDED=['forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-proto','x-real-ip','tailscale-user-login'];
+/** Direct local request: a loopback peer and no proxy in between (tailscale serve adds forwarding headers). */
+export function fromLoopback(request:Pick<IncomingMessage,'headers'|'socket'>):boolean{
+ const address=request.socket.remoteAddress??'';
+ const origin=request.headers.origin;
+ return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(address)&&!FORWARDED.some(name=>request.headers[name]!==undefined)
+  && loopbackHost(request.headers.host??'') && (origin===undefined||loopbackOrigin(origin));
+}
+
+const loopbackHost=(host:string)=>/^(?:127\.0\.0\.1|localhost|hf-[a-f0-9]{16}\.localhost|\[::1\])(?::\d+)?$/i.test(host);
+function loopbackOrigin(origin:string):boolean{
+ try{const url=new URL(origin);return url.origin===origin&&loopbackHost(url.host);}catch{return false;}
+}
+
+/**
+ * `dashboard` in the global config.json: external origins the page may be served from (for example https://desk.example.com),
+ * and the Tailscale logins that sign in through Tailscale Serve without a link.
+ */
+export function parseDashboardConfig(value:unknown):{origins:string[];tailscaleUsers:string[]}{
+ if(value===undefined)return {origins:[],tailscaleUsers:[]};
+ const {origins,tailscaleUsers=[]}=(value??{}) as {origins?:unknown;tailscaleUsers?:unknown};
+ if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(key=>key!=="origins"&&key!=="tailscaleUsers")||!Array.isArray(origins))
+  throw Error("dashboard must be {\"origins\": [\"https://desk.example.com\"], \"tailscaleUsers\": [\"<login>\"]}");
+ if(!Array.isArray(tailscaleUsers)||tailscaleUsers.some(user=>typeof user!=="string"||!/^[^\s@]+@[^\s@]+$/.test(user)))
+  throw Error("dashboard.tailscaleUsers: list Tailscale logins such as owner@example.com");
+ return {origins:origins.map(origin=>{
+  let url:URL;
+  try{url=new URL(String(origin));}catch{throw Error(`dashboard.origins: ${String(origin)} is not a URL`);}
+  if(!["https:","http:"].includes(url.protocol)||url.origin!==String(origin).replace(/\/$/,""))throw Error(`dashboard.origins: use a bare origin such as https://desk.example.com, not ${String(origin)}`);
+  return url.origin;
+ }),tailscaleUsers:tailscaleUsers as string[]};
+}
+export const parseDashboardOrigins=(value:unknown):string[]=>parseDashboardConfig(value).origins;
+export function dashboardConfig(localAppData:string|undefined):{origins:string[];tailscaleUsers:string[]}{
+ if(!localAppData)return {origins:[],tailscaleUsers:[]};
+ try{return parseDashboardConfig(JSON.parse(readFileSync(globalConfigFile(localAppData),"utf8")).dashboard);}
+ catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return {origins:[],tailscaleUsers:[]};throw error;}
+}
+export const dashboardOrigins=(localAppData:string|undefined):string[]=>dashboardConfig(localAppData).origins;
+
+/** The origin a request addresses: the loopback listener, or one of the configured external origins. */
+export function requestOrigin(request:Pick<IncomingMessage,'headers'>,port:number,origins:readonly string[],localOwnerOrigin:string):string|undefined{
+ const host=request.headers.host?.toLowerCase()??'';
+ if(['127.0.0.1','localhost','[::1]'].some(name=>host===name+':'+port)||new URL(localOwnerOrigin).host===host)return 'http://'+host;
+ return origins.find(origin=>new URL(origin).host===host);
+}

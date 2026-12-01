@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {test,type TestContext} from 'node:test';
+import {githubCreateArgs,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
+import {loadProject} from '../src/project.ts';
+
+const installation=fileURLToPath(new URL('../',import.meta.url));
+
+function scratch(t:TestContext,identity=true){
+  const root=mkdtempSync(join(tmpdir(),'hf-init-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const config=join(root,'gitconfig');
+  writeFileSync(config,identity?'[user]\n\tname = Init Test\n\temail = init@example.invalid\n':'');
+  const env:NodeJS.ProcessEnv={...process.env,GIT_CONFIG_GLOBAL:config,GIT_CONFIG_NOSYSTEM:'1'};
+  for(const key of ['GIT_AUTHOR_NAME','GIT_AUTHOR_EMAIL','GIT_COMMITTER_NAME','GIT_COMMITTER_EMAIL','EMAIL'])delete env[key];
+  const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,env,encoding:'utf8',windowsHide:true}).trim();
+  return {root,env,git};
+}
+
+test('init writes the tracker inferred from the origin remote and the default intake workflow',async t=>{
+  const {root,env,git}=scratch(t);
+  const repo=join(root,'remote-tool');
+  git(root,'init','-q','-b','main','remote-tool');git(repo,'remote','add','origin','https://dev.azure.com/acme/Shop/_git/remote-tool');
+  await initRepository({directory:repo,env});
+  const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
+  assert.deepEqual(config.tracker,{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});
+  assert.deepEqual(config.intake,{workflow:'suggest'});
+  assert.deepEqual(loadProject(join(repo,'crucible.json')).tracker,config.tracker);
+});
+
+test('init turns a missing directory into a committed bootstrap repository and is idempotent',async t=>{
+  const {root,env,git}=scratch(t);
+  const repo=join(root,'my-tool');
+  const first=await initRepository({directory:repo,env});
+  assert.equal(first.changed,true);
+  assert.equal(first.bootstrap,true);
+  assert.equal(git(repo,'symbolic-ref','--short','HEAD'),'main');
+  assert.equal(git(repo,'rev-list','--count','HEAD'),'1');
+  assert.equal(git(repo,'log','-1','--format=%an <%ae>'),'Init Test <init@example.invalid>');
+  assert.deepEqual(git(repo,'ls-tree','--name-only','HEAD').split('\n').sort(),['AGENTS.md','crucible.json']);
+  const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
+  assert.deepEqual(config,{id:'my-tool',repo:'.',target:'main',checks:[],bootstrap:true,intake:{workflow:'suggest'}},'No remote: tickets stay local, so no tracker key');
+  const project=loadProject(join(repo,'crucible.json'));
+  assert.equal(project.bootstrap,true);
+  assert.deepEqual(project.checks,[]);
+  const agents=readFileSync(join(repo,'AGENTS.md'),'utf8').trim().split('\n');
+  assert.ok(agents.length>=5&&agents.length<=10,agents.join('\n'));
+  assert.equal(git(repo,'status','--porcelain'),'');
+
+  const head=git(repo,'rev-parse','HEAD');
+  const second=await initRepository({directory:repo,env});
+  assert.equal(second.changed,false);
+  assert.match(second.messages.join('\n'),/already initialized.*--force/i);
+  assert.equal(git(repo,'rev-parse','HEAD'),head);
+
+  const forced=await initRepository({directory:repo,env,force:true,id:'renamed',checks:['tests=python -m unittest discover -v']});
+  assert.equal(forced.changed,true);
+  assert.equal(forced.bootstrap,false);
+  assert.equal(git(repo,'rev-list','--count','HEAD'),'2');
+  assert.equal(loadProject(join(repo,'crucible.json')).id,'renamed');
+  assert.equal(readFileSync(join(repo,'AGENTS.md'),'utf8'),agents.join('\n')+'\n','an existing AGENTS.md is kept');
+});
+
+test('init keeps a herdr-factory.json from before the rename and --force rewrites it as crucible.json',async t=>{
+  const {root,env,git}=scratch(t);
+  const repo=join(root,'old-tool');
+  git(root,'init','-q','-b','main','old-tool');
+  writeFileSync(join(repo,'herdr-factory.json'),JSON.stringify({id:'old-tool',repo:'.',target:'main',checks:[],bootstrap:true}));
+  git(repo,'add','-A');git(repo,'commit','-qm','old config');
+  const kept=await initRepository({directory:repo,env});
+  assert.equal(kept.changed,false);
+  assert.equal(kept.file,join(repo,'herdr-factory.json'));
+  assert.match(kept.messages.join('\n'),/--force to rewrite it as crucible\.json/);
+  await initRepository({directory:repo,env,force:true,checks:['tests=python -m unittest']});
+  assert.equal(existsSync(join(repo,'herdr-factory.json')),false);
+  assert.deepEqual(git(repo,'ls-tree','--name-only','HEAD').split('\n').sort(),['AGENTS.md','crucible.json']);
+  assert.equal(git(repo,'status','--porcelain'),'');
+});
+
+test('init infers checks for an existing repository and adds one commit without touching its history',async t=>{
+  const {root,env,git}=scratch(t);
+  const repo=join(root,'service');mkdirSync(repo);
+  git(repo,'init','-q','-b','trunk');
+  writeFileSync(join(repo,'package.json'),JSON.stringify({name:'service',scripts:{build:'tsc',test:'node --test'}}));
+  writeFileSync(join(repo,'AGENTS.md'),'# Own instructions\n');
+  git(repo,'add','-A');git(repo,'commit','-qm','existing work');
+  const original=git(repo,'rev-parse','HEAD');
+  const result=await initRepository({directory:repo,env,backend:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'}});
+  assert.equal(result.bootstrap,false);
+  const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
+  assert.equal(config.target,'trunk');
+  assert.deepEqual(config.checks.map((check:{name:string;executable:string;args:string[]})=>[check.name,check.executable,check.args]),
+    [['npm run build','npm',['run','build']],['npm run test','npm',['run','test']]]);
+  assert.deepEqual(config.backend,{default:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'}});
+  assert.equal(readFileSync(join(repo,'AGENTS.md'),'utf8'),'# Own instructions\n');
+  assert.equal(git(repo,'rev-parse','HEAD~1'),original);
+  assert.deepEqual(git(repo,'diff','--name-only','HEAD~1','HEAD').split('\n'),['crucible.json']);
+});
+
+test('explicit checks win and accept quoted command lines',()=>{
+  assert.deepEqual(parseCheckOption('tests=python -m unittest discover -v'),
+    {name:'tests',executable:'python',args:['-m','unittest','discover','-v']});
+  assert.deepEqual(parseCheckOption('lint="C:\\Program Files\\Tool\\lint.exe" --flag "a b" ""'),
+    {name:'lint',executable:'C:\\Program Files\\Tool\\lint.exe',args:['--flag','a b','']});
+  assert.throws(()=>parseCheckOption('python -m unittest'),/name=command/);
+  assert.throws(()=>parseCheckOption('tests='),/name=command/);
+});
+
+test('init asks for commands when a non-empty repository has no recognizable checks',async t=>{
+  const {root,env}=scratch(t);
+  const repo=join(root,'data');mkdirSync(repo);writeFileSync(join(repo,'notes.txt'),'hello\n');
+  await assert.rejects(initRepository({directory:repo,env}),/--check/);
+  assert.equal(existsSync(join(repo,'crucible.json')),false);
+});
+
+test('init without a git identity fails with the two git config commands and writes nothing',async t=>{
+  const {root,env}=scratch(t,false);
+  const repo=join(root,'anonymous');
+  await assert.rejects(initRepository({directory:repo,env}),error=>{
+    assert.equal((error as Error).message,missingIdentity);
+    return true;
+  });
+  assert.match(missingIdentity,/git config --global user\.name ".+" .*git config --global user\.email ".+"/);
+  assert.equal(existsSync(repo),false);
+});
+
+test('init refuses the Factory repository and subdirectories of another repository',async t=>{
+  const {root,env,git}=scratch(t);
+  await assert.rejects(initRepository({directory:installation,env}),/does not develop itself/);
+  const outer=join(root,'outer');mkdirSync(join(outer,'inner'),{recursive:true});git(outer,'init','-q','-b','main');
+  await assert.rejects(initRepository({directory:join(outer,'inner'),env}),/inside the Git repository/);
+});
+
+test('init rejects an invalid backend before writing anything',async t=>{
+  const {root,env}=scratch(t);
+  const repo=join(root,'bad-backend');
+  await assert.rejects(initRepository({directory:repo,env,backend:{cli:'emacs'}}),/cli must be/);
+  assert.equal(existsSync(join(repo,'crucible.json')),false);
+});
+
+test('GitHub creation is private by default and names the repository after the project',()=>{
+  assert.deepEqual(githubCreateArgs('my-tool',{}),['repo','create','my-tool','--private','--source','.','--remote','origin','--push']);
+  assert.deepEqual(githubCreateArgs('my-tool',{repository:'acme/tool',visibility:'public'}),
+    ['repo','create','acme/tool','--public','--source','.','--remote','origin','--push']);
+});
+
+test('init arguments: directory, repeated checks, backend and GitHub options',()=>{
+  assert.deepEqual(parseInitArguments(['proj','--check','a=x y','--check','b=z','--backend-cli','claude','--model','m','--reasoning','medium','--github','--public','--force']),
+    {directory:'proj',checks:['a=x y','b=z'],backend:{cli:'claude',model:'m',reasoning:'medium'},github:{visibility:'public'},force:true});
+  assert.deepEqual(parseInitArguments(['--github','acme/tool']),{directory:'.',github:{repository:'acme/tool'}});
+  assert.throws(()=>parseInitArguments(['--private']),/only with --github/);
+  assert.throws(()=>parseInitArguments(['--model']),/needs a value/);
+});

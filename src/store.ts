@@ -1,0 +1,1342 @@
+import { createHash, randomUUID } from 'node:crypto';
+export const RUNNER_PROTOCOL=81;
+export const TEMPORAL_WORKER_PROTOCOL=98;
+import { DatabaseSync } from 'node:sqlite';
+import type { Workspace } from './git.ts';
+import type { Invocation, Handle, VerificationTiming } from './herdr.ts';
+import { processIdentity } from './process-identity.ts';
+import {nativeLaunchFingerprint} from './native-launch-environment.ts';
+import {inspectWorkerJob} from './windows-job.ts';
+import {sameBackendSelection} from './backend-config.ts';
+import type { Project } from './project.ts';
+import type {CopilotRole} from './copilot-session.ts';
+import type {ModelChoice} from './native-model.ts';
+import type {BackendBinding} from './backend-config.ts';
+import type { IssueRequest, IssueSource } from './issues.ts';
+import { validatePlan,isInformationalReply } from './planning.ts';
+import { goalReview, type GoalReview } from './goal-review.ts';
+import { RepositoryOwnership } from './repository-ownership.ts';
+import type {InstructionSnapshot} from './engineering-skills.ts';
+import {verifiedResult,type AssignmentResult,type AssignmentWait} from './assignment-result.ts';
+import {validateAssignments,type AssignmentOrigin} from './assignments.ts';
+import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './native-goal-clear.ts';
+import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts';
+
+export interface Brief {
+  effect?:'change'|'result';
+  project: string;
+  outcome: string;
+  acceptance: string[];
+  dependencies: string[];
+  /** Indexes of recorded architecture invariants this outcome explicitly changes (and records). */
+  changesDecision?: number[];
+  context?: string;
+  sources?: IssueSource[];
+}
+
+export interface NativeInput {
+  clarification?:{request:string;toolCall:string;question:string;replyTo:string};
+  planningCorrection?:{refusals:string[];returned?:true};
+  id: string; prompt: string; kind: 'bootstrap' | 'delegate' | 'control' | 'message'; completed?: boolean;
+  source?: 'hook' | 'journal' | 'retained'; recorded?: boolean; event?: string; newGoal?: boolean; newGoalConsumed?: true; human?:true;
+  intentRevisions: Record<string, number>;
+}
+export interface NativeFrontend {
+  codexTemporalReports?: Record<string,string>;
+  codexReports?:{seen:Record<string,string>;lastAccepted?:string;pending?:{id:string;session:string;owner:string;intake:string;
+    signatures:Record<string,string>;messages:string[];journal?:string;rollout?:import('./codex-goal-input.ts').CodexGoalCursor;status:'prepared'|'uncertain'}};
+  previousGoal?: string;
+  temporalControl?: {input:string;kind:'pause'|'resume'|'cancel'|'amend';expectedRevision?:number;outcome?:string;instruction?:string};
+  workflowReports?:{seen:Record<string,string>;pending?:{
+    id:string;intake:string;session:string;owner:string;prompt:string;signatures:Record<string,string>;
+    workerJobs?:string[];previousSignatures?:Record<string,string>;workerHeads?:Record<string,string>;
+    status:'prepared'|'accepted'|'processed'|'aborted'|'uncertain'|'superseded';message?:string;active?:boolean;answered?:boolean;finalTurn?:string;error?:string;
+  }};
+  backend?:BackendBinding;
+  backendCommand?:import('./cli-runtime.ts').CliCommand;
+  codexSession?:{id:string;path:string};
+  codexGoalJournal?:import('./codex-goal-input.ts').CodexGoalCursor;
+  codexGoalPaused?:boolean;
+  codexJournal?:{intake:string;session:string;owner:string;baseCursor?:string};
+  suppliedInstructions?:InstructionSnapshot;
+  loadedInstructions?:{revision?:string;session:string;owner:string;event:string;observed:NativeEventOrder;turn?:string;transport?:'developerInstructions'|'additionalContext'|'factoryInjection';
+    source?:{path:string;offset:number;proofOffset:number;turn:string;sha256:string;checkpoint?:string;acknowledgedAfter?:number}};
+  delegations?: NativeDelegation[];
+  skills?: NativeSkillUse[];
+  pendingSkillReads?: NativeSkillRead[];
+  session: string;
+  discussionOnly?: boolean;
+  workerViews?: Record<string,string>;
+  active?: boolean;
+  journalCursor?: string;
+  owner?: { pid: number; identity: string; token: string; space?: string; terminal?: string; waiting?: boolean; childPid?: number; childIdentity?: string;job?:string;
+    helper?: {id:string;agent?:string};retiring?:boolean;origin?:string;inputReady?:boolean };
+  input?: NativeInput;
+  response?: { input: string; result: Record<string, unknown> };
+  receipt?: { input: string; error?: string };
+}
+function continuedWorkflowReports(reports:NativeFrontend['workflowReports']):NativeFrontend['workflowReports']{
+  if(!reports)return;
+  const seen={...reports.seen},pending=reports.pending;
+  if(pending&&!['processed','aborted','superseded'].includes(pending.status))for(const [key,signature] of Object.entries(pending.signatures)){
+    if(seen[key]!==signature)continue;
+    const previous=pending.previousSignatures?.[key];
+    if(previous===undefined)delete seen[key];else seen[key]=previous;
+  }
+  return {seen};
+}
+
+export interface NativeDelegation {
+  id:string;
+  owner:string;
+  kind?:'task'|'message';
+  toolCallId?:string;
+  agent?:string;
+  parent?:string;
+  name?:string;
+  description?:string;
+  prompt?:string;
+  status:'requested'|'running'|'completed'|'failed';
+  result?:string;
+  receipt?:string;
+  error?:string;
+  lifecycle?:NativeEventOrder;
+  resultEvent?:NativeEventOrder;
+  startedAt?:string;
+  operations?:NativeOperation[];
+}
+export interface NativeOperation {id:string;tool:string;description?:string;status:'running'|'returned'|'failed';progress?:string;error?:string;observed:NativeEventOrder}
+export interface NativeEventOrder {id?:string;timestamp?:string;sameTick?:string[]}
+export interface NativeSkillUse {name:string;path:string;description?:string;owner:string;agent?:string;observed:NativeEventOrder;
+  instructionRevision?:string;read?:{toolCallId:string;sha256:string;started:NativeEventOrder}}
+export interface NativeSkillRead {name:string;path:string;description?:string;owner:string;agent?:string;toolCallId:string;
+  sha256:string;instructionRevision?:string;started:NativeEventOrder;transport?:'factoryResource'}
+export interface TemporalAdmission {
+  workflowType?: 'invocationProof'|'goalWorkflow'|'intakeTurnWorkflow';
+  routeAttempt?: string;
+  revision: number;
+  address?: string;
+  namespace: string;
+  taskQueue: string;
+  fingerprint: string;
+  workflowId: string;
+  runId?: string;
+  startIssued?: boolean;
+}
+
+export interface Intake {
+  automaticRecovery?: { intake:string; sourceFingerprint:string; workflowId:string; runId:string; outcome:string; revision:string; blocked?:string };
+  temporalAdmission?: TemporalAdmission;
+  temporalGoalManifest?: {revision:number;path:string;sha256:string;routeAttempt:string};
+  temporalProject?: Project;
+  projectConfigFile?: string;
+  temporalForeground?: string;
+  /** The owner discarded this draft or dismissed this finished goal on the dashboard. */
+  dashboardDismissedAt?: string;
+  temporalBackend?: import('./backend-config.ts').BackendSelection | null;
+  temporalTurn?: TemporalAdmission;
+  temporalTurnHistory?: TemporalAdmission[];
+  temporalTurnInvocation?: Invocation;
+  temporalTurnIssue?: IssueRequest;
+  cleared?:{previous:string;input:string;historyThrough:number};
+  instructions?:InstructionSnapshot;
+  native?: NativeFrontend;
+  id: string;
+  project: string;
+  revision: number;
+  messages: { role: 'user' | 'assistant'; content: string }[];
+  notes: string;
+  sources?: IssueSource[];
+  brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[] };
+  plan?: PlannedOutcome[];
+  jobs?: string[];
+  glassboxFollowups?:{review:string;revision:number;job:string}[];
+  previousJobs?: string[];
+  pending: boolean;
+  ready: boolean;
+  /** The settled brief may start without a further human instruction. */
+  start?: boolean;
+  snapshotAt?: string;
+  invocation?: { spec: Invocation; handle?: Handle; jobRevision?: number; jobRevisions?: Record<string, number>; issue?: IssueRequest; slotJob?: string;
+    intentRevisions?: Record<string,number>; notes?: string; input?: string };
+  retryAfter?: number;
+  lastError?: string;
+  job?: string;
+  delegatedRevision?: number;
+  intentRevision?: number;
+  intentRevisions?: Record<string, number>;
+  coordination?: { job: string; reason: string; evidence: string[]; invocation: string; directory: string; intentRevisions?: Record<string,number> };
+}
+
+export interface PlannedOutcome {
+  effect?:Brief['effect'];
+  key: string;
+  outcome: string;
+  acceptance: string[];
+  covers: number[];
+  dependencies: string[];
+  /** Indices of acceptance criteria the plan validator tagged as factory obligations; only these show as done at delivery. */
+  factoryObligations?: number[];
+  ticket?: TicketSpec;
+  documents?: AgreedDocument[];
+  changesDecision?: number[];
+  /** Why each dependency exists, by key: it needs that ticket's code or edits the same files. */
+  dependencyReasons?: Record<string,string>;
+  /** Each external input the ticket parses or validates: its accepted form and what happens to everything else. */
+  inputs?: InputForm[];
+  /** Separable slices with disjoint files that the lead Developer delegates as contributions in parallel and integrates. */
+  team?: TeamSlice[];
+}
+export interface InputForm {input:string;accepted:string;otherwise:string}
+export interface TeamSlice {key:string;files:string[];acceptance:string[]}
+/** A document agreed at intake (ARCHITECTURE.md, an ADR): the factory commits it verbatim as the first commit of the outcome's candidate. */
+export interface AgreedDocument { path: string; content: string }
+/** Ticket text written by the Orchestrator, or `ref` to an existing issue/work item. */
+export interface TicketSpec { title?: string; body?: string; ref?: string }
+
+export type ControlRequest = { kind: 'pause' | 'resume' | 'cancel' }
+  | { kind: 'amend'; outcome: string; acceptance: string[]; execution?: 'pause' | 'resume'; dependencies?: string[] };
+export interface JobControl { job: string; control: ControlRequest }
+export interface ConversationResponse { message: string; notes: string; action?: ControlRequest; actions?: JobControl[] }
+export interface GoalStatus {
+  phase: 'Intake' | 'Unfinished' | 'Delivered' | 'Completed';
+  delivered: number;
+  completed:number;
+  total: number;
+  results?:{job:string;report:AssignmentResult;verification:NonNullable<Job['verification']>}[];
+  delivery?: { candidate: string; job: string; invocation: string; directory: string; evidence: string[]; fingerprint?: string };
+}
+export interface Selection { active?: string; requested?: string; revision: number;
+ backend?:import('./backend-config.ts').BackendSelection;requestedBackend?:import('./backend-config.ts').BackendSelection }
+export interface Waiting extends AssignmentWait {
+  factoryHook?:{toolCallId:string;checks?:number};
+  candidateReview?: { candidate: string; base: string; policyHash: string; briefRevision: number; generation: number };
+  verifierBriefRevision?:number;
+  checkDeadline?:{index:number;timeoutMs:number;executable:string;args:string[];checkEnvironment?:string;checkInputs?:string};
+  checkFixture?:{index:number;candidate:string;base:string;policyHash:string;briefRevision:number};
+  checkLifecycle?: 'owned-processes';
+  invocation: string;
+  directory: string;
+  attempts?: number;
+}
+export interface Diagnosis { cause: string; changedApproach: string; evidence: string[] }
+
+interface CandidateRejection {
+  candidate:string;base:string;policyHash:string;briefRevision:number;evidence:string;findings:string[];
+}
+
+export interface Job extends Brief {
+  rejectedSourceReview?: CandidateRejection;
+  rejectedCandidate?: CandidateRejection & {checkEnvironment?:string;
+    checkIndex?:number;checkInputs?:string;checkInvocation?:string;reviewFeedbackSignature?:string;
+    lifecycleRetry?:'admitted'|'awaiting-live'|'observed-live';checkFailure?:string };
+  assignment?:AssignmentOrigin;
+  contributions?:string[];
+  pausedBy?:string;
+  artifactDirectory?:string;
+  result?:AssignmentResult;
+  instructions?:InstructionSnapshot;
+  coordinationRequest?: NonNullable<Intake['coordination']>;
+  supersedes?: string;
+  /** The agreed documents the factory committed before the Developer started. */
+  seededDocuments?: { commit: string; paths: string[] };
+  goalReview?: GoalReview;
+  goal?: { intake: string; key: string; outcome: string; acceptance: string[]; covers: number[] };
+  id: string;
+  phase: string;
+  revision: number;
+  generation: number;
+  workspace?: Workspace;
+  candidate?: string;
+  checkIndex?: number;
+  verificationPolicy?: string;
+  invocation?: { kind: 'developer' | 'verifier' | 'check'; spec: Invocation; handle?: Handle; goalReview?: GoalReview;feedbackSignature?:string;reviewFeedbackSignature?:string };
+  production?: boolean;
+  mergeReview?:MergeReviewRequest;
+  mergePreservation?:MergePreservation;
+  waitingFor?: 'requirements' | 'external' | 'contributions';
+  waiting?: Waiting;
+  evidence?: { invocation: string; directory: string; candidate: string; base: string; check: string;
+    policyHash?: string; environment?:string; elapsedMs?:number; stage?: 'candidate' | 'integration'; checkIndex?: number; timing?: VerificationTiming;
+    command?: { executable: string; args: string[]; cwd: string; timeoutMs?: number } }[];
+  feedback?: string[];
+  developerFeedbackSignature?:string;
+  glassboxFeedback?:string[];
+  developerGlassboxFeedbackSignature?:string;
+  glassboxFeedbackRefs?:{review:string;revision:number}[];
+  feedbackEvidence?: string[];
+  development?: { candidate: string; invocation: string; directory: string; summary: string; evidence: string[]; assumptions: string[]; briefRevision?: number; diagnosis?: Diagnosis }[];
+  recovery?: { attempts: number; lastEvent: string };
+  reviewFailures?: number;
+  measurementFailures?: number;
+  deliveredCommit?: string;
+  satisfaction?: { target: string; briefRevision: number; policyHash: string };
+  verification?: { candidate: string; base: string; invocation: string; directory: string; evidence: string[]; policyHash?: string; briefRevision?: number;
+    resultFingerprint?:string;
+    goal?: { intake: string; fingerprint: string; evidence: string[] };
+    merge?:MergePreservation };
+  retryAfter?: number;
+  control?: ControlRequest;
+  controlRevision?: number;
+  observationFailures?: number;
+  lastError?: string;
+  suspended?: boolean;
+  briefRevision?: number;
+}
+
+export interface TemporalWorkerBinding {
+  address: string;
+  namespace: string;
+  taskQueue: string;
+  identity: string;
+}
+
+export class FactoryStore {
+  private readonly database: DatabaseSync;
+  private readonly repositories: RepositoryOwnership;
+
+  constructor(filename: string, {readOnly=false} = {}) {
+    this.database = new DatabaseSync(filename,{readOnly});
+    this.repositories = new RepositoryOwnership(filename);
+    if(readOnly)return;
+    this.database.exec(`
+      PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=FULL;
+      PRAGMA foreign_keys=ON;
+      PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, document TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS intakes (id TEXT PRIMARY KEY, document TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS runner_lock (id INTEGER PRIMARY KEY CHECK(id = 1), owner TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, document TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS tickets (intake TEXT NOT NULL, outcome TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (intake, outcome));
+      INSERT OR IGNORE INTO selection VALUES (1, '{"revision":0}');
+      CREATE TABLE IF NOT EXISTS events (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT NOT NULL REFERENCES jobs(id),
+        type TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+      );
+    `);
+    const columns = this.database.prepare('PRAGMA table_info(events)').all();
+    if (!columns.some(column => column.name === 'details')) {
+      this.database.exec("ALTER TABLE events ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
+    }
+  }
+
+  claimRunner(temporal?: TemporalWorkerBinding, installation?: string): () => void {
+    const owner = { pid: process.pid, identity: processIdentity(process.pid), token: randomUUID(),
+      protocol: temporal ? TEMPORAL_WORKER_PROTOCOL : RUNNER_PROTOCOL, nativeEnvironment:nativeLaunchFingerprint(),
+      ...(temporal ? { temporal } : {}), ...(installation ? { installation } : {}) };
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.database.prepare('SELECT owner FROM runner_lock WHERE id = 1').get();
+      if (row) {
+        const previous = JSON.parse(String(row.owner));
+        if (processIdentity(previous.pid) === previous.identity) throw new Error('A factory runner is already running');
+      }
+      this.database.prepare('INSERT OR REPLACE INTO runner_lock VALUES (1, ?)').run(JSON.stringify(owner));
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+    return () => {
+      this.database.prepare('DELETE FROM runner_lock WHERE id = 1 AND owner = ?').run(JSON.stringify(owner));
+    };
+  }
+
+  runnerIsAlive(): boolean {
+    const row = this.database.prepare('SELECT owner FROM runner_lock WHERE id = 1').get();
+    if (!row) return false;
+    const owner = JSON.parse(String(row.owner));
+    return processIdentity(owner.pid) === owner.identity;
+  }
+
+  runnerOwner(): { pid: number; identity: string; protocol?: number;nativeEnvironment?:string;temporal?:TemporalWorkerBinding;installation?:string } | undefined {
+    const row=this.database.prepare('SELECT owner FROM runner_lock WHERE id=1').get();
+    return row?JSON.parse(String(row.owner)):undefined;
+  }
+
+  private legacyAdmission() {
+    const reservations = new Map<string, DatabaseSync | undefined>();
+    return {
+      insert: (job: Job): void => {
+        const row = this.database.prepare('SELECT document FROM projects WHERE id=?').get(job.project);
+        if (row) {
+          const { repo } = JSON.parse(String(row.document)) as Project;
+          if (!reservations.has(repo)) reservations.set(repo, this.repositories.reserveLegacyAdmission(repo));
+        }
+        this.database.prepare('INSERT INTO jobs VALUES (?, ?)').run(job.id, JSON.stringify(job));
+      },
+      [Symbol.dispose]: (): void => {
+        for (const reservation of reservations.values()) reservation?.close();
+      },
+    };
+  }
+
+  accept(brief: Brief): Job {
+    const job: Job = { ...brief, id: randomUUID(), phase: 'Queued', revision: 0, generation: 1, briefRevision: 1 };
+    using admission = this.legacyAdmission();
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      admission.insert(job);
+      this.database.prepare('INSERT INTO events (job_id, type, recorded_at) VALUES (?, ?, ?)')
+        .run(job.id, 'accepted', new Date().toISOString());
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+    return job;
+  }
+
+  queueGlassboxFeedback(intakeId:string,jobId:string,review:string,revision:number,feedback:string[]):{job:Job;queued:boolean;reason?:string}{
+    if(!feedback.length||feedback.some(item=>typeof item!=='string'||!item.trim())||!review||!Number.isSafeInteger(revision)||revision<1)
+      throw Error('Glassbox feedback needs a review revision and concrete comments');
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const intake=this.intake(intakeId),job=this.get(jobId);
+      if(intake.project!==job.project||!this.conversationAssignments(intake).some(item=>item.id===job.id))throw Error('Glassbox feedback target is outside the current conversation');
+      if(intake.native?.discussionOnly||intake.native?.codexGoalPaused){
+        this.database.exec('COMMIT');return {job,queued:false,reason:intake.native.discussionOnly
+          ?'The originating conversation is discussion-only; feedback is retained until the human asks to proceed.'
+          :'The originating Orchestrator goal is paused; feedback is retained until it resumes.'};
+      }
+      if(job.control||['Paused','Cancelled'].includes(job.phase)){
+        this.database.exec('COMMIT');return {job,queued:false,reason:`The ${job.phase.toLowerCase()} assignment remains unchanged; feedback is retained until the human resumes it.`};
+      }
+      if(job.effect==='result')throw Error('Glassbox code fixes cannot be routed into a result-only assignment');
+      const ref={review,revision},refs=job.glassboxFeedbackRefs??[];
+      const duplicate=refs.some(item=>item.review===review&&item.revision===revision);
+      const appended=duplicate?job.feedback??[]:[...(job.feedback??[]),...feedback];
+      const glassboxFeedback=duplicate?job.glassboxFeedback??[]:[...(job.glassboxFeedback??[]),...feedback];
+      const deferred=!!job.invocation||job.phase==='Waiting'&&['external','contributions','requirements'].includes(job.waitingFor??'');
+      const reopen=!deferred&&job.phase!=='Working';
+      const base=job.workspace&&job.deliveredCommit?{...job.workspace,base:job.deliveredCommit}:job.workspace;
+      const next:Job={...job,revision:job.revision+1,feedback:appended,glassboxFeedback,
+        glassboxFeedbackRefs:duplicate?refs:[...refs,ref],
+        ...(reopen?{phase:'Working',generation:job.generation+1,candidate:undefined,
+          verification:undefined,evidence:[],checkIndex:0,waiting:undefined,waitingFor:undefined,retryAfter:undefined,...(base?{workspace:base}:{})}:{}),
+      };
+      this.database.prepare('UPDATE jobs SET document=? WHERE id=?').run(JSON.stringify(next),jobId);
+      this.database.prepare('INSERT INTO events (job_id,type,recorded_at,details) VALUES (?,?,?,?)')
+        .run(jobId,'glassbox-feedback-queued',new Date().toISOString(),JSON.stringify({review,revision,comments:feedback.length,deferred}));
+      this.database.exec('COMMIT');return {job:next,queued:true,...(deferred?{reason:'Feedback is queued behind the current owned operation or waiting boundary.'}:{})};
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  createGlassboxFollowup(project:string,originIntake:string,review:string,revision:number,acceptance:string[],context:string,feedback:string[]):
+    {job:Job;held:false}|{held:true;reason:string}{
+    if(!acceptance.length||!feedback.length||!review||!Number.isSafeInteger(revision)||revision<1)throw Error('Glassbox follow-up needs scoped acceptance and feedback');
+    const intakeId=randomUUID(),outcome=`Address submitted Glassbox review feedback ${review} revision ${revision}`;
+    const jobId=randomUUID(),job:Job={id:jobId,project,effect:'change',outcome,acceptance,dependencies:[],context,phase:'Queued',revision:0,generation:1,
+      briefRevision:1,feedback,glassboxFeedbackRefs:[{review,revision}],goal:{intake:intakeId,key:`glassbox-${review}-${revision}`,
+       outcome,acceptance,covers:acceptance.map((_,index)=>index)}};
+    const intake:Intake={id:intakeId,project,revision:0,messages:[{role:'user',content:`Process explicitly submitted Glassbox review ${review} revision ${revision}.`}],
+      notes:context,brief:{outcome,acceptance,dependencies:[]},plan:[{key:job.goal!.key,outcome,acceptance,covers:acceptance.map((_,index)=>index),dependencies:[]}],
+      job:jobId,jobs:[jobId],delegatedRevision:0,pending:false,ready:false};
+    using admission = this.legacyAdmission();
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const origin=this.intake(originIntake);if(origin.project!==project)throw Error('Glassbox origin conversation belongs to another project');
+      const controlled=this.conversationAssignments(origin).find(item=>item.control?.kind==='pause'||item.control?.kind==='cancel'
+        ||['Paused','Cancelled'].includes(item.phase));
+      if(origin.native?.discussionOnly||origin.native?.codexGoalPaused||controlled){
+        this.database.exec('COMMIT');return {held:true,reason:origin.native?.discussionOnly?'The originating conversation is discussion-only; retain submitted feedback until the human asks to proceed.'
+          :origin.native?.codexGoalPaused?'The originating Orchestrator goal is paused; retain submitted feedback until it resumes.'
+          :`The originating ${controlled!.phase.toLowerCase()} assignment remains unchanged; retain submitted feedback until the human resumes it.`};
+      }
+      const raced=this.list(project).find(item=>item.glassboxFeedbackRefs?.some(ref=>ref.review===review&&ref.revision===revision));
+      if(raced){this.database.exec('COMMIT');return {job:raced,held:false};}
+      const link={review,revision,job:jobId};
+      const updatedOrigin={...origin,glassboxFollowups:[...(origin.glassboxFollowups??[]).filter(item=>item.review!==review||item.revision!==revision),link]};
+      admission.insert(job);
+      this.database.prepare('INSERT INTO events (job_id,type,recorded_at,details) VALUES (?,?,?,?)')
+        .run(job.id,'glassbox-feedback-accepted',new Date().toISOString(),JSON.stringify({review,revision,acceptance}));
+      this.database.prepare('INSERT INTO intakes VALUES (?,?)').run(intake.id,JSON.stringify(intake));
+      this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify(updatedOrigin),origin.id);
+      this.database.exec('COMMIT');return {job,held:false};
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend']; project?: Project; projectConfigFile?: string }): Intake {
+    if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
+    const explicit=temporal?.project;
+    if(explicit){
+      if(explicit.id!==project)throw Error('Submission project does not match its registered repository and target');
+      this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project, JSON.stringify(explicit));
+      this.assertTemporalProject(project, explicit);
+    }else this.project(project);
+    const foregrounds=temporal?.brief?this.nativeFrontends(project).filter(item=>item.native?.owner?.terminal&&!item.native.owner.retiring):[];
+    const projectConfigFile=temporal?.projectConfigFile??explicit?.configFile;
+    const intake: Intake = { id: randomUUID(), project, revision: 0, messages: [{ role: 'user', content: message }],
+      notes: '', pending: !temporal?.brief, ready: !!temporal?.brief,
+      ...(projectConfigFile?{projectConfigFile}:{}),
+      ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
+      ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}) } : {}) };
+    this.database.prepare('INSERT INTO intakes VALUES (?, ?)').run(intake.id, JSON.stringify(intake));
+    return intake;
+  }
+
+  automaticRecoverySourceHold(id:string):string|undefined {
+    const source=this.intake(id);
+    const related=[source,...this.intakes(source.project).filter(item=>item.id!==id&&
+      (item.id===source.temporalForeground||item.native?.owner&&this.temporalForegroundGoals(item).some(goal=>goal.id===id)))];
+    if(related.some(item=>item.pending||item.native?.temporalControl||item.native?.input&&item.native.input.kind!=='bootstrap'&&!item.native.input.completed))
+      return 'Retained human input or a control is pending';
+    if(related.some(item=>item.native?.discussionOnly||item.native?.codexGoalPaused))return 'Explicit foreground hold is retained';
+    if(this.temporalAdmissionControl(id).held)return 'New Temporal admission is held for this repository';
+  }
+
+  private automaticRecoverySourceFingerprint(source:Intake):string {
+    const {project,brief,plan,notes,sources,temporalProject,temporalBackend,temporalAdmission}=source;
+    // Activity, instruction and report observations advance the native intake's
+    // revision without changing its accepted goal. Controls are checked live.
+    return createHash('sha256').update(JSON.stringify({project,brief,plan,notes,sources,
+      temporalProject,temporalBackend,temporalAdmission})).digest('hex');
+  }
+
+  private assertAutomaticRecoverySource(intake:Intake):void {
+    const identity=intake.automaticRecovery;if(!identity)return;
+    if(identity.blocked)throw Error('Automatic recovery capture remains blocked: '+identity.blocked);
+    const source=this.intake(identity.intake),admission=source.temporalAdmission;
+    if(source.project!==intake.project||this.automaticRecoverySourceFingerprint(source)!==identity.sourceFingerprint||
+      admission?.workflowId!==identity.workflowId||admission.runId!==identity.runId)
+      throw Error('Automatic recovery source changed before admission');
+    const held=this.automaticRecoverySourceHold(source.id);if(held)throw Error(held);
+  }
+
+  private assertTemporalProject(id: string, supplied: Project): void {
+    const registered = this.project(id);
+    if (supplied.id !== id || supplied.repo !== registered.repo || supplied.target !== registered.target) {
+      throw new Error('Submission project does not match its registered repository and target');
+    }
+  }
+
+  createNativeIntake(project: string, native: NativeFrontend): Intake {
+    const projectConfigFile=this.project(project).configFile;
+    const intake: Intake = { id: randomUUID(), project, revision: 0, messages: [], notes: '', pending: false, ready: false, native,
+      ...(projectConfigFile?{projectConfigFile}:{}) };
+    this.database.prepare('INSERT INTO intakes VALUES (?, ?)').run(intake.id, JSON.stringify(intake));
+    return intake;
+  }
+
+  reserveNativeIntake(project:string,native:NativeFrontend,previous?:Pick<Intake,'id'|'revision'>,
+    expected?:{backend:import('./backend-config.ts').BackendSelection;revision:number}):Intake{
+    if(!native.owner||typeof native.owner.identity!=='string'||!native.owner.identity
+      ||processIdentity(native.owner.pid)!==native.owner.identity)throw Error('Native foreground owner identity is unavailable');
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const selection=this.selection();
+      if(expected&&(selection.requested||selection.active!==project||selection.revision!==expected.revision||!sameBackendSelection(selection.backend,expected.backend)))
+        throw Error('A newer startup superseded the native foreground selection');
+      if(!expected&&(selection.backend?.configuration||selection.requestedBackend?.configuration))throw Error('The native foreground requires its configured startup selection');
+      if(this.intakes(project).some(intake=>intake.native?.owner?.retiring)||this.nativeFrontends(project).length)
+        throw Error('An existing native foreground owner must finish handover first');
+      let reserved:Intake;
+      if(previous){
+        const current=this.intake(previous.id);
+        if(current.project!==project)throw Error('Conversation belongs to another project');
+        if(current.revision!==previous.revision)throw Error('Stale intake revision');
+        this.assertRetainedAssignmentRoute(current);
+        const projectConfigFile=current.projectConfigFile??(!current.temporalAdmission?this.project(project).configFile:undefined);
+        reserved={...current,native,revision:current.revision+1,...(projectConfigFile?{projectConfigFile}:{})};
+        this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify(reserved),reserved.id);
+      }else reserved=this.createNativeIntake(project,native);
+      this.database.exec('COMMIT');return reserved;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  nativeFrontends(project: string): Intake[] {
+    return this.intakes(project).filter(item => item.native?.owner
+      && (processIdentity(item.native.owner.pid) === item.native.owner.identity
+        || (item.native.owner.childPid!==undefined&&typeof item.native.owner.childIdentity==='string'&&processIdentity(item.native.owner.childPid)===item.native.owner.childIdentity)
+        || (item.native.owner.job!==undefined&&inspectWorkerJob(item.native.owner.job)>0)));
+  }
+
+  temporalForegroundGoals(foreground: Intake): Intake[] {
+    const intakes=this.intakes(foreground.project), byId=new Map(intakes.map(item=>[item.id,item]));
+    const lineage=new Set([foreground.id]);
+    for(let previous=foreground.native?.previousGoal;previous&&!lineage.has(previous);previous=byId.get(previous)?.native?.previousGoal){
+      if(!byId.has(previous))break;
+      lineage.add(previous);
+    }
+    for(const item of intakes)
+      if(foreground.native&&item.native?.session===foreground.native.session&&!item.native.owner)lineage.add(item.id);
+    return intakes.filter(item=>item.temporalAdmission?.workflowType==='goalWorkflow'&&item.temporalAdmission.runId&&
+      (lineage.has(item.id)||item.temporalForeground&&lineage.has(item.temporalForeground)));
+  }
+
+  temporalWorkerForeground(id: string): Intake | undefined {
+    const source=this.intake(id);
+    const foregrounds=this.nativeFrontends(source.project).filter(item=>item.native?.owner?.terminal&&
+      !item.native.owner.retiring&&!item.native.owner.waiting);
+    const routed=foregrounds.filter(item=>item.id===id||this.temporalForegroundGoals(item).some(goal=>goal.id===id));
+    if(routed.length===1)return routed[0];
+    if(source.native||source.temporalForeground||!source.temporalAdmission?.runId||foregrounds.length!==1)return;
+    const foreground=foregrounds[0]!;
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const current=this.intake(id),owner=this.intake(foreground.id).native?.owner;
+      const eligible=!current.native&&!current.temporalForeground&&current.temporalAdmission?.runId===source.temporalAdmission.runId&&
+        owner?.token===foreground.native!.owner!.token&&!owner.retiring&&!owner.waiting;
+      if(eligible)this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(
+        JSON.stringify({...current,temporalForeground:foreground.id}),id);
+      this.database.exec('COMMIT');
+      if(eligible)return foreground;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  nativeModelSlots(project:string):number {
+    return this.nativeFrontends(project).reduce((count,item)=>count+1+Number(!!item.native!.owner!.helper)
+      +(item.native!.delegations??[]).filter(task=>task.owner===item.native!.owner!.token&&task.kind!=='message'&&['requested','running'].includes(task.status)).length,0);
+  }
+
+  clearNativeGoal(id:string,revision:number,temporal?:{workflowId:string;runId:string}):Intake{
+    return this.newNativeGoal(id,revision,{clear:true,temporal});
+  }
+
+  newNativeGoal(id: string, revision: number, options: {
+    session?: string; clear?: boolean; temporal?: {workflowId:string;runId:string}; requestMessage?: number;
+  } = {}): Intake {
+    const {session,clear,temporal,requestMessage} = options;
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const current=this.intake(id);
+      if(current.revision!==revision||!current.native?.owner||!current.native.input)throw new Error('Native context changed');
+      if(clear&&(!clearGoalRequested(current)||current.invocation||current.coordination||current.native.response||this.conversationAssignments(current)
+        .some(job=>!clearablePhase(job.phase)||job.invocation||job.control)))throw Error('Clear needs a captured human request and verified stopped assignments');
+      if(clear&&current.temporalAdmission&&(!temporal||!current.temporalAdmission.runId||
+          temporal.workflowId!==current.temporalAdmission.workflowId||temporal.runId!==current.temporalAdmission.runId||
+          !this.temporalRouteForIntake(id)))throw Error('Clear needs verified quiescence on the retained Temporal run');
+      if(clear&&current.temporalTurnIssue&&current.temporalTurn)throw Error('Reconcile the retained Temporal source read before clearing');
+      const input=current.native.input;
+      const ownClear=clear&&isClearGoalRequest(input.prompt);
+      const completed=clear?(ownClear||input.completed):false;
+      const messages:Intake['messages']=[];
+      if(requestMessage!==undefined){
+        const latest=input.recorded?current.messages.findLastIndex(message=>message.role==='user'):current.messages.length;
+        if(!Number.isSafeInteger(requestMessage)||requestMessage<0||requestMessage>=latest||current.messages[requestMessage]?.role!=='user')
+          throw Error('The original request must be an earlier human message in this intake');
+        messages.push(...current.messages.slice(requestMessage,latest));
+      }
+      messages.push({role:'user',content:input.prompt});
+      const created: Intake={id:randomUUID(),project:current.project,revision:0,notes:'',pending:clear?!completed:true,ready:false,
+          ...(current.projectConfigFile?{projectConfigFile:current.projectConfigFile}:{}),
+          ...(clear?{cleared:{previous:current.id,input:current.native.input.id,historyThrough:1}}:{}),
+          messages,native:{session:session??current.native.session,previousGoal:current.id,owner:current.native.owner,active:true,backend:current.native.backend,
+            backendCommand:current.native.backendCommand,
+            codexTemporalReports:!session||session===current.native.session?current.native.codexTemporalReports:undefined,
+            codexReports:!session||session===current.native.session?current.native.codexReports:undefined,
+            workflowReports:!session||session===current.native.session?continuedWorkflowReports(current.native.workflowReports):undefined,
+            codexSession:!session||session===current.native.session?current.native.codexSession:undefined,
+            codexJournal:!session||session===current.native.session?current.native.codexJournal:undefined,
+            codexGoalJournal:!session||session===current.native.session?current.native.codexGoalJournal:undefined,
+            journalCursor:!session||session===current.native.session?current.native.journalCursor:undefined,workerViews:current.native.workerViews,delegations:current.native.delegations,skills:current.native.skills,suppliedInstructions:current.native.suppliedInstructions,
+            loadedInstructions:!session||session===current.native.session?current.native.loadedInstructions:undefined,
+            input:{...input,kind:'message',completed,recorded:true,newGoal:false,...(clear?{}:{newGoalConsumed:true}),intentRevisions:{}}}};
+      const report=current.native.workflowReports?.pending;
+      const reports=report&&!['processed','aborted','superseded'].includes(report.status)
+        ?{...current.native.workflowReports!,pending:{...report,status:'superseded' as const,error:'Foreground moved to another goal'}}:current.native.workflowReports;
+      const previous={...current,...(clear?{ready:false}:{}),revision:current.revision+1,pending:!!(current.coordination||current.invocation),native:{...current.native,workflowReports:reports,owner:undefined,response:undefined,input:{...current.native.input,completed:true}}};
+      this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify(previous),id);
+      this.database.prepare('INSERT INTO intakes VALUES (?,?)').run(created.id,JSON.stringify(created));
+      this.database.exec('COMMIT');return created;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  /** Tracker tickets bound to a goal's outcomes, in creation order. */
+  tickets(intake: string): import('./tickets.ts').TicketBinding[] {
+    try {
+      return this.database.prepare('SELECT document FROM tickets WHERE intake = ? ORDER BY rowid').all(intake)
+        .map(row => JSON.parse(String(row.document)));
+    } catch (error) { if (/no such table/.test(String(error))) return []; throw error; } // A read-only older store.
+  }
+
+  /** Inserts a binding only if the outcome has none yet; returns whether this caller owns it. */
+  claimTicket(binding: import('./tickets.ts').TicketBinding): boolean {
+    return Number(this.database.prepare('INSERT OR IGNORE INTO tickets VALUES (?, ?, ?)')
+      .run(binding.intake, binding.outcome, JSON.stringify(binding)).changes) === 1;
+  }
+
+  /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */
+  saveTicket(binding: import('./tickets.ts').TicketBinding, { unsettled = false } = {}): boolean {
+    return Number(this.database.prepare(`UPDATE tickets SET document = ? WHERE intake = ? AND outcome = ?${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
+      .run(JSON.stringify(binding), binding.intake, binding.outcome).changes) === 1;
+  }
+
+  intake(id: string): Intake {
+    const row = this.database.prepare('SELECT document FROM intakes WHERE id = ?').get(id);
+    if (!row) throw new Error(`Unknown intake: ${id}`);
+    return JSON.parse(String(row.document)) as Intake;
+  }
+
+  intakes(project?: string): Intake[] {
+    return this.database.prepare('SELECT document FROM intakes ORDER BY rowid').all()
+      .map(row => JSON.parse(String(row.document)) as Intake)
+      .filter(item => project === undefined || item.project === project);
+  }
+
+  recentTemporalEvidenceIntakes(project:string){
+    const rows=this.database.prepare(`
+      SELECT document FROM (SELECT document,rowid FROM intakes ORDER BY rowid DESC LIMIT 128)
+      WHERE json_extract(document,'$.project') = ?
+        AND json_extract(document,'$.temporalAdmission.workflowType') = 'goalWorkflow'
+        AND json_extract(document,'$.temporalAdmission.runId') IS NOT NULL
+      ORDER BY rowid DESC LIMIT 7
+    `).all(project);
+    return {intakes:rows.slice(0,6).map(row=>JSON.parse(String(row.document)) as Intake),more:rows.length>6};
+  }
+
+  updateIntake(id: string, revision: number, changes: Partial<Omit<Intake, 'id' | 'project' | 'revision' | 'job' | 'jobs' | 'delegatedRevision' | 'temporalTurnHistory'>>): Intake {
+    this.database.exec('BEGIN IMMEDIATE');
+    let reservation: DatabaseSync | undefined;
+    try {
+      const current = this.intake(id);
+      if (current.revision !== revision) throw new Error('Stale intake revision');
+      if (changes.temporalBackend?.admitted && current.temporalAdmission) throw new Error('The admitted Temporal backend is retained');
+      if (changes.temporalProject) {
+        if (current.temporalAdmission) throw new Error('The admitted Temporal project is retained');
+        this.assertTemporalProject(current.project, changes.temporalProject);
+      }
+      if (changes.pending && changes.messages?.at(-1)?.role === 'user') this.assertRetainedAssignmentRoute(current);
+      if (current.job && (changes.brief !== undefined || changes.plan !== undefined || changes.ready === true)) {
+        throw new Error('The delegated brief is retained; use a job amendment for corrections');
+      }
+      const response = changes.native?.response;
+      if (response && JSON.stringify(response) !== JSON.stringify(current.native?.response)) {
+        // A newly queued native reply needs the legacy Runner to apply it.
+        reservation = this.repositories.reserveLegacyAdmission(this.project(current.project).repo);
+      }
+      const turn = current.temporalTurn;
+      const archive = turn && (turn.startIssued || turn.runId) && Object.hasOwn(changes, 'temporalTurn') && !changes.temporalTurn;
+      const next = { ...current, ...changes, revision: revision + 1,
+        ...(archive ? { temporalTurnHistory: [...(current.temporalTurnHistory ?? []), turn] } : {}) };
+      this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?').run(JSON.stringify(next), id);
+      this.database.exec('COMMIT'); return next;
+    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+    finally { reservation?.close(); }
+  }
+
+  /** Native observation changes activity only; concurrent human/control data stays authoritative. */
+  observeCodexActivity(id:string,session:string,ownerToken:string,active:boolean):Intake {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const current=this.intake(id),native=current.native;
+      if(native?.backend?.cli!=='codex'||native.session!==session||native.owner?.token!==ownerToken)
+        throw Error('Native Codex activity ownership changed');
+      const next=native.active===active?current:{...current,native:{...native,active},revision:current.revision+1};
+      if(next!==current)this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?').run(JSON.stringify(next),id);
+      this.database.exec('COMMIT');return next;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project }): Intake {
+    const current = this.intake(id);
+    if (temporal && current.revision !== temporal.revision) throw new Error('Stale intake revision');
+    if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
+    if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
+    return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message }],
+      ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
+        projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
+      pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
+      intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
+      intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
+  }
+
+  conversationJobs(intake: Intake): Job[] {
+    return [...new Set([...(intake.jobs ?? (intake.job ? [intake.job] : [])),...(intake.glassboxFollowups??[]).map(item=>item.job)])].map(id => this.get(id));
+  }
+
+  jobConversationActions(intake: Intake, response: ConversationResponse): JobControl[] {
+    const jobs = this.conversationJobs(intake),assignments=this.conversationAssignments(intake);
+    if(response.action!==undefined&&response.action!==null&&(typeof response.action!=='object'||Array.isArray(response.action)))
+      throw Error('Factory control needs kind: pause, resume, cancel or amend');
+    if(response.action)this.validateControlShape(response.action);
+    if (response.action && response.actions !== undefined) throw new Error('Use either a shared action or targeted actions');
+    if (response.actions !== undefined && !Array.isArray(response.actions)) throw new Error('Targeted actions must be a list');
+    if (response.action?.kind === 'amend' && jobs.length > 1) throw new Error('A multi-outcome amendment must identify affected jobs');
+    const targets = jobs.length === 1 ? jobs : jobs.filter(job => !['Delivered', 'Completed', 'Cancelled'].includes(job.phase)
+      && (response.action?.kind !== 'resume' || ['Paused', 'Waiting'].includes(job.phase)));
+    const actions = response.actions ?? (response.action ? targets.map(job => ({ job: job.id, control: response.action! })) : []);
+    const seen = new Set<string>();
+    for (const action of actions) {
+      if (!action?.control || !assignments.some(job => job.id === action.job) || seen.has(action.job)) throw new Error('Actions must name distinct jobs in this delegated goal');
+      seen.add(action.job);
+      this.validateControlShape(action.control);
+    }
+    return actions;
+  }
+
+  goalStatus(id: string): GoalStatus {
+    const jobs = this.conversationJobs(this.intake(id)), delivered = jobs.filter(job => job.phase === 'Delivered').length;
+    const completed=jobs.filter(verifiedResult),results=completed.map(job=>({job:job.id,report:job.result!,verification:job.verification!}));
+    const status: GoalStatus = { phase: jobs.length ? 'Unfinished' : 'Intake', delivered,completed:completed.length,total: jobs.length,...(results.length?{results}:{}) };
+    if (!jobs.length || delivered+completed.length !== jobs.length) return status;
+    const resultFinal=completed.find(job=>jobs.length===1||job.verification?.goal?.fingerprint===goalReview(this,job)?.fingerprint&&!!job.verification?.goal);
+    if(resultFinal)return {...status,phase:'Completed'};
+    const final = jobs.find(job => job.verification?.candidate === job.deliveredCommit
+      && (jobs.length === 1 || (job.verification?.goal && job.verification.goal.fingerprint === goalReview(this, job)?.fingerprint)));
+    if (!final?.verification) return status;
+    return { ...status, phase: 'Delivered', delivery: { candidate: final.deliveredCommit!, job: final.id,
+      invocation: final.verification.invocation, directory: final.verification.directory,
+      evidence: final.verification.goal?.evidence ?? final.verification.evidence,
+      fingerprint: final.verification.goal?.fingerprint } };
+  }
+
+  supersededConversation(intake: Intake,source:'native'|'background'='background'): Job | undefined {
+    const revisions=source==='native'?intake.native?.input?.intentRevisions
+      :intake.invocation?.intentRevisions??intake.coordination?.intentRevisions??intake.intentRevisions;
+    return this.conversationAssignments(intake).find(job =>
+      (revisions?.[job.id] ?? intake.intentRevision ?? 0) !== (job.controlRevision ?? 0));
+  }
+
+  requestCoordination(id: string, revision: number, request: { reason: string; evidence: string[] }): void {
+    if (!request || typeof request.reason !== 'string' || !request.reason.trim()
+      || !Array.isArray(request.evidence) || !request.evidence.length
+      || request.evidence.some(item => typeof item !== 'string' || !item.trim())) throw new Error('Coordination needs a substantive reason and observed evidence');
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const job = this.get(id);
+      const intake=this.assignmentIntake(id);
+      if (job.revision !== revision || !intake || (!job.coordinationRequest && job.invocation?.kind !== 'developer')) throw new Error('Coordination needs a current delegated owner');
+      const deferred = !!(intake.pending || intake.invocation);
+      const coordination = job.coordinationRequest ?? { job: id, reason: request.reason, evidence: request.evidence,
+        invocation: job.invocation!.spec.id, directory: job.invocation!.spec.directory,
+        intentRevisions:Object.fromEntries(this.conversationAssignments(intake).map(item=>[item.id,item.controlRevision??0])) };
+      const next: Job = { ...job, revision: revision + 1, ...(job.coordinationRequest ? {} : { phase: 'Queued', invocation: undefined, generation: job.generation + 1,
+        candidate: undefined, verification: undefined, evidence: [], checkIndex: 0, retryAfter: undefined,
+        feedback: [request.reason] }), coordinationRequest: deferred ? coordination : undefined };
+      this.database.prepare('UPDATE jobs SET document = ? WHERE id = ?').run(JSON.stringify(next), id);
+      this.database.prepare('INSERT INTO events (job_id, type, recorded_at, details) VALUES (?, ?, ?, ?)')
+        .run(id, job.coordinationRequest ? 'coordination-activated' : 'coordination-requested', new Date().toISOString(), JSON.stringify({ ...coordination, deferred }));
+      if (!deferred) this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?').run(JSON.stringify({ ...intake,
+        revision: intake.revision + 1, pending: true, ready: false, coordination, retryAfter: undefined, lastError: undefined,
+        intentRevisions: Object.fromEntries(this.conversationAssignments(intake).map(item => [item.id, item.controlRevision ?? 0])),
+      }), intake.id);
+      this.database.exec('COMMIT');
+    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+  }
+
+  delegateIntake(id: string, revision: number, checkoutProject?: string,reviewedRevision=revision): Job {
+    if(!Number.isSafeInteger(reviewedRevision)||reviewedRevision<0||reviewedRevision>revision)throw Error('Invalid reviewed intake revision');
+    using admission = this.legacyAdmission();
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      let current = this.intake(id);
+      if (current.job && current.delegatedRevision === reviewedRevision) {
+        const existing = this.get(current.job);
+        this.database.exec('COMMIT'); return existing;
+      }
+      if (current.revision !== revision || current.job) throw new Error('Stale intake revision');
+      if (current.temporalAdmission) throw new Error('A retained Temporal assignment cannot be delegated to the legacy Runner');
+      if(current.native?.owner?.retiring)throw Error('The native frontend is retiring for startup handover');
+      if (!current.ready || current.pending || current.invocation || !current.brief) throw new Error('Delegate only a settled intake');
+      const brief = current.brief;
+      if(checkoutProject&&checkoutProject!==current.project){
+        if(this.project(current.project).targetSource!=='checkout')throw Error('An explicit project target cannot follow a checkout change');
+        this.project(checkoutProject);
+        current={...current,project:checkoutProject};
+      }
+      if (typeof brief.outcome !== 'string' || !brief.outcome.trim() || !Array.isArray(brief.acceptance)
+        || !brief.acceptance.length || brief.acceptance.some(item => typeof item !== 'string' || !item.trim())) {
+        throw new Error('A brief needs an outcome and observable acceptance');
+      }
+      if (!Array.isArray(brief.dependencies) || brief.dependencies.some(dependency =>
+        typeof dependency !== 'string' || this.get(dependency).project !== current.project)) throw new Error('Invalid project dependency');
+      const plan = current.plan === undefined ? [{ key: 'outcome', outcome: brief.outcome, acceptance: brief.acceptance,
+        covers: brief.acceptance.map((_, index) => index), dependencies: [] }] : current.plan;
+      validatePlan(plan, brief.acceptance);
+      const ids = new Map(plan.map(item => [item.key, randomUUID()]));
+      const jobs: Job[] = plan.map(item => ({ project: current.project, outcome: item.outcome, acceptance: item.acceptance,
+        effect:item.effect??brief.effect,
+        dependencies: [...brief.dependencies, ...item.dependencies.map(key => ids.get(key)!)],
+        context: current.notes, sources: current.sources,
+        goal: { intake: id, key: item.key, outcome: brief.outcome, acceptance: brief.acceptance, covers: item.covers },
+        id: ids.get(item.key)!, phase: 'Queued', revision: 0, generation: 1, briefRevision: 1 }));
+      for (const job of jobs) {
+        admission.insert(job);
+        this.database.prepare('INSERT INTO events (job_id, type, recorded_at, details) VALUES (?, ?, ?, ?)')
+          .run(job.id, 'accepted', new Date().toISOString(), JSON.stringify({ intake: id, intakeRevision: revision, goal: job.goal }));
+      }
+      this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?')
+        .run(JSON.stringify({ ...current, job: jobs[0]!.id, jobs: jobs.map(job => job.id), delegatedRevision: reviewedRevision, revision: revision + 1 }), id);
+      this.database.exec('COMMIT'); return jobs[0]!;
+    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+  }
+
+  get(id: string): Job {
+    const row = this.database.prepare('SELECT document FROM jobs WHERE id = ?').get(id);
+    if (!row) throw new Error(`Unknown job: ${id}`);
+    return JSON.parse(String(row.document)) as Job;
+  }
+
+  list(project?: string): Job[] {
+    return this.database.prepare('SELECT document FROM jobs ORDER BY rowid').all()
+      .map(row => JSON.parse(String(row.document)) as Job)
+      .filter(job => project === undefined || job.project === project);
+  }
+
+  assignContributions(id:string,revision:number,base:string,requested:unknown):Job{
+    using admission = this.legacyAdmission();
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const parent=this.get(id);
+      if(parent.revision!==revision||parent.control||parent.phase!=='Working'||parent.invocation?.kind!=='developer')
+        throw Error('Only the current owning invocation can assign contributions');
+      validateAssignments(requested,parent);
+      const ids=new Map(requested.map(item=>[item.key,randomUUID()]));
+      const children:Job[]=requested.map(item=>({id:ids.get(item.key)!,project:parent.project,
+        effect:item.effect??parent.effect,outcome:item.outcome,acceptance:item.acceptance,
+        dependencies:(item.dependencies??[]).map(key=>ids.get(key)!),context:parent.context,instructions:parent.instructions,sources:parent.sources,
+        assignment:{parent:id,owner:parent.assignment?.owner??id,key:item.key,invocation:parent.invocation!.spec.id,base},
+        phase:'Queued',revision:0,generation:1,briefRevision:1}));
+      const next={...parent,phase:'Waiting',waitingFor:'contributions' as const,invocation:undefined,
+        contributions:[...(parent.contributions??[]),...children.map(child=>child.id)],revision:parent.revision+1};
+      for(const child of children){
+        admission.insert(child);
+        this.database.prepare('INSERT INTO events (job_id,type,recorded_at,details) VALUES (?,?,?,?)')
+          .run(child.id,'assigned',new Date().toISOString(),JSON.stringify(child.assignment));
+      }
+      this.database.prepare('UPDATE jobs SET document=? WHERE id=?').run(JSON.stringify(next),id);
+      this.database.prepare('INSERT INTO events (job_id,type,recorded_at,details) VALUES (?,?,?,?)')
+        .run(id,'contributions-assigned',new Date().toISOString(),JSON.stringify({invocation:parent.invocation!.spec.id,children:children.map(child=>child.id),base}));
+      this.database.exec('COMMIT');return next;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  assignmentAncestors(id:string):Job[]{
+    const ancestors:Job[]=[],seen=new Set([id]);let job=this.get(id);
+    while(job.assignment){
+      job=this.get(job.assignment.parent);if(seen.has(job.id))throw Error('Assignment ownership contains a cycle');
+      seen.add(job.id);ancestors.push(job);
+    }
+    return ancestors;
+  }
+
+  descendants(id:string):Job[]{
+    const jobs=this.list(this.get(id).project),seen=new Set([id]),result:Job[]=[],pending=[id];
+    while(pending.length){const parent=pending.shift()!;for(const child of jobs.filter(job=>job.assignment?.parent===parent)){
+      if(seen.has(child.id))throw Error('Assignment ownership contains a cycle');
+      seen.add(child.id);result.push(child);pending.push(child.id);
+    }}
+    return result;
+  }
+
+  conversationAssignments(intake:Intake):Job[]{
+    return [...new Map(this.conversationJobs(intake).flatMap(job=>[job,...this.descendants(job.id)]).map(job=>[job.id,job])).values()];
+  }
+
+  assignmentIntake(id:string):Intake|undefined{
+    const goal=[this.get(id),...this.assignmentAncestors(id)].find(job=>job.goal)?.goal;
+    return goal?this.intake(goal.intake):undefined;
+  }
+
+  requestControl(id: string, control: ControlRequest): Job {
+    const job = this.get(id);
+    const requested = control.kind;
+    control = this.combineControl(job, control);
+    this.validateControl(job, control);
+    return this.update(id, job.revision, `${requested}-requested`, { control, controlRevision: (job.controlRevision ?? 0) + 1,
+      ...(['pause','cancel'].includes(requested)||control.kind==='amend'&&control.execution==='pause'?{pausedBy:undefined}:{}),
+      ...(control.kind === 'amend' && control.dependencies !== undefined ? { dependencies: control.dependencies } : {}) });
+  }
+
+  requestConversationControl(id: string, control: { kind: 'pause' | 'resume' | 'cancel' }): void {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const jobs = this.conversationJobs(this.intake(id)).filter(job => !['Delivered', 'Completed', 'Cancelled'].includes(job.phase)
+        && (control.kind !== 'resume' || ['Paused', 'Waiting'].includes(job.phase) || job.control?.kind === 'amend'));
+      for (const job of jobs) {
+        const effective = this.combineControl(job, control);
+        this.validateControl(job, effective);
+        const next = { ...job, revision: job.revision + 1, control: effective, controlRevision: (job.controlRevision ?? 0) + 1 };
+        this.database.prepare('UPDATE jobs SET document = ? WHERE id = ?').run(JSON.stringify(next), job.id);
+        this.database.prepare('INSERT INTO events (job_id, type, recorded_at, details) VALUES (?, ?, ?, ?)')
+          .run(job.id, `${control.kind}-requested`, new Date().toISOString(), JSON.stringify({ intake: id, control: effective, revision: next.revision }));
+      }
+      this.database.exec('COMMIT');
+    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+  }
+
+  private combineControl(job: Job, control: ControlRequest): ControlRequest {
+    return job.control?.kind === 'amend' && (control.kind === 'pause' || control.kind === 'resume')
+      ? { ...job.control, execution: control.kind } : control;
+  }
+
+  private validateControl(job: Job, control: ControlRequest): void {
+    if (['Cancelled', 'Delivered', 'Completed', 'Contributed'].includes(job.phase)) throw new Error(`${job.phase} job cannot ${control.kind}`);
+    this.validateControlShape(control);
+    if (control.kind === 'amend' && control.dependencies !== undefined && (!Array.isArray(control.dependencies)
+      || control.dependencies.some(id => typeof id !== 'string' || this.get(id).project !== job.project))) {
+      throw new Error('Amended dependencies must identify jobs in the same project');
+    }
+    if (control.kind === 'amend' && job.goal && control.dependencies?.some(id =>
+      this.intake(job.goal!.intake).previousJobs?.includes(id))) {
+      throw new Error('A superseded delivery cannot satisfy a current goal dependency; use its current replacement job ID');
+    }
+    if (control.kind === 'amend' && job.waiting?.kind === 'requirements' && control.outcome === job.outcome
+      && JSON.stringify([...control.acceptance].sort()) === JSON.stringify([...job.acceptance].sort())) {
+      throw new Error('The contradictory requirements are unchanged; amend the brief before reassessment');
+    }
+    if (control.kind === 'resume' && !['Paused', 'Waiting'].includes(job.phase)) throw new Error('Resume requires a Paused or Waiting job');
+    if (control.kind === 'resume' && job.waiting?.kind === 'requirements') throw new Error('Amend the conflicting requirements before resuming');
+  }
+
+  private validateControlShape(control: ControlRequest): void {
+    if (!['pause', 'resume', 'cancel', 'amend'].includes(control.kind)) throw new Error('Factory control needs kind: pause, resume, cancel or amend');
+    if (control.kind === 'amend' && (typeof control.outcome !== 'string' || !control.outcome.trim()
+      || !Array.isArray(control.acceptance) || !control.acceptance.length
+      || control.acceptance.some(item => typeof item !== 'string' || !item.trim()))) throw new Error('Amendment needs an outcome and acceptance');
+    if (control.kind === 'amend' && control.execution !== undefined && !['pause', 'resume'].includes(control.execution))
+      throw Error('Amendment execution must be pause or resume when supplied');
+    if(control.kind==='amend'&&control.dependencies!==undefined&&(!Array.isArray(control.dependencies)
+      ||control.dependencies.some(id=>typeof id!=='string')))throw Error('Amended dependencies must be job IDs');
+  }
+
+  completeJobConversation(id: string, revision: number, response: ConversationResponse, source:'native'|'background'='background'): Intake {
+    using admission = this.legacyAdmission();
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const intake = this.intake(id);
+      const nativeAnswer=intake.native?.response?.input===intake.native?.input?.id&&!!intake.native?.response&&!intake.native.input?.completed;
+      if(source==='native'&&intake.native?.owner?.retiring)throw Error('The native frontend is retiring for startup handover');
+      if (intake.revision !== revision || !intake.job || (source==='native'?!nativeAnswer:!intake.invocation)) throw new Error('Stale active conversation');
+      if(source==='background'&&intake.coordination&&intake.native?.input&&!intake.native.input.completed)
+        throw new Error('Retain the background decision until the newer human turn is handled');
+      const jobs = this.conversationAssignments(intake);
+      const replacements = new Map<string, string>();
+      const stale = this.supersededConversation(intake,source) ?? jobs.find(job => job.control);
+      const informational=source==='native'&&isInformationalReply({...response,ready:false});
+      if (stale) {
+        response = { message: informational?response.message:this.supersededMessage(stale),
+          notes: intake.notes };
+      } else {
+        const actions = this.jobConversationActions(intake, response);
+        if (source==='background' && intake.coordination && (!actions.some(action => action.job === intake.coordination!.job && action.control?.kind === 'amend')
+          || actions.some(action => action.control?.kind !== 'amend' || action.control.execution !== undefined))) {
+          throw new Error('Autonomous coordination must amend the requesting outcome within its goal and preserve explicit execution controls');
+        }
+        const applied = new Set<string>();
+        for (const action of actions) {
+          const job = jobs.find(item => item.id === action?.job);
+          if (!job || applied.has(job.id) || !action.control) throw new Error('Actions must name distinct jobs in this delegated goal');
+          applied.add(job.id);
+          if (job.goal&&['Delivered','Completed'].includes(job.phase) && action.control.kind === 'amend') {
+            if (!this.conversationJobs(intake).some(item => !['Delivered', 'Completed', 'Cancelled'].includes(item.phase))) {
+              throw new Error('A completed goal needs a new intake and delegation');
+            }
+            this.validateControl({ ...job, phase: 'Queued' }, action.control);
+            replacements.set(job.id, randomUUID());
+          } else this.validateControl(job, action.control);
+        }
+        const remap = (dependencies: string[]) => dependencies.map(dependency => replacements.get(dependency) ?? dependency);
+        for (const job of jobs) {
+          if (job.phase !== 'Cancelled' && job.dependencies.some(dependency => replacements.has(dependency))
+            && !actions.some(action => action.job === job.id && action.control.kind === 'amend')) {
+            throw new Error(`Replacement requires an amendment for affected dependent ${job.id}; retain its unaffected acceptance and explicit pause`);
+          }
+        }
+        for (const action of actions) {
+          const job = jobs.find(item => item.id === action.job)!, replacement = replacements.get(job.id);
+          const control = action.control.kind === 'amend'
+            ? { ...action.control, dependencies: remap(action.control.dependencies ?? job.dependencies) } : action.control;
+          if (replacement && control.kind === 'amend') {
+            const nextJob: Job = { id: replacement, supersedes: job.id, project: job.project,
+              effect:job.effect,
+              outcome: control.outcome, acceptance: control.acceptance, dependencies: control.dependencies!,
+              context: response.notes, sources: intake.sources ?? job.sources, goal: job.goal,
+              phase: control.execution === 'pause' ? 'Paused' : 'Queued', revision: 0, generation: 1, briefRevision: 1,
+              feedback: [`This assignment replaces delivered job ${job.id} at ${job.deliveredCommit}. Implement the current brief against the target and obtain fresh evidence.`] };
+            admission.insert(nextJob);
+            this.database.prepare('INSERT INTO events (job_id, type, recorded_at, details) VALUES (?, ?, ?, ?)')
+              .run(nextJob.id, 'accepted', new Date().toISOString(), JSON.stringify({ intake: id, intakeRevision: revision,
+                supersedes: job.id, previousCommit: job.deliveredCommit, goal: job.goal }));
+            continue;
+          }
+          const nextJob = { ...job, revision: job.revision + 1, control, controlRevision: (job.controlRevision ?? 0) + 1,
+            ...(['pause','cancel'].includes(control.kind)||control.kind==='amend'&&control.execution==='pause'?{pausedBy:undefined}:{}),
+            ...(control.kind === 'amend' ? { dependencies: control.dependencies, context: response.notes, sources: intake.sources ?? job.sources } : {}) };
+          this.database.prepare('UPDATE jobs SET document = ? WHERE id = ?').run(JSON.stringify(nextJob), job.id);
+          this.database.prepare('INSERT INTO events (job_id, type, recorded_at, details) VALUES (?, ?, ?, ?)')
+            .run(job.id, `${action.control.kind}-requested`, new Date().toISOString(), JSON.stringify({
+              revision: nextJob.revision, phase: nextJob.phase, generation: nextJob.generation,
+              intake: id, intakeRevision: revision, control,
+            }));
+        }
+        if (actions.some(action => action.control.kind === 'amend')) this.validateDependencies(intake.project);
+      }
+      const keepBackground=source==='native',humanPending=!!intake.native?.input&&!intake.native.input.completed;
+      const next: Intake = { ...intake, revision: revision + 1,
+        pending:keepBackground?!!(intake.invocation||intake.coordination):humanPending,ready:false,
+        invocation:keepBackground?intake.invocation:undefined,
+        ...(replacements.size ? { jobs: this.conversationJobs(intake).map(job => replacements.get(job.id) ?? job.id),
+          previousJobs: [...(intake.previousJobs ?? []), ...replacements.keys()] } : {}),
+        coordination:keepBackground?intake.coordination:undefined,
+        retryAfter:keepBackground?intake.retryAfter:undefined,lastError:undefined,
+        notes:!keepBackground&&intake.invocation?.notes!==undefined&&intake.notes!==intake.invocation.notes?intake.notes:response.notes,
+        messages: [...intake.messages, { role: 'assistant', content: (!stale||informational) && (keepBackground||!intake.coordination) && !response.action && !response.actions?.length && intake.snapshotAt
+          ? `Snapshot at ${intake.snapshotAt}: ${response.message}` : response.message }] };
+      this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?').run(JSON.stringify(next), id);
+      this.database.exec('COMMIT'); return next;
+    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+  }
+
+  private supersededMessage(job: Job): string {
+    return `A newer change superseded this conversation's requested action. Current job state: ${job.phase}${job.control ? `; pending ${job.control.kind}` : ''}. The older action was not applied.`;
+  }
+
+  private validateDependencies(project: string): void {
+    const jobs = new Map(this.list(project).map(job => [job.id, job]));
+    const visiting = new Set<string>(), visited = new Set<string>();
+    const visit = (id: string): void => {
+      const job = jobs.get(id);
+      if (!job) throw new Error('Dependencies must identify jobs in the same project');
+      if (visiting.has(id)) throw new Error('Dependency changes create a cycle');
+      if (visited.has(id)) return;
+      visiting.add(id);
+      for (const dependency of [...job.dependencies,...(job.contributions??[])]) visit(dependency);
+      visiting.delete(id); visited.add(id);
+    };
+    for (const id of jobs.keys()) visit(id);
+  }
+
+  registerProject(project: Project): void {
+    const row = this.database.prepare('SELECT document FROM projects WHERE id = ?').get(project.id);
+    if (row) {
+      const previous = JSON.parse(String(row.document)) as Project;
+      project={...project,modelPreferences:previous.modelPreferences??project.modelPreferences};
+      if ((previous.repo !== project.repo || previous.target !== project.target) && this.list(project.id).length) {
+        throw new Error('Use a new project identity when changing an existing assignment repository or target');
+      }
+    }
+    this.database.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(project.id, JSON.stringify(project));
+  }
+
+  projects(): Project[] {
+    return this.database.prepare('SELECT document FROM projects ORDER BY rowid').all()
+      .map(row => JSON.parse(String(row.document)) as Project);
+  }
+
+  setModelPreference(projectId:string,role:CopilotRole,choice:ModelChoice|undefined):void{
+    const project=this.project(projectId),preferences={...project.modelPreferences};
+    if(choice)preferences[role]=choice;else delete preferences[role];
+    this.database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify({...project,modelPreferences:preferences}),projectId);
+  }
+
+  project(id: string): Project {
+    const row = this.database.prepare('SELECT document FROM projects WHERE id = ?').get(id);
+    if (!row) throw new Error(`Project is not configured: ${id}`);
+    return JSON.parse(String(row.document)) as Project;
+  }
+
+  selection(): Selection {
+    return JSON.parse(String(this.database.prepare('SELECT document FROM selection WHERE id = 1').get()!.document));
+  }
+
+  requestSelection(project: Project,backend?:import('./backend-config.ts').BackendSelection,retireNative=false): Selection {
+    this.registerProject(project);
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.selection();
+      const requestedBackend=backend??current.requestedBackend??current.backend;
+      if(retireNative)for(const intake of this.intakes(project.id).filter(item=>item.native?.owner)){
+        const next={...intake,revision:intake.revision+1,native:{...intake.native!,owner:{...intake.native!.owner!,retiring:true},response:undefined,receipt:undefined}};
+        this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify(next),intake.id);
+      }
+      if (!retireNative&&current.active === project.id && current.requested === undefined&&sameBackendSelection(current.backend,requestedBackend)) {
+        this.database.exec('COMMIT'); return current;
+      }
+      const next = { ...current, requested: project.id,requestedBackend, revision: current.revision + 1 };
+      this.database.prepare('UPDATE selection SET document = ? WHERE id = 1').run(JSON.stringify(next));
+      this.database.exec('COMMIT'); return next;
+    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+  }
+
+  completeSelection(revision: number, project: string): void {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.selection();
+      if (current.revision !== revision || current.requested !== project) throw new Error('Selection request changed during reconciliation');
+      this.database.prepare('UPDATE selection SET document = ? WHERE id = 1')
+        .run(JSON.stringify({ active: project, revision: revision + 1,backend:current.requestedBackend??current.backend }));
+      this.database.exec('COMMIT');
+    } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+  }
+
+  update(id: string, revision: number, event: string, changes: Partial<Omit<Job, 'id' | 'revision'>>): Job {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.get(id);
+      if (current.revision !== revision) throw new Error(`Stale job revision: ${id}`);
+      const next = { ...current, ...changes, id, revision: revision + 1 };
+      this.database.prepare('UPDATE jobs SET document = ? WHERE id = ?').run(JSON.stringify(next), id);
+      if (changes.dependencies !== undefined) this.validateDependencies(current.project);
+      const invocation = next.invocation ?? current.invocation;
+      const details = {
+        revision: next.revision, phase: next.phase, generation: next.generation,
+        invocation: invocation?.spec.id, role: invocation?.kind, directory: invocation?.spec.directory,
+        ...(event==='invocation-reserved'&&invocation?{backend:invocation.spec.backend,nativeCopilot:invocation.spec.nativeCopilot,cwd:invocation.spec.cwd,nativeResume:invocation.spec.nativeResume}:{}),
+        candidate: next.candidate, base: next.workspace?.base, feedback: next.feedback,
+        suspended: next.suspended,
+        error: next.lastError, retryAfter: next.retryAfter,
+        briefRevision: next.briefRevision,
+        satisfaction: next.satisfaction,
+        control: next.control,
+        waiting: next.waiting,
+        recovery: next.recovery,
+        ...(event === 'amended' ? { outcome: next.outcome, acceptance: next.acceptance, dependencies: next.dependencies } : {}),
+      };
+      this.database.prepare('INSERT INTO events (job_id, type, recorded_at, details) VALUES (?, ?, ?, ?)')
+        .run(id, event, new Date().toISOString(), JSON.stringify(details));
+      this.database.exec('COMMIT');
+      return next;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  history(id: string): { type: string; recordedAt: string; details: Record<string, unknown> }[] {
+    return this.database.prepare('SELECT type, recorded_at, details FROM events WHERE job_id = ? ORDER BY sequence')
+      .all(id).map(row => ({ type: String(row.type), recordedAt: String(row.recorded_at), details: JSON.parse(String(row.details)) }));
+  }
+
+  temporalRouteForRepository(repo: string) {
+    return this.repositories.selectedTemporalRoute(repo);
+  }
+
+  temporalRouteForIntake(id: string) {
+    return this.temporalRouteForRepository(this.project(this.intake(id).project).repo);
+  }
+
+  matchesRetiredTemporalAssignment(intake: Intake): boolean {
+    return this.retiredTemporalAssignmentState(intake) !== undefined;
+  }
+
+  retiredTemporalAssignmentState(intake: Intake, field: 'temporalAdmission' | 'temporalTurn' = 'temporalAdmission'): string | undefined {
+    const admission = intake[field];
+    if (admission) return this.repositories.retiredTemporalClaimState(this.project(intake.project).repo, intake.id, admission);
+  }
+
+  private assertRetainedAssignmentRoute(intake: Intake): void {
+    const retained = intake.temporalAdmission;
+    if (!retained) return;
+    const route = this.temporalRouteForRepository(this.project(intake.project).repo);
+    if (!route || (retained.routeAttempt !== undefined && retained.routeAttempt !== route.attempt)) {
+      throw new Error('A retained Temporal assignment requires its original route for follow-up');
+    }
+  }
+
+  bindTemporalGoalManifest(id:string,revision:number,path:string,sha256:string,routeAttempt:string):void {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const intake=this.intake(id),route=this.temporalRouteForIntake(id);
+      const retained=intake.temporalGoalManifest;
+      if(intake.revision!==revision||route?.attempt!==routeAttempt||intake.temporalAdmission||
+        retained?.revision===revision&&(retained.sha256!==sha256||retained.path!==path||retained.routeAttempt!==routeAttempt))
+        throw Error('Temporal goal changed before manifest binding');
+      if(retained?.revision!==revision)this.database.prepare('UPDATE intakes SET document=? WHERE id=?')
+        .run(JSON.stringify({...intake,temporalGoalManifest:{revision,path,sha256,routeAttempt}}),id);
+      this.database.exec('COMMIT');
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  recordTemporalAdmission(id: string, request: Omit<TemporalAdmission, 'workflowId'|'runId'|'startIssued'|'routeAttempt'>, runId?: string): TemporalAdmission {
+    this.database.exec('BEGIN IMMEDIATE');
+    let reservation:DatabaseSync|undefined;
+    try {
+      const intake = this.intake(id);
+      const repo=this.project(intake.project).repo,route=this.temporalRouteForRepository(repo);
+      if (!route) throw new Error('Intake needs a selected Temporal repository route');
+      const planning = request.workflowType === 'intakeTurnWorkflow';
+      const field = planning ? 'temporalTurn' : 'temporalAdmission';
+      const retained = intake[field];
+      if (retained && (retained.revision !== request.revision || retained.namespace !== request.namespace ||
+          retained.taskQueue !== request.taskQueue || retained.fingerprint !== request.fingerprint ||
+          (retained.routeAttempt !== undefined && retained.routeAttempt !== route.attempt) ||
+          (!retained.runId && retained.address !== undefined && retained.address !== request.address) ||
+          (retained.workflowType??'invocationProof') !== (request.workflowType??'invocationProof') ||
+          (retained.runId && runId && retained.runId !== runId))) {
+        throw new Error('Temporal admission does not match the retained intake assignment');
+      }
+      const blocked = runId || intake.revision !== request.revision || intake.invocation || intake.job || intake.jobs?.length;
+      if (!retained && (blocked || (planning
+        ? !intake.pending || (intake.native && (!intake.temporalTurnIssue || intake.native.owner?.retiring)) || intake.temporalAdmission || intake.messages.at(-1)?.role !== 'user'
+        : !intake.ready || !intake.brief || intake.pending || intake.native?.discussionOnly || intake.native?.codexGoalPaused))) {
+        throw new Error(planning ? 'Temporal planning needs a current unassigned human turn' : 'Temporal admission needs a current settled and unassigned intake');
+      }
+      const prefix = planning ? 'factory-turn' : 'factory-intake';
+      if(!retained)this.assertAutomaticRecoverySource(intake);
+      if(!retained)reservation=this.repositories.reserveTemporalAdmission(repo,route);
+      if (retained && runId) this.repositories.acknowledgeTemporalStart(repo, route, intake.id, retained, runId, request.address);
+      const admission = { ...(retained ?? { ...request, routeAttempt: route.attempt, workflowId: `${prefix}-${id}-${request.revision}`, startIssued: false }),
+        ...(runId ? { runId, ...(!retained?.address&&request.address?{address:request.address}:{}) } : {}) };
+      this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify({ ...intake, [field]: admission }), id);
+      this.database.exec('COMMIT');
+      return admission;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }finally{reservation?.close();}
+  }
+
+  claimTemporalStart(id: string, workflowId: string): boolean {
+    this.database.exec('BEGIN IMMEDIATE');
+    let reservation:DatabaseSync|undefined;
+    try {
+      const intake = this.intake(id);
+      const repo=this.project(intake.project).repo,route=this.temporalRouteForRepository(repo);
+      const planning = intake.temporalTurn?.workflowId === workflowId;
+      const field = planning ? 'temporalTurn' : 'temporalAdmission';
+      const admission = intake[field];
+      if (!route || admission?.workflowId !== workflowId ||
+          (admission.routeAttempt !== undefined && admission.routeAttempt !== route.attempt) ||
+          admission.startIssued !== false || admission.runId || intake.revision !== admission.revision ||
+          (planning ? !intake.pending || (intake.native && (!intake.temporalTurnIssue || intake.native.owner?.retiring)) || intake.temporalAdmission
+            : intake.pending || intake.native?.discussionOnly || intake.native?.codexGoalPaused)) {
+        this.database.exec('COMMIT');
+        return false;
+      }
+      this.assertAutomaticRecoverySource(intake);
+      reservation=this.repositories.reserveTemporalAdmission(repo,route);
+      this.repositories.recordTemporalStart(reservation, route, intake.id, admission);
+      this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(
+        JSON.stringify({ ...intake, [field]: { ...admission, startIssued: true } }), id,
+      );
+      // Once the intake claim is visible, the repository must already refuse unused rollback.
+      reservation.exec('COMMIT');
+      this.database.exec('COMMIT');
+      return true;
+    } catch (error) {
+      if (this.database.isTransaction) this.database.exec('ROLLBACK');
+      throw error;
+    }finally{reservation?.close();}
+  }
+
+  temporalAdmissionControl(id:string){return this.repositories.temporalAdmissionControl(this.project(this.intake(id).project).repo);}
+
+  /** Report the hold before worker startup. Reservation and claim still recheck it under the ownership lock. */
+  assertTemporalDispatchOpen(id: string, field: 'temporalAdmission' | 'temporalTurn'): void {
+    const intake = this.intake(id);
+    const retained = intake[field];
+    if (retained?.startIssued || retained?.runId) return;
+    this.assertAutomaticRecoverySource(intake);
+    if (this.repositories.temporalAdmissionControl(this.project(intake.project).repo).held) {
+      throw new Error('New Temporal admission is held for this repository');
+    }
+  }
+
+  setTemporalAdmissionControl(id:string,attempt:string,revision:number,held:boolean){
+    return this.repositories.setTemporalAdmissionControl(this.project(this.intake(id).project).repo,attempt,revision,held);
+  }
+  fenceDrainedRepository(repo: string, attempt: string): string[] { return this.repositories.fenceDrainedRepository(repo, attempt); }
+  repositoryBoundState(repo: string): string | undefined { return this.repositories.boundState(repo); }
+  releaseRepositoryBinding(repo: string): boolean { return this.repositories.releaseBinding(repo); }
+  repositoryBoundHere(repo: string): boolean { return this.repositories.boundHere(repo); }
+  selectTemporalRoute(repo: string, attempt: string): string[] { return this.repositories.selectTemporalRoute(repo, attempt); }
+  releaseRepositoryFence(repo: string, attempt: string): boolean { return this.repositories.releaseRepositoryFence(repo, attempt); }
+  close(): void { this.database.close(); }
+}
+

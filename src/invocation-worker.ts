@@ -1,0 +1,341 @@
+import { execFile, spawn } from 'node:child_process';
+import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './herdr.ts';
+import { GitDelivery } from './git.ts';
+import { readInvocationInput } from './invocation-input.ts';
+import { claimInvocationStartup, invocationStartupDecision } from './invocation-startup.ts';
+import { assertTemporalIssueSources } from './issues.ts';
+import { processIdentity } from './process-identity.ts';
+import { DEFAULT_COMMAND_TIMEOUT_MS } from './timeouts.ts';
+import {checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
+import {CHECK_FIXTURE_PREREQUISITE} from './temporal-evidence-signatures.ts';
+import {runCodexWorker} from './codex-worker.ts';
+import {runClaudeWorker} from './claude-worker.ts';
+import {commandLaunch} from './windows-command.ts';
+import {applyBackendRebind} from './backend-rebind.ts';
+import {fallbackGitIdentity} from './git-identity.ts';
+import {NativeWorkerJournal,nativeWorkerJournalPath,nativeWorkerPrompt} from './native-worker.ts';
+import {validBackendVersion} from './backend-preflight.ts';
+import {nativeModelPlugin} from './native-worker-model.ts';
+import {prepareMvpHooks} from './mvp-native-hooks.ts';
+import {copilotForegroundEnv,reportFactoryPane} from './terminal-appearance.ts';
+import {nativeCompletion} from './native-worker-completion.ts';
+import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWorkerJob,readWorkerJobScope,watchCheckOwner} from './windows-job.ts';
+import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
+import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
+ codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
+import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,readCodebaseMemoryUsage} from './codebase-memory-hooks.ts';
+
+// A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
+const invocation = applyBackendRebind(JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Invocation);
+if (invocationStartupDecision(invocation)==='cancel') process.exit(1);
+const reviewBoundary = 'Current Verifier authority supersedes execution or delegation directions in retained role text. Assess standards and requirements in one context using source, diffs and retained evidence. The Runner owns all check and qualification execution.';
+function roleInput():string|undefined{
+ const input=readInvocationInput(invocation);
+ return input!==undefined&&invocation.agent?.role==='verifier'&&(invocation.nativeCopilot||invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude')
+  ?reviewBoundary+'\n\n'+input:input;
+}
+const report=(state:string)=>{
+  if(!invocation.agent&&!invocation.nativeCopilot)return;
+  const app=invocation.agent?(invocation.agent.role==='developer'?'Developer':'Verifier'):'Worker';
+  const task=invocation.agent?.task;
+  reportFactoryPane(app,state,invocation.agent?.name??'Factory worker',task);
+};
+report('working');
+function record(name: string, value: unknown): void {
+  const temporary = join(invocation.directory, `${name}.tmp`);
+  writeFileSync(temporary, JSON.stringify(value));
+  renameSync(temporary, join(invocation.directory, `${name}.json`));
+}
+
+const stdout = openSync(join(invocation.directory, 'stdout.log'), 'wx');
+const stderr = openSync(join(invocation.directory, 'stderr.log'), 'wx');
+const timeoutMs = invocation.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+const startedAt = new Date().toISOString();
+const deadlineAt = timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt) + timeoutMs;
+const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs, deadlineAt,
+  checkEnvironment:checkEnvironment() };
+record('started', started);
+async function admitInvocationStartup(): Promise<void> {
+  attachWorkerJob(invocation.id, process.pid, started.wrapperIdentity!);
+  record('containment', { id: invocation.id, version: 1, wrapperPid: process.pid, wrapperIdentity: started.wrapperIdentity,
+    jobScope: readWorkerJobScope() });
+  // Cancellation and the wrapper compete before the command can access its worktree.
+  if(!claimInvocationStartup(invocation,'launch'))throw Error('Invocation startup was cancelled');
+  await admitVerifierTransportStartup(invocation);
+  if(invocation.agent){
+    // Role workers commit candidates. Providers inherit a command-scoped identity when needed.
+    try{const identity=fallbackGitIdentity(invocation.cwd);if(Object.keys(identity).length){Object.assign(process.env,identity);record('git-identity',{supplied:true,name:identity.GIT_AUTHOR_NAME??identity.GIT_COMMITTER_NAME});}}
+    catch(error){record('git-identity',{supplied:false,error:String(error)});}
+  }
+}
+function commandDeadline(expires: number | null) {
+  if (expires===null) return;
+  return setTimeout(() => {
+    record('deadline', { id: invocation.id, timeoutMs, deadlineAt: expires, timedOutAt: new Date().toISOString(),
+      verificationTiming: completedVerificationTiming() });
+    if (invocation.verificationSlot) {
+      try {
+        if (inspectWorkerJob(invocation.id, true) <= 0) throw Error('Verification containment is unavailable');
+      } catch (error) {
+        record('stop-error', { id: invocation.id, error: String(error) });
+      }
+      return;
+    }
+    // The wrapper is still alive and owns this PID. Stop its entire descendant tree.
+    execFile('taskkill.exe', ['/PID', String(process.pid), '/T', '/F'], { windowsHide: true }, error => {
+      if (error) record('stop-error', { id: invocation.id, error: error.message });
+    });
+  }, Math.max(1, expires - Date.now()));
+}
+async function verifyCheckAdmission():Promise<void>{
+ const binding=invocation.checkAdmission;
+ if(!binding)return;
+ const git=new GitDelivery();
+ const [head,status,target]=await Promise.all([
+  git.command(invocation.cwd,'rev-parse','HEAD'),
+  git.command(invocation.cwd,'status','--porcelain'),
+  binding.target?git.target(binding.target):binding.base,
+ ]);
+ if(head!==binding.candidate||status||target!==binding.base&&target!==binding.candidate)
+  throw Object.assign(Error('Required check inputs changed before command admission'),{code:OBSOLETE_CHECK_INPUT});
+}
+let deadline = commandDeadline(deadlineAt);
+let verificationTiming: VerificationTiming | undefined;
+let checkInputs:string|undefined;
+let retryCheckInputs:string|undefined;
+let missingCheckLauncher=false;
+function fixturePrerequisite(detail:string):never{
+  throw Object.assign(Error(`Required check fixture prerequisite: ${detail}`),{code:CHECK_FIXTURE_PREREQUISITE});
+}
+async function captureCheckInputs():Promise<void>{
+  await verifyCheckAdmission();
+  if(!invocation.checkAdmission)return;
+  const inputs=failedCheckInputs(invocation,true);
+  if(inputs?.fixturePrerequisites.length){
+    retryCheckInputs=inputs.digest;
+    fixturePrerequisite(inputs.fixturePrerequisites.join(', '));
+  }
+  checkInputs=checkInputFiles(invocation,fixturePrerequisite);
+  retryCheckInputs=inputs?.digest;
+  missingCheckLauncher=inputs?.ready===false;
+}
+let verificationRunStart = 0;
+function completedVerificationTiming() {
+  return verificationTiming && { ...verificationTiming, runMs: Math.round(performance.now() - verificationRunStart) };
+}
+if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
+  const runNative=invocation.backend.cli==='claude'?runClaudeWorker:runCodexWorker;
+  const ignoreInterrupt=()=>{};process.on('SIGINT',ignoreInterrupt);
+  let failure:string|undefined,failureCode:string|undefined;
+  try{
+    await admitInvocationStartup();
+    const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
+    invocation.stdin=roleInput();
+    await prepareMemory();
+    if(invocation.stdin!==undefined)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin,{flag:'wx'});
+    assertTemporalIssueSources(invocation.temporalIssueSources, 'role launch');
+    await runNative(invocation,stdout,stderr,record);
+    clearTimeout(deadline);
+    if(invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
+  }catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
+  finally{clearTimeout(deadline);process.removeListener('SIGINT',ignoreInterrupt);closeSync(stdout);closeSync(stderr);}
+  const exitCode=failure?-1:0;
+  record('result',{id:invocation.id,exitCode,failure,failureCode,...memoryUsage(),completedAt:new Date().toISOString()});
+  report(failure?'idle':'done');process.exit(failure?1:0);
+}
+let input:number|undefined;
+async function prepareMemory():Promise<void>{
+ let indexed=false;
+ const cli=invocation.backend?.cli??(invocation.nativeCopilot?'copilot':undefined);if(!cli)return;
+ let memory=await prepareCodebaseMemory(invocation.cwd,invocation.codebaseMemory!==false);
+ let providerArgs=memory.status==='ready'?codebaseMemoryProviderArgs(cli,invocation.cwd,memory.executable!,true,process.env):[];
+ const expected=invocation.expectedCodebaseMemory;
+ if(memory.status==='ready'){
+  if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
+  const index=await indexWorkerMemory(memory.executable!,indexTimeoutMs(),true);
+  indexed=index.indexed;
+  if(!indexed){
+   memory={...memory,status:'degraded',reason:index.reason??'worktree graph indexing failed'};
+   providerArgs=[];
+  }
+ }
+ invocation.codebaseMemoryStatus=memory;record('codebase-memory',memory);
+ if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
+ if(memory.status==='ready'){
+  const project=codebaseMemoryProjectId(invocation.cwd);
+  if(expected)invocation.expectedCodebaseMemory={...expected,project,providerArgs};
+  record('codebase-memory-admission',{status:'ready',workspace:memory.workspace,version:memory.version});
+  record('codebase-memory-launch',{provider:cli,workspace:invocation.cwd,executable:memory.executable,
+   cache:codebaseMemoryCacheRoot(process.env),runtime:codebaseMemoryRuntimeRoot(process.env),project,providerArgs});
+ }
+ invocation.codebaseMemoryLaunchArgs=providerArgs;
+ if(invocation.stdin!==undefined){
+  // First, so a long role prompt does not bury it.
+  invocation.stdin=codebaseMemoryGuidance(memory,invocation.expectedCodebaseMemory?.project,indexed)+'\n\n'+invocation.stdin;
+  if(invocation.nativeCopilot)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin);
+ }
+}
+function indexTimeoutMs():number{
+ const configured=Number(process.env.HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS);
+ return Number.isFinite(configured)&&configured>0?configured:60_000;
+}
+function indexWorkerMemory(executable:string,budget:number,startup=false){
+ return indexInvocationCodebaseMemory(invocation.directory,invocation.id,{
+  executable,workspace:invocation.cwd,project:codebaseMemoryProjectId(invocation.cwd),
+  cache:codebaseMemoryCacheRoot(process.env),runtime:codebaseMemoryRuntimeRoot(process.env),
+ },budget,record,startup);
+}
+async function refreshWorkerMemoryAtExit():Promise<void>{
+ const memory=invocation.codebaseMemoryStatus,budget=Math.min(indexTimeoutMs(),CODEBASE_MEMORY_REFRESH_MS);
+ if(memory?.status!=='ready'||!memory.executable)return;
+ // Leave time to publish the role result within the recorded deadline.
+ if(deadlineAt!==null&&deadlineAt-Date.now()<=budget+1000)return;
+ try{await indexWorkerMemory(memory.executable,budget);}catch{/* Optional graph evidence cannot fail the role. */}
+}
+function memoryUsage(){
+ const directory=join(invocation.directory,'mvp-guard');
+ if(existsSync(join(directory,'policy.json')))try{return {codebaseMemoryUsage:readCodebaseMemoryUsage(directory)};}
+ catch(error){record('codebase-memory-usage-error',{reason:String(error)});}
+ return {};
+}
+let journal:NativeWorkerJournal|undefined,args=invocation.args;
+let child;
+try{
+  await admitInvocationStartup();
+  const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
+  invocation.stdin=roleInput();
+  if(invocation.stdin!==undefined){
+    const file=join(invocation.directory,'stdin.txt');writeFileSync(file,invocation.stdin,{flag:'wx'});if(!invocation.nativeCopilot)input=openSync(file,'r');
+  }
+  const resume=invocation.nativeCopilot?invocation.nativeResume:undefined;
+  if(resume?.required&&!existsSync(resume.path))throw Error('Required native Copilot resume journal is unavailable');
+  await prepareMemory();
+  if(invocation.nativeCopilot){
+    if(resume&&(resume.provider!=='copilot'||!/^[a-f\d-]{36}$/i.test(resume.session)))throw Error('Invalid native Copilot resume binding');
+    const resuming=!!resume&&existsSync(resume.path),session=resuming?resume.session:invocation.id;
+    if(resume?.required&&!resuming)throw Error('Required native Copilot resume journal is unavailable');
+    if(resuming&&realpathSync.native(resume.path).toLowerCase()!==realpathSync.native(nativeWorkerJournalPath(session)).toLowerCase())throw Error('Native Copilot resume journal location changed');
+    const prompt=nativeWorkerPrompt(invocation.directory);
+    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt});
+    if(resume?.required&&(!validBackendVersion(journal.sessionInfo?.version)||!journal.sessionInfo?.cwd||
+      realpathSync.native(journal.sessionInfo.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase()))
+      throw Error('Required native Copilot resume journal workspace or version is invalid');
+    const mvp=prepareMvpHooks(invocation);
+    const sessionName=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
+    args=[...invocation.args,...(invocation.codebaseMemoryStatus?.status==='ready'?invocation.codebaseMemoryLaunchArgs??codebaseMemoryProviderArgs('copilot',invocation.cwd,invocation.codebaseMemoryStatus.executable!,true):[]),
+      ...(invocation.agent?.role==='verifier'?['--excluded-tools','task','write_agent']:[]),
+      ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions),'--experimental','--session-id',session,
+      ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];
+  }
+  assertTemporalIssueSources(invocation.temporalIssueSources, 'role launch');
+  if (invocation.verificationSlot) {
+    const queuedAt = new Date().toISOString(), queueStart = performance.now();
+    record('verification-queued', { id: invocation.id, queuedAt });
+    // Take the exclusive check first, so waiting for it never holds a machine slot.
+    if (invocation.exclusiveCheck) await acquireExclusiveCheck(invocation.exclusiveCheck, invocation.id, timeoutMs);
+    const slot = await acquireVerificationSlot(watcher?.owner, invocation.verificationClass);
+    await captureCheckInputs();
+    verificationRunStart = performance.now();
+    const startedAt = new Date().toISOString();
+    verificationTiming = { queuedAt, startedAt, queueMs: Math.round(verificationRunStart - queueStart), slot };
+    record('verification-started', { id: invocation.id, ...verificationTiming,
+      ...(checkInputs?{checkInputs}:{}), ...(retryCheckInputs?{retryCheckInputs}:{}) });
+    deadline = commandDeadline(timeoutMs===0?null:Date.parse(startedAt) + timeoutMs);
+  }else if(invocation.checkAdmission){
+    await captureCheckInputs();
+  }
+  // Agents and native sessions name executables; configured checks may name a Windows batch shim such as npm.
+  const launch=invocation.agent||invocation.nativeCopilot?{executable:invocation.executable,args}:commandLaunch(invocation.executable,args,invocation.cwd);
+  child=spawn(launch.executable, launch.args, {
+  cwd: invocation.cwd, windowsHide: true, windowsVerbatimArguments: launch.windowsVerbatimArguments,
+  ...(invocation.nativeCopilot?{stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))}:
+    {stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
+      ...(invocation.checkAdmission?{env:{...process.env,HERDR_CHECK_BASE:invocation.checkAdmission.base,
+        HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}}:{})}),
+});}catch(error){
+  const failure=error as NodeJS.ErrnoException;
+  clearTimeout(deadline);
+  record('result',{id:invocation.id,exitCode:-1,failure:failure.message,failureCode:failure.code,
+    ...(retryCheckInputs?{retryCheckInputs}:{}),
+    verificationTiming:completedVerificationTiming(),completedAt:new Date().toISOString()});
+  closeSync(stdout);closeSync(stderr);if(input!==undefined)closeSync(input);process.exit(1);
+}
+if(input!==undefined)closeSync(input);
+if(invocation.agent){
+  child.stdout?.on('data',(data:Buffer)=>{writeSync(stdout,data);process.stdout.write(data);});
+  child.stderr?.on('data',(data:Buffer)=>{writeSync(stderr,data);process.stderr.write(data);});
+}
+let failure: string | undefined;
+let failureCode: string | undefined;
+let closed=false,exitRequested=false;
+const ownedChildIdentity=child.pid?processIdentity(child.pid):undefined;
+const nativeJournal=journal;let checkpointed=false;
+const captureJournal=(mode?:'settled')=>{
+  nativeJournal!.capture(mode);const info=nativeJournal!.sessionInfo;
+  if(checkpointed||!nativeJournal!.assignmentStarted||!info||!validBackendVersion(info.version)||typeof info.cwd!=='string')return;
+  if(realpathSync.native(info.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase())throw Error('Native Copilot journal workspace identity changed');
+  record('native-session',{id:invocation.id,provider:'copilot',session:info.session,version:info.version});
+  record('native-checkpoint',{id:invocation.id,provider:'copilot',session:info.session,path:info.path,cwd:info.cwd});checkpointed=true;
+};
+const ignoreInterrupt=()=>{};
+if(nativeJournal)process.on('SIGINT',ignoreInterrupt);
+const observeCompletion=()=>{
+  const source=nativeJournal?.completionSource;
+  if(!source)return;
+  const info=nativeJournal.sessionInfo;
+  if(!info?.cwd||realpathSync.native(info.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase())
+    throw Error('Native completion workspace changed');
+  return nativeCompletion(invocation,info.session,source,{pid:process.pid,identity:started.wrapperIdentity!});
+};
+const capture=nativeJournal?setInterval(()=>{
+  if(closed)return;
+  try{captureJournal();}catch(error){failure=String(error);}
+  if((!nativeJournal.complete&&!nativeJournal.error&&!failure)||exitRequested)return;
+  if(!nativeJournal.error&&!failure){
+    try{
+      const staged=observeCompletion();
+      if(!staged)return;
+      record('native-completion',staged);
+    }catch(error){failure=String(error);}
+  }
+  report('idle');
+  // Cleanup must never paste into a native composer. Latch before the effect:
+  // an uncertain stop is retained for Runner reconciliation, never resent.
+  exitRequested=true;
+  try{
+    if(!child.pid||!ownedChildIdentity||processIdentity(child.pid)!==ownedChildIdentity)
+      throw Error('Native child identity is unavailable or changed before shutdown');
+    record('native-stop-request',{id:invocation.id,pid:child.pid,identity:ownedChildIdentity});
+    if(!child.kill())throw Error('Owned native child stop was not accepted');
+  }catch(error){failure=String(error);record('native-stop-error',{id:invocation.id,error:failure});}
+},500):undefined;
+child.once('error', (error: NodeJS.ErrnoException) => { failure = error.message; failureCode = error.code; });
+record('child', {
+  ...started, childPid: child.pid, childIdentity: ownedChildIdentity,
+});
+child.once('close', async (exitCode, signal) => {
+  closed=true;if(capture)clearInterval(capture);process.removeListener('SIGINT',ignoreInterrupt);
+  if(nativeJournal){
+    try{
+      captureJournal('settled');
+      failure??=nativeJournal.error??(!observeCompletion()?'Native worker exited before completing its assigned turn':undefined);
+    }catch(error){failure=String(error);}
+  }
+  clearTimeout(deadline);
+  if(nativeJournal&&!failure&&invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
+  closeSync(stdout);
+  closeSync(stderr);
+  const ownedCompletion=exitRequested&&nativeJournal?.complete&&!nativeJournal.error&&!failure;
+  const completedCode=ownedCompletion?0:failure&&exitCode===0?-1:exitCode??-1;
+  record('result', {
+    id: invocation.id, exitCode: completedCode, signal, failure, failureCode, ...memoryUsage(),
+    ...(completedCode!==0&&missingCheckLauncher?{missingCheckLauncher:true}:{}),
+    ...(checkInputs?{checkInputs}:{}),
+    ...(retryCheckInputs?{retryCheckInputs}:{}),
+    verificationTiming: completedVerificationTiming(), completedAt: new Date().toISOString(),
+  });
+  process.exitCode = completedCode;
+  report(completedCode===0?'done':'idle');
+});

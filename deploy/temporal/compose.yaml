@@ -1,0 +1,131 @@
+# Temporal for the Factory, after Temporal's own Compose sample (github.com/temporalio/samples-server/tree/main/compose).
+# `docker compose up` applies the database schema (schema), starts the server, creates the default namespace (namespace)
+# and the UI. Server and admin-tools follow the same moving tag, so pulling newer images and running `up` again
+# upgrades the schema before the new server starts.
+name: herdr-factory-temporal
+x-temporal-port: &temporal-port "${HERDR_TEMPORAL_PORT-7233}"
+x-temporal-image: &temporal-image temporalio/server:1
+x-admin-tools-image: &admin-tools-image temporalio/admin-tools:1
+x-database: &database
+  DB: postgres12
+  DB_PORT: "5432"
+  POSTGRES_SEEDS: postgres
+  POSTGRES_USER: temporal
+  POSTGRES_PWD: "${HERDR_TEMPORAL_DB_PASSWORD:?Set HERDR_TEMPORAL_DB_PASSWORD}"
+
+services:
+  postgres:
+    # Minor updates only: a PostgreSQL major upgrade needs a manual data migration. 16 is the newest major Temporal tests.
+    image: &postgres-image postgres:16-alpine
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: "${HERDR_TEMPORAL_DB_PASSWORD:?Set HERDR_TEMPORAL_DB_PASSWORD}"
+    volumes:
+      - temporal-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d postgres -Atqc 'SELECT 1'"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  schema:
+    # One-shot and idempotent (each step skips work already done): creates the databases and applies pending schema versions.
+    image: *admin-tools-image
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SQL_PLUGIN: postgres12
+      SQL_HOST: postgres
+      SQL_PORT: "5432"
+      SQL_USER: temporal
+      SQL_PASSWORD: "${HERDR_TEMPORAL_DB_PASSWORD:?Set HERDR_TEMPORAL_DB_PASSWORD}"
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        for store in temporal visibility; do
+          db=temporal; [ "$$store" = visibility ] && db=temporal_visibility
+          temporal-sql-tool --db "$$db" create
+          temporal-sql-tool --db "$$db" setup-schema -v 0.0
+          temporal-sql-tool --db "$$db" update-schema -d "/etc/temporal/schema/postgresql/v12/$$store/versioned"
+        done
+    restart: "no"
+
+  temporal:
+    image: *temporal-image
+    depends_on:
+      schema:
+        condition: service_completed_successfully
+    environment:
+      <<: *database
+      BIND_ON_IP: 0.0.0.0
+      # Loopback-only development server without an authorizer; future servers require this to be explicit.
+      TEMPORAL_ALLOW_NO_AUTH: "true"
+      DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/dynamicconfig.yaml
+    configs:
+      - source: dynamicconfig
+        target: /etc/temporal/dynamicconfig.yaml
+    ports:
+      - target: 7233
+        published: *temporal-port
+        host_ip: 127.0.0.1
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "7233"]
+      interval: 3s
+      timeout: 5s
+      start_period: 30s
+      retries: 40
+    restart: unless-stopped
+
+  namespace:
+    # One-shot: makes sure the `default` namespace exists.
+    image: *admin-tools-image
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        for attempt in $$(seq 60); do
+          temporal operator namespace describe -n default >/dev/null 2>&1 && exit 0
+          temporal operator namespace create -n default --retention 30d >/dev/null 2>&1 && exit 0
+          sleep 2
+        done
+        temporal operator namespace describe -n default
+    restart: "no"
+
+  ui:
+    image: temporalio/ui:latest
+    depends_on:
+      namespace:
+        condition: service_completed_successfully
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_DISABLE_WRITE_ACTIONS: "true"
+    ports:
+      - target: 8080
+        published: "${HERDR_TEMPORAL_UI_PORT-8233}"
+        host_ip: 127.0.0.1
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    restart: unless-stopped
+
+configs:
+  dynamicconfig:
+    content: |
+      limit.maxIDLength:
+        - value: 255
+          constraints: {}
+
+volumes:
+  temporal-postgres:
+    labels:
+      dev.herdr.factory.postgres-image: *postgres-image
+      dev.herdr.factory.temporal-image: *temporal-image
+      dev.herdr.factory.temporal-port: *temporal-port

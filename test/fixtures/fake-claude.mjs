@@ -1,0 +1,35 @@
+// Replays the stream-json and transcript shapes observed from Claude Code 2.1.332 print mode.
+import {appendFileSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
+const args=process.argv.slice(2),scenario=process.env.FAKE_CLAUDE_SCENARIO??'complete';
+const input=readFileSync(0,'utf8');
+writeFileSync(process.env.FAKE_CLAUDE_ARGS,JSON.stringify({args,cwd:process.cwd(),stdin:input}));
+const value=flag=>args.includes(flag)?args[args.indexOf(flag)+1]:undefined;
+const session=value('--session-id')??value('--resume'),model=scenario==='wrong-model'?'claude-sonnet-5-5':'claude-haiku-5-5';
+const transcript=join(process.env.CLAUDE_CONFIG_DIR,'projects',process.cwd().replace(/[^a-zA-Z0-9]/g,'-'));mkdirSync(transcript,{recursive:true});
+const row=(stop,effort=value('--effort'))=>appendFileSync(join(transcript,session+'.jsonl'),JSON.stringify({type:'assistant',isSidechain:false,sessionId:session,version:'2.1.332',cwd:process.cwd(),effort,message:{model,stop_reason:stop}})+'\n');
+const emit=event=>process.stdout.write(JSON.stringify({...event,session_id:session})+'\n');
+const init=()=>emit({type:'system',subtype:'init',cwd:process.cwd(),model,claude_code_version:'2.1.332',permissionMode:scenario==='prompting'?'default':value('--permission-mode')});
+init();
+if(scenario==='limit'&&!args.includes('--resume')){
+ emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:'Reading the brief.'}]}});row('end_turn');
+ emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:"You've hit your 5-hour limit · resets 3pm (Europe/Berlin)"}]}});
+ emit({type:'result',subtype:'success',is_error:true,result:"You've hit your 5-hour limit · resets 3pm (Europe/Berlin)",num_turns:1});
+ process.exit(1);
+}
+emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'tool_use',id:'toolu_bg',name:'Agent',input:{run_in_background:true,prompt:'x'}}]}});row('tool_use');
+emit({type:'system',subtype:'background_tasks_changed',tasks:[{task_id:'task1'}]});
+emit({type:'user',parent_tool_use_id:null,message:{content:[{type:'tool_result',tool_use_id:'toolu_bg',content:'Async agent launched'}]}});
+emit({type:'assistant',parent_tool_use_id:'toolu_bg',message:{model,content:[{type:'text',text:'child report'}]}});
+emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:'Still waiting for the subagent.'}]}});row('end_turn');
+emit({type:'result',subtype:'success',is_error:false,result:'Still waiting for the subagent.',num_turns:1});
+if(scenario==='orphaned-task')process.exit(0);
+await new Promise(resolve=>setTimeout(resolve,400));
+emit({type:'system',subtype:'background_tasks_changed',tasks:[]});
+init();
+const reminded=input.startsWith('Your last message did not contain the JSON');
+const answer=scenario==='failed'?'API error':scenario==='prose'&&!reminded?'All done: the change is committed.'
+ :scenario==='invariants'?JSON.stringify({candidate:'abc123',pass:true,...(input.includes('"invariants" with one')?{invariants:[{index:1,status:'held',evidence:'cents only'}]}:{})})
+ :'{"candidate":"abc123","summary":"done"}';
+emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:answer}]}});row('end_turn',scenario==='wrong-effort'?'high':undefined);
+emit({type:'result',subtype:scenario==='failed'?'error_during_execution':'success',is_error:scenario==='failed',result:answer,num_turns:2});

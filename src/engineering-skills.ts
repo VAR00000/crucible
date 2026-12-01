@@ -1,0 +1,229 @@
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from 'node:fs';
+import {removeOwnedDirectorySync} from './remove-owned-directory.ts';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {dirname,join,resolve,relative,isAbsolute,sep} from 'node:path';
+
+const factoryRoot=new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url);
+const adaptedSkills=['implement','tdd','code-review'];
+/** Every file under roles/skills/<name> is captured with the assigned method. */
+const factorySkills=['architecture','codebase-memory'];
+const skillFiles=(directory:string,prefix=''):string[]=>readdirSync(join(directory,prefix),{withFileTypes:true})
+  .flatMap(entry=>entry.isDirectory()?skillFiles(directory,prefix+entry.name+'/'):[prefix+entry.name]).sort();
+const upstreamSkills='vendor/matt-pocock/.github/skills';
+export interface InstructionSnapshot {directory:string;revision:string}
+export const instructionResourceTool={name:'read_instructions',readOnly:true,
+  description:'Read an exact file from the captured instruction bundle using its bundled path. Returns complete content, source path, revision and hash. A read supplies guidance; method execution still needs behavioral evidence.',
+  inputSchema:{type:'object',properties:{path:{type:'string'}},required:['path'],additionalProperties:false}};
+
+export function nativeAgentPrompt(snapshot:InstructionSnapshot):string{
+  return 'Bundled intake workflow:\n'+engineeringGuidance('native',snapshot).prompt+'\n\n'
+    +readFileSync(join(instructionRoot(snapshot),'roles/native-orchestrator.md'),'utf8');
+}
+type SnapshotFile={path:string;sha256:string};
+const digest=(content:string)=>createHash('sha256').update(content).digest('hex');
+const readText=(path:string)=>readFileSync(path,'utf8').replaceAll('\r\n','\n');
+function readInstructionManifest(snapshot:InstructionSnapshot){
+  const manifest=JSON.parse(readFileSync(join(snapshot.directory,'instructions.json'),'utf8')) as {files:SnapshotFile[]};
+  if(!Array.isArray(manifest.files)||digest(JSON.stringify(manifest.files))!==snapshot.revision)
+    throw Error('Retained instruction manifest differs from its assigned revision');
+  return manifest;
+}
+
+// The revision includes adaptations and supporting resources, not only upstream pins.
+export function instructionRoot(snapshot?:InstructionSnapshot):string{
+  if(!snapshot)return resolve(fileURLToPath(factoryRoot));
+  const manifest=readInstructionManifest(snapshot);
+  for(const file of manifest.files){
+    if(!file.path||file.path.includes('\\')||file.path.split('/').some(part=>!part||part==='.'||part==='..')||file.path.includes(':'))
+      throw Error('Invalid retained instruction resource path');
+    if(digest(readText(join(snapshot.directory,file.path)))!==file.sha256)
+      throw Error(`Retained instruction resource differs from its assigned revision: ${file.path}`);
+  }
+  return snapshot.directory;
+}
+
+/** Read only a manifest-bound resource from the assigned, integrity-checked capture. */
+export function readInstructionResource(snapshot:InstructionSnapshot,path:string){
+  if(typeof path!=='string'||!path.trim())throw Error('A captured instruction resource path is required');
+  const root=instructionRoot(snapshot),resource=relative(root,resolve(root,path)).split(sep).join('/');
+  const key=(value:string)=>process.platform==='win32'?value.toLowerCase():value;
+  const manifest=readInstructionManifest(snapshot);
+  const entry=manifest.files.find(file=>key(file.path)===key(resource));
+  if(!entry)throw Error('Resource is outside the captured instruction manifest');
+  const file=join(root,entry.path),actual=relative(realpathSync(root),realpathSync(file));
+  if(isAbsolute(actual)||actual==='..'||actual.startsWith('..'+sep))throw Error('Captured instruction resource escapes its directory');
+  const content=readText(file);
+  if(digest(content)!==entry.sha256)throw Error('Captured instruction resource changed during read');
+  return {path:file,revision:snapshot.revision,sha256:entry.sha256,content};
+}
+
+export function instructionResourceContents(expected:{path:string;revision?:string;sha256:string},reply:string):string|undefined{
+  try{
+    const resource=JSON.parse(reply);
+    if(!expected.revision||resource.path!==expected.path||resource.revision!==expected.revision||resource.sha256!==expected.sha256
+      ||typeof resource.content!=='string')return;
+    const content=resource.content.replaceAll('\r\n','\n');
+    return digest(content)===expected.sha256?content:undefined;
+  }catch{return;}
+}
+
+export function captureInstructions(state:string):InstructionSnapshot{
+  const source=fileURLToPath(factoryRoot),files=new Map<string,string>();
+  const retain=(path:string,revision?:string,blob?:string)=>{
+    if(path.includes('\\')||path.split('/').some(part=>!part||part==='.'||part==='..')||path.includes(':'))throw Error('Invalid engineering resource path');
+    const content=blob?readPinned(join(source,path),revision!,blob):readText(join(source,path));files.set(path,content);return content;
+  };
+  const matt='vendor/matt-pocock',bundle=JSON.parse(retain(`${matt}/bundle.json`)) as Bundle;
+  for(const [name,entries] of Object.entries(bundle.skills))for(const entry of entries){
+    const content=retain(`${upstreamSkills}/${name}/${entry.path}`,bundle.revision,entry.blob);
+    files.set(`skills/${name}/${entry.path}`,content);
+  }
+  for(const name of adaptedSkills){
+    if(!bundle.skills[name]?.some(file=>file.path==='SKILL.md'))throw Error(`Adapted engineering skill is missing upstream: ${name}`);
+    files.set(`skills/${name}/SKILL.md`,retain(`roles/skills/${name}/SKILL.md`));
+  }
+  for(const name of factorySkills)for(const path of skillFiles(join(source,'roles/skills',name))){
+    files.set(`skills/${name}/${path}`,retain(`roles/skills/${name}/${path}`));
+  }
+  retain(`${matt}/LICENSE`,bundle.revision,bundle.license);retain(`${matt}/README.md`,bundle.revision,bundle.readme);
+  // The complete upstream English skill and its exact guard modules are retained with each job.
+  const sts='vendor/stop-that-shit',stsPin=JSON.parse(retain(`${sts}/pin.json`)) as {files:{path:string;blob:string}[]};
+  if(!Array.isArray(stsPin.files)||!stsPin.files.length||!stsPin.files.some(file=>file.path==='skills/stop-that-shit/SKILL.md'))
+    throw Error('Incomplete pinned Stop That Shit bundle');
+  for(const file of stsPin.files){
+    if(!file.path||file.path.includes('\\')||file.path.split('/').some(part=>!part||part==='.'||part==='..')||file.path.includes(':'))
+      throw Error('Invalid pinned Stop That Shit resource path');
+    retain(`${sts}/${file.path}`,undefined,undefined);
+    const content=readText(join(source,sts,file.path)),bytes=Buffer.from(content);
+    const sha=createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    if(sha!==file.blob)throw Error('Pinned Stop That Shit bundle differs from its original upstream bytes: '+file.path);
+  }
+  for(const name of readdirSync(join(source,'roles')).filter(name=>name.endsWith('.md')))retain(`roles/${name}`);
+  if(!files.has('roles/execution-waits.md'))throw Error('Required shared execution guidance is unavailable');
+  if(!files.has('roles/engineering-quality.md'))throw Error('Required shared quality guidance is unavailable');
+  const delegation=JSON.parse(retain('roles/native-delegation-policy.json'));
+  if(!Array.isArray(delegation.exclusions)||!delegation.exclusions.every((rule:unknown)=>typeof rule==='string'&&rule.trim())
+    ||typeof delegation.content!=='string'||!delegation.content.trim())throw Error('Invalid native delegation policy');
+  for(const role of ['developer','verifier','orchestrator','native-orchestrator'])
+    if(!files.has(`roles/${role}.md`))throw Error(`Required factory role unavailable: ${role}.md`);
+  files.set('profiles.json',JSON.stringify(profiles));
+  const manifest={files:[...files].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,content])=>({path,sha256:digest(content)}))};
+  const revision=digest(JSON.stringify(manifest.files)),parent=join(state,'instructions'),directory=join(parent,revision);
+  const snapshot={directory,revision};
+  if(existsSync(directory)){instructionRoot(snapshot);return snapshot;}
+  mkdirSync(parent,{recursive:true});const staging=mkdtempSync(join(parent,'.pending-'));
+  try{
+    for(const [path,content] of files){const target=join(staging,path);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,content,{flag:'wx'});}
+    writeFileSync(join(staging,'instructions.json'),JSON.stringify(manifest),{flag:'wx'});
+    // Validate the captured bytes before publishing; an incomplete installation stays unusable.
+    for(const role of Object.keys(profiles) as (keyof typeof profiles)[])engineeringGuidance(role,{directory:staging,revision});
+    try{renameSync(staging,directory);}catch(error){if(!existsSync(directory))throw error;instructionRoot(snapshot);}
+  }finally{removeOwnedDirectorySync(state,staging);}
+  return snapshot;
+}
+type Bundle={revision:string;license:string;readme:string;skills:Record<string,{path:string;blob:string}[]>};
+
+function capturedSkillRoot(root:string,snapshot:InstructionSnapshot):string{
+  // Older assignments retain their original catalogue, even if an unmanifested skills/ exists.
+  return join(root,readInstructionManifest(snapshot).files.some(file=>file.path.startsWith('skills/'))?'skills':upstreamSkills);
+}
+export function nativeSkillRoot(snapshot:InstructionSnapshot):string{
+  return capturedSkillRoot(instructionRoot(snapshot),snapshot);
+}
+
+// Native skill discovery reads plugin skills/, independently of the prompt bundle.
+export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot):void{
+  const root=instructionRoot(snapshot),source=join(root,'vendor/matt-pocock'),active=capturedSkillRoot(root,snapshot);
+  const bundle=JSON.parse(readFileSync(join(source,'bundle.json'),'utf8')) as Bundle;
+  for(const [name,files] of Object.entries(bundle.skills))for(const file of files){
+    const target=join(plugin,'skills',name,file.path);
+    readPinned(join(source,'.github','skills',name,file.path),bundle.revision,file.blob);
+    const content=readText(join(active,name,file.path));
+    mkdirSync(dirname(target),{recursive:true});writeFileSync(target,content);
+  }
+  for(const name of factorySkills){
+    const directory=join(active,name);if(!existsSync(join(directory,'SKILL.md')))continue; // An older capture predates the skill.
+    for(const path of skillFiles(directory)){const target=join(plugin,'skills',name,path);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,readText(join(directory,path)));}
+  }
+}
+const intake=['grill-with-docs','grilling','domain-modeling'];
+const profiles={
+  // Every intake route in roles/engineering-intake.md is an exact bundled reference for both Orchestrator paths.
+  // architecture is embedded: as a reference the model skipped it and drafted from memory.
+  intake:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','improve-codebase-architecture','writing-for-agents'],adaptations:'intake'},
+  native:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','code-review','pr','improve-codebase-architecture','retro','writing-for-agents'],adaptations:'intake'},
+  developer:{embedded:['implement','tdd'],references:['diagnosing-bugs','codebase-design','domain-modeling','writing-for-agents'],adaptations:'developer',delegation:true},
+  verifier:{embedded:['code-review'],references:[],adaptations:'verifier'},
+};
+
+function readPinned(path:string,revision:string,expected:string):string{
+  let content:string;
+  try{content=readFileSync(path,'utf8').replaceAll('\r\n','\n');}
+  catch(error){throw Error(`Required engineering skill file unavailable: ${path}`,{cause:error});}
+  const bytes=Buffer.from(content),blob=createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  if(blob!==expected)throw Error(`Engineering skill file differs from pinned revision ${revision}: ${path}`);
+  return content;
+}
+
+// Read the installed bundle, never personal skill discovery or moving upstream.
+// The retained invocation receives the revision and explicit reference paths.
+export function engineeringMethods(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean}={}){
+  const root=instructionRoot(snapshot),directory=join(root,'vendor/matt-pocock');
+  const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8')) as Bundle;
+  const capturedProfiles=snapshot?JSON.parse(readFileSync(join(root,'profiles.json'),'utf8')) as typeof profiles:profiles;
+  const profile=capturedProfiles[role],names=[...profile.embedded,...profile.references];
+  const active=snapshot?capturedSkillRoot(root,snapshot):undefined;
+  const contents=new Map<string,string>(),paths=new Map<string,string>();
+  for(const name of names){
+    if(factorySkills.includes(name)){
+      const effective=active?join(active,name,'SKILL.md'):join(root,'roles/skills',name,'SKILL.md');
+      contents.set(name,readText(effective));paths.set(name,effective.replaceAll('\\','/'));continue;
+    }
+    const files=bundle.skills[name];
+    if(!files?.some(file=>file.path==='SKILL.md'))throw Error(`Engineering skill ${name} is missing from the pinned bundle`);
+    for(const file of files){
+      const path=join(directory,'.github','skills',name,file.path);
+      const content=readPinned(path,bundle.revision,file.blob);
+      if(file.path==='SKILL.md'){
+        const effective=active?join(active,name,file.path):adaptedSkills.includes(name)?join(root,'roles/skills',name,file.path):path;
+        contents.set(name,effective===path?content:readText(effective));paths.set(name,effective.replaceAll('\\','/'));
+      }
+    }
+  }
+  const embedded=profile.embedded.map(name=>options.referencesOnly?`### Required complete method: ${name}\nRead the entire assigned source before applying it: ${paths.get(name)}`:`### ${name}\nSource: ${paths.get(name)}\nSHA-256: ${digest(contents.get(name)!)}\n${contents.get(name)}`).join('\n\n');
+  const catalog=names.map(name=>`- [${name}](${paths.get(name)})`).join('\n');
+  return {directory:root,profile,prompt:`${snapshot?`Captured instruction revision: ${snapshot.revision}\n\n`:''}Pinned engineering skills: ${bundle.revision}\nFactory method adaptations, when supplied, are included in the assigned source.\n\n${embedded}\n\nBundled references (read these exact paths; resolve relative links beside each source file):\n${catalog}`};
+}
+
+export function engineeringGuidance(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean}={}):{directory:string;prompt:string}{
+  const methods=engineeringMethods(role,snapshot,options),root=methods.directory,profile=methods.profile;
+  const roleResource=(path:string)=>{const content=readFileSync(join(root,path),'utf8');return options.referencesOnly?`Required complete factory contract: ${join(root,path)} (read in full before acting)` :content;};
+  const adaptations=roleResource(`roles/engineering-${profile.adaptations}.md`)
+    +(role==='native'?'\n\n'+readFileSync(join(root,'roles/engineering-operations.md'),'utf8'):'');
+  const stsDirectory=join(root,'vendor/stop-that-shit'),stsPin=JSON.parse(readFileSync(join(stsDirectory,'pin.json'),'utf8')) as {commit:string;files:{path:string;blob:string}[]};
+  const stsSkill=readText(join(stsDirectory,'skills/stop-that-shit/SKILL.md'));
+  const stsEntry=stsPin.files.find(file=>file.path==='skills/stop-that-shit/SKILL.md');
+  const skillBytes=Buffer.from(stsSkill),skillBlob=createHash('sha1').update(`blob ${skillBytes.length}\0`).update(skillBytes).digest('hex');
+  if(!stsEntry||stsEntry.blob!==skillBlob)throw Error('Pinned English Stop That Shit skill is missing or changed');
+  const stsPrompt=`Pinned Stop That Shit skill: ${stsPin.commit}\nSource: ${join(stsDirectory,'skills/stop-that-shit/SKILL.md').replaceAll('\\','/')}\n\n${stsSkill}\n\n`;
+  // Apply the already-pinned Stop Ladder whenever a Pocock method is used to plan, not only during coding.
+  const planningScope=roleResource('roles/planning-scope.md');
+  const delegation='delegation' in profile&&profile.delegation?roleResource('roles/engineering-delegation.md'):'';
+  const memory=existsSync(join(root,'roles/project-memory.md'))?roleResource('roles/project-memory.md'):'';
+  const waits=snapshot&&!readInstructionManifest(snapshot).files.some(file=>file.path==='roles/execution-waits.md')?'':roleResource('roles/execution-waits.md');
+  const stop=options.referencesOnly?`Required complete Stop That Shit skill: ${stsPin.commit}\nRead the entire pinned source before planning or editing: ${join(stsDirectory,'skills/stop-that-shit/SKILL.md')}\n`:stsPrompt;
+  // Retained assignments keep their original contract until a safe new capture.
+  // Only a validated historical manifest can select the retired guidance.
+  const legacy=snapshot&&!readInstructionManifest(snapshot).files.some(file=>file.path==='roles/engineering-quality.md');
+  let quality:string;
+  if(legacy){
+    const directory=join(root,'vendor/unclebob/ub-mode');
+    const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8')) as {revision:string;files:{path:string;blob:string}[]};
+    if(!['SKILL.md','README.md','LICENSE'].every(path=>bundle.files.some(file=>file.path===path)))throw Error('Incomplete retained ub-mode bundle');
+    const files=new Map(bundle.files.map(file=>[file.path,readPinned(join(directory,file.path),bundle.revision,file.blob)]));
+    quality=options.referencesOnly?`Required complete ub-mode: ${bundle.revision}\nRead the entire pinned source before quality work: ${join(directory,'SKILL.md')}\n\n${roleResource('roles/ub-mode.md')}`
+      :`Pinned ub-mode: ${bundle.revision}\n\n### ub-mode\nSource: ${join(directory,'SKILL.md').replaceAll('\\','/')}\n${files.get('SKILL.md')}\n\n${roleResource('roles/ub-mode.md')}`;
+  }else quality=roleResource('roles/engineering-quality.md');
+  return {directory:root,prompt:`${methods.prompt}\n\n${stop}\n\n${planningScope}\n\n${adaptations}\n\n${memory}\n\n${delegation}${waits?`\n\n${waits}`:''}\n\n${quality}`};
+}

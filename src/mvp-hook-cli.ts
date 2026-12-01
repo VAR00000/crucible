@@ -1,0 +1,61 @@
+import {readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
+import {samePath} from './path-identity.ts';
+import {randomUUID} from 'node:crypto';
+import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
+import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
+
+const provider=process.argv[2],path=process.argv[3];
+if(provider!=='copilot'&&provider!=='codex'&&provider!=='claude')throw Error('Unsupported factory hook host');
+const deny=(reason:string)=>{
+ const response=mvpHookResponse(provider,{allowed:false,reason});
+ process.stdout.write(JSON.stringify(response)+'\n');
+};
+let passive=false;
+try{
+ if(!path)throw Error('Missing task-bound factory policy');
+ let input='';
+ for await(const chunk of process.stdin){
+  input+=String(chunk);
+  if(input.length>2*1024*1024)throw Error('Hook input exceeds bounded parser limit');
+ }
+ if(!input.trim())throw Error('Hook received no tool event');
+ const payload=JSON.parse(input);
+ if(!payload||typeof payload!=='object'||Array.isArray(payload))throw Error('Invalid hook event payload');
+ const rawEvent=(provider==='copilot'?process.argv[4]:undefined)??payload.hook_event_name??payload.hookEventName;
+ const event=typeof rawEvent==='string'?rawEvent.charAt(0).toUpperCase()+rawEvent.slice(1):undefined;
+ passive=event==='SessionStart'||event==='SubagentStart'||event==='PostToolUse';
+ const policy=readMvpHookPolicy(path),memory=policy.codebaseMemory,directory=dirname(path),invocationDirectory=dirname(directory);
+ let response:Record<string,unknown>|undefined;
+ if(event==='SessionStart'||event==='SubagentStart'){
+  if(memory){
+   response=await upstreamCodebaseMemoryContext(memory,provider,event,payload);
+   if(!response&&typeof payload.cwd==='string'&&samePath(payload.cwd,memory.workspace))try{
+    const index=JSON.parse(readFileSync(join(invocationDirectory,'codebase-memory-index.json'),'utf8'));
+    if(index.status==='indexed'&&index.project===memory.project){
+     const additionalContext='The Factory indexed worktree graph '+memory.project+'. Use the codebase-memory skill for structural discovery and coverage.';
+     response=provider==='copilot'?{additionalContext}:{hookSpecificOutput:{hookEventName:event,additionalContext}};
+    }
+   }catch{/* The prompt already carries the source fallback. */}
+  }
+ }else if(event==='PostToolUse'){
+  if(memory&&policy.refreshCodebaseMemory&&isCodebaseMemoryCommitTool(payload)){
+   await indexInvocationCodebaseMemory(invocationDirectory,policy.invocation,memory,CODEBASE_MEMORY_REFRESH_MS,(name,value)=>{
+    const temporary=join(invocationDirectory,name+'-'+randomUUID()+'.tmp');
+    writeFileSync(temporary,JSON.stringify(value),{flag:'wx'});renameSync(temporary,join(invocationDirectory,name+'.json'));
+   });
+  }else if(memory&&(provider==='copilot'||provider==='claude'))response=await upstreamCodebaseMemoryContext(memory,provider,event,payload);
+ }else{
+  const decision=evaluateMvpHook(policy,provider,payload);
+  response=mvpHookResponse(provider,decision);
+  if(decision.allowed){
+   try{recordCodebaseMemoryUsage(directory,payload);}catch(error){process.stderr.write(String(error)+'\n');}
+   if(memory&&provider!=='copilot')response=await upstreamCodebaseMemoryContext(memory,provider,'PreToolUse',payload);
+  }
+ }
+ if(response)process.stdout.write(JSON.stringify(response)+'\n');
+}catch(error){
+ // Fail closed at the supported host pre-action boundary. Timeouts are a
+ // separate native host behavior and must be verified in live acceptance.
+ if(!passive)deny('Factory scope guard failed: '+String(error));
+}

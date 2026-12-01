@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {GitDelivery} from '../src/git.ts';
+
+type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];outsideContribution?:true};
+type ReadVerification=(invocation:{id:string;cwd:string;directory:string},candidate:string,base:string,
+  sourceMvp?:{binding:{candidate:string;base:string;briefRevision:number;policyHash:string};acceptance:string[]},compact?:boolean,contribution?:true)=>Promise<Verdict>;
+const activities:string='../experiments/temporal/activities.mjs';
+const {readVerification}=await import(activities) as {readVerification:ReadVerification};
+
+// A Claude Verifier's final turn is normalized into stdout.log as an assistant message,
+// often with a short preamble and a fenced JSON verdict.
+function claudeVerdict(directory:string,verdict:object){
+  mkdirSync(directory,{recursive:true});
+  const content='Review complete.\n\n```json\n'+JSON.stringify(verdict)+'\n```';
+  writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'claude',data:{content,toolRequests:[]}})+'\n');
+}
+
+test('a plain bound verdict from a Claude Verifier is accepted without extra review fields',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-plain-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
+  await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','T');await git.command(repo,'config','user.email','t@example.invalid');
+  writeFileSync(join(repo,'README.md'),'a');writeFileSync(join(repo,'lead.ts'),'export {};');await git.command(repo,'add','.');await git.command(repo,'commit','-m','base');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  writeFileSync(join(repo,'README.md'),'b');await git.command(repo,'commit','-am','candidate');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  const verifier=(name:string)=>({id:name,cwd:repo,directory:join(root,name)});
+  const sourceMvp={binding:{candidate,base,briefRevision:1,policyHash:'p'.repeat(64)},acceptance:['Docs updated']};
+
+  claudeVerdict(join(root,'pass'),{candidate,pass:true,findings:[],evidence:['Read README.md']});
+  const passed=await readVerification(verifier('pass'),candidate,base,sourceMvp,true);
+  assert.equal(passed.status,'passed','A bound pass needs no mvpReview, qualityReview or policy fingerprint');
+
+  claudeVerdict(join(root,'malformed-mvp'),{candidate,pass:true,findings:[],evidence:['Read README.md'],mvpReview:{version:7}});
+  assert.equal((await readVerification(verifier('malformed-mvp'),candidate,base,sourceMvp,true)).status,'passed',
+    'An unreadable optional mvpReview does not invalidate a readable verdict');
+
+  claudeVerdict(join(root,'reject'),{candidate,pass:false,findings:['README.md lost its title'],evidence:[]});
+  const rejected=await readVerification(verifier('reject'),candidate,base,sourceMvp,true);
+  assert.equal(rejected.status,'rejected','A failed verdict returns its findings for repair even without evidence');
+  assert.deepEqual(rejected.findings,['README.md lost its title']);
+
+  for(const [name,locations,outside] of [
+    ['outside',['lead.ts:1: The publishing boundary must export the field'],true],
+    ['quoted-outside',['P2 - Adjust `lead.ts:1` to publish the field'],true],
+    ['mixed',['lead.ts:1: Export the field','README.md:1: Document the field'],undefined],
+    ['unlocated',['The field is missing'],undefined],
+    ['unknown',['missing.ts:1: Export the field'],undefined],
+  ] as const){
+    claudeVerdict(join(root,name),{candidate,pass:false,findings:locations,evidence:[]});
+    assert.equal((await readVerification(verifier(name),candidate,base,undefined,true,true)).outsideContribution,outside,name);
+  }
+  claudeVerdict(join(root,'structured-outside'),{candidate,pass:false,findings:['The field is missing'],evidence:[],
+    mvpReview:{version:1,binding:sourceMvp.binding,findings:[{classification:'BLOCKER',summary:'Publication does not include the field',
+      basis:'acceptance',reference:'Docs updated',location:'lead.ts:1',evidence:['The publishing module has no export']}]}});
+  assert.equal((await readVerification(verifier('structured-outside'),candidate,base,sourceMvp,true,true)).outsideContribution,true);
+
+  claudeVerdict(join(root,'bare-reject'),{candidate,pass:false,findings:[],evidence:[]});
+  const bare=await readVerification(verifier('bare-reject'),candidate,base,undefined,true);
+  assert.equal(bare.status,'rejected');assert.equal(bare.findings.length,1);
+
+  claudeVerdict(join(root,'stale'),{candidate:base,pass:true,findings:[],evidence:['Read README.md']});
+  const stale=await readVerification(verifier('stale'),candidate,base,undefined,true);
+  assert.equal(stale.status,'unavailable','The verdict stays bound to the exact candidate');
+  claudeVerdict(join(root,'stale-base'),{candidate,base:candidate,pass:true,findings:[],evidence:[]});
+  const staleBase=await readVerification(verifier('stale-base'),candidate,base,undefined,true,true);
+  assert.equal(staleBase.status,'unavailable','The contribution verdict stays bound to the reconciled base');
+});

@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {cpSync,mkdtempSync,mkdirSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {test} from 'node:test';
+import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
+import {FactoryStore} from '../src/store.ts';
+import {GitDelivery} from '../src/git.ts';
+import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/engineering-skills.ts';
+
+test('Developer guidance repairs defect classes and reconstructs RED',()=>{
+  const tdd=readFileSync(resolve('roles/skills/tdd/SKILL.md'),'utf8');
+  for(const rule of [
+    /Fix the class/,
+    /second finding of the same kind on the same mechanism/,
+    /remove the cause/,
+    /generated or table-driven test over the shapes/,
+    /RED evidence can be produced at any time/,
+    /commit before the fix \(or with only the fix reverted\)/,
+    /failing output with that commit[\s\S]*passing output on the candidate/,
+    /If the test passes without its fix, fix the test/,
+  ])assert.match(tdd,rule);
+  const implement=readFileSync(resolve('roles/skills/implement/SKILL.md'),'utf8');
+  assert.match(implement,/report the defect class fixed/);
+  const developer=readFileSync(resolve('roles/developer.md'),'utf8');
+  assert.match(developer,/After two findings at different edges of the same defect, stop patching individual cases\. Fix and test the class if the brief permits it\./);
+  assert.match(developer,/Compare every supplied prior finding[^\r\n]*identify the round compared/);
+  const adaptation=readFileSync(resolve('roles/engineering-developer.md'),'utf8');
+  assert.match(adaptation,/Every behaviour-changing ticket[\s\S]*reconciles `ARCHITECTURE\.md` and the affected ADR/);
+  assert.match(adaptation,/implemented, a fixture assumption or future/);
+});
+
+test('Developer guidance reserves requirements Waiting for a demonstrated exact two-string contradiction',()=>{
+  const developer=readFileSync(resolve('roles/developer.md'),'utf8');
+  assert.match(developer,/On repair, use requirements Waiting only for a demonstrated contradiction\. Quote two distinct strings verbatim from the combined `outcome` and `acceptance` fields\./);
+  assert.match(developer,/If a decision still blocks repair without that contradiction, preserve the draft and identify the missing decision/);
+  const implement=readFileSync(resolve('roles/skills/implement/SKILL.md'),'utf8');
+  assert.match(implement,/If blocked, follow the Developer's output contract\./);
+});
+
+test('Verifier guidance requires a bound rejection for even one unmet criterion',()=>{
+  const verifier=readFileSync(resolve('roles/verifier.md'),'utf8');
+  assert.match(verifier,/Pass only when every required behavior is established\./);
+  assert.match(verifier,/If a required behavior is impossible, return the candidate-bound verdict with `pass:false`\. Put the unmet criterion and one decision question in `findings`/);
+  assert.match(verifier,/For contradictory requirements, quote both exact strings in `findings` and ask one amendment question/);
+  assert.doesNotMatch(verifier,/"kind":"requirements"/);
+});
+
+test('Developer Waiting and Verifier rejection examples parse through the Temporal activities',async t=>{
+  const activities:string='../experiments/temporal/activities.mjs';
+  const {readAssignments,readVerification}=await import(activities) as {
+    readAssignments:(invocation:object,base:string,effect:'change',keys:string[],brief:{outcome:string;acceptance:string[]})=>
+      Promise<{candidate?:string;waiting?:{kind:string;conflicts:string[]};finding?:string}>;
+    readVerification:(invocation:object,candidate:string,base:string)=>
+      Promise<{candidate:string;pass:boolean;status:string;findings:string[]}>;
+  };
+  const developer=readFileSync(resolve('roles/developer.md'),'utf8');
+  const verifier=readFileSync(resolve('roles/verifier.md'),'utf8');
+  const waitExample=developer.match(/^\{"waiting":\{"kind":"requirements".*\}\}$/m)?.[0];
+  const rejectionExample=verifier.match(/^\{"candidate":"the supplied full commit hash","pass":false,.*\}$/m)?.[0];
+  assert.ok(waitExample);
+  assert.ok(rejectionExample);
+
+  const root=mkdtempSync(join(tmpdir(),'hf-requirements-examples-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo'),git=new GitDelivery();
+  mkdirSync(repo);
+  await git.command(repo,'init','-b','main');
+  await git.command(repo,'config','user.name','Prompt contract');
+  await git.command(repo,'config','user.email','prompt@example.invalid');
+  await git.command(repo,'commit','--allow-empty','-m','Base');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  writeFileSync(join(repo,'export.csv'),'');
+  await git.command(repo,'add','export.csv');
+  await git.command(repo,'commit','-m','Keep the export empty');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  const outcome='Keep the export empty',criterion='Include the header in the export';
+  const invocation=(id:string,content:string)=>{
+    const directory=join(root,id);
+    mkdirSync(directory);
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',data:{content}})+'\n');
+    return {id,cwd:repo,directory};
+  };
+
+  const author=invocation('developer',waitExample);
+  const assignment=await readAssignments(author,base,'change',[],{outcome,acceptance:[criterion]});
+  assert.equal(assignment.candidate,candidate);
+  assert.equal(assignment.waiting?.kind,'requirements');
+  assert.deepEqual(assignment.waiting?.conflicts,[outcome,criterion]);
+  const unbound=await readAssignments(author,base,'change',[],{outcome:'Create the export',acceptance:[criterion]});
+  assert.match(unbound.finding??'',/two conflicting requirements quoted exactly/);
+
+  const verdict=await readVerification(invocation('verifier',rejectionExample.replace('the supplied full commit hash',candidate)),candidate,base);
+  assert.equal(verdict.candidate,candidate);
+  assert.equal(verdict.pass,false);
+  assert.equal(verdict.status,'rejected');
+  assert.deepEqual(verdict.findings,[`The criterion '${criterion}' is unmet. May the export contain a header?`]);
+});
+
+test('Verifier guidance asks for actionable evidence and reviews recurring causes and real callers',()=>{
+  const review=readFileSync(resolve('roles/skills/code-review/SKILL.md'),'utf8');
+  for(const rule of [
+    /whether the candidate can fix it/,
+    /request evidence that can still be produced/,
+    /RED on the pre-fix commit/,
+    /irrecoverable historical evidence gap historical-unavailable[^\r\n]*owner decision instead of repair/,
+    /If acceptance is impossible[^\r\n]*reject[^\r\n]*one decision question/,
+    /compare every supplied prior finding[^\r\n]*identify the round compared/,
+    /a new finding is another instance of an earlier one/,
+    /name the class and root cause[\s\S]*one fix and test for the class/,
+    /uncovered shape[\s\S]*finding against the generator/,
+    /one-sentence outcome[\s\S]*evidence that differs from the last round/,
+    /invariant by number and short title/,
+  ])assert.match(review,rule);
+  assert.match(review,/For standalone review, read the applicable architecture document and ADRs\./);
+  assert.match(review,/A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate\./);
+  assert.match(review,/A decision change requires explicit authorization and an updated record\./);
+  const adaptation=readFileSync(resolve('roles/engineering-verifier.md'),'utf8');
+  assert.match(adaptation,/Read the applicable architecture document and ADRs\./);
+  assert.match(adaptation,/A candidate fails \(`pass:false`\) if it breaks a recorded invariant or decision, or removes, weakens or bypasses an invariant check\./);
+  assert.match(adaptation,/real production caller[\s\S]*second path or a second operation against existing state/);
+  assert.match(adaptation,/verify that `ARCHITECTURE\.md` and the affected ADR match what was built/);
+  const verifier=readFileSync(resolve('roles/verifier.md'),'utf8');
+  assert.match(verifier,/one-sentence outcome, then the changed evidence/);
+  assert.match(verifier,/Use the existing finding text to state whether the candidate can fix it/);
+  assert.match(verifier,/include the retained `repairReview` verdict when comparing supplied prior findings/);
+  // The findings ledger: exhaustive sweep, class notes, settled rulings and historical gaps as decisions.
+  assert.match(verifier,/Sweep every changed boundary[^\r\n]*return every instance you find/);
+  assert.match(verifier,/Do not re-raise a settled point \(`settled-by-owner` or `settled-by-orchestrator`\) unless it contradicts a cited acceptance line or invariant; then reject, say so, and add `"contradicts"/);
+  assert.match(verifier,/Judge a class the brief or a ruling defines by that definition: a case outside it is one finding against the generator or the definition/);
+  assert.match(verifier,/A new finding on unchanged code says why it was not reported earlier/);
+  assert.match(verifier,/`ledger` has one note per finding[^\r\n]*"class":"boundary: Feed pubDate parsing"[^\r\n]*kind \(criterion, boundary or consequence\) and the mechanism[^\r\n]*`repeatOf`[^\r\n]*`historicalUnavailable:true`/);
+  assert.match(verifier,/irrecoverable historical evidence gap `historicalUnavailable` in `ledger`; as the only blocker it goes to the owner for a decision/);
+  assert.doesNotMatch(verifier,/historical evidence gaps in `followUps`/);
+  assert.match(verifier,/Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted\./);
+  assert.match(verifier,/Any other deliberate fault establishes check sensitivity only\. Confirm the fault was reverted\./);
+});
+
+for(const [path,budget] of Object.entries({
+  'skills/architecture/SKILL.md':75,
+  'skills/tdd/SKILL.md':42,
+  'skills/code-review/SKILL.md':42,
+  'engineering-verifier.md':13,
+  'verifier.md':78,
+  'engineering-developer.md':23,
+  'developer.md':58,
+  'engineering-intake.md':48,
+  'orchestrator.md':35,
+  'native-orchestrator.md':80,
+  'planning-scope.md':21,
+}))test(`roles/${path} stays within its ${budget}-line budget`,()=>{
+  const lines=readFileSync(resolve('roles',path),'utf8').replace(/\r?\n$/,'').split(/\r?\n/).length;
+  assert.ok(lines<=budget,`${lines} lines exceeds the ${budget}-line budget`);
+});
+
+test('a collecting owner receives contribution identities, committed evidence and the durable delegation contract',()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-contribution-handoff-')),store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
+    const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
+    let parent=store.accept({project:'p',outcome:'Assemble export',acceptance:['Both contributions work together'],dependencies:[]});
+    parent=store.update(parent.id,parent.revision,'fixture-owner',{phase:'Working',workspace:{path:root,branch:'owner',base:'base'},
+      invocation:{kind:'developer',spec:{id:'owner-invocation',cwd:root,directory:root,executable:'unused',args:[]}}});
+    parent=store.assignContributions(parent.id,parent.revision,'draft',[{key:'backend',outcome:'Export API',acceptance:['Export matching orders']}]);
+    let child=store.get(parent.contributions![0]!);child=store.update(child.id,child.revision,'fixture-return',{
+      phase:'Contributed',candidate:'backend-commit',workspace:{path:join(root,'backend'),branch:'backend',base:'draft'},
+      verification:{candidate:'backend-commit',base:'draft',invocation:'independent',directory:join(root,'verification'),evidence:['Checked filtering']}});
+    const command=copilotCommand('developer',parent,project,[child]),prompt=command.stdin!;
+    assert.match(prompt,/"contributions":/);assert.match(prompt,/backend-commit/);assert.match(prompt,/Checked filtering/);
+    assert.match(prompt,/"assignments"/,'The worker needs a usable durable contribution request contract');
+    assert.match(prompt,/Contributed/);assert.match(prompt,/assembled candidate/i);
+    assert.doesNotMatch(prompt,/Run affected tests and required quality checks/,'A collecting Developer must hand delivery checks to the Runner');
+    assert.match(prompt,/Orchestrator owns P0 dispatch/i,'A reported defect must keep a single dispatch owner');
+    const allowed=command.args.flatMap((arg,index)=>arg==='--add-dir'?[command.args[index+1]!]:[]);
+    assert.ok(allowed.includes(child.verification!.directory),'The owner can inspect the actual contribution verdict');
+  }finally{store.close();}
+});
+
+test('intake can read pinned planning skills and their supporting files from a different project',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-skill-intake-')),repo=join(root,'project');mkdirSync(repo);
+  const git=new GitDelivery();await git.command(repo,'init','-b','main');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
+    const intake=store.createIntake('p','Plan the export; keep this discussion-only');
+    const command=copilotIntakeCommand(intake,project),prompt=command.stdin!;
+    const path=/\[to-spec\]\(([^\n]+\/SKILL\.md)\)/.exec(prompt)?.[1];
+    assert.ok(path,'A settled goal must have an explicit pinned specification skill, independent of personal skill discovery');
+    const output=execFileSync(process.execPath,['-e',"process.stdout.write(require('node:fs').readFileSync(process.argv[1],'utf8'))",path],{cwd:repo,encoding:'utf8',windowsHide:true});
+    assert.match(output,/Problem Statement/);
+    const glossary=/\[domain-modeling\]\(([^\n]+)\/SKILL\.md\)/.exec(prompt)?.[1];assert.ok(glossary);
+    assert.match(readFileSync(join(glossary,'GLOSSARY-FORMAT.md'),'utf8'),/Language/);
+    const allowed=command.args.flatMap((arg,index)=>arg==='--add-dir'?[command.args[index+1]!]:[]);
+    assert.ok(allowed.some(directory=>path.startsWith(directory.replaceAll('\\','/')+'/')),'The referenced bundle must be within a permitted directory');
+    assert.deepEqual(store.intake(intake.id),intake);assert.deepEqual(store.list(),[]);
+    assert.equal(await git.command(repo,'status','--porcelain'),'');
+  }finally{store.close();}
+});
+
+test('developer handoffs provide adapted TDD guidance and verifier handoffs provide one code review',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-skill-worker-')),repo=join(root,'project');mkdirSync(repo);
+  const git=new GitDelivery();await git.command(repo,'init','-b','main');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
+    const initial=store.accept({project:'p',outcome:'Fix fractional division',acceptance:['5 / 2 gives 2.5'],dependencies:[]});
+    const job=store.update(initial.id,initial.revision,'prepared',{workspace:{path:repo,branch:'main',base:'base'}});
+    const captured=captureInstructions(root);
+    for(const assigned of [job,{...job,instructions:captured},{...job,instructions:captured,reviewFailures:1}]){
+      const command=copilotCommand('developer',assigned,project),prompt=command.stdin!;
+      const path=/\[tdd\]\(([^\n]+\/SKILL\.md)\)/.exec(prompt)?.[1];
+      assert.ok(path,'the Developer receives adapted TDD guidance');
+      const contents=execFileSync(process.execPath,['-e',"process.stdout.write(require('node:fs').readFileSync(process.argv[1],'utf8'))",path],{cwd:repo,encoding:'utf8',windowsHide:true});
+      assert.match(contents,/Red before green/);
+      assert.notEqual(contents,readFileSync(resolve('vendor/matt-pocock/.github/skills/tdd/SKILL.md'),'utf8'));
+      assert.doesNotMatch(contents,/confirm them with the user|No test is written at an unconfirmed seam|Refactoring is not part of the loop/);
+      assert.doesNotMatch(prompt,/Pinned ub-mode|Required complete ub-mode/);
+      const dirs=command.args.flatMap((arg,i)=>arg==='--add-dir'?[command.args[i+1]!]:[]);
+      assert.ok(dirs.some(dir=>path.startsWith(dir.replaceAll('\\','/')+'/')));
+      const implementation=/\[implement\]\(([^\n]+\/SKILL\.md)\)/.exec(prompt)?.[1];assert.ok(implementation);
+      const method=readFileSync(implementation,'utf8');
+      assert.doesNotMatch(method,/full test suite once at the end|call the Skill tool with "code-review"/i);
+      assert.match(method,/focused evidence/i);
+      assert.ok(dirs.some(dir=>implementation.startsWith(dir.replaceAll('\\','/')+'/')));
+      if(assigned.instructions)assert.equal(implementation,join(captured.directory,'skills/implement/SKILL.md').replaceAll('\\','/'));
+      if(assigned.reviewFailures)assert.match(prompt,/Required complete method: implement/);
+      assert.ok(!command.args.includes('--available-tools'),'Role scope does not remove native delegation or command tools');
+      assert.ok(command.args.includes('--yolo'),'Authorized workers inherit tool and path permissions without an unavailable interactive approval prompt');
+      const reviewCommand=copilotCommand('verifier',assigned,project),review=reviewCommand.stdin!;
+      const reviewPath=/\[code-review\]\(([^\n]+\/SKILL\.md)\)/.exec(review)?.[1];
+      assert.ok(reviewPath,'The actual Verifier handoff must supply the adapted Pocock method');
+      const reviewMethod=readFileSync(reviewPath,'utf8');
+      assert.ok(review.includes(reviewMethod),'The Verifier receives the complete method, including on repair');
+      assert.doesNotMatch(reviewMethod,/parallel sub-agents|Spawn both sub-agents|setup-matt-pocock-skills/);
+      assert.match(reviewMethod,/Standards/);assert.match(reviewMethod,/Spec/);
+      assert.match(reviewMethod,/one context/);
+      assert.match(review,/The Runner owns (?:project commands|command execution)/);
+      const reviewDirs=reviewCommand.args.flatMap((arg,i)=>arg==='--add-dir'?[reviewCommand.args[i+1]!]:[]);
+      assert.ok(reviewDirs.some(dir=>reviewPath.startsWith(dir.replaceAll('\\','/')+'/')));
+    }
+    // An older valid capture can still select upstream review. The actual Verifier previously bypassed it.
+    const file=join(captured.directory,'instructions.json'),manifest=JSON.parse(readFileSync(file,'utf8'));
+    manifest.files=manifest.files.filter((entry:{path:string})=>!entry.path.startsWith('skills/')&&!entry.path.startsWith('roles/skills/'));
+    writeFileSync(file,JSON.stringify(manifest));
+    const legacy={...captured,revision:createHash('sha256').update(JSON.stringify(manifest.files)).digest('hex')};
+    const legacyReview=copilotCommand('verifier',{...job,instructions:legacy},project).stdin!;
+    assert.doesNotMatch(legacyReview,/parallel sub-agents|### code-review/);
+    assert.match(legacyReview,/Review standards and requirements in one context/);
+    assert.deepEqual(store.list(),[job]);assert.equal(await git.command(repo,'status','--porcelain'),'');
+  }finally{store.close();}
+});
+
+test('missing skill support fails native startup before routing, changing selection or frontend ownership',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-skill-install-')),install=join(root,'factory');mkdirSync(install);
+  execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
+  for(const folder of ['src','scripts','roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+  const missing=join(install,'vendor/matt-pocock/.github/skills/prototype/LOGIC.md');unlinkSync(missing);
+  const {nativeChat}=await import(pathToFileURL(join(install,'src/native-frontend.ts')).href);
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
+    const unrouted=()=>assert.equal(store.temporalRouteForRepository(root),undefined,'skill validation precedes Temporal routing');
+    await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LOGIC\.md/);
+    unrouted();assert.deepEqual(store.intakes(),[]);assert.deepEqual(store.nativeFrontends('p'),[]);
+    writeFileSync(missing,'Substituted personal skill');
+    await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LOGIC\.md/);
+    unrouted();assert.deepEqual(store.intakes(),[]);
+    writeFileSync(missing,readFileSync(resolve('vendor/matt-pocock/.github/skills/prototype/LOGIC.md')));
+    const license=join(install,'vendor/matt-pocock/LICENSE');unlinkSync(license);
+    await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LICENSE/);
+    unrouted();assert.deepEqual(store.intakes(),[]);
+    writeFileSync(license,'Unverified replacement license');
+    await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LICENSE/);
+    unrouted();assert.deepEqual(store.intakes(),[]);
+  }finally{store.close();}
+});
+
+test('fresh orchestration and worker handoffs use project quality policy without the retired UB bundle',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-pocock-handoff-')),repo=join(root,'project');mkdirSync(repo);
+  const git=new GitDelivery();await git.command(repo,'init','-b','main');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
+    const intake=store.createIntake('p','Implement filtered export');
+    const accepted=store.accept({project:'p',outcome:'Export matching orders',acceptance:['Preserve permissions'],dependencies:[]});
+    const job=store.update(accepted.id,accepted.revision,'prepared',{workspace:{path:repo,branch:'main',base:'base'}});
+    const commands=[copilotIntakeCommand(intake,project),copilotIntakeCommand(intake,project,job),copilotCommand('developer',job,project)];
+    for(const command of commands){
+      const prompt=command.stdin!;
+      assert.doesNotMatch(prompt,/ub-mode|unclebob|Crapper|Dryer|Mutator/);
+      assert.ok(prompt.includes(readFileSync(resolve('roles/engineering-quality.md'),'utf8').trim()));
+    }
+    const snapshot=captureInstructions(root),manifest=JSON.parse(readFileSync(join(snapshot.directory,'instructions.json'),'utf8'));
+    assert.ok(manifest.files.some((file:{path:string})=>file.path==='roles/engineering-quality.md'));
+    assert.ok(!manifest.files.some((file:{path:string})=>/ub-mode|unclebob/.test(file.path)));
+    assert.equal(await git.command(repo,'status','--porcelain'),'');assert.deepEqual(store.get(job.id),job);
+  }finally{store.close();}
+});
+
+test('fresh captures do not depend on retired UB files and require the shared project quality contract',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-pocock-install-')),install=join(root,'install');
+  try{
+    mkdirSync(join(install,'src'),{recursive:true});
+    for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts'])
+      cpSync(resolve('src',module),join(install,'src',module));
+    mkdirSync(join(install,'scripts'));
+    cpSync(resolve('scripts/windows-job.cs'),join(install,'scripts/windows-job.cs'));
+    for(const folder of ['roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+    rmSync(join(install,'vendor/unclebob'),{recursive:true,force:true});
+    rmSync(join(install,'roles/ub-mode.md'),{force:true});
+    const methods=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
+    const snapshot=methods.captureInstructions(root);
+    for(const profile of ['intake','native','developer','verifier'])
+      assert.doesNotMatch(methods.engineeringGuidance(profile,snapshot).prompt,/ub-mode|unclebob/);
+    unlinkSync(join(install,'roles/engineering-quality.md'));
+    assert.throws(()=>methods.captureInstructions(root),/shared quality guidance|engineering-quality/);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('retained legacy guidance remains recoverable and an unmanifested quality file cannot replace it',()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-legacy-guidance-'));
+  try{
+    const current=captureInstructions(root),directory=join(root,'legacy');cpSync(current.directory,directory,{recursive:true});
+    const manifest=JSON.parse(readFileSync(join(directory,'instructions.json'),'utf8')) as {files:{path:string;sha256:string}[]};
+    manifest.files=manifest.files.filter(file=>file.path!=='roles/engineering-quality.md');
+    const retained=new Map<string,string>([['roles/ub-mode.md','Historical Factory quality contract.\n']]);
+    const upstream=[{path:'SKILL.md',content:'Historical UB engineering method.\n'},
+      {path:'README.md',content:'Historical fixture source.\n'},{path:'LICENSE',content:'Historical fixture license.\n'}];
+    for(const file of upstream)retained.set(`vendor/unclebob/ub-mode/${file.path}`,file.content);
+    retained.set('vendor/unclebob/ub-mode/bundle.json',JSON.stringify({revision:'legacy-fixture',files:upstream.map(file=>{
+      const bytes=Buffer.from(file.content);return {path:file.path,blob:createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')};
+    })}));
+    for(const [path,content] of retained){
+      mkdirSync(join(directory,path,'..'),{recursive:true});writeFileSync(join(directory,path),content);
+      manifest.files.push({path,sha256:createHash('sha256').update(content).digest('hex')});
+    }
+    writeFileSync(join(directory,'instructions.json'),JSON.stringify(manifest));
+    const legacy={directory,revision:createHash('sha256').update(JSON.stringify(manifest.files)).digest('hex')};
+    writeFileSync(join(directory,'roles/engineering-quality.md'),'Unmanifested replacement contract.\n');
+    assert.equal(instructionRoot(legacy),directory);
+    const prompt=engineeringGuidance('developer',legacy).prompt;
+    assert.match(prompt,/Historical UB engineering method/);assert.match(prompt,/Historical Factory quality contract/);
+    assert.doesNotMatch(prompt,/Unmanifested replacement contract/);
+    assert.match(engineeringGuidance('developer',legacy,{referencesOnly:true}).prompt,/Required complete ub-mode: legacy-fixture/);
+    assert.doesNotMatch(engineeringGuidance('developer',current).prompt,/ub-mode|unclebob/);
+    writeFileSync(join(directory,'vendor/unclebob/ub-mode/SKILL.md'),'Changed historical contract');
+    assert.throws(()=>engineeringGuidance('developer',legacy),/differs from its assigned revision/);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

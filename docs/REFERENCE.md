@@ -1,0 +1,233 @@
+# Configuration and command reference
+
+[Back to README](../README.md#configuration)
+
+## Project checks
+
+Put `crucible.json` at the repository root. Discovery prefers it over `herdr-factory.json` and `.factory/project.json`, in that order. Commands that accept a project file can also take its explicit path. The [configuration table](../README.md#configuration) covers both files.
+
+| Check field | Value and effect |
+| --- | --- |
+| `name` | Display name. It identifies an exclusive check within the repository. |
+| `kind` | `"test"` (default) runs a command. `"affected"` selects commands from changed paths. |
+| `executable` and `args` | Program and string argument array for an ordinary check. |
+| `tier` | `"fast"` (default) runs at candidate verification. `"full"` runs at integration. |
+| `exclusive` | Set `true` when checks need a shared port, database or device. Runs of the same named project check take turns. |
+| `timeoutMs` | Overrides `timeouts.check` in milliseconds. `0` disables the deadline. |
+| `runOnContribution` | Set `false` to defer the check from internal contributions to the owning delivery. |
+| `runOnIntegration` | Set `true` to require fresh integration execution when the check would otherwise be eligible for reuse. |
+| `verificationClass` | `"short"` assigns an ordinary command to the Windows short-check slot. |
+| `crossBaseInputs` | `{"exclude":["exact/repo-relative/path"]}` declares inputs for receipt reuse across a change of base. |
+
+`checks` must be nonempty outside bootstrap. Declare coverage, mutation or other measurements as commands if the project requires them. The old `quality` block is rejected.
+
+| Repository marker | Inferred checks if no project settings supply them |
+| --- | --- |
+| npm project with a `test` script | Available `check`, `typecheck` and `build` scripts, then `test:delivery` if declared, otherwise `test`. |
+| `Cargo.toml` | `cargo test`. |
+| `go.mod` | `go test ./...`. |
+| SDK-style C# test project | `dotnet test`. |
+| Python project with discoverable tests | pytest or unittest. Uses a recognized `.venv` or `venv` interpreter when available. |
+| Makefile with a `test` target | `make test`. |
+
+Declare commands explicitly for ambiguous projects and Node projects using a different package manager. Explicit project checks take precedence. The runtime can refresh automatically inferred npm checks when the manifest changes. See the [Python example](../examples/project.python.json) and [C# example](../examples/project.csharp.json).
+
+## Global CLI backend selection
+
+Use `%LOCALAPPDATA%\crucible\config.json` to set a default and per-role overrides. The CLI names are `copilot`, `codex` and `claude`. Install and sign in to each selected CLI. Use model and reasoning values supported by that CLI and account. Without backend settings Crucible uses its built-in Copilot default.
+
+```json
+{
+  "version": 1,
+  "default": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+  "roles": {
+    "rulingReview": { "cli": "claude", "model": "claude-haiku-5-5", "reasoning": "low" }
+  }
+}
+```
+
+| Role | Binding |
+| --- | --- |
+| `orchestrator` | Intake and planning. |
+| `developer` | Owns implementation and repair. |
+| `verifier` | Independently reviews the candidate. |
+| `triage` | Triage turn for an eligible stopped ticket. Falls back to `orchestrator`. |
+| `rulingReview` | Reviews a proposed ruling. Falls back to `verifier`. Autonomous ruling approval requires a different model family from the triage turn. |
+
+### Per-project backend
+
+Use `backend.default` and `backend.roles` in `crucible.json`. For the main roles, the order is project role, project default, global role, global default. The most specific applicable setting wins per field. Model and reasoning values carry over only from settings for the selected CLI. Supply its model and effort when changing CLI. Decision-role overrides use the project setting, then the global setting, then compatible values from the fallback role.
+
+Run `crucible config` in the target repository to see the effective bindings and their sources. Reopen the Orchestrator after changing bindings. Cross-provider continuation can reuse retained assignment source and evidence. Native session history stays with the original provider.
+
+### Worker permissions
+
+Both files accept `permissions`. Project fields override global fields individually. `--yolo` and `--no-yolo` override `yolo` for a launch. Recovery retains the policy for a pending turn.
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `yolo` | `true` | Unrestricted mode. Set `false` for Codex's native sandbox and prompts. Copilot and Claude workers use their unattended modes. |
+| `network` | empty list | Hostnames allowed by the sandboxed Codex worker policy. |
+| `approvalWaitMinutes` | `30` | Time a supported approval can wait for the owner before it is declined. |
+
+Supported approval requests offer **Approve** and **Decline** in the dashboard. Other requests may need the worker terminal. Approvals are bound to the recorded invocation. Codex verifies its invocation guard at startup. A missing or changed guard can leave work waiting for prerequisite recovery.
+
+### New repositories and bootstrap
+
+Run `crucible init` at a target repository root or pass a new directory. It creates Git on `main` if needed and uses the current branch in an existing repository. It writes `crucible.json` and adds starter `AGENTS.md` if absent. It commits the setup files using your Git identity. It refuses a subdirectory of another repository and Crucible's own source.
+
+Use one `--check "<name>=<command line>"` per explicit check. Without those flags, `init` infers checks when possible. An empty repository or one with only placeholder files can start with `"bootstrap": true` and `"checks": []`. The first delivery must commit the real checks and remove `bootstrap`. Delivery verifies against that committed policy.
+
+`--force` rewrites existing setup and converts `herdr-factory.json` to `crucible.json`. `--github` requests creation and a push through `gh`. It defaults to private and accepts an optional owner and repository name. Without it, initialization is local.
+
+## Repair rounds, re-checks and the findings ledger
+
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. `maxRepairRounds` defaults to 5. The budget charges a Verifier rejection or a source change made in response to a failed check. Merge failures have a separate bound. A material amendment renews the allowance. The dashboard keeps lifetime counts by cause.
+
+The Developer receives actionable findings and check failure evidence. Crucible retains findings and decisions with the ticket. The ledger gives findings stable IDs and tracks repeats and resolved findings across runs of the ticket. A Developer rebuttal can get a fresh assessment of the same candidate. Matching evidence can carry forward when the runtime verifies that it still applies.
+
+For eligible holds, the Orchestrator can request a re-check, propose a conservative ruling, split the ticket or ask the owner. A proposed ruling goes through independent review. `autonomy: "conservative"` is the default and allows validated conservative decisions. `autonomy: "ask"` asks the owner about proposed decisions. When the dashboard offers **Override**, it revokes the recorded decision and asks how to continue.
+
+A check that ran and failed after a passed review can run once more on the same candidate and base before it goes back to the Developer. Repeated failure on unchanged source can leave the ticket held for **Re-check**. Fix the prerequisite and choose that action to rerun the necessary checks on the retained candidate. **Run again** asks the Orchestrator to start a new run of a stopped ticket. Availability depends on ticket state.
+
+## Tickets and intake route
+
+| Project setting | Effect |
+| --- | --- |
+| `tracker: {"type":"github","repo":"acme/widgets"}` | Use GitHub issues via `gh`. `repo` can be inferred from GitHub `origin`. |
+| `tracker: {"type":"azure-devops","organization":"https://dev.azure.com/acme","project":"Shop"}` | Use work items through `az boards`. Requires the Azure DevOps CLI extension and Azure sign-in. `workItemType` defaults to `Issue` and `closedState` to `Done`. `areaPath` is optional. |
+| `tracker: {"type":"none"}` | Keep ticket bindings local. If omitted, Crucible tries to infer GitHub or Azure DevOps from `origin`. |
+| `intake.workflow` | `suggest` (default) proposes one route when applicable. `skip` goes straight to scope. `auto` applies a route without asking which one to use. |
+| `architecture.rules` | Repository-relative path to project house rules. Defaults to `.factory/architecture.md`. The global `%LOCALAPPDATA%\crucible\architecture.md` is also read when present. |
+
+File intake can read GitHub issue URLs through `gh`. The plan can bind an outcome to an existing issue or create a ticket through the configured tracker. Tracker failures are reported with the binding. Local delivery can continue.
+
+On delivery, Crucible tries to comment and close the bound issue or work item. It tries to update a managed acceptance checklist on a ticket it created. A pre-existing issue or a missing managed checklist gets the acceptance result in the comment. Blocked and Cancelled outcomes are commented and left open. See [intake methods](SKILL-WORKFLOW.md#intake-one-suggested-route-then-a-ticket).
+
+## Commands
+
+See the [usage list](../README.md#operating-crucible). The source entry point is available through `npm run factory --` followed by a command. Run `crucible` with no arguments in the target repository for interactive chat.
+
+| Command | Details |
+| --- | --- |
+| `chat` and `init` | `--yolo` or `--no-yolo` applies to the launch. `init` also writes an explicit permission setting to the project file. |
+| `intake` | Give it a project file and a text file. Supply the returned intake ID to reply while the conversation is unassigned. `--json` writes the reply document to stdout. |
+| `delegate` | Give it the ready intake ID and its reviewed planning revision. |
+| `submit` | Give it a JSON brief with an `outcome` string and an `acceptance` array of observable criteria. Temporal submission rejects legacy job dependencies. |
+| `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. |
+| `status --intake <intake-id> [outcome]` | Inspect a retained goal or one outcome. |
+| `run --intake <intake-id>` | Restore the worker for the retained admission or issued planning turn. |
+| `pause` or `resume` with `--intake <intake-id> <control-revision> <request-id> [outcome]` | Control the whole goal or the named outcome. Use the current control revision and a stable request ID. |
+| `cancel --intake <intake-id> [outcome]` | Withdraw a goal or named outcome. |
+| `amend --intake <intake-id> <control-revision> <request-id> <message.txt> [outcome]` | Apply revised instructions at the current control revision. |
+| `dashboard --origin <origin>` and `dashboard --revoke` | Print a link for a configured external origin or revoke browser sessions for this state. |
+| `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
+
+Closing a terminal leaves durable work in its existing state. Confirm a pause before touching an owned worktree. `release` frees a repository for another state. It refuses if unfinished work or another owner's binding prevents release.
+
+### Dashboard sign-in
+
+`crucible dashboard` starts the dashboard if needed and opens a sign-in link. A link works once within five minutes. The browser session lasts 30 days from last use. Direct loopback access is read-only until signed in. `crucible dashboard --revoke` ends link-based browser sessions for the selected state.
+
+For a phone on your tailnet, start Tailscale Serve on the host. Use the dashboard's actual port if it differs from the default.
+
+```powershell
+tailscale serve --bg 8240
+```
+
+Put the HTTPS origin Tailscale shows and your Tailscale login in the global config. Merge these keys into the existing file if it already has backend settings.
+
+```json
+{
+  "version": 1,
+  "dashboard": {
+    "origins": ["https://desk.example.com"],
+    "tailscaleUsers": ["owner@example.com"]
+  }
+}
+```
+
+Open the origin from a device signed in with that login. The dashboard trusts the identity header from a loopback proxy on a configured origin. Local processes can supply this header, so this setup trusts the host. Without an allowed login, pass the configured origin to `crucible dashboard --origin` and open the printed link. The allow-list controls Tailscale identity access separately from browser sessions.
+
+### Temporal setup
+
+The default worker startup manages [the Compose deployment](../deploy/temporal/compose.yaml). PostgreSQL stores Temporal history. One-shot services apply the schema and create the `default` namespace. The project name remains `herdr-factory-temporal` and task queues keep their `herdr-factory` prefix. The loopback defaults are `127.0.0.1:7233` for Temporal and `http://127.0.0.1:8233` for its UI.
+
+For a manual start, export `HERDR_TEMPORAL_DB_PASSWORD` in your launch environment. Choose a password for a fresh deployment or reuse its existing credential. Crucible-managed deployments default to the credential in `%LOCALAPPDATA%\crucible\temporal\postgres-password`. From the Crucible checkout with Docker running:
+
+```powershell
+docker compose -f deploy/temporal/compose.yaml up -d --wait
+```
+
+Keep the same credential in the launch environment when using it for a manually started deployment. For an externally managed server, set `HERDR_TEMPORAL_ADDRESS` and, if needed, `HERDR_TEMPORAL_NAMESPACE`. `HERDR_TEMPORAL_UI` sets the dashboard's Temporal link base.
+
+Manually resetting a goal workflow in Temporal is unsupported because slot grants are not re-acquired on replay. Cancel the goal and start a new one instead.
+
+### Activation and migration
+
+`npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Drain goals and close Orchestrators first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. `--force` leaves busy workers and open Orchestrators running. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
+
+An interactive start can move the old state home when it is idle. The migration leaves a junction to preserve paths. `npm run migrate-state` performs the migration on demand. `npm run link-cli` replaces the old same-checkout link and verifies the current command and its deprecated alias. Keep the junction. See [cleanup](CLEANUP.md).
+
+| Maintenance command | What it updates |
+| --- | --- |
+| `npm run update` | npm dependencies, Temporal images and services, Codebase Memory and the Temporal CLI for local tests. |
+| `npm run update -- temporal-cli` | Only the Temporal CLI fixture under `.factory/temporal-tools/cli`. |
+| `npm run update:skills` | The pinned upstream skill copy. Review the changes alongside the pinned role adaptations. |
+
+## Local verification
+
+The captured project contract sets the required delivery checks. The Developer supplies focused author evidence and commits a candidate. A Verifier assesses the candidate against acceptance and project rules. The runtime alone executes required delivery checks and retains the results and revision bindings.
+
+| Stage | Runtime requirement |
+| --- | --- |
+| Candidate | Runs fast checks, which can overlap independent source review. |
+| Integration | Reconciles the current target and verifies the resulting candidate. Runs full checks and any fast checks that need fresh execution. Matching fast-check receipts can be reused. |
+| Delivery | Records the observed update to the local target. Tracked edits or file collisions in a checked-out target can block it. |
+
+`cleanChecks` defaults to true. Required checks run in a detached checkout. Set it to false when they must use the Developer's checkout. Missing tools or failed commands leave unresolved evidence for repair or a hold. A repaired candidate or changed environment can require another run.
+
+`timeouts` accepts `developer`, `verifier` and `check` in milliseconds. Roles default to no deadline and checks to one hour. Use `0` to remove a deadline. `checkBudget.fastSeconds` and `checkBudget.fullSeconds` default to 120 and 600. These budgets produce warnings. The dashboard can also show that a check failed and then passed on the same candidate and base.
+
+`concurrency` is an optional positive model capacity. Interactive Orchestrator startup needs capacity for at least two. `parallelism` defaults to `"auto"` and sizes admissions from machine capacity. An object with positive `maxParallelTickets`, `maxAgentsPerTicket` or `maxLocalJobs` overrides the corresponding bounds. The scheduler can hold new starts under sustained pressure.
+
+### Windows verification admission
+
+Windows has one short slot and a pool of long slots. `HERDR_FACTORY_VERIFICATION_SLOTS` overrides the number of long slots with a value from 1 to 16. Set `verificationClass: "short"` for predictably short commands. For inferred npm checks, list the script names under `herdrFactoryShortChecks` in `package.json`. Queue time is recorded separately from command time.
+
+Fast ordinary checks can declare exact repository-relative paths under `crossBaseInputs.exclude`. This declares that the command depends on neither those files nor Git revision metadata. An empty list requires equivalent trees. Reuse across a moved base still requires matching policy, command, tracked inputs and qualified environment evidence. For inferred npm checks, `herdrFactoryCrossBaseInputs` supplies the declaration by script name.
+
+### Project-owned affected checks
+
+Git-aware commands receive `HERDR_CHECK_BASE` and `HERDR_CHECK_CANDIDATE`. A declarative `affected` check selects `components` by their `paths` and runs each selected `executable` with its `args`. Directory paths end in `/`. File paths are exact. A rename selects both paths, a deletion its old path, and `sharedPaths` select every component. Unmapped changes run the optional `default` commands in addition to matched components. Without `default`, every component runs. Keep always-required checks as separate entries.
+
+#### Python example
+
+This configuration assumes the named modules and tests exist and `python.exe` is on PATH.
+
+<!-- affected-python-project -->
+```json
+{
+  "id": "catalog-and-billing",
+  "repo": ".",
+  "target": "main",
+  "checks": [
+    {"name": "Shared contract", "kind": "test", "executable": "python.exe", "args": ["-B", "-m", "unittest", "-v", "tests.test_contract"]},
+    {
+      "name": "Affected component tests",
+      "kind": "affected",
+      "sharedPaths": ["shared.py", "crucible.json", "tests/__init__.py", "tests/test_contract.py"],
+      "components": [
+        {"paths": ["billing/", "tests/test_billing.py"], "executable": "python.exe", "args": ["tests/test_billing.py"]},
+        {"paths": ["catalog/", "tests/test_catalog.py"], "executable": "python.exe", "args": ["tests/test_catalog.py"]}
+      ]
+    }
+  ]
+}
+```
+
+For npm test commands, `herdrFactoryCheckInputs` in `package.json` can bind tool files by `testPathPrefix` and workspace-relative `path`, with an optional `environment` variable for an override. `delivery: true` selects an entry for `test:delivery`. `required: true` makes a selected missing file a prerequisite. Input fingerprints help determine when a check must run again.
+
+### Runner check activity
+
+Open a ticket to see its pipeline, check position and review evidence. Check output and results are retained with their invocation. Check times are grouped by tier where available. See [cleanup and retained work](CLEANUP.md) before removing local artifacts.

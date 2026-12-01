@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noEmit": true, "skipLibCheck": true },
+  "include": ["workflows.ts", "worker-readiness.ts", "assignment-client.ts", "root-assignment.ts", "goal-preparation.ts", "intake-turn-client.ts"]
+}

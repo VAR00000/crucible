@@ -1,0 +1,13 @@
+import type {Intake,Job} from './store.ts';
+import type {Project} from './project.ts';
+
+/** Builds a native role invocation for a planned assignment. */
+export type AgentCommand = (role: 'developer' | 'verifier', job: Job, project: Project, relatedJobs?: Job[]) => {
+  executable: string; args: string[]; stdin?: string; nativeCopilot?:boolean;backend?:import('./backend-config.ts').BackendBinding;
+  backendCommand?:import('./cli-runtime.ts').CliCommand;
+  backendAdmitted?:true;
+  mvpEvidenceReader?:import('./recovery-evidence.ts').RecoveryReaderBinding;
+};
+/** Builds a background intake or coordination turn. */
+export type IntakeCommand = (intake: Intake, project: Project, job?: Job, jobs?: Job[]) =>
+  Pick<import('./herdr.ts').Invocation,'executable'|'args'|'stdin'|'nativeCopilot'|'backend'|'backendCommand'|'instructions'>;

@@ -1,0 +1,79 @@
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+export const affectedCheckCli=fileURLToPath(new URL(import.meta.url.endsWith('.ts')
+  ?'./affected-check-cli.ts':'./affected-check-cli.js',import.meta.url));
+
+export interface AffectedCommand {
+  paths: string[];
+  executable: string;
+  args: string[];
+}
+
+export interface FallbackCommand {
+  executable: string;
+  args: string[];
+}
+
+interface AffectedCheck {
+  components: AffectedCommand[];
+  sharedPaths: string[];
+  /** Runs for changed paths no component owns; without it, every component runs. */
+  default?: FallbackCommand[];
+}
+
+export function parseAffectedCheck(value:unknown):AffectedCheck {
+  if(!value||typeof value!=='object')throw Error('Invalid affected check configuration');
+  const {components,sharedPaths=[],default:fallback}=value as Partial<AffectedCheck>;
+  if(!validPaths(sharedPaths)||!Array.isArray(components)||!components.length||
+    components.some(rule=>!rule||!validPaths(rule.paths)||!rule.paths.length||!validCommand(rule)))
+    throw Error('An affected check requires components with repository-relative paths, an executable and string args');
+  if(fallback!==undefined&&(!Array.isArray(fallback)||!fallback.length||fallback.some(command=>!validCommand(command))))
+    throw Error('An affected check default must be a non-empty list of commands with an executable and string args');
+  return {components:components.map(({paths,executable,args})=>({paths,executable,args})),sharedPaths,
+    ...(fallback?{default:fallback.map(({executable,args})=>({executable,args}))}:{})};
+}
+
+function validCommand(command:unknown):command is FallbackCommand{
+  const {executable,args}=(command??{}) as Partial<FallbackCommand>;
+  return typeof executable==='string'&&!!executable.trim()&&Array.isArray(args)&&args.every(arg=>typeof arg==='string');
+}
+
+function validPaths(paths:unknown):paths is string[]{
+  return Array.isArray(paths)&&paths.every(path=>typeof path==='string'&&!/[\\:\0]/.test(path)&&
+    path.replace(/\/$/,'').split('/').every(part=>part&&part!=='.'&&part!=='..'));
+}
+
+export function readAffectedPaths(cwd:string,base?:string,candidate?:string):string[]{
+  const revision=/^(?:[a-f\d]{40}|[a-f\d]{64})$/;
+  if(!base||!candidate||!revision.test(base)||!revision.test(candidate))
+    throw Error('A valid check base and candidate are required.');
+  const git=(args:string[],input?:string)=>execFileSync('git',['--no-replace-objects',...args],
+    {cwd,input,encoding:'utf8',windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore'],maxBuffer:16*1024*1024});
+  const types=git(['cat-file','--batch-check=%(objecttype)'],`${base}\n${candidate}\n`).trim().split(/\r?\n/);
+  if(types.length!==2||types.some(type=>type!=='commit'))throw Error('The check base and candidate must be Git commits.');
+  // Treat a rename as a deletion and an addition, retaining both owners.
+  return git(['diff','--no-ext-diff','--no-renames','--ignore-submodules=none','--name-only','-z',base,candidate,'--'])
+    .split('\0').filter(Boolean);
+}
+
+export function selectAffected<T extends {paths:readonly string[]}>(changed:readonly string[],rules:readonly T[],
+  sharedPaths:readonly string[]=[]):{selected:T[];unmapped:string[]}{
+  const includes=(path:string,patterns:readonly string[])=>patterns.some(pattern=>
+    pattern.endsWith('/')?path.startsWith(pattern):path===pattern);
+  const selected=new Set<T>(),unmapped:string[]=[];
+  for(const path of changed){
+    const owners=includes(path,sharedPaths)?rules:rules.filter(rule=>includes(path,rule.paths));
+    if(!owners.length)unmapped.push(path);
+    for(const owner of owners)selected.add(owner);
+  }
+  return {selected:rules.filter(rule=>selected.has(rule)),unmapped};
+}
+
+// A change no component owns (documentation, new files) never blocks: it runs the default commands, else every component.
+export function planAffectedCheck(cwd:string,configuration:string,base?:string,candidate?:string):FallbackCommand[]{
+  const {components,sharedPaths,default:fallback}=parseAffectedCheck(JSON.parse(configuration));
+  const {selected,unmapped}=selectAffected(readAffectedPaths(cwd,base,candidate),components,sharedPaths);
+  if(!unmapped.length)return selected;
+  return fallback?[...selected,...fallback]:components;
+}

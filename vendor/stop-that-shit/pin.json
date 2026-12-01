@@ -1,0 +1,85 @@
+{
+  "upstream": "lennney/stop-that-shit",
+  "tag": "0.2.5",
+  "commit": "8bc1ac558167121e7f28d9fb0bec05c039952206",
+  "license": "MIT",
+  "files": [
+    {
+      "path": "LICENSE",
+      "blob": "1f142d3166096175d48df4bdb70bb562a7dace94"
+    },
+    {
+      "path": "skills/stop-that-shit/SKILL.md",
+      "blob": "a98a87d73ceccd7137f392cb0e97221e0a0f983c"
+    },
+    {
+      "path": "src/adapters/codex-hooks.cjs",
+      "blob": "eab69fd671dcb6f65400b2afb5c55f5bbd5f0552"
+    },
+    {
+      "path": "src/adapters/codex-tool-classifier.cjs",
+      "blob": "dea86230b36b3e04f083cc68061a71a495cce2dc"
+    },
+    {
+      "path": "src/adapters/lifecycle-fields.cjs",
+      "blob": "44e3af3e213fa421583cc84d3df8201d10eff268"
+    },
+    {
+      "path": "src/contracts.cjs",
+      "blob": "17df285d329ebe00f8fbb4e58e4bc9a4a0cb6e13"
+    },
+    {
+      "path": "src/control-protocol.cjs",
+      "blob": "5c7958df8e5518f1d78ecc05869965f1fa94ceb4"
+    },
+    {
+      "path": "src/controller.cjs",
+      "blob": "0af695c882ccd4a03ad645fc0c483261c734fed2"
+    },
+    {
+      "path": "src/decision.cjs",
+      "blob": "1936f87e888df9a50b957ad7fa737b596f6f3d10"
+    },
+    {
+      "path": "src/delegation-state.cjs",
+      "blob": "78e0667ed2110109218a2c351d7781fa61e0c4fc"
+    },
+    {
+      "path": "src/hash-intent.cjs",
+      "blob": "9dc626bdd654ba2e58c210c8fc97a1fbf76c6429"
+    },
+    {
+      "path": "src/hook-policy.cjs",
+      "blob": "4f0bac7f4c2a6c5d350ce9788df0b776d039bc83"
+    },
+    {
+      "path": "src/manifest-dependencies.cjs",
+      "blob": "b3f4436d97ea9ffbe3fe137acafacf429dc1f76a"
+    },
+    {
+      "path": "src/runtime-annotations.cjs",
+      "blob": "0a73e39d1e71e876cc563947816d5a21d838642e"
+    },
+    {
+      "path": "src/runtime-audit.cjs",
+      "blob": "3d64e9d3de98d542d9099ac20434d06e495d4873"
+    },
+    {
+      "path": "src/runtime-storage.cjs",
+      "blob": "370867a4c74219aea7dcd8ce7311bcc9d0887b2b"
+    },
+    {
+      "path": "src/shell-analysis.cjs",
+      "blob": "cca5248d0aa48a194c161c829908bc50e72004a2"
+    },
+    {
+      "path": "src/state-schema.cjs",
+      "blob": "4b72d8e7fae9bc8024181723a2ee044b001f5d94"
+    },
+    {
+      "path": "src/state.cjs",
+      "blob": "55dfa45354202355b48079c9e585becc3badc5df"
+    }
+  ],
+  "translation": "Main upstream SKILL.md already English; bytes preserved verbatim. No Chinese material included."
+}

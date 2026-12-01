@@ -1,0 +1,73 @@
+{
+  "name": "crucible",
+  "version": "0.1.0",
+  "private": false,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/VAR00000/crucible"
+  },
+  "bugs": {
+    "url": "https://github.com/VAR00000/crucible/issues"
+  },
+  "homepage": "https://github.com/VAR00000/crucible",
+  "type": "module",
+  "bin": {
+    "crucible": "dist/src/cli.js",
+    "herdr-factory": "dist/src/herdr-factory-alias.js"
+  },
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "build": "tsc",
+    "factory": "node src/cli.ts",
+    "dashboard": "node src/dashboard.ts",
+    "test": "node test/run-tests.ts",
+    "test:fast": "node test/run-tests.ts --fast",
+    "test:changed": "node scripts/test-changed.mjs",
+    "check": "tsc --noEmit",
+    "activate": "node scripts/activate.mjs",
+    "migrate-state": "node scripts/migrate-state.mjs",
+    "link-cli": "node scripts/link-cli.mjs",
+    "update": "node scripts/update.mjs",
+    "update:skills": "node scripts/update-pocock-skills.mjs"
+  },
+  "herdrFactoryShortChecks": [
+    "check",
+    "build"
+  ],
+  "herdrFactoryCrossBaseInputs": {
+    "check": {
+      "exclude": [
+        "assets/crucible-transparent.png"
+      ]
+    },
+    "build": {
+      "exclude": [
+        "assets/crucible-transparent.png"
+      ]
+    }
+  },
+  "herdrFactoryCheckInputs": [
+    {
+      "testPathPrefix": "experiments/temporal/test/",
+      "path": ".factory/temporal-tools/cli/temporal.exe",
+      "environment": "TEMPORAL_CLI",
+      "delivery": true
+    }
+  ],
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "playwright-core": "^1.65.1",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@temporalio/activity": "^1.27.0",
+    "@temporalio/client": "^1.27.0",
+    "@temporalio/proto": "^1.27.0",
+    "@temporalio/worker": "^1.27.0",
+    "@temporalio/workflow": "^1.27.0"
+  }
+}

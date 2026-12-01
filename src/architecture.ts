@@ -1,0 +1,105 @@
+import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs';
+import {isAbsolute,join,resolve} from 'node:path';
+import type {Project} from './project.ts';
+import {listInvariants,type Invariant} from './invariant-verdict.ts';
+import {factoryHome} from './state-home.ts';
+
+/** crucible.json `architecture`: `rules` names the project's house-rules file instead of .factory/architecture.md. */
+export interface ArchitectureSettings {rules?:string}
+
+export function parseArchitectureSettings(value:unknown):ArchitectureSettings{
+  const item=value as Record<string,unknown>;
+  if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(key=>key!=='rules')
+    ||typeof item.rules!=='string'||!item.rules.trim())
+    throw Error('architecture must be {"rules":"<path to a house-rules Markdown file>"}');
+  return {rules:item.rules};
+}
+
+/** The owner's standing architecture preferences that exist: the project's file, then the user's. */
+export function architectureRules(project:Pick<Project,'repo'|'architecture'>,env:NodeJS.ProcessEnv=process.env):string[]{
+  const configured=project.architecture?.rules;
+  const candidates=[configured?(isAbsolute(configured)?configured:resolve(project.repo,configured)):join(project.repo,'.factory','architecture.md'),
+    ...(env.LOCALAPPDATA?[join(factoryHome(env.LOCALAPPDATA),'architecture.md')]:[])];
+  return candidates.filter(path=>{try{return statSync(path).isFile();}catch{return false;}});
+}
+
+/** The line the Orchestrator receives so the architecture skill reads the house rules. */
+export function architectureRulesLine(project:Pick<Project,'repo'|'architecture'>,env:NodeJS.ProcessEnv=process.env):string{
+  const rules=architectureRules(project,env);
+  return rules.length?`Architecture house rules (project first, they outrank your defaults): ${rules.join('; ')}.`:'Architecture house rules: none.';
+}
+
+const markdown=(directory:string)=>{
+  try{return statSync(directory).isDirectory()?readdirSync(directory).filter(name=>/\.md$/i.test(name)):[];}catch{return [];}
+};
+
+const SECTION=/^#{2,3}\s+(?:\d+\.\s*)?Invariants\s*\n([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/m;
+/** The whole invariants section of ARCHITECTURE.md text. */
+export function invariantsSection(document:string):string|undefined{
+  return SECTION.exec(document.replaceAll('\r\n','\n'))?.[1]?.trim()||undefined;
+}
+
+/**
+ * Every numbered invariant of an ARCHITECTURE.md, ordered by number: the items of its Invariants section, then bold-titled
+ * invariants later in the document that continue the numbering, as `N. **Title.** text` items or `**N. Title.** text`
+ * paragraphs. Gaps and duplicates keep what exists (the first of a duplicate) and give a one-line warning.
+ */
+export function documentInvariants(document:string):{invariants:Invariant[];warning?:string}{
+  const text=document.replaceAll('\r\n','\n'),match=SECTION.exec(text);
+  const section=match?.[1]?.trim();
+  if(!match||!section)return {invariants:[]};
+  // A `**N. Title.**` paragraph in the section reads as the item `N. **Title.**`.
+  const found:Invariant[]=listInvariants(section.replace(/^\*\*(\d+)\.\s+([^*]+?)\*\*/gm,'$1. **$2**'));
+  const rest=text.slice(match.index+match[0].length),listedMax=Math.max(0,...found.map(item=>item.index));
+  let current:Invariant|undefined;
+  for(const line of rest.split('\n')){
+    const listed=/^\s{0,3}(\d+)[.)]\s+(\*\*[^*]+\*\*.*)$/.exec(line),paragraph=/^\*\*(\d+)\.\s+([^*]+?)\*\*(.*)$/.exec(line);
+    const index=Number(listed?.[1]??paragraph?.[1]);
+    // Only numbers past the section's own continue it; a later numbered list starting at 1 is something else.
+    if((listed||paragraph)&&index>listedMax){
+      current={index,rule:listed?listed[2]!.trim():`**${paragraph![2]!.trim()}**${paragraph![3]!}`.trim()};found.push(current);
+    }else if(!line.trim()||/^#{1,6}\s/.test(line)||/^\s{0,3}(\d+[.)]|[-*+])\s/.test(line))current=undefined;
+    else if(current)current.rule+=' '+line.trim();
+  }
+  const sorted=[...found].sort((a,b)=>a.index-b.index),invariants:Invariant[]=[],duplicate=new Set<number>();
+  for(const item of sorted)if(invariants.at(-1)?.index===item.index)duplicate.add(item.index);else invariants.push(item);
+  const have=new Set(invariants.map(item=>item.index)),top=invariants.at(-1)?.index??0;
+  const missing=Array.from({length:top},(_,index)=>index+1).filter(index=>!have.has(index));
+  const problems=[missing.length?'missing '+missing.join(', '):'',duplicate.size?'duplicate '+[...duplicate].join(', '):''].filter(Boolean);
+  return {invariants,...(problems.length?{warning:`ARCHITECTURE.md invariant numbering has gaps or duplicates: ${problems.join('; ')}.`}:{})};
+}
+
+/** Per-invariant and whole-list character budgets of the inlined invariants. */
+export const INVARIANT_ITEM_CAP=600,INVARIANT_TOTAL_CAP=9000;
+/** One invariant within `cap` characters: its bold title always, then whole sentences, then a pointer to the full text. */
+function shortened({index,rule}:Invariant,cap:number):Invariant{
+  if(rule.length<=cap)return {index,rule};
+  const title=/^\*\*[^*]+\*\*/.exec(rule)?.[0]??'';
+  const head=rule.slice(0,Math.max(cap,title.length));
+  let end=title.length;
+  for(const match of head.matchAll(/[.!?](?=\s)/g))if(match.index+1>end)end=match.index+1;
+  if(!end)end=Math.max(head.lastIndexOf(' '),0)||head.length;
+  return {index,rule:`${rule.slice(0,end).trim()} … (full text: ARCHITECTURE.md, invariant ${index})`};
+}
+/**
+ * Every numbered invariant of the section, as the Developer and Verifier receive it: each keeps its number and bold title;
+ * long rule text is cut at a sentence with a pointer to the full text, tighter when the whole list would exceed its budget.
+ * No invariant is ever dropped.
+ */
+export function invariantExcerpt(items:readonly Invariant[]):Invariant[]{
+  const size=(list:Invariant[])=>list.reduce((sum,item)=>sum+item.rule.length,0);
+  let cap=INVARIANT_ITEM_CAP,result=items.map(item=>shortened(item,cap));
+  while(size(result)>INVARIANT_TOTAL_CAP&&cap>0){cap=Math.floor(cap*0.8);result=items.map(item=>shortened(item,cap));}
+  return result;
+}
+
+/** Paths to the target's recorded architecture and its invariants, for the Developer and Verifier; undefined when the repository has none. */
+export function recordedArchitecture(workspace:string|undefined):{document?:string;decisions?:string;invariants?:Invariant[];warnings?:string[]}|undefined{
+  if(!workspace)return;
+  const document=join(workspace,'ARCHITECTURE.md'),decisions=join(workspace,'docs','adr');
+  const {invariants,warning}=existsSync(document)?documentInvariants(readFileSync(document,'utf8')):{invariants:[],warning:undefined};
+  const rules=invariantExcerpt(invariants);
+  const recorded={...(existsSync(document)?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warning?{warnings:[warning]}:{}),
+    ...(markdown(decisions).length?{decisions}:{})};
+  return Object.keys(recorded).length?recorded:undefined;
+}

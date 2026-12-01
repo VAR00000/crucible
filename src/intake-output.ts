@@ -1,0 +1,40 @@
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+
+interface IntakeReplyDocument {
+ id:string;revision:number;ready:boolean;next:string;lastError?:string;
+ messages:{role:string;content:string}[];
+ started?:{tickets?:{outcome:string;url?:string}[];ticketNotice?:string};
+}
+
+/** The complete reply document, kept for scripts and diagnosis; the terminal shows text. */
+export function writeIntakeReply(state:string,document:IntakeReplyDocument):string{
+ const directory=join(state,'intake-replies');
+ mkdirSync(directory,{recursive:true});
+ const file=join(directory,`${document.id}-r${document.revision}.json`);
+ writeFileSync(file,JSON.stringify(document,null,2)+'\n','utf8');
+ return file;
+}
+
+/** The Orchestrator's answer to this turn: only an assistant message after the last user message belongs to it. */
+export function turnReply(document:Pick<IntakeReplyDocument,'messages'>):string|undefined{
+ const last=document.messages.at(-1);
+ return last?.role==='assistant'?last.content.trim()||undefined:undefined;
+}
+
+/** A turn that failed without answering: the error, not an earlier reply. */
+export function failedTurn(document:Pick<IntakeReplyDocument,'messages'|'lastError'>):string|undefined{
+ return document.lastError&&!turnReply(document)?document.lastError:undefined;
+}
+
+export function intakeReplyText(document:IntakeReplyDocument,file:string):string{
+ const failure=failedTurn(document);
+ if(failure)return [`The planning turn failed: ${failure}`,`Full record: ${file}`,`Retry or reply with: ${document.next}`].join('\n');
+ const reply=turnReply(document)??'(The Orchestrator sent no message.)';
+ const lines=[reply,''];
+ if(document.started?.ticketNotice)lines.push(document.started.ticketNotice);
+ for(const ticket of document.started?.tickets??[])if(ticket.url)lines.push(`Ticket for ${ticket.outcome}: ${ticket.url}`);
+ lines.push(`Full reply: ${file}`);
+ lines.push(`${document.started?'Follow it with':document.ready?'Start delivery with':'Reply with'}: ${document.next}`);
+ return lines.join('\n');
+}

@@ -1,0 +1,8 @@
+{
+  "exclusions": [
+    "For all other reviews, audits, and summaries whose total evidence fits a single direct read, handle them directly; never delegate such work or split it by labeled area, angle, or subsystem, regardless of rigor or separate files.",
+    "Delegate only work needing substantial separate context; directly handle simple lookups and known-file/immediate-output work.",
+    "Do not delegate work you can finish in five or fewer direct tool calls."
+  ],
+  "content": "Factory delegation: follow the selected method through its completion criteria, including required independent contexts and collected evidence. Choose useful contributions from the requested outcome; task size and tool-call count do not waive required independence. Handle simple questions and operations directly when their completion criteria permit it. Preserve native tool permissions, human controls and assigned source ownership."
+}

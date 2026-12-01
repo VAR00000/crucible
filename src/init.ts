@@ -1,0 +1,202 @@
+import {spawnSync} from 'node:child_process';
+import {existsSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {basename,dirname,join,resolve} from 'node:path';
+import {describeBackendConfiguration,parseBackendLayer} from './backend-config.ts';
+import {LEGACY_PROJECT_FILE,loadProject,PROJECT_FILE} from './project.ts';
+import type {CheckCommand} from './project.ts';
+import {assertNotFactoryRepository} from './self-target.ts';
+import {inferChecks} from './startup.ts';
+import {trackerFromRemote} from './tracker.ts';
+import {resolvePermissions} from './permissions.ts';
+
+export interface InitOptions {
+  directory: string;
+  id?: string;
+  /** `name=command line` entries; they replace inference. */
+  checks?: string[];
+  backend?: {cli?: string; model?: string; reasoning?: string};
+  github?: {repository?: string; visibility?: 'private' | 'public'};
+  force?: boolean;
+  env?: NodeJS.ProcessEnv;
+  /** Written as permissions.yolo; workers run with full access and no approval prompts when true. */
+  yolo?: boolean;
+}
+
+export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]}
+
+export const missingIdentity = 'Git has no identity to commit with; set one with git config --global user.name "Your Name" and git config --global user.email "you@example.com", then run init again.';
+
+const configFile = PROJECT_FILE;
+/** Files that do not make a repository a project yet: a repository holding only these starts in bootstrap. */
+const placeholder = /^(?:readme|license|licence|copying|notice)(?:\.[^/]*)?$|^\.git(?:ignore|attributes)$|^agents\.md$|^(?:crucible|herdr-factory)\.json$/i;
+
+type CheckEntry = Omit<CheckCommand, 'kind'>;
+
+/** Splits a command line the way a user types it: whitespace separates, double quotes group (`""` inside quotes is a quote). */
+function splitCommandLine(line: string): string[] {
+  const words: string[] = [];
+  let word = '', quoted = false, started = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    if (char === '"') {
+      if (quoted && line[index + 1] === '"') { word += '"'; index++; continue; }
+      quoted = !quoted; started = true;
+    } else if (!quoted && /\s/.test(char)) {
+      if (started) words.push(word);
+      word = ''; started = false;
+    } else { word += char; started = true; }
+  }
+  if (quoted) throw Error('Unbalanced quote in check command: ' + line);
+  if (started) words.push(word);
+  return words;
+}
+
+export function parseCheckOption(value: string): CheckEntry {
+  const separator = value.indexOf('=');
+  const name = value.slice(0, separator).trim(), words = separator > 0 ? splitCommandLine(value.slice(separator + 1)) : [];
+  if (!name || !words.length || !words[0]) throw Error(`--check expects "name=command line", got: ${value}`);
+  return {name, executable: words[0], args: words.slice(1)};
+}
+
+export function githubCreateArgs(id: string, github: NonNullable<InitOptions['github']>): string[] {
+  return ['repo', 'create', github.repository ?? id, github.visibility === 'public' ? '--public' : '--private',
+    '--source', '.', '--remote', 'origin', '--push'];
+}
+
+/** Inferred commands, written portably: npm scripts run as `npm run <script>`, not through an installation-specific npm-cli.js path. */
+function portable(check: CheckCommand): CheckEntry {
+  const {kind: _kind, runOnContribution: _contribution, ...entry} = check;
+  return /npm-cli\.js$/i.test(entry.args[0] ?? '') ? {...entry, executable: 'npm', args: entry.args.slice(1)} : entry;
+}
+
+function agentsGuide(checks: CheckEntry[]): string {
+  const commands = checks.length
+    ? checks.map(check => `- ${check.name}: \`${[check.executable, ...check.args].map(arg => /\s/.test(arg) || !arg ? `"${arg}"` : arg).join(' ')}\``)
+    : ['- Declared under `checks` in crucible.json once the project has its first code.'];
+  return ['# Agent instructions', '', 'Run these checks from the repository root; all must pass before a change is done:', ...commands, '',
+    'Add or update tests for every behaviour change, and observe a failing test before the fix.',
+    'Keep the check commands in crucible.json in step with how the project is really built and tested.', ''].join('\n');
+}
+
+const pathKey = (path: string) => {
+  const real = realpathSync.native(path);
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+};
+
+/** Makes a directory ready for the Factory: a Git repository with a commit, crucible.json and, if missing, AGENTS.md. */
+export async function initRepository(options: InitOptions): Promise<InitResult> {
+  const env = options.env ?? process.env, repo = resolve(options.directory);
+  const git = (cwd: string, ...args: string[]) => {
+    const result = spawnSync('git', ['-c', 'user.useConfigOnly=true', ...args], {cwd, env, encoding: 'utf8', windowsHide: true});
+    if (result.error) throw result.error;
+    return {ok: result.status === 0, out: (result.stdout ?? '').trim(), err: (result.stderr ?? '').trim()};
+  };
+  const must = (cwd: string, ...args: string[]) => {
+    const result = git(cwd, ...args);
+    if (!result.ok) throw Error(`git ${args.join(' ')} failed: ${result.err}`);
+    return result.out;
+  };
+  assertNotFactoryRepository(repo);
+  if (options.backend) parseBackendLayer({default: options.backend}, 'project');
+  const explicit = options.checks?.map(parseCheckOption);
+
+  const top = existsSync(repo) ? git(repo, 'rev-parse', '--show-toplevel') : undefined;
+  if (top?.ok && pathKey(top.out) !== pathKey(repo)) throw Error(`${repo} is inside the Git repository ${top.out}; run init at that repository's root or in a directory outside it.`);
+  const file = join(repo, configFile), legacy = join(repo, LEGACY_PROJECT_FILE), messages: string[] = [];
+  const existing = [file, legacy].find(path => existsSync(path));
+  if (existing && !options.force) {
+    return {repo, file: existing, changed: false, bootstrap: false,
+      messages: [`Already initialized: ${existing} exists; nothing changed (use --force to rewrite it${existing === legacy ? ` as ${configFile}` : ''}).`]};
+  }
+  let probe = repo;
+  while (!existsSync(probe)) probe = dirname(probe);
+  for (const role of ['AUTHOR', 'COMMITTER']) if (!git(probe, 'var', `GIT_${role}_IDENT`).ok) throw Error(missingIdentity);
+  mkdirSync(repo, {recursive: true});
+  if (!top?.ok) { must(repo, 'init', '-q', '-b', 'main'); messages.push(`Created a Git repository in ${repo} on branch main.`); }
+  const target = git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD');
+  if (!target.ok) throw Error('HEAD is detached; check out the branch the Factory should deliver to, then run init again.');
+
+  let checks: CheckEntry[] = explicit ?? [];
+  if (!explicit) {
+    const files = must(repo, 'ls-files', '--cached', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean);
+    if (files.some(name => !placeholder.test(name))) {
+      try { checks = inferChecks(repo, files).checks.map(portable); }
+      catch (error) { throw Error(`${(error as Error).message} Or pass them to init: --check "<name>=<command line>" (repeatable).`); }
+    }
+  }
+  const bootstrap = !checks.length;
+  const id = options.id ?? (basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
+  // A repository created on GitHub below gets the GitHub tracker; otherwise the origin remote decides, and none stays local.
+  const tracker = options.github ? {type: 'github' as const} : trackerFromRemote(git(repo, 'remote', 'get-url', 'origin').out || undefined);
+  const config = {id, repo: '.', target: target.out, checks, ...(bootstrap ? {bootstrap: true} : {}),
+    ...(tracker.type !== 'none' ? {tracker} : {}), intake: {workflow: 'suggest'},
+    ...(options.backend ? {backend: {default: options.backend}} : {}),
+    ...(options.yolo !== undefined ? {permissions: {yolo: options.yolo}} : {})};
+  writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+  const written = [configFile];
+  // A rewrite replaces the file of a repository set up before the rename.
+  if (existsSync(legacy)) {
+    const tracked = git(repo, 'ls-files', '--error-unmatch', '--', LEGACY_PROJECT_FILE).ok;
+    rmSync(legacy);
+    if (tracked) written.push(LEGACY_PROJECT_FILE);
+  }
+  if (!existsSync(join(repo, 'AGENTS.md'))) { writeFileSync(join(repo, 'AGENTS.md'), agentsGuide(checks)); written.push('AGENTS.md'); }
+
+  must(repo, 'add', '--', ...written);
+  if (git(repo, 'diff', '--cached', '--quiet', '--', ...written).ok) messages.push('Configuration unchanged; no commit made.');
+  else {
+    must(repo, 'commit', '-q', '-m', 'Configure Crucible', '--only', '--', ...written);
+    messages.push(`Committed ${written.join(' and ')} on ${target.out}.`);
+  }
+  if (bootstrap) messages.push('Bootstrap: no checks yet. The first goal scaffolds the project and declares its real checks in crucible.json.');
+
+  if (options.github) {
+    const gh = spawnSync('gh', githubCreateArgs(config.id, options.github), {cwd: repo, env, encoding: 'utf8', windowsHide: true});
+    if (gh.error || gh.status !== 0) throw Error(`gh repo create failed: ${gh.error?.message ?? (gh.stderr || gh.stdout).trim()}`);
+    messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
+  }
+  return {repo, file, changed: true, bootstrap, messages};
+}
+
+const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force]';
+
+export function parseInitArguments(args: string[]): InitOptions {
+  const options: InitOptions = {directory: '.'};
+  const backend: NonNullable<InitOptions['backend']> = {};
+  let directory: string | undefined, visibility: 'private' | 'public' | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!, value = () => {
+      const next = args[++index];
+      if (next === undefined || next.startsWith('--')) throw Error(`${arg} needs a value. ${usage}`);
+      return next;
+    };
+    if (arg === '--id') options.id = value();
+    else if (arg === '--check') (options.checks ??= []).push(value());
+    else if (arg === '--backend-cli') backend.cli = value();
+    else if (arg === '--model') backend.model = value();
+    else if (arg === '--reasoning') backend.reasoning = value();
+    else if (arg === '--force') options.force = true;
+    else if (arg === '--private' || arg === '--public') visibility = arg.slice(2) as 'private' | 'public';
+    else if (arg === '--github') {
+      const next = args[index + 1];
+      options.github = next && !next.startsWith('--') && next.includes('/') ? {repository: args[++index]} : {};
+    } else if (!arg.startsWith('--') && directory === undefined) directory = arg;
+    else throw Error(`Unknown init argument ${arg}. ${usage}`);
+  }
+  if (visibility && !options.github) throw Error('--private and --public apply only with --github.');
+  if (options.github && visibility) options.github.visibility = visibility;
+  if (Object.keys(backend).length) options.backend = backend;
+  return {...options, directory: directory ?? '.'};
+}
+
+/** `yolo` is the --yolo/--no-yolo flag; without one the project records the configured default (built-in on). */
+export async function initCommand(args: string[], localAppData: string, yolo?: boolean): Promise<void> {
+  const result = await initRepository({...parseInitArguments(args), yolo: yolo ?? resolvePermissions(localAppData).yolo});
+  for (const message of result.messages) console.log(message);
+  const project = loadProject(result.file);
+  console.log(JSON.stringify({project: {file: result.file, id: project.id, target: project.target,
+    checks: project.bootstrap ? 'bootstrap: declared by the first goal' : project.checks.map(check => [check.executable, ...check.args].join(' '))},
+    backend: describeBackendConfiguration(localAppData, result.file)}, null, 2));
+  console.log(`Next: cd "${result.repo}" and run crucible to describe a goal to the Orchestrator ` +
+    `(or: crucible intake "${result.file}" <message.txt>).`);
+}

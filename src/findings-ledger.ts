@@ -1,0 +1,180 @@
+// The findings ledger of one ticket: every Verifier finding across rounds, reruns and amendments,
+// with a stable id, a class and a status. Pure and deterministic; the Factory state keeps one per ticket URL.
+
+import type {DecisionRecord} from './orchestrator-triage.ts';
+
+/** `revoked`: a ruling the owner withdrew; it settles nothing and its class counts again. */
+export type LedgerStatus='open'|'fixed'|'repeat-of'|'settled-by-owner'|'settled-by-orchestrator'|'historical-unavailable'|'revoked';
+export interface LedgerEntry {
+  id:string;
+  /** Kind and mechanism ("boundary: Feed pubDate parsing"), as the Verifier named it; for a ruling, the class it settles or `owner ruling`. */
+  class:string;
+  summary:string;
+  status:LedgerStatus;
+  repeatOf?:string;
+  /** The outcome run (workflow) and its repair round: one rejection, however often it is recorded. */
+  run:string;
+  round:number;
+  briefRevision:number;
+  candidate?:string;
+  whyNotEarlier?:string;
+  /** The decision record a ruling entry belongs to. */
+  decision?:string;
+}
+/** `decisions`: the ticket's decision records with their full text, kept across reruns of the same ticket. */
+export interface FindingsLedger {version:1;entries:LedgerEntry[];decisions?:DecisionRecord[]}
+/** What the Verifier says about one of its findings (1-based index into `findings`). */
+export interface LedgerNote {finding:number;summary?:string;class?:string;repeatOf?:string;historicalUnavailable?:true;whyNotEarlier?:string;
+  /** The finding re-raises a settled point because the decision contradicts this cited acceptance line or invariant. */
+  contradicts?:{decision:string;cites:string}}
+export interface LedgerRejection {run:string;round:number;briefRevision:number;findings:string[];notes:LedgerNote[];candidate?:string}
+/** What a workflow receives back: a bounded view and the decisions, never the whole ledger. */
+export interface LedgerView {
+  text:string;
+  /** The class of this rejection seen in the most rejections of the ticket, across reruns, and how often. */
+  recurring?:{class:string;count:number};
+  /** Every finding of this rejection is evidence that no candidate change can produce. */
+  historicalOnly:boolean;
+  decision?:string;
+  rulings:boolean;
+  /** A finding of this rejection says an active decision contradicts a cited acceptance line or invariant. */
+  contradicted?:{decision:string;cites:string;finding:string};
+}
+
+export const emptyLedger=():FindingsLedger=>({version:1,entries:[]});
+const clip=(text:string,length:number)=>text.replace(/\s+/g,' ').trim().slice(0,length);
+const classKey=(value:string)=>clip(value,200).toLowerCase();
+/** A ruling, by the owner or the Orchestrator: decided, never raised again. */
+export const isRuling=(entry:Pick<LedgerEntry,'status'>)=>entry.status==='settled-by-owner'||entry.status==='settled-by-orchestrator';
+/** A bare kind names no mechanism: every input edge of a ticket would land in it, so it is not counted as one class. */
+const coarse=(value:string)=>/^(criterion|boundary|consequence)s?$/i.test(value.trim());
+const RULING_CLASS='owner ruling';
+
+/** The Verifier's notes as given, keeping only well-formed ones. */
+export function ledgerNotes(value:unknown,findings:number):LedgerNote[]{
+  if(!Array.isArray(value))return [];
+  const text=(item:unknown,length=300)=>typeof item==='string'&&item.trim()?clip(item,length):undefined;
+  return value.slice(0,40).flatMap(item=>{
+    const note=item as Record<string,unknown>;
+    if(!note||typeof note!=='object'||!Number.isSafeInteger(note.finding)||(note.finding as number)<1||(note.finding as number)>findings)return [];
+    const summary=text(note.summary),cls=text(note.class,200),repeatOf=text(note.repeatOf,20),whyNotEarlier=text(note.whyNotEarlier);
+    const said=note.contradicts as Record<string,unknown>|undefined,decision=text(said?.decision,40),cites=text(said?.cites,500);
+    return [{finding:note.finding as number,...(summary?{summary}:{}),...(cls?{class:cls}:{}),...(repeatOf?{repeatOf}:{}),
+      ...(note.historicalUnavailable===true?{historicalUnavailable:true as const}:{}),...(whyNotEarlier?{whyNotEarlier}:{}),
+      ...(decision&&cites?{contradicts:{decision,cites}}:{})}];
+  });
+}
+
+/**
+ * Adds amendments as settled entries the Verifier may not raise again; a repeated call adds nothing. A ruling restarts the
+ * recurrence count of the class it settles, or of every class when it names none.
+ */
+export function recordRulings(ledger:FindingsLedger,instructions:string[],briefRevision:number,run:string,
+  ruling:{settles?:string;by?:'owner'|'orchestrator';decision?:string}={}):FindingsLedger{
+  const entries=[...ledger.entries];
+  const status=ruling.by==='orchestrator'?'settled-by-orchestrator' as const:'settled-by-owner' as const;
+  for(const instruction of instructions){
+    const summary=clip(instruction,500);
+    if(entries.some(entry=>isRuling(entry)&&entry.run===run&&entry.briefRevision===briefRevision&&entry.summary===summary))continue;
+    entries.push({id:`F${entries.length+1}`,class:ruling.settles?clip(ruling.settles,200):RULING_CLASS,summary,status,run,round:0,briefRevision,
+      ...(ruling.decision?{decision:ruling.decision}:{})});
+  }
+  return {...ledger,version:1,entries};
+}
+
+/** Withdraws a decision: its ruling entries settle nothing any more, so its class and findings count again. */
+export function revokeRuling(ledger:FindingsLedger,decision:string,at:string):FindingsLedger{
+  return {...ledger,entries:ledger.entries.map(entry=>entry.decision===decision&&isRuling(entry)?{...entry,status:'revoked' as const}:entry),
+    decisions:(ledger.decisions??[]).map(record=>record.id===decision&&record.status==='active'?{...record,status:'revoked' as const,revokedAt:at}:record)};
+}
+
+/** Adds or replaces one decision record by id: a retried record is the same record. */
+export function upsertDecision(ledger:FindingsLedger,record:DecisionRecord):FindingsLedger{
+  const decisions=ledger.decisions??[];
+  const known=decisions.find(item=>item.id===record.id);
+  return {...ledger,decisions:known?decisions.map(item=>item.id===record.id?{...known,...record,...(known.commented?{commented:true as const}:{})}:item):[...decisions,record]};
+}
+
+/** Entries after the latest ruling that settles this class (or names none): the count a ruling restarts. */
+function sinceRuling(entries:LedgerEntry[],key:string):LedgerEntry[]{
+  let start=0;
+  for(const [index,entry] of entries.entries())
+    if(isRuling(entry)&&(entry.class===RULING_CLASS||classKey(entry.class)===key))start=index+1;
+  return entries.slice(start);
+}
+
+/**
+ * Records one Verifier rejection: new entries for its findings, earlier open ones fixed when the candidate changed.
+ * Idempotent per run, brief revision and round, so a retried activity or replay never counts a rejection twice.
+ */
+/** `algorithm` 1 is the release-3 counting (a bare kind is a class, rulings restart nothing), kept for replayed workflows. */
+export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,algorithm:1|2=2):{ledger:FindingsLedger;view:LedgerView}{
+  // One rejection is its run, brief revision and round: after an owner decision amends the brief, the same round number is a new rejection.
+  const same=(entry:LedgerEntry)=>entry.run===rejection.run&&entry.briefRevision===rejection.briefRevision&&entry.round===rejection.round&&!isRuling(entry);
+  const recorded=ledger.entries.some(same);
+  let all=ledger.entries;
+  if(!recorded){
+    const known=new Map(ledger.entries.map(entry=>[entry.id,entry]));
+    const repeated=new Set(rejection.notes.flatMap(note=>note.repeatOf&&known.has(note.repeatOf)?[note.repeatOf]:[]));
+    const entries=ledger.entries.map(entry=>(entry.status==='open'||entry.status==='repeat-of')&&!repeated.has(entry.id)&&
+      entry.candidate!==rejection.candidate?{...entry,status:'fixed' as const}:entry);
+    for(const [index,finding] of rejection.findings.entries()){
+      const note=rejection.notes.find(item=>item.finding===index+1);
+      const origin=note?.repeatOf?known.get(note.repeatOf):undefined;
+      const summary=note?.summary??clip(finding,300);
+      const named=origin?.class??note?.class;
+      entries.push({id:`F${entries.length+1}`,class:named&&(algorithm===1||!coarse(named))?named:`unclassified: ${named?named+': ':''}${clip(summary,80)}`,summary,
+        status:note?.historicalUnavailable?'historical-unavailable':origin?'repeat-of':'open',
+        ...(origin?{repeatOf:origin.id}:{}),run:rejection.run,round:rejection.round,briefRevision:rejection.briefRevision,
+        ...(rejection.candidate?{candidate:rejection.candidate}:{}),...(note?.whyNotEarlier?{whyNotEarlier:note.whyNotEarlier}:{})});
+    }
+    all=entries;
+  }
+  const added=all.filter(same);
+  let recurring:LedgerView['recurring'];
+  for(const entry of added){
+    if(entry.status==='historical-unavailable'||entry.class.startsWith('unclassified: '))continue;
+    // One rejection counts once per class however many instances it reports; reruns of the same ticket count too.
+    const count=new Set((algorithm===1?all:sinceRuling(all,classKey(entry.class))).filter(other=>!isRuling(other)&&classKey(other.class)===classKey(entry.class))
+      .map(other=>other.run+'#'+other.briefRevision+'#'+other.round)).size;
+    if(!recurring||count>recurring.count)recurring={class:entry.class,count};
+  }
+  const result={...ledger,version:1 as const,entries:all};
+  const historicalOnly=added.length>0&&added.every(entry=>entry.status==='historical-unavailable');
+  // A settled point re-raised with a cited contradiction goes to the owner, never to another automatic ruling.
+  const active=new Set((ledger.decisions??[]).filter(record=>record.status==='active').map(record=>record.id));
+  const said=algorithm===2?rejection.notes.find(note=>note.contradicts&&active.has(note.contradicts.decision)):undefined;
+  const contradicted=said?{...said.contradicts!,finding:rejection.findings[said.finding-1]??''}:undefined;
+  return {ledger:result,view:{text:ledgerText(result),...(recurring?{recurring}:{}),historicalOnly,...(contradicted?{contradicted}:{}),
+    ...(historicalOnly?{decision:decisionReason(result)}:{}),rulings:all.some(isRuling)}};
+}
+
+/** The ledger as both roles read it: every owner ruling that still applies, then the latest findings, bounded. */
+export function ledgerText(ledger:FindingsLedger):string{
+  const rulings=ledger.entries.filter(isRuling).slice(-20);
+  const findings=ledger.entries.filter(entry=>!isRuling(entry)).slice(-(40-rulings.length));
+  const shown=[...rulings,...findings].sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
+  return JSON.stringify({omitted:ledger.entries.length-shown.length,entries:shown.map(({run:_run,...entry})=>entry)});
+}
+
+/** The bounded view after rulings were recorded. */
+export function rulingsView(ledger:FindingsLedger):LedgerView{
+  return {text:ledgerText(ledger),historicalOnly:false,rulings:ledger.entries.some(isRuling)};
+}
+
+/** The repair rule once a class recurs. */
+export function classRepairInstruction(recurring:{class:string;count:number}):string{
+  return `This is the ${recurring.count===2?'second':'repeated'} round with a finding of the class "${recurring.class}". Repair the class, not the instance: find the shared parser, boundary or state transition, fix it once, and add generated cases through the real entry point (source bytes, routing fields, collection shape and output serialization) that would have caught every instance. If the class needs a design decision the brief does not settle, return requirements waiting with what is missing. `;
+}
+
+export function replanReason(recurring:{class:string;count:number}):string{
+  return `Needs re-planning: the Verifier has rejected ${recurring.count} rounds for one class of finding (${recurring.class}). Source repair stops here. The Orchestrator should add a design step, narrow or split the ticket by amending it, keep every invariant, and ask the owner one question if the acceptance itself must change.`;
+}
+
+export function decisionReason(ledger:FindingsLedger):string{
+  const open=ledger.entries.filter(entry=>entry.status==='historical-unavailable').at(-1);
+  return `Owner decision needed: the only remaining finding is evidence that no candidate change can produce${open?` (${open.id}: ${clip(open.summary,200)})`:''}. Accept an alternative proof by amending the acceptance, or cancel the ticket.`;
+}
+
+/** The repair-brief rule for a project lesson: only a repeated class, a regression pattern or a generalising owner ruling earns one. */
+export const lessonInstruction='If the ledger of this ticket shows a repeated class, a regression pattern or an owner ruling that generalises, add at most two one-line lessons to .factory/lessons.md in the candidate: a rule a future Developer can act on, ending with the source ticket. Keep the file within 40 lines by merging or dropping older entries. ';

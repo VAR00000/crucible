@@ -1,0 +1,31 @@
+import type { Invocation } from './herdr.ts';
+import { hasMvpReviewPolicy } from './mvp-verdict.ts';
+import type { Project } from './project.ts';
+import { serializedCheckShell } from './serialized-check.ts';
+import type { Job } from './store.ts';
+import {factoryWorkspaceBranch} from './git.ts';
+import { factoryPaneTitle } from './terminal-appearance.ts';
+
+export function roleInvocationPolicy(
+  role: 'developer'|'verifier', job: Pick<Job,'id'|'outcome'|'effect'|'instructions'|'workspace'|'artifactDirectory'>
+    & Partial<Pick<Job,'generation'|'phase'|'control'|'pausedBy'|'candidate'|'development'>>,
+  project: Project, parent?: string,
+): Pick<Invocation,'agent'|'mvpMode'|'mvpChecks'|'mvpArtifactDirectory'|'routineApproval'> {
+  const routineApproval=role==='developer'&&job.workspace&&job.generation
+    &&['Queued','Working'].includes(job.phase??'')&&!job.control&&!job.pausedBy
+    &&job.workspace.branch===factoryWorkspaceBranch(job.id)&&job.workspace.branch!==project.target
+    ?{job:job.id,generation:job.generation,workspace:job.workspace,repository:project.repo,target:project.target,
+      ...(project.upstream?{upstream:{...project.upstream}}:{}),
+      commits:[...new Set([job.candidate,job.workspace.base,...(job.development??[]).map(item=>item.candidate)]
+        .filter((id):id is string=>typeof id==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)))]}:undefined;
+  return {
+    ...(routineApproval?{routineApproval}:{}),
+    ...(hasMvpReviewPolicy(job.instructions) ? {
+      mvpMode: role === 'verifier' ? 'review' : 'change',
+      mvpChecks: role==='verifier'?[]:project.checks.flatMap(check => [
+        [check.executable, ...check.args].join(' ').trim(), serializedCheckShell(job.workspace!.path, check),
+      ]),
+    } : {}),
+    agent: { role, name: factoryPaneTitle(role==='verifier'?'Verifier':'Developer',job.outcome), task: job.outcome, parent },
+  };
+}

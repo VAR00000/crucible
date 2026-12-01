@@ -1,0 +1,219 @@
+{
+  "revision": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+  "upstream": {
+    "root": "skills",
+    "catalogDepth": 2
+  },
+  "license": "f1dd2c09108dde1a5f56097cee8461b3ea834499",
+  "readme": "35f6e08c58b29160741cce400f879e1a7f61c1e7",
+  "skills": {
+    "grill-with-docs": [
+      {
+        "path": "SKILL.md",
+        "blob": "62b9efb6f991d1b229adee7506962f13ced0c499"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "5dbe2780a51be3e9b118bd7758a73e54a9384e11"
+      }
+    ],
+    "grilling": [
+      {
+        "path": "SKILL.md",
+        "blob": "d2f09a18e6a6c65c55f1271ba08dfeaf06f0bed3"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "ddbdb96139c0c1dfe6bca698f39d0465674b8a39"
+      }
+    ],
+    "domain-modeling": [
+      {
+        "path": "ADR-FORMAT.md",
+        "blob": "d7e61f30a9fd8ca70d9ee68f019c2a9ebf2d13f7"
+      },
+      {
+        "path": "GLOSSARY-FORMAT.md",
+        "blob": "9c0b4c7a2e8507c23cbb5e0baa66d81699321cc6"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "a4438c6879c517d1a08e2b5fbca049b632688dfe"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "7f1522d2f11506ee205275ab7c282aa52366ecf6"
+      }
+    ],
+    "to-spec": [
+      {
+        "path": "SKILL.md",
+        "blob": "3f52599ae2a4347aee5a07432c2707518e691a7f"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "549e6f76f020a1b9ba65f52ccda336566ee6222a"
+      }
+    ],
+    "to-tickets": [
+      {
+        "path": "SKILL.md",
+        "blob": "9b77a01db9460c99c22d03c910c349f890f12c0e"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "24605a5db64e4fc750b999aa94aea126bee814ee"
+      }
+    ],
+    "research": [
+      {
+        "path": "SKILL.md",
+        "blob": "ffc9eb89849cc4cf74962ce93d786ffd17c6a5dc"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "e18b96ca0ccc1003889d5d6991386207c2454bc2"
+      }
+    ],
+    "implement": [
+      {
+        "path": "SKILL.md",
+        "blob": "bd49e472984c7b99aac40286fdae749bb955a842"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "f8794dc153b409052a9167baf10858cf01b36175"
+      }
+    ],
+    "tdd": [
+      {
+        "path": "SKILL.md",
+        "blob": "01eadaa34e7c9a63a67d6dc3cce1cc81b0e49985"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "651b838a7663e027b1b8884491e867f26bb9a021"
+      },
+      {
+        "path": "mocking.md",
+        "blob": "71cbfee674d93244ce81d1830b930ca9a69200bd"
+      },
+      {
+        "path": "tests.md",
+        "blob": "7ab86479f925a1f9e8ba680af33cb3b12e015381"
+      }
+    ],
+    "diagnosing-bugs": [
+      {
+        "path": "SKILL.md",
+        "blob": "d039541ddd1c46e6ddbd662fe99d49b686fc5e12"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "a13a755a77634ce61a649a3a0d905a66d3865b35"
+      },
+      {
+        "path": "scripts/hitl-loop.template.sh",
+        "blob": "243198464a8401a7ba1d63b3708fa43c3d067665"
+      }
+    ],
+    "codebase-design": [
+      {
+        "path": "DEEPENING.md",
+        "blob": "cd94075cfd754d147555c5d747a16431ed4c7dd8"
+      },
+      {
+        "path": "DESIGN-IT-TWICE.md",
+        "blob": "aebdc9f8c05b40d7832de38e2fd8380e1e5507ac"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "3f63c8146dd2604b419c929e9876b90c30d410e9"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "3180715edb37f6e96bec42f92f00169faa8886ef"
+      }
+    ],
+    "code-review": [
+      {
+        "path": "SKILL.md",
+        "blob": "83183e0ad36fd0eef25d37c7e483284b7e34c1f0"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "9076774ba327f49068db9273feceda03bfe940fa"
+      }
+    ],
+    "pr": [
+      {
+        "path": "CREDITS.md",
+        "blob": "5314bda2fa6005e264c9b5c1de7c425e719dc91f"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "84dd4fb2f068e9f6282690235d20dd505b418119"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "48286f48f53b937cc19c0e39899b5f956271a98d"
+      }
+    ],
+    "prototype": [
+      {
+        "path": "LOGIC.md",
+        "blob": "32be86a0a5d9928db84b3988e55f9debe476ab40"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "a0044501fe0d385b4d8575b610188ede9b236ccf"
+      },
+      {
+        "path": "UI.md",
+        "blob": "3977951663490882c2632b40695d9f59a2fe2408"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "1618b147965bc729b7bf3e8da5f130132067aadc"
+      }
+    ],
+    "improve-codebase-architecture": [
+      {
+        "path": "HTML-REPORT.md",
+        "blob": "e39e8255b8797cf8257d014fb6658fb533f3a399"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "f1eabb568464f03ae79a3346fc1918fdde6d8285"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "706fdca096da5937fe57875a9154017d50668c42"
+      }
+    ],
+    "retro": [
+      {
+        "path": "SKILL.md",
+        "blob": "12149acf2dd23b4514dec57b04a6293eaa1352fa"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "a2f0bac3f9cebf29beee2e79960cb876e0adc65d"
+      }
+    ],
+    "writing-for-agents": [
+      {
+        "path": "SKILL-MECHANICS.md",
+        "blob": "9cdbdb22aadc438755392216e75ad9a14cc9832e"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "a37608daf6e835e767deecfb498facecaaba82ba"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "079c933b75743dec18b5d0c01006def20b6aad26"
+      }
+    ]
+  }
+}

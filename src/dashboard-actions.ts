@@ -1,0 +1,248 @@
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import type {TicketBinding} from './tickets.ts';
+import {randomUUID} from 'node:crypto';
+import {closeSync,existsSync,mkdirSync,openSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {FactoryStore} from './store.ts';
+import {factoryRoot} from './dashboard-launch.ts';
+import {approvalPresentation,writeApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
+import {invocationDirectories} from './dashboard-data.ts';
+import {repositoryProjectFile} from './backend-config.ts';
+
+/**
+ * The live invocation whose approval record holds this request, still pending and within its wait.
+ * `active` are the run's invocation directories from Temporal; without them the goal's artifacts are searched.
+ */
+export function pendingRequestDirectory(state:string,intake:string,invocation:string,thread:string,request:string|number,active?:string[]){
+  const root = join(state,'native',intake,'artifacts');
+  const candidates = active===undefined ? invocationDirectories(root) : active.filter(directory=>{
+    const path=relative(root,directory);
+    return !!path&&!isAbsolute(path)&&path!=='..'&&!path.startsWith('..'+sep);
+  });
+  for (const directory of candidates) {
+    try {
+      if (JSON.parse(readFileSync(join(directory,'invocation.json'),'utf8')).id!==invocation) continue;
+      if (!existsSync(join(directory,'started.json')) || ['result.json','stop-requested.json','deadline.json','deadline-observed.json','tree-stop-error.json']
+        .some(file=>existsSync(join(directory,file)))) return;
+      const record = JSON.parse(readFileSync(join(directory,'native-approvals.json'),'utf8'));
+      const found:NativeApprovalView|undefined = record?.invocation===invocation && Array.isArray(record.requests) ? record.requests.find((item:NativeApprovalView)=>
+        item?.thread===thread && item.requestId===request && item.status==='pending') : undefined;
+      const deadline=Date.parse(found?.waitUntil??'');
+      if (!found || !(deadline>Date.now())) return;
+      return {directory,deadline,declineOnly:approvalPresentation(found).declineOnly};
+    } catch {/* Not this invocation. */}
+  }
+  return;
+}
+
+/** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
+export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
+  /** The goal outcome a Re-check addresses. */
+  outcome?:string;
+  /** The worker request an approve or decline answers. */
+  invocation?:string; thread?:string; request?:string|number;
+  /** The open question and the answer the owner tapped, or the decision Override revokes. */
+  hold?:string; answer?:string; decision?:string}
+export interface ActionResult {ok:boolean; message:string}
+
+/**
+ * The ticket Run again delivers: the named outcome's own binding, only while it is not delivered. Without a name, only a single
+ * stopped ticket is unambiguous.
+ */
+export function retryBinding(bindings:TicketBinding[],outcome?:string):{binding?:TicketBinding;error?:string} {
+  const runnable = (binding:TicketBinding) => !!binding.ticket && binding.settlement?.outcome!=='Delivered';
+  if (outcome!==undefined) {
+    const binding = bindings.find(item=>item.outcome===outcome);
+    if (!binding) return {error:'That ticket is not part of this goal.'};
+    if (!binding.ticket) return {error:'That ticket has no tracker ticket to run again.'};
+    if (binding.settlement?.outcome==='Delivered') return {error:'That ticket was delivered; there is nothing to run again.'};
+    return {binding};
+  }
+  const candidates = bindings.filter(runnable);
+  return candidates.length===1 ? {binding:candidates[0]} : {error:candidates.length ? 'Say which ticket to run again.' : 'Only stopped work with a ticket can be run again.'};
+}
+
+const projectsFile = (state:string) => join(state,'dashboard','projects.json');
+/** The CLI records which project file a project was started with, so the page can continue its conversations. */
+export function rememberProjectFile(state:string,project:string,file:string) {
+  try {
+    const known = readProjects(state);
+    if (known[project]===resolve(file)) return;
+    mkdirSync(join(state,'dashboard'),{recursive:true});
+    writeFileSync(projectsFile(state),JSON.stringify({...known,[project]:resolve(file)},null,2));
+  } catch {/* Only the page's reply box depends on it. */}
+}
+function readProjects(state:string):Record<string,string> {
+  try {return JSON.parse(readFileSync(projectsFile(state),'utf8'));} catch {return {};}
+}
+export function recordedProjectFile(state:string,project:string):string|undefined {
+  const file=readProjects(state)?.[project];
+  return typeof file==='string' && isAbsolute(file)?file:undefined;
+}
+/** For new conversations, use the last file selected for the project or discover it in the repository. */
+export function projectFile(state:string,project:{id:string;repo:string;configFile?:string}):string|undefined {
+  const recorded = recordedProjectFile(state,project.id);
+  if (recorded && existsSync(recorded)) return recorded;
+  if (project.configFile && existsSync(project.configFile)) return project.configFile;
+  return repositoryProjectFile(project.repo);
+}
+
+/** Runs a factory command detached, as the human would from a terminal; its output goes to a log beside the state. */
+async function runCli(state:string,args:string[]):Promise<void> {
+  const directory = join(state,'dashboard','actions');
+  mkdirSync(directory,{recursive:true});
+  const id = new Date().toISOString().replace(/[:.]/g,'-')+'-'+args[0];
+  const log = openSync(join(directory,id+'.log'),'a');
+  try {
+    const child = spawn(process.execPath,['--no-warnings',join(factoryRoot,'src','cli.ts'),...args,...(args[0]==='intake'?['--json']:[]),'--state',state],
+      {cwd:factoryRoot,detached:true,stdio:['ignore',log,log],windowsHide:true});
+    await once(child,'spawn');
+    child.unref();
+  } finally {closeSync(log);}
+}
+function message(state:string,text:string):string {
+  const directory = join(state,'dashboard','actions');
+  mkdirSync(directory,{recursive:true});
+  const file = join(directory,randomUUID()+'.txt');
+  writeFileSync(file,text,'utf8');
+  return file;
+}
+
+/** `active` gives a run's live invocation directories as the dashboard last read them from Temporal. */
+export async function performAction(state:string,request:ActionRequest,options:{active?:(runId:string)=>string[]|undefined;
+  busy?:(project:string)=>string|undefined;launch?:(args:string[])=>Promise<unknown>;onError?:(error:unknown)=>void}={}):Promise<ActionResult> {
+  const launch = options.launch ?? (args=>runCli(state,args));
+  const text = typeof request.text==='string' ? request.text.trim() : '';
+  if (request.kind==='archive' || request.kind==='unarchive') {
+    const {setArchived} = await import('./dashboard-archive.ts');
+    const store = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    try {
+      const project = store.projects().find(item=>item.id===request.project);
+      if (!project) return {ok:false,message:'Choose a project.'};
+      // Nothing that runs or waits for the owner is hidden away.
+      const busy = request.kind==='archive' ? options.busy?.(project.id) : undefined;
+      if (busy) return {ok:false,message:project.id+' is not archived: '+busy};
+      setArchived(state,project.id,request.kind==='archive');
+      return {ok:true,message:request.kind==='archive'?project.id+' is archived; its history stays. Show archived brings it back.':project.id+' is back.'};
+    } finally {store.close();}
+  }
+  if (request.kind==='orchestrator') {
+    if (!request.project) return {ok:false,message:'Choose a project first.'};
+    const {openProjectOrchestrator} = await import('./dashboard-orchestrator.ts');
+    return openProjectOrchestrator(state,request.project);
+  }
+  if (request.kind==='new') {
+    if (!text) return {ok:false,message:'Describe the goal first.'};
+    const store = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    try {
+      const project = store.projects().find(item=>item.id===request.project);
+      if (!project) return {ok:false,message:'Choose a project.'};
+      const file = projectFile(state,project);
+      if (!file) return {ok:false,message:`No project file is known for ${project.id}; start it once with crucible chat or intake.`};
+      await launch(['intake',file,message(state,text)]);
+      // New work on an archived project brings it back.
+      (await import('./dashboard-archive.ts')).setArchived(state,project.id,false);
+      return {ok:true,message:'Sent to the Orchestrator. Its answer appears here in a moment.'};
+    } finally {store.close();}
+  }
+  if (!request.intake) return {ok:false,message:'No goal was named.'};
+  const store = new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    const intake = store.intakes().find(item=>item.id===request.intake);
+    if (!intake) return {ok:false,message:'That goal no longer exists.'};
+    const admitted = !!intake.temporalAdmission?.runId;
+    switch (request.kind) {
+      case 'reply': {
+        if (!text) return {ok:false,message:'Write a reply first.'};
+        if (admitted || intake.pending) return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
+        const project = intake.temporalProject ?? store.project(intake.project);
+        const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
+        if (!file) return {ok:false,message:`No project file is known for ${project.id}; reply with crucible intake.`};
+        await launch(['intake',file,message(state,text),intake.id]);
+        return {ok:true,message:'Reply sent. The Orchestrator is answering.'};
+      }
+      case 'retry': {
+        const project = intake.temporalProject ?? store.project(intake.project);
+        const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
+        if (!admitted) return {ok:false,message:'Only stopped work with a ticket can be run again.'};
+        const chosen = retryBinding(store.tickets(intake.id),request.outcome);
+        if (!chosen.binding) return {ok:false,message:chosen.error!};
+        const ticket = chosen.binding.ticket!;
+        if (!file) return {ok:false,message:`No project file is known for ${project.id}.`};
+        const reason = text ? ` Its previous run stopped: ${text}` : '';
+        await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`)]);
+        // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
+        try {store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
+        catch (error) {options.onError?.(error);}
+        return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.`};
+      }
+      case 'start': {
+        if (admitted || !intake.ready || intake.pending) return {ok:false,message:'This plan is not waiting to start.'};
+        await launch(['delegate',intake.id,String(request.revision??intake.revision)]);
+        return {ok:true,message:'Starting delivery.'};
+      }
+      case 'discard': case 'dismiss': {
+        if (request.kind==='discard' && (admitted || intake.pending)) return {ok:false,message:'Only an unanswered plan can be discarded.'};
+        if (request.kind==='dismiss' && (!admitted)) return {ok:false,message:'Only finished work can be dismissed.'};
+        store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});
+        return {ok:true,message:request.kind==='discard'?'Draft discarded.':'Dismissed.'};
+      }
+      case 'pause': case 'resume': case 'cancel': {
+        if (!admitted) return {ok:false,message:'This goal is not running.'};
+        const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
+        const status = await import('./temporal-assignment-status.ts');
+        if (request.kind==='cancel') {
+          await status.requestTemporalControl(store,intake.id,address,{kind:'cancel'});
+          return {ok:true,message:'Cancellation requested.'};
+        }
+        const control = await status.withTemporalIntake(store,intake.id,address,async client=>
+          (await status.recordedTemporalAssignment(client,store,intake.id)).handle.query<{controlRevision:number}>('controlState'));
+        await status.requestTemporalControl(store,intake.id,address,{kind:request.kind,expectedRevision:control.controlRevision,updateId:randomUUID()});
+        return {ok:true,message:request.kind==='pause'?'Pausing. Workers stop at their next safe point.':'Resumed.'};
+      }
+      case 'recheck': {
+        if (!admitted) return {ok:false,message:'This goal is not running.'};
+        if (typeof request.outcome!=='string' || !request.outcome) return {ok:false,message:'No ticket was named.'};
+        const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
+        const status = await import('./temporal-assignment-status.ts');
+        await status.requestTemporalRecheck(store,intake.id,address,request.outcome);
+        return {ok:true,message:'Re-check requested; the checks run again on the same candidate.'};
+      }
+      case 'amend': case 'revoke': {
+        if (!admitted) return {ok:false,message:'This goal is not running.'};
+        if (typeof request.outcome!=='string' || !request.outcome) return {ok:false,message:'No ticket was named.'};
+        const named = request.kind==='revoke'
+          ? (typeof request.decision==='string' && request.decision ? {decision:request.decision} : undefined)
+          : (typeof request.hold==='string' && typeof request.answer==='string' ? {hold:request.hold,answer:request.answer} : undefined);
+        if (!named) return {ok:false,message:'No answer or decision was named.'};
+        const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
+        const status = await import('./temporal-assignment-status.ts');
+        const applied = await status.requestTemporalAnswer(store,intake.id,address,request.outcome,named);
+        return {ok:true,message:applied==='override'?'Override sent: the decision is revoked and the ticket asks you how to continue.':'Answer applied; the ticket continues with it.'};
+      }
+      case 'approve': case 'decline': {
+        if (!admitted) return {ok:false,message:'This goal is not running.'};
+        const {invocation,thread,request:requestId} = request;
+        if (typeof invocation!=='string' || typeof thread!=='string' || (typeof requestId!=='string' && typeof requestId!=='number'))
+          return {ok:false,message:'No worker request was named.'};
+        const found = pendingRequestDirectory(state,intake.id,invocation,thread,requestId,options.active?.(intake.temporalAdmission!.runId!));
+        if (!found) return {ok:false,message:'That request is no longer waiting: the worker, its terminal or the deadline already answered it, or the worker stopped.'};
+        if (request.kind==='approve' && found.declineOnly) return {ok:false,message:'This request can only be declined here; answer it in the worker terminal instead.'};
+        const decision = request.kind==='approve' ? 'accept' : 'decline';
+        if (!writeApprovalAnswer(found.directory,{invocation,thread,requestId,decision,by:'dashboard'},found.deadline))
+          return {ok:false,message:'This request was already answered or its deadline passed.'};
+        return {ok:true,message:(request.kind==='approve'?'Approval':'Decline')+' sent; the worker applies it within seconds.'};
+      }
+      case 'open': {
+        const {openGoalWorkers} = await import('./herdr-view.ts');
+        const result = await openGoalWorkers(store,intake.id);
+        return {ok:result.terminals.length>0,message:result.terminals.length?'The worker terminal is open in Herdr.':result.message??'No worker is running.'};
+      }
+    }
+    return {ok:false,message:'Unknown action.'};
+  } catch (error) {
+    options.onError?.(error);
+    return {ok:false,message:error instanceof Error ? error.message.slice(0,300) : 'The action failed.'};
+  } finally {store.close();}
+}

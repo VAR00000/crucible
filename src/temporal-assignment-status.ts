@@ -1,0 +1,720 @@
+import { Client, Connection, WorkflowNotFoundError, WorkflowUpdateStage,
+  type WorkflowClient, type WorkflowExecutionDescription } from '@temporalio/client';
+import type proto from '@temporalio/proto';
+import { dirname, join } from 'node:path';
+import { stateLocation } from './path-identity.ts';
+import { type GoalOutcomeReceipt } from './assignment-result.ts';
+import type { FactoryStore, Intake, TemporalAdmission } from './store.ts';
+import { temporalEvidenceLookup, type TemporalEvidenceLookup } from './recovery-evidence.ts';
+import { GitDelivery, type Workspace } from './git.ts';
+import { HerdrAdapter } from './herdr.ts';
+import { readPriorDiagnoses } from './temporal-diagnosis.ts';
+import type { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from './temporal-evidence-signatures.ts';
+import {observeTemporalCheckStarts,terminalEvents,type TemporalProgress,type TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+import { retainedTemporalVerifierLocation } from './temporal-artifact-path.ts';
+import { liveWorkerModel } from './native-worker-model.ts';
+
+import { readbackUnavailable, TemporalRpcError, temporalConnectTimeout, temporalReadbackRpc,
+  temporalRpc, temporalWorkflowTimeout } from './temporal-rpc.ts';
+import { settleObservedTickets, settleTicket, ticketView } from './tickets.ts';
+import { blockedRoots } from './outcome-text.ts';
+
+type AdmissionField = 'temporalAdmission' | 'temporalTurn';
+
+function statusAdmissionField(intake: Intake): AdmissionField {
+  return !intake.temporalAdmission && intake.temporalTurn ? 'temporalTurn' : 'temporalAdmission';
+}
+
+export function matchesTemporalAssignment(execution: WorkflowExecutionDescription, taskQueue: string, fingerprint: string, workflowType = 'invocationProof'): boolean {
+  return execution.type === workflowType && execution.taskQueue === taskQueue &&
+    execution.memo?.assignmentFingerprint === fingerprint;
+}
+
+export function temporalClientAddress(client:WorkflowClient):string|undefined{
+  const connection=client.connection;
+  if(!('options' in connection))return;
+  const options=connection.options as {address?:unknown}|undefined;
+  if(typeof options?.address==='string')return options.address;
+}
+
+export async function recordedTemporalAssignment(client: WorkflowClient, store: FactoryStore, intake: string,
+  field: AdmissionField = 'temporalAdmission') {
+  const retained = store.intake(intake)[field];
+  const route = store.temporalRouteForIntake(intake);
+  if (!retained?.runId || retained.namespace !== client.options.namespace || !route ||
+      (retained.routeAttempt !== undefined && retained.routeAttempt !== route.attempt)) {
+    throw new Error('Intake has no acknowledged Temporal run on the selected route');
+  }
+  return describeRetainedAssignment(client, retained, retained.runId);
+}
+
+async function describeRetainedAssignment(client: WorkflowClient, retained: TemporalAdmission, runId?: string) {
+  const handle = client.getHandle(retained.workflowId, runId, { followRuns: false });
+  const execution = await temporalReadbackRpc('Temporal DescribeWorkflowExecution', () => handle.describe());
+  if (execution.workflowId !== retained.workflowId || !execution.runId || (runId && execution.runId !== runId) ||
+      !matchesTemporalAssignment(execution, retained.taskQueue, retained.fingerprint, retained.workflowType)) {
+    throw new Error('Temporal run does not match the retained intake assignment');
+  }
+  return { handle: runId ? handle : client.getHandle(retained.workflowId, execution.runId, { followRuns: false }), execution };
+}
+
+type DrainHistoryEvent = proto.temporal.api.history.v1.IHistoryEvent;
+function rollbackChildEvidence(events: DrainHistoryEvent[], parent: WorkflowExecutionDescription, namespace: string) {
+  const matched = new Set<DrainHistoryEvent>();
+  const children = new Map<string, { workflowId: string; runId: string; terminal: DrainHistoryEvent }>();
+  for (const event of events) {
+    const initiation = event.startChildWorkflowExecutionInitiatedEventAttributes;
+    if (!initiation) continue;
+    const id = event.eventId?.toString();
+    const { workflowId } = initiation;
+    if (!id || !workflowId?.startsWith(`${parent.workflowId}/`) || children.has(workflowId) ||
+      initiation.workflowType?.name !== 'invocationProof' || (initiation.namespace && initiation.namespace !== namespace)) return;
+    const began = events.find(candidate => candidate.childWorkflowExecutionStartedEventAttributes?.initiatedEventId?.toString() === id);
+    const child = began?.childWorkflowExecutionStartedEventAttributes?.workflowExecution;
+    const startedId = began?.eventId?.toString();
+    if (!began || !startedId || child?.workflowId !== workflowId || !child.runId) return;
+    const end = events.find(candidate => {
+      const terminal = candidate.childWorkflowExecutionCanceledEventAttributes ?? candidate.childWorkflowExecutionCompletedEventAttributes;
+      return terminal?.initiatedEventId?.toString() === id && terminal.startedEventId?.toString() === startedId &&
+        terminal.workflowExecution?.workflowId === workflowId && terminal.workflowExecution.runId === child.runId;
+    });
+    if (!end) return;
+    children.set(workflowId, { workflowId, runId: child.runId, terminal: end });
+    matched.add(event).add(began).add(end);
+  }
+  for (const event of events) {
+    const request = event.requestCancelExternalWorkflowExecutionInitiatedEventAttributes;
+    if (!request) continue;
+    const id = event.eventId?.toString();
+    const target = request.workflowExecution;
+    const child = target?.workflowId ? children.get(target.workflowId) : undefined;
+    if (!id || !target || !child?.terminal.childWorkflowExecutionCanceledEventAttributes || !request.childWorkflowOnly ||
+      (target.runId && target.runId !== child.runId) ||
+      (request.namespace && request.namespace !== namespace)) return;
+    const acknowledged = events.find(candidate => {
+      const cancelled = candidate.externalWorkflowExecutionCancelRequestedEventAttributes;
+      return cancelled?.initiatedEventId?.toString() === id && cancelled.workflowExecution?.workflowId === child.workflowId &&
+        (!cancelled.workflowExecution.runId || cancelled.workflowExecution.runId === child.runId) &&
+        (!cancelled.namespace || cancelled.namespace === namespace);
+    });
+    if (!acknowledged) return;
+    matched.add(event).add(acknowledged);
+  }
+  return { children, events: matched };
+}
+
+function isInitialDrainRun(event: DrainHistoryEvent | undefined, runId: string): boolean {
+  const started = event?.workflowExecutionStartedEventAttributes;
+  return started?.firstExecutionRunId === runId && started.originalExecutionRunId === runId && !started.continuedExecutionRunId;
+}
+
+interface DrainObservation {
+  status: string; children?: DrainChild[]; activities?: DrainActivity[]; observedRun?: DrainObservation & { runId: string };
+}
+interface DrainChild extends DrainObservation { workflowId: string; runId?: string }
+type DrainPhysical = ReturnType<HerdrAdapter['inspectInvocationProcesses']>;
+type WorkspaceObservation = Awaited<ReturnType<GitDelivery['inspectWorkspace']>>;
+type DrainContributor = Workspace & { key: string } & WorkspaceObservation;
+interface DrainActivity {
+  activityId: string; type: string; status: string; invocation?: { id: string; directory: string }; physical?: DrainPhysical;
+  worktree?: { status: 'UNAVAILABLE' } | (Workspace & WorkspaceObservation);
+  contributorWorktrees?: { status: 'UNAVAILABLE' } | { status: 'RECORDED'; assignments: DrainContributor[] };
+}
+
+type CompletedGoal = GoalOutcomeReceipt[] | {outcomes:GoalOutcomeReceipt[];aggregate:{
+  pass:boolean;directory?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE;
+}};
+
+async function completedGoalResult(node:Awaited<ReturnType<typeof recordedTemporalAssignment>>):Promise<CompletedGoal|undefined>{
+  if(node.execution.type==='goalWorkflow'&&node.execution.status.name==='COMPLETED')return await node.handle.result();
+}
+
+type EvidenceRevision=NonNullable<TemporalEvidenceLookup['revision']>;
+interface HistoricalEvidenceOptions {
+  artifactRoot:string;revision?:EvidenceRevision;path?:string;errorSignature?:string;diagnosis?:string;
+  matchPath:(base:string|undefined,candidate:string|undefined,path:string)=>Promise<string>;
+  readPriorDiagnoses:()=>ReturnType<typeof readPriorDiagnoses>;
+}
+interface EvidenceMatch {
+  workflowId:string;runId:string;sequence?:number;invocation?:string;candidate?:string;base?:string;
+  policyHash?:string;superseded:boolean;matchesRevision?:boolean;
+}
+
+async function temporalEvidenceRuntime(){
+  const root=new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url);
+  return await import(new URL('experiments/temporal/evidence-references.mjs',root).href) as {
+    evidenceReferences(identity:{workflowId:string;runId:string},outcome:unknown,options?:{artifactRoot?:string}):Record<string,unknown>;
+    historicalEvidenceReferences(identity:{workflowId:string;runId:string},outcome:unknown,options:HistoricalEvidenceOptions):Promise<Record<string,unknown>>;
+    matchingEvidenceReferences(identity:{workflowId:string;runId:string},outcome:unknown,options:HistoricalEvidenceOptions):Promise<{matches:EvidenceMatch[];incomplete:boolean}>;
+  };
+}
+
+async function recordedGoalOutcome(client: WorkflowClient, goal: Awaited<ReturnType<typeof recordedTemporalAssignment>>,
+  key: string, events?: DrainHistoryEvent[]) {
+  if (goal.execution.type !== 'goalWorkflow') throw new Error('Outcome keys require a Temporal goal workflow');
+  if (events && goal.execution.status.name === 'CANCELLED') {
+    return recordedGoalChild(client, goal.execution, `${goal.execution.workflowId}/outcome/${key}`, events);
+  }
+  const completed=await completedGoalResult(goal);
+  const outcomes=completed?(Array.isArray(completed)?completed:completed.outcomes)
+    :await temporalReadbackRpc('Temporal QueryWorkflow (outcomeExecutions)',
+      () => goal.handle.query<{key:string;workflowId?:string}[]>('outcomeExecutions'));
+  const child = outcomes.find(outcome => outcome.key === key);
+  if (!child?.workflowId) throw new Error('The selected goal outcome has no dispatched workflow');
+  return recordedGoalChild(client, goal.execution, child.workflowId, events);
+}
+
+async function recordedGoalChild(client: WorkflowClient, parent: WorkflowExecutionDescription, workflowId: string,
+  events?: DrainHistoryEvent[]) {
+  if (!events) return recordedChild(client, parent, workflowId);
+  const child = rollbackChildEvidence(events, parent, client.options.namespace)?.children.get(workflowId);
+  if (!child) throw Error('The retired outcome has no matching terminal child run');
+  const node = await recordedChild(client, parent, workflowId, child.runId);
+  const expectedStatus = child.terminal.childWorkflowExecutionCompletedEventAttributes ? 'COMPLETED' : 'CANCELLED';
+  if (node.execution.status.name !== expectedStatus) throw Error('The retired outcome status does not match its recorded child history');
+  return node;
+}
+
+async function recordedChild(client: WorkflowClient, parent: WorkflowExecutionDescription, workflowId: string, runId?: string) {
+  const execution = await temporalReadbackRpc('Temporal DescribeWorkflowExecution (outcome)',
+    () => client.getHandle(workflowId, runId, { followRuns: false }).describe());
+  if (execution.workflowId !== workflowId || (runId && execution.runId !== runId) || execution.parentExecution?.workflowId !== parent.workflowId ||
+      execution.parentExecution.runId !== parent.runId || execution.type !== 'invocationProof' ||
+      execution.taskQueue !== parent.taskQueue) {
+    throw new Error('The child execution does not match its retained parent run');
+  }
+  return { handle: client.getHandle(workflowId, execution.runId, {followRuns:false}), execution };
+}
+
+async function recordedEvidenceOutcome(client:WorkflowClient,
+  goal:Awaited<ReturnType<typeof recordedTemporalAssignment>> & {events?:DrainHistoryEvent[]},key:string,allowBlocked=false){
+  const status=goal.execution.status.name;
+  if(status==='COMPLETED')return recordedGoalOutcome(client,goal,key,goal.events);
+  if(status!=='RUNNING')throw Error('Evidence lookup needs a running or completed Temporal goal');
+  const receipt=(await goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts')).find(outcome=>outcome.key===key);
+  if(!receipt?.workflowId||!['Completed','Delivered',...(allowBlocked?['Blocked']:[])].includes(receipt.status)){
+    throw Error('The selected outcome has no settled verification on the active goal');
+  }
+  return recordedChild(client,goal.execution,receipt.workflowId);
+}
+
+interface WorkerViews {
+  invocation?: { id:string; directory:string };
+  children: string[];
+}
+
+export async function routedTemporalWorkerViews(client: WorkflowClient, store: FactoryStore, intake: string) {
+  return temporalWorkerViews(client,await recordedTemporalAssignment(client,store,intake));
+}
+
+async function temporalWorkerViews(client: WorkflowClient, root:Awaited<ReturnType<typeof recordedTemporalAssignment>>) {
+  const visit=async(node:typeof root):Promise<NonNullable<WorkerViews['invocation']>[]>=>{
+    if(node.execution.status.name!=='RUNNING')return [];
+    const view=await temporalReadbackRpc('Temporal QueryWorkflow (activeWorkerViews)',()=>node.handle.query<WorkerViews>('activeWorkerViews'));
+    const descendants=await Promise.all(view.children.map(async workflowId=>{
+      try{return await visit(await recordedChild(client,node.execution,workflowId));}
+      catch(error){if(error instanceof WorkflowNotFoundError)return [];throw error;}
+    }));
+    return [...(view.invocation?[retainedTemporalVerifierLocation(view.invocation)]:[]),...descendants.flat()];
+  };
+  return visit(root);
+}
+
+export function inspectTemporalWorkerViews(store:FactoryStore,intake:string,address:string){
+  return withTemporalIntake(store,intake,address,client=>routedTemporalWorkerViews(client,store,intake));
+}
+
+function historyCounters({ historyLength, historySize }: Pick<WorkflowExecutionDescription, 'historyLength' | 'historySize'>) {
+  return { events: historyLength, ...(historySize === undefined ? {} : { bytes: historySize }) };
+}
+
+export async function routedAssignmentStatus(client: WorkflowClient, store: FactoryStore, intake: string, outcome?: string) {
+  const goal = await recordedTemporalAssignment(client, store, intake);
+  const node = outcome ? await recordedGoalOutcome(client, goal, outcome) : goal;
+  const status = await assignmentStatus(node, !!outcome);
+  const views = status.status === 'RUNNING' ? await temporalWorkerViews(client,node).catch(error=>{
+    if(error instanceof WorkflowNotFoundError||readbackUnavailable(error))return [];
+    throw error;
+  }) : [];
+  const workers = views.flatMap(({directory,id})=>liveWorkerModel(directory,id)??[]);
+  return { ...status, ...(workers.length ? {workers} : {}) };
+}
+
+async function assignmentStatus({handle,execution}:Awaited<ReturnType<typeof recordedTemporalAssignment>>,
+  includeEvidence:boolean,artifactRoot?:string) {
+  const { workflowId, runId, status } = execution;
+  const completedGoal=await completedGoalResult({handle,execution});
+  const evidence=includeEvidence&&status.name==='COMPLETED'
+    ?(await temporalEvidenceRuntime()).evidenceReferences(execution,await handle.result(),{artifactRoot}):undefined;
+  return {
+    workflowId, runId, status: status.name, history: historyCounters(execution),
+    ...(evidence?{evidence}:{}),
+    ...(status.name==='CANCELLED'&&execution.memo?.unconfirmedVerifierStop
+      ?{unconfirmedVerifierStop:execution.memo.unconfirmedVerifierStop}:{}),
+    ...(status.name === 'RUNNING' ? { control: await temporalReadbackRpc('Temporal QueryWorkflow (controlState)',
+      () => handle.query('controlState')) } : {}),
+    ...(execution.type === 'goalWorkflow' && status.name === 'RUNNING'
+      ? { outcomes: await temporalReadbackRpc('Temporal QueryWorkflow (outcomeExecutions)',
+        () => handle.query('outcomeExecutions')) } : {}),
+    ...(completedGoal ? (Array.isArray(completedGoal) ? { outcomeReceipts: notStarted(completedGoal) }
+      : { outcomeReceipts: notStarted(completedGoal.outcomes), aggregate: completedGoal.aggregate }) : {}),
+  };
+}
+
+/** A Blocked receipt of a ticket that never ran says so and names the ticket that actually stopped. */
+function notStarted<T extends {key:string;status:string;blockedBy?:string[]}>(receipts:T[]):(T&{state?:string})[]{
+  return receipts.map(receipt=>{
+    const roots=receipt.status==='Blocked'?blockedRoots(receipts,receipt.key):[];
+    return roots.length?{...receipt,state:`Not started: waits for ${roots.join(' and ')}, which is blocked`}:receipt;
+  });
+}
+
+export async function withTemporalIntake<T>(
+  store: FactoryStore, intake: string, address: string, use: (client: WorkflowClient) => Promise<T>,
+  field: AdmissionField = 'temporalAdmission', recover?: () => Promise<void>,
+): Promise<T> {
+  const retained = store.intake(intake)[field];
+  if (!retained?.runId || !store.temporalRouteForIntake(intake)) {
+    throw new Error('Intake has no acknowledged Temporal run on the selected route');
+  }
+  const endpoint = process.env.HERDR_TEMPORAL_ADDRESS ?? retained.address ?? address;
+  const connection = Connection.lazy({ address: endpoint, connectTimeout: temporalConnectTimeout });
+  let connected = false;
+  try {
+    await temporalRpc(`Temporal connection/GetSystemInfo at ${endpoint}`, () => connection.ensureConnected());
+    connected = true;
+    const client = new Client({ connection, namespace: retained.namespace });
+    return await connection.withDeadline(Date.now() + temporalWorkflowTimeout, () => use(client.workflow));
+  } catch (error) {
+    if (!recover || (connected && !readbackUnavailable(error))) throw error;
+  } finally { await connection.close(); }
+  await recover();
+  return withTemporalIntake(store, intake, address, use, field);
+}
+
+
+export async function inspectTemporalIntake(store: FactoryStore, intake: string, address: string, outcome?: string):
+  Promise<Awaited<ReturnType<typeof routedAssignmentStatus>> & { workflowType?: 'intakeTurnWorkflow'; retired?: true; tickets?: ReturnType<typeof ticketView>[] }> {
+  const current = store.intake(intake);
+  const field = statusAdmissionField(current);
+  const planning = field === 'temporalTurn';
+  if (planning && outcome) throw new Error('Outcome keys require a Temporal goal workflow');
+  const retained = current[field];
+  if (retained?.address && retained.runId && retained.routeAttempt && store.temporalRouteForIntake(intake)?.attempt !== retained.routeAttempt) {
+    const state = store.retiredTemporalAssignmentState(current, field);
+    if (state) return inspectRetiredTemporalAssignment(retained, retained.address, retained.runId,
+      outcome ? { key: outcome, artifactRoot: temporalArtifactRoot(state, current, retained) } : undefined);
+  }
+  if (planning) {
+    return withTemporalIntake(store, intake, address, async client => {
+      const { execution } = await recordedTemporalAssignment(client, store, intake, 'temporalTurn');
+      const invocation=current.temporalTurnInvocation;
+      const worker=execution.status.name==='RUNNING'&&invocation?liveWorkerModel(invocation.directory,invocation.id):undefined;
+      return { workflowId: execution.workflowId, runId: execution.runId, status: execution.status.name,
+        workflowType: 'intakeTurnWorkflow' as const, history: historyCounters(execution),...(worker?{workers:[worker]}:{}) };
+    }, 'temporalTurn');
+  }
+  const status = await withTemporalIntake(store, intake, address, client => routedAssignmentStatus(client, store, intake, outcome));
+  if (outcome) return status;
+  // A finished goal settles its tickets the delivery activity did not (Blocked, Cancelled, or a missed close).
+  const tickets = await settleObservedTickets(store, intake, status);
+  return tickets.length ? { ...status, tickets: tickets.map(ticketView) } : status;
+}
+
+async function inspectRetiredTemporalAssignment(retained: TemporalAdmission, address: string, runId: string,
+  outcome?: { key: string; artifactRoot: string }) {
+  const connection = await Connection.connect({ address, connectTimeout: 5_000 });
+  try {
+    const client = new Client({ connection, namespace: retained.namespace }).workflow;
+    return await connection.withDeadline(Date.now() + 5_000, async () => {
+      const root = await describeRetiredTemporalAssignment(client, retained, runId);
+      if (outcome) {
+        const child = await recordedGoalOutcome(client, root, outcome.key, root.events);
+        return { ...await assignmentStatus(child, true, outcome.artifactRoot), retired: true as const };
+      }
+      const { execution } = root;
+      return { workflowId: execution.workflowId, runId, status: execution.status.name, retired: true as const,
+        ...(retained.workflowType === 'intakeTurnWorkflow' ? { workflowType: 'intakeTurnWorkflow' as const } : {}),
+        history: historyCounters(execution) };
+    });
+  } finally { await connection.close(); }
+}
+
+async function describeRetiredTemporalAssignment(client: WorkflowClient, retained: TemporalAdmission, runId: string) {
+  const node = await describeRetainedAssignment(client, retained, runId);
+  const { events } = await node.handle.fetchHistory();
+  const last = events?.at(-1);
+  const status = node.execution.status.name;
+  const terminal = status === 'CANCELLED' ? last?.workflowExecutionCanceledEventAttributes :
+    status === 'COMPLETED' ? last?.workflowExecutionCompletedEventAttributes : undefined;
+  if (!events || !terminal || node.execution.parentExecution || !isInitialDrainRun(events[0], runId)) {
+    throw new Error('Retired assignment has no matching terminal history');
+  }
+  return { ...node, events };
+}
+
+export async function inspectTemporalGoalReceipts(store:FactoryStore,intake:string,address:string){
+  return withTemporalIntake(store,intake,address,async client=>{
+    const goal=await recordedTemporalAssignment(client,store,intake);
+    const {runId,status}=goal.execution;
+    const result=await completedGoalResult(goal);
+    if(result)return {runId,status:status.name,receipts:Array.isArray(result)?result:result.outcomes,
+      aggregate:Array.isArray(result)?undefined:result.aggregate.pass};
+    const receipts=status.name==='RUNNING'?await goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'):[];
+    return {runId,status:status.name,receipts};
+  });
+}
+
+async function cleanupStopConfirmed(client:WorkflowClient,node:Awaited<ReturnType<typeof recordedTemporalAssignment>>):Promise<boolean>{
+  const {execution,handle}=node,status=execution.status.name;
+  if((status!=='COMPLETED'&&status!=='CANCELLED')||execution.memo?.unconfirmedVerifierStop||execution.raw?.pendingActivities?.length||
+    execution.raw?.pendingChildren?.length)return false;
+  if(status==='COMPLETED'&&execution.type==='invocationProof'){
+    const result=await handle.result() as {state?:string;directory?:string;unconfirmedVerifierStop?:true;
+      verification?:{resumeCondition?:string}}|undefined;
+    if(!result||typeof result.state!=='string'||typeof result.directory!=='string'||result.unconfirmedVerifierStop||
+      result.verification?.resumeCondition?.startsWith('Confirm the exact replacement verifier'))return false;
+  }
+  const {events}=await handle.fetchHistory(),last=events?.at(-1);
+  const terminal=status==='COMPLETED'?last?.workflowExecutionCompletedEventAttributes:last?.workflowExecutionCanceledEventAttributes;
+  const recorded=terminal&&events&&rollbackChildEvidence(events,execution,client.options.namespace);
+  if(!recorded)return false;
+  const stopped=await Promise.all([...recorded.children.values()].map(async child=>{
+    const descendant=await recordedChild(client,execution,child.workflowId,child.runId);
+    const expected=child.terminal.childWorkflowExecutionCompletedEventAttributes?'COMPLETED':'CANCELLED';
+    return descendant.execution.status.name===expected&&cleanupStopConfirmed(client,descendant);
+  }));
+  return stopped.every(Boolean);
+}
+
+/** Cleanup reads exact goal history without settling tracker tickets or inspecting live panes. */
+export async function observeCleanupGoal(store:FactoryStore,intake:Intake){
+  const retained=intake.temporalAdmission;
+  if(retained?.workflowType!=='goalWorkflow'||!retained.runId)return;
+  const route=store.temporalRouteForIntake(intake.id);
+  const retired=!route||!!retained.routeAttempt&&route.attempt!==retained.routeAttempt;
+  if(retired&&!store.retiredTemporalAssignmentState(intake))return;
+  const address=(retired?undefined:process.env.HERDR_TEMPORAL_ADDRESS)??retained.address??'127.0.0.1:7233';
+  const connection=Connection.lazy({address,connectTimeout:temporalConnectTimeout});
+  try{
+    await temporalRpc(`Temporal cleanup connection at ${address}`,()=>connection.ensureConnected());
+    const client=new Client({connection,namespace:retained.namespace}).workflow;
+    return await connection.withDeadline(Date.now()+temporalWorkflowTimeout,async()=>{
+      const node=retired?await describeRetiredTemporalAssignment(client,retained,retained.runId!)
+        :await recordedTemporalAssignment(client,store,intake.id);
+      const {status,closeTime,startTime}=node.execution;
+      if(status.name==='RUNNING'){
+        const receipts=await node.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts');
+        return {active:true,cancelled:false,startedAt:startTime.getTime(),receipts};
+      }
+      const result=await completedGoalResult(node).catch(()=>undefined);
+      const receipts=Array.isArray(result)?result:result?.outcomes;
+      const safeToReclaim=(status.name!=='COMPLETED'||Array.isArray(receipts))&&
+        !receipts?.some(receipt=>receipt.unconfirmedVerifierStop||receipt.waiting?.resumeCondition.startsWith('Confirm the exact replacement verifier'))&&
+        await cleanupStopConfirmed(client,node).catch(()=>false);
+      return {active:false,cancelled:status.name==='CANCELLED',startedAt:startTime.getTime(),closedAt:closeTime?.getTime(),
+        reclaimable:safeToReclaim,receipts:receipts??[]};
+    });
+  }finally{await connection.close();}
+}
+
+/** Exact parent/child binding supplies intermediate source handoffs as well as final receipts. */
+export async function inspectTemporalGoalReports(store:FactoryStore,intake:string,address:string,mode?:'dashboard'):Promise<TemporalReportSnapshot>{
+  return withTemporalIntake(store,intake,address,async client=>{
+    const goal=await recordedTemporalAssignment(client,store,intake);
+    const {runId,status}=goal.execution;
+    const timing=mode==='dashboard'?{startedAt:goal.execution.startTime.toISOString(),closedAt:goal.execution.closeTime?.toISOString()}:{};
+    const result=await completedGoalResult(goal);
+    const readProgress=async(key:string,workflowId:string)=>{
+      const child=await recordedChild(client,goal.execution,workflowId);
+      try{
+        // A finished outcome is rebuilt from its result: querying a closed workflow needs a live worker and can take many seconds.
+        const finished=mode==='dashboard'&&child.execution.status.name==='COMPLETED';
+        const report=finished?{events:[],revision:0,controlRevision:0,paused:false}:await child.handle.query<Omit<TemporalProgress,'key'|'workflowId'|'runId'>>('workflowReports').catch(error=>{
+          if(mode==='dashboard'&&child.execution.status.name==='COMPLETED'&&error instanceof Error&&error.name==='QueryNotRegisteredError')
+            return {events:[],revision:0,controlRevision:0,paused:false};
+          throw error;
+        });
+        const observation=observeTemporalCheckStarts(report);
+        const scheduled=mode==='dashboard' ? child.execution.raw.pendingActivities?.find(activity=>activity.state===1 && (activity.attempt??1)<=1) : undefined;
+        const seconds=scheduled ? scheduled.scheduledTime?.seconds : undefined;
+        const activityWait=scheduled?.activityType?.name ? {name:scheduled.activityType.name,
+          at:seconds!=null?new Date(Number(seconds)*1000).toISOString():undefined}:undefined;
+        const checkPrefix=workflowId+'/check/';
+        const pendingChecks=mode==='dashboard' && !observation.paused && ['Verified','Integrating'].includes(observation.events.at(-1)?.stage??'')
+          ? child.execution.raw.pendingChildren?.filter(pending=>pending.workflowId?.startsWith(checkPrefix)) : undefined;
+        let legacyCheck:TemporalProgress['legacyCheck'];
+        if (pendingChecks?.length===1) {
+          const pending=pendingChecks[0]!;
+          if (pending.workflowId && pending.runId) {
+            try {
+              const check=await recordedChild(client,child.execution,pending.workflowId,pending.runId);
+              const {invocation}=await temporalReadbackRpc('Temporal QueryWorkflow (active check)',
+                ()=>check.handle.query<{invocation:{id:string;directory:string}}>('resumeCheckpoint'));
+              if (check.execution.status.name==='RUNNING' && checkPrefix+invocation.id===pending.workflowId)
+                legacyCheck={id:invocation.id,directory:invocation.directory,at:check.execution.startTime.toISOString()};
+            } catch {/* The check may have already settled between observations. */}
+          }
+        }
+        if(mode!=='dashboard'||child.execution.status.name!=='COMPLETED')
+          return [{key,workflowId,runId:child.execution.runId,...observation,...(activityWait?{activityWait}:{}),...(legacyCheck?{legacyCheck}:{})}];
+        type CheckTime=NonNullable<TemporalProgress['checkTimes']>[number];
+        type TimedCheck = {invocation:string;reusedFrom?:string;failure?:string;failureCode?:string;exitCode?:number;state?:string;
+          verificationTiming?:Omit<CheckTime,'invocation'|'result'>};
+        const terminal = await child.handle.result() as {checks?:TimedCheck[];integrationChecks?:TimedCheck[];failure?:string;
+          verification?:NonNullable<TemporalProgress['stop']>['verification'];delivery?:{reason?:string};aggregate?:{pass?:boolean;directory?:string}}&Parameters<typeof terminalEvents>[0];
+        const checks=[...(terminal.checks??[]),...(terminal.integrationChecks??[])];
+        const checkTimes=checks.flatMap((item):CheckTime[]=>{
+          if(item.reusedFrom||!item.verificationTiming)return [];
+          let result:CheckTime['result'];
+          if(item.failureCode==='INVOCATION_DEADLINE')result={status:'timed out',detail:item.failure};
+          else if(item.failureCode==='OBSOLETE_CHECK_INPUT')result={status:'superseded',detail:item.failure};
+          else if(item.failure||item.failureCode||typeof item.exitCode==='number'&&item.exitCode!==0)
+            result={status:'failed',detail:item.failure??(item.exitCode!==undefined?`Exit code ${item.exitCode}`:undefined)};
+          else if(item.state==='completed'&&item.exitCode===0)result={status:'passed'};
+          return [{invocation:item.invocation,...item.verificationTiming,result}];
+        });
+        const verification=terminal.verification;
+        const stop={failure:terminal.failure,checkFailure:checks.findLast(item=>item.failure)?.failure,
+          ...(typeof terminal.aggregate?.pass==='boolean'?{aggregate:{pass:terminal.aggregate.pass,...(terminal.aggregate.directory?{directory:terminal.aggregate.directory}:{})}}:{}),
+          deliveryFailure:terminal.delivery?.reason,
+          verification:verification&&{status:verification.status,findings:verification.findings,resumeCondition:verification.resumeCondition,
+            evidence:(verification as {evidence?:string[]}).evidence?.filter(item=>typeof item==='string').slice(0,8).map(item=>item.slice(0,600))}};
+        return [{key,workflowId,runId:child.execution.runId,...observation,events:finished?terminalEvents(terminal):observation.events,checkTimes,stop}];
+      }catch(error){
+        if(error instanceof Error&&error.name==='QueryNotRegisteredError')return [];
+        throw error;
+      }
+    };
+    const observeProgress=async(outcomes:{key:string;workflowId?:string}[])=>{
+      const observations=await Promise.allSettled(outcomes.flatMap(({key,workflowId})=>workflowId?[readProgress(key,workflowId)]:[]));
+      return {progress:observations.flatMap(result=>result.status==='fulfilled'?result.value:[]),
+        progressUnavailable:observations.some(result=>result.status==='rejected')};
+    };
+    if(result){
+      const receipts=Array.isArray(result)?result:result.outcomes;
+      return {runId,status:status.name,receipts,...await observeProgress(receipts),aggregate:Array.isArray(result)?undefined:result.aggregate.pass,...timing};
+    }
+    if(status.name!=='RUNNING')return {runId,status:status.name,receipts:[],...timing};
+    const [receipts,outcomes,control,invocations]=await Promise.all([
+      goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'),
+      goal.handle.query<{key:string;workflowId:string}[]>('outcomeExecutions'),
+      goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[]}>('controlState'),
+      routedTemporalWorkerViews(client,store,intake),
+    ]);
+    return {runId,status:status.name,receipts,paused:control.pausedByUser||control.phase!=='Running',...await observeProgress(outcomes),invocations,...timing,
+      ...(mode==='dashboard'?{pausedByUser:control.pausedByUser,controlPhase:control.phase,...(control.queued?.length?{queued:control.queued}:{})}:{})};
+  });
+}
+
+export async function inspectHistoricalTemporalEvidence(store:FactoryStore,currentIntake:string,address:string,query:unknown){
+  const lookup=temporalEvidenceLookup(query);
+  const { intake, outcome }=lookup;
+  const current=store.intake(currentIntake);
+  if(!intake||!outcome)return discoverTemporalEvidence(store,current.project,current.temporalAdmission?.address??address,lookup);
+  const previous=store.intake(intake);
+  if(current.project!==previous.project)throw Error('Evidence lookup is limited to the current project');
+  const source=temporalEvidenceSource(store,previous,address);
+  if(!source)throw Error('Historical evidence needs a matching selected or retired Temporal goal');
+  const connection=await Connection.connect({address:source.address,connectTimeout:5_000});
+  try {
+    return await connection.withDeadline(Date.now()+5_000,async()=>{
+      const client=new Client({connection,namespace:source.admission.namespace}).workflow;
+      const goal=await temporalEvidenceGoal(client,store,previous,source);
+      const node=await recordedEvidenceOutcome(client,goal,outcome,true);
+      if(node.execution.status.name!=='COMPLETED')throw Error('Historical evidence requires a completed outcome');
+      const result=await node.handle.result();
+      const evidence=await (await temporalEvidenceRuntime()).historicalEvidenceReferences(node.execution,result,
+        {...lookup,artifactRoot:source.artifactRoot,matchPath:evidencePathLookup(store.project(previous.project).repo,AbortSignal.timeout(4_000)),
+          readPriorDiagnoses:()=>lookup.diagnosis?readPriorDiagnoses(client,node.execution,lookup.diagnosis):Promise.resolve([])});
+      const report={intake,outcome,evidence};
+      if(Buffer.byteLength(JSON.stringify(report))>12_000)throw Error('Retained evidence exceeds the lookup response budget');
+      return report;
+    });
+  }finally{await connection.close();}
+}
+
+function temporalEvidenceSource(store:FactoryStore,intake:Intake,address:string) {
+  const admission=intake.temporalAdmission, runId=admission?.runId;
+  if(admission?.workflowType!=='goalWorkflow'||!runId)throw Error('Evidence lookup needs an acknowledged Temporal goal');
+  const route=store.temporalRouteForIntake(intake.id);
+  const selected=route&&(!admission.routeAttempt||admission.routeAttempt===route.attempt);
+  const state=selected?route.state:store.retiredTemporalAssignmentState(intake);
+  const endpoint=selected?process.env.HERDR_TEMPORAL_ADDRESS??admission.address??address:admission.address;
+  if(!state||!endpoint)return;
+  return {admission,runId,artifactRoot:temporalArtifactRoot(state,intake,admission),address:endpoint,retired:!selected};
+}
+
+function temporalArtifactRoot(state:string,intake:Intake,admission:TemporalAdmission) {
+  return join(stateLocation(state),'native',intake.id,'artifacts','temporal-'+admission.revision);
+}
+
+function temporalEvidenceGoal(client:WorkflowClient,store:FactoryStore,intake:Intake,source:NonNullable<ReturnType<typeof temporalEvidenceSource>>):
+  Promise<Awaited<ReturnType<typeof recordedTemporalAssignment>> & {events?:DrainHistoryEvent[]}> {
+  return source.retired?describeRetiredTemporalAssignment(client,source.admission,source.runId):recordedTemporalAssignment(client,store,intake.id);
+}
+
+function evidencePathLookup(repo:string,signal:AbortSignal):HistoricalEvidenceOptions['matchPath']{
+  const git=new GitDelivery(),reads=new Map<string,Promise<string>>();
+  return (base,candidate,path)=>{
+    const key=JSON.stringify([base,candidate,path]);
+    const retained=reads.get(key)??git.changedPath(repo,base,candidate,path,signal);
+    reads.set(key,retained);
+    return retained;
+  };
+}
+
+async function discoverTemporalEvidence(store:FactoryStore,project:string,address:string,lookup:TemporalEvidenceLookup){
+  const specific=lookup.intake?store.intake(lookup.intake):undefined;
+  if(specific&&specific.project!==project)throw Error('Evidence lookup is limited to the current project');
+  const recent=specific?{intakes:[specific],more:false}:store.recentTemporalEvidenceIntakes(project);
+  const matches:(EvidenceMatch&{intake:string;outcome:string})[]=[];
+  const limit={recentRows:128,goals:6,outcomes:12,results:8};
+  let examined=0,incomplete=recent.more;
+  if(!recent.intakes.length)return {matches,examined,incomplete,limit};
+  const repo=store.project(project).repo;
+  const connections=new Map<string,Connection>();
+  const deadline=Date.now()+5_000;
+  const signal=AbortSignal.timeout(5_000);
+  const matchPath=evidencePathLookup(repo,signal);
+  try{
+    const runtime=await temporalEvidenceRuntime();
+    for(const intake of recent.intakes){
+      if(signal.aborted||examined>=limit.outcomes){incomplete=true;break;}
+      try{
+        const source=temporalEvidenceSource(store,intake,address);
+        if(!source){incomplete=true;continue;}
+        let connection=connections.get(source.address);
+        if(!connection){
+          connection=Connection.lazy({address:source.address,connectTimeout:3_000});
+          connections.set(source.address,connection);
+        }
+        const client=new Client({connection,namespace:source.admission.namespace}).workflow;
+        await connection.withDeadline(deadline,async()=>{
+          const goal=await temporalEvidenceGoal(client,store,intake,source);
+          const result=await completedGoalResult(goal);
+          if(!result)return;
+          for(const {key,workflowId} of Array.isArray(result)?result:result.outcomes){
+            if(!workflowId)continue;
+            if(signal.aborted||examined>=limit.outcomes){incomplete=true;break;}
+            examined++;
+            try{
+              const child=await recordedGoalChild(client,goal.execution,workflowId,goal.events);
+              if(child.execution.status.name!=='COMPLETED')continue;
+              const found=await runtime.matchingEvidenceReferences(child.execution,await child.handle.result(),{
+                ...lookup,artifactRoot:source.artifactRoot,matchPath,
+                readPriorDiagnoses:()=>lookup.diagnosis?readPriorDiagnoses(client,child.execution,lookup.diagnosis):Promise.resolve([]),
+              });
+              incomplete ||= found.incomplete;
+              matches.push(...found.matches.map(match=>({...match,intake:intake.id,outcome:key})));
+            }catch{incomplete=true;}
+          }
+        });
+      }catch{incomplete=true;}
+    }
+    matches.sort((a,b)=>Number(b.matchesRevision===true)-Number(a.matchesRevision===true)||Number(a.superseded)-Number(b.superseded));
+    const selected=matches.slice(0,limit.results);
+    while(Buffer.byteLength(JSON.stringify(selected))>11_800)selected.pop();
+    return {matches:selected,examined,incomplete:incomplete||selected.length<matches.length,limit};
+  }finally{await Promise.allSettled([...connections.values()].map(connection=>connection.close()));}
+}
+
+type AssignmentControl = ({ kind: 'pause'|'resume'; updateId: string; expectedRevision: number } |
+  { kind: 'amend'; updateId: string; expectedRevision: number; instruction: string } |
+  { kind: 'cancel' }) & { outcome?: string };
+
+export async function controlRoutedAssignment(client: WorkflowClient, store: FactoryStore, intake: string, command: AssignmentControl, assertCurrent?: () => void) {
+  const goal = await recordedTemporalAssignment(client, store, intake);
+  if (goal.execution.type === 'goalWorkflow' && command.kind === 'amend' && !command.outcome) {
+    throw new Error('A goal amendment needs the affected outcome key');
+  }
+  const { handle, execution } = command.outcome ? await recordedGoalOutcome(client, goal, command.outcome) : goal;
+  assertCurrent?.();
+  if (command.kind === 'cancel') {
+    await handle.cancel();
+    return { status: 'cancellation-requested' as const, runId: execution.runId };
+  }
+  if (!command.updateId.trim()) throw new Error('Assignment control needs a stable update identity');
+  const { updateId, expectedRevision } = command;
+  const amendment = command.kind === 'amend';
+  const name = amendment ? 'amendAssignment' : 'setAssignmentPaused';
+  const request = amendment ? { expectedRevision, instruction: command.instruction } : { expectedRevision, paused: command.kind === 'pause' };
+  const update = await temporalReadbackRpc(`Temporal UpdateWorkflowExecution (${name})`,
+    () => handle.startUpdate(name, { updateId, args: [request], waitForStage: WorkflowUpdateStage.ACCEPTED }));
+  return temporalReadbackRpc(`Temporal PollWorkflowExecutionUpdate (${name})`, () => update.result());
+}
+
+export async function requestTemporalControl(store: FactoryStore, intake: string, address: string, command: AssignmentControl, assertCurrent?: () => void) {
+  try {
+    const result = await withTemporalIntake(store, intake, address, client => controlRoutedAssignment(client, store, intake, command, assertCurrent));
+    if (command.kind === 'cancel') {
+      for (const ticket of store.tickets(intake).filter(item => !item.settlement && (!command.outcome || item.outcome === command.outcome)))
+        await settleTicket(store, intake, ticket.outcome, { outcome: 'Cancelled', reason: 'the human cancelled it' });
+    }
+    return result;
+  } catch (error) {
+    if (command.kind !== 'cancel' && error instanceof TemporalRpcError) {
+      throw new Error(`Temporal ${command.kind} request ${command.updateId} is unconfirmed. ${error.message}. Retry the same request ID and expected revision ${command.expectedRevision}.`, { cause: error });
+    }
+    throw error;
+  }
+}
+
+/** The Temporal server no longer has this run, e.g. after its database was replaced; only the Factory's own record remains. */
+export function missingHistory(error: unknown): boolean {
+  for (let current = error; current instanceof Error; current = current.cause) if (current instanceof WorkflowNotFoundError) return true;
+  return false;
+}
+
+export function historyUnavailable(store: FactoryStore, intake: string) {
+  return { status: 'HISTORY_UNAVAILABLE' as const, diagnostic: 'The Temporal server no longer has this workflow history; showing the Factory record only.',
+    goal: store.goalStatus(intake) };
+}
+
+export async function temporalConversationStatus(store: FactoryStore, intake: string, address: string, outcome?: string) {
+  const current = store.intake(intake);
+  const field = statusAdmissionField(current);
+  const retained = current[field];
+  if (!retained || (field === 'temporalTurn' && !current.pending)) return;
+  const identity = { engine: 'temporal' as const, workflowId: retained.workflowId, runId: retained.runId,
+    ...(field === 'temporalTurn' ? { workflowType: 'intakeTurnWorkflow' as const } : {}) };
+  if (!retained.runId) return { ...identity, status: 'START_UNACKNOWLEDGED' as const };
+  try {
+    return { engine: 'temporal' as const, ...await inspectTemporalIntake(store, intake, address, outcome) };
+  } catch (error) {
+    if (missingHistory(error)) return { ...identity, ...historyUnavailable(store, intake) };
+    return { ...identity, status: 'UNAVAILABLE' as const,
+      ...(error instanceof TemporalRpcError ? { diagnostic: error.message } : {}) };
+  }
+}
+
+/**
+ * The owner's answer to the Orchestrator's question, or an override of a decision it applied: the text is applied
+ * to that ticket as an amendment. Only a suggested answer of the current question or an override of a recorded decision is accepted.
+ */
+export async function requestTemporalAnswer(store:FactoryStore,intake:string,address:string,key:string,
+  request:{hold:string;answer:string}|{decision:string}):Promise<'answer'|'override'>{
+  return withTemporalIntake(store,intake,address,async client=>{
+    const goal=await recordedTemporalAssignment(client,store,intake);
+    const child=await recordedGoalOutcome(client,goal,key);
+    // The workflow update consumes the question's id, the answer's id and the control revision together: a second tab's answer is refused.
+    const {controlRevision}=await child.handle.query<{controlRevision:number}>('workflowReports');
+    if('decision' in request){
+      await child.handle.executeUpdate('revokeDecision',{args:[{decision:request.decision,expectedRevision:controlRevision}]});
+      return 'override';
+    }
+    await child.handle.executeUpdate('answerHold',{args:[{hold:request.hold,answer:request.answer,expectedRevision:controlRevision}]});
+    return 'answer';
+  });
+}
+
+/** The owner's Re-check: the outcome waiting on an environmental check failure runs its checks again on the same candidate. */
+export async function requestTemporalRecheck(store:FactoryStore,intake:string,address:string,key:string):Promise<void>{
+  await withTemporalIntake(store,intake,address,async client=>{
+    const goal=await recordedTemporalAssignment(client,store,intake);
+    const child=await recordedGoalOutcome(client,goal,key);
+    const report=await child.handle.query<{needs?:{kind:string}}>('workflowReports');
+    if(report.needs?.kind!=='recheck')throw Error('That ticket is not waiting for a re-check.');
+    await child.handle.signal('recheck');
+  });
+}

@@ -1,0 +1,60 @@
+// Admission at the moment an invocation starts: agents per ticket, all agents and local jobs (checks) are bounded by
+// the project's parallelism and the machine, counting what really runs. Rows belong to workflow invocations, so a retried
+// admission keeps its place; a closed workflow's rows are cleared.
+import {DatabaseSync} from 'node:sqlite';
+import {realpathSync} from 'node:fs';
+import {join} from 'node:path';
+import {GitDelivery} from '../../src/git.ts';
+import {admit,nextState,schedulerLimits} from '../../src/parallelism.ts';
+import {sampleMachine} from '../../src/machine-probe.ts';
+import {notifySlotChange} from './goal-admission.ts';
+
+let state;
+
+async function dispatchDatabase(repo){
+  const common=realpathSync.native(await new GitDelivery().command(repo,'rev-parse','--path-format=absolute','--git-common-dir'));
+  const database=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
+  try{
+    database.exec(`PRAGMA busy_timeout=2000;
+      CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS dispatch_slots (owner TEXT PRIMARY KEY,kind TEXT NOT NULL,ticket TEXT NOT NULL,at INTEGER NOT NULL)`);
+    return database;
+  }catch(error){database.close();throw error;}
+}
+
+/** Admits one invocation of `kind` for `ticket`, or says why it waits. `stale(owner)` clears rows of closed workflows. */
+export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample=sampleMachine(),stale}){
+  const database=await dispatchDatabase(repo);
+  try{
+    if(stale){
+      const rows=database.prepare('SELECT owner FROM dispatch_slots').all();
+      for(const row of rows)if(row.owner!==owner&&await stale(row.owner))database.prepare('DELETE FROM dispatch_slots WHERE owner=?').run(row.owner);
+    }
+    database.exec('BEGIN IMMEDIATE');
+    try{
+      if(database.prepare('SELECT owner FROM dispatch_slots WHERE owner=?').get(owner)){database.exec('COMMIT');return {admitted:true};}
+      const count=(sql,...args)=>database.prepare(sql).get(...args).count;
+      const load={tickets:count("SELECT COUNT(DISTINCT ticket) count FROM dispatch_slots"),agents:count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='agent'"),
+        local:count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='local'")};
+      state=nextState(state,sample,load);
+      const limits=schedulerLimits(parallelism,sample,load,state);
+      let decision=admit(kind,limits,load);
+      if(decision.admitted&&kind==='agent'&&count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='agent' AND ticket=?",ticket)>=limits.agentsPerTicket)
+        decision={admitted:false,reason:`queued: machine limit (${limits.agentsPerTicket} agent${limits.agentsPerTicket===1?'':'s'} per ticket)`};
+      if(decision.admitted)database.prepare('INSERT INTO dispatch_slots(owner,kind,ticket,at) VALUES (?,?,?,?)').run(owner,kind,ticket,Date.now());
+      database.exec('COMMIT');
+      return decision;
+    }catch(error){if(database.isTransaction)database.exec('ROLLBACK');throw error;}
+  }finally{database.close();}
+}
+
+export async function releaseDispatch({repo,owner}){
+  const database=await dispatchDatabase(repo);
+  try{
+    if(database.prepare('DELETE FROM dispatch_slots WHERE owner=?').run(owner).changes)notifySlotChange();
+  }
+  finally{database.close();}
+}
+
+/** The ticket a workflow belongs to: its goal outcome, or the root workflow. */
+export const dispatchTicket=workflowId=>/^(.*?\/outcome\/[^/]+)/.exec(workflowId)?.[1]??workflowId.split('/')[0];

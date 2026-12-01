@@ -1,0 +1,203 @@
+import type { GitProject } from './git.ts';
+import type { Invocation } from './herdr.ts';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { invocationTimeouts, MAX_TIMEOUT_MS, type InvocationTimeouts } from './timeouts.ts';
+import type {ModelPreferences} from './copilot-session.ts';
+import {affectedCheckCli,parseAffectedCheck} from './affected-checks.ts';
+import {assertNotFactoryRepository} from './self-target.ts';
+import {parseTrackerConfig,type TrackerConfig} from './tracker.ts';
+import {parseArchitectureSettings,type ArchitectureSettings} from './architecture.ts';
+import {parseCheckBudget,type CheckBudget,type CheckTier} from './check-budget.ts';
+import {parsePermissions,type Permissions} from './permissions.ts';
+
+export interface CheckCommand {
+  name: string;
+  executable: string;
+  args: string[];
+  kind: 'test' | 'affected';
+  timeoutMs?: number;
+  runOnIntegration?: boolean;
+  runOnContribution?: boolean;
+  crossBaseInputs?: { exclude: string[] };
+  verificationClass?: 'short';
+  /** Needs a fixed port, database or device: runs one at a time across all tickets and Developer runs of the project. */
+  exclusive?: boolean;
+  /** fast (default): unit tests, lints, architecture checks a Developer runs while working; full: slower integration tests. */
+  tier?: CheckTier;
+}
+type CheckDeclaration=Omit<CheckCommand,'kind'> & {kind:'test'} |
+  Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
+
+export function requiredProjectChecks(project:Pick<Project,'checks'>,internalContribution:boolean):CheckCommand[]{
+  return internalContribution?project.checks.filter(check=>check.runOnContribution!==false):project.checks;
+}
+
+export interface Project extends GitProject {
+  id: string;
+  configFile?: string;
+  targetSource?: 'checkout';
+  checkSource?: 'configured';
+  upstream?: { remote: string; branch: string };
+  checks: CheckCommand[];
+  /** Binds automatically detected commands so later explicit edits remain authoritative. */
+  inferredChecks?: {source:'npm-scripts';fingerprint:string};
+  concurrency?: number;
+  timeouts?: Partial<InvocationTimeouts>;
+  modelPreferences?:ModelPreferences;
+  /** Defaults on for supported projects; false disables factory-managed graph sessions. */
+  codebaseMemory?:boolean;
+  /** Verifier-driven repair rounds per assignment before it ends Blocked (default 5). */
+  maxRepairRounds?:number;
+  /** A new repository without checks yet: its first delivery declares them in its own crucible.json. */
+  bootstrap?:true;
+  /** Where intake tickets go; absent means inferred from the origin remote. */
+  tracker?:TrackerConfig;
+  /** suggest (default): propose one Matt Pocock route per new request; skip: straight to the ticket; auto: run the route without asking. */
+  intake?:{workflow:IntakeWorkflow};
+  /** The project's architecture house-rules file (default .factory/architecture.md). */
+  architecture?:ArchitectureSettings;
+  /** Per-tier time budget for a delivery's checks (default fast 120 s, full 600 s); going over is a warning, never a block. */
+  checkBudget?:CheckBudget;
+  /** Defaults on. Run required checks in a detached checkout of the candidate. */
+  cleanChecks?:boolean;
+  /** Days to retain finished Blocked or Cancelled worktrees. Defaults to 3. */
+  cleanup?:{retainDays?:number};
+  /** Worker permissions (yolo, network hosts, approval wait); resolved with the global file by permissions.ts. */
+  permissions?:Permissions;
+  /** firstPassVerifiers (default 1): independent Verifier passes on the first review, findings unioned. */
+  review?:{firstPassVerifiers?:number};
+  /** conservative (default): the Orchestrator applies conservative rulings and splits to a stopped ticket itself; ask: it asks the owner first. */
+  autonomy?:'ask'|'conservative';
+  /** auto (default): the scheduler sizes itself from the machine; explicit caps bound it. */
+  parallelism?:Parallelism;
+}
+export interface ParallelismCaps {maxParallelTickets?:number;maxAgentsPerTicket?:number;maxLocalJobs?:number}
+export type Parallelism='auto'|ParallelismCaps;
+
+export function parseParallelism(value:unknown):Parallelism{
+  if(value==='auto')return value;
+  const caps=value as Record<string,unknown>;
+  const keys=['maxParallelTickets','maxAgentsPerTicket','maxLocalJobs'];
+  if(!caps||typeof caps!=='object'||Array.isArray(caps)||Object.keys(caps).some(key=>!keys.includes(key))||
+    Object.values(caps).some(cap=>!Number.isSafeInteger(cap)||(cap as number)<1))
+    throw new Error('parallelism must be "auto" or {"maxParallelTickets":N,"maxAgentsPerTicket":N,"maxLocalJobs":N} with positive integers');
+  return caps as ParallelismCaps;
+}
+export type IntakeWorkflow='suggest'|'skip'|'auto';
+
+export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directory' | 'cwd'>,
+  checks: CheckCommand[], timeoutMs: number, verificationSlot?: true, checkAdmission?:Invocation['checkAdmission'], policyHash?:string, repo?:string): Invocation[] {
+  return checks.map((check, index) => ({ id: `${author.id}-check-${index}`, directory: join(author.directory, `check-${index}`),
+    cwd: author.cwd, executable: check.executable, args: check.args, timeoutMs: checkBudget(check, timeoutMs),
+    checkName:check.name,checkTier:check.tier??'fast',
+    ...(verificationSlot ? { verificationSlot, ...shortCheckAdmission(check) } : {}),...(checkAdmission?{checkAdmission}:{}),
+    ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,check.name)}:{}),
+    ...(check.kind==='affected'?{affectedCheck:true as const}:{}),
+    ...(policyHash&&checkAdmission?.target&&check.kind==='test'&&!check.runOnIntegration&&validCrossBaseInputs(check.crossBaseInputs)
+      ?{crossBaseInputs:{...check.crossBaseInputs,policyHash}}:{}) }));
+}
+
+/** The lock identity of an exclusive check: the project repository and the check's name. */
+export function exclusiveCheckKey(repo:string,name:string):string{
+  const path=resolve(repo);
+  return createHash('sha256').update((process.platform==='win32'?path.toLowerCase():path)+'\0'+name).digest('hex');
+}
+
+export function shortCheckAdmission(check: Pick<CheckCommand,'kind'|'verificationClass'>): Pick<Invocation,'verificationClass'> {
+  return check.kind==='test'&&check.verificationClass==='short'?{verificationClass:'short'}:{};
+}
+
+export function validCrossBaseInputs(value: unknown): value is NonNullable<CheckCommand['crossBaseInputs']> {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 1 || !('exclude' in value)) return false;
+  return Array.isArray(value.exclude) && value.exclude.every(path => typeof path === 'string' &&
+    !/[\\:\0]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
+}
+
+export function checkBudget(check: Pick<CheckCommand, 'timeoutMs'>, fallback: number): number {
+  const budget = check.timeoutMs === undefined ? fallback : check.timeoutMs;
+  if (!Number.isSafeInteger(budget) || budget < 0 || budget > MAX_TIMEOUT_MS) {
+    throw new Error(`Check timeoutMs must be integer milliseconds from 0 to ${MAX_TIMEOUT_MS}; 0 means no deadline`);
+  }
+  return budget;
+}
+
+/** The per-project file at the repository root; repositories set up before the rename keep herdr-factory.json, which is still read. */
+export const PROJECT_FILE='crucible.json',LEGACY_PROJECT_FILE='herdr-factory.json';
+/** Project files in the order they are preferred: crucible.json, herdr-factory.json, .factory/project.json. */
+export const projectFileCandidates=(repo:string)=>[join(repo,PROJECT_FILE),join(repo,LEGACY_PROJECT_FILE),join(repo,'.factory','project.json')];
+/** The name of the repository's root project file: herdr-factory.json while only that exists, else crucible.json. */
+export const projectFileName=(repo:string)=>!existsSync(join(repo,PROJECT_FILE))&&existsSync(join(repo,LEGACY_PROJECT_FILE))?LEGACY_PROJECT_FILE:PROJECT_FILE;
+
+/** Every project is defined by its check commands; a project without one cannot be delivered. */
+export const missingChecks='Declare at least one command under `checks` in the project config (crucible.json).';
+
+export const bootstrapWithChecks='Remove `bootstrap` from the project config (crucible.json): it is only for a repository whose `checks` are still empty.';
+
+/** Reads a project config; `text` lets a caller validate a committed revision of the file instead of the checkout. */
+export function loadProject(filename: string, text = readFileSync(filename, 'utf8')): Project {
+  const value = JSON.parse(text);
+  if (!value || typeof value.id !== 'string' || !value.id.trim()
+    || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
+  if (value.quality !== undefined)
+    throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
+  if (value.bootstrap !== undefined && value.bootstrap !== true) throw new Error('bootstrap must be true or absent');
+  if (!Array.isArray(value.checks) || !value.checks.length && !value.bootstrap) throw new Error(missingChecks);
+  if (value.bootstrap && value.checks.length) throw new Error(bootstrapWithChecks);
+  const checks=value.checks.map((declared:CheckDeclaration):CheckCommand=>{
+    // An ordinary command is the default kind.
+    const check=declared&&typeof declared==='object'&&!('kind' in declared)?{...(declared as object),kind:'test'} as CheckDeclaration:declared;
+    if (!check || typeof check.name !== 'string'
+      || (check.runOnIntegration !== undefined && typeof check.runOnIntegration !== 'boolean')
+      || (check.runOnContribution !== undefined && typeof check.runOnContribution !== 'boolean')
+      || (check.tier !== undefined && check.tier !== 'fast' && check.tier !== 'full')
+      || (check.exclusive !== undefined && typeof check.exclusive !== 'boolean')
+      || (check.verificationClass !== undefined && (check.kind!=='test'||check.verificationClass!=='short'))
+      || (check.crossBaseInputs !== undefined && (check.kind!=='test'||!validCrossBaseInputs(check.crossBaseInputs)))) {
+      throw new Error('Invalid project check command');
+    }
+    if(check.kind==='affected'){
+      const {name,timeoutMs,runOnIntegration,runOnContribution,tier,exclusive}=check;
+      return {name,kind:'affected',executable:process.execPath,args:[affectedCheckCli,JSON.stringify(parseAffectedCheck(check))],...(tier?{tier}:{}),...(exclusive?{exclusive}:{}),
+        ...(timeoutMs===undefined?{}:{timeoutMs}),...(runOnIntegration===undefined?{}:{runOnIntegration}),
+        ...(runOnContribution===undefined?{}:{runOnContribution})};
+    }
+    if(check.kind!=='test'||typeof check.executable!=='string'||!Array.isArray(check.args)||
+      check.args.some((arg:unknown)=>typeof arg!=='string'))throw Error('Invalid project check command');
+    return check;
+  });
+  if (value.concurrency !== undefined && (!Number.isSafeInteger(value.concurrency) || value.concurrency < 1)) {
+    throw new Error('Concurrency must be a positive integer');
+  }
+  if(value.codebaseMemory!==undefined&&typeof value.codebaseMemory!=='boolean')throw new Error('codebaseMemory must be a boolean');
+  if(value.cleanChecks!==undefined&&typeof value.cleanChecks!=='boolean')throw new Error('cleanChecks must be a boolean');
+  if(value.cleanup!==undefined&&(!value.cleanup||typeof value.cleanup!=='object'||Array.isArray(value.cleanup)||
+    Object.keys(value.cleanup).some((key:string)=>key!=='retainDays')||
+    value.cleanup.retainDays!==undefined&&(!Number.isSafeInteger(value.cleanup.retainDays)||value.cleanup.retainDays<0)))
+    throw new Error('cleanup.retainDays must be a non-negative integer');
+  if(value.review!==undefined&&(!value.review||typeof value.review!=='object'||Array.isArray(value.review)||
+    Object.keys(value.review).some((key:string)=>key!=='firstPassVerifiers')||
+    value.review.firstPassVerifiers!==undefined&&(!Number.isSafeInteger(value.review.firstPassVerifiers)||value.review.firstPassVerifiers<1||value.review.firstPassVerifiers>3)))
+    throw new Error('review must be {"firstPassVerifiers":1} with 1 to 3 passes');
+  if(value.autonomy!==undefined&&value.autonomy!=='ask'&&value.autonomy!=='conservative')throw new Error('autonomy must be "ask" or "conservative"');
+  const parallelism=value.parallelism===undefined?undefined:parseParallelism(value.parallelism);
+  if(value.maxRepairRounds!==undefined&&(!Number.isSafeInteger(value.maxRepairRounds)||value.maxRepairRounds<1))throw new Error('maxRepairRounds must be a positive integer');
+  if(value.intake!==undefined&&(!value.intake||typeof value.intake!=='object'||!['suggest','skip','auto'].includes(value.intake.workflow)))
+    throw new Error('intake.workflow must be "suggest", "skip" or "auto"');
+  const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
+  const architecture=value.architecture===undefined?undefined:parseArchitectureSettings(value.architecture);
+  const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
+  const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
+  const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
+    concurrency: value.concurrency, timeouts: value.timeouts, ...(value.bootstrap ? { bootstrap: true as const } : {}),
+    ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
+    ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),
+    ...(value.review?.firstPassVerifiers!==undefined?{review:{firstPassVerifiers:value.review.firstPassVerifiers as number}}:{}),
+    ...(tracker?{tracker}:{}),...(architecture?{architecture}:{}),...(timeBudget?{checkBudget:timeBudget}:{}),...(permissions?{permissions}:{}),...(value.intake?{intake:{workflow:value.intake.workflow as IntakeWorkflow}}:{}),
+    ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(parallelism?{parallelism}:{}) };
+  assertNotFactoryRepository(project.repo);
+  const timeouts = invocationTimeouts(project);
+  for (const check of project.checks) checkBudget(check, timeouts.check);
+  return project;
+}

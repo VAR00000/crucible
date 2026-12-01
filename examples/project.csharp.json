@@ -1,0 +1,25 @@
+{
+  "id": "my-csharp-project",
+  "repo": "C:/work/my-csharp-project",
+  "target": "delivery",
+  "checks": [
+    {
+      "name": "tests",
+      "kind": "test",
+      "executable": "dotnet",
+      "args": ["test", "tests/MyProject.Tests/MyProject.Tests.csproj", "--nologo"]
+    }
+  ],
+  "quality": {
+    "language": "csharp",
+    "python": "C:/work/crucible/.tools/python-quality/Scripts/python.exe",
+    "duplication": "C:/work/crucible/.tools/jscpd/jscpd.exe",
+    "sources": ["src/MyProject"],
+    "tests": ["tests/MyProject.Tests"],
+    "project": "src/MyProject/MyProject.csproj",
+    "testProjects": ["tests/MyProject.Tests/MyProject.Tests.csproj"],
+    "dotnet": "dotnet",
+    "stryker": "C:/work/crucible/.tools/dotnet/dotnet-stryker.exe",
+    "reportgenerator": "C:/work/crucible/.tools/dotnet/reportgenerator.exe"
+  }
+}
