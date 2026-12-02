@@ -3,11 +3,11 @@ import {createHash} from 'node:crypto';
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
-import {createPublicScan, reportHits} from './public-scan.mjs';
+import {createPublicScan, isPublishedPath, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
 
 const main = 'refs/heads/main';
 const marker = 'PUBLISHED';
-const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--message <one line>] [--merge] [--dry-run]';
+const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--message <one line>] [--merge | --tag] [--dry-run]';
 
 function options([ref, ...args]) {
   const parsed = {ref};
@@ -15,12 +15,13 @@ function options([ref, ...args]) {
   while (args.length) {
     const option = args.shift();
     if (option === '--merge' && !parsed.merge) parsed.merge = true;
+    else if (option === '--tag' && !parsed.tag) parsed.tag = true;
     else if (option === '--dry-run' && !parsed.dryRun) parsed.dryRun = true;
     else if (option === '--public' && !parsed.public) parsed.public = args.shift();
     else if (option === '--message' && parsed.message === undefined) parsed.message = args.shift() ?? '';
     else throw Error(usage);
   }
-  if (!parsed.public || parsed.public.startsWith('--')) throw Error(usage);
+  if (!parsed.public || parsed.public.startsWith('--') || (parsed.merge && parsed.tag)) throw Error(usage);
   if (parsed.message !== undefined && (!parsed.message.trim() || /[\r\n\x00]/.test(parsed.message))) {
     throw Error('--message must contain one nonempty line.');
   }
@@ -36,7 +37,7 @@ function commands(dryRun, hooks) {
 
   function run(program, args, cwd, {write = false, input, overrides, allowFailure = false} = {}) {
     if (dryRun) console.log((write ? 'Would run ' : 'Run ') + '[' + cwd + '] ' + program + ' ' +
-      args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(' '));
+      args.map(arg => !arg || /\s/.test(arg) ? JSON.stringify(arg) : arg).join(' '));
     if (dryRun && write) return '';
     try {
       return execFileSync(program, args, {
@@ -102,17 +103,35 @@ function githubRepo(origin) {
   return ['--repo', (match[1] ?? match[2]) + '/' + match[3] + '/' + match[4].replace(/\.git$/i, '')];
 }
 
+function publishedRevision(git, ref) {
+  if (!git(['ls-tree', ref, '--', marker]).trim()) return undefined;
+  const contents = git(['show', ref + ':' + marker]).trim();
+  const revision = /^([a-f0-9]{40}|[a-f0-9]{64}) \d{4}-\d{2}-\d{2}$/.exec(contents)?.[1];
+  if (!revision) throw Error('PUBLISHED must contain a private commit ID and UTC date.');
+  return revision;
+}
+
 function releaseNotes(source, target, head, commit, scan) {
-  if (!target(['ls-tree', head, '--', marker]).trim()) return [];
-  const contents = target(['show', head + ':' + marker]).trim();
-  const previous = /^([a-f0-9]{40}|[a-f0-9]{64}) \d{4}-\d{2}-\d{2}$/.exec(contents)?.[1];
-  if (!previous) throw Error('PUBLISHED must contain a private commit ID and UTC date.');
+  const previous = publishedRevision(target, head);
+  if (!previous) return [];
   if (previous === commit) throw Error('That commit is already published.');
   if (!ancestor(source, previous, commit)) throw Error('The published commit must precede the selected release.');
   return source(['log', '--encoding=UTF-8', '--format=%B', '-z', previous + '..' + commit]).split('\0')
     .map(message => message.split(/\r?\n/, 1)[0].trim())
     .filter(subject => subject && !scan.scanText('release-notes', subject).length)
     .slice(0, 10).map(subject => '- ' + subject);
+}
+
+function mergedRelease(git, mainRef, revision, entries) {
+  const candidates = git(['log', '--first-parent', '--format=%H', mainRef, '--', marker]).trim().split(/\r?\n/).filter(Boolean);
+  const merged = candidates.find(candidate => publishedRevision(git, candidate) === revision);
+  if (!merged) throw Error('The selected release has not been merged into origin/main.');
+  const published = treeEntries(git, merged);
+  if (published.find(entry => entry.path === marker)?.mode !== '100644'
+      || JSON.stringify(published.filter(entry => entry.path !== marker)) !== JSON.stringify(entries)) {
+    throw Error('The merged commit does not contain the verified release tree.');
+  }
+  return merged;
 }
 
 function publish(settings, scratch) {
@@ -127,12 +146,15 @@ function publish(settings, scratch) {
   const commit = source(['rev-parse', '--verify', '--end-of-options', settings.ref + '^{commit}']).trim();
   if (!ancestor(source, commit, main)) throw Error('The selected commit must be reachable from main.');
   const branch = 'release/' + commit.slice(0, 12);
-  const title = 'Crucible release ' + commit.slice(0, 12);
   const algorithm = source(['rev-parse', '--show-object-format']).trim();
-  const entries = treeEntries(source, commit);
-  if (entries.some(({path}) => path.split('/')[0].toUpperCase() === marker)) {
+  const tracked = treeEntries(source, commit);
+  if (tracked.some(({path}) => path.split('/')[0].toUpperCase() === marker)) {
     throw Error('PUBLISHED is reserved for the public repository.');
   }
+  const manifest = tracked.find(({path}) => path === publishExcludeFile);
+  if (manifest?.mode === '120000') throw Error(publishExcludeFile + ' must be a regular file.');
+  const exclusions = parsePublishExclusions(manifest && source(['show', commit + ':' + publishExcludeFile]));
+  const entries = tracked.filter(({path}) => isPublishedPath(path, exclusions));
 
   const archive = join(scratch, 'release.tar');
   // Use isolated archive attributes so Git exports the exact blobs and paths from the commit.
@@ -144,17 +166,28 @@ function publish(settings, scratch) {
   writeFileSync(join(archiveRepository, 'info', 'attributes'),
     '* -text -crlf -eol -filter -ident -working-tree-encoding -export-ignore -export-subst\n');
   const objects = source(['rev-parse', '--path-format=absolute', '--git-path', 'objects']).trim();
-  archiver(['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'archive', '--format=tar', '--output=' + archive, commit],
+  const omitted = [publishExcludeFile, ...exclusions].map(path => ':(top,literal,exclude)' + path);
+  archiver(['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'archive', '--format=tar', '--output=' + archive, commit, '--', ...omitted],
     {overrides: {GIT_OBJECT_DIRECTORY: objects}});
   run('tar', ['-xf', 'release.tar', '-C', 'export'], scratch);
   const files = verifiedArchive(entries, exported, algorithm, scratch);
-  const scan = createPublicScan(exported);
+  const scan = createPublicScan(exported, console.log, exclusions);
   const hits = scan.scanFiles(entries.map(entry => entry.path));
   if (settings.message) hits.push(...scan.scanText('release-message', settings.message));
   if (hits.length) {
     reportHits(hits);
     throw Error('Public scan rejected the release.');
   }
+  if (!entries.some(entry => entry.path === 'package.json' && entry.mode !== '120000')) {
+    throw Error('The export must contain package.json.');
+  }
+  const {version} = JSON.parse(readFileSync(join(exported, 'package.json'), 'utf8'));
+  if (typeof version !== 'string' || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) {
+    throw Error('The exported package.json must have a major.minor.patch version.');
+  }
+  const title = 'Crucible ' + version;
+  const tag = 'v' + version;
+  const tagRef = 'refs/tags/' + tag;
 
   const publicRoot = realpathSync(resolve(settings.public));
   if (within(sourceRoot, publicRoot) || within(publicRoot, sourceRoot)) throw Error('Select a separate public clone.');
@@ -165,8 +198,6 @@ function publish(settings, scratch) {
     throw Error('--public must point to the root of a standalone clone.');
   }
   if (target(['rev-parse', '--show-object-format']).trim() !== algorithm) throw Error('The clones have different Git object formats.');
-  const head = target(['rev-parse', 'HEAD']).trim();
-  assertClean(target, head);
   const origin = target(['remote', 'get-url', '--all', 'origin']).trim();
   if (origin.includes('\n') || target(['remote', 'get-url', '--push', '--all', 'origin']).trim() !== origin) {
     throw Error('The public clone must have one matching fetch and push URL for origin.');
@@ -178,16 +209,49 @@ function publish(settings, scratch) {
       throw Error('The public origin is configured as a working repository remote.');
     }
   }
+  function requireNewTag() {
+    if (target(['ls-remote', '--tags', '--refs', 'origin', tagRef]).trim()) {
+      throw Error('Public tag ' + tag + ' already exists on origin. Raise the version in package.json before publishing.');
+    }
+  }
+  requireNewTag();
   const remoteMain = () => target(['ls-remote', '--exit-code', 'origin', main]).split(/\s/, 1)[0];
-  if (head !== remoteMain()) throw Error('The public clone must be up-to-date with origin/main.');
-  if (target(['branch', '--list', branch]).trim()) throw Error('The local release branch already exists: ' + branch);
-  if (target(['ls-remote', '--heads', 'origin', 'refs/heads/' + branch]).trim()) {
-    throw Error('The remote release branch already exists: ' + branch);
+  const head = target(['rev-parse', 'HEAD']).trim();
+  if (!settings.tag) {
+    assertClean(target, head);
+    if (head !== remoteMain()) throw Error('The public clone must be up-to-date with origin/main.');
+    if (target(['branch', '--list', branch]).trim()) throw Error('The local release branch already exists: ' + branch);
+    if (target(['ls-remote', '--heads', 'origin', 'refs/heads/' + branch]).trim()) {
+      throw Error('The remote release branch already exists: ' + branch);
+    }
   }
   const name = target(['config', '--local', '--get', 'user.name'], {allowFailure: true})?.trim();
   const email = target(['config', '--local', '--get', 'user.email'], {allowFailure: true})?.trim();
   if (!name || !email || /[\r\n<>]/.test(name + email)) throw Error('Configure a local Git name and email in the public clone.');
   const identity = {GIT_AUTHOR_NAME:name, GIT_COMMITTER_NAME:name, GIT_AUTHOR_EMAIL:email, GIT_COMMITTER_EMAIL:email};
+  function publishTag(git, merged, notes) {
+    requireNewTag();
+    git(['-c', 'tag.gpgSign=false', 'tag', '--annotate', '--message', title, tag, merged], {write: true, overrides: identity});
+    git(['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', tagRef + ':' + tagRef], {write: true});
+    run('gh', ['release', 'create', tag, ...repo, '--verify-tag', '--title', title, '--notes', notes], publicRoot, {write: true});
+  }
+  if (settings.tag) {
+    // Read remote main in scratch so a manual merge can be tagged from a clone still on the release branch.
+    const history = (args, opts) => target(['--git-dir=' + archiveRepository,
+      '--config-env=remote.origin.url=CRUCIBLE_PUBLIC_ORIGIN', ...args], {
+      ...opts, overrides: {...opts?.overrides, CRUCIBLE_PUBLIC_ORIGIN: origin},
+    });
+    history(['fetch', '--no-tags', '--no-recurse-submodules', 'origin', main]);
+    const merged = mergedRelease(history, 'FETCH_HEAD', commit, entries);
+    const notes = settings.message ?? history(['show', '-s', '--format=%b', merged]).trim();
+    const noteHits = scan.scanText('release-notes', notes);
+    if (noteHits.length) {
+      reportHits(noteHits);
+      throw Error('Public scan rejected the release notes.');
+    }
+    publishTag(history, merged, notes);
+    return;
+  }
   const notes = releaseNotes(source, target, head, commit, scan);
   const body = [settings.message, notes.join('\n')].filter(Boolean).join('\n\n');
   const messageFile = join(scratch, 'message.txt');
@@ -226,11 +290,13 @@ function publish(settings, scratch) {
     run('gh', ['pr', 'merge', pr || '<pull-request-url>', ...repo, '--squash', '--admin'], publicRoot, {write: true});
     const tracking = 'refs/remotes/origin/main';
     target(['fetch', '--no-tags', '--no-recurse-submodules', 'origin', main + ':' + tracking], {write: true});
-    if (!settings.dryRun && target(['rev-parse', tracking + '^{tree}']).trim() !== tree) {
+    const merged = settings.dryRun ? '<merged-commit>' : mergedRelease(target, tracking, commit, entries);
+    if (!settings.dryRun && target(['rev-parse', merged + '^{tree}']).trim() !== tree) {
       throw Error('origin/main does not contain the verified release tree.');
     }
     target(['switch', 'main'], {write: true});
     target(['merge', '--ff-only', tracking], {write: true});
+    publishTag(target, merged, settings.message ?? body);
   }
 }
 

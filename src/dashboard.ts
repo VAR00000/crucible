@@ -12,6 +12,7 @@ import {WorkerSupervisor} from './worker-supervision.ts';
 import {watchObservation,type WatchObservation} from './watch-events.ts';
 import {watchBusy,WatchQueue} from './watch-queue.ts';
 import {WatchDelivery} from './watch-delivery.ts';
+import {recordStartedRelease} from './release.ts';
 import {DashboardSessions,dashboardConfig,dashboardCredentials,fromLoopback,ownerCookie,ownerKey,ownerOrigin,parseDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
 
 const assets = join(factoryRoot,'tools','dashboard');
@@ -78,6 +79,7 @@ let lastRestartAt:string|null = null;
 let watcher:{queue:WatchQueue;delivery:WatchDelivery}|undefined;
 let watcherStopping=false;
 let watcherOverflow=false;
+let releasePending=!!workerSupervisor;
 const maxPendingObservations=32;
 const pendingObservations:WatchObservation[]=[];
 
@@ -90,14 +92,15 @@ function advanceWatch(view?:DashboardView,problem?:string) {
   const failed=(error:unknown)=>{
     if(!watchBusy(error))log('watcher-error',{detail:'The durable watcher could not advance its queue.'});
   };
-  if(view||problem){
-    if(pendingObservations.length===maxPendingObservations){
-      pendingObservations.shift();
-      watcherOverflow=true;
-    }
-    pendingObservations.push(watchObservation(view,problem));
-  }
   try {
+    if(view||problem){
+      const observation=watchObservation(view,problem);
+      if(pendingObservations.length===maxPendingObservations){
+        pendingObservations.shift();
+        watcherOverflow=true;
+      }
+      pendingObservations.push(observation);
+    }
     if(!watcher){const queue=new WatchQueue(state);watcher={queue,delivery:new WatchDelivery(queue)};}
     watcher.queue.reportDetector();
     for(let count=0;pendingObservations.length&&count<16;count++) {
@@ -120,6 +123,10 @@ function stopWatch() {
 function update() {
   advanceWatch();
   refreshing ??= (async()=>{
+    if(releasePending){
+      try {releasePending=!recordStartedRelease(factoryRoot,state,line=>log('release-history',{message:line}));}
+      catch(error) {releasePending=false;log('release-history',{stack:errorStack(error)});}
+    }
     let problem:string|undefined;
     let observed:DashboardView|undefined;
     try {

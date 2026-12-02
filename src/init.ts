@@ -1,13 +1,15 @@
 import {spawnSync} from 'node:child_process';
-import {existsSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
 import {describeBackendConfiguration,parseBackendLayer} from './backend-config.ts';
-import {LEGACY_PROJECT_FILE,loadProject,PROJECT_FILE} from './project.ts';
+import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project.ts';
 import type {CheckCommand} from './project.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
 import {inferChecks} from './startup.ts';
-import {trackerFromRemote} from './tracker.ts';
+import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
 import {resolvePermissions} from './permissions.ts';
+import {globalConfigFile} from './state-home.ts';
+import type {ProjectDefaults} from './installation-profile.ts';
 
 export interface InitOptions {
   directory: string;
@@ -20,6 +22,7 @@ export interface InitOptions {
   env?: NodeJS.ProcessEnv;
   /** Written as permissions.yolo; workers run with full access and no approval prompts when true. */
   yolo?: boolean;
+  defaults?: ProjectDefaults;
 }
 
 export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]}
@@ -127,9 +130,12 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   const bootstrap = !checks.length;
   const id = options.id ?? (basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
   // A repository created on GitHub below gets the GitHub tracker; otherwise the origin remote decides, and none stays local.
-  const tracker = options.github ? {type: 'github' as const} : trackerFromRemote(git(repo, 'remote', 'get-url', 'origin').out || undefined);
+  const tracker = options.github ? {type: 'github' as const} : options.defaults?.tracker ??
+    trackerFromRemote(git(repo, 'remote', 'get-url', 'origin').out || undefined);
   const config = {id, repo: '.', target: target.out, checks, ...(bootstrap ? {bootstrap: true} : {}),
-    ...(tracker.type !== 'none' ? {tracker} : {}), intake: {workflow: 'suggest'},
+    ...(tracker.type !== 'none' || options.defaults ? {tracker} : {}), intake: {workflow: 'suggest'},
+    ...(options.defaults ? {parallelism: options.defaults.parallelism, review: options.defaults.review,
+      codebaseMemory: options.defaults.codebaseMemory} : {}),
     ...(options.backend ? {backend: {default: options.backend}} : {}),
     ...(options.yolo !== undefined ? {permissions: {yolo: options.yolo}} : {})};
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
@@ -191,7 +197,20 @@ export function parseInitArguments(args: string[]): InitOptions {
 
 /** `yolo` is the --yolo/--no-yolo flag; without one the project records the configured default (built-in on). */
 export async function initCommand(args: string[], localAppData: string, yolo?: boolean): Promise<void> {
-  const result = await initRepository({...parseInitArguments(args), yolo: yolo ?? resolvePermissions(localAppData).yolo});
+  const file = globalConfigFile(localAppData);
+  let defaults: ProjectDefaults | undefined;
+  if (existsSync(file)) {
+    try {
+      const {projectDefaults} = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      if (projectDefaults !== undefined) {
+        const {review, codebaseMemory} = projectDefaults;
+        if (typeof codebaseMemory !== 'boolean' || ![1, 2, 3].includes(review?.firstPassVerifiers)) throw Error();
+        defaults = {parallelism: parseParallelism(projectDefaults.parallelism), review: {firstPassVerifiers: review.firstPassVerifiers},
+          codebaseMemory, tracker: parseTrackerConfig(projectDefaults.tracker)};
+      }
+    } catch { throw Error(`Invalid global project defaults in ${file}. Repair the configuration or run crucible setup.`); }
+  }
+  const result = await initRepository({...parseInitArguments(args), defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo});
   for (const message of result.messages) console.log(message);
   const project = loadProject(result.file);
   console.log(JSON.stringify({project: {file: result.file, id: project.id, target: project.target,

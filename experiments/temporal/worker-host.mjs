@@ -9,7 +9,7 @@ import { waitingTaskQueue } from './waiting-queue.ts';
 import { createFactoryWorker } from './create-worker.mjs';
 import { connectTemporalWorker } from './worker-connection.mjs';
 
-export async function runTemporalWorker({ address, namespace, taskQueue, identity, signal, onReady, store, state }) {
+export async function runTemporalWorker({ address, namespace, taskQueue, identity, signal, onReady, store, state, superviseDashboard = true }) {
   const connection = Connection.lazy({ address, connectTimeout: temporalConnectTimeout });
   const backgroundStop = new AbortController();
   const backgroundSignal = AbortSignal.any([signal, backgroundStop.signal]);
@@ -35,7 +35,7 @@ export async function runTemporalWorker({ address, namespace, taskQueue, identit
       if (backgroundSignal.aborted) return;
       if (store && state) cleanup = watchWorkerCleanup(store, state, backgroundSignal)
         .catch(error => console.warn(`Cleanup: ${String(error)}`));
-      if (state) dashboard = watchDashboard(state, backgroundSignal)
+      if (state && superviseDashboard) dashboard = watchDashboard(state, backgroundSignal)
         .catch(error => console.warn('Factory dashboard supervision stopped', error));
       await untilStopped();
     });

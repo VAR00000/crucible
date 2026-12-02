@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {lstatSync, readFileSync, readlinkSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {join, posix, resolve} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 
 const genericUsers = new Set(['dev', 'developer', 'user', 'example', 'test', 'runner', 'worker', 'me']);
@@ -24,6 +24,33 @@ const rules = [
 ];
 const escapeRegex = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
 
+export const publishExcludeFile = '.publish-exclude';
+
+export function parsePublishExclusions(content = '') {
+  const paths = new Set();
+  for (const raw of content.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const path = line.replace(/\/$/, '');
+    if (/[\\:\0\r]/.test(path) || path.split('/').some(part => !part || /^\.{1,2}$|^\.git$/i.test(part))) {
+      throw Error('Invalid path in ' + publishExcludeFile + ': ' + line);
+    }
+    paths.add(path);
+  }
+  return [...paths];
+}
+
+export function isPublishedPath(path, exclusions) {
+  return ![publishExcludeFile, ...exclusions].some(excluded => path === excluded || path.startsWith(excluded + '/'));
+}
+
+function referencePattern(path) {
+  return path.split('/').map(part => {
+    const encoded = encodeURIComponent(part);
+    return encoded === part ? escapeRegex(part) : '(?:' + escapeRegex(part) + '|' + escapeRegex(encoded) + ')';
+  }).join('[/\\\\]+');
+}
+
 function readOptional(path) {
   try { return readFileSync(path, 'utf8'); }
   catch (error) {
@@ -31,7 +58,7 @@ function readOptional(path) {
   }
 }
 
-export function createPublicScan(root, info = console.log) {
+export function createPublicScan(root, info = console.log, exclusions = []) {
   const denylistPath = process.env.CRUCIBLE_PUBLIC_DENYLIST ?? join(homedir(), '.crucible', 'public-denylist.txt');
   const denylist = readOptional(resolve(denylistPath));
   if (denylist === undefined) info('Private deny-list was not found. Running generic rules only.');
@@ -51,15 +78,29 @@ export function createPublicScan(root, info = console.log) {
     exceptions.set(path, patterns);
   }
 
+  const excludedRules = new Map();
+  function rulesFor(directory) {
+    if (!excludedRules.has(directory)) {
+      excludedRules.set(directory, exclusions.map(path => {
+        const relative = posix.relative(directory, path);
+        const forms = [...new Set([path, relative].filter(Boolean))].map(referencePattern);
+        const pattern = new RegExp('(?<![\\w.-])(?:' + forms.join('|') + ')(?![\\w-]|\\.[\\w-])', 'gi');
+        return {id: 'excluded path ' + path, pattern, reference: true};
+      }));
+    }
+    return excludedRules.get(directory);
+  }
+
   function scanText(path, content, source = '', firstLine = 1) {
     const hits = [];
     const allowed = exceptions.get(path) ?? [];
-    for (const {id, secret, pattern, applies} of active) {
-      if (path.startsWith('vendor/') && !secret) continue;
+    const references = source === 'filename' ? [] : rulesFor(posix.dirname(path));
+    for (const {id, secret, pattern, applies, reference} of [...active, ...references]) {
+      if (path.startsWith('vendor/') && !secret && !reference) continue;
       let line = firstLine;
       let newline = content.indexOf('\n');
       for (const match of content.matchAll(pattern)) {
-        if ((applies && !applies(match)) || allowed.some(exception => exception.test(match[0]))) continue;
+        if ((applies && !applies(match)) || (!reference && allowed.some(exception => exception.test(match[0])))) continue;
         if (!source.startsWith('base64 ')) {
           while (newline !== -1 && newline < match.index) {
             line++;
@@ -155,9 +196,13 @@ function main() {
   const git = (...args) => execFileSync('git', args, {encoding: 'utf8', windowsHide: true,
     env: {...process.env, GIT_OPTIONAL_LOCKS: '0'}});
   const root = git('rev-parse', '--show-toplevel').trim();
+  const manifest = join(root, publishExcludeFile);
+  const stat = lstatSync(manifest, {throwIfNoEntry: false});
+  if (stat && !stat.isFile()) throw Error(publishExcludeFile + ' must be a regular file.');
+  const exclusions = parsePublishExclusions(readOptional(manifest));
   const paths = [...new Set(git('-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
-    .split('\0').filter(Boolean))];
-  const hits = createPublicScan(root).scanFiles(paths);
+    .split('\0').filter(Boolean))].filter(path => isPublishedPath(path, exclusions));
+  const hits = createPublicScan(root, console.log, exclusions).scanFiles(paths);
   reportHits(hits);
   if (hits.length) process.exitCode = 1;
   else console.log('Public scan passed (' + paths.length + ' paths).');

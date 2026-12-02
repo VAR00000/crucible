@@ -7,7 +7,7 @@
 - Never edit the live installation checkout in place.
 - No automatic issue filing on the Factory's own repository, publication, self-update or self-restart of the Factory. Target-project tickets come only from the intake tracker binding.
 - For human-authorized activation, run `npm run activate -- <commit-or-branch>` from the clean install checkout on `main`.
-- Drain goals and close Orchestrators before activation. See [Updates](README.md#updates) for custom states and `--force`.
+- Drain goals and close Orchestrators before activation. See [activation and migration](docs/REFERENCE.md#activation-and-migration) for custom states and `--force`.
 - Prioritize simplicity and reliable execution on other repositories. Fix execution behavior rather than rebuilding the Factory.
 - Keep the accepted Orchestrator, Architect, DevLead and Developer delegation model, with one accountable Developer per atomic assignment and independent verification. Do not introduce extra permanent roles, approval rounds, repeated intake, preparation-only phases or tracking subsystems.
 - Native Windows is the execution target. Support the accepted Copilot/Codex/Claude adapter and Temporal architecture without claiming unverified provider parity.

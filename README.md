@@ -100,9 +100,19 @@ See [intake routes and an invariant example](docs/SKILL-WORKFLOW.md), the [bundl
 
 ## Quick start
 
+```powershell
+npx "github:VAR00000/crucible#v1.1.0" setup
+```
+
+Find the latest version tag on the repository's Tags page and substitute it in the command. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
+
+Use a native Windows terminal with Node.js and Git. This command runs the selected repository's build code with your permissions before setup asks any questions. To inspect the code first, clone the repository, check out the pinned release and review it before running the manual commands below. For agent-assisted installs, use the [installation runbook](docs/INSTALL.md). After setup, run `doctor` using the command path setup printed.
+
+### Manual setup
+
 Use native Windows with Git, Node.js 24.12 or newer, Docker with Compose, Herdr and the signed-in agent CLIs you configure. Install the target project's own tools. For GitHub issues, install and sign in to `gh`.
 
-Clone the [Crucible repository](https://github.com/VAR00000/crucible) and open the installation checkout.
+Only run these commands in a new, authorized release checkout after checking for an existing installation. Follow the [manual installation steps](docs/INSTALL.md#appendix-manual-installation) for the path, state and command checks.
 
 ```powershell
 npm ci
@@ -112,7 +122,7 @@ npm run link-cli
 
 The link installs `crucible` and the deprecated `herdr-factory` alias.
 
-Start Docker. The first planning run starts Temporal automatically using [the Compose file](deploy/temporal/compose.yaml). To start it ahead of intake, set the deployment's database credential as described in [Temporal setup](docs/REFERENCE.md#temporal-setup), then run this from the Crucible checkout:
+Start Docker. For a new bundled deployment with free ports, set the local database credential as described in [Temporal setup](docs/REFERENCE.md#temporal-setup), then run this from the Crucible checkout. If a deployment is live, ask its owner whether to connect to it or choose separate ports.
 
 ```powershell
 docker compose -f deploy/temporal/compose.yaml up -d --wait
@@ -166,37 +176,19 @@ Open **More** on a project and choose **Start work** to send a new request. In a
 
 The dashboard normally listens at `http://127.0.0.1:8240`. `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
 
-The following command forms are listed in the [CLI usage string](src/cli.ts). `--state <directory>` selects a different state. See [command details](docs/REFERENCE.md#commands) for required control arguments and extra dashboard flags.
-
-| Command | Purpose |
-| --- | --- |
-| `crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private\|--public] [--force]` | Set up a project. |
-| `crucible chat [project.json] [intake-id]` | Open the Orchestrator. |
-| `crucible intake <project.json> <message.txt> [intake-id] [--json]` | Send a planning turn from a file. |
-| `crucible send <intake-id> <session-id> <request-uuid> <message.txt>` | Send a turn to a retained Codex foreground. |
-| `crucible conversation [intake-id]` | Read saved conversations. |
-| `crucible delegate <intake-id> <revision>` | Start delivery of a reviewed intake. |
-| `crucible submit <project.json> <brief.json>` | Submit a brief with acceptance criteria. |
-| `crucible status` | Inspect conversations and goal status. |
-| `crucible dashboard [--no-open]` | Start the dashboard or get a sign-in link. |
-| `crucible project archive\|unarchive <project-id>` | Hide or restore a project on the dashboard. |
-| `crucible open <intake-id>` | Open running worker terminals in Herdr. |
-| `crucible config [project.json]` | Show effective backends and permissions. |
-| `crucible cleanup [project.json]` | Reclaim eligible project worktrees. |
-| `crucible release [project.json]` | Release repository ownership so another state can use it. |
-| `crucible run\|status\|pause\|resume\|cancel\|amend --intake <intake-id>` | Recover, inspect or control a retained run. |
+Run `crucible --help` for the available commands and their arguments. Use `--state <directory>` with project commands to select a different state. The [command reference](docs/REFERENCE.md#commands) explains goal controls, dashboard sign-in and watcher registrations.
 
 State normally lives in `%LOCALAPPDATA%\crucible`. The worker removes eligible delivered worktrees and later reclaims safely stopped worktrees after their retention period. See [cleanup and retained work](docs/CLEANUP.md).
 
 ### Updates
 
-Run activation from the clean installation checkout on `main`. First drain the goals and close the Orchestrators. Activation refuses while goals remain in flight or Orchestrators are open, unless explicitly forced.
+Use `crucible update <version-tag>` to fetch and activate a published release. Follow the [update procedure](docs/INSTALL.md#update). For a commit already available locally, use [manual activation](docs/REFERENCE.md#activation-and-migration) from the clean installation checkout on `main`.
 
-```powershell
-npm run activate -- main
-```
+`crucible version` and the dashboard footer show the version, short commit and UTC activation time when available. `crucible doctor` reports the installed version.
 
-Use `main` to activate the release already checked out. Pass a locally available fast-forward commit or branch to advance `main` as part of activation. The script installs locked dependencies, builds, smoke-tests and restarts the default dashboard. See [activation and migration](docs/REFERENCE.md#activation-and-migration) for custom states and old installations.
+### Versions
+
+Crucible uses major.minor.patch versions. Patch releases contain fixes only. Minor releases add commands or features and existing installations upgrade without extra action. Major releases require the owner to act when the state or configuration format changes.
 
 ## Configuration
 
@@ -252,6 +244,8 @@ The harness runs bounded pools and runs files that hold shared machine resources
 | [Workflow example](docs/WORKFLOW-EXAMPLE.md) | Follow an example from intake to delivery. |
 | [Engineering methods](docs/ENGINEERING.md) | Developer, Verifier and runtime responsibilities. |
 | [Skills and intake routes](docs/SKILL-WORKFLOW.md) | Choose a method for a request. |
+| [Installation runbook for agents](docs/INSTALL.md) | Hand this to an agent to install Crucible and walk you through the choices. |
+| [Operator skill](skills/README.md) | Let an agent run Crucible for you: write requests, answer holds, watch runs, file defects. |
 | [Integrations](docs/INTEGRATIONS.md) | Trackers, Herdr, Glassbox and Codebase Memory. |
 
 ## Known limits

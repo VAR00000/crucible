@@ -63,20 +63,26 @@ export function isCleanWorkerStop(reason:string|undefined):boolean {
 
 /** Call under the startup gate. A Windows termination can bypass Node's exit handlers. */
 export async function recordMissingWorkerExit(state:string,owner:RunnerOwner|undefined):Promise<void> {
-  if(!owner || !ownsWorker(state,owner)) return;
-  const events=workerEvents(state).filter(item=>item.pid===owner.pid&&item.identity===owner.identity);
+  if(owner&&!ownsWorker(state,owner))return;
+  const logged=workerEvents(state);
+  // An older worker can release its SQLite row. Its start receipt still identifies the process that disappeared.
+  const start=owner??logged.findLast(item=>item.event==='start'&&item.pid&&item.identity);
+  const pid=start?.pid,identity=start?.identity;
+  if(pid===undefined||!Number.isSafeInteger(pid)||pid<=0||!identity||!/^\d+$/.test(identity))return;
+  const events=logged.filter(item=>item.pid===pid&&item.identity===identity);
   if(events.some(item=>item.event==='exit')) return;
-  if(processIdentity(owner.pid)===owner.identity) return;
+  if(processIdentity(pid)===identity) return;
   const requested=events.findLast(item=>item.event==='stop-request');
-  const environment=nativeChildEnvironment(process.env,owner.launchEnvironment);
-  const inspect=()=>owner.terminal ? inspectFactoryTerminal(state,owner.terminal,environment).catch(()=>undefined) : undefined;
+  const environment=nativeChildEnvironment(process.env,owner?.launchEnvironment);
+  const terminalId=owner?.terminal;
+  const inspect=()=>terminalId ? inspectFactoryTerminal(state,terminalId,environment).catch(()=>undefined) : undefined;
   let terminal=await inspect();
   if(terminal?.state==='live'){
     await delay(250);
     terminal=await inspect();
   }
-  const ended=terminal?.state==='finished' && (!terminal.pid || terminal.pid===owner.pid) ? terminal : undefined;
-  if(workerEvents(state).some(item=>item.event==='exit'&&item.pid===owner.pid&&item.identity===owner.identity)) return;
-  workerLogger(state)('exit',{pid:owner.pid,identity:owner.identity,terminal:owner.terminal,code:ended?.exit_code??null,signal:ended?.signal??null,
+  const ended=terminal?.state==='finished' && (!terminal.pid || terminal.pid===pid) ? terminal : undefined;
+  if(workerEvents(state).some(item=>item.event==='exit'&&item.pid===pid&&item.identity===identity)) return;
+  workerLogger(state)('exit',{pid,identity,terminal:terminalId,code:ended?.exit_code??null,signal:ended?.signal??null,
     reason:requested?.reason??'process disappeared',detail:requested?.detail});
 }

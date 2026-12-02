@@ -9,7 +9,8 @@ export function isInformationalReply(value:unknown):boolean{
  return reply.ready===false&&typeof reply.message==='string'&&!!reply.message.trim()
   &&(reply.notes===undefined||typeof reply.notes==='string')&&reply.action==null
   &&(reply.actions===undefined||Array.isArray(reply.actions)&&reply.actions.length===0)
-  &&Object.keys(reply).every(key=>['message','notes','ready','action','actions'].includes(key));
+  &&(reply.ownerPending===undefined||typeof reply.ownerPending==='boolean')
+  &&Object.keys(reply).every(key=>['message','notes','ready','action','actions','ownerPending'].includes(key));
 }
 
 /** A bare go-ahead to a suggested route or scope line ("proceed", "skip", "go"): it asks for the work to be carried out. */
@@ -18,18 +19,23 @@ export function isGoAhead(message:string|undefined):boolean{
 }
 
 // Both native tools and the runner enforce one reply format before retaining it.
+type IntakeReply={
+  message:string; notes:string; ready:boolean; start:boolean; ownerPending?:boolean;
+  brief:Intake['brief']; plan:Intake['plan']; validation?:2|3;
+};
 /**
  * Use the recorded validation version when reading a retained reply. Version 3 accepts the current submission shapes.
  */
-export function validateIntakeReply(result:Record<string,unknown>,active:boolean,{version=3}:{version?:1|2|3}={}){
+export function validateIntakeReply(result:Record<string,unknown>,active:boolean,{version=3}:{version?:1|2|3}={}):IntakeReply{
   if(typeof result.message!=='string'||!result.message.trim()||typeof result.notes!=='string'||typeof result.ready!=='boolean')
     throw Error('Intake needs a message, retained notes and readiness');
   const {message,notes,ready}=result;
+  const owner=typeof result.ownerPending==='boolean'?{ownerPending:result.ownerPending}:{};
   // The human asked for the work to be done, not only discussed: a settled brief then starts without a confirmation keyword.
   const start=ready&&result.start===true;
   if(active){
     if(ready)throw Error('An active conversation cannot redelegate its job');
-    return {message,notes,ready,start:false,brief:undefined,plan:undefined};
+    return {message,notes,ready,start:false,brief:undefined,plan:undefined,...owner};
   }
   const returnedBrief=result.brief as (NonNullable<Intake['brief']>&{plan?:Intake['plan']})|undefined;
   if(result.plan!==undefined&&returnedBrief?.plan!==undefined&&JSON.stringify(result.plan)!==JSON.stringify(returnedBrief.plan))
@@ -59,13 +65,13 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
     const obligation=[...brief?.acceptance??[],...(keyed??[]).flatMap(item=>item.acceptance)].find(factoryObligation);
     if(obligation!==undefined)throw Error(factoryObligationFinding(obligation));
   }
-  if(version===1)return {message,notes,ready,start,brief,plan:keyed};
+  if(version===1)return {message,notes,ready,start,brief,plan:keyed,...owner};
   const planned=plan===undefined?undefined:reasonedDependencies(plan,version);
   if(ready){
     // Only newly returned work is held to the input rule; a planned goal is checked per ticket, a single brief as itself.
     for(const item of planned??(brief?[{key:'brief',...brief}]:[]))requireInputForms(item);
   }
-  return {message,notes,ready,start,brief,plan:planned,validation:version};
+  return {message,notes,ready,start,brief,plan:planned,validation:version,...owner};
 }
 
 const ARTIFACT=/\b(code|files?|modules?|functions?|schemas?|apis?|interfaces?|tables?|migrations?|outputs?|data|metadata|fields?|types?|parsers?|index(?:es)?|models?|formats?|artifacts?|manifests?|fixtures?|exports?|components?|endpoints?|configs?|configuration|templates?|assets?|dimensions?|captions?|alt text|records?|columns?|urls?|csv|json|xml|yaml|html)\b|[\w/\\-]+\.[a-z][\w-]*\b/i;

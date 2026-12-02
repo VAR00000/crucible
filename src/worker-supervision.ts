@@ -1,7 +1,6 @@
 import {join} from 'node:path';
 import {FactoryStore,type RunnerOwner} from './store.ts';
-import {restoreTemporalWorker} from './temporal-delegation.ts';
-import {nativeChildEnvironment} from './native-launch-environment.ts';
+import {restartStateWorker} from './activation-worker.ts';
 import {activationInProgress,assertWorkerState,lockWorkerStartup,ownsWorker} from './worker-ownership.ts';
 import {isCleanWorkerStop,lastWorkerExit,recordMissingWorkerExit,workerEvents,workerLine,workerLogger} from './worker-log.ts';
 
@@ -38,7 +37,7 @@ export function restartStatus(events:ReturnType<typeof workerEvents>,now=Date.no
     return `Waiting to retry the Factory worker restart.${failure?' Last failure: '+failure:''}`;
 }
 
-/** Status and the dashboard share the same persistent budget and the normal run --intake recovery path. */
+/** The dashboard restores the state worker within its persistent restart budget. */
 export async function recoverMissingWorker(store:FactoryStore,state:string,intake:string|undefined):Promise<string|undefined> {
   assertWorkerState(store,state);
   if(activationInProgress()) return 'Worker recovery is waiting for Factory activation to finish.';
@@ -61,9 +60,7 @@ export async function recoverMissingWorker(store:FactoryStore,state:string,intak
     const log=workerLogger(state);
     if(!log('restart',{detail:intake,pid:owner?.pid,identity:owner?.identity})) return logUnavailable;
     try {
-      const environment=nativeChildEnvironment(process.env,owner?.launchEnvironment);
-      if(!await restoreTemporalWorker(store,state,intake,{onlyIfMissing:true,startupLocked:true,environment}))
-        throw Error('The retained intake no longer has a recovery route');
+      await restartStateWorker(store,state,{intake,startupLocked:true,environment:owner?.launchEnvironment});
       const worker=store.runnerOwner();
       log('restart-ready',{pid:worker?.pid,identity:worker?.identity,detail:intake});
       return 'Factory worker restarted.';

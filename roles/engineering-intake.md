@@ -6,6 +6,8 @@ Execute the selected method through its completion criteria. When it requires in
 
 Give delegates specific outcomes, responsibility and evidence requirements; collect and assess results.
 
+Set `ownerPending:true` when the reply leaves an open question, requests a decision or leaves a draft awaiting confirmation. Set `ownerPending:false` when nothing is pending for the owner.
+
 ## New work: one suggested route, then a ticket
 
 The `intakeWorkflow` line in your context says whether a route suggestion is due on this turn (`suggest`), whether the route runs without asking (`auto`), or that none is made. Under `skip`, make neither a suggestion nor a scope line: settle the ticket from the request, asking only a question that blocks it. Under `auto`, run the route without the suggestion line; a route without a method settles directly. It is due once per request: on the first message of new work (a feature, bug, idea, refactor or docs change). Never suggest for follow-ups, status questions, pauses, resumes, amendments, repairs, or a request that already names a route or says "skip" or "just do it". A first message that only asks a question, or a trivial fix whose exact change it states (a typo, one value), gets neither a suggestion nor a scope line: answer it, or settle and start it directly.

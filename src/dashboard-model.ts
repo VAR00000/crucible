@@ -4,6 +4,7 @@ import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,rule
 import type {Invariant} from './invariant-verdict.ts';
 import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import type {OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
+import type {Release} from './release.ts';
 
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean}
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
@@ -87,8 +88,9 @@ export interface Approval {invocation:string; thread:string; requestId:string|nu
   answered?:'accept'|'decline'}
 export interface GoalFacts {
   id:string; project:string; projectName:string; title:string; target:string;
+  release?:string;
   continuationOf?:string;
-  pending:boolean; lastSpeaker?:'user'|'assistant'; lastReply?:string; planningError?:string; noWork:boolean;
+  pending:boolean; lastSpeaker?:'user'|'assistant'; lastReply?:string; ownerPending?:boolean; planningError?:string; noWork:boolean;
   openPlanningQuestion?:string;
   turns:{at?:string; end?:string}[]; ticketsAt?:string; tickets:TicketLink[];
   admitted:boolean; status?:string; startedAt?:string; closedAt?:string; paused?:'user'|'pausing'|'paused';
@@ -192,6 +194,7 @@ export type GoalState = 'planning'|'question'|'running'|'waiting'|'blocked'|'del
 export type GoalResult = 'delivered'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
 export interface GoalView {
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
+  release?:string;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryUsageByRole?:Record<string,CodebaseMemoryUsage>;
@@ -257,6 +260,8 @@ export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unk
   workerRecovery?:string; lastWorkerExit?:string; workerLogWarning?:string}
 export interface DashboardView {
   at:string; state:string; build:string; temporalUi:string; banners:string[];
+  release?:Release|null;
+  versionLabel?:string;
   running:GoalView[]; needsYou:GoalView[]; drafts:GoalView[]; recent:GoalView[]; history:GoalView[];
   projects:{id:string;name:string;canStart:boolean;orchestrator?:{state:'show'|'open'|'blocked';reason?:string};
     /** The scheduler's latest line for the project ("Parallelism auto: 3 agents, 1 check running · 2 queued (CPU 88%)"). */
@@ -268,6 +273,7 @@ const QUESTION_WINDOW = 2*3600_000;
 const DRAFT_WINDOW = 24*3600_000;
 const BLOCKED_WINDOW = 7*86400_000;
 const valid = (value?:string):value is string => typeof value==='string' && Number.isFinite(Date.parse(value));
+const questionAge = (at:string|undefined,now:number) => valid(at) ? now-Date.parse(at) : 0;
 const latest = (...values:(string|undefined)[]) => values.filter(valid).sort().at(-1);
 const earliest = (...values:(string|undefined)[]) => values.filter(valid).sort()[0];
 
@@ -744,7 +750,8 @@ function planningStep(goal:GoalFacts):StepView {
   const turns = goal.turns.length;
   const note = turns===1?'1 Orchestrator turn':turns+' Orchestrator turns';
   if (goal.pending) return {name:'Planning',state:'current',at:first,note};
-  if (!goal.admitted && goal.lastSpeaker==='assistant' && !goal.noWork) return {name:'Planning',state:'waiting',at:first,end:last?.end,note:'waiting for your reply'};
+  if (!goal.admitted && goal.lastSpeaker==='assistant' && !goal.noWork && goal.ownerPending!==false)
+    return {name:'Planning',state:'waiting',at:first,end:last?.end,note:goal.ready?'waiting for your go':'waiting for your reply'};
   return {name:'Planning',state:turns||goal.admitted?'done':'todo',at:first,end:last?.end??goal.startedAt,note:turns?note:undefined};
 }
 
@@ -800,22 +807,22 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
   const base = {id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
     ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
+    ...(goal.release?{release:goal.release}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
     ...(goal.historyMissing?{historyMissing:true}:{}),
-    ...(goal.openPlanningQuestion?{openPlanningQuestion:goal.openPlanningQuestion}:{}),
     ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.permission?{permission:goal.permission}:{}),
     ...(goal.workers?.length?{workers:goal.workers}:{}),
     ...(goal.outcomes.length>1?{split:{count:goal.outcomes.length,...(goal.route?{route:goal.route}:{})}}:{})};
   const front = [planningStep(goal),ticketStep(goal)];
   const rounds = outcomes.reduce((sum,outcome)=>sum+outcome.rounds,0);
+  const turn = goal.turns.at(-1);
+  const end = turn?.end;
   if (!goal.admitted) {
-    const end = goal.turns.at(-1)?.end;
     if (goal.pending) {
-      const turn = goal.turns.at(-1);
       return {...base,state:'planning',step:`Orchestrator planning${goal.turns.length>1?` (turn ${goal.turns.length})`:''}`,
         since:turn?.at,rounds:0,pipeline:front,active:true,needsYou:false,tail:goal.planningTail,actions:[]};
     }
-    if (goal.ready && goal.starting) return {...base,state:'planning',step:'Starting delivery: creating tickets',since:goal.turns.at(-1)?.end,
+    if (goal.ready && goal.starting) return {...base,state:'planning',step:'Starting delivery: creating tickets',since:end,
       rounds:0,pipeline:[{...front[0]!,state:'done'},{...front[1]!,state:'current'}],active:true,needsYou:false,actions:[]};
     if (goal.planningError&&!goal.ready) {
       const hidden=goal.superseded||goal.dismissed;
@@ -823,10 +830,11 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         pipeline:[{...front[0]!,state:'failed'},front[1]!],active:false,needsYou:!hidden,hidden,
         question:goal.planningError,actions:['reply','discard']};
     }
-    if (goal.noWork) return {...base,state:'finished',step:'Closed without work',since:end,endedAt:end,rounds:0,pipeline:front,
-      active:false,needsYou:false,question:goal.lastReply,actions:[],hidden:goal.dismissed||undefined};
+    if (goal.noWork || goal.lastSpeaker==='assistant'&&goal.ownerPending===false)
+      return {...base,state:'finished',step:goal.noWork?'Closed without work':'Conversation settled',since:end,endedAt:end,rounds:0,pipeline:front,
+        active:false,needsYou:false,question:goal.lastReply,actions:goal.ownerPending===false?['discard']:[],hidden:goal.dismissed||undefined};
     if (goal.lastSpeaker==='assistant') {
-      const age = valid(end) ? now-Date.parse(end) : 0;
+      const age = questionAge(end,now);
       const hidden = goal.superseded || goal.dismissed || age>=DRAFT_WINDOW;
       const live = !hidden && age<QUESTION_WINDOW;
       const settled = !!goal.ready;
@@ -875,9 +883,11 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const worker = [...live,...waiting].some(outcome=>/^(Developer|Verifier)/.test(outcome.step)) || !!approval?.declineOnly;
     const control:Action[] = goal.paused ? ['resume','cancel'] : [...(approval&&!approval.answered?approval.declineOnly?['decline' as const]:['approve' as const,'decline' as const]:[]),
       ...(owed?.needsOwner==='recheck'?['recheck' as const]:[]),'pause','cancel',...(worker?['open' as const]:[])];
-    if(goal.openPlanningQuestion)control.push('reply');
+    const openPlanningQuestion = !goal.superseded && !goal.dismissed && goal.ownerPending!==false &&
+      questionAge(end??turn?.at??goal.startedAt,now)<QUESTION_WINDOW ? goal.openPlanningQuestion : undefined;
+    if(openPlanningQuestion)control.push('reply');
     return {...base,state:goal.paused?'waiting':state,step,since,rounds,pipeline,active:true,needsYou:!!attention,...(finalReview?{finalReview}:{}),
-      ...(owed?.needsOwner==='recheck'?{recheck:owed.key}:{}),
+      ...(owed?.needsOwner==='recheck'?{recheck:owed.key}:{}),...(openPlanningQuestion?{openPlanningQuestion}:{}),
       reason:explain?.reason,next:explain?.next,tail:single?.tail,actions:control,...(approval&&!goal.paused?{approval}:{})};
   }
   if (goal.status==='RUNNING') return {...base,state:'unknown',step:'Run ended; refreshing',rounds,pipeline,active:false,needsYou:false,actions:[]};
@@ -1063,7 +1073,7 @@ export function needOf(goal:GoalView,selected?:OutcomeView):Need|undefined {
 }
 
 /** The page: what runs now, what needs the owner, and finished work newest first. */
-export function dashboardView(all:GoalView[], context:{at:string;state:string;build:string;temporalUi:string;health:Health;
+export function dashboardView(all:GoalView[], context:{at:string;state:string;build:string;release?:Release|null;versionLabel?:string;temporalUi:string;health:Health;
   projects:DashboardView['projects']}):DashboardView {
   const goals = all.filter(goal=>!goal.hidden);
   const banners:string[] = [];
@@ -1095,7 +1105,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   }
   const running = goals.filter(goal=>goal.active).sort((a,b)=>(Date.parse(a.startedAt??'')||0)-(Date.parse(b.startedAt??'')||0));
   const needsYou = goals.flatMap(goal=>{
-    if(!goal.openPlanningQuestion)return goal.needsYou?[goal]:[];
+    if(!goal.active||!goal.openPlanningQuestion)return goal.needsYou?[goal]:[];
     const question:GoalView={...goal,state:'question',step:'Waiting for your reply',needsYou:true,
       question:goal.openPlanningQuestion,actions:[...new Set<Action>([...goal.actions,'reply'])]};
     return [{...question,need:goal.needsYou&&goal.need?goal.need:needOf(question)}];
@@ -1104,5 +1114,6 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   const history = goals.filter(goal=>!goal.active&&!goal.needsYou&&!goal.draft).sort(newest);
   const recent = history.slice(0,5);
   return {at:context.at,state:context.state,build:context.build,temporalUi:context.temporalUi,banners,
+    ...(context.release!==undefined?{release:context.release}:{}),...(context.versionLabel?{versionLabel:context.versionLabel}:{}),
     running,needsYou,drafts,recent,projects:context.projects,history};
 }

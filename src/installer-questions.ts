@@ -1,0 +1,249 @@
+import {readFileSync} from 'node:fs';
+import {isAbsolute, join, resolve} from 'node:path';
+import {parse} from 'yaml';
+import {BACKEND_ROLES, CLI_BACKENDS, modelFamily, parseBackendLayer, resolveBackendConfiguration,
+  triageBindings, type BackendBinding, type CliBackend} from './backend-config.ts';
+import {parseDashboardConfig} from './dashboard-auth.ts';
+import {distributionRoot, type DashboardSettings, type InstallAnswers, type TemporalSettings} from './installation-profile.ts';
+import {parseParallelism} from './project.ts';
+import {parseTrackerConfig} from './tracker.ts';
+
+type QuestionId = keyof InstallAnswers;
+const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14'];
+type Role = typeof BACKEND_ROLES[number];
+interface Question {id: QuestionId; ask: string; explain: string; default: unknown; default_explain: string; input: string}
+export interface Catalog {
+  present: boolean;
+  signedIn: boolean;
+  models: {id: string; reasoning: string[]}[];
+}
+export type Catalogs = Record<CliBackend, Catalog>;
+const backendOrder = ['codex', 'copilot', 'claude'] as const;
+const roleNames: Record<Role,string> = {
+  orchestrator: 'the person planning and coordinating the work', developer: 'the person making changes',
+  verifier: 'the person checking changes', triage: 'the person deciding what to do when work gets stuck',
+  rulingReview: 'the person checking that decision',
+};
+
+function yaml(text: string, label: string): unknown {
+  try { return parse(text, {maxAliasCount: 0}); }
+  catch { throw Error(`Invalid YAML in ${label}. Check indentation and quote paths with special characters.`); }
+}
+
+export function readQuestions(): Question[] {
+  const document = yaml(readFileSync(join(distributionRoot, 'docs', 'install-questions.yaml'), 'utf8'), 'install-questions.yaml');
+  if (!Array.isArray(document) || document.length !== questionIds.length || document.some((q, index) =>
+    q?.id !== questionIds[index] || !q.ask || !q.explain || !q.input || !q.default_explain || !('default' in q)))
+    throw Error('The question list is invalid. Restore docs/install-questions.yaml from this release.');
+  return document;
+}
+
+function object(value: unknown, keys?: string[]): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      (keys && Object.keys(value).some(key => !keys.includes(key)))) throw Error('Use the fields listed in the question.');
+  return value as Record<string, unknown>;
+}
+
+export function readAnswers(file: string, questions: Question[]): Partial<Record<QuestionId, unknown>> {
+  let contents: string;
+  try { contents = readFileSync(file, 'utf8'); }
+  catch { throw Error('The answers file could not be read. Check the path and access to the file.'); }
+  const values = object(yaml(contents, 'the answers file'));
+  if (Object.keys(values).some(key => !questions.some(q => q.id === key)))
+    throw Error('An answers key is unknown. Use the IDs in docs/install-questions.yaml.');
+  return values;
+}
+
+function preferred(cli: CliBackend, catalogs?: Catalogs): BackendBinding | undefined {
+  const preferences = cli === 'claude' ? ['claude-haiku-5-5', 'claude-sonnet-5-5'] : ['gpt-6-luna', 'gpt-6.1-sol'];
+  if (!catalogs) return {cli, model: preferences[0]!, reasoning: 'low'};
+  const catalog = catalogs[cli];
+  if (!catalog.present || !catalog.signedIn) return;
+  const models = catalog.models.filter(model => model.reasoning.length);
+  const model = preferences.map(id => models.find(item => item.id === id)).find(Boolean) ?? models[0];
+  if (model) return {cli, model: model.id, reasoning: model.reasoning.includes('low') ? 'low' : model.reasoning[0]!};
+}
+
+function backend(value: unknown, catalogs?: Catalogs): BackendBinding {
+  if (typeof value === 'string' && CLI_BACKENDS.includes(value as CliBackend)) {
+    const result = preferred(value as CliBackend, catalogs);
+    if (result) return result;
+    throw Error('That tool has no signed-in model available. Install it, sign in, or select another tool.');
+  }
+  if (value === undefined) throw Error('No signed-in agent tool is available. Install and sign in to Codex, Copilot or Claude Code.');
+  const layer = parseBackendLayer({default: value}, 'project');
+  const result = layer.default;
+  if (!result.cli || !result.model || !result.reasoning) throw Error('Enter all three fields: cli, model and reasoning.');
+  return result as BackendBinding;
+}
+
+const port = (value: unknown) => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1024 || value > 65535)
+    throw Error('Enter a port between 1024 and 65535.');
+  return value;
+};
+const flag = (value: unknown) => {
+  if (typeof value !== 'boolean') throw Error('Enter true or false.');
+  return value;
+};
+const path = (value: unknown) => {
+  if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0'))
+    throw Error('Enter an absolute path.');
+  return resolve(value);
+};
+const webUrl = (value: unknown) => {
+  try {
+    if (typeof value !== 'string') throw Error();
+    const url = new URL(value);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error();
+    return url.href;
+  } catch { throw Error('Enter an HTTP or HTTPS address without credentials, query or fragment.'); }
+};
+
+function temporal(value: unknown, defaults: TemporalSettings): TemporalSettings {
+  if (value === 'bundled') value = {mode: value};
+  const settings = object(value, ['mode', 'address', 'namespace', 'ui', 'port', 'uiPort']);
+  if (settings.mode === 'bundled') {
+    const frontend = port(settings.port ?? defaults.port), ui = port(settings.uiPort ?? defaults.uiPort);
+    if (frontend === ui) throw Error('Choose different server and web page ports.');
+    return {mode: 'bundled', address: '127.0.0.1:' + frontend, namespace: 'default',
+      ui: 'http://127.0.0.1:' + ui, port: frontend, uiPort: ui};
+  }
+  if (settings.mode !== 'existing' || typeof settings.address !== 'string' ||
+      !/^(?:[\w.-]+|\[[a-f\d:]+\]):\d{1,5}$/i.test(settings.address) ||
+      Number(settings.address.split(':').at(-1)) < 1 || Number(settings.address.split(':').at(-1)) > 65535)
+    throw Error('Choose bundled or give the existing service address as host:port.');
+  const namespace = settings.namespace ?? 'default';
+  if (typeof namespace !== 'string' || !/^[\w.-]+$/.test(namespace)) throw Error('Enter a valid Temporal namespace name.');
+  return {mode: 'existing', address: settings.address, namespace, ...(settings.ui ? {ui: webUrl(settings.ui)} : {})};
+}
+
+function dashboard(value: unknown, defaults: DashboardSettings): DashboardSettings {
+  if (value === 'local') value = {access: value};
+  const settings = object(value, ['port', 'open', 'access', 'origin', 'logins']);
+  const access = settings.access ?? defaults.access;
+  if (access !== 'local' && access !== 'login' && access !== 'link') throw Error('Choose local, login or link access.');
+  const result = {port: port(settings.port ?? defaults.port), open: flag(settings.open ?? defaults.open), access} as DashboardSettings;
+  if (access === 'local') return result;
+  const origin = new URL(webUrl(settings.origin));
+  if (origin.protocol !== 'https:' || !origin.hostname.endsWith('.ts.net') || origin.pathname !== '/')
+    throw Error('Enter the bare https://…ts.net origin from Tailscale Serve.');
+  const parsed = parseDashboardConfig({origins: [origin.origin], tailscaleUsers: settings.logins ?? []});
+  if (access === 'login' && !parsed.tailscaleUsers.length) throw Error('Enter at least one approved Tailscale login.');
+  return {...result, origin: origin.origin, logins: access === 'login' ? parsed.tailscaleUsers : []};
+}
+
+export function effectiveRoles(answers: Pick<InstallAnswers,'Q4'|'Q5'>): Record<Role,BackendBinding> {
+  const configuration = resolveBackendConfiguration(parseBackendLayer({default: answers.Q4, roles: answers.Q5}, 'project'),
+    undefined).configuration!;
+  return {...configuration.roles, ...triageBindings(configuration)};
+}
+
+const show = (value: unknown) => value === undefined ? 'choose a signed-in tool' :
+  value === null ? 'skip / local only' : typeof value === 'string' ? value : JSON.stringify(value);
+
+type CollectedAnswers = Omit<InstallAnswers, 'Q4' | 'Q6'> & Partial<Pick<InstallAnswers, 'Q4' | 'Q6'>>;
+
+export async function collectAnswers(questions: Question[], supplied: Partial<Record<QuestionId, unknown>>, {
+  current, roots, catalogs, ask, print, separate,
+}: {
+  current?: Partial<InstallAnswers>; roots: [string, string]; catalogs?: Catalogs; separate: boolean;
+  ask?: (question: string) => Promise<string>; print: (line: string) => void;
+}): Promise<CollectedAnswers> {
+  const result = {} as CollectedAnswers;
+  let selectedBackend: BackendBinding | undefined;
+  const candidates = catalogs ? backendOrder.flatMap(cli => preferred(cli, catalogs) ?? []) : [];
+  const pick = async <T>(question: Question, fallback: unknown, read: (value: unknown) => T,
+    explicit = supplied[question.id], label = question.ask): Promise<T> => {
+    const prompt = `${question.id}  ${label}\n${question.explain}\nEnter ${question.input}\n${question.default_explain}\nDefault: ${show(fallback)}`;
+    if (explicit !== undefined || !ask) {
+      try {
+        const answer = read(explicit === undefined ? fallback : explicit);
+        const displayed = answer === undefined ? question.id === 'Q5' ? 'inherit' : 'determined during setup' : show(answer);
+        print(`${question.id}  ${label}  ${displayed}`);
+        return answer;
+      } catch (error) { throw Error(`${question.id} ${(error as Error).message}`); }
+    }
+    for (;;) {
+      const input = (await ask(prompt)).trim();
+      try { return read(input ? yaml(input, question.id) : fallback); }
+      catch (error) { print(`${question.id} ${(error as Error).message}`); }
+    }
+  };
+  for (const q of questions) {
+    const saved = current?.[q.id];
+    switch (q.id) {
+      case 'Q1': result.Q1 = await pick(q, saved ?? roots[0], path); break;
+      case 'Q2': result.Q2 = await pick(q, saved ?? roots[1], path); break;
+      case 'Q3': {
+        const defaults = {...q.default as TemporalSettings};
+        if (separate) { defaults.port! += 1; defaults.uiPort! += 1; }
+        result.Q3 = await pick(q, saved ?? defaults, value => temporal(value, defaults));
+        break;
+      }
+      case 'Q4': {
+        const available = (binding: BackendBinding | undefined) => binding &&
+          (!catalogs || (catalogs[binding.cli]?.signedIn && catalogs[binding.cli].present));
+        const hint = candidates.length ? ` Signed in: ${candidates.map(item => item.cli).join(', ')}.` : '';
+        const fallback = available(current?.Q4) ? current?.Q4 : candidates[0];
+        result.Q4 = await pick(q, fallback, value => {
+          if (!catalogs && value === undefined) return;
+          const binding = backend(value, catalogs);
+          if (catalogs || supplied.Q4 !== undefined || value !== fallback) selectedBackend = binding;
+          return binding;
+        }, supplied.Q4, q.ask + hint);
+        break;
+      }
+      case 'Q5': {
+        const overrides = supplied.Q5 === undefined ? undefined : object(supplied.Q5, [...BACKEND_ROLES]);
+        result.Q5 = {};
+        for (const role of BACKEND_ROLES) {
+          const defaultBinding = result.Q4;
+          const alternate = role === 'rulingReview' && defaultBinding ? candidates.find(item =>
+            modelFamily(item) !== modelFamily(result.Q5.triage?.cli ? result.Q5.triage as BackendBinding :
+              result.Q5.orchestrator?.cli ? result.Q5.orchestrator as BackendBinding : defaultBinding)) : undefined;
+          const hint = alternate ? ` Another model family is available through ${alternate.cli}.` : '';
+          const binding = await pick(q, current?.Q5?.[role] ?? 'inherit',
+            value => value === 'inherit' || value === null ? undefined : backend(value, catalogs),
+            overrides ? (overrides[role] ?? 'inherit') : undefined, q.ask.replace('{role}', roleNames[role]) + hint);
+          if (binding) result.Q5[role] = binding;
+        }
+        break;
+      }
+      case 'Q6': {
+        const unattended = selectedBackend
+          ? Object.values(effectiveRoles({Q4: selectedBackend, Q5: result.Q5})).some(binding => binding.cli !== 'codex')
+          : Object.values(result.Q5).some(binding => binding.cli !== 'codex') || undefined;
+        const fallback = current?.Q6 === true ? true : unattended;
+        result.Q6 = await pick(q, fallback, value => {
+          if (unattended === undefined && value === undefined) return;
+          const accepted = flag(value);
+          if (!accepted && unattended) throw Error('Choose unattended or select Codex for every role.');
+          return accepted;
+        });
+        break;
+      }
+      case 'Q7': result.Q7 = await pick(q, saved ?? q.default, parseParallelism); break;
+      case 'Q8': result.Q8 = await pick(q, saved ?? q.default, value => {
+        if (value !== 1 && value !== 2 && value !== 3) throw Error('Enter 1, 2 or 3.');
+        return value;
+      }); break;
+      case 'Q9': {
+        const defaults = {...q.default as DashboardSettings};
+        if (separate) defaults.port += 1;
+        result.Q9 = await pick(q, saved ?? defaults, value => dashboard(value, defaults));
+        break;
+      }
+      case 'Q10': result.Q10 = await pick(q, saved ?? q.default, flag); break;
+      case 'Q11': result.Q11 = await pick(q, saved ?? q.default, value => {
+        if (value === 'local' || value === null) return null;
+        const tracker = parseTrackerConfig({type: 'github', repo: value});
+        if (tracker.type !== 'github' || !tracker.repo) throw Error('Enter local or a GitHub repository as owner/name.');
+        return tracker.repo;
+      }); break;
+      case 'Q13': result.Q13 = await pick(q, q.default, value => value === null || value === 'skip' ? null : path(value)); break;
+      case 'Q14': result.Q14 = await pick(q, q.default, flag); break;
+    }
+  }
+  return result;
+}

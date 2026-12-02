@@ -1,0 +1,430 @@
+import {execFile, spawn, spawnSync} from 'node:child_process';
+import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync} from 'node:fs';
+import {release} from 'node:os';
+import {dirname, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+import {Connection} from '@temporalio/client';
+import type {BackendBinding, CliBackend} from './backend-config.ts';
+import {inspectClaudeCatalog} from './claude-catalog.ts';
+import {findCliExecutable} from './cli-runtime.ts';
+import {inspectCodexCatalog} from './codex-catalog.ts';
+import {inspectCopilotCatalog} from './copilot-catalog.ts';
+import {dashboardCredentials, ownerKey, ownerLink, ownerOrigin} from './dashboard-auth.ts';
+import {dashboardListeners} from './dashboard-launch.ts';
+import {distributionRoot, installationEnvironment, knownInstallations, knownInstallationStates, pathKey, samePath,
+  type Installation, type TemporalSettings} from './installation-profile.ts';
+import {checkoutProcesses, inspectWindowsProcesses, installationProcesses, workerRestartCommand, workerRestartFailure,
+  type InstallationProcess, type ProcessRow} from './installation-processes.ts';
+import {captureWorkerRuntime, restartInstallationWorker} from './activation-worker.ts';
+import type {Catalog} from './installer-questions.ts';
+import {processIdentity} from './process-identity.ts';
+import {stateOverride} from './state-home.ts';
+import {FactoryStore, TEMPORAL_WORKER_PROTOCOL} from './store.ts';
+import {stopOwnedProcess} from './windows-job.ts';
+import {ownsWorker} from './worker-ownership.ts';
+
+export interface CommandResult {ok: boolean; text: string}
+export interface Health {root: string; state: string; pid: number; instance: string}
+export interface Goal {workflowId: string; state: string; title?: string}
+interface WorkerInspection {running:boolean;canStart:boolean;intake?:string;detail?:string}
+interface Activation {
+  restartsWorkers?: boolean;
+  runningGoals(states: string[]): Promise<Goal[]>;
+  activate(root: string, release: string, options: {
+    defaultState: string; states: string[]; dashboardPort: number;
+    inspect: () => InstallationProcess[]; stop: (process: InstallationProcess) => ReturnType<typeof stopOwnedProcess>;
+    restartWorker: (process: InstallationProcess) => Promise<void>;
+    print: (line: string) => void; npm: (args: string[], cwd: string) => void;
+  }): Promise<void>;
+}
+
+export interface InstallerSystem {
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  nodeVersion: string;
+  windowsBuild: number;
+  print(line: string): void;
+  ask(question: string): Promise<string>;
+  run(command: string, args: string[], cwd?: string, additionalEnv?: NodeJS.ProcessEnv): CommandResult;
+  catalog(cli: CliBackend): Promise<Catalog>;
+  deep(binding: BackendBinding): Promise<boolean>;
+  portBusy(port: number): Promise<boolean>;
+  temporal(settings: TemporalSettings): Promise<{reachable: boolean; namespace: boolean}>;
+  writeCredential(file: string, password: string): void;
+  link(profile: Installation): Promise<void>;
+  linked(prefix: string): {root?: string; valid: boolean};
+  unlink(profile: Installation): Promise<void>;
+  startDashboard(profile: Installation): Promise<{instance: string}>;
+  health(port: number): Promise<Health | undefined>;
+  openDashboard(profile: Installation): void;
+  stopDashboard(profile: Installation): Promise<void>;
+  worker(profile: Installation): WorkerInspection;
+  fixWorker(profile: Installation, diagnose?: boolean): Promise<boolean>;
+  processes(checkout?: boolean): ProcessRow[];
+  checkoutUsers(profile: Installation): string[];
+  knownStates(profile: Installation): Promise<string[]>;
+  active(profile: Installation, states: string[]): Promise<Goal[]>;
+  activate(profile: Installation, release: string, states: string[]): Promise<void>;
+  restartWorker(root: string, process: InstallationProcess): Promise<void>;
+  initProject(profile: Installation, directory: string): Promise<void>;
+}
+
+function npmPath(env: NodeJS.ProcessEnv): string {
+  return env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+}
+
+function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: string, extra?: NodeJS.ProcessEnv): CommandResult {
+  if (command === 'npm') { args = [npmPath(env), ...args]; command = process.execPath; }
+  if (command === 'reg.exe' || command === 'where.exe') command = join(env.SystemRoot ?? 'C:/Windows', 'System32', command);
+  if (command === 'hc') {
+    command = env.HERDR_CORE_PATH ?? join(env.LOCALAPPDATA ?? '', 'Programs', 'herdr-core', 'hc.exe');
+  }
+  const result = spawnSync(command, args, {cwd, env: {...env, ...extra}, windowsHide: true, encoding: 'utf8',
+    timeout: command === process.execPath || command === 'docker' || command === 'git' ? 360_000 : 15_000,
+    maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']});
+  return {ok: result.status === 0, text: (result.stdout ?? '').trim()};
+}
+
+const fileModule = (root: string, file: string) => pathToFileURL(join(root, file)).href;
+async function activation(root: string): Promise<Activation> {
+  return import(fileModule(root, 'scripts/activate.mjs'));
+}
+
+async function inEnvironment<T>(profile: Installation, env: NodeJS.ProcessEnv, use: () => Promise<T>): Promise<T> {
+  const selected = installationEnvironment(profile, env);
+  const changed = Object.entries(selected).filter(([key, value]) => process.env[key] !== value);
+  const previous = changed.map(([key]) => [key, process.env[key]] as const);
+  const set = (key: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  for (const [key, value] of changed) set(key, value);
+  try { return await use(); }
+  finally { for (const [key, value] of previous) set(key, value); }
+}
+
+async function temporalConnection<T>(settings: TemporalSettings, use: (connection: Connection) => Promise<T>): Promise<T> {
+  const connection = Connection.lazy({address: settings.address, connectTimeout: 4_000});
+  try { return await connection.withDeadline(Date.now() + 8_000, () => use(connection)); }
+  finally { await connection.close(); }
+}
+
+async function inspectCatalog(cli: CliBackend, env: NodeJS.ProcessEnv): Promise<Catalog> {
+  let executable: string;
+  try { executable = findCliExecutable(cli); }
+  catch { return {present: false, signedIn: false, models: []}; }
+  try {
+    const command = {executable, args: []};
+    const data = await (cli === 'copilot' ? inspectCopilotCatalog(command, env.LOCALAPPDATA ?? '')
+      : cli === 'codex' ? inspectCodexCatalog(command) : inspectClaudeCatalog(command));
+    return {present: true, signedIn: data.authenticated, models: data.models.filter(model => model.enabled)};
+  } catch { return {present: true, signedIn: false, models: []}; }
+}
+
+async function trivialPrompt(binding: BackendBinding, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const prompt = 'Reply with OK. Do not use any tools.';
+  const args = binding.cli === 'codex'
+    ? ['-a', 'never', 'exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '--model', binding.model,
+      '-c', `model_reasoning_effort=${JSON.stringify(binding.reasoning)}`, prompt]
+    : binding.cli === 'claude'
+      ? ['-p', '--tools', '', '--setting-sources', '', '--no-session-persistence', '--model', binding.model, '--effort', binding.reasoning, prompt]
+      : ['--no-ask-user', '--model', binding.model, '--reasoning-effort', binding.reasoning, '--prompt', prompt];
+  try {
+    const result = await promisify(execFile)(findCliExecutable(binding.cli), args, {cwd: env.TEMP ?? env.TMP ?? distributionRoot,
+      env, windowsHide: true, timeout: 60_000, maxBuffer: 1024 * 1024});
+    return /\bOK\b/i.test(result.stdout);
+  } catch { return false; }
+}
+
+export function temporalComposeArgs(profile: Installation, args: string[]): string[] {
+  return ['compose', '--file', join(profile.root, 'deploy', 'temporal', 'compose.yaml'), '--project-name', profile.temporalProject!, ...args];
+}
+
+export function temporalComposeEnvironment(profile: Installation, password: string): NodeJS.ProcessEnv {
+  return {HERDR_TEMPORAL_DB_PASSWORD: password, HERDR_TEMPORAL_PORT: String(profile.answers.Q3.port),
+    HERDR_TEMPORAL_UI_PORT: String(profile.answers.Q3.uiPort)};
+}
+
+export const temporalPasswordFile = (profile: Installation) => join(profile.state, 'temporal', 'postgres-password');
+
+function writePrivateCredential(file: string, password: string): void {
+  const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $rights = [Security.AccessControl.FileSystemRights]::FullControl
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, $rights, 'Allow'))
+    $stream = [IO.FileStream]::new($env:CRUCIBLE_CREDENTIAL_FILE, 'CreateNew', $rights, 'None', 4096, 'None', $acl)
+    try {
+      $actual = $stream.GetAccessControl()
+      $rules = $actual.GetAccessRules($true, $true, $sid.GetType())
+      if (!$actual.AreAccessRulesProtected -or $actual.GetOwner($sid.GetType()) -ne $sid -or $rules.Count -ne 1 -or
+          $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or
+          $rules[0].FileSystemRights -ne $rights) { throw 'Credential ACL verification failed' }
+      $bytes = [Text.Encoding]::ASCII.GetBytes([Console]::In.ReadToEnd())
+      $stream.Write($bytes, 0, $bytes.Length)
+      $stream.Flush($true)
+    } finally { $stream.Dispose() }
+  `], {env: {...process.env, CRUCIBLE_CREDENTIAL_FILE: file}, input: password, windowsHide: true,
+    timeout: 15_000, stdio: ['pipe', 'ignore', 'ignore']});
+  if (result.status !== 0)
+    throw Error(`Could not establish and verify a private Windows ACL for ${file}. Use a state directory on a volume that supports Windows ACLs and retry.`);
+}
+
+export function readJson(file: string): Record<string, unknown> {
+  const value = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Expected a JSON object.');
+  return value;
+}
+
+function inspectWorker(profile: Installation):WorkerInspection {
+  const file = join(profile.state, 'factory.sqlite');
+  if (!existsSync(file)) return {running: false, canStart: false, intake: undefined};
+  const store = new FactoryStore(file, {readOnly: true});
+  try {
+    const owner=store.runnerOwner();
+    const owned=ownsWorker(profile.state,owner,profile.root);
+    if(store.runnerIsAlive()){
+      const matching=owned&&owner.temporal.address===profile.answers.Q3.address&&owner.temporal.namespace===profile.answers.Q3.namespace;
+      if(!matching)return {running:false,canStart:false,detail:'A different worker owns this state or its runtime. Verify the selected installation.'};
+      const detail=(owner.protocol??0)<TEMPORAL_WORKER_PROTOCOL?'The matching worker is running with an older protocol. Use an authorized update.':undefined;
+      return {running:true,canStart:false,detail};
+    }
+    if(owner?.installation&&owner.temporal&&!owned)
+      return {running:false,canStart:false,detail:'The previous worker ownership could not be verified for this state.'};
+    const intake = store.intakes().find(item => store.temporalRouteForIntake(item.id))?.id;
+    return {running: false, canStart: existsSync(join(profile.root, 'experiments', 'temporal', 'run-worker.mjs')) &&
+      existsSync(join(profile.root, 'node_modules', '@temporalio', 'worker', 'package.json')), intake};
+  } finally { store.close(); }
+}
+
+function recordedCheckoutUsers(profile: Installation, env: NodeJS.ProcessEnv) {
+  const {root, state} = profile, app = env.LOCALAPPDATA;
+  const candidates = [state, stateOverride(env), env.CRUCIBLE_DEFAULT_STATE, env.CRUCIBLE_INSTALL_STATE,
+    join(root, '.factory', 'state'), join(root, '.factory'), ...knownInstallationStates(root)];
+  if (app && existsSync(app)) {
+    candidates.push(...readdirSync(app, {withFileTypes: true})
+      .filter(entry => entry.isDirectory() || entry.isSymbolicLink()).map(entry => join(app, entry.name)));
+    for (const installation of knownInstallations(app))
+      candidates.push(installation.state, ...knownInstallationStates(installation.root));
+  }
+  const databases = new Map(candidates.filter((path): path is string => !!path && existsSync(join(path, 'factory.sqlite')))
+    .map(path => [pathKey(path), path]));
+  return [...databases.values()].flatMap(state => {
+    const store = new FactoryStore(join(state, 'factory.sqlite'), {readOnly: true});
+    try {
+      const owner = store.runnerOwner();
+      return owner?.installation && samePath(owner.installation, root) && store.runnerIsAlive() ? [{state, pid: owner.pid}] : [];
+    } finally { store.close(); }
+  });
+}
+
+const commandNames = ['crucible', 'herdr-factory'] as const;
+const shimPatterns = {
+  '.cmd': /"%(?:~dp0|dp0%)\\([^"]+)"\s+%\*/gi,
+  '.ps1': /"\$basedir\/([^"]+)"\s+\$args/g,
+  '': /"\$basedir\/([^"]+)"\s+"\$@"/g,
+};
+
+function ownedShim(prefix: string, name: typeof commandNames[number], ext: keyof typeof shimPatterns): boolean | undefined {
+  const file = join(prefix, name + ext);
+  const info = lstatSync(file, {throwIfNoEntry: false});
+  if (!info) return;
+  if (!info.isFile()) return false;
+  const targets = [...readFileSync(file, 'utf8').matchAll(shimPatterns[ext])].map(match => match[1]!.replaceAll('\\', '/').toLowerCase());
+  const legacy = name === 'crucible' ? 'cli.js' : 'herdr-factory-alias.js';
+  return targets.length > 0 && targets.every(target => target === `node_modules/crucible/scripts/${name}.mjs` ||
+    target === `node_modules/crucible/dist/src/${legacy}`);
+}
+
+export function stateWritable(state: string): boolean {
+  try {
+    if (!statSync(state).isDirectory()) return false;
+    accessSync(state, constants.R_OK | constants.W_OK);
+    // On Windows accessSync does not check the file's ACL. Opening an existing file without truncation does.
+    const database = join(state, 'factory.sqlite');
+    if (existsSync(database)) closeSync(openSync(database, 'r+'));
+    return true;
+  }
+  catch { return false; }
+}
+
+export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadActivation = activation): InstallerSystem {
+  const env = overrides.env ?? process.env;
+  const system: InstallerSystem = {
+    env, platform: process.platform, nodeVersion: process.versions.node,
+    windowsBuild: Number(release().split('.')[0]) >= 10 ? Number(release().split('.')[2]) : 0,
+    print: console.log,
+    ask: async () => { throw Error('Open an interactive terminal to answer, or use setup --answers <file>.'); },
+    run: (command, args, cwd, extra) => invoke(env, command, args, cwd, extra),
+    catalog: cli => inspectCatalog(cli, env),
+    deep: binding => trivialPrompt(binding, env),
+    portBusy: async port => dashboardListeners().some(listener => listener.port === port),
+    async temporal(settings) {
+      let reachable = false;
+      try {
+        await temporalConnection(settings, async connection => {
+          await connection.ensureConnected();
+          reachable = true;
+          await connection.workflowService.describeNamespace({namespace: settings.namespace});
+        });
+        return {reachable, namespace: true};
+      } catch { return {reachable, namespace: false}; }
+    },
+    writeCredential: writePrivateCredential,
+    async link(profile) {
+      const {linkCli} = await import(fileModule(profile.root, 'scripts/link-cli.mjs'));
+      mkdirSync(profile.prefix, {recursive: true});
+      await linkCli({root: profile.root, prefix: profile.prefix, where: () => [],
+        npm: (args: string[], cwd: string) => {
+          const result = system.run('npm', [...args, '--ignore-scripts'], cwd, {npm_config_prefix: profile.prefix});
+          if (!result.ok) throw Error('Could not link the commands. Check access to the npm command folder and run setup again.');
+          return result.text;
+        }});
+    },
+    linked(prefix) {
+      const packageLink = join(prefix, 'node_modules', 'crucible');
+      let root: string | undefined;
+      try { if (lstatSync(packageLink).isSymbolicLink()) root = realpathSync.native(packageLink); } catch { /* No npm link. */ }
+      const valid = !!root && commandNames.every(name => ownedShim(prefix, name, '.cmd') === true);
+      return {root, valid};
+    },
+    async unlink(profile) {
+      const linked = system.linked(profile.prefix);
+      if (!linked.root) return;
+      if (!samePath(linked.root, profile.root)) throw Error('The command folder now points to another installation. Select that installation to remove its links.');
+      for (const name of commandNames) {
+        for (const ext of ['.cmd', '.ps1', ''] as const) {
+          if (ownedShim(profile.prefix, name, ext) === false)
+            throw Error(`The shim ${join(profile.prefix, name + ext)} does not point to this checkout. Its command links were kept.`);
+        }
+      }
+      if (!system.run('npm', ['rm', '--global', '--ignore-scripts', '--prefix', profile.prefix, 'crucible'], profile.root).ok)
+        throw Error('Could not remove both command links. Check access to the npm command folder and retry.');
+    },
+    async startDashboard(profile) {
+      const {ensureDashboard} = await import(fileModule(profile.root, 'dist/src/dashboard-launch.js'));
+      return inEnvironment(profile, env, async () => {
+        const result = await ensureDashboard(profile.state, {force: true, expectedPort: profile.answers.Q9.port, startOnly: true});
+        if (!result?.started) throw Error('Could not start a new dashboard. Free its selected port, then run setup again.');
+        return result;
+      });
+    },
+    async health(port) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/health`, {signal: AbortSignal.timeout(2_000), redirect: 'error'});
+        if (!response.ok) return;
+        const row = await response.json() as Health;
+        if (typeof row?.root === 'string' && typeof row.state === 'string' && Number.isSafeInteger(row.pid) &&
+          row.pid > 0 && typeof row.instance === 'string') return row;
+      } catch { /* An absent or unrelated listener is reported by the caller. */ }
+    },
+    openDashboard(profile) {
+      const {port} = profile.answers.Q9;
+      const url = ownerLink(ownerOrigin(profile.state, port), ownerKey(dashboardCredentials(profile.state, env.LOCALAPPDATA)),
+        profile.dashboardInstance!);
+      const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {windowsHide: true, stdio: 'ignore'});
+      browser.once('error', () => system.print(`Open the dashboard manually with & "${join(profile.prefix, 'crucible.cmd')}" dashboard.`));
+      browser.unref();
+    },
+    async stopDashboard(profile) {
+      const dashboard = await system.health(profile.answers.Q9.port);
+      if (!dashboard || dashboard.instance !== profile.dashboardInstance || !samePath(dashboard.root, profile.root) ||
+          !samePath(dashboard.state, profile.state)) return;
+      const record = readJson(join(dashboardCredentials(profile.state, env.LOCALAPPDATA), 'server.json'));
+      if (record.instance !== dashboard.instance || record.pid !== dashboard.pid || typeof record.processIdentity !== 'string' ||
+          processIdentity(dashboard.pid) !== record.processIdentity ||
+          !dashboardListeners().some(item => item.port === profile.answers.Q9.port && item.pid === dashboard.pid))
+        throw Error('Dashboard ownership could not be verified. Leave that process running and inspect its listener.');
+      if (stopOwnedProcess(dashboard.pid, record.processIdentity) === 'foreign')
+        throw Error('The dashboard process changed during shutdown. Check which installation owns the port.');
+    },
+    worker: inspectWorker,
+    processes: checkout => inspectWindowsProcesses(undefined, checkout),
+    checkoutUsers(profile) {
+      const commandLines = checkoutProcesses(profile.root, system.processes(true));
+      const owners = recordedCheckoutUsers(profile, env);
+      return [...commandLines.map(({pid}) => `Running process PID ${pid}`),
+        ...owners.map(({state, pid}) => `Worker PID ${pid} owns ${state}`)];
+    },
+    async fixWorker(profile, diagnose = false) {
+      const worker = inspectWorker(profile);
+      if (worker.running || !worker.canStart || !worker.intake) return worker.running;
+      const {ensureTemporalWorker} = await import(fileModule(profile.root, 'experiments/temporal/worker-startup.mjs'));
+      return inEnvironment(profile, env, async () => {
+        const store = new FactoryStore(join(profile.state, 'factory.sqlite'), {readOnly: true});
+        try { await ensureTemporalWorker(store, profile.state, worker.intake, {startOnly: true, diagnose}); return true; }
+        finally { store.close(); }
+      });
+    },
+    async knownStates(profile) {
+      return [profile.state, join(profile.root, '.factory', 'state'), join(profile.root, '.factory'),
+        ...knownInstallationStates(profile.root),
+        ...recordedCheckoutUsers(profile, env).map(owner => owner.state),
+        ...installationProcesses(profile.root, system.processes(), {defaultState: profile.state}).map(process => process.state)]
+        .filter(path => existsSync(join(path, 'factory.sqlite')));
+    },
+    async active(profile, states) {
+      return (await loadActivation(profile.root)).runningGoals(states);
+    },
+    restartWorker: restartInstallationWorker,
+    async activate(profile, target, states) {
+      const {root, state} = profile;
+      const runtime = await loadActivation(root);
+      await inEnvironment(profile, env, async () => {
+        const backedUpStates = new Set(states.map(pathKey));
+        const stopped = new Map<number, InstallationProcess>();
+        const inspect = () => {
+          const processes = installationProcesses(root, system.processes(), {defaultState: state});
+          const unbacked = processes.find(process => !backedUpStates.has(pathKey(process.state)) &&
+            existsSync(join(process.state, 'factory.sqlite')));
+          if (unbacked) throw Error(`State ${unbacked.state} appeared during update. Rerun update to back it up before activating.`);
+          return processes.map(captureWorkerRuntime);
+        };
+        const legacyProcesses = runtime.restartsWorkers ? undefined : inspect();
+        for (const worker of legacyProcesses?.filter(process => process.kind === 'worker') ?? []) {
+          system.print(`The older activator stops idle workers. A failed build will leave the worker stopped in ${worker.state} ` +
+            `until update restarts it. To restart it manually after rollback, run:\n${workerRestartCommand(root, worker)}`);
+        }
+        const restartWorker = async (process: InstallationProcess) => {
+          stopped.delete(process.pid);
+          await system.restartWorker(root, process);
+        };
+        let failure: unknown;
+        try {
+          await runtime.activate(root, target, {defaultState: state, states, dashboardPort: profile.answers.Q9.port,
+            inspect,
+            stop: process => {
+              const result = stopOwnedProcess(process.pid, process.identity);
+              if (result === 'stopped' && process.kind === 'worker') stopped.set(process.pid, process);
+              return result;
+            },
+            restartWorker, print: system.print, npm: (args, cwd) => {
+              if (!system.run('npm', args, cwd).ok)
+                throw Error('Check registry access and the Node installation, then retry update.');
+            }});
+        } catch (error) { failure = error; }
+        // The pre-installer activator ignores restartWorker, including after a successful rollback.
+        // A retained activation lock means the checkout needs recovery before workers can use it.
+        const errors = failure ? [(failure as Error).message] : [];
+        if (stopped.size && !existsSync(join(root, '.factory', 'activate.lock'))) {
+          for (const process of stopped.values()) {
+            try { await restartWorker(process); }
+            catch (error) { errors.push(workerRestartFailure(root, process, error)); }
+          }
+        }
+        if (errors.length) throw Error(errors.join('\n'));
+      });
+    },
+    async initProject(profile, directory) {
+      const {initCommand} = await import(fileModule(profile.root, 'dist/src/init.js'));
+      await inEnvironment(profile, env, () => initCommand([directory], env.LOCALAPPDATA ?? ''));
+    },
+    ...overrides,
+  };
+  return system;
+}

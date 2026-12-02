@@ -14,7 +14,7 @@ import {GitDelivery} from '../src/git.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {stateTaskQueue} from '../src/worker-queue.ts';
-import {nativeLaunchEnvironment,nativeLaunchFingerprint,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {rememberState} from '../src/startup.ts';
 import {claimTestRunner} from './runner-fixture.ts';
 
@@ -102,6 +102,10 @@ test('PowerShell startup recovers a missing project Orchestrator with a live Wor
  using System;
  public class Fixture {
   public static void Main(string[] args) {
+   if(System.IO.Path.GetFileName(Environment.GetCommandLineArgs()[0]).Equals("docker.exe",StringComparison.OrdinalIgnoreCase)){
+    if(args.Length==3 && args[0]=="info" && args[1]=="--format"){ Console.WriteLine("fixture"); return; }
+    Environment.Exit(91);
+   }
    if(Array.IndexOf(args, "--version") >= 0) { Console.WriteLine("GitHub Copilot CLI 1.0.105."); return; }
    Console.WriteLine("Fixture Orchestrator " + Environment.GetEnvironmentVariable("HC_TERMINAL_ID")
     + "; yolo=" + Array.Exists(args, a => a == "--yolo"));
@@ -110,6 +114,7 @@ test('PowerShell startup recovers a missing project Orchestrator with a live Wor
   }
  }
 '@`],{windowsHide:true,timeout:15000});
+ cpSync(copilot,join(bin,'docker.exe'));
  const selection=store.requestSelection(project,{configuration,commands:{copilot:{executable:copilot,args:[]}}});
  store.completeSelection(selection.revision,project.id);
  const settledSelection=store.selection();
@@ -132,9 +137,11 @@ test('PowerShell startup recovers a missing project Orchestrator with a live Wor
  assert.equal(processIdentity(stale.pid),stale.identity);
  const environment:NodeJS.ProcessEnv={...f.environment,PATH:bin+';'+process.env.PATH};
  const worker=join(f.root,'run-worker.mjs');
- const binding={address:'fixture',namespace:'default',taskQueue:'herdr-factory-'+createHash('sha256').update(route.state).digest('hex').slice(0,24)};
+ const binding={address:'fixture',namespace:'default',taskQueue:'herdr-factory-'+createHash('sha256').update(route.state).digest('hex').slice(0,24),identity:'fixture'};
  writeFileSync(worker,`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
- const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});store.claimRunner(JSON.parse(process.argv[2]));
+ const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});
+ store.claimRunner(JSON.parse(process.argv[2]), ${JSON.stringify(realpathSync.native(fileURLToPath(new URL('../',import.meta.url))).toLowerCase())},
+  {state:${JSON.stringify(f.root)}});
  setInterval(()=>{},1000);`);
  const startWorker=(runtime:typeof binding)=>launch(repo,process.execPath,
   writeNativeLaunch(join(f.root,'runner-'+randomUUID()+'.mjs'),worker,[JSON.stringify(runtime)],environment));
@@ -341,7 +348,7 @@ test('interactive startup fences a Temporal Worker that runs with another native
  const taskQueue=stateTaskQueue(store.filename);
  writeFileSync(worker,`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
  const store=new FactoryStore(${JSON.stringify(store.filename)});store.claimRunner({address:'fixture',namespace:'default',taskQueue:${JSON.stringify(taskQueue)}},
- ${JSON.stringify(realpathSync.native(fileURLToPath(new URL('../',import.meta.url))).toLowerCase())});
+ ${JSON.stringify(realpathSync.native(fileURLToPath(new URL('../',import.meta.url))).toLowerCase())}, {state:${JSON.stringify(f.root)}});
  setInterval(()=>{},1000);`);
  const other={...f.environment,COPILOT_HOME:join(f.root,'other-home')};
  const child=spawn(process.execPath,[writeNativeLaunch(join(f.root,'runner-'+randomUUID()+'.mjs'),worker,[],other)],{windowsHide:true,stdio:'ignore'});
@@ -385,6 +392,17 @@ test('optional Temporal CLI preserves historical native fingerprints and binds e
  assert.equal(nativeLaunchFingerprint(env),'d5e375278590056a639e973909f710c4685f5c531c3e2fdd836e2290ce3340e6');
  const hashes=[undefined,'','C:/tools/temporal.exe','c:/tools/temporal.exe'].map(value=>nativeLaunchFingerprint({...env,temporal_cli:value}));
  assert.equal(new Set(hashes).size,4);
+});
+
+test('a retained worker restart restores the installation state and filters captured environment keys',()=>{
+ const state=resolve('fixture-state');
+ const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin'});
+ const child=nativeChildEnvironment({NODE_OPTIONS:'--no-warnings',PATH:'caller-bin'},
+  {...capture,NODE_OPTIONS:'--trace-warnings',FIXTURE_SECRET:'discard this field'});
+ assert.equal(child.CRUCIBLE_DEFAULT_STATE,state);
+ assert.equal(child.PATH,'fixture-bin');
+ assert.equal(child.NODE_OPTIONS,'--no-warnings');
+ assert.equal(child.FIXTURE_SECRET,undefined);
 });
 
 test('optional Temporal CLI restores historical, explicitly absent and configured snapshots',t=>{

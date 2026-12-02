@@ -5,7 +5,7 @@ import type { ticketView } from './tickets.ts';
 const factoryRoot = new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url);
 
 /** Intakes captured before the self-target guard must not reach a Developer either. */
-function assertIntakeTarget(store: FactoryStore, intake: string): void {
+export function assertIntakeTarget(store: FactoryStore, intake: string): void {
   const current = store.intake(intake);
   assertNotFactoryRepository(current.temporalProject?.repo ?? store.project(current.project).repo);
 }
@@ -20,18 +20,16 @@ export async function delegateSelectedTemporalIntake(store: FactoryStore, state:
   return runtime.delegateTemporalIntake(store, state, intake, revision, undefined, undefined, yolo);
 }
 
-interface WorkerRecoveryOptions {onlyIfMissing:true; startupLocked:true; environment:NodeJS.ProcessEnv}
-
-export async function restoreTemporalWorker(store: FactoryStore, state: string, intake: string, options?:WorkerRecoveryOptions): Promise<boolean> {
+export async function restoreTemporalWorker(store: FactoryStore, state: string, intake: string): Promise<boolean> {
   const current = store.intake(intake);
   const turn = current.temporalTurn;
   const issuedTurn = current.pending && (turn?.startIssued || turn?.runId);
   if ((!current.temporalAdmission && !issuedTurn) || !store.temporalRouteForIntake(intake)) return false;
   assertIntakeTarget(store, intake);
   const runtime = await import(new URL('experiments/temporal/worker-startup.mjs', factoryRoot).href) as {
-    ensureTemporalWorker(store: FactoryStore, state: string, intake: string, options?:WorkerRecoveryOptions): Promise<unknown>;
+    ensureTemporalWorker(store: FactoryStore, state: string, intake: string): Promise<unknown>;
   };
-  await runtime.ensureTemporalWorker(store, state, intake, options);
+  await runtime.ensureTemporalWorker(store, state, intake);
   return true;
 }
 

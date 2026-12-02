@@ -1392,7 +1392,7 @@ function render() {
   if (!$('signedout').hidden) return;
   if (PAGE==='home') renderHome(); else renderProjects();
   renderSheet();
-  $('state').textContent = 'State '+view.state+' · build '+view.build;
+  $('state').textContent = 'State '+view.state+(view.versionLabel?' · '+view.versionLabel:'');
   banners();
 }
 function banners() {

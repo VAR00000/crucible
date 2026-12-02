@@ -16,7 +16,7 @@ import {projectFile} from './dashboard-actions.ts';
 import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButton} from './dashboard-orchestrator.ts';
 import {checkRuns,checkTiming} from './check-budget.ts';
 import {dashboardView,goalView,shortTitle,verdictView,type CheckTime,type GoalFacts,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent} from './dashboard-model.ts';
-import {lastWorkerExit,readWorkerLog} from './worker-log.ts';
+import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
 import type {WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
 import {archivedProjects} from './dashboard-archive.ts';
@@ -27,6 +27,7 @@ import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
+import {activeRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
 
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
@@ -400,13 +401,17 @@ export class DashboardData {
   }
   readonly pushed = new Map<string,boolean>();
   readonly reading = new Set<string>();
-  health:Sample<{runs:Set<string>}> = {};
+  health:Sample<{runs:Set<string>;unavailableBindings?:Set<string>}> = {};
   readonly retainedFile:string;
   retainedKey = '';
 
   readonly state:string;
   readonly temporalUi:string;
+  private readonly runtime={address:process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',
+    namespace:process.env.HERDR_TEMPORAL_NAMESPACE??'default',taskQueue:''};
   readonly build:string;
+  private readonly version=readPackageVersion();
+  private fallbackVersionLabel?:string;
   readonly longPathWarning:string|undefined;
   /** A preview of a copied state reads, read-only, the live state its workflows name: the Temporal route its repositories record
    * and the invocation artifacts (receipts with every step's start and end) under that state's paths. */
@@ -450,34 +455,48 @@ export class DashboardData {
     } catch {/* Retention is best effort; the live view does not depend on it. */}
   }
 
+  private bindingKey(binding:Pick<TemporalAdmission,'address'|'namespace'>) {
+    return JSON.stringify([binding.address??this.runtime.address,binding.namespace]);
+  }
+
+  private bindingUnavailable(binding:Pick<TemporalAdmission,'address'|'namespace'>) {
+    return this.health.value?.unavailableBindings?.has(this.bindingKey(binding)) ?? !!this.health.unavailable;
+  }
+
   /** Lists running workflows and closes finished planning turns, one connection per Temporal binding. */
   async observeTemporal(bindings:Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>[],turns:TemporalAdmission[]) {
     const runs = new Set<string>();
+    const unavailableBindings = new Set<string>();
     try {
-      const {Client,Connection} = await import('@temporalio/client');
+      const {Client,Connection,WorkflowNotFoundError} = await import('@temporalio/client');
       const groups = new Map<string,{binding:typeof bindings[number];turns:TemporalAdmission[]}>();
-      for (const binding of bindings) groups.set(JSON.stringify([binding.address??'127.0.0.1:7233',binding.namespace]),{binding,turns:[]});
-      for (const turn of turns) groups.get(JSON.stringify([turn.address??'127.0.0.1:7233',turn.namespace]))?.turns.push(turn);
-      if (!groups.size) groups.set('default',{binding:{address:'127.0.0.1:7233',namespace:'default',taskQueue:''},turns:[]});
-      await Promise.all([...groups.values()].map(async ({binding,turns:pending})=>{
-        const connection = Connection.lazy({address:binding.address??'127.0.0.1:7233',connectTimeout:2500});
+      for (const binding of bindings) groups.set(this.bindingKey(binding),{binding,turns:[]});
+      for (const turn of turns) groups.get(this.bindingKey(turn))?.turns.push(turn);
+      await Promise.all([...groups].map(async ([key,{binding,turns:pending}])=>{
         try {
-          const workflow = new Client({connection,namespace:binding.namespace}).workflow;
-          await connection.withDeadline(Date.now()+5000,async ()=>{
-            await connection.ensureConnected();
-            for await (const execution of workflow.list({query:'ExecutionStatus = "Running"'})) runs.add(execution.runId);
-            for (const turn of pending.slice(0,10)) {
-              try {
-                const described = await workflow.getHandle(turn.workflowId,turn.runId).describe();
-                if (described.closeTime) this.turnEnds.set(turn.runId!,described.closeTime.toISOString());
-              } catch {this.turnMissing.add(turn.runId!);/* A purged turn keeps no end time. */}
-            }
-          });
-        } finally {await connection.close();}
+          const connection = Connection.lazy({address:binding.address??this.runtime.address,connectTimeout:2500});
+          const listed:string[] = [];
+          try {
+            const workflow = new Client({connection,namespace:binding.namespace}).workflow;
+            await connection.withDeadline(Date.now()+5000,async ()=>{
+              await connection.ensureConnected();
+              for await (const execution of workflow.list({query:'ExecutionStatus = "Running"'})) listed.push(execution.runId);
+              for (const turn of pending.slice(0,10)) {
+                try {
+                  const described = await workflow.getHandle(turn.workflowId,turn.runId).describe();
+                  if (described.closeTime) this.turnEnds.set(turn.runId!,described.closeTime.toISOString());
+                } catch (error) {
+                  if (error instanceof WorkflowNotFoundError) this.turnMissing.add(turn.runId!);
+                }
+              }
+            });
+          } finally {await connection.close();}
+          for (const runId of listed) runs.add(runId);
+        } catch {unavailableBindings.add(key);}
       }));
-      this.health = {value:{runs},at:now()};
+      this.health = {value:{runs,unavailableBindings},at:now(),unavailable:unavailableBindings.size>0};
     } catch {
-      this.health = {...this.health,unavailable:true};
+      this.health = {unavailable:true};
     }
   }
 
@@ -503,32 +522,36 @@ export class DashboardData {
       const owner = store.runnerOwner();
       const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
       for (const binding of [owner?.temporal,...intakes.map(intake=>intake.temporalAdmission??intake.temporalTurn)]) {
-        if (binding) bindings.set(JSON.stringify([binding.address??'127.0.0.1:7233',binding.namespace]),binding);
+        if (binding) bindings.set(this.bindingKey(binding),binding);
       }
       const turnsToClose = intakes.flatMap(intake=>turnsOf(intake)).filter(turn=>turn.runId&&!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId)).reverse();
-      await this.observeTemporal([...bindings.values()],turnsToClose);
+      await this.observeTemporal(bindings.size?[...bindings.values()]:[this.runtime],turnsToClose);
       const running = this.health.value?.runs ?? new Set<string>();
       let worker:Health['worker'] = 'down';
       try {worker = owner && store.runnerIsAlive() ? 'up' : 'down';} catch {worker = 'unknown';}
-      let candidate:string|undefined;
-      if(supervisor && worker==='down'){
+      let workerRecovery:string|undefined;
+      if(supervisor && worker==='down')try{
         const {activeWorkerIntake,workerIntakeCandidates,workerIntakeHasRoute}=await import('./temporal-assignment-status.ts');
         const candidates=workerIntakeCandidates(store);
-        candidate=candidates.find(candidate=>candidate.retained.runId&&running.has(candidate.retained.runId)&&
+        let candidate=candidates.find(candidate=>candidate.retained.runId&&running.has(candidate.retained.runId)&&
           workerIntakeHasRoute(store,candidate))?.id;
-        const unacknowledged=candidates.filter(({retained})=>!retained.runId);
-        if(!candidate && unacknowledged.length && !this.health.unavailable)
+        const unacknowledged=candidates.filter(({retained})=>!retained.runId&&!this.bindingUnavailable(retained));
+        if(!candidate && unacknowledged.length)
           candidate=await activeWorkerIntake(store,unacknowledged).catch(()=>undefined);
+        workerRecovery=supervisor.update(this.state,store,candidate);
+      }catch(error){
+        workerLogger(this.state)('observation-error',{detail:String(error)});
       }
-      const workerRecovery = worker==='down' ? supervisor?.update(this.state,store,candidate) : undefined;
-      const toRead = intakes.filter(intake=>!this.reading.has(intake.temporalAdmission?.runId??'')&&readPriority(intake.temporalAdmission?.runId,this.reports,running,this.missing)>0)
+      const toRead = intakes.filter(({temporalAdmission:admission})=>admission?.runId&&!this.bindingUnavailable(admission)&&
+        !this.reading.has(admission.runId)&&readPriority(admission.runId,this.reports,running,this.missing)>0)
         .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing));
-      const reads = this.health.unavailable ? [] : toRead.slice(0,12).map(async intake=>{
+      const reads = toRead.slice(0,12).map(async intake=>{
         const runId = intake.temporalAdmission!.runId!;
         this.reading.add(runId);
         try {
           const {inspectTemporalGoalReports} = await import('./temporal-assignment-status.ts');
-          const value = await inspectTemporalGoalReports(store,intake.id,'127.0.0.1:7233','dashboard');
+          const address = intake.temporalAdmission!.address??this.runtime.address;
+          const value = await inspectTemporalGoalReports(store,intake.id,address,'dashboard');
           const prior = this.reports.get(runId)?.value;
           if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),unavailable:true});
           else {
@@ -568,7 +591,10 @@ export class DashboardData {
       checkTrends(facts);
       const goals = facts.filter(goal=>goal.admitted||goal.turns.length||goal.pending).map(goal=>goalView(goal));
       const archived = archivedProjects(this.state);
-      return dashboardView(goals,{at:now(),state:this.state,build:this.build,temporalUi:this.temporalUi,health,
+      const release=activeRelease(this.state);
+      const versionLabel=release?formatVersion(release.version??this.version,release.commit,release.activatedAt):
+        (this.fallbackVersionLabel??=formatVersion(this.version,installedCommit()));
+      return dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         projects:await Promise.all(projects.map(async project=>{
           // The Open Orchestrator button: shown when one runs, blocked with the first missing prerequisite, otherwise open.
           const file = projectFile(this.state,project);
@@ -584,6 +610,8 @@ export class DashboardData {
 
   async goalFacts(store:FactoryStore,intake:Intake,projectName:string,known=new Map<string,TicketLink>()):Promise<GoalFacts> {
     const admission = intake.temporalAdmission;
+    const binding = admission ?? intake.temporalTurn;
+    const endpointUnavailable = !!binding && this.bindingUnavailable(binding);
     const sample = admission?.runId ? this.reports.get(admission.runId) : undefined;
     const report = sample?.value;
     const project = intake.temporalProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
@@ -608,7 +636,7 @@ export class DashboardData {
       if (paused && !this.pausedSince.has(admission.runId)) this.pausedSince.set(admission.runId,now());
       if (!paused) this.pausedSince.delete(admission.runId);
     }
-    const ended = report?.status==='RUNNING' && !!this.health.value && !this.health.unavailable && !this.health.value.runs.has(admission!.runId!);
+    const ended = report?.status==='RUNNING' && !!this.health.value && !endpointUnavailable && !this.health.value.runs.has(admission!.runId!);
     const launched:string[] = [];
     const outcomes:OutcomeFacts[] = await Promise.all(keys.map(async key=>{
       const item = plan.find(entry=>entry.key===key);
@@ -694,9 +722,11 @@ export class DashboardData {
     const modes = launched.map(launchedMode).filter((mode):mode is 'yolo'|'sandboxed'=>!!mode);
     const permission = modes.includes('sandboxed') ? (modes.includes('yolo') ? 'mixed' : 'sandboxed') : modes.length ? 'yolo' : captured;
     return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
+      ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
       ...(workers.length?{workers}:{}),
       pending:intake.pending,starting:!!intake.start&&!intake.dashboardDismissedAt,lastSpeaker,lastReply:reply?.trim().slice(0,6000),
+      ownerPending:messages.at(-1)?.ownerPending,
       planningError:intake.lastError,ready:intake.ready,revision:intake.revision,
       dismissed:!!intake.dashboardDismissedAt,
       // A closed request records why in its outcome; a question can carry an empty placeholder brief.
@@ -704,8 +734,8 @@ export class DashboardData {
       turns,ticketsAt,tickets,admitted:!!admission?.runId,status:report?.status,
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
-      ended,unavailable:sample?.unavailable,aggregatePassed:report?.aggregate,
-      historyMissing:!!admission?.runId && !this.health.unavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
+      ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:report?.aggregate,
+      historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
       ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),

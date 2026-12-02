@@ -15,12 +15,26 @@ if(tool==='gh'){
   if(action==='create')writeFileSync(bodyFile,stdin);
   if(action==='edit')writeFileSync(bodyFile,stdin);
   if(action==='create')process.stdout.write('https://github.com/acme/widgets/issues/'+(41+readFileSync(process.env.FAKE_TRACKER_LOG,'utf8').split('\\n').filter(line=>line.includes('"create"')).length-1)+'\\n');
-  else if(action==='view')process.stdout.write(JSON.stringify({url:args[2],number:41,title:'Existing',body:existsSync(bodyFile)?readFileSync(bodyFile,'utf8'):'Body',state:'OPEN',comments:[]}));
+  else if(action==='view'){
+    const body=existsSync(bodyFile)?readFileSync(bodyFile,'utf8'):'Body';
+    const ownerEdit=process.env.FAKE_TRACKER_OWNER_EDIT;
+    if(ownerEdit&&!body.startsWith(ownerEdit))writeFileSync(bodyFile,ownerEdit+'\\n\\n'+body);
+    process.stdout.write(JSON.stringify({url:args[2],number:41,title:'Existing',body,state:'OPEN',comments:[]}));
+  }
   else process.stdout.write('ok\\n');
 }else{
   const id=Number(args[args.indexOf('--id')+1])||7;
   if(process.env.FAKE_AZ_STATE_FAIL&&args.includes('--state')){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
-  process.stdout.write(JSON.stringify({id,url:'https://dev.azure.com/acme/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake','System.Description':'<div>Body</div>','System.State':'To Do'}}));
+  const field='Microsoft.VSTS.Common.AcceptanceCriteria';
+  const acceptanceFile=process.env.FAKE_TRACKER_LOG+'.acceptance';
+  const value=args.find(arg=>arg.startsWith(field+'='))?.slice(field.length+1);
+  if(args[2]==='create'&&value&&process.env.FAKE_AZ_NO_ACCEPTANCE){
+    process.stderr.write("TF401326: Invalid field status 'InvalidNotEmpty' for field 'Acceptance Criteria'.");process.exit(1);
+  }
+  if(args[2]==='create')writeFileSync(acceptanceFile,value??'');
+  if(args[2]==='update'&&value!==undefined)writeFileSync(acceptanceFile,value);
+  const acceptance=existsSync(acceptanceFile)?readFileSync(acceptanceFile,'utf8'):undefined;
+  process.stdout.write(JSON.stringify({id,rev:1,url:'https://dev.azure.com/acme/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake','System.Description':'<div>Body</div>','System.State':'To Do',[field]:acceptance}}));
 }
 `);
   const shim=(name:string)=>{const path=join(root,name+'.cmd');writeFileSync(path,`@"${process.execPath}" "${script}" ${name} %*\r\n`);return path;};

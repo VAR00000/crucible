@@ -207,16 +207,19 @@ test('status advises a worker only when the selected work needs one',async t=>{
   workerLogger(state)('exit',{reason:'fixture worker stopped'});
   const readback=new URL('../src/temporal-assignment-status.ts',import.meta.url).href;
   const rpc=new URL('../src/temporal-rpc.ts',import.meta.url).href;
+  const temporal=import.meta.resolve('@temporalio/client');
   const fixture=join(state,'readback.mjs');
   writeFileSync(fixture,`
     export * from ${JSON.stringify(readback)};
     import {TemporalRpcError} from ${JSON.stringify(rpc)};
+    import {WorkflowNotFoundError} from ${JSON.stringify(temporal)};
     export async function activeWorkerIntake(){
       if(process.env.FIXTURE_TEMPORAL_STATUS==='RUNNING')return ${JSON.stringify(id)};
     }
-    export async function inspectTemporalIntake(_store,_id,_address,outcome,onGoalRunning){
+    export async function inspectTemporalIntake(_store,_id,_address,outcome,{onGoalRunning}){
       const status=process.env.FIXTURE_TEMPORAL_STATUS;
       if(status==='UNAVAILABLE')throw new TemporalRpcError('Describe',new Error('fixture outage'));
+      if(status==='HISTORY_UNAVAILABLE')throw new WorkflowNotFoundError('history expired','fixture');
       if(status==='PLANNING')return {status:'RUNNING',workflowType:'intakeTurnWorkflow'};
       if(outcome==='completed-outcome'){
         onGoalRunning?.(true);
@@ -239,15 +242,18 @@ test('status advises a worker only when the selected work needs one',async t=>{
       cwd:state,env:{...process.env,LOCALAPPDATA:state,HERDR_FACTORY_DASHBOARD:'off',FIXTURE_TEMPORAL_STATUS:status},
       windowsHide:true,timeout:15_000,
     });
-  for(const status of ['COMPLETED','CANCELLED','RUNNING','PLANNING','UNAVAILABLE','COMPLETED_OUTCOME']){
+  for(const status of ['COMPLETED','CANCELLED','RUNNING','PLANNING','UNAVAILABLE','COMPLETED_OUTCOME','HISTORY_UNAVAILABLE']){
     const outcome=status==='COMPLETED_OUTCOME'?['completed-outcome']:[];
     const {stdout,stderr}=await runStatus(status,'--intake',id,...outcome);
     assert.equal(JSON.parse(stdout).status,status==='PLANNING'?'RUNNING':outcome.length?'COMPLETED':status);
-    if(status==='COMPLETED'||status==='CANCELLED')assert.doesNotMatch(stderr,/worker/i);
-    else assert.match(stderr,/^No worker is running for this state/m);
+    if(['COMPLETED','CANCELLED','HISTORY_UNAVAILABLE'].includes(status))assert.doesNotMatch(stderr,/worker/i);
+    else {
+      assert.match(stderr,/^No worker is running for this state/m);
+      assert.match(stderr,/fixture worker stopped/);
+    }
   }
   const idle=await runStatus('COMPLETED');
-  assert.equal(JSON.parse(idle.stdout)[0].intake,id);
+  assert.equal(JSON.parse(idle.stdout).goals[0].intake,id);
   assert.equal(idle.stderr,'');
 
   const log=workerLogger(state);
@@ -299,7 +305,7 @@ test('the checkout-wide startup gate excludes activation while a worker claims a
   activation.close();
 });
 
-test('an externally killed worker has one exit record with the retained stop reason',async t=>{
+for(const retained of [true,false])test(`an externally killed worker has one exit record ${retained?'with its owner row':'after releasing its owner row'}`,async t=>{
   if(process.platform!=='win32') return t.skip('Windows process identity is required');
   const root=mkdtempSync(join(tmpdir(),'hf-worker-exit-'));
   const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
@@ -310,13 +316,14 @@ test('an externally killed worker has one exit record with the retained stop rea
     assert.ok(identity);
     const owner={pid,identity,installation:canonicalPath(workerInstallation),state:canonicalPath(root),
       temporal:{address:'fixture',namespace:'default',taskQueue:'fixture',identity:'test'}};
+    workerLogger(root)('start',{pid,identity});
     workerLogger(root)('stop-request',{pid,identity,reason:'activation'});
-    await recordMissingWorkerExit(root,owner);
+    await recordMissingWorkerExit(root,retained?owner:undefined);
     assert.equal(lastWorkerExit(workerEvents(root)),undefined);
     child.kill();
     await exited;
-    await recordMissingWorkerExit(root,owner);
-    await recordMissingWorkerExit(root,owner);
+    await recordMissingWorkerExit(root,retained?owner:undefined);
+    await recordMissingWorkerExit(root,retained?owner:undefined);
     const events=workerEvents(root);
     assert.equal(events.filter(item=>item.event==='exit').length,1);
     assert.match(lastWorkerExit(events)!,/exit code unavailable\): activation$/);

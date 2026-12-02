@@ -9,7 +9,7 @@ import {checkCredentialPath,dashboardCredentials} from './dashboard-auth.ts';
 import {processIdentity} from './process-identity.ts';
 import {stopOwnedProcess} from './windows-job.ts';
 import {FactoryStore} from './store.ts';
-import {ownsWorker} from './worker-ownership.ts';
+import {activationInProgress,ownsWorker} from './worker-ownership.ts';
 
 export const factoryRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./dashboard.ts':'./dashboard.js',import.meta.url));
@@ -55,13 +55,14 @@ const recordFile = (directory:string) => join(directory,'server.json');
 function readRecord(directory:string):ServerRecord|undefined {
   try {
     const item=JSON.parse(readFileSync(recordFile(directory),'utf8')) as ServerRecord;
-    return Number.isInteger(item.port)&&item.port>=DEFAULT_PORT&&item.port<DEFAULT_PORT+PORTS
+    return Number.isInteger(item.port)&&item.port>0&&item.port<=65535
       &&Number.isSafeInteger(item.pid)&&item.pid>0&&/^\d+$/.test(item.processIdentity)&&typeof item.root==='string'
       &&typeof item.identity==='string'&&typeof item.instance==='string'?item:undefined;
   } catch {return;}
 }
 
-export async function checkDashboard(state:string,{signal,ensure=ensureDashboard}:{signal?:AbortSignal;ensure?:typeof ensureDashboard}={}) {
+export async function checkDashboard(state:string,{signal,ensure=ensureDashboard,activating=activationInProgress}:
+  {signal?:AbortSignal;ensure?:typeof ensureDashboard;activating?:()=>boolean}={}) {
   const record = readRecord(dashboardCredentials(state));
   if (!record || signal?.aborted) return;
   const timeout = AbortSignal.timeout(5000);
@@ -71,10 +72,10 @@ export async function checkDashboard(state:string,{signal,ensure=ensureDashboard
     if (response.ok) {
       const health = await response.json() as Partial<ServerRecord>&{state?:string};
       if (health.state && key(health.state)===key(state) && health.pid===record.pid
-        && health.identity===record.identity && health.instance===record.instance && health.root===record.root) return;
+        && health.identity===record.identity && health.instance===record.instance && typeof health.root==='string' && key(health.root)===key(record.root)) return;
     } else await response.body?.cancel();
   } catch {/* An absent, hung or invalid listener is treated as unhealthy. */}
-  if (!signal?.aborted) return ensure(state,{restart:record});
+  if (!signal?.aborted&&!activating()) return ensure(state,{restart:record});
 }
 
 /** The owned Temporal worker checks its state's recorded dashboard without a separate process. */
@@ -113,10 +114,17 @@ function launch(state:string,port:number,instance:string) {
  * Makes sure this state's dashboard runs current code: one dashboard per state, on its recorded port or the first free
  * port from 8240. An earlier dashboard is replaced only after checking its process identity and listening socket.
  */
-export async function ensureDashboard(state:string,{force=false,expectedPort,restart}:{force?:boolean;expectedPort?:number;restart?:ServerRecord}={}):Promise<{url:string;port:number;instance:string;started:boolean}|undefined> {
+export async function ensureDashboard(state:string,{force=false,expectedPort,restart,startOnly=false}:{
+  force?:boolean;expectedPort?:number;restart?:ServerRecord;startOnly?:boolean
+}={}):Promise<{url:string;port:number;instance:string;started:boolean}|undefined> {
   try {
     if (!force && (process.env.HERDR_FACTORY_DASHBOARD==='off' || process.env.NODE_TEST_CONTEXT)) return;
+    if (!force && activationInProgress()) return;
     if (!existsSync(join(state,'factory.sqlite'))) return;
+    const configured = Number(process.env.CRUCIBLE_DASHBOARD_PORT);
+    const configuredState = process.env.CRUCIBLE_DASHBOARD_STATE;
+    if (expectedPort===undefined && Number.isInteger(configured) && configured>=1024 && configured<=65535 &&
+        (!configuredState || key(configuredState)===key(state))) expectedPort=configured;
     // A state in the temporary directory belongs to a test or a throwaway run; it only gets a dashboard on request.
     if (!force && key(state).startsWith(key(tmpdir())+sep)) return;
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
@@ -141,6 +149,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     if(current&&ownsListener(directory,current,sockets)){
       if(!restart&&current.identity===identity&&(expectedPort===undefined||expectedPort===current.port)&&expectedOwner(current.pid,sockets))
         return result(current.port,current.instance,false);
+      if (startOnly) throw Error('A dashboard already owns this state. Use its existing dashboard or update the installation.');
       stopOwnedProcess(current.pid,current.processIdentity);
       sockets=dashboardListeners();
     }

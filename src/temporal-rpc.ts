@@ -11,6 +11,14 @@ export class TemporalRpcError extends Error {
   }
 }
 
+export class TemporalConnectionError extends TemporalRpcError {
+  readonly address:string;
+  constructor(address:string,cause:unknown) {
+    super('Temporal connection unavailable at '+address,cause);
+    this.address=address;
+  }
+}
+
 export async function temporalRpc<T>(operation: string, use: () => Promise<T>): Promise<T> {
   try { return await use(); }
   catch (error) { throw new TemporalRpcError(operation, error); }

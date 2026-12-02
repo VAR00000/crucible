@@ -78,6 +78,7 @@ export const answerArgumentSchema={type:'object',required:['turn','revision','re
   turn:{type:'string'},revision:{type:'integer'},temporalRevision:{type:'integer',minimum:0},
   result:{type:'object',required:['message','notes','ready'],properties:{
     message:{type:'string'},notes:{type:'string'},ready:{type:'boolean'},discussionOnly:{type:'boolean'},
+    ownerPending:{type:'boolean',description:'False only when nothing is pending for the owner. True for an open question, a decision, or a draft awaiting confirmation.'},
     action:{anyOf:[controlSchema,{type:'null'}]},
     actions:{type:'array',items:{type:'object',properties:{job:{type:'string'},control:controlSchema},required:['job','control']}},
   }},
@@ -382,16 +383,18 @@ async function call(name:string,args:any){
     if(superseded&&(input.completed||!isInformationalReply(args.result)))throw Error('A newer control supersedes this answer; preserve the newer control and refresh context');
     if(input.completed){
       const result=args.result;
-      if(result.ready!==false||result.action!=null||Object.keys(result).some(key=>!['message','notes','ready','action'].includes(key))
+      if(result.ready!==false||result.action!=null||Object.keys(result).some(key=>!['message','notes','ready','action','ownerPending'].includes(key))
         ||typeof result.message!=='string'||!result.message.trim()||typeof result.notes!=='string'||!result.notes.trim())
         throw Error('This human turn is complete. Only final message and notes can be refreshed; new actions require a new human turn.');
-      const current=intake.notes===result.notes&&intake.messages.at(-1)?.content===result.message?intake:
-        store.updateIntake(intake.id,intake.revision,{notes:result.notes,messages:[...intake.messages,{role:'assistant',content:result.message}]});
+      const ownerPending=typeof result.ownerPending==='boolean'?result.ownerPending:undefined;
+      const current=intake.notes===result.notes&&intake.messages.at(-1)?.content===result.message&&intake.messages.at(-1)?.ownerPending===ownerPending?intake:
+        store.updateIntake(intake.id,intake.revision,{notes:result.notes,messages:[...intake.messages,{role:'assistant',content:result.message,
+          ...(ownerPending!==undefined?{ownerPending}:{})}]});
       return {message:'Final notes retained; execution controls unchanged.',revision:current.revision};
     }
     if(intake.temporalAdmission){
       const result=args.result;
-      const {message,notes}=validateIntakeReply(result,true);
+      const {message,notes,ownerPending}=validateIntakeReply(result,true);
       let acknowledgement: unknown;
       let current=intake;
       if(result.action){
@@ -400,7 +403,7 @@ async function call(name:string,args:any){
         const keys=Object.keys(result.action);
         if(input.kind!=='control'||!kind||kind!==result.action.kind||scoped?.outcome!==result.action.outcome||
             keys.length!==(scoped?2:1)||keys.some(key=>key!=='kind'&&key!=='outcome')||
-            Object.keys(result).some(key=>!['message','notes','ready','action'].includes(key))){
+            Object.keys(result).some(key=>!['message','notes','ready','action','ownerPending'].includes(key))){
           throw Error('Temporal control requires the matching captured human pause, resume, cancel or amend command');
         }
         const expectedRevision=args.temporalRevision;
@@ -434,7 +437,8 @@ async function call(name:string,args:any){
       const latest=boundContext().intake;
       if(latest.revision!==current.revision)throw Error('A newer human turn arrived; refresh the retained Temporal status');
       const completed=store.updateIntake(latest.id,latest.revision,{pending:false,ready:false,notes,
-        messages:[...latest.messages,...(!input.recorded?[{role:'user' as const,content:input.prompt}]:[]),{role:'assistant',content:message}],
+        messages:[...latest.messages,...(!input.recorded?[{role:'user' as const,content:input.prompt}]:[]),{role:'assistant',content:message,
+          ...(ownerPending!==undefined?{ownerPending}:{})}],
         native:{...latest.native!,input:{...input,recorded:true,completed:true},temporalControl:undefined}});
       return {message:'Answer retained.',revision:completed.revision,...(acknowledgement?{acknowledgement}:{})};
     }
@@ -444,10 +448,11 @@ async function call(name:string,args:any){
       if(intake.job||intake.jobs?.length||intake.native?.response)throw Error('Retained legacy work needs reconciliation before Temporal delegation');
       const result=args.result;
       if(result.action!=null||result.actions?.length)throw Error('An unassigned intake cannot apply execution controls');
-      const {message,notes,ready,brief,plan}=validatePlanningAnswer(intake,result);
+      const {message,notes,ready,brief,plan,ownerPending}=validatePlanningAnswer(intake,result);
       const discussionOnly=typeof result.discussionOnly==='boolean'?result.discussionOnly:intake.native?.discussionOnly;
       const settled=store.updateIntake(intake.id,intake.revision,{pending:false,ready,notes,brief,plan,lastError:undefined,retryAfter:undefined,
-        messages:[...intake.messages,...(!input.recorded?[{role:'user' as const,content:input.prompt}]:[]),{role:'assistant',content:message}],
+        messages:[...intake.messages,...(!input.recorded?[{role:'user' as const,content:input.prompt}]:[]),{role:'assistant',content:message,
+          ...(ownerPending!==undefined?{ownerPending}:{})}],
         native:{...intake.native!,discussionOnly,receipt:undefined,input:{...input,recorded:true,completed:true}}});
       if(!settled.ready||discussionOnly||settled.native?.codexGoalPaused){
         return {message:'Answer retained.',ready,delegated:false,revision:settled.revision};

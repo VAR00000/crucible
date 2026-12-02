@@ -507,15 +507,23 @@ export async function reconcileAmendedPublication(owner,review){
 function closeDeliveredTicket(review,commit,verdictDirectory,owner){
   if(!review.ticket||!review.temporalRoute?.state)return;
   let store;try{store=new FactoryStore(review.temporalRoute.state);}catch{return;}
-  // The Verifier's per-criterion result, in acceptance order, ticks the ticket's checklist; a pass without it met them all.
-  let met;try{const criteria=verdictDirectory&&roleResult(verdictDirectory).criteria;
-    if(Array.isArray(criteria)&&criteria.every(item=>typeof item?.met==='boolean'))met=criteria.map(item=>item.met);}catch{/* A pass is a pass. */}
+  // The exact verdict and retained scope decisions determine which original requirements were met.
+  let met;
+  try{
+    const verdict=verdictDirectory&&roleResult(verdictDirectory);
+    if(verdict?.pass===true&&namesCandidate(verdict.candidate,commit)&&
+      Array.isArray(verdict.criteria)&&verdict.criteria.every(item=>typeof item?.met==='boolean')){
+      met=verdict.criteria.map(item=>item.met);
+    }
+  }catch{/* No per-criterion results. */}
+  const decisions=readFindingsLedger({...review.ticket,state:review.temporalRoute.state}).decisions;
   // Over-budget tiers and flaky checks are warnings on the ticket, never a block.
   let notes=[];
   try{
     notes=deliveryCheckNotes(join(owner.directory,'..'),review.project,commit);
   }catch{/* Timing is advisory. */}
-  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,...(met?{met}:{}),...(notes.length?{notes}:{})})
+  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,met,decisions,
+    acceptance:review.team?.acceptance,...(notes.length?{notes}:{})})
     .catch(()=>{}).finally(()=>store.close());
 }
 
@@ -1217,7 +1225,7 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
 }
 
 export {acquireDispatchSlot,releaseDispatchSlot,bindSplitRemainder,prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview,readTicketDecisions,recordTicketDecision,revokeTicketDecision} from './triage-activities.mjs';
-import {updateFindingsLedger} from './ledger-store.mjs';
+import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
 
 export function retainIntakeIssue(issue, invocation, directory, outcome) {
   return retainIssue(issue, invocation, directory, outcome, { retainDigest: true });

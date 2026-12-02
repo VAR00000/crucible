@@ -4,13 +4,24 @@ import {mkdtempSync,mkdirSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {intakeProject,routeSuggestion} from '../src/intake-workflow.ts';
+import {intakeProject,openIntakeQuestion,routeSuggestion} from '../src/intake-workflow.ts';
 import {copilotIntakeCommand} from '../src/copilot.ts';
 import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
 import {validateIntakeReply} from '../src/planning.ts';
 import {FactoryStore} from '../src/store.ts';
 
 const user=(content:string)=>({role:'user' as const,content}),assistant=(content:string)=>({role:'assistant' as const,content});
+
+test('a delegated planning reply uses legacy question cues when ownerPending is absent',()=>{
+  const temporalAdmission={revision:0,namespace:'p',taskQueue:'q',fingerprint:'f',workflowId:'g',runId:'g'};
+  const question=(...messages:Parameters<typeof openIntakeQuestion>[0]['messages'])=>openIntakeQuestion({temporalAdmission,messages});
+  assert.equal(question(assistant('Nothing is pending in this conversation.')),undefined);
+  assert.equal(question(assistant('Which format?')), 'Which format?');
+  assert.equal(question(assistant('Open questions\nSelect a format.')), 'Open questions\nSelect a format.');
+  assert.equal(question({...assistant('Please select a format.'),ownerPending:true}), 'Please select a format.');
+  assert.equal(question({...assistant('Which format?'),ownerPending:false}),undefined);
+  assert.equal(question(assistant('Which format?'),user('JSON')),undefined);
+});
 
 test('the route suggestion is due once, on the first message of an undelegated request',()=>{
   const first={messages:[user('The month totals look wrong across years')]};
@@ -90,6 +101,15 @@ test('intake replies keep validated ticket text or an existing ticket reference'
   assert.deepEqual(validateIntakeReply({message:'m',notes:'n',ready:true,brief:{...brief,ticket:{ref:'#4'}}},false).brief?.ticket,{ref:'#4'});
   assert.throws(()=>validateIntakeReply({message:'m',notes:'n',ready:true,brief:{...brief,ticket:{title:''}}},false),/ticket/);
   assert.throws(()=>validateIntakeReply({message:'m',notes:'n',ready:true,brief,plan:[{key:'a',outcome:'o',acceptance:['a'],covers:[0],dependencies:[],ticket:{labels:'x'}}]},false),/ticket/);
+});
+
+test('both planning and active replies retain the explicit owner-pending signal',()=>{
+  for(const active of [false,true]){
+    const reply={message:'CSV is supported.',notes:'CSV',ready:false};
+    for (const ownerPending of [false,true])
+      assert.equal(Reflect.get(validateIntakeReply({...reply,ownerPending},active),'ownerPending'),ownerPending);
+    assert.equal(Reflect.get(validateIntakeReply(reply,active),'ownerPending'),undefined);
+  }
 });
 
 test('a bare go-ahead on a settled brief starts the work; anything more is a conversation',async()=>{
