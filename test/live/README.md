@@ -56,7 +56,7 @@ root model read for that exact session and requires a Luna/Low receipt. The
 probe sends no prompt and grants no new permission.
 
 Add `--factory-permissions` when qualifying the existing factory foreground profile. This explicitly retains its
-user-authorized `--yolo` launch setting ([architecture](../../windows-herdr-factory-architecture/ARCHITECTURE.md));
+user-authorized `--yolo` launch setting;
 organizational restrictions and explicit deny rules remain authoritative. A native-default approval wait does not
 establish that this accepted factory profile is blocked, and neither mode authorizes changing Codex permissions.
 The probe copies both legacy `config.json` and current `settings.json` when present, so native user restrictions and

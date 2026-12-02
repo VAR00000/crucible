@@ -37,10 +37,6 @@
 - Follow [live fixture instructions](test/live/README.md). Run only the smallest live scenario needed to close a specific evidence gap.
 - Stop only verified owned processes using process identity and containment. Preserve unrelated processes and services. On pause, verify owned test activity has stopped. Follow [cleanup instructions](docs/CLEANUP.md), including Windows Temp and Temp\\2, when cleaning scratch.
 
-## Reference
-
-- Read [architecture](windows-herdr-factory-architecture/ARCHITECTURE.md) and [decisions](windows-herdr-factory-architecture/DECISIONS.md) for relevant runtime changes. Use the [backend adapter specification](windows-herdr-factory-architecture/CLI-BACKEND-ADAPTER-SPEC.md) and its [Claude extension](windows-herdr-factory-architecture/CLAUDE-BACKEND-SPEC.md) where relevant.
-
 ## Writing agent instructions
 
 - Apply the bundled writing-for-agents skill when creating or editing AGENTS.md, role prompts, embedded provider prompts or skill adaptations.
