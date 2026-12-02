@@ -1,0 +1,92 @@
+# Setup reads this file. Answers files use these IDs as mapping keys.
+- id: Q1
+  ask: Where should I put the Crucible program files?
+  explain: Keeping the program files in their own folder makes updates easier.
+  default: detected
+  default_explain: Use the program folder shown below.
+  input: An absolute path. Use --use-existing to authorize a previously prepared checkout.
+  change: Install and link from the replacement checkout after draining work.
+- id: Q2
+  ask: Where should Crucible keep its runs and history?
+  explain: This folder holds the local database and the records needed to resume work.
+  default: detected
+  default_explain: Use the history folder shown below.
+  input: An absolute path.
+  change: Use a new state with --state after releasing projects from the old state.
+- id: Q3
+  ask: Should I start a local service that keeps jobs running, or connect to one you already have?
+  explain: Temporal remembers in-progress jobs so work can resume after a restart.
+  default: {mode: bundled, port: 7233, uiPort: 8233}
+  default_explain: Use the selected service and ports shown below. A fresh setup starts a local service in Docker.
+  input: 'bundled, or {mode: existing, address: host:port, namespace: default, ui: https://optional-ui.example}; bundled also accepts port and uiPort.'
+  change: Drain and stop first. Keep the previous endpoint and namespace available for retained work.
+- id: Q4
+  ask: Which signed-in agent tool and model should do most of the work?
+  explain: The effort setting controls how much time the model spends thinking through each request.
+  default: detected
+  default_explain: Keep the current signed-in tool, or pick one that is installed and signed in on this computer.
+  input: 'A signed-in tool name (codex, copilot or claude), or {cli: TOOL, model: MODEL, reasoning: EFFORT}.'
+  change: Edit default in global config.json before starting a new conversation.
+- id: Q5
+  ask: Which tool and model should handle {role}?
+  explain: Using a different model family to review a ruling gives it an independent second opinion.
+  default: {}
+  default_explain: Inherit the tool and model for this role unless you have already chosen an override.
+  input: 'inherit, or {cli: TOOL, model: MODEL, reasoning: EFFORT}.'
+  change: Edit roles in global config.json before a new conversation.
+- id: Q6
+  ask: May workers run without asking you to approve commands?
+  explain: Codex can ask first or run unattended with full access. Copilot and Claude workers run unattended with full access.
+  default: detected
+  default_explain: Ask first for a fresh Codex-only setup. Allow unattended work if any selected role requires it.
+  input: true for unattended workers or false for Codex-only ask-first workers.
+  change: Edit permissions.yolo in global config.json before a new launch.
+- id: Q7
+  ask: Should Crucible decide how much work to run at once?
+  explain: Automatic sizing lets Crucible use the available machine capacity.
+  default: auto
+  default_explain: Let Crucible size the work automatically on a fresh setup.
+  input: 'auto, or positive limits such as {maxParallelTickets: 2, maxAgentsPerTicket: 3, maxLocalJobs: 2}.'
+  change: Edit parallelism in the project configuration.
+- id: Q8
+  ask: How many independent reviewers should check a ticket on the first pass?
+  explain: More reviewers use more model time.
+  default: 1
+  default_explain: Start with one reviewer on a fresh setup.
+  input: 1, 2 or 3.
+  change: Edit review.firstPassVerifiers in the project configuration.
+- id: Q9
+  ask: Where should you be able to open the dashboard?
+  explain: Tailscale Serve can make the dashboard available on a private Tailscale network to approved logins or through a one-use owner link.
+  default: {port: 8240, open: false, access: local}
+  default_explain: A fresh setup uses this computer only and leaves the browser closed.
+  input: 'local, or {port: 8240, open: false, access: login or link, origin: https://desk.example.com, logins: [owner@example.com]}. Substitute your Tailscale Serve origin and login.'
+  change: Edit dashboard access in global config.json and update the Serve mapping when the port changes.
+- id: Q10
+  ask: May Crucible download a tool that helps agents find their way around the code?
+  explain: Codebase Memory builds a searchable index of project code.
+  default: false
+  default_explain: Leave indexing off on a fresh setup.
+  input: true to allow indexing and the download or false to leave it off.
+  change: Edit codebaseMemory in the project configuration.
+- id: Q11
+  ask: Should tickets stay on this computer or be managed as GitHub issues?
+  explain: A GitHub binding lets Crucible read, create, update and close issues in the repository you name.
+  default: null
+  default_explain: Keep new tickets local on a fresh setup.
+  input: local, or an existing GitHub repository as owner/name.
+  change: Edit tracker in the project configuration before new intake.
+- id: Q13
+  ask: Which repository should I prepare as your first project?
+  explain: Crucible detects familiar checks and commits its project setup files in the repository you choose.
+  default: null
+  default_explain: Skip project setup for now.
+  input: An absolute path to the authorized Git repository, or skip.
+  change: Run crucible init in another project when ready.
+- id: Q14
+  ask: Should I copy the Crucible operator skill into Claude Code?
+  explain: The skill gives your assistant instructions for starting, following and steering Crucible work.
+  default: false
+  default_explain: Leave the operator skill in the Crucible program folder.
+  input: true to copy to your Claude Code skills folder or false to leave it in the checkout.
+  change: Copy skills/crucible-superagent from the checkout when needed.

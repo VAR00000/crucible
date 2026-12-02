@@ -1,0 +1,157 @@
+# Install Crucible on native Windows
+
+## Agent runbook
+
+1. Find the latest tag on the repository's Tags page. In an interactive Windows terminal, substitute the human's chosen tag in the setup command. The public Git repository requires no credentials. From a prepared checkout, run `npm run setup`. Expect a prerequisites table and questions. On a failure, give the human the fix printed in the table and rerun after they apply it. Leave software installs, system settings and sign-ins to the human. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
+
+   ```powershell
+   npx "github:VAR00000/crucible#v1.1.0" setup
+   ```
+2. Read each question, its explanation and its current default aloud. Relay the human's answer. The installer reads [the question list](install-questions.yaml) and shows what forms each answer accepts. If the installer detects an existing installation, ask the human to choose an update or a separate installation. The latter prints a full path to its separate command. Ask before changing an existing configuration, starting first-project work or copying the operator skill.
+3. Expect the release, checkout, state, command and dashboard address at hand-over. Set `$CrucibleCommand`, `$CrucibleInstall` and `$CrucibleState` to the full paths printed by setup. Run `& $CrucibleCommand doctor --install $CrucibleInstall`. Expect exit 0 and PASS for required rows. Apply the printed fixes with the human and rerun. `doctor` reads the worker's ownership record and the dashboard's health endpoint. It verifies normalized Windows paths and reports the installed version, last worker exit, watcher registrations and detector health. Use `--fix` with permission to start a missing worker for a state that already has an intake route. Ask before `--deep`, which sends one small prompt per configured role.
+
+| Prerequisite | Check and fix |
+| --- | --- |
+| Windows 10 22H2 or newer | Run `winver`. Update Windows through the human's normal process. |
+| Node.js | Run `node --version` and compare with `engines.node` in [package.json](../package.json). Install a supported [Node.js version](https://nodejs.org/en/download) and reopen the terminal. |
+| Git for Windows and long paths | Run `git --version`. Follow setup's exact registry and Git commands after approval. Recheck in the project root for a scoped override. [Git for Windows](https://git-scm.com/download/win) |
+| Docker and Compose | Run `docker compose version` and `docker info`. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) and wait for its engine. Local Docker is optional when using an existing Temporal server. |
+| Herdr Core | Run `hc ls --json`. Start Herdr, install the Core if missing, or point `HERDR_CORE_PATH` to its executable. |
+| Agent tool | Use setup's native CLI and sign-in results. Run `codex login`, open `copilot.exe` and complete sign-in, or run `claude auth login` as applicable. A GitHub CLI login does not verify Copilot sign-in. |
+| GitHub tickets | Run `gh auth status --hostname github.com`. For GitHub issue binding, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login --hostname github.com`. |
+| TCP ports | Setup checks the chosen ports. The defaults are 7233 for Temporal, 8233 for its web UI and 8240 for the dashboard. Ask the owner of any competing listener to free its port or select different ports. |
+
+Use `setup --yes` for current defaults. To supply answers, create a YAML mapping keyed by question ID and run `setup --answers <file>`. Omitted answers use the displayed defaults. For example, on a machine with signed-in Codex:
+
+```yaml
+Q4: codex
+Q6: false
+Q8: 2
+Q10: false
+Q11: local
+```
+
+`--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
+
+## First request
+
+Ask for the target repository and permission to initialize it. Run from that repository. `init` checks the Git root, shared worktree identity and the package and CLI markers that identify other Crucible clones. A Crucible repository cannot be a target. If checks cannot be inferred, ask for exact commands and provide them with repeatable `--check "name=command arguments"`.
+
+```powershell
+$Project = (Get-Location).Path
+& $CrucibleCommand init $Project
+```
+
+Expect the config path, current delivery branch and detected checks. For a first example use a disposable Git repository the human authorizes, with a known passing test and one small change to request. Confirm that checks install their own dependencies, work without outside services, use `exclusive: true` if they own a port, and have realistic budgets. Check that secret files are git-ignored with `git check-ignore -v -- <path>`.
+
+To prepare a sample with an existing Git identity, run the following before `crucible init`. Expect one passing test and a clean Git branch. If a command fails, check Git identity, Node and the test output before continuing.
+
+```powershell
+$Sample = Join-Path ([IO.Path]::GetTempPath()) ('crucible-sample-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Sample | Out-Null
+Set-Location $Sample
+git init -b main
+Set-Content -Encoding ascii package.json '{"scripts":{"test":"node --test"}}'
+Set-Content -Encoding ascii greeting.cjs 'module.exports = () => "Hello";'
+Set-Content -Encoding ascii greeting.test.cjs 'require("node:test")("greeting", () => require("node:assert/strict").equal(require("./greeting.cjs")(), "Hello"));'
+npm.cmd test
+if ($LASTEXITCODE) { throw 'Fix the sample test before continuing.' }
+git add package.json greeting.cjs greeting.test.cjs
+git commit -m 'Create sample greeting'
+if ($LASTEXITCODE) { throw 'Set the sample repository Git identity and retry the commit.' }
+& $CrucibleCommand init $Sample
+```
+
+For the first delivery after the planning smoke turn, an example request is “Change the greeting to ‘Hello, Crucible!’ and update the test to check the exact new text. Keep the existing API. Start after I approve the plan.”
+
+Ask the human to approve a request. From the project root, run this planning-only smoke turn using the `suggest` intake workflow that `init` writes. Check the project's `crucible.json` before using it.
+
+```powershell
+$ProjectConfig = Join-Path (Get-Location).Path 'crucible.json'
+$RequestFile = [IO.Path]::GetTempFileName()
+[IO.File]::WriteAllText($RequestFile, 'Planning only. Describe the files in this repository. Wait for my approval before making changes.')
+$Reply = & $CrucibleCommand intake $ProjectConfig $RequestFile --json | ConvertFrom-Json
+$Reply.id
+$Reply.messages | Select-Object -Last 1
+$Reply.next
+```
+
+Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means a plan can be delegated, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. For a normal delivery request, write the approved change and its acceptance criteria in the request file. After the human approves any plan, pass the arguments shown in `next` to `& $CrucibleCommand`. Open `& $CrucibleCommand dashboard` and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human and submit their answer in **Needs you** and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
+
+## Update
+
+Use the full command, checkout and state paths recorded in the runbook. Set `$Release` to the published version tag you want to install.
+
+```powershell
+& $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState --list-states
+& $CrucibleCommand update $Release --install $CrucibleInstall --state $CrucibleState
+```
+
+List the states first. Drain their goals and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update fetches it, creates and reports each SQLite backup, runs activation and reports the installed release or rollback outcome. SQLite backups remain available afterward. Activation retains its recovery files if it cannot complete recovery and prints the manual worker start command when needed.
+
+To upgrade a checkout that predates `update`, run the new release's entry point with the same `update --install` and `--state` arguments. Update warns before handing over to the older activator and attempts to restore any stopped worker left behind after success or rollback. The recovery command uses a retained intake. If that intake's repository is gone, choose a retained admission or issued planning turn for the currently selected project.
+
+## Uninstall
+
+```powershell
+& $CrucibleCommand uninstall --install $CrucibleInstall --state $CrucibleState --stop-only
+```
+
+Drain goals and close the selected state's Herdr worker terminal. The example stops the dashboard recorded for that installation and keeps both commands. For removal, get approval and omit `--stop-only`. Uninstall removes command links owned by the selected checkout, keeps the checkout and asks before deleting eligible owned state and its contents. Temporal and its local credential stay in place because exclusive use cannot be verified.
+
+## Troubleshooting
+
+| Result | Next step |
+| --- | --- |
+| Docker engine unavailable | Open Docker Desktop and run `docker info`. Wait for engine details before setup. |
+| A port is occupied | Run `Get-NetTCPConnection -State Listen -LocalPort <port>`. Identify the owning PID before discussing shutdown. Choose another port for an independent install. |
+| CLI installed but sign-in failed | Use the provider's login command and rerun setup. Copilot also needs its installed SDK available for the metadata probe. |
+| Long paths disabled | Ask the human to run the registry fix elevated and the scoped Git fix as shown, then open a fresh terminal. |
+| Defender flags a dependency or slows repeated builds | Check the reported file and threat history. Ask the human to review a specific, verified path with their administrator before considering an exclusion. |
+| Dashboard opens read-only | Have the human run `& $CrucibleCommand dashboard` to open a fresh owner session. Open owner links privately. |
+
+## Appendix: manual installation
+
+1. Confirm with the human that the checkout and state are new. Read the repo's HTTPS clone URL from the public repository page and have the human choose the program folder. Check for an existing install before proceeding.
+
+   ```powershell
+   $ReleaseRepository = Read-Host 'Public repository HTTPS clone URL'
+   $CrucibleInstall = Join-Path $env:LOCALAPPDATA 'Programs\Crucible'
+   $CrucibleState = Join-Path $env:LOCALAPPDATA 'crucible'
+   $NpmPrefix = npm.cmd prefix --global
+   $Links = @('crucible.cmd', 'herdr-factory.cmd') | ForEach-Object { Join-Path $NpmPrefix $_ }
+   $Listeners = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+     Where-Object LocalPort -in 7233,8233,8240
+   if ((Test-Path $CrucibleInstall) -or (Test-Path $CrucibleState) -or
+       (Test-Path (Join-Path $env:LOCALAPPDATA 'herdr-factory')) -or
+       ($Links | Where-Object { Test-Path $_ }) -or $Listeners -or
+       (Get-Command crucible -ErrorAction SilentlyContinue)) {
+     throw 'Existing installation or listener. Ask the human to update it or choose a separate installation.'
+   }
+   git clone --branch main -- $ReleaseRepository $CrucibleInstall
+   if ($LASTEXITCODE) { throw 'Clone failed. Check the release URL and network.' }
+   Set-Location $CrucibleInstall
+   npm.cmd ci
+   if ($LASTEXITCODE) { throw 'Dependency install failed. Check Node and registry access.' }
+   npm.cmd run build
+   if ($LASTEXITCODE) { throw 'Build failed. Check the build output.' }
+   ```
+
+2. Use [the questions](install-questions.yaml) to collect the settings. Write a new `%LOCALAPPDATA%\crucible\config.json` with `version: 1`, the chosen `default`, any role overrides, `permissions.yolo` and the selected dashboard access. Keep secrets in local files. Review a diff and get approval before changing any existing configuration. For managed defaults, service ownership and recovery from an existing checkout, prefer `npm run setup -- --use-existing`.
+3. Before manually starting Temporal, inspect the configured ports and run `docker ps` to identify a live deployment. If one exists, stop and ask whether to connect to it or use separate ports. Leave its containers running. For a fresh bundled deployment, generate and retain the credential using [Temporal setup](REFERENCE.md#temporal-setup). For an existing server, set `HERDR_TEMPORAL_ADDRESS`, `HERDR_TEMPORAL_NAMESPACE` and optionally `HERDR_TEMPORAL_UI` in the launching environment using addresses supplied by its owner.
+4. With the verified free npm command paths from step 1, run `npm run link-cli`. Expect both names to resolve to this checkout. Set `$CrucibleCommand = Join-Path $NpmPrefix 'crucible.cmd'`. Run `& $CrucibleCommand dashboard --state $CrucibleState` after initializing the state, then run `& $CrucibleCommand doctor --install $CrucibleInstall` and resolve any required failure. If linking fails, check `$NpmPrefix` and the paths in `$Links` and preserve entries owned by other installations.
+5. Before manually migrating or activating, enumerate the states and make a consistent SQLite backup of each `factory.sqlite`. Drain goals and close Orchestrators. Repeat `--state` for custom legacy states when listing them.
+
+   ```powershell
+   $States = @(& $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState --list-states)
+   if ($LASTEXITCODE) { throw 'Resolve state discovery before continuing.' }
+   foreach ($State in $States) {
+     $Database = Join-Path $State 'factory.sqlite'
+     if (!(Test-Path -LiteralPath $Database)) { continue }
+     $Backup = Join-Path $State ('factory-before-' + [guid]::NewGuid().ToString('N') + '.sqlite')
+     node --input-type=module -e 'import {backup,DatabaseSync} from "node:sqlite"; const db = new DatabaseSync(process.argv[1], {readOnly:true}); try { await backup(db, process.argv[2]); } finally { db.close(); }' $Database $Backup
+     if ($LASTEXITCODE -or !(Test-Path -LiteralPath $Backup)) { throw "Backup failed for $State." }
+   }
+   ```
+
+   Follow [activation and migration](REFERENCE.md#activation-and-migration). For removal, get approval and run `node (Join-Path $CrucibleInstall 'scripts\crucible.mjs') uninstall --install $CrucibleInstall --state $CrucibleState`. Check both names in `$Links` again. Keep the Temporal deployment and its credential together.

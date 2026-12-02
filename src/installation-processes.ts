@@ -1,0 +1,237 @@
+import {spawnSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {pathKey, samePath} from './installation-profile.ts';
+import {processIdentity} from './process-identity.ts';
+
+export interface ProcessRow {
+  pid: number;
+  created: string;
+  commandLine: string | null;
+  executable?: string | null;
+  cwd?: string | null;
+}
+export interface InstallationProcess {
+  kind: 'worker' | 'dashboard' | 'orchestrator';
+  state: string;
+  pid: number;
+  identity: string;
+  name?: string;
+  workerArgs?: string[];
+  environment?: Record<string, string | null>;
+}
+
+export function workerRestartCommand(root: string, worker: InstallationProcess): string {
+  const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  return `node ${quote(join(root, 'src', 'cli.ts'))} run --intake ${quote(worker.workerArgs?.[1] || '<retained-intake>')} --state ${quote(worker.state)}`;
+}
+
+export function workerRestartFailure(root: string, worker: InstallationProcess, error: unknown): string {
+  return `Worker in ${worker.state} could not restart. ${error instanceof Error ? error.message : String(error)}\n` +
+    `To restart it manually, run:\n${workerRestartCommand(root, worker)}\n` +
+    'If the original project was released, use an intake with a retained admission or issued planning turn for the currently selected project.';
+}
+
+function readLauncher(file: string): string | undefined {
+  try { return readFileSync(file, 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+}
+
+const commandWords = (line: string) => Array.from(line.matchAll(/"([^"]*)"|([^\s"]+)/g), match => (match[1] ?? match[2])!);
+const launcherKind = (path: string) => /^(runner|foreground)-[a-f0-9-]{36}\.mjs$/i.exec(basename(path))?.[1];
+
+function readLaunch(file: string, read: typeof readLauncher) {
+  if (!isAbsolute(file) || !launcherKind(file)) return;
+  const source = read(file);
+  const line = /^\s*process\.argv=(\[.*\]);await import\(("(?:[^"\\]|\\.)*")\);\r?$/m.exec(source ?? '');
+  if (!line) return;
+  try {
+    const [, target, ...args] = JSON.parse(line[1]!);
+    if (typeof target !== 'string' || !isAbsolute(target) || !samePath(fileURLToPath(JSON.parse(line[2]!)), target) ||
+        !args.every((value: unknown) => typeof value === 'string')) return;
+    const serialized = /^const environment=(\{.*\});\r?$/m.exec(source!);
+    const environment: Record<string, string | null> | undefined = serialized ? JSON.parse(serialized[1]!) : undefined;
+    return {target, args, environment};
+  } catch { return; }
+}
+
+// Win32_Process exposes the image and command line. The current directory lives in the process parameters.
+const currentDirectoryReader = String.raw`
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CheckoutProcessDirectory {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr process);
+    [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, IntPtr length, out IntPtr read);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int infoClass, [Out] IntPtr[] info, int length, out int returned);
+
+    static byte[] Read(IntPtr process, long address, int length) {
+        var buffer = new byte[length];
+        IntPtr read;
+        return ReadProcessMemory(process, new IntPtr(address), buffer, new IntPtr(length), out read) && read.ToInt64() == length ? buffer : null;
+    }
+
+    static long Pointer(byte[] bytes, int offset, int width) {
+        return width == 8 ? BitConverter.ToInt64(bytes, offset) : BitConverter.ToUInt32(bytes, offset);
+    }
+
+    public static string Read(int pid) {
+        const int QueryInformationAndReadMemory = 0x0410;
+        var process = OpenProcess(QueryInformationAndReadMemory, false, pid);
+        if (process == IntPtr.Zero) return null;
+        try {
+            int returned, width = IntPtr.Size;
+            var basic = new IntPtr[6];
+            if (NtQueryInformationProcess(process, 0, basic, basic.Length * width, out returned) != 0) return null;
+            long peb = basic[1].ToInt64();
+            if (width == 8) {
+                var wow64 = new IntPtr[1];
+                if (NtQueryInformationProcess(process, 26, wow64, width, out returned) != 0) return null;
+                if (wow64[0] != IntPtr.Zero) { peb = wow64[0].ToInt64(); width = 4; }
+            }
+            // PEB.ProcessParameters and RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.DosPath.
+            var parameters = Read(process, peb + (width == 8 ? 0x20 : 0x10), width);
+            if (parameters == null) return null;
+            var directory = Read(process, Pointer(parameters, 0, width) + (width == 8 ? 0x38 : 0x24), width * 2);
+            if (directory == null) return null;
+            int length = BitConverter.ToUInt16(directory, 0);
+            if (length == 0 || length % 2 != 0 || length > BitConverter.ToUInt16(directory, 2)) return null;
+            var path = Read(process, Pointer(directory, width, width), length);
+            return path == null ? null : Encoding.Unicode.GetString(path);
+        } finally { CloseHandle(process); }
+    }
+}
+'@
+`;
+
+export function inspectWindowsProcesses(pid?: number, checkout = false): ProcessRow[] {
+  if (pid !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) throw Error('Invalid PID for process inspection.');
+  const filter = pid === undefined ? '' : ` -Filter 'ProcessId = ${pid}'`;
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    checkout ? currentDirectoryReader : '',
+    // The idle and system kernel processes have no user-mode working directory, image or command line.
+    `Get-CimInstance Win32_Process${filter} | ${checkout ?
+      'Where-Object { $_.ProcessId -notin @(0,4,$PID) }' : 'Where-Object CommandLine'} | ForEach-Object {`,
+    '  $row = @{pid=$_.ProcessId; created=\'\'; commandLine=$_.CommandLine}',
+    '  if ($_.CreationDate) { $row.created=$_.CreationDate.ToUniversalTime().Ticks.ToString() }',
+    checkout ? '  $row.executable=$_.ExecutablePath; $row.cwd=[CheckoutProcessDirectory]::Read($_.ProcessId)' : '',
+    '  [pscustomobject]$row',
+    '} | ConvertTo-Json -Compress',
+  ].join('\n');
+  const system = process.arch === 'ia32' && process.env.PROCESSOR_ARCHITEW6432 ? 'Sysnative' : 'System32';
+  const powershell = join(process.env.SystemRoot!, system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
+    {timeout: 15_000, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
+  if (result.status !== 0) throw Error('Could not inspect running Windows processes. Verify access before changing the checkout.');
+  const output = result.stdout.trim();
+  return output ? [JSON.parse(output)].flat() : [];
+}
+
+export function checkoutProcesses(root: string, rows: ProcessRow[]) {
+  const checkout = pathKey(root);
+  const usesCheckout = (path: string) => {
+    const part = relative(checkout, pathKey(path));
+    return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep));
+  };
+  const scriptImports = new Map<string, string[] | null>();
+  const resolveReference = (word: string, cwd: string) => {
+    if (/^file:/i.test(word)) {
+      try { return fileURLToPath(word); } catch { return; }
+    }
+    if (/^\\\\\?\\UNC\\/i.test(word)) word = '\\\\' + word.slice(8);
+    else word = word.replace(/^\\\\\?\\/, '');
+    if (isAbsolute(word)) return resolve(cwd, word);
+    if (!/[:*?"'<>|]/.test(word) && /[\\/]/.test(word)) return resolve(cwd, word);
+  };
+  const inspectScript = (file: string, visited: Set<string>): boolean => {
+    if (!/\.(?:[cm]?[jt]sx?)$/i.test(file)) return false;
+    const key = pathKey(file);
+    if (visited.has(key)) return false;
+    visited.add(key);
+    if (!scriptImports.has(key)) {
+      try {
+        const source = readFileSync(file, 'utf8');
+        const imports = [];
+        for (const [, literal] of source.matchAll(/\b(?:import\s*(?:\(\s*(?:new\s+URL\(\s*)?)?|from\s+|require\s*\(\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g)) {
+          const value = literal![0] === '"' ? JSON.parse(literal!) : literal!.slice(1, -1).replaceAll('\\\\', '\\');
+          if (!/^(?:file:|[a-z]:[\\/]|\\\\|\.\.?[\\/])/i.test(value)) continue;
+          const path = resolveReference(value, dirname(file));
+          if (path) imports.push(path);
+        }
+        scriptImports.set(key, imports);
+      } catch { scriptImports.set(key, null); }
+    }
+    const imports = scriptImports.get(key);
+    return !imports || imports.some(path => usesCheckout(path) || inspectScript(path, visited));
+  };
+  return rows.filter(row => {
+    if (row.pid === process.pid) return false;
+    const {commandLine, executable, cwd} = row;
+    if (!commandLine || !executable || !cwd || !isAbsolute(executable) || !isAbsolute(cwd)) return true;
+    if ([executable, cwd].some(path => usesCheckout(resolveReference(path, cwd)!))) return true;
+    const visited = new Set<string>();
+    return Array.from(commandLine.matchAll(/"([^"]*)"|'([^']*)'|[^\s"'<>|]+/g), match => match[1] ?? match[2] ?? match[0])
+      .some(word => {
+        const equal = word.indexOf('=');
+        const references = equal < 0 ? [word] : [word, word.slice(equal + 1)];
+        for (const match of word.matchAll(/'([^']+)'|(?:^|[\s(=])((?:file:\/|[a-z]:[\\/]|\\\\)[^\s()"';<>|]+)/gi))
+          references.push((match[1] ?? match[2])!);
+        return references.some(value => {
+          const path = resolveReference(value, cwd);
+          return !!path && (usesCheckout(path) || inspectScript(path, visited));
+        });
+      });
+  });
+}
+
+export function installationProcesses(root: string, rows: ProcessRow[], {defaultState, identity = processIdentity, read = readLauncher}:
+  {defaultState: string; identity?: typeof processIdentity; read?: typeof readLauncher}): InstallationProcess[] {
+  const matches: InstallationProcess[] = [];
+  const matchesEntry = (path: string, name: string) =>
+    samePath(path, join(root, 'src', name + '.ts')) || samePath(path, join(root, 'dist', 'src', name + '.js'));
+  const commandShims = ['crucible.mjs', 'herdr-factory.mjs'].map(name => join(root, 'scripts', name));
+  const worker = join(root, 'experiments', 'temporal', 'run-worker.mjs');
+  for (const row of rows) {
+    const words = commandWords(row.commandLine ?? '');
+    if (!['node.exe', 'node'].includes(basename(words.shift() ?? '').toLowerCase())) continue;
+    while (['--no-warnings', '--disable-warning=ExperimentalWarning'].includes(words[0]!)) words.shift();
+    const entry = words.shift();
+    if (!entry || !isAbsolute(entry)) continue;
+    const launcher = launcherKind(entry);
+    const launch = launcher ? readLaunch(entry, read) : undefined;
+    if (launcher && !launch) continue;
+    const path = launch?.target ?? entry, args: string[] = launch?.args ?? words;
+    const launcherState = launch ? dirname(entry) : undefined;
+    const stateFlag = args.includes('--state') ? args[args.indexOf('--state') + 1] : undefined;
+    let match: Omit<InstallationProcess, 'pid' | 'identity'> | undefined;
+    if (samePath(path, worker) && isAbsolute(args[0] ?? '') && (!launcherState || samePath(args[0]!, launcherState))) {
+      match = {kind: 'worker', state: args[0]!, workerArgs: args, environment: launch?.environment};
+    } else if (matchesEntry(path, 'dashboard') && !args.includes('--fixture')) {
+      match = {kind: 'dashboard', state: stateFlag ?? defaultState};
+    } else if (matchesEntry(path, 'native-frontend-worker') && isAbsolute(args[0] ?? '') && basename(dirname(args[0]!)) === 'native') {
+      match = {kind: 'orchestrator', state: dirname(dirname(args[0]!)), name: 'Orchestrator frontend'};
+    } else if (matchesEntry(path, 'cli') || matchesEntry(path, 'herdr-factory-alias') || commandShims.some(shim => samePath(path, shim))) {
+      const stateIndex = args.indexOf('--state');
+      const command = args.filter((arg, index) => !['--plain', '--native', '--yolo', '--no-yolo'].includes(arg) &&
+        (stateIndex < 0 || (index !== stateIndex && index !== stateIndex + 1)));
+      if (!command.length || command[0] === 'chat' || launcher === 'foreground') {
+        let name = 'Orchestrator';
+        if (command[1] === '--internal-foreground') {
+          try { name = JSON.parse(command[2]!).name ?? name; } catch { /* The Node PID still identifies the session. */ }
+        }
+        match = {kind: 'orchestrator', state: stateFlag ?? launcherState ?? defaultState, name};
+      }
+    }
+    if (!match || !/^\d+$/.test(row.created ?? '')) continue;
+    const actual = identity(row.pid);
+    // CIM rounds creation time to microseconds. Stop uses the full process identity.
+    if (actual && BigInt(actual) / 10n === BigInt(row.created) / 10n) matches.push({...match, pid: row.pid, identity: actual});
+  }
+  return matches;
+}

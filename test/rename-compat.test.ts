@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
 import {repositoryProjectFile} from '../src/backend-config.ts';
 import {projectFileName} from '../src/project.ts';
-import {ACCEPTANCE_END,ACCEPTANCE_START,acceptanceBlock,tickAcceptance} from '../src/tracker.ts';
+import {ACCEPTANCE_START,acceptanceBlock,acceptanceHash,acceptanceSection,tickAcceptance} from '../src/tracker.ts';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 
@@ -59,13 +59,15 @@ test('the global config is read from the old home until it moves',t=>{
  assert.deepEqual(config.permissions.yolo,{value:false,from:'global'});
 });
 
-test('acceptance checklists are found under the new and the old marker',()=>{
+test('old acceptance markers remain readable and updates require the original section hash',()=>{
  const items=[{text:'a',met:true},{text:'b',met:false}];
  assert.equal(ACCEPTANCE_START,'<!-- crucible:acceptance -->');
- const fresh=`Intro\n${ACCEPTANCE_START}\n## Acceptance\n- [ ] a\n- [ ] b\n${ACCEPTANCE_END}\nFooter`;
- assert.equal(tickAcceptance(fresh,items),`Intro\n${ACCEPTANCE_START}\n## Acceptance\n- [x] a\n- [ ] b\n${ACCEPTANCE_END}\nFooter`);
+ const section=acceptanceSection(['a','b']);
+ const fresh=`Intro\n${section}\n\n## Delivery\nFooter`;
+ assert.equal(tickAcceptance(fresh,items,acceptanceHash(section)),fresh.replace('- [ ] a','- [x] a'));
+ assert.equal(tickAcceptance(fresh,items),undefined);
  const old='Intro\n<!-- herdr-factory:acceptance -->\n## Acceptance\n- [ ] a\n- [x] b\n<!-- /herdr-factory:acceptance -->\nFooter';
- assert.equal(tickAcceptance(old,items),'Intro\n<!-- herdr-factory:acceptance -->\n## Acceptance\n- [x] a\n- [ ] b\n<!-- /herdr-factory:acceptance -->\nFooter');
+ assert.equal(tickAcceptance(old,items),undefined);
  assert.ok(acceptanceBlock(old));
  assert.equal(tickAcceptance('no checklist here',items),undefined);
  assert.equal(tickAcceptance('<!-- herdr-factory:acceptance -->\n- [ ] a\n<!-- /crucible:acceptance -->',items),undefined,'markers do not pair across names');

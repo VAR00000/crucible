@@ -11,12 +11,13 @@ import { codeIdentity } from '../../src/dashboard-launch.ts';
 import { nativeLaunchEnvironment } from '../../src/native-launch-environment.ts';
 
 if (process.platform !== 'win32') throw new Error('Factory worker ownership requires native Windows');
-const [state, intake, selectedAddress, selectedNamespace] = process.argv.slice(2);
+const [state, intake, selectedAddress, selectedNamespace, mode] = process.argv.slice(2);
 if (!state || intake===undefined || (!intake && (!selectedAddress || !selectedNamespace)))
   throw new Error('Temporal worker needs the Factory state directory and an intake or explicit runtime');
 const address = selectedAddress ?? process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
 const namespace = selectedNamespace ?? process.env.HERDR_TEMPORAL_NAMESPACE ?? 'default';
 process.env.HERDR_TEMPORAL_ADDRESS=address;
+process.env.HERDR_TEMPORAL_NAMESPACE=namespace;
 // Activities rebind captured role invocations to this state's current startup backend selection.
 process.env.HERDR_TEMPORAL_FACTORY_STATE=state;
 const controller = new AbortController();
@@ -56,9 +57,11 @@ try {
   log('start',{pid:process.pid,identity:owner.identity,protocol:owner.protocol,build:codeIdentity()});
   if (activationInProgress()) throw Error('Factory activation is in progress');
   // The dashboard starts with the worker when nothing serves this state yet.
-  import('../../src/dashboard-launch.ts').then(launch => launch.announceDashboard(state)).catch(() => {});
+  const superviseDashboard = mode !== '--diagnostic-start';
+  if (superviseDashboard)
+    import('../../src/dashboard-launch.ts').then(launch => launch.announceDashboard(state)).catch(() => {});
   const { runTemporalWorker } = await import('./worker-host.mjs');
-  await runTemporalWorker({ ...binding, store, state,
+  await runTemporalWorker({ ...binding, store, state, superviseDashboard,
     signal: controller.signal, onReady: binding => {releaseStartup();console.log(JSON.stringify(binding));} });
 } catch (error) {
   reason ??= activationInProgress() ? 'activation' : 'crash';

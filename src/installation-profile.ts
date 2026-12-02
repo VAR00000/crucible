@@ -1,0 +1,142 @@
+import {createHash} from 'node:crypto';
+import {existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync} from 'node:fs';
+import {isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import type {BackendBinding, BACKEND_ROLES} from './backend-config.ts';
+import type {Parallelism} from './project.ts';
+import type {TrackerConfig} from './tracker.ts';
+
+export const distributionRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
+export const installationFile = (root: string) => join(root, '.factory', 'installation.json');
+const registeredStates = (root: string) => join(root, '.factory', 'installation-states');
+const installationIndex = (app: string) => join(app, 'CrucibleInstallations');
+
+export interface TemporalSettings {
+  mode: 'bundled' | 'existing';
+  address: string;
+  namespace: string;
+  ui?: string;
+  port?: number;
+  uiPort?: number;
+}
+
+export interface DashboardSettings {
+  port: number;
+  open: boolean;
+  access: 'local' | 'login' | 'link';
+  origin?: string;
+  logins?: string[];
+}
+
+export interface InstallAnswers {
+  Q1: string;
+  Q2: string;
+  Q3: TemporalSettings;
+  Q4: BackendBinding;
+  Q5: Partial<Record<typeof BACKEND_ROLES[number], Partial<BackendBinding>>>;
+  Q6: boolean;
+  Q7: Parallelism;
+  Q8: number;
+  Q9: DashboardSettings;
+  Q10: boolean;
+  Q11: string | null;
+  Q13: string | null;
+  Q14: boolean;
+}
+
+export interface ProjectDefaults {
+  parallelism: Parallelism;
+  review: {firstPassVerifiers: number};
+  codebaseMemory: boolean;
+  tracker: TrackerConfig;
+}
+
+export interface Installation {
+  version: 1;
+  root: string;
+  state: string;
+  config: string;
+  prefix: string;
+  answers: InstallAnswers;
+  ownsState?: boolean;
+  temporalProject?: string;
+  temporalStarted?: boolean;
+  dashboardInstance?: string;
+}
+
+/** Resolve the nearest existing parent too, so junction aliases compare before a destination exists. */
+export function canonicalPath(path: string): string {
+  const absolute = resolve(path);
+  let parent = absolute;
+  for (;;) {
+    try { return resolve(realpathSync.native(parent), relative(parent, absolute)); }
+    catch {
+      const next = resolve(parent, '..');
+      if (next === parent) return absolute;
+      parent = next;
+    }
+  }
+}
+
+export const pathKey = (path: string) => process.platform === 'win32' ? canonicalPath(path).toLowerCase() : canonicalPath(path);
+export const samePath = (a: string, b: string) => pathKey(a) === pathKey(b);
+export const inside = (parent: string, child: string) => {
+  const part = relative(pathKey(parent), pathKey(child));
+  return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep));
+};
+
+function register(directory: string, path: string): void {
+  const file = join(directory, createHash('sha256').update(pathKey(path)).digest('hex') + '.json');
+  if (existsSync(file)) return;
+  mkdirSync(directory, {recursive: true});
+  try { writeFileSync(file, JSON.stringify(canonicalPath(path)) + '\n', {flag: 'wx', mode: 0o600}); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+}
+
+function registered(directory: string): string[] {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory).filter(name => /^[a-f\d]{64}\.json$/.test(name)).map(name => {
+    const path = JSON.parse(readFileSync(join(directory, name), 'utf8'));
+    if (typeof path !== 'string' || !isAbsolute(path)) throw Error('A registered installation path is invalid. Review ' + directory + '.');
+    return path;
+  });
+}
+
+export const registerInstallation = (app: string, root: string) => register(installationIndex(app), root);
+export const knownInstallations = (app: string) => registered(installationIndex(app)).flatMap(root => readInstallation(root) ?? []);
+export const knownInstallationStates = (root: string) => registered(registeredStates(root));
+export function registerInstallationState(profile: Installation, state: string): void {
+  if (!samePath(profile.state, state)) register(registeredStates(profile.root), state);
+}
+
+export const temporalAddressKey = (address: string) =>
+  address.toLowerCase().replace(/^(?:localhost|\[::1\]):/, '127.0.0.1:');
+
+export function readInstallation(root: string): Installation | undefined {
+  const file = installationFile(root);
+  let value: Installation & {release?:string};
+  try { value = JSON.parse(readFileSync(file, 'utf8')); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw Error(`Cannot read ${file}. Restore the installation record before continuing.`);
+  }
+  if (value?.version !== 1 || typeof value.root !== 'string' || !samePath(root, value.root) ||
+      ![value.state, value.config, value.prefix].every(path => typeof path === 'string' && isAbsolute(path)) ||
+      !value.answers?.Q3?.address || !value.answers?.Q9?.port)
+    throw Error(`Invalid installation record at ${file}. Restore it before continuing.`);
+  // Profiles written by the previous installer can carry a redundant release commit.
+  delete value.release;
+  return value;
+}
+
+export function installationEnvironment(profile: Installation, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const temporal = profile.answers.Q3;
+  return {...env, CRUCIBLE_DEFAULT_STATE: profile.state,
+    CRUCIBLE_CONFIG: profile.config, CRUCIBLE_DASHBOARD_PORT: String(profile.answers.Q9.port), CRUCIBLE_DASHBOARD_STATE: profile.state,
+    HERDR_TEMPORAL_ADDRESS: temporal.address, HERDR_TEMPORAL_NAMESPACE: temporal.namespace,
+    HERDR_TEMPORAL_UI: temporal.ui ?? 'http://127.0.0.1:8233'};
+}
+
+export function applyInstallationEnvironment(profile: Installation): void {
+  Object.assign(process.env, installationEnvironment(profile));
+}

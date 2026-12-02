@@ -26,6 +26,18 @@ function goal(id:string,project:string,extra:Partial<GoalFacts>={}):GoalFacts {
 function snapshot(goals:GoalFacts[],health=up) {
   return watchObservation(dashboardView(goals.map(item=>goalView(item)),{at:now(),state:'fixture',build:'test',temporalUi:'http://example.test',health,projects:[]}));
 }
+
+test('legacy finished goals emit goal-ended without a needs-owner event for their last reply',()=>{
+  const observation=snapshot(['COMPLETED','CANCELLED','TERMINATED','TIMED_OUT','blocked','final review'].map(id=>
+    goal(id,'p',{status:id==='blocked'||id==='final review'?'COMPLETED':id,closedAt:now(),turns:[{end:now()}],
+      lastSpeaker:'assistant',lastReply:'Which format?',openPlanningQuestion:'Which format?',
+      ...(id==='blocked'?{outcomes:[{...goal(id,'p').outcomes[0]!,receipt:{status:'Blocked'}}]}:{}),
+      ...(id==='final review'?{aggregatePassed:false}:{})})));
+  assert.deepEqual(observation.candidates.map(item=>[item.event.kind,item.event.state]).sort(),[
+    ['goal-ended','delivered'],['goal-ended','cancelled'],['goal-ended','terminated'],['goal-ended','timed-out'],
+    ['goal-ended','blocked'],['goal-ended','blocked'],
+  ].sort());
+});
 function state(t:TestContext,hooks=false) {
   // Hook tests control ACLs under the checkout. The harness temp tree may have foreign owners.
   const prefix=hooks&&process.platform==='win32' ? fileURLToPath(new URL('../.crucible-watch-',import.meta.url)) : join(tmpdir(),'crucible-watch-');
@@ -195,11 +207,11 @@ test('restart reconciles known endings and expired history before emitting idle'
   queue.close();
   queue=new WatchQueue(directory);
   try {
-    const expired={...goal('expired','p',{status:undefined,unavailable:true}),historyMissing:true};
-    queue.observe(snapshot([expired],{...up,temporal:'down'}));
+    const unreadable=goal('expired','p',{status:undefined,unavailable:true});
+    queue.observe(snapshot([unreadable],{...up,temporal:'down'}));
     assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'banner');
     assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
-    const current=snapshot([expired,goal('completed','q',{status:'CANCELLED',closedAt:now()})]);
+    const current=snapshot([{...unreadable,historyMissing:true},goal('completed','q',{status:'CANCELLED',closedAt:now()})]);
     queue.observe(current);
     queue.observe(current);
     const events=[];

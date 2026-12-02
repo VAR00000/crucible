@@ -106,11 +106,11 @@ A check that ran and failed after a passed review can run once more on the same 
 
 File intake can read GitHub issue URLs through `gh`. The plan can bind an outcome to an existing issue or create a ticket through the configured tracker. Tracker failures are reported with the binding. Local delivery can continue.
 
-On delivery, Crucible tries to comment and close the bound issue or work item. It tries to update a managed acceptance checklist on a ticket it created. A pre-existing issue or a missing managed checklist gets the acceptance result in the comment. Blocked and Cancelled outcomes are commented and left open. See [intake methods](SKILL-WORKFLOW.md#intake-one-suggested-route-then-a-ticket).
+On delivery, Crucible comments and tries to close the bound issue or work item. It ticks verified checkboxes when a GitHub issue's acceptance list matches the recorded plan in order. Changed or dropped criteria stay unchecked and the delivery comment gives the reason. If the checklist cannot be matched, the comment lists the acceptance results. Blocked and Cancelled outcomes are commented and left open. See [intake methods](SKILL-WORKFLOW.md#intake-one-suggested-route-then-a-ticket).
 
 ## Commands
 
-See the [usage list](../README.md#operating-crucible). The source entry point is available through `npm run factory --` followed by a command. Run `crucible` with no arguments in the target repository for interactive chat.
+Run `crucible --help` for the complete syntax. The source entry point is available through `npm run factory --` followed by a command. Run `crucible` with no arguments in the target repository for interactive chat.
 
 | Command | Details |
 | --- | --- |
@@ -119,18 +119,27 @@ See the [usage list](../README.md#operating-crucible). The source entry point is
 | `delegate` | Give it the ready intake ID and its reviewed planning revision. |
 | `submit` | Give it a JSON brief with an `outcome` string and an `acceptance` array of observable criteria. Temporal submission rejects legacy job dependencies. |
 | `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. |
+| `status` | Read the active release and the list of goals. |
 | `status --intake <intake-id> [outcome]` | Inspect a retained goal or one outcome. |
+| `--version` or `version` | Print the active release and commit. |
+| `discard <intake-id>` | Close an unanswered plan or a settled conversation before delivery starts. |
+| `dismiss <intake-id>` | Remove finished work from Needs you while retaining its history. |
 | `run --intake <intake-id>` | Restore the worker for the retained admission or issued planning turn. |
 | `pause` or `resume` with `--intake <intake-id> <control-revision> <request-id> [outcome]` | Control the whole goal or the named outcome. Use the current control revision and a stable request ID. |
 | `cancel --intake <intake-id> [outcome]` | Withdraw a goal or named outcome. |
 | `recheck --intake <intake-id> <outcome>` | Re-run the required checks for a reviewed candidate waiting for a Re-check in the same goal. |
 | `amend --intake <intake-id> <control-revision> <request-id> <message.txt> [outcome]` | Apply revised instructions at the current control revision. |
+| `conversation [intake-id]` and `config [project.json]` | Read retained conversations or effective configuration. |
+| `dashboard`, `open <intake-id>`, and `project archive\|unarchive <project-id>` | Open the dashboard, open worker views in Herdr, or hide and restore idle projects. |
+| `cleanup [project.json]` and `release [project.json]` | Reclaim eligible worktrees or release a repository's state binding. |
+| `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
+| `setup`, `doctor`, `update`, `uninstall` | Install, diagnose, upgrade and remove command links. Follow the [installation runbook](INSTALL.md). |
+
+`status`, `version`, `config`, `conversation`, `doctor` without `--fix`, and the watcher commands leave the worker, dashboard and Temporal lifecycle alone. The watcher commands use their own durable queue.
 
 A ticket that has exhausted its repair allowance waits in its goal. Its dependents stay queued. Use Re-check when review passed and the required checks failed, or use `amend` to apply an owner ruling and run another round. Use `cancel --intake <intake-id>` to withdraw the goal.
 
 If the Orchestrator left planning questions open when delivery began, answer with `crucible intake <project.json> <answers.txt> <intake-id>` or from Needs you. The reply names a linked intake that carries the planning conversation and handles the remaining scope. Use its ID for subsequent replies.
-| `dashboard --origin <origin>` and `dashboard --revoke` | Print a link for a configured external origin or revoke browser sessions for this state. |
-| `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
 
 Closing a terminal leaves durable work in its existing state. Confirm a pause before touching an owned worktree. `release` frees a repository for another state. It refuses if unfinished work or another owner's binding prevents release.
 
@@ -211,7 +220,11 @@ Manually resetting a goal workflow in Temporal is unsupported because slot grant
 
 `npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Drain goals and close Orchestrators first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. `--force` leaves busy workers and open Orchestrators running. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
 
-On the first upgrade from a release without worker supervision, a failed build can restore the old dashboard while leaving its worker down. To restart it, choose a retained intake whose repository still exists and run `crucible run --intake <id> --state "<directory>"`.
+Activation restarts the idle workers it stopped and starts the default dashboard. Rollback restores the previous checkout, dependencies and build, then attempts to restart the stopped workers and dashboards. If a restart fails, use the printed recovery command. Use [`crucible update`](INSTALL.md#update) for backups and restart handling when the previous release runs the activator.
+
+Direct activation from an older release stops idle workers and restarts only the default dashboard. After the upgrade, start each custom-state dashboard by hand with `crucible dashboard --state <directory>`. A failed build on the oldest predecessor can leave idle workers stopped. Use `crucible run --intake <intake-id>` to restore a worker for a retained intake.
+
+The installation state records releases in `releases.json` after activation, with a UTC date identifier such as `2026.12.01` or `2026.12.01.2`, the full commit, activation time, previous identifier and recent changes.
 
 An interactive start can move the old state home when it is idle. The migration leaves a junction to preserve paths. `npm run migrate-state` performs the migration on demand. `npm run link-cli` replaces the old same-checkout link and verifies the current command and its deprecated alias. Keep the junction. See [cleanup](CLEANUP.md).
 
@@ -219,7 +232,7 @@ An interactive start can move the old state home when it is idle. The migration 
 | --- | --- |
 | `npm run update` | npm dependencies, Temporal images and services, Codebase Memory and the Temporal CLI for local tests. |
 | `npm run update -- temporal-cli` | Only the Temporal CLI fixture under `.factory/temporal-tools/cli`. |
-| `npm run update:skills` | The pinned upstream skill copy. Review the changes alongside the pinned role adaptations. |
+| `npm run update:skills` | Refresh the pinned upstream skills in a development checkout. Review the changes alongside the pinned role adaptations. |
 
 ## Local verification
 

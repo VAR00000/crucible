@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync,writeFileSync } from 'node:fs';
+import { existsSync,mkdirSync, readFileSync,writeFileSync } from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,8 @@ import { prepareProject, repositoryOrchestrator, repositoryState, rememberState 
 import {watchWorker} from './worker-watch.ts';
 import {openWorkerView} from './herdr-view.ts';
 import {failedTurn,intakeReplyText,writeIntakeReply} from './intake-output.ts';
-import {openIntakeQuestion} from './intake-workflow.ts';
+import {openIntakeQuestion,retireIntake} from './intake-workflow.ts';
+import {activeRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
 import {nativeChat} from './native-frontend.ts';
 import {nativeChildEnvironment} from './native-launch-environment.ts';
 import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendBinding,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './backend-config.ts';
@@ -26,42 +27,109 @@ import {factoryHome,stateOverride} from './state-home.ts';
 import {startupStateHome} from './state-migration.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {assertRecoveredWorker,lockOrchestratorStartup,matchingOrchestrator,openOrchestrator,startupWorkerPath,validateOrchestratorLaunch,type OrchestratorLaunch} from './orchestrator-startup.ts';
+import {applyInstallationEnvironment, distributionRoot, readInstallation, registerInstallationState,
+  type Installation} from './installation-profile.ts';
+
+import {isWatchCommand,watchCommand} from './watch-cli.ts';
 
 const originalArgs = process.argv.slice(2);
-if(originalArgs[0]==='watch'){
-  try {
-    const {isWatchCommand,watchCommand}=await import('./watch-cli.ts');
-    if(isWatchCommand(originalArgs[1])||!originalArgs[1]||originalArgs[1]==='--help'){
-      process.exit((await watchCommand(originalArgs.slice(1)))??0);
-    }
-  }catch(error){console.error(String(error));process.exit(1);}
+const usage = [
+  'Usage: crucible [command] [--state <directory>]',
+  'crucible --help',
+  'crucible chat [project.json] [intake-id] [--plain | --native] [--yolo | --no-yolo]',
+  'crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yolo | --no-yolo]',
+  'crucible intake <project.json> <message.txt> [intake-id] [--json]',
+  'crucible send <intake-id> <session-id> <request-uuid> <message.txt>',
+  'crucible conversation [intake-id]',
+  'crucible delegate <intake-id> <revision>',
+  'crucible submit <project.json> <brief.json>',
+  'crucible status [--intake <intake-id> [outcome]]',
+  'crucible version | crucible --version',
+  'crucible discard <intake-id>',
+  'crucible dismiss <intake-id>',
+  'crucible dashboard [--no-open | --origin <origin> | --revoke]',
+  'crucible project archive|unarchive <project-id>',
+  'crucible open <intake-id>',
+  'crucible config [project.json]',
+  'crucible cleanup [project.json]',
+  'crucible release [project.json]',
+  'crucible promote-lesson [project.json] <line-or-text>',
+  'crucible run --intake <intake-id>',
+  'crucible pause --intake <intake-id> <revision> <request-id> [outcome]',
+  'crucible resume --intake <intake-id> <revision> <request-id> [outcome]',
+  'crucible cancel --intake <intake-id> [outcome]',
+  'crucible amend --intake <intake-id> <revision> <request-id> <message.txt> [outcome]',
+  'crucible recheck --intake <intake-id> <outcome>',
+  'crucible watch <job-id> [--once]',
+  'crucible watch register --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>]',
+  'crucible watch list [--name <name> --progress]',
+  'crucible watch unregister --name <name>',
+  'crucible watch wait --name <name> [--timeout <seconds>] [--no-detector-check]',
+  'crucible watch ack --name <name> <event-id-or-hold>',
+  'crucible setup [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
+  'crucible doctor [--install <checkout>] [--deep] [--fix]',
+  'crucible update [release] [--install <checkout>] [--state <directory>]... [--list-states]',
+  'crucible uninstall [--install <checkout>] [--state <directory>]... [--stop-only]',
+].join('\n');
+if(originalArgs.length===1&&['--help','-h','help'].includes(originalArgs[0]!)){
+  console.log(usage);
+  process.exit(0);
 }
-const {args,plain,nativeRequested,yolo}=launchOptions(originalArgs);
+const installerCommand = ['setup','doctor','update','uninstall'].includes(originalArgs[0]??'');
+const watcherCommand = originalArgs[0]==='watch'&&
+  (isWatchCommand(originalArgs[1])||!originalArgs[1]||originalArgs[1]==='--help');
+const ownArguments=installerCommand||watcherCommand;
+const {args,plain,nativeRequested,yolo} = ownArguments
+  ? {args:[...originalArgs],plain:false,nativeRequested:false,yolo:false}
+  : launchOptions(originalArgs);
+const stateOption = ownArguments ? -1 : args.indexOf('--state');
+if(stateOption>=0 && (!args[stateOption+1] || args[stateOption+1]!.startsWith('--') || args.lastIndexOf('--state')!==stateOption)){
+  console.error('--state requires a directory and may be specified once');
+  process.exit(1);
+}
+const explicitState = stateOption >= 0 ? args.splice(stateOption, 2)[1]! : stateOverride();
+const startupCommand = args[0]??'chat';
+const readOnly = ['status','version','--version','config','conversation','watch'].includes(startupCommand)
+  || (startupCommand==='doctor'&&!args.includes('--fix'));
+if (installerCommand) {
+  const {installer} = await import('./installer.ts');
+  process.exit(await installer(originalArgs));
+}
+let installation: Installation | undefined;
+try {
+  installation = readInstallation(distributionRoot);
+  if (installation) applyInstallationEnvironment(installation);
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
+if(watcherCommand){
+  try {process.exit((await watchCommand(originalArgs.slice(1)))??0);}
+  catch(error){console.error(String(error));process.exit(1);}
+}
 const foregroundLaunch=args[0]==='chat'&&args[1]==='--internal-foreground'
   ? JSON.parse(args.splice(1,2)[1]!) as OrchestratorLaunch : undefined;
 // --yolo/--no-yolo decide one start; otherwise the configured permissions.yolo (project, then global, built-in on) applies.
 const yoloFlag=yolo?true:originalArgs.includes('--no-yolo')?false:undefined;
 const assignmentLaunch:{inheritSelection:true;yolo?:boolean;permissions?:{network:string[];approvalWaitMinutes:number}}={inheritSelection:true,yolo:yoloFlag};
 let effectiveYolo=yoloFlag??false;
-const stateOption = args.indexOf('--state');
-if(stateOption>=0 && (!args[stateOption+1] || args[stateOption+1]!.startsWith('--') || args.lastIndexOf('--state')!==stateOption)){
-  console.error('--state requires a directory and may be specified once');
-  process.exit(1);
-}
-const explicitState = stateOption >= 0 ? args[stateOption + 1]! : stateOverride();
-if (stateOption >= 0) args.splice(stateOption, 2);
 // A human start (the Orchestrator) after the rename moves %LOCALAPPDATA%\herdr-factory to %LOCALAPPDATA%\crucible when
 // that is safe; every other command uses whichever of the two is the home.
 const humanStart = (!args.length || args[0] === 'chat') && !foregroundLaunch;
 let state:string;
 try{
-  state = resolve(explicitState ?? (humanStart
-    ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA!)));
+  state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? (humanStart
+    ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA??'.')));
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
 const jsonOutput = args[0] === 'intake' && args.includes('--json');
 if (jsonOutput) args.splice(args.indexOf('--json'), 1);
 let startupConfiguration:BackendConfiguration|undefined;
-const startupCommand=args[0]??'chat';
+const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
+if(startupCommand==='version'||startupCommand==='--version'){
+  const release=activeRelease(state);
+  console.log(formatVersion(release?.version??readPackageVersion(),release?.commit??installedCommit(),release?.activatedAt));
+  process.exit(0);
+}
 const nativeMode=!plain&&(nativeRequested||!!(process.stdin.isTTY&&process.stdout.isTTY));
 const temporalIntakeCommand = args[1] === '--intake' &&
   ['run', 'status', 'pause', 'resume', 'amend', 'recheck', 'cancel'].includes(startupCommand);
@@ -96,23 +164,36 @@ try{
   }
 }catch(error){console.error(String(error));process.exit(1);}
 if(explicitState===undefined&&(!args.length||(args[0]==='chat'&&!args[1])
-  ||temporalIntakeCommand||['status','conversation','history','watch','open','send','cleanup','dashboard','project'].includes(args[0]!)||(args[0]==='run'&&(!args[1]||args[1].startsWith('--'))))){
+  ||temporalIntakeCommand||['status','conversation','history','watch','open','send','cleanup','dashboard','project','discard','dismiss'].includes(args[0]!)||(args[0]==='run'&&(!args[1]||args[1].startsWith('--'))))){
   state=await repositoryState(process.cwd(),state);
 }
 const stateFile = join(state, 'factory.sqlite');
+if (installation && ['chat', 'intake', 'submit'].includes(startupCommand)) {
+  try { registerInstallationState(installation, state); }
+  catch (error) { console.error((error as Error).message); process.exit(1); }
+}
 if(startupCommand==='send'){
   try{
     const [,intake,session,id,messageFile]=args;
     if(args.length!==5||!intake||!session||!id||!messageFile)
-      throw Error('Usage: factory send <intake-id> <session-id> <request-uuid> <message.txt> [--state <directory>]');
+      throw Error('Usage: crucible send <intake-id> <session-id> <request-uuid> <message.txt> [--state <directory>]');
     const {sendCodexForeground}=await import('./codex-foreground-send.ts');
     const result=await sendCodexForeground(state,{intake,session,id,text:readFileSync(messageFile,'utf8')});
     console.log(JSON.stringify(result));
     process.exit(result.status==='accepted'?0:result.status==='pending'?2:3);
   }catch(error){console.error(String(error));process.exit(1);}
 }
-if(startupCommand!=='watch')mkdirSync(state, { recursive: true });
-const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
+if(readOnly&&!existsSync(stateFile)){
+  if(temporalIntakeCommand||startupCommand==='watch'||(startupCommand==='conversation'&&args[1])){
+    console.error('No Factory state found at '+state);
+    process.exit(1);
+  }
+  if(startupCommand==='status'){
+    console.log(JSON.stringify({release:activeRelease(state),goals:[]},null,2));
+  }else console.log('[]');
+  process.exit(0);
+}
+if(!readOnly)mkdirSync(state, { recursive: true });
 if(startupCommand==='skill-freshness-check'){
   if(process.platform==='win32'){
     const {attachWorkerJob,readProcessIdentity}=await import('./windows-job.ts');
@@ -123,9 +204,9 @@ if(startupCommand==='skill-freshness-check'){
   await checkAndNotifySkillFreshness(state,root);
   process.exit(0);
 }
-const store = new FactoryStore(stateFile,{readOnly:startupCommand==='watch'});
+const store = new FactoryStore(stateFile,{readOnly});
 // The dashboard starts with the Factory and keeps running after this command exits.
-if((['chat','intake','submit','delegate','status'].includes(startupCommand)&&!foregroundLaunch)||(temporalIntakeCommand&&startupCommand==='run')){
+if(!readOnly&&((['chat','intake','submit','delegate'].includes(startupCommand)&&!foregroundLaunch)||(temporalIntakeCommand&&startupCommand==='run'))){
   const {announceDashboard}=await import('./dashboard-launch.ts');
   await announceDashboard(state);
 }
@@ -247,7 +328,7 @@ try {
       throw Error('Choose an origin listed under dashboard.origins in config.json.');
     const key=ownerKey(dashboardCredentials(state));
     const result=await ensureDashboard(state,{force:true});
-    if(!result)throw Error('The dashboard could not start: ports 8240 to 8259 are all taken');
+    if(!result)throw Error('The dashboard could not start. Check its selected port with crucible doctor.');
     const link=ownerLink(requested??ownerOrigin(state,result.port),key,result.instance);
     console.log(link);
     if(!requested&&!args.includes('--no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
@@ -262,6 +343,7 @@ try {
     if(!message.trim())throw Error('Intake needs a user message');
     const previous = args[3] ? store.intake(args[3]) : undefined;
     if (previous && previous.project !== project.id) throw new Error('Conversation belongs to another project');
+    if (previous?.dashboardDismissedAt) throw Error('This conversation has been closed. Start a new intake.');
     if (previous?.projectConfigFile && previous.projectConfigFile.toLowerCase() !== project.configFile?.toLowerCase())
       throw new Error(`Continue this conversation with its project file ${previous.projectConfigFile}`);
     ensureTemporalRoute(store, project);
@@ -343,7 +425,7 @@ try {
     const conversations = await Promise.all((args[1] ? [store.intake(args[1])] : store.intakes())
       .map(async intake => {
         const status = intake.temporalAdmission || (intake.pending && intake.temporalTurn)
-          ? await temporalConversationStatus(store, intake.id, address) : undefined;
+          ? await temporalConversationStatus(store, intake.id, address, undefined, {readOnly}) : undefined;
         return { ...intake, status: status ?? store.goalStatus(intake.id) };
       }));
     console.log(JSON.stringify(args[1] ? conversations[0] : conversations, null, 2));
@@ -365,23 +447,34 @@ try {
       }
       console.log(JSON.stringify({ engine: 'temporal', intake, worker: 'ready' }, null, 2));
     } else if (command === 'status') {
-      const {noWorker,recoverMissingWorker,workerStartCommand}=await import('./worker-supervision.ts');
-      if(!store.runnerIsAlive()) await recoverMissingWorker(store,state,undefined);
+      const {noWorker,workerStartCommand}=await import('./worker-supervision.ts');
+      const {TemporalConnectionError}=await import('./temporal-rpc.ts');
       let goalRunning: boolean | undefined;
-      const status = await inspectTemporalIntake(store, intake, address, args[3], running => { goalRunning = running; }).catch(error => {
+      let unreachable: string | undefined;
+      const status = await inspectTemporalIntake(store, intake, address, args[3], {
+        readOnly, onGoalRunning: running => { goalRunning = running; },
+      }).catch(error => {
         const historyMissing = missingHistory(error);
         if (!historyMissing && (store.runnerIsAlive() || !statusReadbackUnavailable(error))) throw error;
+        if (error instanceof TemporalConnectionError) unreachable = error.address;
         const retained = store.intake(intake).temporalAdmission ?? store.intake(intake).temporalTurn;
         return { engine: 'temporal', workflowId: retained?.workflowId, runId: retained?.runId,
           ...(historyMissing ? historyUnavailable(store, intake) : { status: 'UNAVAILABLE', goal: store.goalStatus(intake) }) };
       });
-      if (goalRunning ?? ['RUNNING', 'UNAVAILABLE', 'HISTORY_UNAVAILABLE'].includes(status.status)) {
-        if (!store.runnerIsAlive()) console.error(`${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
+      const report=JSON.stringify({...status,release:activeRelease(state)},null,2);
+      if (unreachable) {
+        console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
+        console.log(report);
+      }
+      if (goalRunning ?? ['RUNNING', 'UNAVAILABLE'].includes(status.status)) {
+        if (!store.runnerIsAlive()) console.error(unreachable
+          ? `Then start the worker with ${workerStartCommand(state,intake)}.`
+          : `${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
         const {lastWorkerExit,workerEvents}=await import('./worker-log.ts');
         const lastExit=lastWorkerExit(workerEvents(state));
         if(lastExit) console.error(lastExit);
       }
-      console.log(JSON.stringify(status, null, 2));
+      if (!unreachable) console.log(report);
     } else if (command === 'cancel') {
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, { kind: 'cancel', outcome: args[3] }), null, 2));
     } else if(command==='recheck'){
@@ -404,31 +497,34 @@ try {
         : { kind: command as 'pause'|'resume', expectedRevision, updateId, outcome: args[5] };
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, control), null, 2));
     }
+  } else if (command === 'discard' || command === 'dismiss') {
+    if (args.length!==2) throw Error(`Usage: crucible ${command} <intake-id>`);
+    const result=await retireIntake(store,store.intake(args[1]!),command);
+    if(!result.ok)throw Error(result.message);
+    console.log(result.message);
   } else if (command === 'status') {
     const { activeWorkerIntake,temporalConversationStatus } = await import('./temporal-assignment-status.ts');
-    const { noWorker,recoverMissingWorker,workerStartCommand } = await import('./worker-supervision.ts');
     if(!store.runnerIsAlive()){
-      let intake:string|undefined;
-      try {
-        intake=await activeWorkerIntake(store);
-        if(intake){
-          const recovery=await recoverMissingWorker(store,state,intake);
-          if(recovery) console.error(recovery);
-        }
-      } catch(error) {
-        console.error(`Worker recovery could not confirm or restore active work. ${String(error)}`);
-      }
+      const intake=await activeWorkerIntake(store).catch(error=>{
+        console.error(`Could not confirm active work. ${String(error)}`);
+      });
       if(intake && !store.runnerIsAlive()){
-        console.error(`${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
+        const {noWorker,restartStatus,workerStartCommand}=await import('./worker-supervision.ts');
         const {lastWorkerExit,workerEvents}=await import('./worker-log.ts');
-        const lastExit=lastWorkerExit(workerEvents(state));
+        const events=workerEvents(state);
+        const recovery=restartStatus(events);
+        if(recovery) console.error(recovery);
+        console.error(`${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
+        const lastExit=lastWorkerExit(events);
         if(lastExit) console.error(lastExit);
       }
     }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
-    console.log(JSON.stringify(await Promise.all(store.intakes().map(async intake => ({ intake: intake.id, project: intake.project,
+    const goals=await Promise.all(store.intakes().map(async intake => ({ intake: intake.id, project: intake.project,
+      ...(intake.release?{release:intake.release}:{}),
       status: intake.temporalAdmission || (intake.pending && intake.temporalTurn)
-        ? await temporalConversationStatus(store, intake.id, address) : store.goalStatus(intake.id) }))), null, 2));
+        ? await temporalConversationStatus(store,intake.id,address,undefined,{readOnly}) : store.goalStatus(intake.id) })));
+    console.log(JSON.stringify({release:activeRelease(state),goals},null,2));
   } else if (command === 'cleanup') {
     const project = args[1] ? loadProject(resolve(args[1])) : await prepareProject(process.cwd(), store);
     const { cleanupProjectWorktrees, formatCleanupResults } = await import('./worktree-cleanup.ts');
@@ -470,7 +566,7 @@ try {
       }
     }
   } else {
-    throw new Error('Usage: factory init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--force] | chat [project.json] [intake-id] | intake <project.json> <message.txt> [intake-id] [--json] | send <intake-id> <session-id> <request-uuid> <message.txt> | conversation [intake-id] | delegate <intake-id> <revision> | submit <project.json> <brief.json> | status | dashboard [--no-open] | project archive|unarchive <project-id> | open <intake-id> | config [project.json] | cleanup [project.json] | release [project.json] | run|status|pause|resume|cancel|amend --intake <intake-id> | recheck --intake <intake-id> <outcome>; optional --state <directory>');
+    throw new Error(usage);
   }
 } catch (error) {
   console.error(String(error));

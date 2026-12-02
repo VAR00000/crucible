@@ -165,20 +165,19 @@ test('healthy non-tool methods and their error data pass through the proxy',{tim
 
 test('a query timeout returns a tool error and leaves the transport usable',{timeout:10_000},async()=>{
  await exercise('timeout',async({call,read,root})=>{
-  const shellRead=(event:string)=>{
-   const receipt=readCodebaseMemoryLifecycle(root)?.find(item=>item.event===event);
-   assert.ok(receipt);
-   // Use the proxy's clock for the hook receipt as well as the graph receipt.
-   appendFileSync(codebaseMemoryHookUsagePath(root),JSON.stringify({kind:'shellReads',at:receipt.at})+'\n');
-  };
+  const shellRead=(at:number)=>appendFileSync(codebaseMemoryHookUsagePath(root),JSON.stringify({kind:'shellReads',at})+'\n');
   const timedOut=await call('slow');
   assert.equal(timedOut.isError,true);
   assert.match(timedOut.content[0].text,/timed out/i);
-  shellRead('call-failed');
-  // Give the proxy's clock a distinct tick for the successful call.
-  await new Promise(resolve=>setTimeout(resolve,50));
+  const failure=readCodebaseMemoryLifecycle(root)?.find(event=>event.event==='call-failed');
+  assert.ok(failure);
+  shellRead(failure.at);
+  // Place the next graph completion after the failed call on the persisted clock.
+  do{await new Promise(resolve=>setTimeout(resolve,1));}while(Date.now()<=failure.at);
   assert.equal((await call('after')).content[0].text,'after');
-  shellRead('call-completed');
+  const completion=readCodebaseMemoryLifecycle(root)?.find(event=>event.event==='call-completed');
+  assert.ok(completion);
+  shellRead(completion.at);
   assert.deepEqual(readCodebaseMemoryUsage(root,root),{graphCalls:0,shellReads:2,nativeReads:0,graphToShellRatio:0,
    graphCompleted:1,graphFailed:1,graphRestarts:0,shellFallbackReads:1});
   assert.equal(read('spawns'),'spawn\n');

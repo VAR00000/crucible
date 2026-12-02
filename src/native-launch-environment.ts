@@ -7,8 +7,10 @@ import {createHash} from 'node:crypto';
 const names=['CODEX_HOME','COPILOT_HOME','LOCALAPPDATA','APPDATA','PATH','COPILOT_EXECUTABLE','GH_EXECUTABLE','COPILOT_CLI_VERSION','COPILOT_AUTO_UPDATE',
  'HERDR_CORE_PATH','HERDR_APP_PATH','HERDR_FACTORY_AUTO_UPDATE','HERDR_FACTORY_MODEL','HERDR_FACTORY_REASONING_EFFORT','HERDR_FACTORY_COLOR',
  'HERDR_FACTORY_CHECK_OWNER','CBM_CACHE_DIR','CBM_RUNTIME_DIR','TEMPORAL_CLI'];
-const directories=new Set(['CODEX_HOME','COPILOT_HOME','LOCALAPPDATA','APPDATA','CBM_CACHE_DIR','CBM_RUNTIME_DIR']);
-const temporalNames=['HERDR_TEMPORAL_ADDRESS','HERDR_TEMPORAL_NAMESPACE'];
+const installationNames=['CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DASHBOARD_PORT','CRUCIBLE_DASHBOARD_STATE','HERDR_TEMPORAL_UI'];
+const directories=new Set(['CODEX_HOME','COPILOT_HOME','LOCALAPPDATA','APPDATA','CBM_CACHE_DIR','CBM_RUNTIME_DIR',
+ 'CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DASHBOARD_STATE']);
+const temporalNames=['HERDR_TEMPORAL_ADDRESS','HERDR_TEMPORAL_NAMESPACE',...installationNames];
 
 function nativeEnvironmentValue(environment:NodeJS.ProcessEnv,name:string):string|undefined{
  const key=Object.keys(environment).sort().find(key=>key.toUpperCase()===name);
@@ -29,7 +31,7 @@ export function restoreTemporalNativeEnvironment(environment:Record<string,strin
 }
 
 export function nativeLaunchEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
- return Object.fromEntries(names.map(name=>{
+ return Object.fromEntries([...names,...installationNames.filter(name=>nativeEnvironmentValue(environment,name)!==undefined)].map(name=>{
   const value=nativeEnvironmentValue(environment,name);
   return [name,value===undefined?null:directories.has(name)?resolve(value):value];
  }));
@@ -44,8 +46,10 @@ export function nativeLaunchFingerprint(environment:NodeJS.ProcessEnv=process.en
 export function nativeChildEnvironment(environment:NodeJS.ProcessEnv=process.env,
  selected=nativeLaunchEnvironment(environment)):NodeJS.ProcessEnv{
  const child={...environment};
- for(const key of Object.keys(child))if(names.includes(key.toUpperCase()))delete child[key];
- for(const [name,value] of Object.entries(selected))if(value!==null)child[name]=value;
+ for(const key of Object.keys(child))if(names.includes(key.toUpperCase())||installationNames.includes(key.toUpperCase()))delete child[key];
+ for(const [name,value] of Object.entries(selected)){
+  if(typeof value==='string'&&(names.includes(name)||installationNames.includes(name)))child[name]=value;
+ }
  return child;
 }
 

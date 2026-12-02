@@ -9,7 +9,7 @@ import {factoryRoot} from './dashboard-launch.ts';
 import {approvalPresentation,writeApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
 import {invocationDirectories} from './dashboard-data.ts';
 import {repositoryProjectFile} from './backend-config.ts';
-import {openIntakeQuestion} from './intake-workflow.ts';
+import {openIntakeQuestion,retireIntake} from './intake-workflow.ts';
 
 /**
  * The live invocation whose approval record holds this request, still pending and within its wait.
@@ -156,7 +156,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
     switch (request.kind) {
       case 'reply': {
         if (!text) return {ok:false,message:'Write a reply first.'};
-        if (admitted ? !openIntakeQuestion(intake) : intake.pending) return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
+        if (intake.dashboardDismissedAt||(admitted ? !openIntakeQuestion(intake) : intake.pending))
+          return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
         const project = intake.temporalProject ?? store.project(intake.project);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
         if (!file) return {ok:false,message:`No project file is known for ${project.id}; reply with crucible intake.`};
@@ -174,7 +175,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
         const reason = text ? ` Its previous run stopped: ${text}` : '';
         await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`)]);
         // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
-        try {store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
+        try {if(!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
         catch (error) {options.onError?.(error);}
         return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.`};
       }
@@ -183,12 +184,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
         await launch(['delegate',intake.id,String(request.revision??intake.revision)]);
         return {ok:true,message:'Starting delivery.'};
       }
-      case 'discard': case 'dismiss': {
-        if (request.kind==='discard' && (admitted || intake.pending)) return {ok:false,message:'Only an unanswered plan can be discarded.'};
-        if (request.kind==='dismiss' && (!admitted)) return {ok:false,message:'Only finished work can be dismissed.'};
-        store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});
-        return {ok:true,message:request.kind==='discard'?'Draft discarded.':'Dismissed.'};
-      }
+      case 'discard': case 'dismiss':
+        return await retireIntake(store,intake,request.kind);
       case 'pause': case 'resume': case 'cancel': {
         if (!admitted) return {ok:false,message:'This goal is not running.'};
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';

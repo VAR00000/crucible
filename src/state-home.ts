@@ -37,11 +37,11 @@ export function assertSameHome(current:string,legacy:string,old:Stats|undefined=
 /** The state an explicit override names (CRUCIBLE_STATE, then the old HERDR_FACTORY_STATE), if any. */
 export const stateOverride=(env:NodeJS.ProcessEnv=process.env):string|undefined=>env.CRUCIBLE_STATE||env.HERDR_FACTORY_STATE||undefined;
 
-/** The default state directory: an explicit override, else the global home. */
+/** An explicit override wins over the installation default and the global home. */
 export const defaultStateDirectory=(env:NodeJS.ProcessEnv=process.env):string=>
- resolve(stateOverride(env)??factoryHome(env.LOCALAPPDATA??'.'));
+ resolve(stateOverride(env)??env.CRUCIBLE_DEFAULT_STATE??factoryHome(env.LOCALAPPDATA??'.'));
 
-export const globalConfigFile=(localAppData:string)=>join(factoryHome(localAppData),'config.json');
+export const globalConfigFile=(localAppData:string)=>process.env.CRUCIBLE_CONFIG??join(factoryHome(localAppData),'config.json');
 
 const identities=new Map<string,string>();
 /**

@@ -1,19 +1,21 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { dashboardListeners as readDashboardListeners, DEFAULT_PORT, ensureDashboard } from '../src/dashboard-launch.ts';
-import { FactoryStore } from '../src/store.ts';
 import { processIdentity } from '../src/process-identity.ts';
+import { FactoryStore } from '../src/store.ts';
+import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/installation-processes.ts';
+import { captureWorkerRuntime, restartInstallationWorker } from '../src/activation-worker.ts';
+import { applyInstallationEnvironment, knownInstallationStates, readInstallation } from '../src/installation-profile.ts';
 import { stopOwnedProcess } from '../src/windows-job.ts';
 import { factoryHome, stateOverride } from '../src/state-home.ts';
 import { recordMissingWorkerExit, workerLogger } from '../src/worker-log.ts';
 import { workerStartCommand } from '../src/worker-supervision.ts';
 import { activationMarker, lockInstallationStartup } from '../src/worker-ownership.ts';
-import { nativeChildEnvironment } from '../src/native-launch-environment.ts';
-import { ensureTemporalWorker } from '../experiments/temporal/worker-startup.mjs';
+import { formatVersion, readPackageVersion, recordRelease, releaseLock } from '../src/release.ts';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const releaseBranch = 'main';
@@ -21,7 +23,6 @@ const key = path => {
   const full = existsSync(path) ? realpathSync.native(path) : resolve(path);
   return process.platform === 'win32' ? full.toLowerCase() : full;
 };
-const argValue = (args, flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 
 function run(executable, args, options) {
   const result = spawnSync(executable, args, { windowsHide: true, encoding: 'utf8', ...options });
@@ -34,83 +35,14 @@ function checked(result, command) {
   return result.stdout?.trim() ?? '';
 }
 
-// The generated command lines quote paths containing spaces. The launcher itself binds the checkout
-// and arguments for Core processes whose OS command line contains only the launcher path.
-export function installationProcesses(root, rows, { defaultState, identity = processIdentity, read = readLauncher }) {
-  const entries = name => [key(join(root, 'src', name + '.ts')), key(join(root, 'dist', 'src', name + '.js'))];
-  const dashboard = entries('dashboard'), cli = entries('cli'), frontend = entries('native-frontend-worker');
-  const worker = key(join(root, 'experiments', 'temporal', 'run-worker.mjs'));
-  const matches = [];
-  for (const row of rows) {
-    const words = Array.from(row.commandLine?.matchAll(/"([^"]*)"|([^\s"]+)/g) ?? [], match => match[1] ?? match[2]);
-    if (!words[0] || basename(words.shift()).toLowerCase() !== 'node.exe') continue;
-    while (['--no-warnings', '--disable-warning=ExperimentalWarning'].includes(words[0])) words.shift();
-    let entry = words.shift(), args = words, launcherState, environment;
-    if (!entry || !isAbsolute(entry)) continue;
-    const launcher = /^(runner|foreground)-[a-f0-9-]{36}\.mjs$/i.exec(basename(entry));
-    if (launcher) {
-      launcherState = dirname(entry);
-      const source = read(entry);
-      const line = /^\s*process\.argv=(\[.*\]);await import\(("(?:[^"\\]|\\.)*")\);\r?$/m.exec(source ?? '');
-      if (!line) continue;
-      try {
-        const [, target, ...launchArgs] = JSON.parse(line[1]);
-        if (typeof target !== 'string' || !isAbsolute(target) ||
-            key(fileURLToPath(JSON.parse(line[2]))) !== key(target)) continue;
-        entry = target;
-        args = launchArgs;
-        const settings = /^const environment=(\{.*\});\r?$/m.exec(source);
-        if (settings) environment = JSON.parse(settings[1]);
-      } catch { continue; }
-    }
-    const path = key(entry);
-    let match;
-    if (path === worker && isAbsolute(args[0] ?? '') && (!launcherState || key(args[0]) === key(launcherState))) {
-      match = { kind: 'worker', state: args[0], args, environment };
-    } else if (dashboard.includes(path) && !args.includes('--fixture')) {
-      match = { kind: 'dashboard', state: argValue(args, '--state') ?? defaultState };
-    } else if (frontend.includes(path) && isAbsolute(args[0] ?? '') && basename(dirname(args[0])) === 'native') {
-      match = { kind: 'orchestrator', state: dirname(dirname(args[0])), name: 'Orchestrator frontend' };
-    } else if (cli.includes(path) && (!args.length || args[0] === 'chat' || launcher?.[1] === 'foreground')) {
-      let name = 'Orchestrator';
-      if (args[1] === '--internal-foreground') {
-        try { name = JSON.parse(args[2]).name ?? name; } catch { /* The Node PID still identifies the session. */ }
-      }
-      match = { kind: 'orchestrator', state: argValue(args, '--state') ?? launcherState ?? defaultState, name };
-    }
-    if (!match || !/^\d+$/.test(row.created ?? '')) continue;
-    const actual = identity(row.pid);
-    // CIM reports microseconds. Bind its command line to the exact identity (UTC DateTime ticks) used when stopping.
-    if (actual && BigInt(actual) / 10n === BigInt(row.created) / 10n) matches.push({ ...match, pid: row.pid, identity: actual });
-  }
-  return matches;
-}
+export { installationProcesses };
 
-function readLauncher(file) {
-  try { return readFileSync(file, 'utf8'); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-}
-
-export function inspectInstallation(root, defaultState) {
-  const command = [
-    "$ErrorActionPreference = 'Stop'",
-    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
-    'Get-CimInstance Win32_Process -Filter "Name = \'node.exe\'" | Where-Object CommandLine | ForEach-Object {',
-    '  [pscustomobject]@{pid=$_.ProcessId; created=$_.CreationDate.ToUniversalTime().Ticks.ToString(); commandLine=$_.CommandLine}',
-    '} | ConvertTo-Json -Compress',
-  ].join('\n');
-  const output = processInventory(command);
-  return installationProcesses(root, output ? [JSON.parse(output)].flat() : [], { defaultState });
-}
-
-function processInventory(command) {
-  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return checked(run(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], { timeout: 15_000 }),
-    'Windows process inventory');
+export function inspectInstallation(root, defaultState, pid) {
+  return installationProcesses(root, inspectWindowsProcesses(pid), { defaultState });
 }
 
 function listenerCommandLine(pid) {
-  return processInventory(`$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`);
+  return inspectWindowsProcesses(pid)[0]?.commandLine;
 }
 
 export async function runningGoals(states, temporal = () => import('@temporalio/client'), { ownerHolds = true } = {}) {
@@ -163,7 +95,7 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
                 }));
                 blockedTickets=held.filter(Boolean);
               }
-              goals.push({state,workflowId,runId:execution.runId,...(blockedTickets.length?{intake,title,blockedTickets}:{})});
+              goals.push({state,workflowId,runId:execution.runId,...(title?{title}:{}),...(blockedTickets.length?{intake,blockedTickets}:{})});
             } catch (error) { if (!(error instanceof WorkflowNotFoundError)) throw error; }
           })));
       }
@@ -213,26 +145,21 @@ function cleanRelease(git) {
   return checked(git(['rev-parse', 'HEAD']), 'git rev-parse HEAD');
 }
 
-async function restoreWorker({state,args:[,,address,namespace],environment}) {
-  if (!address || !namespace) throw Error('The previous worker launch binding is incomplete.');
-  const env = {...nativeChildEnvironment(process.env,environment),HERDR_TEMPORAL_ADDRESS:address,HERDR_TEMPORAL_NAMESPACE:namespace};
-  const store = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-  try { await ensureTemporalWorker(store,state,'',{environment:env}); }
-  finally { store.close(); }
-}
+export const restartsWorkers = true;
 
 export async function activate(root, target, {
-  force = false, defaultState = factoryHome(process.env.LOCALAPPDATA ?? '.'), states = [],
+  force = false, defaultState = process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA ?? '.'), states = [],
+  dashboardPort = DEFAULT_PORT,
   git = args => run('git', args, { cwd: root, timeout: 30_000 }),
-  inspect = () => inspectInstallation(root, defaultState), running = runningGoals,
+  inspect = () => inspectInstallation(root, defaultState).map(captureWorkerRuntime), running = runningGoals,
   dashboardListeners = readDashboardListeners, listenerCommand = listenerCommandLine,
   stop = ({ pid, identity }) => stopOwnedProcess(pid, identity),
+  restartWorker = process => restartInstallationWorker(root, process),
   npm = (args, cwd) => {
     const executable = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     checked(run(process.execPath, [executable, '--prefix', cwd, ...args], { cwd, stdio: 'inherit' }), 'npm ' + args.join(' '));
   },
-  smoke = () => smokeTest(root), dashboard = startDashboard, print = console.log,
-  worker = restoreWorker,
+  smoke = () => smokeTest(root), dashboard = startDashboard, print = console.log, now = () => new Date(),
 } = {}) {
   const previous = cleanRelease(git);
   const next = checked(git(['rev-parse', '--verify', '--end-of-options', target + '^{commit}']), 'git rev-parse target');
@@ -240,7 +167,7 @@ export async function activate(root, target, {
   if (ancestry.status === 1) throw Error('The target is not a fast-forward from main.');
   checked(ancestry, 'git merge-base');
 
-  const listeners = dashboardListeners().filter(item => item.port === DEFAULT_PORT);
+  const listeners = dashboardListeners().filter(item => item.port === dashboardPort);
   const rejectListener = ({ port, pid }, cause) => {
     let command;
     try { command = listenerCommand(pid); } catch { /* The PID still identifies the listener for the owner. */ }
@@ -259,18 +186,25 @@ export async function activate(root, target, {
   if (key(factory) !== join(key(root), '.factory')) throw Error('Activation scratch must be inside this checkout.');
   const lock = activationMarker(root);
   const startupGate = await lockInstallationStartup(root);
+  const stateLock = releaseLock(defaultState);
+  let heldStateLock = false;
   try {
+    mkdirSync(defaultState, { recursive: true });
+    mkdirSync(stateLock);
+    heldStateLock = true;
     const identity = processIdentity(process.pid);
     if (!identity) throw Error('Could not verify the activating process identity.');
     writeFileSync(lock, JSON.stringify({ pid: process.pid, identity }), { flag: 'wx' });
   }
   catch (error) {
-    startupGate.close();
-    if (error.code === 'EEXIST') throw Error('An activation is already in progress or needs recovery at ' + lock);
+    try { if (heldStateLock) rmdirSync(stateLock); }
+    finally { startupGate.close(); }
+    if (error.code === 'EEXIST')
+      throw Error('An activation is already in progress or needs recovery at ' + (heldStateLock ? lock : stateLock));
     throw error;
   }
   const backups = [], stoppedDashboards = new Set(), stoppedWorkers = [];
-  let scratch, step, mergeAttempted = false, keepBackups = false, address, stopped = 0, failure;
+  let scratch, step, mergeAttempted = false, keepBackups = false, keepLock = false, address, installed, failure;
   try {
     // Close the admission race between the initial inventory and the activation marker.
     processes = inspect();
@@ -310,7 +244,6 @@ export async function activate(root, target, {
       }
       if (process.kind === 'dashboard' && outcome !== 'absent') stoppedDashboards.add(process.state);
       if (process.kind === 'worker' && outcome !== 'absent') stoppedWorkers.push(process);
-      if (outcome !== 'absent') stopped++;
     }
 
     step = 'git fast-forward';
@@ -341,7 +274,8 @@ export async function activate(root, target, {
     step = 'smoke test';
     smoke();
     step = 'dashboard';
-    address = await dashboard(defaultState, DEFAULT_PORT);
+    address = await dashboard(defaultState, dashboardPort);
+    step = undefined;
   } catch (error) {
     if (!step) throw error;
     failure = step + ' failed. ' + error.message;
@@ -357,33 +291,58 @@ export async function activate(root, target, {
       }
     } catch (rollback) {
       keepBackups = true;
+      keepLock = true;
       throw Error(failure + ' Rollback needs attention at ' + scratch + '. ' + rollback.message);
     }
+  } finally {
+    try { if (!keepLock) unlinkSync(lock); }
+    finally { startupGate.close(); }
+    if (!keepLock && !scratch) rmdirSync(stateLock);
+  }
+  try {
+    const restartErrors = [];
+    for (const stoppedWorker of stoppedWorkers) {
+      try { await restartWorker(stoppedWorker); }
+      catch (restart) { restartErrors.push(workerRestartFailure(root, stoppedWorker, restart)); }
+    }
+    if (failure) {
+      for (const state of stoppedDashboards) {
+        try { await dashboard(state); }
+        catch (restart) { print('Warning: the previous dashboard could not restart. ' + restart.message); }
+      }
+      print(`Activation failed. The previous release was preserved. Restarted ${stoppedWorkers.length - restartErrors.length} stopped worker(s).`);
+      failure += ' The previous release was preserved. If a worker is still down, use a retained intake for its state and run ' +
+        workerStartCommand('<directory>') + '.';
+    } else {
+      const version=readPackageVersion(root);
+      const release = recordRelease(defaultState, {version, commit:next, now, print, changes:prior=>{
+        for (const base of new Set([prior?.commit, previous].filter(Boolean))) {
+          try {
+            const subjects = checked(git(['log', '-10', '--format=%s', base + '..' + next]), 'git log');
+            return subjects.split(/\r?\n/).filter(Boolean);
+          } catch { /* The prior release may be from another checkout. */ }
+        }
+        return [];
+      }});
+      installed = formatVersion(version, next, release?.activatedAt);
+    }
+    if (restartErrors.length) {
+      keepBackups = true;
+      throw Error([failure ?? `${installed} is installed.`, ...restartErrors,
+        `Activation recovery files are retained at ${scratch}.`].join('\n'));
+    }
+    if (failure) throw Error(failure);
+    print('Activated ' + installed);
+    print('Dashboard ' + address);
   } finally {
     try {
       if (scratch && !keepBackups) rmSync(scratch, { recursive: true, force: true });
     } catch (error) { print('Warning: activation scratch remains at ' + scratch + '. ' + error.message); }
     finally {
-      try { unlinkSync(lock); }
-      finally { startupGate.close(); }
+      try { rmdirSync(stateLock); }
+      catch(error) { print('Warning: release history lock remains at ' + stateLock + '. ' + error.message); }
     }
   }
-  if (failure) {
-    for (const stoppedWorker of stoppedWorkers) {
-      try { await worker(stoppedWorker); }
-      catch (restart) {
-        print('Warning: the previous worker could not restart. ' + restart.message);
-      }
-    }
-    for (const state of stoppedDashboards) {
-      try { await dashboard(state); }
-      catch (restart) { print('Warning: the previous dashboard could not restart. ' + restart.message); }
-    }
-    throw Error(failure + ' The previous release was preserved. If a worker is still down, use a retained intake for its state and run ' +
-      workerStartCommand('<directory>') + '.');
-  }
-  print('Activated ' + previous.slice(0, 8) + ' -> ' + next.slice(0, 8) + ' after stopping ' + stopped + ' process(es).');
-  print('Dashboard ' + address);
 }
 
 if (process.argv[1] && key(process.argv[1]) === key(fileURLToPath(import.meta.url))) {
@@ -391,12 +350,14 @@ if (process.argv[1] && key(process.argv[1]) === key(fileURLToPath(import.meta.ur
     const { values, positionals: [target, ...surplus] } = parseArgs({
       allowPositionals: true, options: { force: { type: 'boolean' }, state: { type: 'string', multiple: true } },
     });
-    const states = stateOverride() ? [resolve(stateOverride())] : [];
+    const profile = readInstallation(installation);
+    const states = [...knownInstallationStates(installation), ...(stateOverride() ? [resolve(stateOverride())] : [])];
     for (const state of values.state ?? []) states.push(resolve(state));
     if (!target || surplus.length) throw Error('Usage: npm run activate -- <commit-or-branch> [--force] [--state <directory>]...');
     if (process.platform !== 'win32' || key(process.cwd()) !== key(installation))
       throw Error('Run activation from the Windows installation checkout.');
-    await activate(installation, target, { force: values.force, states });
+    if (profile) applyInstallationEnvironment(profile);
+    await activate(installation, target, { force: values.force, states, dashboardPort: profile?.answers.Q9.port });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

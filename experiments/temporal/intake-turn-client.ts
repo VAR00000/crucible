@@ -105,7 +105,7 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const context = reply.notes === undefined && reply.ready === false
     ? { ...reply, notes: [latest.notes, reply.message].filter(Boolean).join('\n\n') } : reply;
   // A reply retained before the current planning rules is read back by the rules it was retained under.
-  const { message, notes, ready, start, brief, plan } = validateIntakeReply(context, false, {
+  const { message, notes, ready, start, brief, plan, ownerPending } = validateIntakeReply(context, false, {
     version: reply.validation === 3 ? 3 : reply.validation === 2 ? 2 : 1,
   });
   if(ready&&latest.continuationOf)try{store.assertContinuationScope({...latest,brief,plan});}
@@ -114,6 +114,7 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const goAhead = ready && isGoAhead([...latest.messages].reverse().find(item => item.role === 'user')?.content);
   return store.updateIntake(id, latest.revision, {
     pending: false, ready, start: start || goAhead, notes, brief, plan, lastError: undefined,
-    messages: [...latest.messages, { role: 'assistant', content: message }],
+    messages: [...latest.messages, { role: 'assistant', content: message,
+      ...(ownerPending!==undefined?{ownerPending}:{}) }],
   });
 }

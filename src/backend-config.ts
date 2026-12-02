@@ -76,7 +76,7 @@ export type BackendSources=Record<FactoryRole,BindingSources>&Partial<Record<Dec
 
 /** Validate the global file (which carries `version: 1`) or a project config's `backend` section. */
 export function parseBackendLayer(value:unknown,level:'global'|'project'):BackendLayer{
- const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds']:['default','roles']);
+ const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults']:['default','roles']);
  if(level==='global'&&object.version!==1)throw Error('version must be 1');
  const roles=object.roles===undefined?{}:record(object.roles,[...BACKEND_ROLES]);
  return {default:object.default===undefined?{}:binding(object.default),

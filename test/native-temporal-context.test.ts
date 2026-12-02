@@ -389,8 +389,8 @@ test('CLI reads a retained Temporal start and fences legacy worker startup', asy
     assert.deepEqual(JSON.parse(stdout).status, {
       engine: 'temporal', workflowId: admission.workflowId, status: 'START_UNACKNOWLEDGED',
     });
-    await assert.rejects(cli('run', '--internal-runner', '--once'), failure(/Usage: factory/));
-    await assert.rejects(cli('run', '--once'), failure(/Usage: factory/));
+    await assert.rejects(cli('run', '--internal-runner', '--once'), failure(/Usage: crucible\b/));
+    await assert.rejects(cli('run', '--once'), failure(/Usage: crucible\b/));
     assert.equal(store.runnerOwner(), undefined);
     assert.deepEqual(store.intake(ready.id), before);
     const git = new GitDelivery();

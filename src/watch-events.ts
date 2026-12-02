@@ -64,7 +64,7 @@ export function watchObservation(view?:DashboardView,problem?:string):WatchObser
     const run=goal.temporal??goal.id;
     const planning=needs.has(goal.id)&&(goal.openPlanningQuestion||goal.state==='question');
     observation.goals[goal.id]={project:goal.project,ticket:ticketLabel(goalTicket(goal))};
-    if(goal.historyMissing&&!goal.result&&observation.reconcile)observation.missing.push(goal.id);
+    if(goal.historyMissing&&!goal.result)observation.missing.push(goal.id);
     else if(goal.active)active.push(goal.id);
     if(goal.state==='unknown'||goal.stale&&!goal.result)uncertain.push(goal.id);
     if(planning) {

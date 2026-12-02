@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {closeSync,constants,fstatSync,fsyncSync,ftruncateSync,lstatSync,mkdirSync,openSync,realpathSync,renameSync,writeSync} from 'node:fs';
+import {closeSync,constants,existsSync,fstatSync,fsyncSync,ftruncateSync,lstatSync,mkdirSync,openSync,realpathSync,renameSync,writeSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -20,6 +20,22 @@ export type WatchClaim={name:string;seq:number;event:WatchEvent;lease:string;wak
 export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|null;stdoutBytes?:number;stderrBytes?:number;stdout?:string;stderr?:string};
 
 const detectorWindow=15_000,readLeaseMs=30_000,maxHookAttempts=5;
+const detectorFresh=(at:unknown,now=Date.now())=>{
+  const age=now-Number(at??0);
+  return age>=0&&age<detectorWindow;
+};
+
+/** Report registration names and heartbeat without creating or migrating a queue. */
+export function inspectWatchQueue(state:string):{names:string[];detector:boolean}{
+  const file=join(state,'watcher','queue.sqlite');
+  if(!existsSync(file))return {names:[],detector:false};
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{
+    const names=db.prepare('SELECT name FROM watch_registrations ORDER BY name').all().map(row=>String(row.name));
+    const report=db.prepare("SELECT value FROM watch_meta WHERE key='detector'").get();
+    return {names,detector:detectorFresh(report?.value)};
+  }finally{db.close();}
+}
 const retentionAge=7*24*60*60_000,retentionCount=256,maxLogBytes=256*1024;
 export const detectorOffline='Watcher events cannot arrive until the dashboard is running.';
 export class WatchDetectorOffline extends Error {
@@ -445,8 +461,7 @@ export class WatchQueue {
       try {claim=this.claimRead(name,false,token);}catch(error){if(!watchBusy(error))throw error;}
       if(claim&&claim!=='leased')return this.consume(claim,write);
       if(detectorCheck&&claim!=='leased') {
-        const age=Date.now()-Number(this.meta('detector')??0);
-        if(!(age>=0&&age<detectorWindow))throw new WatchDetectorOffline();
+        if(!detectorFresh(this.meta('detector')))throw new WatchDetectorOffline();
       }
       const remaining=deadline-performance.now();
       if(remaining<=0)return;

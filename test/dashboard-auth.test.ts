@@ -252,6 +252,8 @@ test('the worker health check replaces a failed recorded dashboard on its origin
     await checkDashboard(state,{ensure});
     assert.deepEqual(calls,[],'a healthy dashboard is left alone');
     healthy = false;
+    await checkDashboard(state,{ensure,activating:()=>true});
+    assert.deepEqual(calls,[],'activation excludes a supervised dashboard restart');
     await checkDashboard(state,{ensure});
     assert.deepEqual(calls,[[state,{restart:JSON.parse(readFileSync(record,'utf8'))}]],'a failed dashboard is handed to the existing launcher');
     await new Promise<void>(resolve=>fake.close(()=>resolve()));

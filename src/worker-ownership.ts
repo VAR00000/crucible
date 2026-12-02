@@ -16,8 +16,8 @@ export function assertWorkerState(store:FactoryStore,state:string):void {
     throw Error('The Factory worker belongs to a different state');
 }
 
-export function ownsWorker(state:string,owner:RunnerOwner|undefined):owner is RunnerOwner&{temporal:TemporalWorkerBinding} {
-  return !!owner?.temporal && owner.installation===canonicalPath(workerInstallation) &&
+export function ownsWorker(state:string,owner:RunnerOwner|undefined,root=workerInstallation):owner is RunnerOwner&{temporal:TemporalWorkerBinding} {
+  return !!owner?.temporal && !!owner.installation && samePath(owner.installation,root) &&
     (owner.state ? samePath(owner.state,state) : ownsLegacyState(state,owner.temporal.taskQueue));
 }
 

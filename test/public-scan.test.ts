@@ -115,6 +115,23 @@ test('accepts generic identities and preserves vendor attribution while checking
   assert.match(hit.stderr, /vendor\/secret\.txt:1: github-token/);
 });
 
+test('skips private files and reports references in published files', t => {
+  const f = fixture(t);
+  f.mkdir('drafts');
+  f.write('drafts/design.md', 'private@'+'example.biz');
+  f.write('local.env', 'private@'+'example.biz');
+  f.write('.publish-exclude', '# private@'+'example.biz\ndrafts/\nlocal.env\n');
+  f.write('drafts-guide.md', 'Public notes\n');
+  const clean = f.scan();
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /Public scan passed \(1 paths\)/);
+
+  f.write('drafts-guide.md', 'Run the command in `drafts/`.\n');
+  const result = f.scan();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /drafts-guide\.md:1: excluded path drafts/);
+});
+
 test('finishes a scan of the current tree within five seconds', t => {
   const f = fixture(t);
   const start = performance.now();

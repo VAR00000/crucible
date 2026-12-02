@@ -205,12 +205,12 @@ test('delivery comments the commit and closes the ticket; Blocked and Cancelled 
     const before=calls().length;
     const delivered=await settleTicket(store,intake.id,'a',{outcome:'Delivered',commit:'abc1234',notes:['Over budget: fast checks 3 min 10 s (budget 2 min).']},{env});
     assert.equal(delivered?.settlement?.closed,true);
-    assert.ok(calls()[before]!.args.includes('--fields'),'acceptance results first, then the close');
+    assert.ok(!calls().slice(before).some(call=>call.args.includes('--fields')),'a ticket-level verdict leaves acceptance unchanged');
     const close=calls().slice(before).find(call=>call.args.includes('--state'))!.args;
     assert.equal(close[close.indexOf('--state')+1],'Done');
     assert.match(close[close.indexOf('--discussion')+1]!,/Delivered by Crucible in commit abc1234 on `main`[\s\S]*Warnings \(not blocking\):(\n|<br>)- Over budget: fast checks 3 min 10 s \(budget 2 min\)\./,'a budget warning reaches the ticket and still closes it');
     await settleTicket(store,intake.id,'a',{outcome:'Delivered',commit:'abc1234'},{env});
-    assert.equal(calls().length,before+2,'Settlement is recorded once');
+    assert.equal(calls().length,before+1,'Settlement is recorded once');
     const blocked=await settleTicket(store,intake.id,'b',{outcome:'Blocked',reason:'npm test failed twice'},{env});
     assert.equal(blocked?.settlement?.closed,false);
     const comment=calls().at(-1)!.args;assert.equal(comment.includes('--state'),false);
@@ -267,7 +267,7 @@ test('a ticket that never started because a prerequisite stopped says so and nam
   }finally{store.close();}
 });
 
-test('delivery ticks the acceptance the factory wrote, from the Verifier\'s per-criterion result, and never a human\'s list',async()=>{
+test('delivery checks only an exact acceptance list, using per-criterion results',async()=>{
   const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
   try{
     const intake=settledIntake(store,{brief:{outcome:'Show budgets',acceptance:['Budgets shown','Invalid file exits 1'],dependencies:[],ticket:{title:'Budgets',body:'Spec.'}}});
@@ -290,17 +290,72 @@ test('delivery ticks the acceptance the factory wrote, from the Verifier\'s per-
     assert.equal(readFileSync(join(root,'calls.jsonl.body'),'utf8'),'The body was rewritten by a person.','an edited body is left alone');
     assert.match(calls().filter(call=>call.args[1]==='comment').at(-1)!.stdin,/Acceptance, as the independent review confirmed it:\n- \[x\] A\n- \[x\] B/,'a pass without detail met everything; the list goes in the comment');
 
-    const human=settledIntake(store,{brief:{outcome:'Fix',acceptance:['Fixed'],dependencies:[],ticket:{ref:'#7'}}});
+    const human=settledIntake(store,{brief:{outcome:'Fix',acceptance:['Fixed','Also fixed'],dependencies:[],ticket:{ref:'#7'}}});
+    const original='Owner introduction.\r\n\r\n## Acceptance\r\n* [ ] Fixed\r\n- [ ] Also fixed\r\n\r\n## Follow-ups\r\n- [ ] Later\r\n';
+    writeFileSync(join(root,'calls.jsonl.body'),original);
     await openTickets(store,human.id,{env});
+    await settleTicket(store,human.id,'outcome',{outcome:'Delivered',commit:'123',met:[true,false]},{env});
+    assert.equal(readFileSync(join(root,'calls.jsonl.body'),'utf8'),original);
+    assert.deepEqual(calls().slice(-2).map(call=>call.args[1]),['comment','close']);
+
+    const inexact=settledIntake(store,{brief:{outcome:'Another fix',acceptance:['Fixed','Also fixed'],dependencies:[],ticket:{ref:'#8'}}});
+    const reordered=original.replace('* [ ] Fixed\r\n- [ ] Also fixed','* [ ] Also fixed\r\n- [ ] Fixed');
+    writeFileSync(join(root,'calls.jsonl.body'),reordered);
+    await openTickets(store,inexact.id,{env});
     const edits=calls().filter(call=>call.args[1]==='edit').length;
-    await settleTicket(store,human.id,'outcome',{outcome:'Delivered',commit:'123'},{env});
-    assert.equal(calls().filter(call=>call.args[1]==='edit').length,edits,'a human ticket body is never edited');
-    assert.match(calls().filter(call=>call.args[1]==='comment').at(-1)!.stdin,/- \[x\] Fixed/);
+    await settleTicket(store,inexact.id,'outcome',{outcome:'Delivered',commit:'456',met:[true,false]},{env});
+    assert.equal(calls().filter(call=>call.args[1]==='edit').length,edits);
+    assert.equal(readFileSync(join(root,'calls.jsonl.body'),'utf8'),reordered);
+    assert.match(calls().filter(call=>call.args[1]==='comment').at(-1)!.stdin,/- \[x\] Fixed\n- \[ \] Also fixed/);
 
     const blocked=settledIntake(store,{brief:{outcome:'Blocked one',acceptance:['C1','C2'],dependencies:[],ticket:{title:'B',body:'x'}}});
     await openTickets(store,blocked.id,{env});
     await settleTicket(store,blocked.id,'outcome',{outcome:'Blocked',reason:'the Verifier rejected it',met:[true,false]},{env});
     assert.match(calls().filter(call=>call.args[1]==='comment').at(-1)!.stdin,/Not met in the last review:\n- C2/);
+  }finally{store.close();}
+});
+
+test('GitHub keeps an owner edit made after the delivery read and comments the review results',async()=>{
+  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance:['Export CSV'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true]},
+      {env:{...env,FAKE_TRACKER_OWNER_EDIT:'Owner saved this while delivery was settling.'}});
+    assert.match(readFileSync(join(root,'calls.jsonl.body'),'utf8'),/^Owner saved this/);
+    assert.ok(!calls().some(call=>call.args[1]==='edit'));
+    assert.match(calls().find(call=>call.args[1]==='comment')!.stdin,/- \[x\] Export CSV/);
+  }finally{store.close();}
+});
+
+for(const [label,body] of [
+  ['Follow-ups',()=> '## Follow-ups\n- [ ] Export CSV'],
+  ['a managed block inside a fence',(body:string)=>'\x60\x60\x60md\n'+body+'\n\x60\x60\x60'],
+  ['a continuation edited by the owner',(body:string)=>body.replace('- [ ] Export CSV','- [ ] Export CSV\n  with signed rows')],
+] as const)test('GitHub leaves '+label+' alone',async()=>{
+  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance:['Export CSV'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    const file=join(root,'calls.jsonl.body');
+    const original=body(readFileSync(file,'utf8'));
+    writeFileSync(file,original);
+    await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true]},{env});
+    assert.equal(readFileSync(file,'utf8'),original);
+    assert.match(calls().find(call=>call.args[1]==='comment')!.stdin,/- \[x\] Export CSV/);
+  }finally{store.close();}
+});
+
+for(const met of [undefined,[true]])test('Azure preserves owner acceptance '+(met?'with':'without')+' criterion results',async()=>{
+  const {store,env,calls,root}=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Widgets'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance:['Export CSV'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    const file=join(root,'calls.jsonl.acceptance'),original='<p>Owner requires signed rows</p>';
+    writeFileSync(file,original);
+    await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met},{env});
+    assert.equal(readFileSync(file,'utf8'),original);
+    assert.match(calls().find(call=>call.args.includes('--state'))!.args.join(' '),/Export CSV/);
   }finally{store.close();}
 });
 
@@ -310,8 +365,33 @@ test('Azure DevOps shows acceptance results in the Acceptance Criteria field, or
     const intake=settledIntake(store,{brief:{outcome:'Show budgets',acceptance:['Budgets shown','Exit 1'],dependencies:[],ticket:{title:'Budgets',body:'Spec.'}}});
     await openTickets(store,intake.id,{env});
     await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',commit:'abc',met:[true,true]},{env});
-    const field=calls().find(call=>call.args.includes('--fields'))!;
+    const field=calls().find(call=>call.args[2]==='update'&&call.args.includes('--fields'))!;
     assert.match(field.args[field.args.indexOf('--fields')+1]!,/^Microsoft\.VSTS\.Common\.AcceptanceCriteria=<ul><li>&#9745; Budgets shown<\/li><li>&#9745; Exit 1<\/li><\/ul>$/);
+    const local=settledIntake(store,{brief:{outcome:'Show totals',acceptance:['Totals shown'],dependencies:[]}});
+    const unavailable={...env,FAKE_AZ_NO_ACCEPTANCE:'1'};
+    assert.ok((await openTickets(store,local.id,{env:unavailable})).tickets[0]?.ticket);
+    const before=calls().length;
+    await settleTicket(store,local.id,'outcome',{outcome:'Delivered',met:[true]},{env:unavailable});
+    assert.equal(calls().length,before+1);
+    assert.match(calls().at(-1)!.args.join(' '),/Acceptance, as the independent review confirmed it.*Totals shown/);
+  }finally{store.close();}
+});
+
+test('a narrowed ticket only ticks criteria retained by the owner and names the decision in the delivery comment',async()=>{
+  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const acceptance=['CSV works','JSON works','HTML works'];
+    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    const original=readFileSync(join(root,'calls.jsonl.body'),'utf8');
+    const text='Settled by the owner: narrow this ticket to "CSV export".\nThis ticket\'s acceptance is now:\n- CSV works\n- JSON summaries work\nThe remainder is a separate ticket ("HTML export") with its own acceptance.';
+    await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true,true],
+      acceptance:[...acceptance,text],decisions:[{id:'D-01234567',kind:'narrow',title:'CSV export',text,
+        by:'owner',at:'2026-12-01T19:40:00Z',status:'active'}]},{env});
+    assert.equal(readFileSync(join(root,'calls.jsonl.body'),'utf8'),original.replace('- [ ] CSV works','- [x] CSV works'));
+    const comment=calls().find(call=>call.args[1]==='comment')!.stdin;
+    assert.match(comment,/JSON works.*owner decision.*CSV export/);
+    assert.match(comment,/HTML works.*owner decision.*CSV export/);
   }finally{store.close();}
 });
 

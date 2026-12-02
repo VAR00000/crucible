@@ -1,5 +1,5 @@
 import type {IntakeWorkflow,Project} from './project.ts';
-import type {Intake} from './store.ts';
+import type {FactoryStore,Intake} from './store.ts';
 
 /** Route names a human can answer with; naming one opts out of the suggestion. */
 export const intakeRoutes=['grill-with-docs','grilling','to-spec','to-tickets','architecture','research','prototype','diagnosing-bugs',
@@ -29,13 +29,32 @@ export function intakeProject(store:{project(id:string):Project},intake:Pick<Int
   return intake.temporalProject??store.project(intake.project);
 }
 
-/** Planning replies already in storage carry questions in their human-facing message. */
 export function openIntakeQuestion(intake:Pick<Intake,'temporalAdmission'|'messages'|'dashboardDismissedAt'>):string|undefined{
   if(!intake.temporalAdmission?.runId||intake.dashboardDismissedAt)return;
-  for(let index=intake.messages.length-1;index>=0;index--){
-    const reply=intake.messages[index]!;
-    if(reply.role==='user')return;
-    if(/\?(?:[\s*`"')\]]|$)/.test(reply.content)||
-      /^\s*(?:#+\s+|\*\*)?(?:open questions|questions for you|what i need from you)\b/im.test(reply.content))return reply.content;
+  const reply=intake.messages.at(-1);
+  if(reply?.role!=='assistant'||reply.ownerPending===false)return;
+  // Older replies carry their question only in the message.
+  if(reply.ownerPending===true||/\?(?:[\s*`"')\]]|$)/.test(reply.content)||
+    /^\s*(?:#+\s+|\*\*)?(?:open questions|questions for you|what i need from you)\b/im.test(reply.content))return reply.content;
+}
+
+/** Both the dashboard and CLI retire the same intake at its observed revision. */
+export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discard'|'dismiss'):Promise<{ok:boolean;message:string}>{
+  if(kind==='discard'){
+    if(intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError)
+      return {ok:false,message:'Only an unanswered plan or a settled conversation can be discarded.'};
+  }else if(!await finishedIntake(store,intake))return {ok:false,message:'Only finished work can be dismissed.'};
+  store.updateIntake(intake.id,intake.revision,
+    {dashboardDismissedAt:new Date().toISOString(),...(kind==='discard'?{ready:false}:{})},{discard:kind==='discard'});
+  return {ok:true,message:kind==='discard'?'Draft discarded.':'Dismissed.'};
+}
+
+async function finishedIntake(store:FactoryStore,intake:Intake):Promise<boolean>{
+  if(intake.temporalAdmission){
+    if(!intake.temporalAdmission.runId)return false;
+    const {temporalIntakeFinished}=await import('./temporal-assignment-status.ts');
+    return temporalIntakeFinished(store,intake);
   }
+  const assignments=store.conversationAssignments(intake);
+  return assignments.length>0&&assignments.every(job=>['Delivered','Completed','Contributed','Cancelled'].includes(job.phase));
 }

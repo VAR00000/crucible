@@ -30,7 +30,9 @@ export function verifyLinkedCommands(prefix, root, where = whereCommand) {
     const shim = join(prefix, name + '.cmd');
     let text = '';
     try { text = readFileSync(shim, 'utf8'); } catch { problems.push(`${shim} is missing`); continue; }
-    if (!text.toLowerCase().includes(`node_modules\\crucible\\dist\\src\\${entry}`.toLowerCase()))
+    const target = text.replaceAll('/', '\\').toLowerCase();
+    if (!target.includes(`node_modules\\crucible\\scripts\\${name}.mjs`) &&
+        !target.includes(`node_modules\\crucible\\dist\\src\\${entry}`.toLowerCase()))
       problems.push(`${name} does not run node_modules\\crucible\\dist\\src\\${entry}`);
     const first = where(name).find(path => /\.(cmd|exe|bat)$/i.test(path));
     if (first && key(first) !== key(shim)) problems.push(`${name} resolves first to ${first}, not ${shim}`);

@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {spawn,spawnSync,type ChildProcess} from 'node:child_process';
+import {once} from 'node:events';
+import fs from 'node:fs';
+import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {pathToFileURL} from 'node:url';
-import {registerHooks} from 'node:module';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {FactoryStore} from '../src/store.ts';
 import {activationInProgress,lockInstallationStartup,lockWorkerStartup,workerInstallation} from '../src/worker-ownership.ts';
-import {canonicalPath,samePath} from '../src/path-identity.ts';
+import {canonicalPath} from '../src/path-identity.ts';
 import {factoryTaskQueue} from '../src/worker-queue.ts';
+import {installer} from '../src/installer.ts';
+import {createInstallerSystem,type InstallerSystem} from '../src/installer-system.ts';
+import {checkoutProcesses,inspectWindowsProcesses,workerRestartCommand} from '../src/installation-processes.ts';
+import {samePath} from '../src/installation-profile.ts';
+import {processIdentity} from '../src/process-identity.ts';
+import {captureWorkerRuntime} from '../src/activation-worker.ts';
+import {readReleaseHistory,recordStartedRelease} from '../src/release.ts';
 
 const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).href);
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
@@ -59,10 +68,16 @@ test('process inventory binds launchers to their install and rejects a reused PI
     row(12,join(root,'src','dashboard.ts'),`--state "${state}" --port 8240`),
     row(13,join(other,'src','dashboard.ts'),`--state "${state}"`),
     row(14,launcher('runner')),row(15,join(root,'src','cli.ts'),'config'),
+    {pid:16,created:'1234560',commandLine:`"node" "${join(root,'scripts','crucible.mjs')}" chat --plain --state "${state}"`},
+    row(17,join(root,'scripts','herdr-factory.mjs'),'--plain'),
+    row(18,join(root,'dist','src','herdr-factory-alias.js'),'chat'),
+    row(19,join(root,'scripts','crucible.mjs'),'version'),
+    row(20,join(other,'scripts','crucible.mjs'),'chat --plain'),
   ],{identity:(pid:number)=>pid===14?'1239999':'1234567',read:(file:string)=>files.get(file),
     defaultState:state});
   assert.deepEqual(processes.map(({pid,kind,name}: {pid:number;kind:string;name?:string})=>[pid,kind,name]),[
     [10,'worker',undefined],[11,'orchestrator','factory-demo'],[12,'dashboard',undefined],
+    [16,'orchestrator','Orchestrator'],[17,'orchestrator','Orchestrator'],[18,'orchestrator','Orchestrator'],
   ]);
 });
 
@@ -142,14 +157,14 @@ test('activation smoke tests project config and exercises self-refusal against a
 function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:string,phase:'previous'|'next')=>void){
   const root = mkdtempSync(join(tmpdir(),'hf-activate-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const git = (args:string[]) => spawnSync('git',writeRelease?['-c','core.autocrlf=false',...args]:args,{cwd:root,encoding:'utf8',windowsHide:true});
+  const git = (args:string[]) => spawnSync('git',['-c','core.autocrlf=false',...args],{cwd:root,encoding:'utf8',windowsHide:true});
   const must = (...args:string[]) => {
     const run = git(args);
     assert.equal(run.status,0,run.stderr);
     return run.stdout.trim();
   };
   const commit = (version:string) => {
-    writeFileSync(join(root,'package.json'),JSON.stringify(writeRelease?{name:'fixture',type:'module',version}:{name:'fixture',version}));
+    writeFileSync(join(root,'package.json'),JSON.stringify({name:'fixture',type:'module',version}));
     writeFileSync(join(root,'package-lock.json'),version);
     must('add','.');
     must('-c','user.name=Activation Fixture','-c','user.email=activation@example.invalid','commit','-m',version);
@@ -178,6 +193,7 @@ function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:s
   const options = {
     git,defaultState:active,inspect:()=>processes,dashboardListeners:()=>[],running:async()=>[],print:(message:string)=>calls.push(message),
     stop:({pid}:{pid:number})=>calls.push('stop '+pid),
+    restartWorker:async ({pid}:{pid:number})=>{calls.push('restart '+pid);},
     npm:(args:string[],cwd:string)=>{
       calls.push(args.join(' '));
       if(args[0]==='ci'){
@@ -212,10 +228,163 @@ test('running goals and a named Orchestrator block activation, and force stops o
   await activate(root,next,{...options,running,force:true});
   assert.equal(must('rev-parse','HEAD'),next);
   assert.deepEqual(calls.filter(call=>call.startsWith('stop ')),['stop 21','stop 22']);
+  assert.deepEqual(calls.filter(call=>call.startsWith('restart ')),['restart 21']);
   assert.ok(calls.some(call=>/Orchestrator demo.*old code/.test(call)));
   assert.ok(calls.indexOf('smoke')<calls.indexOf('dashboard'));
   assert.ok(calls.some(call=>call.includes('http://127.0.0.1:8240/')));
   assert.deepEqual(readdirSync(join(root,'.factory')),['worker-activation.sqlite']);
+});
+
+test('activation records the package version, UTC IDs, commit subjects and the previous activation',async t=>{
+  const {activate} = await script();
+  const {root,next,options,active,calls}=releaseFixture(t);
+  const history=()=>JSON.parse(readFileSync(join(active,'releases.json'),'utf8'));
+  for(const time of ['2026-12-01T19:40:00Z','2026-12-01T22:15:00Z','2026-12-01T23:59:00Z','2026-12-02T00:01:00Z']){
+    await activate(root,next,{...options,force:true,now:()=>new Date(time),npm:(args:string[],cwd:string)=>{
+      if(args[0]==='ci')mkdirSync(join(cwd,'node_modules'));
+      else mkdirSync(join(cwd,'dist'));
+    },smoke:()=>{}});
+  }
+  assert.deepEqual(history(),[
+    {id:'2026.12.01',version:'2.0.0',commit:next,activatedAt:'2026-12-01T19:40:00.000Z',previous:null,changes:['2.0.0']},
+    {id:'2026.12.01.2',version:'2.0.0',commit:next,activatedAt:'2026-12-01T22:15:00.000Z',previous:'2026.12.01',changes:[]},
+    {id:'2026.12.01.3',version:'2.0.0',commit:next,activatedAt:'2026-12-01T23:59:00.000Z',previous:'2026.12.01.2',changes:[]},
+    {id:'2026.12.02',version:'2.0.0',commit:next,activatedAt:'2026-12-02T00:01:00.000Z',previous:'2026.12.01.3',changes:[]},
+  ]);
+  assert.ok(calls.includes(`Activated Crucible 2.0.0 (commit ${next.slice(0,7)}, activated 2026-12-01 22:15 UTC)`));
+  await assert.rejects(activate(root,next,{...options,force:true,now:()=>new Date('2026-12-02T00:02Z'),
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist')),smoke:()=>{},
+    dashboard:async()=>{throw Error('test dashboard failure');}}),/previous release was preserved/);
+  assert.equal(history().length,4);
+});
+
+test('activation publishes its identifier only after the dashboard is listening',async t=>{
+  const {activate}=await script();
+  const {root,next,options,active}=releaseFixture(t);
+  const history=join(active,'releases.json');
+  let publishedDuringStartup;
+  await assert.rejects(activate(root,next,{...options,force:true,dashboard:async()=>{
+    publishedDuringStartup??=existsSync(history);
+    throw Error('dashboard did not start');
+  }}),/dashboard did not start/);
+  assert.equal(publishedDuringStartup,false);
+  assert.equal(existsSync(history),false);
+});
+
+for(const incompatible of ['{broken','{"version":2,"entries":[]}','directory'])test('activation survives incompatible history '+incompatible,async t=>{
+  const {activate}=await script();
+  const {root,next,options,active,calls,must}=releaseFixture(t);
+  mkdirSync(active);
+  const path=join(active,'releases.json');
+  if(incompatible==='directory'){
+    mkdirSync(path);
+    writeFileSync(join(path,'preserved'),'opaque history');
+  }else writeFileSync(path,incompatible);
+  await activate(root,next,{...options,force:true});
+  assert.equal(must('rev-parse','HEAD'),next);
+  assert.equal(JSON.parse(readFileSync(path,'utf8')).at(-1).commit,next);
+  const saved=readdirSync(active).find(name=>name.startsWith('releases.json.')&&!name.endsWith('.tmp'));
+  assert.ok(saved);
+  assert.equal(readFileSync(incompatible==='directory'?join(active,saved,'preserved'):join(active,saved),'utf8'),
+    incompatible==='directory'?'opaque history':incompatible);
+  assert.equal(calls.filter(line=>/warning:.*release history/i.test(line)).length,1);
+});
+
+test('two checkouts sharing state cannot activate concurrently',async t=>{
+  const {activate}=await script();
+  const first=releaseFixture(t),second=releaseFixture(t);
+  const entered=Promise.withResolvers<void>(),proceed=Promise.withResolvers<void>();
+  const activation=activate(first.root,first.next,{...first.options,force:true,running:async()=>{
+    entered.resolve();await proceed.promise;return [];
+  }});
+  try{
+    await entered.promise;
+    await assert.rejects(activate(second.root,second.next,{...second.options,defaultState:first.active,force:true,
+      running:async()=>{throw Error('Second checkout entered activation');}}),/activation is already in progress/);
+  }finally{proceed.resolve();await activation;}
+  assert.equal(second.must('rev-parse','HEAD'),second.previous);
+  assert.equal(JSON.parse(readFileSync(join(first.active,'releases.json'),'utf8')).length,1);
+});
+
+test('a dashboard first start records the installed commit when an older activator wrote no history',async t=>{
+  const {root,next,must}=releaseFixture(t);
+  must('merge','--ff-only',next);
+  const source=fileURLToPath(new URL('../',import.meta.url));
+  cpSync(join(source,'src'),join(root,'src'),{recursive:true});
+  // Use only this worktree's dependencies for the disposable checkout.
+  rmSync(join(root,'node_modules','previous'));
+  rmdirSync(join(root,'node_modules'));
+  symlinkSync(join(source,'node_modules'),join(root,'node_modules'),'junction');
+  const local=join(root,'appdata'),state=join(local,'crucible');
+  mkdirSync(state,{recursive:true});
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const marker=join(root,'.factory','activate.lock');
+  mkdirSync(marker,{recursive:true});
+  const start=async(checkActivation=false)=>{
+    const child=spawn(process.execPath,[join(root,'src','dashboard.ts'),'--state',state,'--port','0'],{
+      cwd:root,env:{...process.env,LOCALAPPDATA:local,HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'},windowsHide:true});
+    let stdout='',stderr='';
+    child.stderr.on('data',data=>{stderr+=data;});
+    const closed=once(child,'close');
+    let timer:NodeJS.Timeout|undefined;
+    try{
+      await Promise.race([closed.then(()=>{throw Error(stderr||stdout);}),new Promise<void>((ready,fail)=>{
+        timer=setTimeout(()=>fail(Error('Dashboard did not start: '+stderr)),15_000);
+        child.stdout.on('data',data=>{stdout+=data;if(stdout.includes('Factory dashboard http'))ready();});
+      })]);
+      if(checkActivation){
+        assert.deepEqual(readReleaseHistory(state),[],'a predecessor still owns the activation marker');
+        rmdirSync(marker);
+        const deadline=Date.now()+10_000;
+        while(!readReleaseHistory(state).length&&Date.now()<deadline)await new Promise(ready=>setTimeout(ready,100));
+        assert.equal(readReleaseHistory(state).at(-1)?.commit,next,'recorded after the predecessor released its marker');
+      }
+    }finally{clearTimeout(timer);if(child.exitCode===null)child.kill();await closed;}
+  };
+  await start(true);
+  const path=join(state,'releases.json'),initial=readFileSync(path,'utf8');
+  assert.equal(JSON.parse(initial).at(-1).commit,next);
+  assert.equal(JSON.parse(initial).at(-1).version,'2.0.0');
+  await start();
+  assert.equal(readFileSync(path,'utf8'),initial);
+});
+
+test('a dashboard retries failed release history writes on the next poll',t=>{
+  const {root,next,must,active}=releaseFixture(t);
+  must('merge','--ff-only',next);
+  mkdirSync(active);
+  const notices:string[]=[];
+  const prior=process.env.CRUCIBLE_DEFAULT_STATE;
+  process.env.CRUCIBLE_DEFAULT_STATE=active;
+  const rename=fs.renameSync;
+  const blocked=t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{
+    if(String(from).startsWith(join(active,'releases'))&&String(from).endsWith('.tmp'))
+      throw Object.assign(Error('fixture disk full'),{code:'ENOSPC'});
+    rename(from,to);
+  });
+  syncBuiltinESMExports();
+  try{
+    assert.equal(recordStartedRelease(root,active,line=>notices.push(line)),false);
+    assert.match(notices.join('\n'),/release history could not be recorded.*fixture disk full/);
+    assert.deepEqual(readReleaseHistory(active),[]);
+    blocked.mock.restore();
+    syncBuiltinESMExports();
+    assert.equal(recordStartedRelease(root,active,line=>notices.push(line)),true);
+    assert.equal(readReleaseHistory(active).at(-1)?.commit,next);
+    assert.equal(readReleaseHistory(active).at(-1)?.version,'2.0.0');
+  }finally{
+    blocked.mock.restore();
+    syncBuiltinESMExports();
+    if(prior===undefined)delete process.env.CRUCIBLE_DEFAULT_STATE;
+    else process.env.CRUCIBLE_DEFAULT_STATE=prior;
+  }
+});
+
+test('activation inventory accepts a worker started for the state without an intake',()=>{
+  const args=['state','','127.0.0.1:7311','fixture','--diagnostic-start'];
+  const process={kind:'worker' as const,state:args[0]!,pid:42,identity:'42',workerArgs:args};
+  assert.equal(captureWorkerRuntime(process),process);
+  assert.match(workerRestartCommand('fixture',process),/--intake '<retained-intake>'/);
 });
 
 test('activation refusal names the owner-held goal and ticket and how to unblock activation',async t=>{
@@ -247,7 +416,15 @@ for(const step of ['npm install','lockfile verification','npm run build','smoke 
     const {activate} = await script();
     const {root,previous,next,options,must,calls,processes}=releaseFixture(t);
     const fail = () => {throw Error('injected failure');};
+    let workerRunning = true;
     const activateOptions = {...options,inspect:()=>processes.slice(1,3),
+      print:(line:string)=>{
+        options.print(line);
+        if(!line.startsWith('Activation failed.'))return;
+        assert.ok(workerRunning);
+        assert.ok(readdirSync(join(root,'.factory')).some(name=>name.startsWith('activate-')&&name!=='activate.lock'));
+      },
+      stop:(process:{pid:number})=>{options.stop(process);if(process.pid===21)workerRunning=false;},
       npm:(args:string[],cwd:string)=>{
         assert.equal(activationInProgress(root),true);
         options.npm(args,cwd);
@@ -255,7 +432,9 @@ for(const step of ['npm install','lockfile verification','npm run build','smoke 
         if(step===(args[0]==='ci'?'npm install':'npm run build'))fail();
       },
       smoke:step==='smoke test'?fail:options.smoke,
-      worker:async({state}:{state:string})=>{
+      restartWorker:async({state,pid}:{state:string;pid:number})=>{
+        assert.equal(pid,21);
+        workerRunning=true;
         assert.equal(must('rev-parse','HEAD'),previous);
         assert.equal(activationInProgress(root),false);
         const installation=await lockInstallationStartup(root,false);
@@ -279,7 +458,9 @@ for(const step of ['npm install','lockfile verification','npm run build','smoke 
     assert.deepEqual(readdirSync(join(root,'.factory')),['worker-activation.sqlite']);
     assert.equal(activationInProgress(root),false);
     assert.ok(calls.includes('worker restored'),'the stopped worker can start on the restored release');
+    assert.ok(calls.some(line=>line.startsWith('Activation failed.')));
     assert.ok(calls.includes('dashboard'),'the stopped dashboard is restarted with the restored version');
+    assert.ok(workerRunning,'the stopped worker is restarted with the restored version');
   });
 }
 
@@ -380,7 +561,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
       else {
         await activation;
         assert.deepEqual(launches,[]);
-        // Verify the installed worker can start once activation clears the marker.
+        // Exercise B's positional call against C with the marker gone.
         assert.equal((await start()).address,address);
       }
       assert.deepEqual(dashboards,rollback?[next,previous]:[next]);
@@ -422,7 +603,8 @@ test('rollback restarts the previous worker for its state after deleting the ori
       export async function launchFactoryProcess(...args){globalThis[Symbol.for('activation rollback fixture')](...args);return 'fixture';}`],
   ]);
   const hooks=registerHooks({resolve(specifier,context,nextResolve) {
-    if(context.parentURL===activator&&specifier.endsWith('/worker-startup.mjs'))return nextResolve(startup,context);
+    if(context.parentURL?.endsWith('/src/activation-worker.ts')&&specifier.endsWith('/worker-startup.mjs'))
+      return nextResolve(startup,context);
     const stub=context.parentURL===startup&&fixtures.get(specifier);
     return nextResolve(stub?'data:text/javascript,'+encodeURIComponent(stub):specifier,context);
   }});
@@ -435,8 +617,8 @@ test('rollback restarts the previous worker for its state after deleting the ori
   };
   try {
     const {activate}=await import(activator);
-    await assert.rejects(activate(root,next,{...options,inspect:()=>[{...processes[0],args:[active,intake.id,address,namespace]}],
-      smoke:()=>{throw Error('forced rollback');}}),/forced rollback.*previous release was preserved.*crucible run --intake <id>/);
+    await assert.rejects(activate(root,next,{...options,inspect:()=>[{...processes[0],workerArgs:[active,intake.id,address,namespace]}],
+      restartWorker:undefined,smoke:()=>{throw Error('forced rollback');}}),/forced rollback.*previous release was preserved.*crucible run --intake <id>/);
     assert.equal(launched.length,1,calls.find(call=>call.includes('worker could not restart'))??'rollback must launch a state worker');
     assert.equal(launched[0]![0],active);
     assert.equal(launched[0]![1],'');
@@ -460,12 +642,214 @@ test('the real Windows process inventory finds this install\'s running dashboard
   const root = mkdtempSync(join(tmpdir(),'hf-activate-inventory-')),state = join(root,'state');
   mkdirSync(join(root,'src'));mkdirSync(state);
   writeFileSync(join(root,'src','dashboard.ts'),'setInterval(()=>{},1000);');
-  const {spawn} = await import('node:child_process');
   const child = spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--state',state],{windowsHide:true,stdio:'ignore'});
-  t.after(()=>{child.kill();rmSync(root,{recursive:true,force:true,maxRetries:5});});
+  const closed = once(child, 'close');
+  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;rmSync(root,{recursive:true,force:true,maxRetries:5});});
   await new Promise(resolve=>child.once('spawn',resolve));
-  const {processIdentity} = await import('../src/process-identity.ts');
-  const found = inspectInstallation(root,join(root,'default-state'));
+  const found = inspectInstallation(root,join(root,'default-state'),child.pid);
   assert.deepEqual(found,[{kind:'dashboard',state,pid:child.pid,identity:processIdentity(child.pid!)}],
     'without a verified identity activation would stop nothing and could not swap node_modules');
+});
+
+test('Windows checkout inventory captures a process whose only checkout reference is its working directory', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-checkout-process-'));
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {cwd: root, windowsHide: true, stdio: 'ignore'});
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+    rmSync(root, {recursive: true, force: true});
+  });
+  await once(child, 'spawn');
+  const found = inspectWindowsProcesses(child.pid, true);
+  assert.ok(found[0]?.cwd && samePath(found[0].cwd, root));
+  assert.ok(found[0]?.executable && samePath(found[0].executable, process.execPath));
+  assert.deepEqual(checkoutProcesses(root, found).map(row => row.pid), [child.pid]);
+});
+
+test('activation reports its outcome before discarding the rollback files', async t => {
+  const {activate} = await script();
+  const {root, next, options} = releaseFixture(t);
+  const factory = join(root, '.factory');
+  let reported = false;
+  await activate(root, next, {...options, inspect: () => [], print: (line: string) => {
+    if (!line.startsWith('Activated ')) return;
+    const scratch = readdirSync(factory).find(name => name.startsWith('activate-'));
+    assert.ok(scratch && existsSync(join(factory, scratch, 'node_modules', 'previous')));
+    reported = true;
+  }});
+  assert.ok(reported);
+  assert.deepEqual(readdirSync(factory), ['worker-activation.sqlite']);
+});
+
+for (const failBuild of [false, true]) {
+  test(`activation reports a failed worker restart and retains recovery files ${failBuild ? 'after rollback' : 'after the build'}`, async t => {
+    const {activate} = await script();
+    const {root, previous, next, options, processes, must, calls} = releaseFixture(t);
+    const worker = {...processes[1]!, workerArgs: [processes[1]!.state, 'fixture-intake']};
+    const factory = join(root, '.factory');
+    await assert.rejects(activate(root, next, {...options, inspect: () => [worker],
+      npm: (args: string[], cwd: string) => {
+        options.npm(args, cwd);
+        if (failBuild && args[0] === 'run') throw Error('forced build failure');
+      },
+      restartWorker: async () => { throw Error('original project was released'); },
+    }), (error: Error) => {
+      assert.match(error.message, /could not restart.*original project was released/s);
+      assert.ok(error.message.includes(`run --intake 'fixture-intake' --state '${worker.state}'`));
+      assert.ok(error.message.includes(failBuild ? 'previous release was preserved' :
+        `Crucible 2.0.0 (commit ${next.slice(0, 7)}, activated `));
+      const scratch = readdirSync(factory).find(name => name.startsWith('activate-'));
+      assert.ok(scratch && error.message.includes(join(factory, scratch)));
+      assert.ok(existsSync(join(factory, scratch, failBuild ? 'node_modules.failed' : 'node_modules')));
+      return true;
+    });
+    assert.equal(must('rev-parse', 'HEAD'), failBuild ? previous : next);
+    assert.ok(!calls.some(line => line.startsWith('Activated ')));
+    assert.ok(!existsSync(join(factory, 'activate.lock')));
+  });
+}
+
+test('update stages the actual previous release and restores its legacy worker after failure and success', async t => {
+  const source = fileURLToPath(sourceRoot);
+  const scratch = mkdtempSync(join(tmpdir(), 'hf-activation-legacy-'));
+  const root = join(scratch, 'install'), state = join(scratch, 'state'), workerState = join(scratch, 'remote-worker-state');
+  const endpoint = 'remote.invalid:7233', namespace = 'fixture';
+  const env = {...process.env, LOCALAPPDATA: scratch, CRUCIBLE_INSTALL_PREFIX: join(scratch, 'bin'),
+    HERDR_TEMPORAL_ADDRESS: endpoint, HERDR_TEMPORAL_NAMESPACE: namespace, HERDR_FACTORY_DASHBOARD: 'off',
+    npm_config_cache: join(scratch, 'npm-cache'), CRUCIBLE_STATE: '', HERDR_FACTORY_STATE: '',
+    CRUCIBLE_DEFAULT_STATE: state, CRUCIBLE_INSTALL_STATE: state, CRUCIBLE_CONFIG: join(scratch, 'config.json')};
+  const cleanup: Promise<unknown>[] = [];
+  let child: ChildProcess | undefined;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
+    await Promise.all(cleanup);
+    rmSync(scratch, {recursive: true, force: true, maxRetries: 5});
+  });
+  const git = (cwd: string, ...args: string[]) => {
+    const command = spawnSync('git', args, {cwd, env, windowsHide: true, encoding: 'utf8'});
+    assert.equal(command.status, 0, command.stderr);
+    return command.stdout.trim();
+  };
+  mkdirSync(root);
+  git(root, 'init', '-b', 'main');
+  writeFileSync(join(root, '.gitignore'), 'src/\nnode_modules/\ndist/\n.factory/\n');
+  const {scripts: {prepare}} = JSON.parse(readFileSync(new URL('package.json', sourceRoot), 'utf8'));
+  const commit = (version: string) => {
+    const manifest = {name: 'crucible', type: 'module', version, scripts: {prepare}};
+    writeFileSync(join(root, 'package.json'), JSON.stringify(manifest) + '\n');
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({name: manifest.name, version, lockfileVersion: 3}) + '\n');
+    git(root, 'add', '.');
+    git(root, '-c', 'user.name=Activation Fixture', '-c', 'user.email=activation@example.invalid', 'commit', '-m', version);
+    return git(root, 'rev-parse', 'HEAD');
+  };
+  copyReleaseFile(predecessorRoot('predecessor-a'), root, activatorFile);
+  const base = commit('1.0.0');
+  git(root, 'switch', '-c', 'next');
+  for (const file of [activatorFile, 'scripts/prepare.mjs', 'scripts/install-environment.mjs'])
+    copyReleaseFile(sourceRoot, root, file);
+  const target = commit('2.0.0');
+  git(root, 'switch', 'main');
+  symlinkSync(join(source, 'src'), join(root, 'src'), 'junction');
+  symlinkSync(join(source, 'node_modules'), join(root, 'node_modules'), 'junction');
+  mkdirSync(join(root, 'dist'));
+  writeFileSync(join(root, 'dist', 'previous'), 'old build');
+  mkdirSync(state); mkdirSync(workerState);
+  new FactoryStore(join(state, 'factory.sqlite')).close();
+  const database = join(workerState, 'factory.sqlite');
+  new FactoryStore(database).close();
+
+  const owners = () => {
+    const store = new FactoryStore(database, {readOnly: true});
+    try { return store.runnerIsAlive() ? store.runnerOwner() : undefined; } finally { store.close(); }
+  };
+  const workerEntry = join(root, 'experiments', 'temporal', 'run-worker.mjs');
+  const workerArgs = [workerState, 'fixture-intake', endpoint, namespace];
+  const startWorker = async () => {
+    assert.equal(owners(), undefined);
+    const fake = `import {FactoryStore} from ${JSON.stringify(pathToFileURL(join(source, 'src', 'store.ts')).href)};
+      const store = new FactoryStore(${JSON.stringify(database)});
+      store.claimRunner(${JSON.stringify({address: endpoint, namespace, taskQueue: 'fixture', identity: 'fixture'})}, ${JSON.stringify(root)});
+      console.log('ready'); setInterval(() => {}, 1_000);`;
+    const launched = spawn(process.execPath, ['--input-type=module', '-e', fake], {env, cwd: scratch, windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']});
+    child = launched;
+    const closed = once(launched, 'close'); cleanup.push(closed);
+    await Promise.race([once(launched.stdout!, 'data'), closed.then(() => assert.fail('Fake worker exited before claiming ownership'))]);
+    assert.equal(owners()?.pid, launched.pid);
+  };
+  await startWorker();
+  const legacy = await import(pathToFileURL(join(root, 'scripts', 'activate.mjs')).href);
+  const lines: string[] = [], restartedAt: string[] = [];
+  let releaseToStage = base, failBuild = true, stagedInstalls = 0;
+  const fakes: Partial<InstallerSystem> = {
+    env, print: line => lines.push(line), linked: () => ({valid: false}),
+    processes: () => {
+      const owner = owners();
+      return owner ? [{pid: owner.pid, created: owner.identity, commandLine: [process.execPath, workerEntry, ...workerArgs.slice(0, 2)]
+        .map(word => `"${word}"`).join(' ')}] : [];
+    },
+    restartWorker: async (install, process) => {
+      assert.equal(install, root);
+      assert.deepEqual(process.workerArgs, workerArgs);
+      await startWorker();
+      restartedAt.push(git(root, 'rev-parse', 'HEAD'));
+    },
+    run: (command, args, cwd) => {
+      if (command === 'git') {
+        if (args[0] === 'fetch') return {ok: true, text: ''};
+        if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: releaseToStage};
+        return {ok: true, text: git(cwd!, ...args)};
+      }
+      assert.equal(command, 'npm');
+      if (args[0] === 'ci') {
+        stagedInstalls++;
+        assert.equal(owners(), undefined, 'the legacy activator stops the worker before staging');
+        const backups = readdirSync(workerState).filter(name => /^factory-before-.*\.sqlite$/.test(name));
+        assert.equal(backups.length, stagedInstalls, 'update itself must back up the worker state before the old activator runs');
+        assert.equal(readFileSync(join(workerState, backups[0]!), 'utf8').slice(0, 15), 'SQLite format 3');
+        assert.deepEqual(readdirSync(cwd!).filter(name => name !== '.npmrc').sort(), ['package-lock.json', 'package.json']);
+        for (const file of ['package.json', 'package-lock.json']) {
+          const staged = readFileSync(join(cwd!, file), 'utf8').trim().replaceAll('\r\n', '\n');
+          assert.ok(staged === git(root, 'show', `${releaseToStage}:${file}`).replaceAll('\r\n', '\n'), `staged release ${file}`);
+        }
+        const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+        const lifecycle = spawnSync(process.execPath, [npm, 'run', 'prepare', '--if-present'], {cwd, env, encoding: 'utf8', windowsHide: true});
+        assert.equal(lifecycle.status, 0, lifecycle.stdout + lifecycle.stderr);
+        mkdirSync(join(cwd!, 'node_modules'));
+      } else {
+        assert.deepEqual(args, ['run', 'build']);
+        if (failBuild) throw Error('forced build failure');
+        mkdirSync(join(root, 'dist'));
+        writeFileSync(join(root, 'dist', 'current'), 'new build');
+      }
+      return {ok: true, text: ''};
+    },
+  };
+  const system = createInstallerSystem(fakes, async () => ({
+    runningGoals: async () => [],
+    activate: (cwd, release, options) => {
+      assert.equal(lines.filter(line => /failed build will leave.*worker stopped/i.test(line) &&
+        line.includes(`run --intake 'fixture-intake' --state '${workerState}'`)).length, stagedInstalls + 1,
+      'before starting the old activator');
+      return legacy.activate(cwd, release, {...options, dashboardListeners: () => [],
+        running: async () => [], smoke: () => assert.ok(existsSync(join(root, 'dist', 'current'))),
+        dashboard: async () => 'http://fixture.invalid/'});
+    },
+  }));
+  const run = () => installer(['update', releaseToStage, '--install', root, '--state', state],
+    {...fakes, activate: system.activate, active: system.active, knownStates: system.knownStates});
+  for (const release of [base, target]) {
+    releaseToStage = release;
+    assert.equal(await run(), 1, lines.join('\n'));
+    assert.match(lines.at(-1)!, /forced build failure.*previous release was preserved/s);
+    assert.equal(git(root, 'rev-parse', 'HEAD'), base);
+    assert.equal(readFileSync(join(root, 'dist', 'previous'), 'utf8'), 'old build');
+    assert.equal(owners()?.pid, child?.pid);
+  }
+  failBuild = false;
+  assert.equal(await run(), 0, lines.join('\n'));
+  assert.equal(git(root, 'rev-parse', 'HEAD'), target);
+  assert.equal(owners()?.pid, child?.pid);
+  assert.deepEqual(restartedAt, [base, base, target]);
 });
