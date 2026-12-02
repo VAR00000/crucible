@@ -11,6 +11,7 @@ import {fileURLToPath} from 'node:url';
 import type {Browser,Page} from 'playwright-core';
 import {fixtureStates} from './dashboard-fixtures.ts';
 import {dashboardCredentials,ownerLink,ownerOrigin} from '../src/dashboard-auth.ts';
+import {dashboardView,type DashboardView} from '../src/dashboard-model.ts';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-browser-'));
@@ -48,16 +49,22 @@ async function recordedAction(kind:string) {
   for (let attempt=0; attempt<100 && recorded().at(-1)?.kind!==kind; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
 }
 const recorded = () => existsSync(actions) ? readFileSync(actions,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)) : [];
-async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean}={}):Promise<Page> {
+async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;errors?:string[];snapshot?:DashboardView}={}):Promise<Page> {
   use(state);
-  const page = await browser!.newPage({viewport:{width:options.width??1400,height:options.height??900},colorScheme:options.dark?'dark':'light',
+  if (options.snapshot) writeFileSync(fixture,JSON.stringify(options.snapshot));
+  const width = options.width??1016;
+  const page = await browser!.newPage({viewport:{width,height:options.height??900},colorScheme:options.dark?'dark':'light',
     ...(options.mobile?{isMobile:true,hasTouch:true}:{})});
+  if (options.errors) {
+    page.on('pageerror',error=>options.errors!.push(error.message));
+    page.on('console',message=>{if (message.type()==='error') options.errors!.push(message.text());});
+  }
   await page.clock.install({time:now});
   await page.goto(fixtureLink());
   if (options.path) await page.goto(base+options.path);
   // The shell is there at once; the page is ready when the first snapshot replaced it.
   await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
-  await page.locator(options.path?.startsWith('/projects') ? '#project-view > *' : '.panel:not([hidden]) > *').first().waitFor();
+  await page.locator(width>=1024?'#desktop .desk-heading':options.path?.startsWith('/projects')?'#project-view > *':'.panel:not([hidden]) > *').first().waitFor();
   return page;
 }
 const fixtureLink=()=>ownerLink(base,readFileSync(join(dashboardCredentials(fixture,directory),'owner-key'),'utf8'),instance);
@@ -86,6 +93,836 @@ async function fromMore(scope:ReturnType<Page['locator']>,name:string) {
   await scope.getByRole('menuitem',{name:new RegExp('^'+name)}).click();
 }
 const overflow = (page:Page) => page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
+
+for (const width of [390,1440]) {
+  test(`worker banners follow the activity rule and fit at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const state = 'C:\\work\\'+'W'.repeat(62);
+    const intake = '420f8fa4-b4b2-45c1-8c4d-d10336724987';
+    const exit = 'Last Factory worker exit at 12:00: process disappeared';
+    const base = states.running!;
+    const health = {worker:'down' as const,temporal:'up' as const,lastWorkerExit:exit};
+    const idle = dashboardView([],{...base,state,health});
+    const snapshot = dashboardView([{...base.running[0]!,id:intake}],{...base,state,
+      health:{...health,longPathWarning:'State path: '+state}});
+    assert.equal(state.length,70);
+    assert.equal(snapshot.banners.length,2);
+    assert.ok(snapshot.banners[1]!.includes(`crucible run --intake ${intake} --state "${state}"`));
+    assert.ok(snapshot.banners[1]!.endsWith(exit));
+    const options = {width,mobile:width===390};
+    const idlePage = await open('idle',{...options,snapshot:idle});
+    try {assert.deepEqual(await idlePage.locator('#banners .banner').allInnerTexts(),[]);}
+    finally {await idlePage.close();}
+    for (const path of ['/', '/projects']) {
+      const page = await open('running',{...options,path,snapshot});
+      try {
+        const banners = page.locator('#banners .banner');
+        assert.deepEqual(await banners.allTextContents(),snapshot.banners.map(message=>'⚠ '+message));
+        assert.deepEqual(await page.evaluate(()=>({
+          width:window.innerWidth,fits:document.documentElement.scrollWidth<=window.innerWidth
+        })),{width,fits:true},path);
+        for (const banner of await banners.all()) {
+          assert.ok(await banner.isVisible());
+          assert.ok(await banner.evaluate(node=>{
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const box = node.getBoundingClientRect();
+            const text = [...range.getClientRects()];
+            return text.length>0&&text.every(rect=>rect.left>=box.left&&rect.right<=Math.min(box.right,innerWidth)
+              &&rect.top>=box.top&&rect.bottom<=Math.min(box.bottom,innerHeight));
+          }),await banner.innerText());
+        }
+      } finally {await page.close();}
+    }
+  });
+}
+
+test('a rejected whole-goal review shows the goal and its finding at 390px',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('final-review-rejected',{width:390,mobile:true});
+  const title = 'Make reports consistent';
+  const summary = 'All 5 tickets were delivered. The final review of the whole goal did not pass: The reports use different totals.';
+  try {
+    await tab(page,'Needs you');
+    const card = page.locator('#panel-needs .need-item');
+    const row = card.locator('.row-line');
+    assert.match(await row.innerText(),/Needs you[\s\S]*Make reports consistent/);
+    assert.equal(await card.locator('.need-summary').innerText(),summary);
+    assert.doesNotMatch(await card.innerText(),/#[4-8]\b/);
+    await row.click();
+    const sheet = page.locator('#sheet');
+    assert.match(await sheet.locator('#sheet-title').innerText(),new RegExp(title));
+    assert.equal(await sheet.locator('.need-summary').innerText(),summary);
+    assert.doesNotMatch(await sheet.innerText(),/#[4-8]\b/);
+    await sheet.getByRole('button',{name:'Ask the Orchestrator'}).click();
+    assert.equal(await page.locator('#start-text').inputValue(),title+': '+summary);
+    assert.equal(await overflow(page),0);
+  } finally {await page.close();}
+});
+
+for (const [width,height] of [[1280,800],[1920,1080]] as const) {
+  test(`desktop queue, ticket and viewport state at ${width}×${height}`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const errors:string[] = [];
+    const page = await open('desktop',{width,height,errors});
+    const desk = page.locator('#desktop'), grid = desk.getByRole('table',{name:'Tickets'});
+    try {
+      await grid.waitFor();
+      assert.equal(await grid.locator('tbody').count(),2);
+      assert.equal(await page.locator('#updated').innerText(),'Online');
+      assert.equal(await overflow(page),0);
+      await grid.getByRole('button',{name:'Ticket',exact:true}).click();
+      assert.equal(await grid.getByRole('columnheader',{name:'Ticket',exact:true}).getAttribute('aria-sort'),'ascending');
+      assert.equal((await grid.locator('tbody').first().locator('[data-desk-row]').first().innerText()).includes('#8'),true);
+      await grid.getByRole('button',{name:'Ticket',exact:true}).click();
+      assert.equal(await grid.getByRole('columnheader',{name:'Ticket',exact:true}).getAttribute('aria-sort'),'descending');
+      await desk.getByLabel('Filter by project').selectOption('rust-workbench');
+      assert.deepEqual(await grid.locator('tbody').evaluateAll(groups=>groups.map(group=>group.getAttribute('aria-label'))),['rust-workbench']);
+      await desk.getByLabel('Filter by project').selectOption('');
+      await desk.getByLabel('Filter by status').selectOption('@running');
+      await page.keyboard.press('Escape');
+      await desk.getByRole('heading',{name:'Now',exact:true}).click();
+      await page.keyboard.press('/');
+      const search = desk.getByRole('searchbox',{name:'Search tickets'});
+      assert.equal(await search.evaluate(node=>document.activeElement===node),true);
+      await search.fill('version');
+      assert.equal(await grid.locator('[data-desk-row]').count(),1);
+      await search.blur();
+      await page.keyboard.press('j');
+      assert.match(await page.evaluate(()=>document.activeElement?.textContent??''),/Add --version/);
+      await page.keyboard.press('k');
+      await page.keyboard.press('Enter');
+      const detail = page.locator('#desk-detail'), context = detail.getByRole('complementary',{name:'Ticket context'});
+      await detail.waitFor();
+      assert.equal(await detail.getByRole('tab',{name:'Pipeline'}).getAttribute('aria-selected'),'true');
+      assert.equal(await detail.locator('[aria-current=step][data-marker=running]').count(),1);
+      assert.match(await context.innerText(),/Worker output[\s\S]*Editing[\s\S]*Findings[\s\S]*Check results[\s\S]*Decisions[\s\S]*Dependencies/i);
+      assert.ok((await context.boundingBox())!.x > (await detail.locator('.desk-detail-main').boundingBox())!.x);
+      assert.ok(await detail.getByRole('button',{name:'Pause',exact:true}).isVisible());
+      assert.ok(await detail.getByRole('button',{name:'Cancel goal',exact:true}).isVisible());
+      await detail.getByRole('button',{name:'Pause',exact:true}).click();
+      await recordedAction('pause');
+      assert.deepEqual(recorded().at(-1),{kind:'pause',intake:'r1'});
+      assert.match((await detail.getByRole('link',{name:/Temporal workflow/}).getAttribute('href'))!,/^http:\/\/localhost:8233/);
+      await detail.getByRole('tab',{name:'Event history'}).click();
+      assert.ok(await detail.locator('.desk-events li').count());
+      assert.ok(await context.isVisible());
+      await detail.getByRole('tab',{name:'Evidence'}).click();
+      assert.ok(await context.isVisible());
+      await page.setViewportSize({width:1023,height});
+      await page.locator('#sheet .sheet-detail').waitFor();
+      assert.ok(await page.locator('#panel-now').isVisible());
+      assert.match(page.url(),/#detail=r1/);
+      await page.setViewportSize({width:1024,height});
+      await detail.waitFor();
+      assert.equal(await detail.getByRole('tab',{name:'Evidence'}).getAttribute('aria-selected'),'true');
+      assert.equal(await search.inputValue(),'version');
+      assert.equal(await overflow(page),0);
+      await page.keyboard.press('Escape');
+      await detail.waitFor({state:'hidden'});
+      assert.equal(await search.inputValue(),'version');
+      await page.locator('#help summary').click();
+      assert.match(await page.locator('.help-panel').innerText(),/Grey connectors join reached steps/);
+      assert.deepEqual(errors,[]);
+    } finally {await page.close();}
+  });
+
+  test(`desktop ruling markers and staged graph at ${width}×${height}`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const errors:string[] = [];
+    const page = await open('desktop',{width,height,errors});
+    const desk = page.locator('#desktop');
+    const nav = desk.getByRole('navigation',{name:'Dashboard',exact:true});
+    try {
+      await nav.getByRole('button',{name:/^Needs you/}).click();
+      const ruling = desk.locator('.need-rule');
+      assert.deepEqual(await ruling.locator('.need-summary').allInnerTexts(),[
+        'Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.']);
+      assert.deepEqual(await ruling.locator('.primary').allInnerTexts(),['Use the proposed rule']);
+      assert.match(await ruling.innerText(),/last ticket/);
+      await ruling.getByText('Show the full rule',{exact:true}).click();
+      const goal = states.desktop!.needsYou.find(goal=>goal.id==='t1')!;
+      assert.equal(await ruling.locator('.full-rule > div').textContent(),goal.need?.ruleCard?.fullRule);
+      const card = ruling.locator('xpath=..');
+      await card.getByRole('button',{name:'View ticket'}).click();
+      const detail = page.locator('#desk-detail'), pipeline = detail.locator('.desk-lanes');
+      assert.deepEqual(await pipeline.getByRole('heading').allInnerTexts(),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+      const rejected = pipeline.locator('[data-marker=failed]');
+      assert.equal(await rejected.count(),4);
+      assert.ok((await rejected.locator('summary').allInnerTexts()).every(reason=>reason.trim().length>12));
+      assert.match(await pipeline.locator('[data-marker=neutral]').innerText(),/Prepared a proposal/);
+      const current = pipeline.locator('[aria-current=step]');
+      assert.equal(await current.count(),1);
+      assert.equal(await current.getAttribute('data-marker'),'owner');
+      assert.equal(await current.locator('.desk-step-current').innerText(),'Waiting for you');
+      assert.equal(await detail.locator('.desk-detail-meta .desk-chip').innerText(),'Needs you');
+      assert.equal(await pipeline.locator('[data-marker=unreached]').filter({hasText:'Merged'}).evaluate(node=>node.classList.contains('connected')),false);
+      const connectors = await pipeline.locator('.desk-step:has(+ .connected)').evaluateAll(nodes=>[...new Set(nodes.map(node=>getComputedStyle(node,'::before').backgroundColor))]);
+      assert.deepEqual(connectors,['rgb(104, 110, 124)']);
+      await page.keyboard.press('Escape');
+      await detail.waitFor({state:'hidden'});
+      await nav.getByRole('button',{name:'Projects',exact:true}).click();
+      const graph = desk.getByRole('region',{name:'Project dependency graph'}), canvas = graph.locator('.graph-canvas');
+      assert.deepEqual(await graph.locator('.desk-stage').allInnerTexts(),['Stage 1','Stage 2','Stage 3','Stage 4']);
+      assert.ok(await graph.locator('.project-edge').count());
+      const before = await canvas.evaluate(node=>node.style.transform);
+      await graph.getByRole('button',{name:'Zoom in'}).click();
+      assert.notEqual(await canvas.evaluate(node=>node.style.transform),before);
+      const viewport = (await graph.locator('.graph-viewport').boundingBox())!;
+      const zoomed = await canvas.evaluate(node=>node.style.transform);
+      await page.mouse.move(viewport.x+viewport.width-16,viewport.y+viewport.height-16);
+      await page.mouse.down();
+      await page.mouse.move(viewport.x+viewport.width-80,viewport.y+viewport.height-100,{steps:5});
+      await page.mouse.up();
+      assert.notEqual(await canvas.evaluate(node=>node.style.transform),zoomed);
+      await graph.getByRole('button',{name:'Fit to width'}).click();
+      const hidden = graph.getByLabel('Hide delivered');
+      const count = await graph.locator('.project-node').count();
+      await hidden.check();
+      assert.ok(await graph.locator('.project-node').count()<count);
+      await hidden.uncheck();
+      await graph.getByRole('button',{name:'Full screen'}).click();
+      await graph.getByRole('button',{name:'Exit'}).waitFor();
+      await graph.locator('.project-node[data-node="#41"]').click();
+      await detail.waitFor();
+      assert.match(await detail.getByRole('complementary',{name:'Ticket context'}).innerText(),/Dependencies[\s\S]*#40/);
+      await page.keyboard.press('Escape');
+      await detail.waitFor({state:'hidden'});
+      await graph.getByRole('button',{name:'Exit'}).click();
+      await graph.getByRole('button',{name:'Full screen'}).waitFor();
+      assert.equal(await overflow(page),0);
+      assert.deepEqual(errors,[]);
+    } finally {await page.close();}
+  });
+}
+
+test('desktop owner and project actions share the phone payloads',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const phone = await open('proposed-rule',{width:390,height:844});
+  let phoneAction;
+  try {
+    await tab(phone,'Needs you');
+    await phone.getByRole('button',{name:'Use the proposed rule',exact:true}).click();
+    await recordedAction('amend');
+    phoneAction = recorded().at(-1);
+    assert.equal(phoneAction?.kind,'amend');
+  } finally {await phone.close();}
+  const page = await open('desktop',{width:1280,height:800});
+  const desk = page.locator('#desktop'), nav = desk.getByRole('navigation',{name:'Dashboard',exact:true});
+  try {
+    await nav.getByRole('button',{name:/^Needs you/}).click();
+    await desk.getByRole('button',{name:'Use the proposed rule',exact:true}).click();
+    await recordedAction('amend');
+    assert.deepEqual(recorded().at(-1),phoneAction);
+    await desk.getByRole('button',{name:'Override',exact:true}).click();
+    await recordedAction('revoke');
+    assert.deepEqual(recorded().at(-1),{kind:'revoke',intake:'t2',outcome:'coverage',decision:'D-5e1f2a9c'});
+    await desk.getByRole('button',{name:'Answer',exact:true}).click();
+    const sheet = page.locator('#sheet');
+    await sheet.getByRole('textbox',{name:'Your reply to the Orchestrator'}).fill('Use the small change.');
+    await sheet.getByRole('button',{name:'Send reply',exact:true}).click();
+    await recordedAction('reply');
+    assert.equal(recorded().at(-1)?.text,'Use the small change.');
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({state:'hidden'});
+    await nav.getByRole('button',{name:'History',exact:true}).click();
+    assert.match(await desk.getByRole('table').innerText(),/Delivered/);
+    await nav.getByRole('button',{name:'Drafts',exact:true}).click();
+    assert.match(await desk.getByRole('table').innerText(),/Draft/);
+    await desk.getByRole('button',{name:'Start work'}).click();
+    await sheet.locator('#start-text').fill('Add the export.');
+    await sheet.getByRole('button',{name:'Send to the Orchestrator'}).click();
+    await recordedAction('new');
+    assert.deepEqual(recorded().at(-1),{kind:'new',project:'fixture-toolkit',text:'Add the export.'});
+    await sheet.waitFor({state:'hidden'});
+    await nav.getByRole('button',{name:'Projects',exact:true}).click();
+    const project = desk.locator('.desk-project-summary');
+    await project.getByLabel('Project',{exact:true}).selectOption('rust-workbench');
+    page.once('dialog',dialog=>void dialog.accept());
+    await fromMore(project,'Archive project');
+    await recordedAction('archive');
+    assert.deepEqual(recorded().at(-1),{kind:'archive',project:'rust-workbench'});
+    use('orchestrator');
+    await desk.getByRole('button',{name:/Show archived/}).click();
+    await desk.getByRole('navigation',{name:'Project list'}).getByRole('button',{name:/rust-workbench/}).click();
+    await fromMore(project,'Unarchive project');
+    await recordedAction('unarchive');
+    assert.deepEqual(recorded().at(-1),{kind:'unarchive',project:'rust-workbench'});
+  } finally {await page.close();}
+});
+
+test('desktop run controls, Re-check and startup reconnect',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  use('desktop-controls');
+  const page = await browser!.newPage({viewport:{width:1280,height:800}});
+  await page.clock.install({time:now});
+  const desk = page.locator('#desktop'), detail = page.locator('#desk-detail'), boot = page.locator('#boot');
+  const nav = desk.getByRole('navigation',{name:'Dashboard',exact:true});
+  try {
+    const release = await held(page);
+    await page.goto(fixtureLink());
+    await boot.waitFor();
+    assert.equal(await page.locator('#boot-status').innerText(),'Loading…');
+    release();
+    await boot.waitFor({state:'hidden'});
+    await page.unroute('**/api/dashboard');
+    const reconnect = await held(page);
+    await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+    await boot.waitFor();
+    reconnect();
+    await boot.waitFor({state:'hidden'});
+    assert.equal(await page.locator('#updated').innerText(),'Online');
+    const queued = await desk.locator('[data-desk-row^="m1/"]').evaluateAll(items=>items.map(item=>item.getAttribute('data-desk-row')));
+    assert.equal(queued.filter(id=>id==='m1/').length,1,'one request row before any of its tickets start');
+    assert.equal(queued.length,4,'each of its three queued tickets has a row');
+    await desk.getByRole('button',{name:/#8 Add --version/}).click();
+    await detail.getByRole('button',{name:'Resume',exact:true}).click();
+    await recordedAction('resume');
+    assert.deepEqual(recorded().at(-1),{kind:'resume',intake:'r1'});
+    page.once('dialog',dialog=>void dialog.accept());
+    await detail.getByRole('button',{name:'Cancel goal',exact:true}).click();
+    await recordedAction('cancel');
+    assert.deepEqual(recorded().at(-1),{kind:'cancel',intake:'r1'});
+    await page.keyboard.press('Escape');
+    await detail.waitFor({state:'hidden'});
+    await nav.getByRole('button',{name:/^Needs you/}).click();
+    await desk.getByRole('button',{name:'Re-check',exact:true}).click();
+    await recordedAction('recheck');
+    assert.deepEqual(recorded().at(-1),{kind:'recheck',intake:'t1',outcome:'capture'});
+  } finally {await page.close();}
+});
+
+for (const [state,action,goalId] of [['sibling-recheck','Re-check','t1'],['sibling-approval','Approve','a1']] as const) {
+  test(`round 2: ${action} is scoped to its unlabelled ticket`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const page = await open(state,{width:1440});
+    const detail = page.locator('#desk-detail');
+    try {
+      await page.getByRole('button',{name:/Unlabelled sibling/}).click();
+      await detail.waitFor();
+      assert.equal(await detail.getByRole('button',{name:action,exact:true}).count(),0);
+      await detail.getByRole('button',{name:'Open the whole request'}).click();
+      if (state==='sibling-approval') assert.match(await detail.locator('.approval').innerText(),/on Pin the uv bootstrap/);
+      await detail.getByRole('button',{name:action,exact:true}).click();
+      await recordedAction(action==='Approve'?'approve':'recheck');
+      assert.deepEqual(recorded(),state==='sibling-recheck'?[{kind:'recheck',intake:goalId,outcome:'capture'}]:
+        [{kind:'approve',intake:goalId,invocation:'inv-1',thread:'thread-1',request:0}]);
+    } finally {await page.close();}
+  });
+}
+
+for (const state of ['phone-hold','phone-hold-after-replan'] as const) {
+  test(`phone Needs you labels and opens the ticket that Re-check will target (${state})`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const page = await open(state,{width:390});
+    try {
+      await tab(page,'Needs you');
+      const item = page.locator('#panel-needs .need-item');
+      const row = item.locator('.row-line');
+      assert.doesNotMatch(await item.innerText(),/#42/);
+      assert.equal(await row.locator('.row-title').innerText(),'Enforce provider-wide capture limits');
+      await row.click();
+      assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('ticket'),'capture');
+      assert.doesNotMatch(await page.locator('#sheet-title').innerText(),/#42/);
+      await page.locator('#sheet').getByRole('button',{name:'Re-check',exact:true}).click();
+      await recordedAction('recheck');
+      assert.deepEqual(recorded(),[{kind:'recheck',intake:'t1',outcome:'capture'}]);
+    } finally {await page.close();}
+  });
+}
+
+test('phone Needs you keeps two unlabelled holds of the same kind separate',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('two-holds',{width:390});
+  try {
+    await tab(page,'Needs you');
+    const items = page.locator('#panel-needs .need-item');
+    assert.equal(await items.count(),2);
+    for (const item of await items.all()) {
+      await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/action')),
+        item.getByRole('button',{name:'Re-check',exact:true}).click()]);
+    }
+    assert.deepEqual(recorded().map(action=>[action.intake,action.outcome]),[['t1','capture'],['t1','second-hold']]);
+  } finally {await page.close();}
+});
+
+test('phone offers Open terminal on the split ticket card and sheet',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states['sibling-approval']!);
+  const goal = snapshot.needsYou[0]!, outcome = goal.outcomes[0]!;
+  delete goal.needs;
+  delete goal.approval;
+  delete outcome.approval;
+  delete outcome.need;
+  outcome.step = 'Developer waiting at a terminal prompt';
+  goal.need = {kind:'approval',outcome:outcome.key,summary:'Answer the prompt in the terminal.',
+    suggestions:[{label:'Open terminal',action:'open',primary:true}]};
+  const page = await open('sibling-approval',{width:390,snapshot});
+  try {
+    const card = page.locator('#panel-needs .need-item');
+    assert.ok(await card.getByRole('button',{name:'Open terminal',exact:true}).isVisible());
+    await card.locator('.row-line').click();
+    assert.ok(await page.locator('#sheet-body').getByRole('button',{name:'Open terminal',exact:true}).isVisible());
+  } finally {await page.close();}
+});
+
+for (const width of [390,1440]) {
+  test(`Re-check and a question on one ticket keep their own controls at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const snapshot = structuredClone(states['phone-hold-after-replan']!);
+    const goal = snapshot.needsYou[0]!, outcome = goal.outcomes[0]!;
+    const recheck = goal.need!;
+    goal.question = 'Which format?';
+    goal.actions.push('reply');
+    goal.needs = [recheck,{id:'format',kind:'question',outcome:outcome.key,question:goal.question,
+      summary:goal.question,suggestions:[{label:'Answer',action:'answer'}]}];
+    const page = await open('phone-hold-after-replan',{width,snapshot});
+    try {
+      if (width===1440) await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+      const cards = page.locator(width===390?'#panel-needs .need-item':'#desktop .desk-case');
+      assert.equal(await cards.count(),2);
+      assert.ok(await cards.nth(1).getByText('Which format?',{exact:true}).first().isVisible());
+      assert.ok(await cards.nth(1).getByRole('textbox').isVisible());
+      await cards.first().getByRole('button',{name:width===390?/Needs you.*Enforce/:/View ticket/}).click();
+      const body = page.locator('#sheet-body');
+      assert.ok(await body.getByRole('button',{name:'Re-check',exact:true}).isVisible());
+      assert.ok(await body.getByText('Which format?',{exact:true}).first().isVisible());
+      assert.ok(await body.getByRole('textbox').isVisible());
+      await page.keyboard.press('Escape');
+      const question = goal.needs[1]!;
+      question.answered = true;
+      question.suggestions = [{label:'Use JSON',action:'reply',text:'JSON'}];
+      await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
+      await page.clock.fastForward(2500);
+      await cards.nth(1).getByRole('button',{name:'Use JSON',exact:true}).waitFor({timeout:5000});
+      assert.equal(await cards.first().locator(width===390?'.row-state':'.desk-chip').innerText().then(text=>text.trim().endsWith('Needs you')),true);
+      assert.equal(await cards.nth(1).locator(width===390?'.row-state':'.desk-chip').innerText().then(text=>text.trim().endsWith('Waiting')),true);
+    } finally {await page.close();}
+  });
+
+  test(`a goal question keeps its reply form when ticket details are unavailable at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const snapshot = structuredClone(states.question!);
+    Reflect.deleteProperty(snapshot.needsYou[0]!,'outcomes');
+    const page = await open('question',{width,snapshot});
+    try {
+      if (width===1440) await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+      const card = page.locator(width===390?'#panel-needs .need-item':'#desktop .desk-case').first();
+      await card.locator(width===390?'.row-line':'.desk-link').click();
+      const reply = page.locator('#sheet-body').getByRole('textbox');
+      await reply.waitFor({timeout:5000});
+    } finally {await page.close();}
+  });
+}
+
+test('phone approval row and chip say Needs you until its current step says Waiting',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('approval',{width:390});
+  try {
+    const row = page.locator('#panel-needs .need-item .row-line');
+    assert.match(await row.locator('.row-state').innerText(),/Needs you/);
+    await row.click();
+    const body = page.locator('#sheet-body');
+    assert.match(await body.locator('.chip').first().innerText(),/Needs you/);
+    assert.match(await body.locator('[aria-current="step"]').innerText(),/Waiting for you/);
+    const snapshot = structuredClone(states.approval!);
+    for (const goal of [...snapshot.needsYou,...snapshot.running]) {
+      goal.approval!.answered = 'accept';
+      goal.outcomes[0]!.approval!.answered = 'accept';
+      for (const need of goal.needs??[]) need.answered = true;
+    }
+    await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
+    await page.clock.fastForward(2500);
+    await page.waitForFunction(()=>document.querySelector('#panel-needs .need-item .row-state')?.textContent?.endsWith('Waiting'));
+    assert.match(await body.locator('.chip').first().innerText(),/Waiting/);
+    assert.match(await body.locator('[aria-current="step"] .step-name').innerText(),/^Waiting\s*\(/);
+  } finally {await page.close();}
+});
+
+for (const width of [390,1440]) {
+  test(`a pending Pause disables it on sibling tickets at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const page = await open('multi',{width});
+    let release!:()=>void, posts = 0;
+    const gate = new Promise<void>(resolve=>{release=resolve;});
+    const pause = page.locator('#sheet-body').getByRole('button',{name:'Pause',exact:true});
+    try {
+      const goal = states.multi!.running.find(item=>item.id==='m1')!;
+      const [first,second] = goal.outcomes.slice(1);
+      const select = async (ticket:string)=>{
+        await page.evaluate(key=>{location.hash='detail=m1&ticket='+key;},ticket);
+        await page.locator('#sheet-body').getByText(goal.outcomes.find(item=>item.key===ticket)!.title,{exact:true}).first().waitFor();
+      };
+      await page.route('**/api/action',async route=>{posts++;await gate;await route.continue().catch(()=>{});});
+      await select(first!.key);
+      await pause.click({timeout:2000});
+      await select(second!.key);
+      assert.equal(await pause.isDisabled({timeout:2000}),true);
+      await pause.evaluate(button=>(button as HTMLButtonElement).click());
+      assert.equal(posts,1);
+      release();
+      await recordedAction('pause');
+      assert.deepEqual(recorded(),[{kind:'pause',intake:'m1'}]);
+    } finally {release();await page.close();}
+  });
+}
+
+test('phone keeps a removed ticket need as a read-only card of the goal',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states['phone-hold']!);
+  const goal = snapshot.needsYou[0]!;
+  goal.outcomes = goal.outcomes.filter(item=>item.key!==goal.need!.outcome);
+  const page = await open('phone-hold',{width:390,snapshot});
+  try {
+    const card = page.locator('#panel-needs .need-item');
+    assert.equal(await card.count(),1);
+    assert.equal(await card.locator('.row-title').innerText(),goal.title);
+    assert.ok(await card.getByText('This ticket is no longer in the plan',{exact:true}).isVisible());
+    assert.equal(await card.locator('.action-bar button').count(),0);
+    await card.locator('.row-line').click();
+    const body = page.locator('#sheet-body');
+    assert.ok(await body.getByText('This ticket is no longer in the plan',{exact:true}).isVisible());
+    assert.equal(await body.getByRole('button').count(),0);
+  } finally {await page.close();}
+});
+
+for (const width of [390,1440]) {
+  test(`Release C dashboard details and actions at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const snapshot = structuredClone(states.blocked!);
+    const delivered = structuredClone(states['multi-done']!.history.find(goal=>goal.id==='m2')!);
+    const ticket = delivered.outcomes[0]!;
+    ticket.codebaseMemoryUsage = {graphCalls:5,shellReads:20,nativeReads:0,graphToShellRatio:0.25};
+    snapshot.history.unshift(delivered);
+    const warnings = [
+      'Automatically restarting the Factory worker.',
+      'Factory worker restarts are failing: Herdr refused launch.',
+      'Factory worker was stopped on request. To start it, run crucible run --intake b1.',
+    ];
+    const health = (workerRecovery:string)=>dashboardView([],{...snapshot,
+      health:{worker:'down',temporal:'up',workerRecovery,lastWorkerExit:'Last worker exited with code 1.',
+        workerLogWarning:'Worker log unavailable.',watcherWarning:'Watcher hooks are disabled.'}}).banners;
+    snapshot.banners = health(warnings[0]!);
+    snapshot.release = {id:'2026.01.15.2',commit:'3fcb2e4a',activatedAt:'2026-01-15T11:40:00Z',previous:null,changes:[]};
+    const page = await open('blocked',{width,snapshot});
+    try {
+      assert.equal(await page.locator('#state').isVisible(),true);
+      assert.match(await page.locator('#state').innerText(),/Release 2026\.01\.15\.2 · 3fcb2e4 · activated 11:40/);
+      const banners = page.locator('#banners');
+      for (const warning of snapshot.banners) assert.ok(await banners.getByText(warning,{exact:false}).isVisible());
+      await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
+      for (const warning of warnings.slice(1)) {
+        snapshot.banners = health(warning);
+        await page.clock.fastForward(2500);
+        await banners.getByText(warning,{exact:false}).waitFor();
+      }
+      await page.evaluate(key=>{location.hash='detail=m2&ticket='+key;},ticket.key);
+      const body = page.locator('#sheet-body');
+      if (width===1440) await body.getByRole('tab',{name:'Evidence'}).click();
+      await body.locator('.acceptance li.met').first().waitFor();
+      assert.equal(await body.locator('.acceptance li.met').count(),2);
+      assert.match(await body.innerText(),/5 graph calls[\s\S]*20 shell reads \(0\.25 per shell read\)/);
+      await page.keyboard.press('Escape');
+      if (width===1440) await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+      else await tab(page,'Needs you');
+      const cards = page.locator(width===1440?'#desktop .desk-case':'#panel-needs .need-item');
+      await cards.first().waitFor();
+      page.once('dialog',dialog=>void dialog.accept());
+      await fromMore(cards.first(),'Dismiss');
+      await page.locator('#toast button',{hasText:'Undo'}).waitFor();
+      snapshot.needsYou = [];
+      await page.clock.fastForward(10_000);
+      await recordedAction('dismiss');
+      assert.equal(recorded().at(-1)?.kind,'dismiss');
+      await cards.first().waitFor({state:'hidden'});
+
+      const settled = structuredClone(states.question!.needsYou[0]!);
+      settled.state = 'finished';
+      settled.title = 'Settled conversation';
+      settled.step = 'Conversation settled';
+      settled.needsYou = false;
+      settled.actions = ['discard'];
+      delete settled.need;
+      delete settled.needs;
+      snapshot.history.unshift(settled);
+      await page.clock.fastForward(2500);
+      if (width===1440) {
+        await page.locator('#desktop').getByRole('button',{name:'History',exact:true}).click();
+        await page.locator('#desktop').getByRole('button',{name:/Settled conversation/}).click();
+        assert.match(await body.locator('.desk-current').innerText(),/Conversation settled/);
+      } else {
+        await tab(page,'Now');
+        const history = page.locator('#panel-now details.fold',{hasText:'History'}).first();
+        await history.locator(':scope > summary').click();
+        const row = history.locator('.row-line',{hasText:'Settled conversation'});
+        assert.match(await row.innerText(),/conversation settled/);
+        await row.click();
+      }
+      await body.locator('details.more-menu > summary').last().waitFor();
+      page.once('dialog',dialog=>void dialog.accept());
+      await fromMore(body,'Discard');
+      await recordedAction('discard');
+      assert.equal(recorded().at(-1)?.kind,'discard');
+    } finally {await page.close();}
+  });
+}
+
+for (const [width,state,goalId,action] of [[390,'sibling-recheck','t1','Re-check'],[1440,'sibling-approval','a1','Approve']] as const) {
+  test(`a stale ticket link cannot reach ${action} at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const page = await open(state,{width});
+    const body = page.locator('#sheet-body');
+    try {
+      await page.evaluate(id=>{location.hash=`detail=${id}&ticket=removed`;},goalId);
+      await body.locator(':scope > *').first().waitFor();
+      assert.equal(await body.getByRole('button',{name:action,exact:true}).count(),0);
+      assert.match(await body.innerText(),/This ticket is no longer active/i);
+      assert.equal(await body.getByRole('button').count(),0);
+      await page.evaluate(id=>{location.hash=`detail=${id}&ticket=sibling`;},goalId);
+      await body.getByText('Unlabelled sibling',{exact:true}).first().waitFor();
+      const next = structuredClone(states[state]!);
+      for (const goal of [...next.needsYou,...next.running].filter(goal=>goal.id===goalId)) {
+        goal.outcomes = goal.outcomes.filter(outcome=>outcome.key!=='sibling');
+      }
+      await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot:next,signedIn:'session'}}));
+      await page.clock.fastForward(2500);
+      await body.getByText(/This ticket is no longer active/i).waitFor();
+      assert.equal(await body.getByRole('button').count(),0);
+    } finally {await page.close();}
+  });
+}
+
+test('a phone worker refresh preserves focus and both disclosure states',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop-owner',{width:390});
+  try {
+    const body = await detail(page,/Enforce provider-wide/,'Needs you');
+    const rejections = body.locator('.step-rejection');
+    const first = rejections.first().locator('summary');
+    await first.click();
+    await first.focus();
+    assert.equal(await body.locator('.step-rejection[open]').count(),1);
+    const next = structuredClone(states['desktop-owner']!);
+    for (const goal of [...next.needsYou,...next.running].filter(goal=>goal.id==='t1')) {
+      goal.outcomes[0]!.tail = {role:'Verifier',text:'Worker update during phone hold',at:new Date(now).toISOString()};
+    }
+    next.banners = [...next.banners,'Fixture phone worker update received'];
+    await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot:next,signedIn:'session'}}));
+    await page.clock.fastForward(2500);
+    await page.getByText('Fixture phone worker update received').waitFor();
+    assert.equal(await first.evaluate(node=>document.activeElement===node),true);
+    assert.equal(await rejections.first().getAttribute('open'),'');
+    assert.equal(await rejections.nth(1).getAttribute('open'),null);
+  } finally {await page.close();}
+});
+
+test('phone hold elapsed time advances without replacing the current step',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop-owner',{width:390});
+  try {
+    const body = await detail(page,/Enforce provider-wide/,'Needs you');
+    const time = body.locator('[aria-current=step][data-marker=owner] .step-meta');
+    const node = await time.elementHandle();
+    const before = await time.innerText();
+    await page.clock.runFor(1500);
+    assert.notEqual(await time.innerText(),before);
+    assert.equal(await time.evaluate((current,previous)=>current===previous,node),true);
+  } finally {await page.close();}
+});
+
+for (const width of [1440,390]) {
+  test(`round 2: expiring on Needs you clears the owner DOM at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const page = await open('desktop-owner',{width});
+    const ruling = /Secrets in imported text kept getting through/;
+    try {
+      if (width>=1024) await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+      else await tab(page,'Needs you');
+      await page.getByText(ruling).first().waitFor();
+      await page.route('**/api/dashboard',route=>route.fulfill({status:401,json:{signedOut:true}}));
+      await page.clock.fastForward(2500);
+      await page.getByRole('heading',{name:'You are signed out'}).waitFor();
+      assert.equal(await page.getByText(ruling).count(),0);
+      assert.equal(await page.locator('#desktop').isVisible(),false);
+      assert.equal(await page.locator('.desk-case, .row-line, .graph-panel, #sheet-body > *').count(),0);
+    } finally {await page.close();}
+  });
+}
+
+test('round 2: held Ctrl+Enter posts Start work once',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop',{width:1440});
+  let release!:()=>void;
+  const gate = new Promise<void>(resolve=>{release=resolve;});
+  let posts = 0;
+  try {
+    await page.route('**/api/action',async route=>{posts++;await gate;await route.continue().catch(()=>{});});
+    await page.getByRole('button',{name:'Start work',exact:true}).click();
+    await page.locator('#start-text').fill('Review the budget export');
+    await page.keyboard.down('Control');
+    for (let press=0;press<4;press++) await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await page.keyboard.up('Control');
+    release();
+    await recordedAction('new');
+    assert.equal(posts,1);
+    assert.equal(recorded().length,1);
+  } finally {release();await page.close();}
+});
+
+test('round 2: Pause stays disabled across detail tabs through the refresh',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop',{width:1440});
+  let release!:()=>void, posts = 0;
+  const gate = new Promise<void>(resolve=>{release=resolve;});
+  let refresh!:()=>void;
+  try {
+    await page.route('**/api/action',async route=>{posts++;await gate;await route.continue().catch(()=>{});});
+    await page.getByRole('button',{name:/#8 Add --version/}).click();
+    const detail = page.locator('#desk-detail'), pause = detail.getByRole('button',{name:'Pause',exact:true});
+    await pause.click();
+    await detail.getByRole('tab',{name:'Evidence'}).click();
+    const disabledOnTab = await pause.isDisabled();
+    await pause.evaluate(button=>(button as HTMLButtonElement).click());
+    refresh = await held(page);
+    release();
+    await recordedAction('pause');
+    await detail.getByRole('tab',{name:'Pipeline'}).click();
+    assert.equal(disabledOnTab,true,'the replacement during POST is disabled');
+    assert.equal(await pause.isDisabled(),true,'the replacement during refresh is disabled');
+    assert.equal(posts,1);
+    refresh();
+    await page.waitForFunction(()=>![...document.querySelectorAll<HTMLButtonElement>('#desk-detail button')].find(button=>button.textContent==='Pause')?.disabled);
+  } finally {release();refresh?.();await page.close();}
+});
+
+test('round 2: a worker update patches its row without replacing its neighbors',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop',{width:1440});
+  const rows = page.locator('[data-desk-row]');
+  try {
+    const before = await rows.elementHandles();
+    const buttons = await rows.locator('.desk-ticket').elementHandles();
+    const next = structuredClone(states.desktop!);
+    const goal = next.running.find(goal=>goal.id==='r1')!;
+    goal.outcomes[0]!.tail = {role:'Developer',text:'Worker update for the queue regression',at:new Date(now).toISOString()};
+    writeFileSync(fixture,JSON.stringify(next));
+    await page.clock.fastForward(2500);
+    await page.getByText('Worker update for the queue regression',{exact:true}).waitFor();
+    assert.ok((await Promise.all([...before,...buttons].map(handle=>handle.evaluate(node=>node.isConnected)))).every(Boolean));
+  } finally {await page.close();}
+});
+
+test('round 2: Needs you keeps the scroll inside an expanded ruling on a worker poll',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop-owner',{width:1280});
+  try {
+    await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+    await page.getByText('Show the full rule',{exact:true}).click();
+    const ruling = page.locator('.full-rule > div');
+    const scroll = await ruling.evaluate(node=>{node.scrollTop=180;return node.scrollTop;});
+    assert.ok(scroll>0,'the expanded ruling can scroll');
+    const next = structuredClone(states['desktop-owner']!);
+    const worker = next.running.find(goal=>goal.id==='t2')!.outcomes[0]!;
+    worker.tail = {role:'Developer',text:'Worker update during ruling',at:new Date(now).toISOString()};
+    next.banners = [...next.banners,'Fixture worker update received'];
+    await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot:next,signedIn:'session'}}));
+    await page.clock.fastForward(2500);
+    await page.getByText('Fixture worker update received').waitFor();
+    assert.ok(await ruling.isVisible());
+    assert.equal(await ruling.evaluate(node=>node.scrollTop),scroll);
+  } finally {await page.close();}
+});
+
+test('round 2: rotating Projects unmounts the previous graph both ways',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop',{width:820,path:'/projects?project=fixture-toolkit'});
+  const full = page.locator('#graph-full');
+  try {
+    const phone = await full.elementHandle();
+    await page.setViewportSize({width:1440,height:900});
+    await page.locator('#desktop #graph-full').waitFor();
+    assert.equal(await full.count(),1);
+    assert.equal(await phone!.evaluate(node=>node.isConnected),false);
+    const desktop = await full.elementHandle();
+    await page.setViewportSize({width:820,height:900});
+    await page.locator('#project-view #graph-full').waitFor();
+    assert.equal(await full.count(),1);
+    assert.equal(await desktop!.evaluate(node=>node.isConnected),false);
+  } finally {await page.close();}
+});
+
+test('round 2: a three-round phone ticket shows its stopped repairs and ruling pipeline',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop-review',{width:390,height:844,mobile:true});
+  try {
+    const sheet = await detail(page,/Enforce provider-wide/);
+    assert.match(await sheet.innerText(),/Stopped repairing: the same problem came back 3 times\. A proposed rule is being checked; you may be asked to decide\./);
+    assert.match(await sheet.locator('.chip').first().innerText(),/^●\s*Ruling review$/);
+    const flow = sheet.getByLabel('Pipeline',{exact:true});
+    const names = (marker:string) => flow.locator(`[data-marker="${marker}"] .step-name`).allTextContents();
+    assert.deepEqual(await flow.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+    assert.ok((await names('neutral')).some(name=>name.startsWith('Orchestrator triage')));
+    assert.ok((await names('failed')).some(name=>name.startsWith('Checks')));
+    assert.ok((await names('unreached')).some(name=>name.startsWith('Waiting for you')));
+    const current = flow.locator('[aria-current=step]');
+    assert.equal(await current.count(),1);
+    assert.equal(await current.getAttribute('data-marker'),'running');
+    assert.match(await current.innerText(),/Ruling review/);
+    const merged = flow.locator('[data-marker=unreached]',{hasText:'Merged'});
+    assert.equal(await merged.evaluate(node=>getComputedStyle(node,'::before').display),'none');
+    const failed = flow.locator('[data-marker=failed]');
+    assert.ok(await failed.count()>=3);
+    assert.equal(await failed.locator('summary').count(),await failed.count());
+    for (const reason of await failed.locator('summary').allTextContents()) assert.ok(reason.trim().length>12);
+    const connectors = await flow.locator('.connected').evaluateAll(nodes=>nodes.map(node=>{
+      const sample = document.createElement('span');
+      sample.style.color='var(--line-strong)';
+      node.append(sample);
+      const neutral = getComputedStyle(sample).color;
+      sample.remove();
+      const line = getComputedStyle(node,'::before');
+      return {color:line.backgroundColor,image:line.backgroundImage,neutral};
+    }));
+    assert.ok(connectors.length>0);
+    assert.ok(connectors.every(line=>line.color===line.neutral&&line.image==='none'));
+    assert.equal(await overflow(page),0);
+    await shot(page,'crucible-phone-three-round-ticket');
+  } finally {await page.close();}
+});
+
+test('desktop screenshots and live ruling review',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop-review',{width:1440,height:900});
+  try {
+    const desk = page.locator('#desktop'), nav = desk.getByRole('navigation',{name:'Dashboard',exact:true});
+    await shot(page,'crucible-desktop-now');
+    await desk.getByRole('button',{name:/#24 Enforce provider-wide/}).click();
+    const detail = page.locator('#desk-detail');
+    assert.match(await detail.locator('.desk-current').innerText(),/A proposed rule is being checked/);
+    const current = detail.locator('[aria-current=step]');
+    assert.equal(await current.getAttribute('data-marker'),'running');
+    assert.match(await current.innerText(),/Ruling review/);
+    await shot(page,'crucible-desktop-ticket');
+    await page.keyboard.press('Escape');
+    await detail.waitFor({state:'hidden'});
+    use('desktop-owner');
+    await nav.getByRole('button',{name:/^Needs you/}).click();
+    await desk.locator('.need-rule').waitFor();
+    await shot(page,'crucible-desktop-needs-you');
+    use('desktop');
+    await nav.getByRole('button',{name:'Projects',exact:true}).click();
+    await desk.locator('.project-node[data-node="#41"]').waitFor();
+    await shot(page,'crucible-desktop-projects');
+  } finally {await page.close();}
+
+  const phone = await open('desktop-owner',{width:390,height:844,mobile:true});
+  try {
+    await tab(phone,'Needs you');
+    await phone.locator('#panel-needs .need-rule').waitFor();
+    await shot(phone,'crucible-phone-needs-you');
+  } finally {await phone.close();}
+});
 
 test('a long proposed rule stays readable at phone width',async t=>{
   if(skip())return t.skip(skip() as string);
@@ -208,7 +1045,7 @@ test('a running line keeps its height while its time ticks and its worker activi
 
 test('a detail opens in a sheet with the existing content, keeps focus inside, and closes with Close, Esc or Back',async t=>{
   if (skip()) return t.skip(skip() as string);
-  for (const width of [390,1400]) {
+  for (const width of [390,1016]) {
     const page = await open('running',{width});
     try {
       const row = page.locator('.live-row').first();
@@ -229,7 +1066,7 @@ test('a detail opens in a sheet with the existing content, keeps focus inside, a
       await dialog.waitFor({state:'hidden'});
       assert.equal(await page.evaluate(()=>document.activeElement?.classList.contains('row-line')),true,'focus returns to the line');
       await row.click();await dialog.waitFor();
-      assert.match(page.url(),/#detail=r1$/);
+      assert.match(page.url(),/#detail=r1&ticket=outcome$/);
       await page.goBack();
       await dialog.waitFor({state:'hidden'});
       await row.click();await dialog.waitFor();
@@ -251,13 +1088,13 @@ test('a cold open shows each project at rest and keeps recent work behind Histor
   const rows = fold.locator('.row-line');
   assert.equal(await rows.count(),4);
   assert.match(await rows.nth(3).innerText(),/café, naïve, 日本語…/,'non-ASCII titles arrive intact');
-  assert.match(await rows.first().innerText(),/✓\s*Delivered\s*#16/);
+  assert.match(await rows.first().innerText(),/✓\s*Delivered[\s\S]*Add --quiet option/);
   await rows.nth(1).click();
   const card = page.locator('#sheet-body article.card');
   // A repair reads in order in the pipeline: Developer, Verifier rejected, Repair 1, Verifier passed, Checks, Merged.
   const names = (await card.locator(':scope > .stepper .step-name').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
   assert.deepEqual(names,['Planning','Ticket filed','Developer','Verifier','Repair 1','Verifier','Checks','Merged']);
-  assert.match(await card.locator('.step.failed').innerText(),/rejected: README sample output duplicates/);
+  assert.match(await card.locator('.step.failed').innerText(),/rejected: README sample (?:output )?duplicates/);
   const badge = card.locator('a.badge');
   assert.match(await badge.getAttribute('title') ?? '',/same Developer got the findings/);
   await badge.click();
@@ -391,7 +1228,12 @@ test('repair, blocked and provider-limit states say what happened and what comes
   assert.match(await row.locator('.row-state').innerText(),/Waiting/);
   body = await detail(page,/./);
   assert.match(await body.innerText(),/Waiting for provider limit, resumes ~\d\d:\d\d[\s\S]*Nothing to do: it resumes by itself\.[\s\S]*Provider limit[\s\S]*Factory resumes it automatically/);
-  assert.equal(await body.locator('.step.waiting').count(),1);
+  const pipeline = body.getByLabel('Pipeline',{exact:true});
+  const current = pipeline.locator('[aria-current=step]');
+  assert.equal(await current.count(),1);
+  assert.equal(await current.getAttribute('data-marker'),'neutral');
+  assert.match(await current.locator('.step-name').innerText(),/^Waiting for provider limit, resumes ~\d\d:\d\d/);
+  assert.equal(await pipeline.locator('[data-marker=owner]').count(),0);
   assert.equal(await body.locator('.need .action-bar').count(),0,'nothing to press for a wait outside the Factory');
   await shot(page,'limit-wide-dark');
   await page.close();
@@ -535,7 +1377,7 @@ test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach 
 
 test('actions read the same everywhere: one primary first, equal secondary buttons, the rare ones behind More',async t=>{
   if (skip()) return t.skip(skip() as string);
-  for (const width of [360,390,430,1400]) for (const state of ['busy','repair-cap','approval','question'] as const) {
+  for (const width of [360,390,430,1016]) for (const state of ['busy','repair-cap','approval','question'] as const) {
     const page = await open(state,{width});
     try {
       await tab(page,'Needs you');
@@ -608,6 +1450,8 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   await body.locator('article').first().waitFor();
   const titles = await body.locator('.stepper .step').evaluateAll(items=>items.map(item=>item.getAttribute('title')??''));
   assert.ok(titles.length>10 && titles.every(title=>title.trim().length>20),'each step has a plain explanation on hover');
+  const waitingStep = body.locator('.step[aria-current=step]',{hasText:'Waiting for #21'});
+  assert.match(await waitingStep.getAttribute('title')??'',/This ticket can start after its prerequisite tickets are delivered/);
   await page.keyboard.press('Escape');
   await page.locator('#help > summary').click();
   assert.match(await page.locator('#help .help-panel').innerText(),/Now[\s\S]*Needs you[\s\S]*Repair[\s\S]*Final review[\s\S]*Acceptance[\s\S]*Temporal run/);
@@ -740,7 +1584,9 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   assert.equal(await page.locator('#panel-needs .need-item').count(),1);
   const item = page.locator('#panel-needs .need-item');
   assert.match(await item.locator('.more-menu .more-why').first().evaluate(node=>node.textContent??''),/^Runs #31 again unchanged;/,'Run again names exactly the ticket that runs');
-  const card = (await detail(page,/./,'Needs you')).locator('article');
+  const body = await detail(page,/./,'Needs you');
+  await body.getByRole('button',{name:'Open the whole request'}).click();
+  const card = body.locator('article');
   assert.match(await card.locator('.verdict-banner').first().innerText(),/Blocked at #31 \(repair cap, Invariant 3\)\. #33 and #34 did not start\./);
   assert.match(await card.locator('.needs-ticket').innerText(),/In this request: #31 Registry adapter · #33 and #34 wait for it and did not start/);
   assert.match(await card.locator('.split-line').innerText(),/1 request · 5 tickets · 2 of 5 delivered · 1 blocked · 2 not started/);
@@ -748,7 +1594,7 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   assert.equal(await children.count(),5);
   assert.deepEqual(await card.locator('.outcomes .order').allInnerTexts(),['runs first','after #30','after #30','after #31 and #32','after #33']);
   const chip = (index:number) => children.nth(index).locator('.chip').first();
-  assert.match(await chip(1).innerText(),/✕\s*Blocked/);
+  assert.match(await chip(1).innerText(),/✕\s*Needs you/);
   for (const index of [3,4]) {
     assert.match(await chip(index).innerText(),/◌\s*Not started/);
     assert.match(await children.nth(index).locator('.outcome-step').innerText(),/^Not started: waits for #31/);
@@ -770,13 +1616,15 @@ test('waiting on a running prerequisite, on something outside the Factory and on
   assert.match(await rows.nth(3).locator('.outcome-step').innerText(),/^Waiting for #31 Registry adapter/);
   await page.keyboard.press('Escape');
   const external = page.locator('#panel-now .live-row',{hasText:'Validated dataset from the operator capture'});
-  assert.match(await external.locator('.row-state').innerText(),/Waiting/);
+  assert.match(await external.locator('.row-state').innerText(),/Needs you/);
   assert.match(await external.locator('.row-figure').innerText(),/^waits for the operator's capture/i);
   assert.doesNotMatch(await external.locator('.row-state').innerText(),/Queued|Not started|Blocked/);
   await shot(page,'split-partly');
   await page.close();
   const blocked = await open('split-blocked');
-  assert.match(await (await detail(blocked,/./,'Needs you')).locator('.outcome.held .chip').first().innerText(),/◌\s*Not started/);
+  const blockedBody = await detail(blocked,/./,'Needs you');
+  await blockedBody.getByRole('button',{name:'Open the whole request'}).click();
+  assert.match(await blockedBody.locator('.outcome.held .chip').first().innerText(),/◌\s*Not started/);
   await blocked.close();
 });
 
@@ -921,7 +1769,7 @@ test('a split request shows its tickets as a list or a graph, the choice stays o
   const layers = await graph.locator('.graph-layer').evaluateAll(items=>items.map(item=>[...item.querySelectorAll('.graph-node')].map(node=>(node as HTMLElement).dataset.node)));
   assert.deepEqual(layers.flat().sort(),['base','capture','coverage','docs','feed','fx','registry','report']);
   const node = (key:string) => graph.locator(`.graph-node[data-node="${key}"]`);
-  assert.deepEqual(await graph.locator('.graph-node:has(.graph-now)').evaluateAll(items=>items.map(item=>(item as HTMLElement).dataset.node)),['registry','docs'],'NOW marks the running tickets');
+  assert.deepEqual(await graph.locator('.graph-node:has(.graph-now)').evaluateAll(items=>items.map(item=>(item as HTMLElement).dataset.node).sort()),['docs','registry'],'NOW marks the running tickets');
   assert.match(await node('registry').innerText(),/◐\s*#41\s*↻3[\s\S]*Registry adapter[\s\S]*Repairing\s*Repair round 2/);
   assert.match(await node('base').innerText(),/✓\s*#40\s*↻2[\s\S]*Delivered\s*rejected by Verifier 1/);
   assert.match(await node('fx').innerText(),/✕\s*#43[\s\S]*Needs you\s*rejected by Verifier 6/,'the repairs per cause count the reviews that rejected');
@@ -999,29 +1847,29 @@ test('at phone widths the graph runs top to bottom, three tickets a row at most,
   }
 });
 
-test('on a phone a ticket pipeline is the desktop stepper upright: joined dots, every time and label, the rejection opening its detail',async t=>{
+test('on a phone a ticket pipeline connects only reached steps within a round and opens the rejection evidence',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const width of [360,390,430]) {
     const page = await open('split-partly',{width});
     const ticket = (await stage2(page)).locator('.outcomes > li').nth(1);
     const strip = ticket.locator('.stepper').first();
+    assert.deepEqual(await strip.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair']);
     const steps = await strip.locator(':scope > .step').evaluateAll(items=>items.map(item=>{
       const style = (pseudo:string) => getComputedStyle(item,pseudo);
       const box = item.getBoundingClientRect(), dot = item.querySelector('.dot')!.getBoundingClientRect();
-      return {name:item.querySelector('.step-name')!.childNodes[0]!.textContent,state:item.className.replace('step ',''),
+      return {name:item.querySelector('.step-name')!.childNodes[0]!.textContent,marker:item.getAttribute('data-marker'),
         meta:(item.querySelector('.step-meta') as HTMLElement).innerText,note:(item.querySelector('.step-note') as HTMLElement|null)?.innerText??'',
-        top:box.top,bottom:box.bottom,dot:dot.left+dot.width/2,
+        dot:dot.left+dot.width/2,
         into:style('::before').display==='none'?'':style('::before').backgroundImage!=='none'?'dashed':style('::before').backgroundColor,
         out:style('::after').display==='none'?'':style('::after').backgroundImage!=='none'?'dashed':style('::after').backgroundColor};
     }));
     assert.deepEqual(steps.map(step=>step.name),['Developer','Verifier','Repair 1','Verifier','Checks','Merged']);
-    assert.deepEqual(steps.map(step=>step.state),['done','failed','current','todo','todo','todo']);
+    assert.deepEqual(steps.map(step=>step.marker),['passed','failed','running','unreached','unreached','unreached']);
     assert.equal(new Set(steps.map(step=>Math.round(step.dot))).size,1,'the dots stand in one column');
-    for (let index=1; index<steps.length; index++) assert.ok(Math.abs(steps[index]!.top-steps[index-1]!.bottom)<1,'the line runs on without a gap');
-    const green = steps[0]!.out, grey = steps[3]!.out;
-    assert.notEqual(green,grey);
-    assert.deepEqual(steps.map(step=>[step.into,step.out]),[['',green],[green,'dashed'],['dashed',grey],[grey,grey],[grey,grey],[grey,'']],
-      'green through the work done, dashed out of the rejection, grey ahead');
+    const grey = steps[0]!.out;
+    assert.ok(grey && grey!=='dashed');
+    assert.deepEqual(steps.map(step=>[step.into,step.out]),[['',grey],[grey,''],['',''],['',''],['',''],['','']],
+      'one neutral connection within the first round, before the next round and detached future steps');
     assert.match(steps[0]!.meta,/^\d+ min \d\d s$/,'the Developer shows its time');
     assert.match(steps[1]!.meta,/^\d+ min \d\d s$/,'the Verifier shows its time');
     assert.match(steps[2]!.meta,/^\d+ min \d\d s$/,'the running repair ticks');
@@ -1034,7 +1882,9 @@ test('on a phone a ticket pipeline is the desktop stepper upright: joined dots, 
     assert.equal(await overflow(page),0,`the pipeline at ${width} px overflows`);
     if (width===390) {await strip.scrollIntoViewIfNeeded();await shot(page,'stepper-phone-after');}
     await strip.locator('.step.failed .step-note').click();
-    assert.ok(await ticket.locator('.story-item.failed').first().evaluate(node=>(node as HTMLDetailsElement).open),'the rejection label opens what was rejected');
+    assert.ok(await strip.locator('.step-rejection[open]').count(),'the reason opens the recorded evidence');
+    await strip.locator('.step.failed .step-link').click();
+    assert.ok(await ticket.locator('.story-item.failed').first().evaluate(node=>(node as HTMLDetailsElement).open),'the step name opens the review');
     await page.close();
   }
 });
@@ -1105,7 +1955,7 @@ test('the project graph fits a phone held upright with a rotate hint, and fills 
 
 test('Full page shows the graph alone with Exit in reach; a ticket opens over it; Esc, Exit and Back leave it',async t=>{
   if (skip()) return t.skip(skip() as string);
-  for (const [width,height] of [[844,390],[1400,900]] as const) {
+  for (const [width,height] of [[844,390],[1016,900]] as const) {
     const page = await open('split-graph',{width,height,mobile:width<1000,path:'/projects'});
     try {
       await page.locator('#graph-full').click();
@@ -1142,7 +1992,7 @@ test('Full page shows the graph alone with Exit in reach; a ticket opens over it
 
 test('a ticket amended and resumed reads in the order it ran; folded, its holds for the owner stay in view',async t=>{
   if (skip()) return t.skip(skip() as string);
-  for (const width of [390,1400]) {
+  for (const width of [390,1016]) {
     const page = await open('resumed',{width});
     try {
       assert.match(await page.locator('#panel-now .live-row').first().locator('.row-figure').innerText(),/^Developer · repair round 5 · /);
@@ -1462,8 +2312,8 @@ test('between checks and merge a ticket says what happens: the final review of t
     await row.click();
     const card = page.locator('#sheet-body .ticket-detail');
     await card.waitFor();
-    const steps = await card.locator('.stepper > .step').evaluateAll(items=>items.map(item=>[item.querySelector('.step-name')!.childNodes[0]!.textContent,item.className.replace('step ','')]));
-    assert.deepEqual(steps,[['Developer','done'],['Verifier','done'],['Checks','done'],['Waiting for sibling tickets','done'],['Final review of the whole goal','current'],['Merged','todo']]);
+    const steps = await card.locator('.stepper > .step').evaluateAll(items=>items.map(item=>[item.querySelector('.step-name')!.childNodes[0]!.textContent,item.getAttribute('data-marker')]));
+    assert.deepEqual(steps,[['Developer','passed'],['Verifier','passed'],['Checks','passed'],['Waiting for sibling tickets','passed'],['Final review of the whole goal','running'],['Merged','unreached']]);
     assert.match(await card.locator('.outcome-step').innerText(),/^Final review of the whole goal/,'never just "Checks passed"');
     assert.match(await card.locator('.stepper').innerText(),/Fast check passed in 1 min 12 s · Full check passed in 2 min 42 s \(clean checkout\)/);
     await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
@@ -1540,7 +2390,7 @@ test('a ticket opened over the full-page graph closes with Close, the scrim and 
 
 test('on the project graph a wait reads without a tap, nodes carry no request number nor a cut status, and Fit shows every node',async t=>{
   if (skip()) return t.skip(skip() as string);
-  for (const [width,height] of [[390,844],[844,390],[1400,900]] as const) {
+  for (const [width,height] of [[390,844],[844,390],[1016,900]] as const) {
     const page = await open('split-graph',{width,height,mobile:width<1000,path:'/projects'});
     try {
       const graph = page.locator('.graph-viewport');
