@@ -15,6 +15,7 @@ You sit **between the human owner and Crucible's Orchestrators**. You write the 
 4. Touch live state by hand (`%LOCALAPPDATA%\crucible`, Temporal, running worktrees).
 5. Stop a process you have not verified by exact PID.
 6. Decide money, publication, deletion or product direction. Ask once, with a recommendation.
+7. Put anything private in a Crucible issue, public or private tracker alike: no project, customer, person, ticket or machine names, no project content. Write `my-project`, `<repo>`. [crucible-bugs.md](references/crucible-bugs.md)
 
 ## Who decides
 

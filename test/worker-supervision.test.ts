@@ -182,9 +182,11 @@ test('read-only commands and foreign checkout or state cannot replace a live wor
     const {replaceStaleTemporalWorker}=await import(workerStartup.href);
     await assert.rejects(replaceStaleTemporalWorker(store,other),/different state/);
     await assert.rejects(replaceStaleTemporalWorker(store,state),/another checkout/);
+    const missingState={code:1,stderr:/--state requires a value/};
+    await assert.rejects(run('config','--state'),missingState);
+    await assert.rejects(run('--state'),missingState);
+    assert.deepEqual(store.runnerOwner(),owner);
     assert.ok(store.runnerIsAlive());
-    await assert.rejects(run('config','--state'),/requires a directory/);
-    await assert.rejects(run('--state'),/requires a directory/);
   }finally{
     if(child.exitCode===null&&child.signalCode===null)child.kill();
     await exited;

@@ -20,7 +20,7 @@ import type {BackendBinding,BackendConfiguration} from './backend-config.ts';
 import {nextIssue,temporalIssueSourceViews} from './issues.ts';
 import {validateIntakeReply,isInformationalReply} from './planning.ts';
 import {MAX_PLAN_REFUSALS,MISSING_PLAN_RESULT,planShapes,planningCorrection,planningFailure} from './planning-correction.ts';
-import {routeSuggestion} from './intake-workflow.ts';
+import {intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
 import {ticketView} from './tickets.ts';
 import {architectureRulesLine} from './architecture.ts';
 import {readInstructionResource,instructionResourceTool} from './engineering-skills.ts';
@@ -314,13 +314,15 @@ async function call(name:string,args:any){
         expectedRevision:retainedControl.expectedRevision,outcome:retainedControl.outcome}:undefined;
     const canReadSources=!intake.temporalAdmission&&!intake.job;
     const sourceRoute=(canReadSources||intake.sources?.length)?store.temporalRouteForIntake(intake.id):undefined;
+    const project=store.project(intake.project),input=intake.native?.input;
+    const workflow=routeSuggestion(intake,project,input&&!input.recorded&&input.kind!=='bootstrap'?input.prompt:undefined).line;
     return {status:temporal??store.goalStatus(intake.id),...(temporalEvidence?{temporalEvidence}:{}),delegated:!!(intake.job||intake.temporalAdmission),jobs,
       ...(pendingTemporalControl?{pendingTemporalControl}:{}),
       ...(scoped?{outcomeControl:{...scoped,status:outcomeStatus}}:{}),
       sourceReadsPending:canReadSources&&!!sourceRoute&&!!pendingIssue(intake),turn:intake.native?.input?.id,glassboxReviews,
       ...(intake.lastError&&!intake.pending?{lastError:intake.lastError}:{}),
-      architectureRules:architectureRulesLine(store.project(intake.project)),
-      intakeWorkflow:routeSuggestion(intake,store.project(intake.project),intake.native?.input&&!intake.native.input.recorded&&intake.native.input.kind!=='bootstrap'?intake.native.input.prompt:undefined).line,
+      architectureRules:architectureRulesLine(project),
+      intakeWorkflow:[workflow,intakeSteeringInstruction(intake,project,store)].filter(Boolean).join(' '),
       ...(store.tickets(intake.id).length?{tickets:store.tickets(intake.id).map(ticketView)}:{}),
       ...(observed.inputReadFailure?{inputReadError:String(observed.inputReadFailure)}:{}),
       ...(args.publication!==undefined?{publication:await publicationEvidence(new GitDelivery(),store.project(intake.project).repo,join(b.state,'native',intake.id,'artifacts'),args.publication)}:{}),
@@ -341,7 +343,7 @@ async function call(name:string,args:any){
         sources:sourceRoute?temporalIssueSourceViews(intake.sources):intake.sources,instructions:intake.instructions,
         native:{session:intake.native?.session,backend:intake.native?.backend,input:intake.native?.input,receipt:intake.native?.receipt,delegations:intake.native?.delegations??[],skills:intake.native?.skills??[],suppliedInstructions:intake.native?.suppliedInstructions,loadedInstructions,discussionOnly:intake.native?.discussionOnly??false,codexGoalPaused:intake.native?.codexGoalPaused??false},historyCount:intake.messages.length,
         messages:args.history_limit?intake.messages.slice(offset,offset+Math.min(6,Math.max(1,args.history_limit))):undefined},
-      project:store.project(intake.project),selection:store.selection(),snapshotAt:new Date().toISOString()};
+      project,selection:store.selection(),snapshotAt:new Date().toISOString()};
   }
   if(name==='delegate'){
     if(intake.native?.codexGoalPaused)throw Error('The captured native goal is paused; preserve it until the human resumes');

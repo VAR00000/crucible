@@ -499,3 +499,20 @@ test('watch CLI uses only its own state and returns a single JSON line or nothin
   await run('unregister','--name','scoped');
   assert.equal(existsSync(join(directory,'factory.sqlite')),false);
 });
+
+test('watch register preserves help flags passed to the executable after --',async t=>{
+  const directory=state(t,true),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  privateQueue(directory).close();
+  const tail=['--help','-h','--fixture-flag'];
+  const result=await promisify(execFile)(process.execPath,['--no-warnings',cli,'watch','register',
+    '--state',directory,'--name','direct','--command',process.execPath,'--',...tail],
+    {env:{...process.env,LOCALAPPDATA:directory},timeout:8000});
+  assert.equal(result.stdout,'');
+  const db=new DatabaseSync(database(directory),{readOnly:true});
+  try {
+    const saved=db.prepare('SELECT document FROM watch_registrations WHERE name=?').get('direct');
+    assert.ok(saved);
+    const {wake}=JSON.parse(String(saved.document));
+    assert.deepEqual(wake.command,{executable:process.execPath,args:tail});
+  } finally {db.close();}
+});

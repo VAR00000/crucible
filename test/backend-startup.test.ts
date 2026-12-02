@@ -37,14 +37,15 @@ async function fixture(claimRunner=true){
  return {state,git,project,store,configuration,qualified,close(){release();store.close();if(!claimRunner)rmSync(state,{recursive:true,force:true});}};
 }
 
-for(const command of ['chat','intake'])test(`public ${command} rejects invalid global configuration before project setup or runtime state creation`,async()=>{
+for(const command of ['chat','intake'])test(`public ${command} rejects invalid global configuration before project setup or runtime state creation`,async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-public-backend-')),app=join(root,'appdata'),state=join(root,'must-not-create');
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
  mkdirSync(join(app,'herdr-factory'),{recursive:true});writeFileSync(join(app,'herdr-factory','config.json'),'not valid json');
- try{
-  await promisify(execFile)(process.execPath,[resolve('src/cli.ts'),command,join(root,'missing-project.json'),'--plain','--state',state],
-   {windowsHide:true,env:{...process.env,LOCALAPPDATA:app},timeout:5000});
-  assert.fail('Invalid startup must be rejected');
- }catch(error){assert.match(String((error as {stderr?:string}).stderr),/Invalid backend configuration/);}
+ const message=join(root,'message.txt');
+ if(command==='intake')writeFileSync(message,'Plan the fixture.');
+ const args=[command,join(root,'missing-project.json'),command==='chat'?'--plain':message,'--state',state];
+ await assert.rejects(promisify(execFile)(process.execPath,[resolve('src/cli.ts'),...args],
+  {cwd:root,windowsHide:true,env:{...process.env,LOCALAPPDATA:app},timeout:5000}),{stderr:/Invalid backend configuration/});
  assert.equal(existsSync(state),false);
 });
 

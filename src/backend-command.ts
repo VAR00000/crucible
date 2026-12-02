@@ -6,10 +6,10 @@ import {nativeModelArgs} from './native-model.ts';
 
 export function backendIntakeCommand(configuration:BackendConfiguration|undefined,commands:Partial<Record<CliBackend,CliCommand>>):IntakeCommand{
  if(!configuration)return copilotIntakeCommand;
- return (intake,project,job,jobs)=>{
+ return (intake,project,job,jobs,store)=>{
   const backend=configuration.roles.orchestrator,command=commands[backend.cli];
   if(!command?.executable)throw Error(`No qualified ${backend.cli} executable is available`);
-  const supplied=copilotIntakeCommand(intake,project,job,jobs),instructions=job?.instructions??intake.instructions;
+  const supplied=copilotIntakeCommand(intake,project,job,jobs,store),instructions=job?.instructions??intake.instructions;
   // Background intake and coordination turns use the print-mode Claude worker; its final answer is the intake JSON.
   if(backend.cli==='claude')return {executable:command.executable,args:claudeRoleArgs(command,backend,supplied.args),stdin:supplied.stdin,backend,backendCommand:command,instructions};
   // Native workers collect their root final answer through the provider journal,

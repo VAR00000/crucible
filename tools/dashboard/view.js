@@ -31,7 +31,7 @@ export function ago(value, now=Date.now()) {
 export function stepDuration(step, now=Date.now()) {
   const start = Date.parse(step.at??''), end = Date.parse(step.end??'');
   if (!Number.isFinite(start)) return '';
-  if (Number.isFinite(end)) return duration(end-start);
+  if (Number.isFinite(end)) return end>start ? duration(end-start) : '';
   return step.state==='current'||step.state==='waiting' ? duration(now-start) : '';
 }
 
@@ -128,7 +128,8 @@ function statusFor(item={}, card) {
     (label==='Needs you'&&item.state!=='blocked');
   const ruling = ['Ruling review','Preparing a ruling'].includes(label);
   const stepBadge = card ? stepStatus : label;
-  let currentText = owner ? stepStatus : item.headline??stepStatus;
+  const headlineText = text(item.headline);
+  let currentText = owner ? stepStatus : headlineText??stepStatus;
   if (ruling) {
     const count = item.recurringRepairCount;
     const stopped = count ? 'Stopped repairing: the same problem came back '+count+' times.' : 'Stopped repairing.';
@@ -140,7 +141,7 @@ function statusFor(item={}, card) {
   const graph = PHASES[phase]??PHASES.running;
   const graphStatus = owner||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
-  return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,
+  return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
     graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
 }
 
@@ -272,6 +273,49 @@ function failureReason(step, item) {
   return text?.trim().split(/\r?\n/,1)[0].replace(/^rejected:\s*/i,'') ||
     (step===item.pipeline?.findLast(other=>other.state==='failed') && item.reason) ||
     'No reason was recorded for this step.';
+}
+
+export function checkSeconds(value) {
+  if (!Number.isFinite(value) || value<0) return '–';
+  const seconds = Math.round(value);
+  if (seconds<1) return '<1 s';
+  if (seconds<60) return seconds+' s';
+  const rest = seconds%60;
+  return Math.floor(seconds/60)+' min'+(rest?' '+rest+' s':'');
+}
+
+/** One entry per observed execution. Add the durations before rounding. */
+export function checkResults(item) {
+  const runs = list(item.pipeline).flatMap(step=>list(step.checkRuns));
+  const completed = runs.filter(run=>['passed','failed','superseded'].includes(run.result));
+  const total = completed.length && completed.every(run=>Number.isFinite(run.runMs))
+    ? checkSeconds(completed.reduce((sum,run)=>sum+run.runMs,0)/1000) : undefined;
+  const lines = runs.map(run=>{
+    const workspace = run.workspace==='clean'?'clean checkout':run.workspace==='developer'?'Developer worktree':'';
+    const where = run.phase==='integration'&&workspace?'integration, '+workspace:workspace||run.phase;
+    return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
+  });
+  return {lines,...(total?{total}:{})};
+}
+
+export function workerOutput(item) {
+  const missing = item.state==='delivered' ? 'Output was not kept after delivery.' : 'Output was not kept for this run.';
+  const recorded = list(item.workerOutput);
+  if (!recorded.length) return item.state==='delivered' ? [{text:missing}] : [];
+  return recorded.map(entry=>({role:entry.role,text:entry.text??(entry.retained?'The retained log has no readable worker messages.':missing)}));
+}
+
+export function ticketFindings(item) {
+  const steps = list(item.pipeline).toReversed();
+  const lines = [...new Set([...list(item.findings),...steps.flatMap(step=>
+    [...list(step.findings),...list(step.verdict?.findings),...list(step.verdict?.followUps)])].filter(Boolean))].slice(0,3);
+  if (lines.length) return {lines};
+  const failed = steps.find(step=>step.state==='failed');
+  if (failed) return {lines,empty:failureReason(failed,item)};
+  if (steps.some(step=>step.verdict?.pass)) return {lines,empty:'The Verifier reported no findings.'};
+  const verified = steps.some(step=>step.name==='Verifier'&&step.state==='done'&&!step.neutral);
+  const empty = verified ? 'The Verifier passed. Detailed findings are unavailable.' : 'No findings recorded.';
+  return {lines,empty};
 }
 
 const stepStates = new Set(['done','current','failed','waiting','todo']);

@@ -229,6 +229,10 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .invariant-body p { margin:4px 0; overflow-wrap:anywhere; }
 .invariant-rule { color:var(--muted); }
 .invariant-all > summary { color:var(--done); font-weight:600; }
+.ticket-evidence { margin:12px 0; overflow-wrap:anywhere; }
+.ticket-evidence h4 { margin:0 0 4px; font-size:.94rem; }
+.ticket-evidence ul { margin:0; padding-inline-start:20px; }
+.check-results .check-total { margin-top:5px; }
 .check-time p { margin:2px 0; }
 .check-time .warning { color:var(--blocked); font-weight:600; }
 .check-time .trend { color:var(--muted); font-size:.92em; }
@@ -529,16 +533,19 @@ html[data-page=projects] main { max-width:none; }
 .graph-viewport.lit .project-edges path.on { opacity:1; stroke:var(--focus); stroke-width:3; }
 .graph-viewport.lit .project-edges path.project-head.on { fill:var(--focus); stroke:none; }
 .graph-viewport.lit .project-node:not(.near) { opacity:.4; }
-.project-node { position:absolute; box-sizing:border-box; display:flex; flex-direction:column; justify-content:flex-start; gap:2px; min-height:0; padding:7px 10px; transition:opacity .15s; }
+.project-node { position:absolute; box-sizing:border-box; display:flex; flex-direction:column; justify-content:flex-start; gap:2px; min-height:0;
+  padding:4px 10px; line-height:22px; transition:opacity .15s; }
 .project-node[aria-pressed=true] { outline:3px solid var(--focus); outline-offset:2px; }
-.node-counters { margin-left:auto; display:inline-flex; gap:8px; font-weight:700; white-space:nowrap; }
+/* Keep whole rows inside the fixed graph node height. */
+.project-node > span { flex:none; }
+.project-node .graph-label, .node-counters > span, .node-foot > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.node-counters { margin-left:auto; display:flex; align-items:center; gap:8px; min-width:0; font-weight:700; }
+.project-node .graph-now { position:static; flex:none; }
 .node-rejected { color:var(--blocked); }
 .request-caption { position:absolute; z-index:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:15px; line-height:20px; pointer-events:none; }
 .group-toggle[aria-pressed=true] { background:var(--live-bg); color:var(--live); border-color:var(--live); }
-.node-title { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.3; overflow-wrap:anywhere; }
-.node-foot { display:flex; flex-wrap:wrap; gap:0 4px; overflow:hidden; }
-.node-foot .graph-state { white-space:nowrap; }
-.node-foot .graph-round { white-space:nowrap; }
+.node-title { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.node-foot { display:flex; gap:4px; }
 .graph-panel .graph-legend { font-size:1rem; }
 /* Full page: the graph alone over the whole screen, with Exit always in reach. */
 html.graph-full { overflow:hidden; }

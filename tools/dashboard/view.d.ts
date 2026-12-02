@@ -1,6 +1,10 @@
 import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink} from '../../src/dashboard-model.ts';
 
 export function duration(ms:number):string;
+export function checkSeconds(value?:number):string;
+export function checkResults(item:Pick<OutcomeView,'pipeline'>):{lines:string[];total?:string};
+export function workerOutput(item:Pick<OutcomeView,'state'|'workerOutput'>):{role?:string;text:string}[];
+export function ticketFindings(item:Pick<OutcomeView,'pipeline'|'findings'|'reason'>):{lines:string[];empty?:string};
 export function since(value:string|undefined,now?:number,compact?:boolean):string;
 export function ago(value:string|undefined,now?:number):string;
 export function stepDuration(step:StepView,now?:number):string;
@@ -8,7 +12,7 @@ export function clock(value:string|undefined,now?:number):string;
 export function releaseFooter(release:DashboardView['release'],versionLabel?:DashboardView['versionLabel']):string;
 export interface DisplayStatus {
   label:string;icon:string;tone:string;
-  rowStatus:string;stepStatus:string;stepBadge:string;ownerStep:boolean;ruling:boolean;currentText:string;
+  rowStatus:string;stepStatus:string;stepBadge:string;ownerStep:boolean;ruling:boolean;currentText:string;headlineText?:string;
   graphIcon:string;graphWord:string;liveRowStatus:string;
 }
 export function goalStatus(goal:Partial<GoalView>,card?:Pick<OwnerCase,'attention'|'answered'>&Partial<Pick<OwnerCase,'content'|'ticketKey'>>):

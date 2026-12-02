@@ -1,5 +1,5 @@
 import {execFile, spawn, spawnSync} from 'node:child_process';
-import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync} from 'node:fs';
+import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync} from 'node:fs';
 import {release} from 'node:os';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -10,9 +10,10 @@ import {inspectClaudeCatalog} from './claude-catalog.ts';
 import {findCliExecutable} from './cli-runtime.ts';
 import {inspectCodexCatalog} from './codex-catalog.ts';
 import {inspectCopilotCatalog} from './copilot-catalog.ts';
-import {dashboardCredentials, ownerKey, ownerLink, ownerOrigin} from './dashboard-auth.ts';
+import {checkActivationCredentials, inspectActivationPort} from './activation-preflight.ts';
+import {dashboardCredentials, dashboardRecordFile, ownerKey, ownerLink, ownerOrigin} from './dashboard-auth.ts';
 import {dashboardListeners} from './dashboard-launch.ts';
-import {distributionRoot, installationEnvironment, knownInstallations, knownInstallationStates, pathKey, samePath,
+import {distributionRoot, inside, installationEnvironment, installationFile, knownInstallations, knownInstallationStates, pathKey, samePath,
   type Installation, type TemporalSettings} from './installation-profile.ts';
 import {checkoutProcesses, inspectWindowsProcesses, installationProcesses, workerRestartCommand, workerRestartFailure,
   type InstallationProcess, type ProcessRow} from './installation-processes.ts';
@@ -23,7 +24,7 @@ import {stateOverride} from './state-home.ts';
 import {FactoryStore, TEMPORAL_WORKER_PROTOCOL} from './store.ts';
 import {stopOwnedProcess} from './windows-job.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
-import {ownsWorker} from './worker-ownership.ts';
+import {activationMarker, ownsWorker} from './worker-ownership.ts';
 
 export interface CommandResult {ok: boolean; text: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
@@ -31,11 +32,13 @@ export interface Goal {workflowId: string; state: string; title?: string}
 interface WorkerInspection {running:boolean;canStart:boolean;intake?:string;detail?:string}
 interface Activation {
   restartsWorkers?: boolean;
+  supportsBeforeStop?: boolean;
   runningGoals(states: string[]): Promise<Goal[]>;
   activate(root: string, release: string, options: {
     defaultState: string; states: string[]; dashboardPort: number;
     inspect: () => InstallationProcess[]; stop: (process: InstallationProcess) => ReturnType<typeof stopOwnedProcess>;
     restartWorker: (process: InstallationProcess) => Promise<void>;
+    beforeStop: () => Promise<void>;
     print: (line: string) => void; npm: (args: string[], cwd: string) => void;
   }): Promise<void>;
 }
@@ -66,7 +69,9 @@ export interface InstallerSystem {
   checkoutUsers(profile: Installation): string[];
   knownStates(profile: Installation): Promise<string[]>;
   active(profile: Installation, states: string[]): Promise<Goal[]>;
-  activate(profile: Installation, release: string, states: string[]): Promise<void>;
+  checkUpgradeDashboard(profile: Installation): Promise<void>;
+  freeDisk(path: string): bigint;
+  activate(profile: Installation, release: string, states: string[], beforeStop: () => Promise<void>): Promise<void>;
   restartWorker(root: string, process: InstallationProcess): Promise<void>;
   initProject(profile: Installation, directory: string): Promise<void>;
 }
@@ -225,6 +230,37 @@ function recordedCheckoutUsers(profile: Installation, env: NodeJS.ProcessEnv) {
 }
 
 const commandNames = ['crucible', 'herdr-factory'] as const;
+export const existingShims = (prefix: string) => commandNames.some(name =>
+  ['.cmd', '.ps1', ''].some(ext => existsSync(join(prefix, name + ext))));
+
+export function firstCommand(system: InstallerSystem, name: string) {
+  return system.run('where.exe', [name]).text.split(/\r?\n/).map(file => file.trim()).find(file =>
+    /\.(?:cmd|exe|bat)$/i.test(file) && !/[\\/]_npx[\\/]/i.test(file));
+}
+
+export function commandLinksMatch(system: InstallerSystem, profile: Installation, linked = system.linked(profile.prefix)): boolean {
+  return linked.valid && !!linked.root && samePath(linked.root, profile.root) &&
+    (inside(profile.state, profile.prefix) || commandNames.every(name => {
+      const first = firstCommand(system, name);
+      return !first || samePath(first, join(profile.prefix, name + '.cmd'));
+    }));
+}
+
+export function checkUpdateCommandLinks(system: InstallerSystem, profile: Installation, explicitlySelected = false): void {
+  const linked = system.linked(profile.prefix);
+  if (!existsSync(installationFile(profile.root))) {
+    // Explicitly selected checkouts without a profile may share the command folder of another installation.
+    if (explicitlySelected && linked.valid && linked.root && !samePath(linked.root, profile.root)) return;
+    if (!linked.root && !existingShims(profile.prefix)) return;
+  }
+  if (!commandLinksMatch(system, profile, linked))
+    throw Error(`Both command links must point to ${profile.root}. Repair them with setup or select the linked installation.`);
+}
+
+export function activationNeedsRecovery(error: unknown): boolean {
+  return error instanceof Error && 'recoveryRequired' in error && error.recoveryRequired === true;
+}
+
 const shimPatterns = {
   '.cmd': /"%(?:~dp0|dp0%)\\([^"]+)"\s+%\*/gi,
   '.ps1': /"\$basedir\/([^"]+)"\s+\$args/g,
@@ -337,7 +373,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       const dashboard = await system.health(profile.answers.Q9.port);
       if (!dashboard || dashboard.instance !== profile.dashboardInstance || !samePath(dashboard.root, profile.root) ||
           !samePath(dashboard.state, profile.state)) return;
-      const record = readJson(join(dashboardCredentials(profile.state, env.LOCALAPPDATA), 'server.json'));
+      const record = readJson(dashboardRecordFile(dashboardCredentials(profile.state, env.LOCALAPPDATA)));
       if (record.instance !== dashboard.instance || record.pid !== dashboard.pid || typeof record.processIdentity !== 'string' ||
           processIdentity(dashboard.pid) !== record.processIdentity ||
           !dashboardListeners().some(item => item.port === profile.answers.Q9.port && item.pid === dashboard.pid))
@@ -377,8 +413,17 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     async active(profile, states) {
       return (await loadActivation(profile.root)).runningGoals(states);
     },
+    async checkUpgradeDashboard(profile) {
+      const processes = await inspectActivationPort(profile.answers.Q9.port,
+        () => installationProcesses(profile.root, system.processes(), {defaultState: profile.state}));
+      checkActivationCredentials(profile.state, processes, env.LOCALAPPDATA);
+    },
+    freeDisk(path) {
+      const {bavail, bsize} = statfsSync(path, {bigint: true});
+      return bavail * bsize;
+    },
     restartWorker: restartInstallationWorker,
-    async activate(profile, target, states) {
+    async activate(profile, target, states, beforeStop) {
       const {root, state} = profile;
       const runtime = await loadActivation(root);
       await inEnvironment(profile, env, async () => {
@@ -396,12 +441,18 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
           system.print(`The older activator stops idle workers. A failed build will leave the worker stopped in ${worker.state} ` +
             `until update restarts it. To restart it manually after rollback, run:\n${workerRestartCommand(root, worker)}`);
         }
+        let recoveryRequired = false;
         const restartWorker = async (process: InstallationProcess) => {
           stopped.delete(process.pid);
-          await system.restartWorker(root, process);
+          try { await system.restartWorker(root, process); }
+          catch (error) { recoveryRequired = true; throw error; }
         };
-        let failure: unknown;
+        const marker = activationMarker(root);
+        const legacy = !runtime.supportsBeforeStop;
+        if (legacy && existsSync(marker)) throw Error(`An activation is already in progress or needs recovery at ${marker}`);
+        let failure: unknown, dashboardFailed = false;
         try {
+          if (legacy) await beforeStop();
           await runtime.activate(root, target, {defaultState: state, states, dashboardPort: profile.answers.Q9.port,
             inspect,
             stop: process => {
@@ -409,7 +460,10 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
               if (result === 'stopped' && process.kind === 'worker') stopped.set(process.pid, process);
               return result;
             },
-            restartWorker, print: system.print, npm: (args, cwd) => {
+            restartWorker, beforeStop, print: line => {
+              if (legacy && line.startsWith('Warning: the previous dashboard could not restart.')) dashboardFailed = true;
+              system.print(line);
+            }, npm: (args, cwd) => {
               if (!system.run('npm', args, cwd).ok)
                 throw Error('Check registry access and the Node installation, then retry update.');
             }});
@@ -417,13 +471,16 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         // The pre-installer activator ignores restartWorker, including after a successful rollback.
         // A retained activation lock means the checkout needs recovery before workers can use it.
         const errors = failure ? [(failure as Error).message] : [];
-        if (stopped.size && !existsSync(join(root, '.factory', 'activate.lock'))) {
+        const activationLocked = existsSync(marker);
+        recoveryRequired ||= activationNeedsRecovery(failure) || dashboardFailed || Boolean(failure && activationLocked &&
+          !errors[0]?.startsWith('An activation is already in progress'));
+        if (stopped.size && !activationLocked) {
           for (const process of stopped.values()) {
             try { await restartWorker(process); }
             catch (error) { errors.push(workerRestartFailure(root, process, error)); }
           }
         }
-        if (errors.length) throw Error(errors.join('\n'));
+        if (errors.length) throw Object.assign(Error(errors.join('\n'), {cause: failure}), {recoveryRequired});
       });
     },
     async initProject(profile, directory) {

@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {intakeProject,openIntakeQuestion,routeSuggestion} from '../src/intake-workflow.ts';
 import {copilotIntakeCommand} from '../src/copilot.ts';
+import {backendIntakeCommand} from '../src/backend-command.ts';
 import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
 import {validateIntakeReply} from '../src/planning.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -65,10 +66,14 @@ test('the shared intake guidance carries the route table once and reaches the na
   try{
     const project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
     const intake=store.createIntake('p','The report month totals look wrong across years');
-    const prompt=copilotIntakeCommand({...intake,instructions:snapshot},project).stdin!;
+    const command=backendIntakeCommand(undefined,{});
+    const prompt=command({...intake,instructions:snapshot},project,undefined,undefined,store).stdin!;
     assert.ok(prompt.includes('| Bug or regression | diagnosing-bugs'),'The file-based intake receives the same table');
     assert.match(prompt,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/);
     assert.match(prompt,/intakeWorkflow: suggest; if this is new work beyond a question or a trivial stated fix, reply with the one-line route suggestion/);
+    assert.match(prompt,/first reply.*ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);
+    const later=store.createIntake('p','Add CSV export');
+    assert.doesNotMatch(command({...later,instructions:snapshot},project,undefined,undefined,store).stdin!,/Missing steering documents/);
     assert.match(prompt,/"ticket":\{"title"/);
     const skipped=copilotIntakeCommand({...intake,instructions:snapshot},{...project,intake:{workflow:'skip' as const}}).stdin!;
     assert.match(skipped,/intakeWorkflow: skip; no route suggestion/);

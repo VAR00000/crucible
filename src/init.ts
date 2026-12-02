@@ -1,6 +1,7 @@
 import {spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
+import {projectSteeringNotice} from './architecture.ts';
 import {describeBackendConfiguration,parseBackendLayer} from './backend-config.ts';
 import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project.ts';
 import type {CheckCommand} from './project.ts';
@@ -216,6 +217,8 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
   console.log(JSON.stringify({project: {file: result.file, id: project.id, target: project.target,
     checks: project.bootstrap ? 'bootstrap: declared by the first goal' : project.checks.map(check => [check.executable, ...check.args].join(' '))},
     backend: describeBackendConfiguration(localAppData, result.file)}, null, 2));
+  const steering = projectSteeringNotice(project.repo);
+  if (steering) console.log(steering);
   console.log(`Next: cd "${result.repo}" and run crucible to describe a goal to the Orchestrator ` +
     `(or: crucible intake "${result.file}" <message.txt>).`);
 }

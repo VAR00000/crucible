@@ -4,6 +4,61 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
+import {DashboardData} from '../src/dashboard-data.ts';
+import type {Project} from '../src/project.ts';
+import {FactoryStore} from '../src/store.ts';
+import {terminalEvents} from '../src/temporal-workflow-reports.ts';
+
+/** A finished child result whose integration gate reused both fast check receipts. */
+export async function deliveredDetailFacts(state:string,now:number,keepOutput=true):Promise<GoalFacts> {
+  const at = (seconds:number) => new Date(now-seconds*1000).toISOString();
+  const title = 'Keep the report totals stable';
+  const candidate = 'a'.repeat(40);
+  const project:Project = {id:'fixture-toolkit',repo:state,target:'main',checks:['npm run check','npm test'].map(name=>
+    ({name,kind:'test',executable:'npm',args:name.split(' ').slice(1),tier:'fast'}))};
+  const store = new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    const draft = store.createIntake(project.id,title,{project,brief:{outcome:title,acceptance:['The report keeps integer totals.'],dependencies:[]}});
+    const intake = store.updateIntake(draft.id,draft.revision,{pending:false,temporalAdmission:{
+      workflowId:'goal',runId:'finished-run',revision:1,namespace:'default',taskQueue:'fixture',fingerprint:'fixture'}});
+    store.claimTicket({intake:intake.id,outcome:'outcome',title,pending:true});
+    store.saveTicket({intake:intake.id,outcome:'outcome',title,created:true,
+      ticket:{tracker:'github',id:'52',url:'https://tickets.example.com/issues/52'}});
+    const artifacts = join(state,'native',intake.id,'artifacts','temporal-1','outcome');
+    const developer = join(artifacts,'developer'), verifier = join(artifacts,'verifier');
+    const write = (directory:string,file:string,value:unknown) => writeFileSync(join(directory,file),JSON.stringify(value)+'\n');
+    for (const [directory,id,start,end] of [[developer,'dev',150,105],[verifier,'ver',103,72]] as const) {
+      mkdirSync(directory,{recursive:true});
+      write(directory,'started.json',{id,startedAt:at(start)});
+      write(directory,'result.json',{id,exitCode:0,completedAt:at(end)});
+    }
+    const message = (content:string) => ({type:'assistant.message',data:{content}});
+    if (keepOutput) {
+      write(developer,'stdout.log',message('Kept report totals in integer cents.\n'+JSON.stringify({candidate})));
+      write(verifier,'stdout.log',message('Reviewed the rounding path and its tests.\n'+JSON.stringify({candidate,pass:true,
+        summary:'The acceptance criterion holds. The build and test checks are still pending with the Runner.',
+        criteria:[{met:true,note:'Totals remain in integer cents.'}],findings:[],followUps:['Consider covering a very large ledger.']})));
+    }
+    const checks = project.checks.map(({name},index)=>{
+      const directory = join(developer,'check-'+index), invocation = 'check-'+index;
+      const checkWorkspace = index ? 'clean' as const : undefined;
+      const verificationTiming = index ? {queuedAt:at(39),startedAt:at(34),runMs:16_400} : {queuedAt:at(72),startedAt:at(70),runMs:30_400};
+      mkdirSync(directory);
+      write(directory,'invocation.json',{id:invocation,checkName:name,checkTier:'fast',checkWorkspace,checkAdmission:{candidate,base:'base'}});
+      write(directory,'started.json',{id:invocation,startedAt:verificationTiming.queuedAt});
+      write(directory,'result.json',{id:invocation,exitCode:0,verificationTiming});
+      return {invocation,directory,name,tier:'fast' as const,state:'completed',exitCode:0,checkWorkspace,verificationTiming};
+    });
+    const events = terminalEvents({directory:developer,verification:{status:'passed',directory:verifier,candidate},checks,
+      integrationChecks:checks.map(check=>({...check,reusedFrom:check.invocation})),delivery:{status:'delivered',commit:candidate}});
+    const reports = join(state,'dashboard');
+    mkdirSync(reports);
+    write(reports,'retained-reports.json',{reports:{'finished-run':{at:at(0),value:{runId:'finished-run',status:'COMPLETED',
+      startedAt:at(155),closedAt:at(10),receipts:[{key:'outcome',status:'Delivered'}],
+      progress:[{key:'outcome',workflowId:'goal/outcome',runId:'child',revision:0,controlRevision:0,paused:false,events}]}}}});
+    return await new DashboardData(state,'http://localhost:8233/','fixture',()=>undefined).goalFacts(store,intake,project.id);
+  } finally {store.close();}
+}
 
 export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   const at = (minutes:number) => new Date(now-minutes*60_000).toISOString();
