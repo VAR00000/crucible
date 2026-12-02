@@ -13,6 +13,7 @@ import {windowsMvpCommand} from '../src/mvp-command.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidence.ts';
 import {codebaseMemoryCacheRoot,codebaseMemoryProjectId,codebaseMemoryRuntimeRoot,CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
+import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
 const home=mkdtempSync(join(tmpdir(),'hf-native-mvp-')),instructions=captureInstructions(home);
 function invocation(id:string,mode:'review'|'change'):Invocation{
@@ -194,6 +195,20 @@ test('the exact generated Windows hook runs with literal paths and keeps its blo
   const args=shell==='cmd.exe'?['/d','/s','/c',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows]:['-NoProfile','-NonInteractive','-Command',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows];
   const run=spawnSync(shell,args,{input,encoding:'utf8',windowsHide:true,windowsVerbatimArguments:shell==='cmd.exe',timeout:12000});
   assert.equal(run.status,0,`${shell}: ${run.stderr}`);assert.equal(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision,'deny');
+ }
+});
+
+test('the generated Windows hook starts without the caller’s module path', {skip:process.platform!=='win32'},t=>{
+ const foreign=useForeignPowerShellModules(t,home),stub=join(home,'check-module-path.cjs');
+ const modules=foreign.split(';')[0];
+ writeFileSync(stub,`if (process.env.PSModulePath?.includes(${JSON.stringify(modules)})) process.exit(1);`);
+ const command=windowsMvpCommand(process.execPath,[stub],join(home,'check-module-path.ps1'));
+ for(const shell of ['powershell.exe','cmd.exe']){
+  const args=shell==='cmd.exe'?['/d','/s','/c',command]:['-NoProfile','-NonInteractive','-Command',command];
+  const run=spawnSync(shell,args,{input:'{}',encoding:'utf8',windowsHide:true,windowsVerbatimArguments:shell==='cmd.exe',timeout:12000});
+  assert.ifError(run.error);
+  assert.equal(run.status,0,run.stderr);
+  assert.equal(run.stdout,'',run.stderr);
  }
 });
 

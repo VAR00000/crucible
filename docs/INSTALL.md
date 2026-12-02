@@ -15,7 +15,7 @@
 | Windows 10 22H2 or newer | Run `winver`. Update Windows through the human's normal process. |
 | Node.js | Run `node --version` and compare with `engines.node` in [package.json](../package.json). Install a supported [Node.js version](https://nodejs.org/en/download) and reopen the terminal. |
 | Git for Windows and long paths | Run `git --version`. Follow setup's exact registry and Git commands after approval. Recheck in the project root for a scoped override. [Git for Windows](https://git-scm.com/download/win) |
-| Docker and Compose | Run `docker compose version` and `docker info`. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) and wait for its engine. Local Docker is optional when using an existing Temporal server. |
+| Docker and Compose | For bundled Temporal, run `docker compose version` and `docker info`. Use [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) on a supported Windows client, or [Docker Engine in WSL2](#docker-engine-in-wsl2) with the Windows Docker CLI. You can also choose an existing Temporal server in Q3. |
 | Herdr Core | Run `hc ls --json`. Start Herdr, install the Core if missing, or point `HERDR_CORE_PATH` to its executable. |
 | Agent tool | Use setup's native CLI and sign-in results. Run `codex login`, open `copilot.exe` and complete sign-in, or run `claude auth login` as applicable. A GitHub CLI login does not verify Copilot sign-in. |
 | GitHub tickets | Run `gh auth status --hostname github.com`. For GitHub issue binding, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login --hostname github.com`. |
@@ -32,6 +32,18 @@ Q11: local
 ```
 
 `--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
+
+### Docker Engine in WSL2
+
+On Windows Server with WSL2 available, run Docker Engine inside the Linux distribution. Install the Windows Docker CLI and Compose v2 with support for inline configs. Set `DOCKER_HOST` in the Windows terminal to the engine endpoint before running setup or doctor. The following commands use an engine already listening on a loopback-only endpoint forwarded by WSL2.
+
+```powershell
+$env:DOCKER_HOST = 'tcp://127.0.0.1:2375'
+docker info
+docker compose version
+```
+
+Verify that `docker info` reports a Linux server, and keep the WSL2 distribution and engine running while using bundled Temporal. The Compose deployment uses a named volume and an inline config. To use an existing Temporal server, set Q3 to `{mode: existing, address: host:7233, namespace: default}` with the address and namespace supplied by its owner.
 
 ## First request
 
@@ -103,7 +115,7 @@ Drain goals and close the selected state's Herdr worker terminal. The example st
 
 | Result | Next step |
 | --- | --- |
-| Docker engine unavailable | Open Docker Desktop and run `docker info`. Wait for engine details before setup. |
+| Docker engine unavailable | Start Docker Desktop on a supported Windows client or start [Docker Engine in WSL2](#docker-engine-in-wsl2) and check `DOCKER_HOST`. Run `docker info` before setup. If you have an existing Temporal server, select it in Q3. |
 | A port is occupied | Run `Get-NetTCPConnection -State Listen -LocalPort <port>`. Identify the owning PID before discussing shutdown. Choose another port for an independent install. |
 | CLI installed but sign-in failed | Use the provider's login command and rerun setup. Copilot also needs its installed SDK available for the metadata probe. |
 | Long paths disabled | Ask the human to run the registry fix elevated and the scoped Git fix as shown, then open a fresh terminal. |
@@ -138,7 +150,7 @@ Drain goals and close the selected state's Herdr worker terminal. The example st
    ```
 
 2. Use [the questions](install-questions.yaml) to collect the settings. Write a new `%LOCALAPPDATA%\crucible\config.json` with `version: 1`, the chosen `default`, any role overrides, `permissions.yolo` and the selected dashboard access. Keep secrets in local files. Review a diff and get approval before changing any existing configuration. For managed defaults, service ownership and recovery from an existing checkout, prefer `npm run setup -- --use-existing`.
-3. Before manually starting Temporal, inspect the configured ports and run `docker ps` to identify a live deployment. If one exists, stop and ask whether to connect to it or use separate ports. Leave its containers running. For a fresh bundled deployment, generate and retain the credential using [Temporal setup](REFERENCE.md#temporal-setup). For an existing server, set `HERDR_TEMPORAL_ADDRESS`, `HERDR_TEMPORAL_NAMESPACE` and optionally `HERDR_TEMPORAL_UI` in the launching environment using addresses supplied by its owner.
+3. Before manually starting bundled Temporal, inspect the configured ports and run `docker ps` against the selected Docker engine. If a deployment exists, stop and ask whether to connect to it or use separate ports. Leave its containers running. For a fresh bundled deployment, generate and retain the credential using [Temporal setup](REFERENCE.md#temporal-setup). For an existing server, set `HERDR_TEMPORAL_ADDRESS`, `HERDR_TEMPORAL_NAMESPACE` and optionally `HERDR_TEMPORAL_UI` in the launching environment using addresses supplied by its owner.
 4. With the verified free npm command paths from step 1, run `npm run link-cli`. Expect both names to resolve to this checkout. Set `$CrucibleCommand = Join-Path $NpmPrefix 'crucible.cmd'`. Run `& $CrucibleCommand dashboard --state $CrucibleState` after initializing the state, then run `& $CrucibleCommand doctor --install $CrucibleInstall` and resolve any required failure. If linking fails, check `$NpmPrefix` and the paths in `$Links` and preserve entries owned by other installations.
 5. Before manually migrating or activating, enumerate the states and make a consistent SQLite backup of each `factory.sqlite`. Drain goals and close Orchestrators. Repeat `--state` for custom legacy states when listing them.
 

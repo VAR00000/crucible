@@ -5,6 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {inspectWorkerJob,launchContainedProcess,readProcessIdentity,workerJobMembership} from './windows-job.ts';
 import {removeOwnedDirectory} from './remove-owned-directory.ts';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 /** Display an acknowledged, model-free Windows tray notice in a bounded owned process. */
 export async function showWindowsFreshnessNotice(stateDirectory:string,message:string,noticeIdentity:string):Promise<{success:true;nonce:string;pid:number;identity:string;shownAt:string}>{
@@ -36,7 +37,8 @@ export async function showWindowsFreshnessNotice(stateDirectory:string,message:s
    writeFileSync(requestPath,JSON.stringify({version:1,nonce,noticeIdentity,title:'Matt Pocock skill freshness',message,receiptPath}),{flag:'wx'});
   }
   owner=launchContainedProcess(job,join(process.env.WINDIR!,'System32/WindowsPowerShell/v1.0/powershell.exe'),
-   ['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-RequestPath',requestPath],process.cwd(),logPath,launchPath);
+   ['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-RequestPath',requestPath],
+   process.cwd(),logPath,launchPath,windowsPowerShellEnvironment());
   if(workerJobMembership(job,owner.pid,owner.identity)!=='owned')throw Error('Native freshness notification launch is not contained by its recorded Job Object');
   const deadline=Date.now()+20_000;
   while(Date.now()<deadline&&readProcessIdentity(owner.pid)===owner.identity)await delay(50);

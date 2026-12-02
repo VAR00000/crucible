@@ -17,8 +17,16 @@ import {FactoryStore} from '../src/store.ts';
 import {readReleaseHistory} from '../src/release.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {workerLogger} from '../src/worker-log.ts';
+import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
 
 const installedVersion = '4.5.6';
+const fixtureModels = {
+  codex: [{id: 'gpt-6-luna', reasoning: ['low']},
+    {id: 'gpt-6.2-sol', reasoning: ['low', 'medium', 'high']}, {id: 'gpt-6.2-astra', reasoning: ['low', 'high']}],
+  copilot: [{id: 'gpt-6-luna', reasoning: ['low']}, {id: 'gpt-6.1-sol', reasoning: ['low', 'medium', 'high']}],
+  claude: [{id: 'claude-haiku-5-5', reasoning: ['low']}, {id: 'haiku', reasoning: ['low']},
+    {id: 'claude-sonnet-5-5', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-5', reasoning: ['low', 'high']}],
+};
 
 function fixture(t: TestContext) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'crucible-installer-')));
@@ -55,7 +63,7 @@ function fixture(t: TestContext) {
       return {ok: true, text: ''};
     },
     catalog: async cli => ({present: !missing.has(cli), signedIn: !missing.has(cli + ' auth'),
-      models: [{id: cli === 'claude' ? 'claude-haiku-5-5' : 'gpt-6-luna', reasoning: ['low']}]}),
+      models: fixtureModels[cli]}),
     portBusy: async port => listening && port === 8240 || temporalListening && [7233, 8233].includes(port),
     temporal: async () => ({reachable: !missing.has('temporal'), namespace: !missing.has('namespace')}),
     link: async () => { calls.push('link'); },
@@ -89,6 +97,7 @@ test('setup consumes YAML answers, builds and links a fresh installation, and re
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   const config = JSON.parse(readFileSync(f.config, 'utf8'));
   assert.deepEqual(config.default, {cli: 'codex', model: 'gpt-6-luna', reasoning: 'low'});
+  assert.deepEqual(config.roles, {}, 'an explicitly selected tuple remains the default for inherited roles');
   assert.equal(config.permissions.yolo, false);
   assert.equal(config.projectDefaults.review.firstPassVerifiers, 2);
   const [release] = readReleaseHistory(f.state);
@@ -141,7 +150,7 @@ test('doctor reads the release, exit log and watcher detector without writing st
   assert.ok(f.output.includes('PASS | Release | Crucible '+installedVersion));
 });
 
-test('setup reports prerequisites and picks a signed-in backend', async t => {
+test('setup reports failed prerequisites in a dry run', async t => {
   const f = fixture(t);
   for (const name of ['git', 'reg.exe', 'docker --version', 'docker compose version', 'docker info', 'hc',
     'gh', 'codex auth', 'copilot']) f.missing.add(name);
@@ -152,11 +161,59 @@ test('setup reports prerequisites and picks a signed-in backend', async t => {
   for (const label of ['Windows', 'Node', 'Git', 'long paths', 'Docker', 'Compose', 'Herdr', 'GitHub'])
     assert.match(f.output.join('\n'), new RegExp(label, 'i'));
   assert.equal(existsSync(f.root), false);
-  f.missing.clear();
-  f.missing.add('codex auth'); f.missing.add('copilot');
-  f.system.windowsBuild = 26100; f.system.nodeVersion = '26.0.0';
-  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
-  assert.match(f.output.join('\n'), /claude-haiku-5-5/);
+});
+
+const expectedSetupModels = {
+  codex: {default: 'gpt-6.2-sol', developer: 'gpt-6.2-sol', verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
+  copilot: {default: 'gpt-6.1-sol', developer: 'gpt-6.1-sol', verifier: 'gpt-6.1-sol', rulingReview: 'gpt-6.1-sol'},
+  claude: {default: 'claude-sonnet-5-5', developer: 'claude-opus-5-5', verifier: 'claude-sonnet-5-5', rulingReview: 'claude-opus-5-5'},
+};
+
+for (const cli of ['codex', 'copilot', 'claude'] as const) {
+  test(`setup proposes catalog-checked product defaults for ${cli}`, async t => {
+    const f = fixture(t);
+    for (const other of Object.keys(fixtureModels)) if (other !== cli) f.missing.add(other + ' auth');
+    assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+    const expected = expectedSetupModels[cli];
+    const config = JSON.parse(readFileSync(f.config, 'utf8'));
+    assert.deepEqual(config.default, {cli, model: expected.default, reasoning: 'medium'});
+    const output = f.output.join('\n');
+    assert.ok(output.includes(`PASS | orchestrator model and effort | ${cli} / ${expected.default} / medium`));
+    assert.ok(output.includes(`PASS | triage model and effort | ${cli} / ${expected.default} / medium`));
+    for (const role of ['developer', 'verifier', 'rulingReview'] as const)
+      assert.ok(output.includes(`PASS | ${role} model and effort | ${cli} / ${expected[role]} / high`), output);
+    assert.doesNotMatch(output, /gpt-6-luna|haiku/i);
+  });
+}
+
+test('setup never proposes a test fixture model, even from a fixture-only catalog', async t => {
+  const f = fixture(t);
+  f.system.catalog = async cli => ({present: true, signedIn: true,
+    models: fixtureModels[cli].filter(({id}) => /luna|haiku/i.test(id))});
+  assert.equal(await f.run(['setup', '--yes']), 1, f.output.join('\n'));
+  const output = f.output.join('\n');
+  assert.match(output, /choose a model and effort explicitly/i);
+  assert.doesNotMatch(output, /gpt-6-luna|haiku/i);
+  assert.equal(existsSync(f.config), false);
+});
+
+test('setup and doctor give Windows Server Docker alternatives and allow existing Temporal without Docker', async t => {
+  const f = fixture(t);
+  f.system.windowsBuild = 20348;
+  f.missing.add('docker');
+  for (const args of [['setup', '--yes'], ['doctor']]) {
+    f.output.length = 0;
+    assert.equal(await f.run(args), 1);
+    const output = f.output.join('\n');
+    assert.match(output, /FAIL \| Docker \| .*Docker Engine in WSL2.*DOCKER_HOST.*existing Temporal server/i);
+    assert.match(output, /FAIL \| Docker Compose \| .*Docker Compose v2/i);
+    assert.match(output, /FAIL \| Docker engine \| .*WSL2.*DOCKER_HOST/i);
+  }
+  writeFileSync(f.answerFile, 'Q3: {mode: existing, address: temporal.example:7233}\n');
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /SKIP \| Docker \|/);
+  assert.ok(!f.calls.some(call => call.includes('--no-recreate')));
 });
 
 test('setup dry run reports skipped backend probes and leaves the cold cache untouched', async t => {
@@ -165,7 +222,7 @@ test('setup dry run reports skipped backend probes and leaves the cold cache unt
   const probeArtifact = join(f.base, 'windows-job.exe');
   f.system.catalog = async cli => {
     writeFileSync(probeArtifact, 'a backend probe compiled the helper');
-    return {present: cli === 'codex', signedIn: cli === 'codex', models: [{id: 'gpt-6-luna', reasoning: ['low']}]};
+    return {present: cli === 'codex', signedIn: cli === 'codex', models: fixtureModels[cli]};
   };
   assert.equal(await f.run(['setup', '--answers', f.answerFile, '--dry-run']), 0, f.output.join('\n'));
   assert.equal(existsSync(probeArtifact), false);
@@ -371,7 +428,7 @@ test('full setup uses fake commands on PATH with an answers file and stores the 
   f.system.catalog = async cli => ({
     present: existsSync(join(tools, cli + '.cmd')),
     signedIn: JSON.parse(f.system.run!(cli, ['auth', 'status']).text).signedIn,
-    models: [{id: 'gpt-6-luna', reasoning: ['low']}],
+    models: fixtureModels[cli],
   });
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   const secret = readFileSync(join(f.state, 'temporal', 'postgres-password'), 'utf8');
@@ -472,6 +529,21 @@ test('setup refuses agent runners named by process inventory without a worker re
   assert.ok(!f.calls.some(call => /^npm (ci|run build)/.test(call)));
 });
 
+test('setup builds with unreadable processes and reports the incomplete inspection once', async t => {
+  const f = fixture(t);
+  f.system.processes = () => [
+    {pid: 1231, created: '42', commandLine: null, executable: null, cwd: null},
+    {pid: 1232, created: '42', commandLine: 'service.exe', executable: '', cwd: null},
+    {pid: 1233, created: '42', commandLine: `node "${join(f.base, 'missing.mjs')}"`, executable: process.execPath, cwd: f.base},
+  ];
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const notes = f.output.filter(line => /could not fully inspect/i.test(line));
+  assert.deepEqual(notes, ['Could not fully inspect 2 Windows processes.']);
+  assert.doesNotMatch(f.output.join('\n'), /Running process PID 123[1-3]/);
+  assert.ok(f.calls.includes('npm ci'));
+  assert.ok(f.calls.includes('npm run build'));
+});
+
 test('setup refuses an external invocation launcher after its worker has exited', async t => {
   const f = fixture(t);
   mkdirSync(join(f.root, '.git'), {recursive: true});
@@ -489,18 +561,18 @@ test('setup refuses an external invocation launcher after its worker has exited'
     const external = {created: '42', executable: process.execPath, cwd: f.base};
     return [
       {...external, pid: 1231, commandLine: `"${process.execPath}" "${launch}"`},
-      {...external, pid: 1232, commandLine: `"${process.execPath}" "${runner}"`},
-      {...external, pid: 1233, commandLine: 'program.exe', executable: join(alias, 'program.exe')},
-      {...external, pid: 1234, commandLine: 'program.exe', cwd: alias},
-      {...external, pid: 1235, commandLine: `program.exe --input="${join(alias, 'src', 'cli.ts')}"`},
+      {...external, pid: 1232, commandLine: `"${process.execPath}" "${runner}"`, cwd: null},
+      {...external, pid: 1233, commandLine: null, executable: join(alias, 'program.exe'), cwd: null},
+      {...external, pid: 1234, commandLine: null, executable: null, cwd: alias},
+      {...external, pid: 1235, commandLine: `program.exe --input="${join(alias, 'src', 'cli.ts')}"`, executable: null, cwd: null},
       {...external, pid: 1236, commandLine: null},
       {...external, pid: 1237, commandLine: 'program.exe', cwd: f.root + '-sibling'},
     ];
   };
   assert.equal(await f.run(['setup', '--yes', '--use-existing']), 1);
   assert.equal(enumerations, 1);
-  for (const pid of [1231, 1232, 1233, 1234, 1235, 1236]) assert.match(f.output.join('\n'), new RegExp(`PID ${pid}`));
-  assert.doesNotMatch(f.output.join('\n'), /PID 1237/);
+  for (const pid of [1231, 1232, 1233, 1234, 1235]) assert.match(f.output.join('\n'), new RegExp(`PID ${pid}`));
+  assert.doesNotMatch(f.output.join('\n'), /PID 123[67]/);
   assert.ok(!f.calls.some(call => /^npm (ci|run build)/.test(call)));
 });
 
@@ -638,7 +710,7 @@ test('a generated PostgreSQL credential has an explicit, owner-only Windows ACL'
       $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
       if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid.GetType()) -ne $sid -or $rules.Count -ne 1 -or
           $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow') { exit 1 }
-    `], {env: {...process.env, CREDENTIAL_FIXTURE: passwordFile}, windowsHide: true, encoding: 'utf8'});
+    `], {env: windowsPowerShellEnvironment({...process.env, CREDENTIAL_FIXTURE: passwordFile}), windowsHide: true, encoding: 'utf8'});
   assert.equal(result.status, 0, result.stderr);
 });
 

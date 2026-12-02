@@ -12,6 +12,7 @@ import type { Project } from './project.ts';
 import {writeNativeLaunch,nativeLaunchFingerprint} from './native-launch-environment.ts';
 import {herdrApp} from './herdr-view.ts';
 import {canonicalPath,samePath} from './path-identity.ts';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 const execute = promisify(execFile);
 interface CoreTerminal {address:string;pid?:number;state:string;exit_code?:number;signal?:string;labels?:Record<string,string>}
@@ -87,7 +88,7 @@ export async function callerCoreTerminal():Promise<string|undefined>{
         if (!$parent -or $parent.CreationDate -gt $process.CreationDate) { break }
         if ($parent.ProcessId -eq ${root}) { 'owned'; break }
         $process = $parent
-      }`],{windowsHide:true,timeout:5000});
+      }`],{env:windowsPowerShellEnvironment(),windowsHide:true,timeout:5000});
     if(stdout.trim()==='owned')return terminal;
   }catch{/* An unverified caller opens or attaches through Core. */}
 }

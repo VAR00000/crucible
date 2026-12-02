@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {isAbsolute, join, resolve} from 'node:path';
 import {parse} from 'yaml';
-import {BACKEND_ROLES, CLI_BACKENDS, modelFamily, parseBackendLayer, resolveBackendConfiguration,
+import {BACKEND_ROLES, CLI_BACKENDS, modelFamily, parseBackendLayer, resolveBackendConfiguration, sameBackendBinding,
   triageBindings, type BackendBinding, type CliBackend} from './backend-config.ts';
 import {parseDashboardConfig} from './dashboard-auth.ts';
 import {distributionRoot, type DashboardSettings, type InstallAnswers, type TemporalSettings} from './installation-profile.ts';
@@ -24,6 +24,14 @@ const roleNames: Record<Role,string> = {
   verifier: 'the person checking changes', triage: 'the person deciding what to do when work gets stuck',
   rulingReview: 'the person checking that decision',
 };
+const claudeOpus = ['claude-opus-5-5', 'opus'];
+const codexReview = ['gpt-6.3-astra', 'gpt-6.2-astra'];
+const productModels: Record<CliBackend, {general: string[]; roles?: Partial<Record<Role, string[]>>}> = {
+  copilot: {general: ['gpt-6.1-sol']},
+  codex: {general: ['gpt-6.2-sol', 'gpt-6.1-sol'], roles: {verifier: codexReview, rulingReview: codexReview}},
+  claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], roles: {developer: claudeOpus, rulingReview: claudeOpus}},
+};
+const fixtureFamilies = new Set(['copilot:luna', 'codex:luna', 'claude:haiku']);
 
 function yaml(text: string, label: string): unknown {
   try { return parse(text, {maxAliasCount: 0}); }
@@ -54,23 +62,30 @@ export function readAnswers(file: string, questions: Question[]): Partial<Record
   return values;
 }
 
-function preferred(cli: CliBackend, catalogs?: Catalogs): BackendBinding | undefined {
-  const preferences = cli === 'claude' ? ['claude-haiku-5-5', 'claude-sonnet-5-5'] : ['gpt-6-luna', 'gpt-6.1-sol'];
-  if (!catalogs) return {cli, model: preferences[0]!, reasoning: 'low'};
+function preferred(cli: CliBackend, catalogs?: Catalogs, role: Role = 'orchestrator'): BackendBinding | undefined {
+  const {general, roles} = productModels[cli];
+  const preferences = [...roles?.[role] ?? [], ...general];
+  const efforts = role === 'orchestrator' || role === 'triage' ? ['medium', 'high', 'xhigh', 'max', 'low'] :
+    ['high', 'xhigh', 'max', 'medium', 'low'];
+  const reasoning = efforts[0]!;
+  if (!catalogs) return {cli, model: preferences[0]!, reasoning};
   const catalog = catalogs[cli];
   if (!catalog.present || !catalog.signedIn) return;
-  const models = catalog.models.filter(model => model.reasoning.length);
-  const model = preferences.map(id => models.find(item => item.id === id)).find(Boolean) ?? models[0];
-  if (model) return {cli, model: model.id, reasoning: model.reasoning.includes('low') ? 'low' : model.reasoning[0]!};
+  const models = catalog.models.filter(model => model.reasoning.length && !fixtureFamilies.has(modelFamily({cli, model: model.id})));
+  const model = preferences.map(id => models.find(item => item.id === id)).find(Boolean) ??
+    models.find(item => item.reasoning.includes(reasoning)) ?? models[0];
+  if (model) return {cli, model: model.id, reasoning: efforts.find(effort => model.reasoning.includes(effort)) ?? model.reasoning[0]!};
 }
 
-function backend(value: unknown, catalogs?: Catalogs): BackendBinding {
+const explicitBinding = 'Choose a model and effort explicitly, or sign in to a tool with a recommended setup model.';
+
+function backend(value: unknown, catalogs?: Catalogs, role?: Role): BackendBinding {
   if (typeof value === 'string' && CLI_BACKENDS.includes(value as CliBackend)) {
-    const result = preferred(value as CliBackend, catalogs);
+    const result = preferred(value as CliBackend, catalogs, role);
     if (result) return result;
-    throw Error('That tool has no signed-in model available. Install it, sign in, or select another tool.');
+    throw Error('That tool has no recommended model available. ' + explicitBinding);
   }
-  if (value === undefined) throw Error('No signed-in agent tool is available. Install and sign in to Codex, Copilot or Claude Code.');
+  if (value === undefined) throw Error('No recommended setup model is available. ' + explicitBinding);
   const layer = parseBackendLayer({default: value}, 'project');
   const result = layer.default;
   if (!result.cli || !result.model || !result.reasoning) throw Error('Enter all three fields: cli, model and reasoning.');
@@ -152,6 +167,7 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
 }): Promise<CollectedAnswers> {
   const result = {} as CollectedAnswers;
   let selectedBackend: BackendBinding | undefined;
+  let recommendRoles = false;
   const candidates = catalogs ? backendOrder.flatMap(cli => preferred(cli, catalogs) ?? []) : [];
   const pick = async <T>(question: Question, fallback: unknown, read: (value: unknown) => T,
     explicit = supplied[question.id], label = question.ask): Promise<T> => {
@@ -189,6 +205,7 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
         result.Q4 = await pick(q, fallback, value => {
           if (!catalogs && value === undefined) return;
           const binding = backend(value, catalogs);
+          recommendRoles = typeof value === 'string' || (value !== current?.Q4 && value === candidates[0]);
           if (catalogs || supplied.Q4 !== undefined || value !== fallback) selectedBackend = binding;
           return binding;
         }, supplied.Q4, q.ask + hint);
@@ -203,8 +220,11 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
             modelFamily(item) !== modelFamily(result.Q5.triage?.cli ? result.Q5.triage as BackendBinding :
               result.Q5.orchestrator?.cli ? result.Q5.orchestrator as BackendBinding : defaultBinding)) : undefined;
           const hint = alternate ? ` Another model family is available through ${alternate.cli}.` : '';
-          const binding = await pick(q, current?.Q5?.[role] ?? 'inherit',
-            value => value === 'inherit' || value === null ? undefined : backend(value, catalogs),
+          const inherited = role === 'rulingReview' ? result.Q5.verifier ?? defaultBinding : defaultBinding;
+          const recommended = recommendRoles && defaultBinding && role !== 'triage' ? preferred(defaultBinding.cli, catalogs, role) : undefined;
+          const fallback = recommended && !sameBackendBinding(recommended, inherited as BackendBinding | undefined) ? recommended : 'inherit';
+          const binding = await pick(q, current?.Q5?.[role] ?? fallback,
+            value => value === 'inherit' || value === null ? undefined : backend(value, catalogs, role),
             overrides ? (overrides[role] ?? 'inherit') : undefined, q.ask.replace('{role}', roleNames[role]) + hint);
           if (binding) result.Q5[role] = binding;
         }

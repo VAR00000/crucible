@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {dashboardCredentials,legacyDashboardCredentials} from './dashboard-auth.ts';
 import {assertSameHome,LEGACY_STATE_DIRECTORY,STATE_DIRECTORY,STATE_IDENTITY_FILE,StateHomeConflict} from './state-home.ts';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 export interface StateMigrationChecks {
  /** Goals of the old state whose Temporal workflows are still open; throws when that cannot be verified. */
@@ -218,7 +219,7 @@ function processesNaming(state:string):{pid:number;name:string}[]{
 $pattern=[regex]::Escape($env:HF_MIGRATION_STATE)+'(?=$|[\\\\/"\\s])'
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and [regex]::IsMatch($_.CommandLine,$pattern,'IgnoreCase') } | ForEach-Object { "$($_.ProcessId) $($_.Name)" }`;
  const output=execFileSync(powershell,['-NoProfile','-NonInteractive','-Command',script],
-  {encoding:'utf8',windowsHide:true,timeout:20_000,env:{...process.env,HF_MIGRATION_STATE:resolve(state)}});
+  {encoding:'utf8',windowsHide:true,timeout:20_000,env:windowsPowerShellEnvironment({...process.env,HF_MIGRATION_STATE:resolve(state)})});
  return output.split(/\r?\n/).map(line=>/^(\d+) (.+)$/.exec(line.trim())).filter(match=>match!==null).map(match=>({pid:Number(match[1]),name:match[2]!}));
 }
 

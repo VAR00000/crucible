@@ -2,11 +2,12 @@ import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {win32,toNamespacedPath} from 'node:path';
 import {createHash} from 'node:crypto';
 import {CodexHookPrerequisiteError} from './codex-hooks.ts';
+import {windowsPowerShellCommand} from './windows-powershell.ts';
 
 const literal=(value:string)=>"'"+value.replaceAll("'","''")+"'";
 const argument=(value:string)=>'"'+value.replace(/(\\*)"/g,'$1$1\\"').replace(/(\\+)$/,'$1$1')+'"';
 
-/** Windows hooks may run under PowerShell or cmd. The outer command has no shell literals. */
+/** Windows hooks may run under PowerShell or cmd. Paths and script text travel in the encoded command. */
 export function windowsMvpCommand(executable:string,args:string[],ownedScript?:string,allowContext=false):string{
  const shell=win32.join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe').replaceAll('\\','/');
  if(!/^[a-z]:\/[-a-z\d_/.]+$/i.test(shell)||process.platform==='win32'&&!existsSync(shell))
@@ -74,7 +75,7 @@ try {
 }
 `;
  }
- const command=shell+' -NoLogo -NoProfile -NonInteractive -EncodedCommand '+Buffer.from(script,'utf16le').toString('base64');
+ const command=windowsPowerShellCommand(shell,script);
  if(command.length+win32.join(process.env.SystemRoot??'C:\\Windows','System32','cmd.exe').length+14>8191)
   throw new CodexHookPrerequisiteError('The MVP guard exceeds the supported Windows cmd command-line limit; shorten the invocation path before resuming');
  return command;

@@ -1,6 +1,7 @@
 import {execFile,execFileSync} from 'node:child_process';
 import {lstatSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 export const hookSecurityWarning='Watcher hooks are disabled. The state directory and queue require owner-only write access and ownership.';
 
@@ -57,7 +58,8 @@ while ($null -ne $child.Parent) {
 `;
 const argumentsForCheck=['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')];
 const powershell=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-const options=(state:string)=>({env:{...process.env,CRUCIBLE_WATCH_ACL_STATE:realpathSync.native(state)},windowsHide:true,timeout:5000});
+const options=(state:string)=>({env:windowsPowerShellEnvironment({...process.env,CRUCIBLE_WATCH_ACL_STATE:realpathSync.native(state)}),
+  windowsHide:true,timeout:5000});
 
 function privateUnix(state:string) {
   const directory=join(state,'watcher'),db=join(directory,'queue.sqlite');

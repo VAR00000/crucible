@@ -30,6 +30,8 @@ const releaseRepository = new URL(manifest.repository.url).href;
 const DEFAULT_PORTS = [7233, 8233, 8240];
 const INSTALL_BRANCH = 'main';
 const WINDOWS_ONLY = 'Crucible’s installer currently requires native Windows. Please run this command on Windows.';
+const dockerEngineFix = 'Start Docker Desktop on a supported Windows client, or start Docker Engine in WSL2 and check DOCKER_HOST.';
+const temporalAlternative = ' You can also choose an existing Temporal server.';
 const confirm = (reply: string) => /^(y|yes)$/i.test(reply.trim());
 const backupStamp = () => `${new Date().toISOString().replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`;
 const ownerMarker = (state: string) => join(state, '.crucible-install-owner.json');
@@ -179,9 +181,9 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const gh = system.run('gh', ['--version']).ok;
   const ghAuth = gh && system.run('gh', ['auth', 'status', '--hostname', 'github.com']).ok;
   return [...base,
-    row('Docker', docker, docker ? 'Installed.' : 'Install Docker Desktop, or choose an existing Temporal server.', bundled),
-    row('Docker Compose', compose, compose ? 'Compose is available.' : 'Install or update Docker Desktop to include Docker Compose v2.', bundled),
-    row('Docker engine', engine, engine ? 'Running.' : 'Open Docker Desktop and wait for the engine to start.', bundled),
+    row('Docker', docker, docker ? 'Installed.' : 'Install Docker Desktop on a supported Windows client, or use Docker Engine in WSL2 with a Windows Docker CLI and DOCKER_HOST.' + temporalAlternative, bundled),
+    row('Docker Compose', compose, compose ? 'Compose is available.' : 'Install Docker Compose v2 for the Windows CLI with support for inline configs.' + temporalAlternative, bundled),
+    row('Docker engine', engine, engine ? 'Running.' : dockerEngineFix + temporalAlternative, bundled),
     row('Herdr', hc, hc ? 'Installed.' : 'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.'),
     row('Herdr connection', running, running ? 'Running.' : 'Start Herdr and confirm hc ls --json works.'),
     row('GitHub CLI', gh, gh ? 'Installed.' : 'Install GitHub CLI and reopen the terminal.', !!profile.answers.Q11),
@@ -336,7 +338,7 @@ function temporalCredential(system: InstallerSystem, profile: Installation): str
   const file = temporalPasswordFile(profile);
   if (!existsSync(file)) {
     const inventory = temporalComposeEnvironment(profile, 'inventory-only');
-    if (command(system, 'docker', temporalComposeArgs(profile, ['ps', '--all', '--quiet']), 'Start Docker Desktop and retry setup.', profile.root, inventory) ||
+    if (command(system, 'docker', temporalComposeArgs(profile, ['ps', '--all', '--quiet']), dockerEngineFix, profile.root, inventory) ||
         command(system, 'docker', ['volume', 'ls', '--quiet', '--filter', 'label=com.docker.compose.project=' + profile.temporalProject],
           'Check Docker access and retry setup.', profile.root, inventory))
       throw Error('This Temporal deployment already has data. Restore its local credential before retrying setup.');
@@ -357,7 +359,7 @@ async function startTemporal(system: InstallerSystem, profile: Installation): Pr
     throw Error('A Temporal port is occupied. Inspect the listener before choosing other ports or using that server.');
   }
   const env = temporalComposeEnvironment(profile, temporalCredential(system, profile));
-  const fix = 'Check Docker Desktop and the selected Temporal ports. Leave any running deployment in place before retrying.';
+  const fix = dockerEngineFix + ' Check the selected Temporal ports. Leave any running deployment in place before retrying.';
   if (command(system, 'docker', temporalComposeArgs(profile, ['ps', '--status', 'running', '--quiet']), fix, profile.root, env))
     throw Error('This Temporal deployment is already running. Inspect its ports and wait for it to become healthy.');
   system.print('Starting the owned Temporal Compose project and waiting for health.');

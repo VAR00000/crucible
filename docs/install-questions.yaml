@@ -24,14 +24,14 @@
   ask: Which signed-in agent tool and model should do most of the work?
   explain: The effort setting controls how much time the model spends thinking through each request.
   default: detected
-  default_explain: Keep the current signed-in tool, or pick one that is installed and signed in on this computer.
+  default_explain: Keep your saved choice, or use the recommended model and effort for a signed-in tool.
   input: 'A signed-in tool name (codex, copilot or claude), or {cli: TOOL, model: MODEL, reasoning: EFFORT}.'
   change: Edit default in global config.json before starting a new conversation.
 - id: Q5
   ask: Which tool and model should handle {role}?
   explain: Using a different model family to review a ruling gives it an independent second opinion.
   default: {}
-  default_explain: Inherit the tool and model for this role unless you have already chosen an override.
+  default_explain: Keep your saved choice, or use the role recommendation shown for the selected tool. Choose inherit to use the usual fallback.
   input: 'inherit, or {cli: TOOL, model: MODEL, reasoning: EFFORT}.'
   change: Edit roles in global config.json before a new conversation.
 - id: Q6

@@ -1,4 +1,4 @@
-import {execFileSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import type {IncomingMessage} from 'node:http';
@@ -6,6 +6,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {globalConfigFile,stateIdentity} from './state-home.ts';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 // A migrated state keeps its pre-migration identity, so its credential directory, cookies and sessions survive the move.
 const stateKey=(state:string)=>{
@@ -25,40 +26,49 @@ export const dashboardCredentials=(state:string,base=process.platform==='win32'?
 };
 const keyFile=(directory:string)=>join(directory,'owner-key');
 const ACL_ERROR='The dashboard credential directory and files must be accessible only to your Windows account.';
+const ACL_REJECTED=10;
 
 function windowsPrivate(path:string,create=false):void{
  // Create the directory with its final ACL, then verify owner, access rules and reparse-point status.
  const script=`$ErrorActionPreference = 'Stop'
-$path = $env:HF_DASHBOARD_CREDENTIAL_PATH
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-if ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes' -and -not (Test-Path -LiteralPath $path)) {
-  $acl = New-Object Security.AccessControl.DirectorySecurity
-  $acl.SetOwner($sid)
-  $acl.SetAccessRuleProtection($true, $false)
-  $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-  $acl.AddAccessRule($rule)
-  [void][IO.Directory]::CreateDirectory($path, $acl)
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+  $path = $env:HF_DASHBOARD_CREDENTIAL_PATH
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  if ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes' -and -not (Test-Path -LiteralPath $path)) {
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+    $acl.AddAccessRule($rule)
+    [void][IO.Directory]::CreateDirectory($path, $acl)
+  }
+  $item = Get-Item -LiteralPath $path -Force
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit ${ACL_REJECTED} }
+  if ($item.PSIsContainer -ne ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes')) { exit ${ACL_REJECTED} }
+  $acl = Get-Acl -LiteralPath $path
+  # An elevated member of Administrators creates files owned by that group (the default on Windows Server).
+  $owners = @($sid.Value)
+  if ([Security.Principal.WindowsIdentity]::GetCurrent().Groups.Value -contains 'S-1-5-32-544') { $owners += 'S-1-5-32-544' }
+  if ($owners -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -or ($item.PSIsContainer -and -not $acl.AreAccessRulesProtected)) { exit ${ACL_REJECTED} }
+  $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+  if ($rules.Count -eq 0 -or @($rules | Where-Object { $_.IdentityReference -ne $sid -or $_.AccessControlType -ne 'Allow' }).Count -ne 0) { exit ${ACL_REJECTED} }
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
 }
-$item = Get-Item -LiteralPath $path -Force
-if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
-if ($item.PSIsContainer -ne ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes')) { exit 1 }
-$acl = Get-Acl -LiteralPath $path
-# An elevated member of Administrators creates files owned by that group (the default on Windows Server).
-$owners = @($sid.Value)
-if ([Security.Principal.WindowsIdentity]::GetCurrent().Groups.Value -contains 'S-1-5-32-544') { $owners += 'S-1-5-32-544' }
-if ($owners -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -or ($item.PSIsContainer -and -not $acl.AreAccessRulesProtected)) { exit 1 }
-$rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-if ($rules.Count -eq 0 -or @($rules | Where-Object { $_.IdentityReference -ne $sid -or $_.AccessControlType -ne 'Allow' }).Count -ne 0) { exit 1 }
 `;
- try{
-  execFileSync(join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
-   ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
-   {env:{...process.env,HF_DASHBOARD_CREDENTIAL_PATH:path,HF_DASHBOARD_CREATE_DIRECTORY:create?'yes':'no'},stdio:'ignore',windowsHide:true,timeout:60_000});
- }catch(error){
-  // A busy machine can take long to start PowerShell: that is not a bad ACL, but it still fails closed.
-  if((error as NodeJS.ErrnoException).code==='ETIMEDOUT')throw Error('The dashboard could not check its credential ACL in time; try again.');
-  throw Error(ACL_ERROR);
- }
+ const result=spawnSync(join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
+  ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+  {env:windowsPowerShellEnvironment({...process.env,HF_DASHBOARD_CREDENTIAL_PATH:path,HF_DASHBOARD_CREATE_DIRECTORY:create?'yes':'no'}),
+    stdio:['ignore','ignore','pipe'],encoding:'utf8',windowsHide:true,timeout:60_000});
+ if(result.status===0)return;
+ if(result.status===ACL_REJECTED)throw Error(ACL_ERROR);
+ const failure=result.error as NodeJS.ErrnoException|undefined;
+ const detail=failure?.code==='ETIMEDOUT'?'Windows PowerShell timed out.':
+  result.stderr?.trim()||failure?.message||`Windows PowerShell exited (${result.status??result.signal??'unknown status'}).`;
+ throw Error('The dashboard permission check could not run: '+detail.split(/[\r\n]/,1)[0]);
 }
 
 export function checkCredentialPath(path:string,createDirectory=false):void{

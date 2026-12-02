@@ -22,6 +22,7 @@ import {processIdentity} from './process-identity.ts';
 import {stateOverride} from './state-home.ts';
 import {FactoryStore, TEMPORAL_WORKER_PROTOCOL} from './store.ts';
 import {stopOwnedProcess} from './windows-job.ts';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {ownsWorker} from './worker-ownership.ts';
 
 export interface CommandResult {ok: boolean; text: string}
@@ -169,7 +170,7 @@ function writePrivateCredential(file: string, password: string): void {
       $stream.Write($bytes, 0, $bytes.Length)
       $stream.Flush($true)
     } finally { $stream.Dispose() }
-  `], {env: {...process.env, CRUCIBLE_CREDENTIAL_FILE: file}, input: password, windowsHide: true,
+  `], {env: windowsPowerShellEnvironment({...process.env, CRUCIBLE_CREDENTIAL_FILE: file}), input: password, windowsHide: true,
     timeout: 15_000, stdio: ['pipe', 'ignore', 'ignore']});
   if (result.status !== 0)
     throw Error(`Could not establish and verify a private Windows ACL for ${file}. Use a state directory on a volume that supports Windows ACLs and retry.`);
@@ -255,6 +256,7 @@ export function stateWritable(state: string): boolean {
 
 export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadActivation = activation): InstallerSystem {
   const env = overrides.env ?? process.env;
+  let reportedIncompleteInspection = false;
   const system: InstallerSystem = {
     env, platform: process.platform, nodeVersion: process.versions.node,
     windowsBuild: Number(release().split('.')[0]) >= 10 ? Number(release().split('.')[2]) : 0,
@@ -346,9 +348,13 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     worker: inspectWorker,
     processes: checkout => inspectWindowsProcesses(undefined, checkout),
     checkoutUsers(profile) {
-      const commandLines = checkoutProcesses(profile.root, system.processes(true));
+      const {users, uninspected} = checkoutProcesses(profile.root, system.processes(true));
+      if (uninspected && !reportedIncompleteInspection) {
+        system.print(`Could not fully inspect ${uninspected} Windows ${uninspected === 1 ? 'process' : 'processes'}.`);
+        reportedIncompleteInspection = true;
+      }
       const owners = recordedCheckoutUsers(profile, env);
-      return [...commandLines.map(({pid}) => `Running process PID ${pid}`),
+      return [...users.map(({pid}) => `Running process PID ${pid}`),
         ...owners.map(({state, pid}) => `Worker PID ${pid} owns ${state}`)];
     },
     async fixWorker(profile, diagnose = false) {

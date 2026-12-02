@@ -14,6 +14,7 @@ import {TEMPORAL_WORKER_PROTOCOL,type FactoryStore,type Intake} from './store.ts
 import {sameBackendBinding,type BackendConfiguration} from './backend-config.ts';
 import type {Project} from './project.ts';
 import {repositoryOrchestrator} from './startup.ts';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const execute=promisify(execFile);
@@ -75,7 +76,8 @@ async function recoverWorkerPath(store:FactoryStore,project:Project,state:string
   };
   if(owner.temporal.taskQueue!==factoryTaskQueue(route.state))return;
   const {stdout}=await execute(powershell,['-NoProfile','-NonInteractive','-Command',
-   `(Get-CimInstance Win32_Process -Filter 'ProcessId=${owner.pid}').CommandLine`],{windowsHide:true,timeout:5000});
+   `(Get-CimInstance Win32_Process -Filter 'ProcessId=${owner.pid}').CommandLine`],
+   {env:windowsPowerShellEnvironment(),windowsHide:true,timeout:5000});
   const argument=/(?:"([^"]+)"|(\S+))\s*$/.exec(stdout.trim());
   const file=realpathSync.native(argument?.[1]??argument?.[2]??'');
   if(!/^runner-[a-f0-9-]{36}\.mjs$/i.test(basename(file))||

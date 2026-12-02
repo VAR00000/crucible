@@ -4,6 +4,7 @@ import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:
 import {fileURLToPath} from 'node:url';
 import {pathKey, samePath} from './installation-profile.ts';
 import {processIdentity} from './process-identity.ts';
+import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 export interface ProcessRow {
   pid: number;
@@ -127,7 +128,7 @@ export function inspectWindowsProcesses(pid?: number, checkout = false): Process
   const system = process.arch === 'ia32' && process.env.PROCESSOR_ARCHITEW6432 ? 'Sysnative' : 'System32';
   const powershell = join(process.env.SystemRoot!, system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
-    {timeout: 15_000, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
+    {env: windowsPowerShellEnvironment(), timeout: 15_000, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
   if (result.status !== 0) throw Error('Could not inspect running Windows processes. Verify access before changing the checkout.');
   const output = result.stdout.trim();
   return output ? [JSON.parse(output)].flat() : [];
@@ -140,14 +141,14 @@ export function checkoutProcesses(root: string, rows: ProcessRow[]) {
     return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep));
   };
   const scriptImports = new Map<string, string[] | null>();
-  const resolveReference = (word: string, cwd: string) => {
+  const resolveReference = (word: string, cwd?: string) => {
     if (/^file:/i.test(word)) {
       try { return fileURLToPath(word); } catch { return; }
     }
     if (/^\\\\\?\\UNC\\/i.test(word)) word = '\\\\' + word.slice(8);
     else word = word.replace(/^\\\\\?\\/, '');
-    if (isAbsolute(word)) return resolve(cwd, word);
-    if (!/[:*?"'<>|]/.test(word) && /[\\/]/.test(word)) return resolve(cwd, word);
+    if (isAbsolute(word) && (cwd || /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(word))) return resolve(cwd ?? word, word);
+    if (cwd && !/[:*?"'<>|]/.test(word) && /[\\/]/.test(word)) return resolve(cwd, word);
   };
   const inspectScript = (file: string, visited: Set<string>): boolean => {
     if (!/\.(?:[cm]?[jt]sx?)$/i.test(file)) return false;
@@ -168,15 +169,17 @@ export function checkoutProcesses(root: string, rows: ProcessRow[]) {
       } catch { scriptImports.set(key, null); }
     }
     const imports = scriptImports.get(key);
-    return !imports || imports.some(path => usesCheckout(path) || inspectScript(path, visited));
+    return imports?.some(path => usesCheckout(path) || inspectScript(path, visited)) ?? false;
   };
-  return rows.filter(row => {
+  let uninspected = 0;
+  const users = rows.filter(row => {
     if (row.pid === process.pid) return false;
-    const {commandLine, executable, cwd} = row;
-    if (!commandLine || !executable || !cwd || !isAbsolute(executable) || !isAbsolute(cwd)) return true;
-    if ([executable, cwd].some(path => usesCheckout(resolveReference(path, cwd)!))) return true;
+    const cwd = row.cwd ? resolveReference(row.cwd) : undefined;
+    const executable = row.executable ? resolveReference(row.executable) : undefined;
+    if ((executable && usesCheckout(executable)) || (cwd && usesCheckout(cwd))) return true;
+    const commandLine = row.commandLine?.trim();
     const visited = new Set<string>();
-    return Array.from(commandLine.matchAll(/"([^"]*)"|'([^']*)'|[^\s"'<>|]+/g), match => match[1] ?? match[2] ?? match[0])
+    const referenced = commandLine && Array.from(commandLine.matchAll(/"([^"]*)"|'([^']*)'|[^\s"'<>|]+/g), match => match[1] ?? match[2] ?? match[0])
       .some(word => {
         const equal = word.indexOf('=');
         const references = equal < 0 ? [word] : [word, word.slice(equal + 1)];
@@ -187,7 +190,10 @@ export function checkoutProcesses(root: string, rows: ProcessRow[]) {
           return !!path && (usesCheckout(path) || inspectScript(path, visited));
         });
       });
+    if (!referenced && (!commandLine || !executable || !cwd)) uninspected++;
+    return Boolean(referenced);
   });
+  return {users, uninspected};
 }
 
 export function installationProcesses(root: string, rows: ProcessRow[], {defaultState, identity = processIdentity, read = readLauncher}:
