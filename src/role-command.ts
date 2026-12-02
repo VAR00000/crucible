@@ -1,4 +1,4 @@
-import type {Intake,Job} from './store.ts';
+import type {FactoryStore,Intake,Job} from './store.ts';
 import type {Project} from './project.ts';
 
 /** Builds a native role invocation for a planned assignment. */
@@ -9,5 +9,5 @@ export type AgentCommand = (role: 'developer' | 'verifier', job: Job, project: P
   mvpEvidenceReader?:import('./recovery-evidence.ts').RecoveryReaderBinding;
 };
 /** Builds a background intake or coordination turn. */
-export type IntakeCommand = (intake: Intake, project: Project, job?: Job, jobs?: Job[]) =>
+export type IntakeCommand = (intake: Intake, project: Project, job?: Job, jobs?: Job[], store?: Pick<FactoryStore,'intakes'>) =>
   Pick<import('./herdr.ts').Invocation,'executable'|'args'|'stdin'|'nativeCopilot'|'backend'|'backendCommand'|'instructions'>;

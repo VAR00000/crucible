@@ -9,9 +9,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Browser,Page} from 'playwright-core';
-import {fixtureStates} from './dashboard-fixtures.ts';
+import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {dashboardCredentials,ownerLink,ownerOrigin} from '../src/dashboard-auth.ts';
-import {dashboardView,type DashboardView} from '../src/dashboard-model.ts';
+import {dashboardView,goalView,type DashboardView} from '../src/dashboard-model.ts';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-browser-'));
@@ -93,6 +93,54 @@ async function fromMore(scope:ReturnType<Page['locator']>,name:string) {
   await scope.getByRole('menuitem',{name:new RegExp('^'+name)}).click();
 }
 const overflow = (page:Page) => page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
+
+for (const width of [1440,390]) {
+  test(`delivered single-ticket detail at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const state = mkdtempSync(join(directory,'delivered-'));
+    const request = goalView(await deliveredDetailFacts(state,now),now);
+    const timing = request.outcomes[0]!.checkTime!;
+    // The first delivery is also the only data point in the project's timing trend.
+    timing.trend = [{fast:timing.fast}];
+    const snapshot = dashboardView([request],{...states.idle!,state,health:{worker:'up',temporal:'up'}});
+    const desktop = width===1440;
+    const page = await open('idle',{snapshot,width,mobile:!desktop,path:'/#detail='+request.id});
+    try {
+      const panel = page.locator(desktop?'#desk-detail':'#sheet-body .sheet-detail');
+      await panel.waitFor();
+      const steps = panel.locator('[aria-label=Pipeline] [data-marker]');
+      await t.test('each completed delivery step shows the green tick',async()=>{
+        for (const name of ['Developer','Verifier','Checks','Merged']) {
+          const step = steps.filter({has:page.locator(desktop?'.desk-step-line > strong':'.step-name',{hasText:new RegExp('^'+name+'(?: \\(|$)')})});
+          assert.equal(await step.getAttribute('data-marker'),'passed',name);
+          assert.equal(await step.locator(desktop?'.desk-marker':'.dot').innerText(),'✓');
+        }
+      });
+      await t.test('the headline reflects delivery',async()=>{
+        const headline = await panel.locator(desktop?'.desk-current':'.verdict-banner .banner-line').innerText();
+        assert.match(headline,/Delivered to main\./);
+        assert.doesNotMatch(headline,/still pending/i);
+      });
+      await t.test('check results have one row per run followed by the total',async()=>{
+        const results = panel.locator('.check-results');
+        assert.deepEqual(await results.locator('li').allInnerTexts(),[
+          'npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s',
+        ]);
+        assert.match(await results.innerText(),/Total check time: 47 s$/);
+      });
+      await t.test('the finished worker output and review follow-up are visible',async()=>{
+        assert.deepEqual(await panel.locator('.finished-worker-output li').allInnerTexts(),[
+          'Developer · Kept report totals in integer cents.', 'Verifier · Reviewed the rounding path and its tests.',
+        ]);
+        assert.ok(await panel.locator('.ticket-findings').getByText('Consider covering a very large ledger.',{exact:true}).isVisible());
+      });
+      await t.test('the merge has no zero duration and the detail fits',async()=>{
+        assert.doesNotMatch(await panel.innerText(),/(?<!\d)0 s\b/);
+        assert.equal(await overflow(page),0);
+      });
+    } finally {await page.close();}
+  });
+}
 
 for (const width of [390,1440]) {
   test(`worker banners follow the activity rule and fit at ${width}px`,async t=>{
@@ -1497,11 +1545,12 @@ test('an invariant rejection reads plainly, and a slow or flaky delivery shows i
   await shot(page,'invariant-rejection');
   await page.close();
   page = await open('idle');
-  const time = await (await detail(page,/./,'History')).locator('.check-time').innerText();
-  assert.match(time,/Check time: fast 3 min 10 s, full 5 min 40 s/);
+  const delivered = await detail(page,/./,'History');
+  const time = await delivered.locator('.check-time').innerText();
+  assert.equal(await delivered.locator('.check-total').innerText(),'Total check time: 1 min 42 s');
   assert.match(time,/over budget: fast checks 3 min 10 s \(budget 2 min\)/);
   assert.match(time,/flaky: npm test failed, then passed on the identical candidate/);
-  assert.match(time,/Recent deliveries: 48 s \/ 5 min · 1 min 1 s \/ 5 min 10 s · 1 min 35 s \/ 5 min 30 s · 3 min 10 s \/ 5 min 40 s/);
+  assert.match(time,/Recent delivery check times \(fast \/ full, oldest first\): 48 s \/ 5 min · 1 min 1 s \/ 5 min 10 s · 1 min 35 s \/ 5 min 30 s · 3 min 10 s \/ 5 min 40 s/);
   await shot(page,'check-budget');
   await page.close();
 });
@@ -1933,6 +1982,103 @@ test('the Projects page draws every ticket of the selected project as one graph;
   } finally {await page.close();}
 });
 
+function projectNodeTextOutside(nodes:ReturnType<Page['locator']>) {
+  return nodes.evaluateAll(items=>items.flatMap(node=>{
+    const box = node.getBoundingClientRect(), tolerance = 0.5;
+    const walker = document.createTreeWalker(node,NodeFilter.SHOW_TEXT), range = document.createRange();
+    const outside:string[] = [];
+    for (let text=walker.nextNode();text;text=walker.nextNode()) {
+      if (!text.textContent?.trim()) continue;
+      const element = text.parentElement!, content = element.getBoundingClientRect(), style = getComputedStyle(element);
+      const clamped = style.overflowY==='hidden'&&style.webkitLineClamp!=='none';
+      const ellipsis = style.overflowX==='hidden'&&style.textOverflow==='ellipsis';
+      range.selectNodeContents(text);
+      // Measure every line that reaches the visible area, including partially clipped lines.
+      const lines = [...range.getClientRects()].filter(line=>!clamped||line.top<content.bottom);
+      for (const line of lines) {
+        const left = ellipsis ? Math.max(content.left,line.left) : line.left;
+        const right = ellipsis ? Math.min(content.right,line.right) : line.right;
+        const clipped = [element,element.parentElement!].find(parent=>{
+          const clip = parent.getBoundingClientRect();
+          return getComputedStyle(parent).overflowY==='hidden'&&(line.top<clip.top-tolerance||line.bottom>clip.bottom+tolerance);
+        });
+        if (clipped||left<box.left-tolerance||right>box.right+tolerance||line.top<box.top-tolerance||line.bottom>box.bottom+tolerance) {
+          const vertical = (rect:DOMRect) => [rect.top-box.top,rect.bottom-box.top].map(value=>Number(value.toFixed(2)));
+          outside.push(JSON.stringify({text:text.textContent.trim(),line:vertical(line),width:[left-box.left,right-box.left,box.width],
+            clip:clipped?.className,clipBounds:clipped&&vertical(clipped.getBoundingClientRect()),node:vertical(box),lineHeight:style.lineHeight}));
+          break;
+        }
+      }
+    }
+    return outside;
+  }));
+}
+
+for (const width of [390,1440]) {
+  test(`Projects graph shows each title once and explains the visible graph at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const sample = states['split-graph']!, request = sample.running.find(goal=>goal.id==='g7')!;
+    const done = request.outcomes.find(outcome=>outcome.key==='feed')!;
+    const longTitle = 'Preserve separators when mapping imported vendor account names (case-insensitive-and-Unicode)';
+    const label = 'ADO 305045: Map vendor', title = label+' accounts to the right report';
+    const ticket = {...done.ticket!,label,title};
+    const snapshot = {...states.idle!,projects:sample.projects,history:[{...request,id:'delivered-graph',title:'Update vendor reports',
+      active:false,state:'delivered' as const,tickets:[ticket],outcomes:[
+        {...done,key:'unicode',title:longTitle,ticket:undefined,dependsOn:[]},
+        {...done,key:'vendor',title,ticket,dependsOn:[]},
+      ]}]};
+    const openGraph = (snapshot:DashboardView) => open('idle',{snapshot,width,mobile:width===390,path:'/projects?project=fixture-toolkit'});
+    const legend = (page:Page) => page.locator('.graph-legend > li').evaluateAll(items=>items.map(item=>[...item.childNodes]
+      .filter(node=>node.nodeType===Node.TEXT_NODE).map(node=>node.textContent).join('').trim()));
+    const ungroup = async (page:Page) => {
+      const group = page.getByRole('button',{name:'Group by request'});
+      if (await group.getAttribute('aria-pressed')==='true') await group.click();
+      assert.equal(await page.locator('.request-caption').count(),0);
+      return group;
+    };
+
+    const page = await openGraph(snapshot);
+    try {
+      const group = await ungroup(page), nodes = page.locator('.project-node');
+      assert.equal(await nodes.count(),2);
+      await t.test('every visible text line stays inside its node',async()=>{
+        assert.deepEqual(await projectNodeTextOutside(nodes),[]);
+        assert.deepEqual(await nodes.locator('.graph-state').allTextContents(),['Delivered','Delivered']);
+      });
+      await t.test('the title and its prefix appear once per node',async()=>{
+        for (const prefix of [longTitle,label]) {
+          const node = nodes.filter({hasText:prefix});
+          assert.equal((await node.innerText()).split(prefix).length,2,prefix);
+          assert.equal((await node.getAttribute('aria-label'))!.split(prefix).length,2,prefix);
+        }
+      });
+      await t.test('independent delivered tickets explain only their status',async()=>{
+        assert.equal(await page.locator('path.project-edge').count(),0);
+        assert.deepEqual(await legend(page),['Delivered']);
+        await group.click();
+        assert.equal(await page.locator('.request-caption').count(),1);
+        assert.deepEqual(await legend(page),['Delivered','A caption above a ticket: the request it came from']);
+      });
+    } finally {await page.close();}
+
+    const counted = await openGraph({...snapshot,running:[{...request,outcomes:request.outcomes.filter(outcome=>['base','registry'].includes(outcome.key))}],
+      history:sample.history.filter(goal=>['g7-old1','g7-old2'].includes(goal.id)).map(goal=>({...goal,outcomes:goal.outcomes.filter(outcome=>outcome.key==='registry')}))});
+    try {
+      await ungroup(counted);
+      await t.test('the arrow and counters have exactly the corresponding entries',async()=>{
+        assert.equal(await counted.locator('path.project-edge').count(),1);
+        const registry = counted.locator('.project-node[data-node="#41"]');
+        assert.equal(await registry.locator('.node-rejected').innerText(),'✕2');
+        assert.equal(await registry.locator('.graph-runs').innerText(),'↻3');
+        assert.deepEqual(await legend(counted),['Delivered','Repairing','A → B: B waits for A','✕ Verifier rejections','↻ Ticket runs']);
+      });
+      await t.test('the live badge and counters stay inside their nodes',async()=>{
+        assert.deepEqual(await projectNodeTextOutside(counted.locator('.project-node')),[]);
+      });
+    } finally {await counted.close();}
+  });
+}
+
 test('the project graph fits a phone held upright with a rotate hint, and fills a phone on its side; the page never scrolls sideways',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const [width,height] of [[360,780],[390,844],[430,932],[844,390]] as const) {
@@ -2315,7 +2461,9 @@ test('between checks and merge a ticket says what happens: the final review of t
     const steps = await card.locator('.stepper > .step').evaluateAll(items=>items.map(item=>[item.querySelector('.step-name')!.childNodes[0]!.textContent,item.getAttribute('data-marker')]));
     assert.deepEqual(steps,[['Developer','passed'],['Verifier','passed'],['Checks','passed'],['Waiting for sibling tickets','passed'],['Final review of the whole goal','running'],['Merged','unreached']]);
     assert.match(await card.locator('.outcome-step').innerText(),/^Final review of the whole goal/,'never just "Checks passed"');
-    assert.match(await card.locator('.stepper').innerText(),/Fast check passed in 1 min 12 s · Full check passed in 2 min 42 s \(clean checkout\)/);
+    assert.deepEqual(await card.locator('.check-results li').allInnerTexts(),[
+      'fast (clean checkout) · passed in 1 min 12 s','full (integration, clean checkout) · passed in 2 min 42 s',
+    ]);
     await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
     await page.keyboard.press('Escape');
     await shot(page,'final-review-phone');

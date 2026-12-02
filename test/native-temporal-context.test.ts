@@ -464,10 +464,15 @@ test('the native context offers the route suggestion only on the first turn of a
         } });
       };
       captureNativeInput(store, intake.id, 'The month totals look wrong across years.', 'request', undefined, { human: true });
-      assert.match(JSON.parse((await context.handler({})).textResultForLlm).intakeWorkflow, /intakeWorkflow: suggest; if this is new work/);
+      const first = JSON.parse((await context.handler({})).textResultForLlm).intakeWorkflow;
+      assert.match(first, /intakeWorkflow: suggest; if this is new work/);
+      assert.match(first, /first reply.*ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);
+      assert.match(first, /Architecture intake/);
       assert.equal((await submit(false, 'Suggested route: diagnosing-bugs - reproduce first. Reply proceed, skip, or name another route.')).resultType, 'success');
       captureNativeInput(store, intake.id, 'skip', 'answer', undefined, { human: true });
-      assert.match(JSON.parse((await context.handler({})).textResultForLlm).intakeWorkflow, /no route suggestion on this turn/);
+      const next = JSON.parse((await context.handler({})).textResultForLlm).intakeWorkflow;
+      assert.match(next, /no route suggestion on this turn/);
+      assert.doesNotMatch(next, /Missing steering documents/);
     } finally { factory.close(); }
   } finally {
     store.close();

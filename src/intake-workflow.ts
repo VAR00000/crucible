@@ -1,3 +1,4 @@
+import {projectSteeringNotice} from './architecture.ts';
 import type {IntakeWorkflow,Project} from './project.ts';
 import type {FactoryStore,Intake} from './store.ts';
 
@@ -22,6 +23,21 @@ export function routeSuggestion(intake:Pick<Intake,'messages'|'job'|'jobs'|'temp
     :workflow==='auto'?'intakeWorkflow: auto; if this is new work, run its most appropriate route now without asking which one.'
     :'intakeWorkflow: suggest; if this is new work beyond a question or a trivial stated fix, reply with the one-line route suggestion and wait with ready:false.';
   return {workflow,due,line};
+}
+
+export function intakeSteeringInstruction(intake:Intake,project:Pick<Project,'repo'>,store?:Pick<FactoryStore,'intakes'>):string|undefined{
+  if(intake.job||intake.jobs?.length||intake.temporalAdmission||intake.messages.some(message=>message.role==='assistant'))return;
+  const input=intake.native?.input;
+  if(intake.native&&(!input||input.kind!=='message'||input.completed))return;
+  const messages=intake.messages.filter(message=>message.role==='user');
+  if(messages.length+Number(!!input&&!input.recorded)!==1)return;
+  if(store){
+    const first=store.intakes(intake.project).find(item=>item.messages.some(message=>message.role==='user')||
+      item.native?.input?.kind==='message');
+    if(first?.id!==intake.id)return;
+  }
+  const notice=projectSteeringNotice(project.repo);
+  if(notice)return `Mention this once in your first reply and continue with the request. ${notice}`;
 }
 
 /** The project a planning turn runs for: the project file given to intake, else the registered project. */

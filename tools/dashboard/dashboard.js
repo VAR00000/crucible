@@ -1,4 +1,4 @@
-import {ago,approvalRequester,archivedCount,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,figure,goalActionState,goalStatus,goalWideActions,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,pipelineLanes,pipelineMarkers,projectBlocks,projectTicketReason,projectTickets,releaseFooter,repairLabel,richText,since,splitProgress,staleness,stepDuration,ticketLabel,ticketRuns,ticketStatusItem,trackerLinks,withEarlier,working,wrapLayers} from '/view.js';
+import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,figure,goalActionState,goalStatus,goalWideActions,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,pipelineLanes,pipelineMarkers,projectBlocks,projectTicketReason,projectTickets,releaseFooter,repairLabel,richText,since,splitProgress,staleness,stepDuration,ticketFindings,ticketLabel,ticketRuns,ticketStatusItem,trackerLinks,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 
 // Keep references to the static shells so only the active layout is attached to the document.
@@ -121,7 +121,7 @@ function stepper(item, owner, compact=false, talk, card) {
         h('summary',{class:'step-note failed-note'},reason),details.length?h('div',null,details.map(text=>h('p',null,text))):null) : null;
       const classes = stepClass[step.marker]+(step.owner&&step.marker!=='owner'?' owner':'')+(step.connected?' connected':'');
       return h('li',{class:'step '+classes,'data-marker':step.marker,'aria-current':step.current?'step':null,
-        title:[helpFor(step.name),step.at?clock(step.at)+(step.end?' – '+clock(step.end):''):''].filter(Boolean).join('\n')},
+        title:[helpFor(step.name),step.at?clock(step.at)+(step.end&&step.end!==step.at?' – '+clock(step.end):''):''].filter(Boolean).join('\n')},
         h('span',{class:'dot','aria-hidden':'true'},glyph),
         anchor?h('a',{href:'#'+anchor,class:'step-link',onclick:()=>reveal(anchor)},name):name,
         step.current&&step.name!==step.currentStatus?h('span',{class:'step-current'},step.currentStatus):null,
@@ -161,10 +161,10 @@ function story(steps, owner) {
 }
 /** The outcome in plain words, first on the ticket: what happened, why, the last finding, and what comes next. */
 function verdictBanner(item) {
-  if (!item.headline) return null;
-  const value = outcomeStatus(item);
+  const value = 'key' in item ? outcomeStatus(item) : goalStatus(item);
+  if (!value.headlineText) return null;
   return h('div',{class:'verdict-banner '+value.tone,role:'note'},
-    h('p',{class:'banner-line'},h('span',{class:'banner-mark','aria-hidden':'true'},value.icon),item.headline),
+    h('p',{class:'banner-line'},h('span',{class:'banner-mark','aria-hidden':'true'},value.icon),value.currentText),
     item.next&&item.state!=='delivered'?h('p',{class:'banner-next'},h('strong',null,'Next: '),item.next):null);
 }
 /** One row per review: number, verdict, time, the Verifier's own sentence; it opens to the evidence and what the Developer got. */
@@ -256,15 +256,40 @@ function invariantList(list, at, owner) {
       h('summary',null,'All '+list.length+' invariants held ✓'+(at?' (as of the last review '+clock(at)+')':'')),rows));
   return h('div',{class:'acceptance invariants'},who,rows);
 }
-const seconds = value => value===undefined ? '–' : value<60 ? Math.round(value)+' s' : Math.floor(value/60)+' min'+(Math.round(value%60)?' '+Math.round(value%60)+' s':'');
-function checkTimeLine(time) {
+function checkTimeLine(time, showTime) {
   if (!time) return null;
-  const trend = (time.trend??[]).map(item=>seconds(item.fast)+(item.full!==undefined?' / '+seconds(item.full):'')).join(' · ');
+  const trend = time.trend?.length>1 ? time.trend : [];
+  const both = trend.some(item=>item.full!==undefined);
+  if (!showTime&&!trend.length&&!time.over.length&&!time.flaky.length) return null;
   return h('div',{class:'check-time'+(time.over.length||time.flaky.length?' warn':'')},
-    h('p',null,'Check time: fast '+seconds(time.fast)+(time.full!==undefined?', full '+seconds(time.full):'')),
+    showTime?h('p',null,'Check time: fast '+checkSeconds(time.fast)+(time.full!==undefined?', full '+checkSeconds(time.full):'')):null,
     ...time.over.map(item=>h('p',{class:'warning'},'⚠ '+item)),
     ...time.flaky.map(name=>h('p',{class:'warning'},'⚠ flaky: '+name+' failed, then passed on the identical candidate')),
-    trend?h('p',{class:'trend',title:'Last deliveries of this project, oldest first: fast / full check time'},'Recent deliveries: '+trend):null);
+    trend.length?h('p',{class:'trend'},'Recent delivery check times ('+(both?'fast / full':'fast')+', oldest first): '+
+      trend.map(item=>checkSeconds(item.fast)+(both?' / '+checkSeconds(item.full):'')).join(' · ')):null);
+}
+function checkResultsBlock(item, showEmpty=false) {
+  const {lines,total} = checkResults(item);
+  const timing = checkTimeLine(item.checkTime,!total);
+  if (!showEmpty&&!lines.length&&!timing) return null;
+  return h('div',{class:'check-results'},
+    lines.length?h('ul',null,lines.map(line=>h('li',null,line))):showEmpty&&!timing?h('p',{class:'muted'},'No check runs recorded.'):null,
+    total?h('p',{class:'check-total'},'Total check time: '+total):null,timing);
+}
+function finishedWorkerBlock(item) {
+  const output = workerOutput(item);
+  if (!output.length) return null;
+  return h('div',{class:'finished-worker-output'},output.some(entry=>entry.role)
+    ? h('ul',null,output.map(entry=>h('li',null,h('strong',null,entry.role),' · '+entry.text)))
+    : h('p',{class:'muted'},output[0].text));
+}
+function findingsBlock(item, showEmpty=false) {
+  const {lines,empty} = ticketFindings(item);
+  if (!lines.length&&!showEmpty) return null;
+  return h('div',{class:'ticket-findings'},lines.length?h('ul',null,lines.map(line=>h('li',null,line))):h('p',{class:'muted'},empty));
+}
+function ticketEvidence(heading, content) {
+  return content?h('section',{class:'ticket-evidence'},h('h4',null,heading),content):null;
 }
 function conversation(goal) {
   if (!goal.conversation?.length) return null;
@@ -535,10 +560,12 @@ function memoryUsageLine(usage) {
 function ticketBody(item, owner, {strip=true,compact=true,reason=true,live=true,card}={}) {
   return [verdictBanner(item),
     strip?stepper(item,owner,compact,undefined,card):null,live?tail(item.tail):null,
-    reason&&item.reason&&!item.headline&&item.state!=='delivered'?h('p',{class:'reason'},item.reason):null,
+    reason&&item.reason&&!outcomeStatus(item).headlineText&&item.state!=='delivered'?h('p',{class:'reason'},item.reason):null,
+    ticketEvidence('Worker output',finishedWorkerBlock(item)),
     item.decisions?.length?kept(owner+':decisions',{class:'decision-history'},h('summary',null,'Decision history'),item.decisions.map(decisionDetail)):null,
+    ticketEvidence('Findings',findingsBlock(item)),
     reviewList(item,owner),
-    acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),checkTimeLine(item.checkTime),
+    acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),ticketEvidence('Check results',checkResultsBlock(item)),
     memoryUsageLine(item.codebaseMemoryUsage)].flat();
 }
 /** One ticket of a split request: its own state, step, rounds and time, then its verdict and reviews. */
@@ -723,8 +750,8 @@ function runningCard(goal, activity, cases, card) {
     goal.workers?.length?h('ul',{class:'muted small','aria-label':'Live worker models'},goal.workers.map(worker=>
       h('li',null,(worker.name??worker.role[0].toUpperCase()+worker.role.slice(1))+' · '+worker.model+' ('+worker.cli+(worker.reasoning?', '+worker.reasoning:'')+')'))):null,
     tail(goal.tail),
-    goal.reason&&!(single?.headline??goal.headline)?h('p',{class:'reason'},goal.reason):null,
-    goal.next&&goal.state!=='running'&&!goal.headline?h('p',{class:'next'},h('strong',null,'Next: '),goal.next):null,
+    goal.reason&&!value.headlineText?h('p',{class:'reason'},goal.reason):null,
+    goal.next&&goal.state!=='running'&&!goalStatus(goal).headlineText?h('p',{class:'next'},h('strong',null,'Next: '),goal.next):null,
     single?ticketBody(single,owner,{strip:false,reason:false,live:false}).slice(1):null,
     ticketSection(goal),
     single?null:story(goal.pipeline,goal.id),
@@ -752,8 +779,8 @@ function needsCard(goal, cases, card) {
     note(goal),
     needsTicket(goal,cases),
     !asking?verdictBanner(single??goal):null,
-    goal.reason&&!goal.approval&&!goal.headline?h('p',{class:'reason'},h('strong',null,'Why: '),goal.reason):null,
-    goal.next&&!goal.headline?h('p',{class:'next'},h('strong',null,'What to do: '),goal.next):null,
+    goal.reason&&!goal.approval&&!value.headlineText?h('p',{class:'reason'},h('strong',null,'Why: '),goal.reason):null,
+    goal.next&&!value.headlineText?h('p',{class:'next'},h('strong',null,'What to do: '),goal.next):null,
     !asking&&goal.pipeline.length?stepper(goalPipeline(goal,single),owner,false,undefined,card):null,
     !asking&&single?ticketBody(single,owner,{strip:false,reason:false,live:false}).slice(1):null,
     !asking&&!value.wholeGoalHold?ticketSection(goal):null,
@@ -775,7 +802,7 @@ function finishedCard(goal, cases, card) {
     single?verdictBanner(single):verdictBanner(goal),
     stepper(goalPipeline(goal,single),owner,false,goal.conversation?.length?'talk-'+goal.id:undefined,card),
     single?ticketBody(single,owner,{strip:false,reason:false,live:false}).slice(1):null,
-    goal.reason&&!goal.headline?h('p',{class:'reason'},goal.reason):null,
+    goal.reason&&!value.headlineText?h('p',{class:'reason'},goal.reason):null,
     ticketSection(goal),
     single?null:story(goal.pipeline,goal.id),
     goal.question&&goal.state==='finished'?message(goal.question,key+':q'):null,
@@ -1329,8 +1356,9 @@ function graphPanel(block, tickets, portrait, selected, requests=[], desktopGrap
     const rejected = entry.outcome.repairKinds?.verifier ?? (entry.outcome.reviews??[]).filter(review=>!review.pass&&review.by==='Verifier').length;
     const request = requests.find(item=>item.tag===entry.request);
     const why = projectTicketReason(entry,holds,names);
-    const label = names.get(entry.key);
-    const said = [label,entry.outcome.title,shown.graphWord,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
+    const title = entry.outcome.title?.trim(), name = names.get(entry.key).trim();
+    const label = title?.startsWith(name) && !/^[\p{L}\p{M}\p{N}_]/u.test(title.slice(name.length)) ? '' : name;
+    const said = [label,title,shown.graphWord,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
       entry.runs>1?'ran '+entry.runs+' times':'',live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
     const id = entry.goal.id+'~'+entry.outcome.key;
     return h('button',{type:'button',class:'graph-node project-node '+phase+(live?' current':''),'data-node':entry.key,'aria-label':said,title:said,
@@ -1340,10 +1368,12 @@ function graphPanel(block, tickets, portrait, selected, requests=[], desktopGrap
         const pan = event.target.closest?.('[data-pan]');
         if (pan) {event.stopPropagation();event.currentTarget.closest('.graph-panel')?.querySelector('.graph-viewport')?.panTo?.(pan.dataset.pan);return;}
         openSheet({detail:entry.goal.id,ticket:entry.outcome.key});}},
-      live?h('span',{class:'graph-now','aria-hidden':'true'},'NOW'):null,
-      h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.graphIcon),h('span',{class:'graph-label'},label),
-        h('span',{class:'node-counters'},rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?h('span',{class:'graph-runs'},'↻'+entry.runs):null)),
-      h('span',{class:'node-title','aria-hidden':'true'},entry.outcome.title),
+      h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.graphIcon),
+        label?h('span',{class:'graph-label'},label):null,
+        rejected||entry.runs>1||live?h('span',{class:'node-counters'},
+          rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?h('span',{class:'graph-runs'},'↻'+entry.runs):null,
+          live?h('span',{class:'graph-now'},'NOW'):null):null),
+      title?h('span',{class:'node-title','aria-hidden':'true'},title):null,
       h('span',{class:'node-foot','aria-hidden':'true'},h('span',{class:'graph-state'},shown.graphWord),round?h('span',{class:'graph-round'},' · '+round):null),
       reasonOf(entry,why));
   });
@@ -1374,9 +1404,12 @@ function graphPanel(block, tickets, portrait, selected, requests=[], desktopGrap
       full ? h('button',{type:'button',id:'graph-exit',class:'primary',onclick:exitFull},'Exit') : h('button',{type:'button',id:'graph-full',class:'secondary',onclick:enterFull},desktopGraph?'Full screen':'Full page')));
   const legend = h('ul',{class:'graph-legend','aria-label':'Legend'},
     Object.keys(PHASES).filter(phase=>tickets.some(entry=>phaseOf(entry.outcome)===phase)).map(phase=>h('li',{class:'legend-item '+phase},h('span',{class:'legend-swatch','aria-hidden':'true'},PHASES[phase].icon),LEGEND[phase])),
-    h('li',null,'A → B: B waits for A'),h('li',{class:'legend-blocking'},h('span',{class:'legend-swatch','aria-hidden':'true'},'⇢'),'Amber dashed arrow: what a waiting ticket still waits for'),
-    h('li',null,'✕2: rejected by the Verifier twice'),h('li',null,'↻3: the ticket ran three times'),
-    h('li',null,'A caption above a ticket: the request it came from'));
+    layout.edges.length?h('li',null,'A → B: B waits for A'):null,
+    group.querySelector('.project-edge.blocking')?h('li',{class:'legend-blocking'},h('span',{class:'legend-swatch','aria-hidden':'true'},'⇢'),
+      'Amber dashed arrow: what a waiting ticket still waits for'):null,
+    nodes.some(node=>node.querySelector('.node-rejected'))?h('li',null,'✕ Verifier rejections'):null,
+    nodes.some(node=>node.querySelector('.graph-runs'))?h('li',null,'↻ Ticket runs'):null,
+    captions.length?h('li',null,'A caption above a ticket: the request it came from'):null);
   const listeners = new AbortController();
   queueMicrotask(()=>panZoom(viewport,canvas,size,key,portrait,full,bar,fit,desktopGraph,listeners.signal));
   const highlightNode = highlight(viewport,nodes.find(node=>node.dataset.detail===selected)?.dataset.node);
@@ -1741,7 +1774,8 @@ function chooseTabForDesktop(name) {
 const desktop = desktopDashboard($('desktop'),{
   h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,query,
   archived:()=>showArchived,render,navigate:navigateDesktop,controls,note,activityBlock,
-  decisionDetail,reviewList,acceptanceList,invariantList,checkTimeLine,memoryUsageLine,conversation,withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,disposeGraphs,
+  decisionDetail,reviewList,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,conversation,
+  withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,disposeGraphs,
   hideDelivered(hide) {
     const next = query();
     hide ? next.set('delivered','hide') : next.delete('delivered');

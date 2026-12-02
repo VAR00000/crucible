@@ -30,71 +30,184 @@ import {assertRecoveredWorker,lockOrchestratorStartup,matchingOrchestrator,openO
 import {applyInstallationEnvironment, distributionRoot, readInstallation, registerInstallationState,
   type Installation} from './installation-profile.ts';
 
-import {isWatchCommand,watchCommand} from './watch-cli.ts';
+import {watchCommand,type WatchCommand} from './watch-cli.ts';
 
-const originalArgs = process.argv.slice(2);
-const usage = [
-  'Usage: crucible [command] [--state <directory>]',
-  'crucible --help',
-  'crucible chat [project.json] [intake-id] [--plain | --native] [--yolo | --no-yolo]',
-  'crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yolo | --no-yolo]',
-  'crucible intake <project.json> <message.txt> [intake-id] [--json]',
-  'crucible send <intake-id> <session-id> <request-uuid> <message.txt>',
-  'crucible conversation [intake-id]',
-  'crucible delegate <intake-id> <revision>',
-  'crucible submit <project.json> <brief.json>',
-  'crucible status [--intake <intake-id> [outcome]]',
-  'crucible version | crucible --version',
-  'crucible discard <intake-id>',
-  'crucible dismiss <intake-id>',
-  'crucible dashboard [--no-open | --origin <origin> | --revoke]',
-  'crucible project archive|unarchive <project-id>',
-  'crucible open <intake-id>',
-  'crucible config [project.json]',
-  'crucible cleanup [project.json]',
-  'crucible release [project.json]',
-  'crucible promote-lesson [project.json] <line-or-text>',
-  'crucible run --intake <intake-id>',
-  'crucible pause --intake <intake-id> <revision> <request-id> [outcome]',
-  'crucible resume --intake <intake-id> <revision> <request-id> [outcome]',
-  'crucible cancel --intake <intake-id> [outcome]',
-  'crucible amend --intake <intake-id> <revision> <request-id> <message.txt> [outcome]',
-  'crucible recheck --intake <intake-id> <outcome>',
-  'crucible watch <job-id> [--once]',
-  'crucible watch register --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>]',
-  'crucible watch list [--name <name> --progress]',
-  'crucible watch unregister --name <name>',
-  'crucible watch wait --name <name> [--timeout <seconds>] [--no-detector-check]',
-  'crucible watch ack --name <name> <event-id-or-hold>',
-  'crucible setup [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
-  'crucible doctor [--install <checkout>] [--deep] [--fix]',
-  'crucible update [release] [--install <checkout>] [--state <directory>]... [--list-states]',
-  'crucible uninstall [--install <checkout>] [--state <directory>]... [--stop-only]',
-].join('\n');
-if(originalArgs.length===1&&['--help','-h','help'].includes(originalArgs[0]!)){
-  console.log(usage);
-  process.exit(0);
+interface CommandSyntax {
+  usage: string;
+  operands?: [min: number, max: number];
+  options?: string[];
+  requires?: string;
+  installer?: true;
+  internal?: true;
 }
-const installerCommand = ['setup','doctor','update','uninstall'].includes(originalArgs[0]??'');
-const watcherCommand = originalArgs[0]==='watch'&&
-  (isWatchCommand(originalArgs[1])||!originalArgs[1]||originalArgs[1]==='--help');
-const ownArguments=installerCommand||watcherCommand;
-const {args,plain,nativeRequested,yolo} = ownArguments
-  ? {args:[...originalArgs],plain:false,nativeRequested:false,yolo:false}
-  : launchOptions(originalArgs);
-const stateOption = ownArguments ? -1 : args.indexOf('--state');
-if(stateOption>=0 && (!args[stateOption+1] || args[stateOption+1]!.startsWith('--') || args.lastIndexOf('--state')!==stateOption)){
-  console.error('--state requires a directory and may be specified once');
-  process.exit(1);
+const permissions = ['yolo','no-yolo'];
+const permissionUsage = ' [--yolo | --no-yolo]';
+const commands: Record<string, CommandSyntax> = {
+  chat: {usage: ' [project.json] [intake-id] [--plain | --native]'+permissionUsage,
+    operands: [0,2], options: ['plain','native','internal-foreground',...permissions]},
+  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force]'+permissionUsage,
+    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force',...permissions]},
+  intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage, operands: [2,3], options: ['json',...permissions]},
+  send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
+  conversation: {usage: ' [intake-id]', operands: [0,1]},
+  delegate: {usage: ' <intake-id> <revision>'+permissionUsage, operands: [2,2], options: permissions},
+  submit: {usage: ' <project.json> <brief.json>'+permissionUsage, operands: [2,2], options: permissions},
+  status: {usage: ' [--intake <intake-id> [outcome]]', operands: [0,1], options: ['intake']},
+  version: {usage: ''},
+  '--version': {usage: ''},
+  discard: {usage: ' <intake-id>', operands: [1,1]},
+  dismiss: {usage: ' <intake-id>', operands: [1,1]},
+  dashboard: {usage: ' [--no-open | --origin <origin> | --revoke]', options: ['no-open','origin','revoke']},
+  'project archive': {usage: ' <project-id>', operands: [1,1]},
+  'project unarchive': {usage: ' <project-id>', operands: [1,1]},
+  open: {usage: ' <intake-id>', operands: [1,1]},
+  config: {usage: ' [project.json]'+permissionUsage, operands: [0,1], options: permissions},
+  cleanup: {usage: ' [project.json]', operands: [0,1]},
+  release: {usage: ' [project.json]', operands: [0,1]},
+  'promote-lesson': {usage: ' [project.json] <line-or-text>', operands: [1,2]},
+  run: {usage: ' --intake <intake-id>', options: ['intake'], requires: 'intake'},
+  pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]', operands: [2,3], options: ['intake'], requires: 'intake'},
+  resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]', operands: [2,3], options: ['intake'], requires: 'intake'},
+  cancel: {usage: ' --intake <intake-id> [outcome]', operands: [0,1], options: ['intake'], requires: 'intake'},
+  amend: {usage: ' --intake <intake-id> <revision> <request-id> <message.txt> [outcome]', operands: [3,4], options: ['intake'], requires: 'intake'},
+  recheck: {usage: ' --intake <intake-id> <outcome>', operands: [1,1], options: ['intake'], requires: 'intake'},
+  watch: {usage: ' <job-id> [--once]', operands: [1,1], options: ['once']},
+  'watch register': {usage: ' --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--wake <method>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>]',
+    options: ['name','project','goal','events','wake','command','webhook','secret-file','log-output'], requires: 'name'},
+  'watch list': {usage: ' [--name <name> --progress]', options: ['name','progress']},
+  'watch unregister': {usage: ' --name <name>', options: ['name'], requires: 'name'},
+  'watch wait': {usage: ' --name <name> [--timeout <seconds>] [--no-detector-check]', options: ['name','timeout','no-detector-check'], requires: 'name'},
+  'watch ack': {usage: ' --name <name> <event-id-or-hold>', operands: [1,1], options: ['name'], requires: 'name'},
+  setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
+    options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
+  doctor: {usage: ' [--install <checkout>] [--deep] [--fix]', options: ['install','deep','fix'], installer: true},
+  update: {usage: ' [release] [--install <checkout>] [--state <directory>]... [--list-states]', operands: [0,1],
+    options: ['install','state','list-states'], installer: true},
+  uninstall: {usage: ' [--install <checkout>] [--state <directory>]... [--stop-only]',
+    options: ['install','state','stop-only'], installer: true},
+  'skill-freshness-check': {usage: '', internal: true},
+};
+const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake',
+  'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers']);
+const exclusiveOptions = [
+  ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke'],
+  ['yes','answers'], ['use-existing','separate'], ['command','webhook'],
+];
+
+function showUsage(command?: string, error?: string): never {
+  const lines = Object.entries(commands).flatMap(([name,spec]) => {
+    if (command ? name!==command&&!name.startsWith(command+' ') : spec.internal) return [];
+    const state = command&&!spec.installer ? ' [--state <directory>]' : '';
+    return ['crucible '+name+spec.usage+state];
+  });
+  const usage = lines.length&&command ? 'Usage: '+lines.join('\n       ') :
+    ['Usage: crucible [command] [--state <directory>]','crucible --help',...lines].join('\n');
+  const direct = command==='watch'||command==='watch register'
+    ? '\nFor a direct command, put --command <executable> -- [args...] last.' : '';
+  writeFileSync(error?2:1, (error ? error+'\n' : '')+usage+direct+'\n');
+  process.exit(error?1:0);
 }
-const explicitState = stateOption >= 0 ? args.splice(stateOption, 2)[1]! : stateOverride();
-const startupCommand = args[0]??'chat';
-const readOnly = ['status','version','--version','config','conversation','watch'].includes(startupCommand)
-  || (startupCommand==='doctor'&&!args.includes('--fix'));
-if (installerCommand) {
+
+function parseCommandLine(input: string[]) {
+  const delimiter = input.indexOf('--');
+  const head = delimiter<0 ? input : input.slice(0,delimiter);
+  const tail = delimiter<0 ? undefined : input.slice(delimiter+1);
+  const words: string[] = [];
+  const flags: {name: string; value?: string; inline: boolean}[] = [];
+  const isFlag = (arg: string) => arg.startsWith('-')&&arg!=='-';
+  for (let index=0; index<head.length; index++) {
+    const arg = head[index]!;
+    if (!isFlag(arg)||arg==='--version'&&!words.length) {
+      words.push(arg);
+      continue;
+    }
+    const equals = arg.indexOf('=');
+    const name = arg.slice(arg.startsWith('--')?2:0, equals<0?undefined:equals);
+    const next = head[index+1];
+    const takesNext = next!==undefined&&!isFlag(next)&&(valueOptions.has(name)||name==='github'&&next.includes('/'));
+    const value = equals>=0 ? arg.slice(equals+1) : takesNext ? head[++index] : undefined;
+    flags.push({name,value,inline:equals>=0});
+  }
+  const base = words.shift();
+  const child = base+' '+words[0];
+  const subcommand = (base==='watch'||base==='project')&&Object.hasOwn(commands,child);
+  const name = subcommand ? child : base;
+  if (subcommand) words.shift();
+  const command = name??'chat';
+  const spec = (subcommand||!command.includes(' '))&&Object.hasOwn(commands,command) ? commands[command] : undefined;
+  const known = (spec||name==='project') ? name : undefined;
+  const fail = (message: string): never => showUsage(known,message);
+  if (head.some(arg => arg==='--help'||arg==='-h')||input.length===1&&base==='help') showUsage(known);
+  if (name==='watch'&&input.length===1) showUsage(name);
+  if (!spec) return fail(name==='project'?'Choose archive or unarchive.':'Unknown command.');
+  if (name===undefined&&tail) fail('Provide a command before --.');
+
+  const options = new Map<string,string>();
+  const allowed = new Set(spec.options);
+  if (!spec.installer) allowed.add('state');
+  for (const {name:flag,value,inline} of flags) {
+    if (!allowed.has(flag)) fail('Unknown option for this command.');
+    if (valueOptions.has(flag)&&!value) fail('--'+flag+' requires a value.');
+    if (inline&&(!spec.installer||!valueOptions.has(flag))) fail('Use --'+flag+' without an inline value.');
+    if (options.has(flag)&&!spec.installer&&!['check','plain','native',...permissions].includes(flag))
+      fail('--'+flag+' may be specified once.');
+    options.set(flag,value??'true');
+  }
+  for (const group of exclusiveOptions) {
+    const found = group.filter(flag => options.has(flag));
+    if (found.length>1) fail('Choose one of '+found.map(flag => '--'+flag).join(', ')+'.');
+  }
+  if (spec.requires&&!options.has(spec.requires)) fail('--'+spec.requires+' is required.');
+
+  const watcher = name?.startsWith('watch ') ? name.slice(6) as WatchCommand : undefined;
+  const forwarding = watcher==='register'&&options.has('command');
+  const operands = forwarding ? words : [...words,...(tail??[])];
+  const [min,max] = spec.operands??[0,0];
+  const limit = name==='status'&&!options.has('intake') ? 0 : max;
+  if (operands.length<min||operands.length>limit||operands.includes(''))
+    fail('Unexpected or missing positional arguments.');
+  if (watcher==='list'&&options.has('name')!==options.has('progress'))
+    fail('--name and --progress must be used together.');
+  if (watcher==='register') {
+    if (tail&&!forwarding) fail('Use --command <executable> to pass arguments after --.');
+    if (options.has('webhook')!==options.has('secret-file')) fail('--webhook and --secret-file must be used together.');
+    if (options.has('log-output')&&!forwarding) fail('--log-output requires --command.');
+    const wake = options.get('wake');
+    if (wake!==undefined&&wake!==(forwarding?'command':options.has('webhook')?'webhook':'wait'))
+      fail('--wake must match the configured wait, command or webhook method.');
+  }
+  const timeout = options.get('timeout');
+  if (timeout!==undefined&&(!/^\d+(?:\.\d+)?$/.test(timeout)||!Number.isFinite(Number(timeout)*1000)))
+    fail('--timeout requires a non-negative number of seconds.');
+  if ((options.has('private')||options.has('public'))&&!options.has('github'))
+    fail('--private and --public require --github.');
+  const revision = name==='delegate' ? operands[1] : ['pause','resume','amend'].includes(name??'') ? operands[0] : undefined;
+  if (revision!==undefined&&(!revision.trim()||!Number.isSafeInteger(Number(revision))||Number(revision)<0))
+    fail('Provide a non-negative integer revision.');
+
+  let foregroundLaunch: OrchestratorLaunch | undefined;
+  const foreground = options.get('internal-foreground');
+  if (foreground!==undefined) {
+    try { foregroundLaunch = JSON.parse(foreground) as OrchestratorLaunch; }
+    catch { fail('--internal-foreground requires a launch request.'); }
+    if (!foregroundLaunch?.name||!foregroundLaunch.context) fail('--internal-foreground requires a launch request.');
+  }
+  const intake = options.get('intake');
+  const args = [...command.split(' '),...(intake===undefined?[]:['--intake',intake]),...operands];
+  return {args, options, spec, watcher, commandArgs: forwarding?tail:undefined, foregroundLaunch, flags};
+}
+
+// Resolve help and reject malformed input before selecting a state or dispatching a command.
+const input = process.argv.slice(2);
+const {args,options,spec,watcher,commandArgs,foregroundLaunch,flags} = parseCommandLine(input);
+const startupCommand = args[0]!;
+if (spec.installer) {
   const {installer} = await import('./installer.ts');
-  process.exit(await installer(originalArgs));
+  process.exit(await installer(input));
 }
+const stateOption = options.get('state');
+const explicitState = stateOption ?? stateOverride();
+const readOnly = ['status','version','--version','config','conversation','watch'].includes(startupCommand);
 let installation: Installation | undefined;
 try {
   installation = readInstallation(distributionRoot);
@@ -103,26 +216,24 @@ try {
   console.error((error as Error).message);
   process.exit(1);
 }
-if(watcherCommand){
-  try {process.exit((await watchCommand(originalArgs.slice(1)))??0);}
+if(watcher){
+  try {process.exit((await watchCommand(watcher,options,args[2],commandArgs))??0);}
   catch(error){console.error(String(error));process.exit(1);}
 }
-const foregroundLaunch=args[0]==='chat'&&args[1]==='--internal-foreground'
-  ? JSON.parse(args.splice(1,2)[1]!) as OrchestratorLaunch : undefined;
 // --yolo/--no-yolo decide one start; otherwise the configured permissions.yolo (project, then global, built-in on) applies.
-const yoloFlag=yolo?true:originalArgs.includes('--no-yolo')?false:undefined;
+const {plain,nativeRequested,yolo}=launchOptions([...options.keys()].map(flag=>'--'+flag));
+const yoloFlag=yolo?true:options.has('no-yolo')?false:undefined;
 const assignmentLaunch:{inheritSelection:true;yolo?:boolean;permissions?:{network:string[];approvalWaitMinutes:number}}={inheritSelection:true,yolo:yoloFlag};
 let effectiveYolo=yoloFlag??false;
 // A human start (the Orchestrator) after the rename moves %LOCALAPPDATA%\herdr-factory to %LOCALAPPDATA%\crucible when
 // that is safe; every other command uses whichever of the two is the home.
-const humanStart = (!args.length || args[0] === 'chat') && !foregroundLaunch;
+const humanStart = startupCommand === 'chat' && !foregroundLaunch;
 let state:string;
 try{
   state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? (humanStart
     ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA??'.')));
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
-const jsonOutput = args[0] === 'intake' && args.includes('--json');
-if (jsonOutput) args.splice(args.indexOf('--json'), 1);
+const jsonOutput = options.has('json');
 let startupConfiguration:BackendConfiguration|undefined;
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 if(startupCommand==='version'||startupCommand==='--version'){
@@ -131,8 +242,7 @@ if(startupCommand==='version'||startupCommand==='--version'){
   process.exit(0);
 }
 const nativeMode=!plain&&(nativeRequested||!!(process.stdin.isTTY&&process.stdout.isTTY));
-const temporalIntakeCommand = args[1] === '--intake' &&
-  ['run', 'status', 'pause', 'resume', 'amend', 'recheck', 'cancel'].includes(startupCommand);
+const temporalIntakeCommand = options.has('intake');
 try{
   if(startupCommand==='config'||startupCommand==='init'){
     const warning=windowsLongPathWarning();
@@ -143,15 +253,18 @@ try{
   }
   if(startupCommand==='promote-lesson'){
     // Layer 3 of shared memory: only the owner promotes a project lesson into the house rules.
-    const explicit=args.length>2,file=explicit?resolve(args[1]!):startupProjectFile(undefined),selector=explicit?args[2]:args[1];
-    if(!file||!selector)throw Error('Usage: crucible promote-lesson [project.json] <line number or text of a lesson in .factory/lessons.md>');
+    const explicit=args.length>2,file=explicit?resolve(args[1]!):startupProjectFile(undefined),selector=args.at(-1)!;
+    if(!file)throw Error('Provide the project file to promote its lesson.');
     const {promoteLesson}=await import('./lessons.ts');
     const project=loadProject(file),rules=join(factoryHome(process.env.LOCALAPPDATA!),'architecture.md');
     console.log(`Promoted to ${rules}: ${promoteLesson(project.repo,selector,rules,project.id)}`);process.exit(0);
   }
   if(startupCommand==='init'){
     const {initCommand}=await import('./init.ts');
-    await initCommand(args.slice(1),process.env.LOCALAPPDATA!,yoloFlag);process.exit(0);
+    const initFlags=flags.filter(({name})=>name!=='state'&&!permissions.includes(name))
+      .flatMap(({name,value})=>value===undefined?['--'+name]:['--'+name,value]);
+    await initCommand([...args.slice(1).map(directory=>resolve(directory)),...initFlags],process.env.LOCALAPPDATA!,yoloFlag);
+    process.exit(0);
   }
   // Project settings (crucible.json, herdr-factory.json or an explicit project.json) refine the global file per role and field.
   if(!temporalIntakeCommand&&['chat','intake'].includes(startupCommand)){
@@ -163,8 +276,8 @@ try{
     assignmentLaunch.permissions={network:permissions.network,approvalWaitMinutes:permissions.approvalWaitMinutes};
   }
 }catch(error){console.error(String(error));process.exit(1);}
-if(explicitState===undefined&&(!args.length||(args[0]==='chat'&&!args[1])
-  ||temporalIntakeCommand||['status','conversation','history','watch','open','send','cleanup','dashboard','project','discard','dismiss'].includes(args[0]!)||(args[0]==='run'&&(!args[1]||args[1].startsWith('--'))))){
+if(explicitState===undefined&&((startupCommand==='chat'&&!args[1])||temporalIntakeCommand||
+  ['status','conversation','watch','open','send','cleanup','dashboard','project','discard','dismiss'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
 }
 const stateFile = join(state, 'factory.sqlite');
@@ -174,9 +287,7 @@ if (installation && ['chat', 'intake', 'submit'].includes(startupCommand)) {
 }
 if(startupCommand==='send'){
   try{
-    const [,intake,session,id,messageFile]=args;
-    if(args.length!==5||!intake||!session||!id||!messageFile)
-      throw Error('Usage: crucible send <intake-id> <session-id> <request-uuid> <message.txt> [--state <directory>]');
+    const [,intake,session,id,messageFile]=args as [string,string,string,string,string];
     const {sendCodexForeground}=await import('./codex-foreground-send.ts');
     const result=await sendCodexForeground(state,{intake,session,id,text:readFileSync(messageFile,'utf8')});
     console.log(JSON.stringify(result));
@@ -212,7 +323,7 @@ if(!readOnly&&((['chat','intake','submit','delegate'].includes(startupCommand)&&
 }
 let releaseForeground: (() => void) | undefined;
 try {
-  const command = args[0] ?? 'chat';
+  const command = startupCommand;
   if (command === 'chat') {
     if(!foregroundLaunch){
       const {missingPrerequisites}=await import('./prerequisites.ts');
@@ -233,7 +344,7 @@ try {
     const callerPty=implicitForeground?await callerCoreTerminal():undefined;
     const implicitEnvironment=explicitState===undefined;
     if(implicitForeground&&!callerPty){
-      const flags=originalArgs.filter(arg=>['--yolo','--no-yolo'].includes(arg));
+      const flags=permissions.filter(flag=>options.has(flag)).map(flag=>'--'+flag);
       process.exitCode=await openOrchestrator(store,state,project,fileURLToPath(import.meta.url),flags,startupConfiguration,implicitEnvironment);
     }else{
       let liveForeground;
@@ -306,7 +417,7 @@ try {
       else await chat(store, project, state, fileURLToPath(import.meta.url), intake, yoloFlag);
     }
   } else if (command === 'watch') {
-    await watchWorker(store,args[1]!,args.includes('--once'));
+    await watchWorker(store,args[1]!,options.has('once'));
   } else if (command === 'project' && (args[1]==='archive'||args[1]==='unarchive')) {
     // Hides a project from the dashboard (or brings it back); its history stays. The dashboard itself refuses while work runs there.
     const id=args[2];
@@ -317,21 +428,21 @@ try {
   } else if (command === 'dashboard') {
     const {ensureDashboard}=await import('./dashboard-launch.ts');
     const {dashboardCredentials,dashboardOrigins,ownerKey,ownerLink,ownerOrigin,revokeSessions}=await import('./dashboard-auth.ts');
-    if(args.includes('--revoke')){
+    if(options.has('revoke')){
       // Every browser and phone signed in to this state's dashboard is signed out; the running dashboard notices at once.
       revokeSessions(dashboardCredentials(state));
       console.log('Signed out every dashboard session for '+state+'.');
       store.close();process.exit(0);
     }
-    const index=args.indexOf('--origin'),requested=index<0?undefined:args[index+1]?.replace(/\/$/,'');
-    if(index>=0&&(!requested||!dashboardOrigins(process.env.LOCALAPPDATA).includes(requested)))
+    const origin=options.get('origin'),requested=origin?.replace(/\/$/,'');
+    if(origin!==undefined&&(!requested||!dashboardOrigins(process.env.LOCALAPPDATA).includes(requested)))
       throw Error('Choose an origin listed under dashboard.origins in config.json.');
     const key=ownerKey(dashboardCredentials(state));
     const result=await ensureDashboard(state,{force:true});
     if(!result)throw Error('The dashboard could not start. Check its selected port with crucible doctor.');
     const link=ownerLink(requested??ownerOrigin(state,result.port),key,result.instance);
     console.log(link);
-    if(!requested&&!args.includes('--no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
+    if(!requested&&!options.has('no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
   } else if (command === 'open') {
     const intake=store.intakes().find(item=>item.id===args[1]);
     if(intake?.temporalAdmission){const {openGoalWorkers}=await import('./herdr-view.ts');console.log(JSON.stringify(await openGoalWorkers(store,intake.id),null,2));}
@@ -351,7 +462,7 @@ try {
       const continuing=previous?.temporalAdmission?.runId&&!!openIntakeQuestion(previous);
       if (previous && (!store.temporalRouteForIntake(previous.id) || !continuing && (previous.native || previous.job ||
           previous.jobs?.length || previous.temporalAdmission || previous.invocation))) {
-        throw new Error(`Start separate work with crucible intake "${args[1]}" "${args[2]}"${stateOption>=0?` --state "${state}"`:''}. To change an assigned outcome, use crucible amend --intake ${previous.id} <revision> <request-id> <message.txt> <outcome>.`);
+        throw new Error(`Start separate work with crucible intake "${args[1]}" "${args[2]}"${stateOption!==undefined?` --state "${state}"`:''}. To change an assigned outcome, use crucible amend --intake ${previous.id} <revision> <request-id> <message.txt> <outcome>.`);
       }
       if (!continuing && previous?.pending && (previous.messages.at(-1)?.role !== 'user' || previous.messages.at(-1)?.content !== message)) {
         throw new Error('Wait for the current intake turn before replying');
@@ -390,7 +501,7 @@ try {
         result=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
       }
       const { temporalTurnInvocation: _invocation, ...visible } = result;
-      const stateSuffix = stateOption >= 0 ? ` --state "${state}"` : '';
+      const stateSuffix = stateOption !== undefined ? ` --state "${state}"` : '';
       // Text for the human at the terminal; --json returns the complete document on stdout instead.
       const printReply = (document: Parameters<typeof intakeReplyText>[0]) => {
         const file = writeIntakeReply(state, document), failure = failedTurn(document);
@@ -431,12 +542,10 @@ try {
     console.log(JSON.stringify(args[1] ? conversations[0] : conversations, null, 2));
   } else if (command === 'delegate') {
     const revision = Number(args[2]);
-    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Delegate needs the reviewed intake revision');
     const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
     console.log(JSON.stringify(await delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag),null,2));
   } else if (temporalIntakeCommand) {
-    const intake = args[2];
-    if (!intake) throw new Error('Factory needs an intake ID after --intake');
+    const intake = options.get('intake')!;
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
     const { historyUnavailable, inspectTemporalIntake, missingHistory, requestTemporalControl, requestTemporalRecheck,
       statusReadbackUnavailable } = await import('./temporal-assignment-status.ts');
@@ -478,8 +587,7 @@ try {
     } else if (command === 'cancel') {
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, { kind: 'cancel', outcome: args[3] }), null, 2));
     } else if(command==='recheck'){
-      const outcome=args[3];
-      if(!outcome)throw Error('Usage: crucible recheck --intake <intake-id> <outcome>');
+      const outcome=args[3]!;
       const result=await requestTemporalRecheck(store,intake,address,outcome);
       console.log(JSON.stringify({...result,intake,outcome},null,2));
       if(result.status==='not-applicable'){
@@ -489,7 +597,7 @@ try {
     } else {
       const expectedRevision = Number(args[3]);
       const updateId = args[4];
-      if (!args[3]?.trim() || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || !updateId?.trim()) {
+      if (!updateId?.trim()) {
         throw new Error('Temporal control needs the current control revision and a stable request ID');
       }
       const control = command === 'amend'
@@ -498,7 +606,6 @@ try {
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, control), null, 2));
     }
   } else if (command === 'discard' || command === 'dismiss') {
-    if (args.length!==2) throw Error(`Usage: crucible ${command} <intake-id>`);
     const result=await retireIntake(store,store.intake(args[1]!),command);
     if(!result.ok)throw Error(result.message);
     console.log(result.message);
@@ -566,7 +673,7 @@ try {
       }
     }
   } else {
-    throw new Error(usage);
+    throw new Error('No handler for '+command);
   }
 } catch (error) {
   console.error(String(error));

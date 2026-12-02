@@ -36,7 +36,7 @@ function reserveConsoleInvocation(store, state, turn) {
   const instructions = turn.instructions ?? captureInstructions(state);
   const backend = turn.temporalBackend === undefined ? selection.backend : turn.temporalBackend ?? undefined;
   const command = backendIntakeCommand(backend?.configuration, backend?.commands ?? {});
-  const spec = { ...identity, ...command({ ...turn, instructions }, project),
+  const spec = { ...identity, ...command({ ...turn, instructions }, project, undefined, undefined, store),
     ...(turn.sources?.length ? { temporalIssueSources: turn.sources } : {}),
     modelObservation: 1, timeoutMs: invocationTimeouts(project).verifier };
   return store.updateIntake(turn.id, turn.revision, { instructions, temporalTurnInvocation: spec });

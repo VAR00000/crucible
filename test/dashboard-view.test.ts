@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import {readdirSync,readFileSync} from 'node:fs';
+import {mkdtempSync,readdirSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
-import {ago,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketRuns,wrapLayers} from '../tools/dashboard/view.js';
+import {ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
-import {fixtureStates} from './dashboard-fixtures.ts';
+import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
 
 const now = Date.parse('2026-11-27T14:00:00Z');
@@ -46,13 +48,47 @@ test('a question can arrive in the need, goal, ticket ask or rule summary',()=>{
 
 test('dashboard renderers use view rules for tracker labels, needs and step text',()=>{
   const directory = new URL('../tools/dashboard/',import.meta.url);
-  const rawModelField = /(?:\?\.|(?<!\.)\.)\s*(?:step|needs?|needsYou)\b/;
+  const rawModelField = /(?:\?\.|(?<!\.)\.)\s*(?:step|headline|needs?|needsYou)\b/;
   const rawTrackerLabel = /\b(?:ticket|tickets\s*\[[^\]]+\])\s*\??\.\s*label\b/;
   const violations = readdirSync(directory,{encoding:'utf8',recursive:true}).filter(file=>/\.(?:[cm]?js|ts|html)$/.test(file)&&file!=='view.js'&&file!=='view.d.ts')
     .flatMap(file=>readFileSync(new URL(file.replaceAll('\\','/'),directory),'utf8').split('\n').flatMap((line,index)=>
       rawModelField.test(line)||rawTrackerLabel.test(line)
         ? [`${file}:${index+1} ${line.trim()}`] : []));
   assert.deepEqual(violations,[]);
+});
+
+test('the shared detail view reads the delivery and its retained evidence',async t=>{
+  const state = mkdtempSync(join(tmpdir(),'hf-dashboard-detail-view-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const request = goalView(await deliveredDetailFacts(state,now),now);
+  const [ticket] = request.outcomes;
+  await t.test('the headline reflects delivery in either scope',()=>{
+    assert.equal(goalStatus(request).currentText,'Delivered to main.');
+    assert.equal(outcomeStatus(ticket!).currentText,'Delivered to main.');
+  });
+  await t.test('the receipt-backed Checks step is passed and the merge has no duration',()=>{
+    const steps = pipelineLanes(ticket!).flatMap(lane=>lane.steps);
+    assert.equal(steps.find(step=>step.name==='Checks')?.marker,'passed');
+    assert.equal(stepDuration(steps.find(step=>step.name==='Merged')!,now),'');
+  });
+  await t.test('runs are labelled separately and their total uses unrounded times',()=>{
+    assert.deepEqual(checkResults(ticket!),{
+      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s'],total:'47 s',
+    });
+  });
+  await t.test('a passed review can have a finding or follow-up',()=>{
+    assert.deepEqual(ticketFindings(ticket!),{lines:['Consider covering a very large ledger.']});
+  });
+  await t.test('a delivery with missing role logs explains their absence',async()=>{
+    const missing = mkdtempSync(join(tmpdir(),'hf-dashboard-detail-missing-'));
+    try {
+      const request = goalView(await deliveredDetailFacts(missing,now,false),now);
+      assert.deepEqual(workerOutput(request.outcomes[0]!),[
+        {role:'Developer',text:'Output was not kept after delivery.'},
+        {role:'Verifier',text:'Output was not kept after delivery.'},
+      ]);
+    } finally {rmSync(missing,{recursive:true,force:true});}
+  });
 });
 
 const kindFacts = {

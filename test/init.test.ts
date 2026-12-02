@@ -110,6 +110,36 @@ test('explicit checks win and accept quoted command lines',()=>{
   assert.throws(()=>parseCheckOption('tests='),/name=command/);
 });
 
+test('init reports missing steering documents and leaves the owner to start Architecture intake',t=>{
+  const {root,env,git}=scratch(t), repo=join(root,'new-project');
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const run=()=>execFileSync(process.execPath,[cli,'init',repo],{cwd:root,env:{...env,LOCALAPPDATA:root},
+    encoding:'utf8',windowsHide:true});
+  const output=run();
+  assert.match(output,/ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);
+  assert.match(output,/Architecture and invariant checks are inactive/);
+  assert.match(output,/Architecture intake/);
+  assert.deepEqual(git(repo,'ls-tree','--name-only','HEAD').split('\n').sort(),['AGENTS.md','crucible.json']);
+  assert.ok(!existsSync(join(repo,'docs')));
+  assert.ok(!existsSync(join(repo,'.factory')));
+
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'# Architecture\n\n## Invariants\n\n1. Keep reports reproducible.\n');
+  writeFileSync(join(repo,'CONTEXT.md'),'# Context\n');
+  writeFileSync(join(repo,'GLOSSARY.md'),'# Glossary\n');
+  mkdirSync(join(repo,'docs','adr'),{recursive:true});
+  writeFileSync(join(repo,'docs','adr','001.md'),'# Reproducible reports\n');
+  mkdirSync(join(repo,'.factory'));
+  writeFileSync(join(repo,'.factory','lessons.md'),'- Keep fixture inputs stable.\n');
+  assert.doesNotMatch(run(),/Missing steering documents/);
+
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'# Architecture\n\n## Components\n\nReports are generated locally.\n');
+  rmSync(join(repo,'docs','adr','001.md'));
+  const partial=run();
+  assert.match(partial,/invariants in ARCHITECTURE\.md.*docs\/adr\//);
+  assert.match(partial,/Invariant checks are inactive/);
+  assert.doesNotMatch(partial,/CONTEXT\.md|GLOSSARY\.md|\.factory\/lessons\.md|Architecture and invariant checks/);
+});
+
 test('init asks for commands when a non-empty repository has no recognizable checks',async t=>{
   const {root,env}=scratch(t);
   const repo=join(root,'data');mkdirSync(repo);writeFileSync(join(repo,'notes.txt'),'hello\n');

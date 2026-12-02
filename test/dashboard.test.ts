@@ -25,7 +25,7 @@ import {checkRuns,checkTiming} from '../src/check-budget.ts';
 import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,stepDuration} from '../tools/dashboard/view.js';
 import {openTickets} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
-import {fixtureStates} from './dashboard-fixtures.ts';
+import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {nextIssue} from '../src/issues.ts';
 import {watchObservation} from '../src/watch-events.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
@@ -1071,6 +1071,44 @@ test('a finished outcome is rebuilt from its result: attempts, verdicts, candida
   assert.equal(view.pipeline.find(step=>step.name==='Checks')?.note,'1 check passed');
 });
 
+test('a delivered single ticket is rebuilt from its finished report and invocation receipts',async t=>{
+  const state = mkdtempSync(join(tmpdir(),'hf-dashboard-delivery-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const facts = await deliveredDetailFacts(state,NOW);
+  const view = goalView(facts,NOW);
+  const [ticket] = view.outcomes;
+  assert.equal(view.state,'delivered');
+  assert.equal(view.rounds,0);
+  assert.deepEqual(facts.outcomes[0]?.events.filter(event=>event.stage==='CheckPassed').map(event=>event.check?.phase),
+    ['candidate','candidate'],'integration reused the two receipts');
+  await t.test('both passing receipts complete Checks',()=>{
+    assert.deepEqual(pipelineLanes(ticket!).flatMap(lane=>lane.steps).map(step=>[step.name,step.marker]),
+      [['Developer','passed'],['Verifier','passed'],['Checks','passed'],['Merged','passed']]);
+  });
+  await t.test('check runs keep their own names, timings and workspaces',()=>{
+    assert.equal(Math.round(ticket?.checkTime?.fast??0),47,'the retained receipts also supply the tier timing');
+    assert.deepEqual(ticket?.pipeline.find(step=>step.name==='Checks')?.checkRuns,[
+      {name:'npm run check',phase:'candidate',result:'passed',runMs:30_400},
+      {name:'npm test',phase:'candidate',workspace:'clean',result:'passed',runMs:16_400},
+    ]);
+  });
+  await t.test('delivery takes precedence over the earlier review in the headline',()=>{
+    assert.equal(view.headline,'Delivered to main.');
+    assert.match(ticket?.reviews?.[0]?.summary??'',/still pending with the Runner/);
+  });
+  await t.test('finished role output is read from the invocation directory',()=>{
+    assert.deepEqual(ticket?.workerOutput,[
+      {role:'Developer',text:'Kept report totals in integer cents.',retained:true},
+      {role:'Verifier',text:'Reviewed the rounding path and its tests.',retained:true},
+    ]);
+  });
+  await t.test('a merge reported as an instant has no duration',()=>{
+    const merge = ticket?.pipeline.find(step=>step.name==='Merged');
+    assert.equal(merge?.at,facts.closedAt);
+    assert.equal(stepDuration(merge!,NOW),'');
+  });
+});
+
 test('the finished pipeline lists executed checks with their tier and stage',()=>{
   const unit={invocation:'unit',directory:'x/check-1',tier:'fast' as const,state:'completed',exitCode:0,checkWorkspace:'clean' as const};
   const system={...unit,invocation:'system',directory:'x/check-0-integration',tier:'full' as const,checkWorkspace:'developer' as const};
@@ -1079,9 +1117,10 @@ test('the finished pipeline lists executed checks with their tier and stage',()=
   assert.deepEqual(events.filter(event=>event.stage==='CheckPassed').map(event=>[event.check?.tier,event.check?.phase]),
     [['fast','candidate'],['full','integration']]);
   const view=goalView(goal({status:'COMPLETED',outcomes:[outcome({receipt:{status:'Delivered'},events})]}),NOW);
-  const note=view.pipeline.find(step=>step.name==='Checks')?.note;
-  assert.match(note!,/^Fast check passed/);assert.match(note!,/ · Full check passed/);
-  assert.match(note!,/clean checkout/);assert.match(note!,/Developer worktree/);
+  assert.deepEqual(view.pipeline.find(step=>step.name==='Checks')?.checkRuns,[
+    {name:'Fast check',phase:'candidate',workspace:'clean',result:'passed'},
+    {name:'Full check',phase:'integration',workspace:'developer',result:'passed'},
+  ]);
 });
 
 test('a speculative check pass leaves a rejected ticket blocked before integration',()=>{
@@ -1540,10 +1579,11 @@ test('the view model names the stopped ticket, holds its dependents and gives on
   assert.equal(capped.reviewedAt,capped.reviews!.at(-1)!.end);
   assert.doesNotMatch(capped.reason!,/\*\*|Every decision pins/);
   const delivered = states['check-repair']!.history.find(goal=>goal.id==='c1')!;
-  assert.equal(delivered.headline,'Delivered after 1 repair round: the golden file now matches and both criteria hold.','a delivered ticket does not say Passed twice');
+  assert.equal(delivered.headline,'Delivered to main after 1 repair round.');
+  assert.match(delivered.outcomes[0]?.reviews?.at(-1)?.summary??'',/the golden file now matches and both criteria hold/);
   const bare = goalView(goal({status:'COMPLETED',closedAt:at(1),outcomes:[outcome({events:[event('Working',10),event('Submitted',8),event('Verifying',8,'a/verifier'),
     event('Verified',6,'a/verifier',{verdict:verdictView({pass:true,summary:'Passed',criteria:[]})!}),event('Delivered',5)],receipt:{status:'Delivered'}})]}),NOW);
-  assert.equal(bare.outcomes[0]!.headline,'Delivered.');
+  assert.equal(bare.outcomes[0]!.headline,'Delivered to main.');
 });
 
 test('a diamond of held tickets names only the ticket that stopped',()=>{
@@ -1998,7 +2038,10 @@ test('after its checks a ticket of a split request shows every phase until it is
     let ticket16 = view.outcomes.find(item=>item.key==='activities')!;
     assert.deepEqual(ticket16.pipeline.map(step=>[step.name,step.state]),[['Developer','done'],['Verifier','done'],['Checks','done'],
       ['Waiting for sibling tickets','done'],['Final review of the whole goal','current'],['Merged','todo']]);
-    assert.equal(ticket16.pipeline[2]!.note,'Fast check passed in 1 min 12 s · Full check passed in 2 min 42 s (clean checkout)');
+    assert.deepEqual(ticket16.pipeline[2]!.checkRuns,[
+      {name:'fast',phase:'candidate',workspace:'clean',result:'passed',runMs:72_000},
+      {name:'full',phase:'integration',workspace:'clean',result:'passed',runMs:162_000},
+    ]);
     assert.equal(ticket16.pipeline[3]!.note,'all tickets checked');
     assert.deepEqual([ticket16.step,ticket16.since,ticket16.state,ticket16.checked],['Final review of the whole goal',at(2),'running',true]);
     assert.equal(ticket16.tail?.text,'Reading src/activities.py','the live line follows the final review\'s Verifier');

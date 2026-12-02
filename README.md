@@ -138,6 +138,8 @@ crucible init --check "tests=node --test" --backend-cli codex --model gpt-6-luna
 
 `init` creates `crucible.json`, adds `AGENTS.md` if missing and commits the setup files. It uses the current branch as the target. If your directory is empty and you omit `--check`, it can start in [bootstrap mode](docs/REFERENCE.md#new-repositories-and-bootstrap).
 
+If `init` lists missing steering documents, ask the Orchestrator for the Architecture intake route to record them.
+
 Here is a minimal `crucible.json` for a repository targeting `main`. The Verifier inherits the default CLI and model and overrides the effort.
 
 ```json
