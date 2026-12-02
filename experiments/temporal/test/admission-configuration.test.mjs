@@ -83,6 +83,7 @@ test('Temporal uses the admitted launch and status reads its live Developer mode
           'status', '--intake', intake.id, '--state', state], {
           env: { ...process.env, HERDR_TEMPORAL_ADDRESS: server.address }, windowsHide: true, timeout: 20_000,
         });
+        assert.match(status.stderr, /^No worker is running for this state/m);
         assert.deepEqual(JSON.parse(status.stdout).workers, [{ id: invocation.id, role: 'developer', name: invocation.agent.name, ...binding }]);
       } finally {
         try { if (handle) await handle.terminate('Completed fixture observations'); }

@@ -28,6 +28,14 @@ import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {assertRecoveredWorker,lockOrchestratorStartup,matchingOrchestrator,openOrchestrator,startupWorkerPath,validateOrchestratorLaunch,type OrchestratorLaunch} from './orchestrator-startup.ts';
 
 const originalArgs = process.argv.slice(2);
+if(originalArgs[0]==='watch'){
+  try {
+    const {isWatchCommand,watchCommand}=await import('./watch-cli.ts');
+    if(isWatchCommand(originalArgs[1])||!originalArgs[1]||originalArgs[1]==='--help'){
+      process.exit((await watchCommand(originalArgs.slice(1)))??0);
+    }
+  }catch(error){console.error(String(error));process.exit(1);}
+}
 const {args,plain,nativeRequested,yolo}=launchOptions(originalArgs);
 const foregroundLaunch=args[0]==='chat'&&args[1]==='--internal-foreground'
   ? JSON.parse(args.splice(1,2)[1]!) as OrchestratorLaunch : undefined;
@@ -36,6 +44,10 @@ const yoloFlag=yolo?true:originalArgs.includes('--no-yolo')?false:undefined;
 const assignmentLaunch:{inheritSelection:true;yolo?:boolean;permissions?:{network:string[];approvalWaitMinutes:number}}={inheritSelection:true,yolo:yoloFlag};
 let effectiveYolo=yoloFlag??false;
 const stateOption = args.indexOf('--state');
+if(stateOption>=0 && (!args[stateOption+1] || args[stateOption+1]!.startsWith('--') || args.lastIndexOf('--state')!==stateOption)){
+  console.error('--state requires a directory and may be specified once');
+  process.exit(1);
+}
 const explicitState = stateOption >= 0 ? args[stateOption + 1]! : stateOverride();
 if (stateOption >= 0) args.splice(stateOption, 2);
 // A human start (the Orchestrator) after the rename moves %LOCALAPPDATA%\herdr-factory to %LOCALAPPDATA%\crucible when
@@ -99,7 +111,7 @@ if(startupCommand==='send'){
     process.exit(result.status==='accepted'?0:result.status==='pending'?2:3);
   }catch(error){console.error(String(error));process.exit(1);}
 }
-mkdirSync(state, { recursive: true });
+if(startupCommand!=='watch')mkdirSync(state, { recursive: true });
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 if(startupCommand==='skill-freshness-check'){
   if(process.platform==='win32'){
@@ -111,7 +123,7 @@ if(startupCommand==='skill-freshness-check'){
   await checkAndNotifySkillFreshness(state,root);
   process.exit(0);
 }
-const store = new FactoryStore(stateFile);
+const store = new FactoryStore(stateFile,{readOnly:startupCommand==='watch'});
 // The dashboard starts with the Factory and keeps running after this command exits.
 if((['chat','intake','submit','delegate','status'].includes(startupCommand)&&!foregroundLaunch)||(temporalIntakeCommand&&startupCommand==='run')){
   const {announceDashboard}=await import('./dashboard-launch.ts');
@@ -344,7 +356,8 @@ try {
     const intake = args[2];
     if (!intake) throw new Error('Factory needs an intake ID after --intake');
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
-    const { historyUnavailable, inspectTemporalIntake, missingHistory, requestTemporalControl, requestTemporalRecheck } = await import('./temporal-assignment-status.ts');
+    const { historyUnavailable, inspectTemporalIntake, missingHistory, requestTemporalControl, requestTemporalRecheck,
+      statusReadbackUnavailable } = await import('./temporal-assignment-status.ts');
     if (command === 'run') {
       const { restoreTemporalWorker } = await import('./temporal-delegation.ts');
       if (!await restoreTemporalWorker(store, state, intake)) {
@@ -352,11 +365,22 @@ try {
       }
       console.log(JSON.stringify({ engine: 'temporal', intake, worker: 'ready' }, null, 2));
     } else if (command === 'status') {
-      const status = await inspectTemporalIntake(store, intake, address, args[3]).catch(error => {
-        if (!missingHistory(error)) throw error;
+      const {noWorker,recoverMissingWorker,workerStartCommand}=await import('./worker-supervision.ts');
+      if(!store.runnerIsAlive()) await recoverMissingWorker(store,state,undefined);
+      let goalRunning: boolean | undefined;
+      const status = await inspectTemporalIntake(store, intake, address, args[3], running => { goalRunning = running; }).catch(error => {
+        const historyMissing = missingHistory(error);
+        if (!historyMissing && (store.runnerIsAlive() || !statusReadbackUnavailable(error))) throw error;
         const retained = store.intake(intake).temporalAdmission ?? store.intake(intake).temporalTurn;
-        return { engine: 'temporal', workflowId: retained?.workflowId, runId: retained?.runId, ...historyUnavailable(store, intake) };
+        return { engine: 'temporal', workflowId: retained?.workflowId, runId: retained?.runId,
+          ...(historyMissing ? historyUnavailable(store, intake) : { status: 'UNAVAILABLE', goal: store.goalStatus(intake) }) };
       });
+      if (goalRunning ?? ['RUNNING', 'UNAVAILABLE', 'HISTORY_UNAVAILABLE'].includes(status.status)) {
+        if (!store.runnerIsAlive()) console.error(`${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
+        const {lastWorkerExit,workerEvents}=await import('./worker-log.ts');
+        const lastExit=lastWorkerExit(workerEvents(state));
+        if(lastExit) console.error(lastExit);
+      }
       console.log(JSON.stringify(status, null, 2));
     } else if (command === 'cancel') {
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, { kind: 'cancel', outcome: args[3] }), null, 2));
@@ -381,7 +405,26 @@ try {
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, control), null, 2));
     }
   } else if (command === 'status') {
-    const { temporalConversationStatus } = await import('./temporal-assignment-status.ts');
+    const { activeWorkerIntake,temporalConversationStatus } = await import('./temporal-assignment-status.ts');
+    const { noWorker,recoverMissingWorker,workerStartCommand } = await import('./worker-supervision.ts');
+    if(!store.runnerIsAlive()){
+      let intake:string|undefined;
+      try {
+        intake=await activeWorkerIntake(store);
+        if(intake){
+          const recovery=await recoverMissingWorker(store,state,intake);
+          if(recovery) console.error(recovery);
+        }
+      } catch(error) {
+        console.error(`Worker recovery could not confirm or restore active work. ${String(error)}`);
+      }
+      if(intake && !store.runnerIsAlive()){
+        console.error(`${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
+        const {lastWorkerExit,workerEvents}=await import('./worker-log.ts');
+        const lastExit=lastWorkerExit(workerEvents(state));
+        if(lastExit) console.error(lastExit);
+      }
+    }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
     console.log(JSON.stringify(await Promise.all(store.intakes().map(async intake => ({ intake: intake.id, project: intake.project,
       status: intake.temporalAdmission || (intake.pending && intake.temporalTurn)

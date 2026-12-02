@@ -43,6 +43,7 @@ import {deliveryCheckNotes} from '../../src/check-budget.ts';
 import {temporalEvidenceScope} from '../../src/recovery-evidence.ts';
 import {RECOVERED_VERIFIER_PAUSED,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED} from '../../src/temporal-evidence-signatures.ts';
 import {temporalWorkflowTimeout} from '../../src/temporal-rpc.ts';
+import {workerLogger} from '../../src/worker-log.ts';
 import {temporalVerifierArtifactLocation} from '../../src/temporal-artifact-path.ts';
 import {effectiveProvider,recordBackendRebind} from '../../src/backend-rebind.ts';
 import {suffixedArtifactDirectory} from '../../src/temporal-planning-artifact.ts';
@@ -811,8 +812,12 @@ export async function executeInvocation(scheduled){
       if(source.project===scope.project&&route?.attempt===scope.routeAttempt&&route.state===scope.state)store.temporalWorkerForeground(source.id);
     }finally{store.close();}
   }catch{/* Foreground reporting is optional. */}
-  let nextProgress=0,progress;
-  const heartbeatDetails=()=>({invocation:invocation.id,directory:invocation.directory,...(progress?{progress}:{})});
+  const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  const workerInfo=state?context.info:undefined;
+  const previousWorker=workerInfo?.heartbeatDetails?.workerPid;
+  let nextProgress=0,progress,retained=false;
+  const heartbeatDetails=()=>({invocation:invocation.id,directory:invocation.directory,
+    ...(workerInfo?{workerPid:process.pid}:{}),...(progress?{progress}:{})});
   const beat=()=>context.heartbeat(heartbeatDetails());
   beat();
   const heartbeat=globalThis.setInterval(beat,1000);
@@ -900,7 +905,7 @@ export async function executeInvocation(scheduled){
           if(!recovered)throw dispatchUnavailable;
         }
       }
-    }:undefined,recovered).catch(async error=>{
+    }:undefined,recovered,()=>{retained=true;}).catch(async error=>{
       if(predecessor?.fenceDispatch)context.cancellationSignal.throwIfAborted();
       if(error instanceof InvocationDirectoryError && context.info.activityType==='executeInvocation' && context.info.workflowExecution &&
         await noLaunchAtOverlongLocation(adapter,invocation)){
@@ -946,6 +951,15 @@ export async function executeInvocation(scheduled){
         nextProgress=Date.now()+1000;
       }
       const observed=await adapter.observe(handle);
+      if(retained){
+        retained=false;
+        if(workerInfo&&workerInfo.attempt>1&&previousWorker!==process.pid){
+          const action=observed.state==='running'?'adopted':
+            existsSync(join(invocation.directory,'stop-requested.json'))?'stopped':'observed';
+          workerLogger(state)('invocation-recovery',{pid:process.pid,previousWorker,invocation:invocation.id,action,
+            reason:observed.failureCode??observed.state});
+        }
+      }
       context.cancellationSignal.throwIfAborted();
       // Stop may have recorded the pause and killed the role during observation.
       if(pauseRecorded())return await settlePause();
@@ -1144,6 +1158,12 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
   const context=Context.current(),adapter=new HerdrAdapter();
   const invocation=temporalVerifierArtifactLocation(scheduled);
   const recovered=invocation!==scheduled;
+  const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  const stopped=()=>{
+    if(state)workerLogger(state)('invocation-recovery',{pid:process.pid,invocation:invocation.id,action:'stopped',
+      reason:holdRecoveredVerifier?'paused':'stop requested'});
+    return 'stopped';
+  };
   if(holdRecoveredVerifier){
     if(!recovered)throw Error('The pause fence requires the original overlong Verifier invocation');
     recoveredVerifierPause(invocation,true);
@@ -1180,11 +1200,11 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
       try{await adapter.stop(exact);}
       catch(error){
         if(adapter.inspectInvocationProcesses(invocation)!=='NO_LIVE_PROCESSES')throw error;
-        return 'stopped';
+        return stopped();
       }
       if(adapter.inspectInvocationProcesses(invocation)!=='NO_LIVE_PROCESSES')
         throw Error('Native invocation still runs after cancellation');
-      return 'stopped';
+      return stopped();
     }
     const handle=await adapter.find(invocation);
     if(!handle&&!existsSync(join(invocation.directory,'started.json')))
@@ -1192,7 +1212,7 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
     const retained=handle??exact;
     await adapter.stop(retained);
     if((await adapter.observe(retained)).state==='running')throw Error('Native invocation still runs after cancellation');
-    return 'stopped';
+    return stopped();
   }finally{globalThis.clearInterval(heartbeat);}
 }
 

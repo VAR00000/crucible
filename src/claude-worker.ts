@@ -158,7 +158,7 @@ export function prepareClaudePlugin(invocation:Invocation):string{
 
 export function claudeWorkerArgs(invocation:Invocation,plugin:string,options:{resume?:string}):string[]{
  const memory=invocation.codebaseMemoryStatus?.status==='ready'
-  ?invocation.codebaseMemoryLaunchArgs??codebaseMemoryProviderArgs('claude',invocation.cwd,invocation.codebaseMemoryStatus.executable!,true):[];
+  ?invocation.codebaseMemoryLaunchArgs??codebaseMemoryProviderArgs('claude',invocation.cwd,invocation.codebaseMemoryStatus.executable!,true,process.env,invocation.directory):[];
  const name=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
  return [...invocation.args,'-p','--output-format','stream-json','--verbose',
   ...(options.resume?['--resume',options.resume]:['--session-id',invocation.id]),

@@ -13,7 +13,9 @@ import {reapStoppedSuites} from './suite-scratch.ts';
 export const SERIAL_FILES=new Set(['test/herdr.test.ts','test/verification-slot.test.ts','test/test-scratch.test.ts',
  'experiments/temporal/test/check-fixture.test.mjs',
  // Slot-competition scenarios with fixed per-test limits ran past them beside another Temporal file.
- 'experiments/temporal/test/parallel-source.test.mjs','experiments/temporal/test/parallel-source-goals.test.mjs']);
+ 'experiments/temporal/test/parallel-source.test.mjs','experiments/temporal/test/parallel-source-goals.test.mjs',
+ // These native Git and Temporal scenarios exceeded the file deadline in the pools but completed alone.
+ 'experiments/temporal/test/publication-recovery.test.mjs','experiments/temporal/test/verifier-transport.test.mjs']);
 /** Unit files run in a pool sized to the cores; Temporal-server files, each with its own dev server, in a smaller one. */
 export function suitePools(files:string[],cores=availableParallelism()):{unit:string[];temporal:string[];serial:string[];unitJobs:number;temporalJobs:number}{
  const jobs=(name:string,fallback:number)=>{const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>0?value:fallback;};

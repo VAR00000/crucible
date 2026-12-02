@@ -3,10 +3,15 @@ import {createHash,randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {DashboardData} from './dashboard-data.ts';
+import type {DashboardView} from './dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard} from './dashboard-launch.ts';
 import {performAction,type ActionRequest,type ActionResult} from './dashboard-actions.ts';
 import {dashboardLogger,errorStack} from './dashboard-log.ts';
 import {defaultStateDirectory} from './state-home.ts';
+import {WorkerSupervisor} from './worker-supervision.ts';
+import {watchObservation,type WatchObservation} from './watch-events.ts';
+import {watchBusy,WatchQueue} from './watch-queue.ts';
+import {WatchDelivery} from './watch-delivery.ts';
 import {DashboardSessions,dashboardConfig,dashboardCredentials,fromLoopback,ownerCookie,ownerKey,ownerOrigin,parseDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
 
 const assets = join(factoryRoot,'tools','dashboard');
@@ -59,6 +64,7 @@ const data = fixture ? undefined : new DashboardData(state,temporalUi.href,ident
 /** HF_DASHBOARD_PREVIEW=1: a read-only preview (for example of a copied state). Actions are answered here and never reach the Factory;
  * HF_DASHBOARD_ORIGINS and HF_DASHBOARD_TAILSCALE_USERS (comma lists) add origins and tailnet logins for this instance only. */
 const preview = process.env.HF_DASHBOARD_PREVIEW==='1';
+const workerSupervisor = !fixture && !preview ? new WorkerSupervisor() : undefined;
 const list = (value:string|undefined) => (value??'').split(',').map(item=>item.trim()).filter(Boolean);
 const previewAccess = preview ? parseDashboardConfig({origins:list(process.env.HF_DASHBOARD_ORIGINS),tailscaleUsers:list(process.env.HF_DASHBOARD_TAILSCALE_USERS)}) : {origins:[],tailscaleUsers:[]};
 const previewSince = new Date().toISOString();
@@ -69,18 +75,63 @@ let snapshotJson:string|undefined;
 let body = '';
 let refreshing:Promise<void>|undefined;
 let lastRestartAt:string|null = null;
+let watcher:{queue:WatchQueue;delivery:WatchDelivery}|undefined;
+let watcherStopping=false;
+let watcherOverflow=false;
+const maxPendingObservations=32;
+const pendingObservations:WatchObservation[]=[];
+
+function watcherWarning() {
+  try {return watcher?.queue.hookWarning;}catch {return undefined;}
+}
+
+function advanceWatch(view?:DashboardView,problem?:string) {
+  if(!workerSupervisor||watcherStopping)return;
+  const failed=(error:unknown)=>{
+    if(!watchBusy(error))log('watcher-error',{detail:'The durable watcher could not advance its queue.'});
+  };
+  if(view||problem){
+    if(pendingObservations.length===maxPendingObservations){
+      pendingObservations.shift();
+      watcherOverflow=true;
+    }
+    pendingObservations.push(watchObservation(view,problem));
+  }
+  try {
+    if(!watcher){const queue=new WatchQueue(state);watcher={queue,delivery:new WatchDelivery(queue)};}
+    watcher.queue.reportDetector();
+    for(let count=0;pendingObservations.length&&count<16;count++) {
+      watcher.queue.observe(pendingObservations[0]!);
+      pendingObservations.shift();
+    }
+    if(!pendingObservations.length)watcherOverflow=false;
+    watcher.queue.syncLog();
+    void watcher.delivery.pump().catch(failed);
+  } catch(error) {failed(error);}
+}
+
+function stopWatch() {
+  if(watcherStopping)return;
+  watcherStopping=true;
+  const current=watcher;
+  if(current)void current.delivery.stop().then(()=>current.queue.close()).catch(()=>log('watcher-error',{detail:'The watcher queue could not close.'}));
+}
 
 function update() {
+  advanceWatch();
   refreshing ??= (async()=>{
     let problem:string|undefined;
+    let observed:DashboardView|undefined;
     try {
       const value = fixture
         ? JSON.parse(readFileSync(fixture,'utf8'))
-        : await data!.refresh();
+        : await data!.refresh(workerSupervisor,watcherWarning());
       const view = fixture ? {...value,at:value.at==='now'?new Date().toISOString():value.at} :
-        preview ? {...value,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...value.banners]} : value;
+        preview ? {...value,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...value.banners]} :
+        watcherOverflow ? {...value,banners:[...value.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']} : value;
       snapshotJson = JSON.stringify(view);
       snapshot = value;
+      if(!fixture)observed=view;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException|undefined)?.code;
       problem = fixture ? 'The fixture could not be read.' :
@@ -90,7 +141,8 @@ function update() {
     }
     const status = JSON.stringify({problem,servedAt:new Date().toISOString()});
     body = snapshotJson ? '{"snapshot":'+snapshotJson+','+status.slice(1) : status;
-  })().catch(error=>log('poll-error',{stack:errorStack(error)})).finally(()=>{refreshing = undefined;});
+    advanceWatch(observed,problem);
+  })().catch(error=>{log('poll-error',{stack:errorStack(error)});}).finally(()=>{refreshing = undefined;});
   return refreshing;
 }
 
@@ -218,9 +270,10 @@ let poll:NodeJS.Timeout|undefined;
 for (const signal of ['SIGINT','SIGTERM'] as const) process.once(signal,()=>{
   stopReason = signal;
   clearInterval(poll);
+  stopWatch();
   server.close();
 });
-server.on('close',()=>{listenerUsable=false;clearInterval(poll);});
+server.on('close',()=>{listenerUsable=false;clearInterval(poll);stopWatch();});
 server.on('error',error=>processError('listener-error',error));
 server.listen(port,'127.0.0.1',()=>{
   listenerUsable = true;

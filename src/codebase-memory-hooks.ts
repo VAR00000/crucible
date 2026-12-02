@@ -7,6 +7,7 @@ import {promisify} from 'node:util';
 import {CODEBASE_MEMORY_SERVER,acquireCodebaseMemoryIndexLease,observeCodebaseMemoryProject,
  refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,withCodebaseMemoryProjectLock,type CodebaseMemoryExpectation} from './codebase-memory.ts';
 import {shellSegments,type HookProvider} from './mvp-hook.ts';
+import {codebaseMemoryHookUsagePath} from './codebase-memory-usage.ts';
 
 export const CODEBASE_MEMORY_SESSION_MATCHER='startup|resume|clear|compact';
 export const CODEBASE_MEMORY_SHELL_MATCHER='Bash|bash|PowerShell|powershell|pwsh|powershell_command|exec_command|shell_command';
@@ -28,8 +29,6 @@ function tool(input:Record<string,unknown>){
  return {name,args:value,command:shellTools.has(name.toLowerCase())&&typeof script==='string'?script:undefined};
 }
 
-const usageFile='codebase-memory-usage.jsonl';
-export interface CodebaseMemoryUsage {graphCalls:number;shellReads:number;nativeReads:number;graphToShellRatio:number|null}
 
 /** Count observed, admitted tool calls. One shell tool call counts once even when it reads several files. */
 export function recordCodebaseMemoryUsage(directory:string,input:Record<string,unknown>):void{
@@ -38,21 +37,7 @@ export function recordCodebaseMemoryUsage(directory:string,input:Record<string,u
  const kind=name.startsWith(CODEBASE_MEMORY_SERVER+'-')||name.startsWith('mcp__'+CODEBASE_MEMORY_SERVER+'__')?'graphCalls':
   nativeReads.has(name)?'nativeReads':
   call.command&&shellParts(call.command).some(part=>searchCommands.test(part)||readCommands.test(part))?'shellReads':undefined;
- if(kind)appendFileSync(join(directory,usageFile),JSON.stringify(kind)+'\n','utf8');
-}
-
-export function readCodebaseMemoryUsage(directory:string):CodebaseMemoryUsage{
- const usage={graphCalls:0,shellReads:0,nativeReads:0,graphToShellRatio:null} as CodebaseMemoryUsage;
- let data:string;
- try{data=readFileSync(join(directory,usageFile),'utf8');}
- catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return usage;throw error;}
- for(const line of data.split('\n')){
-  if(line==='"graphCalls"')usage.graphCalls++;
-  if(line==='"shellReads"')usage.shellReads++;
-  if(line==='"nativeReads"')usage.nativeReads++;
- }
- if(usage.shellReads)usage.graphToShellRatio=usage.graphCalls/usage.shellReads;
- return usage;
+ if(kind)appendFileSync(codebaseMemoryHookUsagePath(directory),JSON.stringify({kind,at:Date.now()})+'\n','utf8');
 }
 
 export function isCodebaseMemoryCommitTool(input:Record<string,unknown>):boolean{

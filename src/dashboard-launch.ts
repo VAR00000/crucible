@@ -8,6 +8,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {checkCredentialPath,dashboardCredentials} from './dashboard-auth.ts';
 import {processIdentity} from './process-identity.ts';
 import {stopOwnedProcess} from './windows-job.ts';
+import {FactoryStore} from './store.ts';
+import {ownsWorker} from './worker-ownership.ts';
 
 export const factoryRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./dashboard.ts':'./dashboard.js',import.meta.url));
@@ -117,6 +119,14 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     if (!existsSync(join(state,'factory.sqlite'))) return;
     // A state in the temporary directory belongs to a test or a throwaway run; it only gets a dashboard on request.
     if (!force && key(state).startsWith(key(tmpdir())+sep)) return;
+    const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    try {
+      const owner=store.runnerOwner();
+      if(owner?.temporal && owner.installation && !ownsWorker(state,owner)) throw Error('This Factory state is owned by another checkout');
+    } catch(error) {
+      // A newly created SQLite file may predate the first worker claim and schema initialization.
+      if(!(error instanceof Error) || error.message!=='no such table: runner_lock') throw error;
+    } finally {store.close();}
     const directory=dashboardCredentials(state),identity=codeIdentity();
     checkCredentialPath(directory,true);
     const current=readRecord(directory);

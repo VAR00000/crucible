@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
+import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
+import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
+import {WorkerSupervisor} from '../src/worker-supervision.ts';
+import {workerLogger} from '../src/worker-log.ts';
 import {dashboardView,goalView,needOf,shortTitle,verdictView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard-data.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
@@ -17,6 +25,8 @@ import {figure,graphNode,liveRows,projectBlocks,status,stepDuration} from '../to
 import {openTickets} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {nextIssue} from '../src/issues.ts';
+import {watchObservation} from '../src/watch-events.ts';
+import {WatchQueue} from '../src/watch-queue.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const at = (minutes:number) => new Date(NOW-minutes*60_000).toISOString();
@@ -31,6 +41,61 @@ const goal = (extra:Partial<GoalFacts>={}):GoalFacts => ({id:'g1',project:'p',pr
   admitted:true,status:'RUNNING',startedAt:at(28),outcomes:[outcome()],...extra});
 const context = {at:new Date(NOW).toISOString(),state:'S',build:'b',temporalUi:'http://localhost:8233/',projects:[{id:'p',name:'testbed',canStart:true}],
   health:{temporal:'up' as const,worker:'up' as const}};
+
+test('the watcher reads dashboard attention, ticket and terminal states without copying project content',()=>{
+  const secret='secret project text';
+  const current=goalView(goal({openPlanningQuestion:secret+'?',outcomes:[
+    outcome({key:'held',ticket:ticket('8',secret),events:[event('NeedsOwner',1)],needs:{id:'H1',kind:'recheck',reason:secret}}),
+    outcome({key:'asking',ticket:ticket('9',secret),events:[event('Working',1)],approval:{invocation:'worker',thread:'thread',requestId:1,method:'approval',role:'Developer',command:secret}}),
+    outcome({key:'done',ticket:ticket('10',secret),receipt:{status:'Delivered'},events:[event('Delivered',1)]}),
+    outcome({key:'report',ticket:ticket('11',secret),receipt:{status:'Completed'}})
+  ]}),NOW);
+  const ended=goalView(goal({id:'stopped',status:'TERMINATED',closedAt:at(1)}),NOW);
+  const view=dashboardView([current,ended],{...context,health:{temporal:'down',worker:'down',lastWorkerExit:'Last Factory worker exit at '+at(1)+': '+secret}});
+  const observed=watchObservation(view);
+  assert.deepEqual(observed.active,['g1']);
+  assert.deepEqual(observed.candidates.map(item=>[item.event.kind,item.event.ticket,item.event.reason]).sort(),[
+    ['banner',null,'Temporal is unreachable.'],['banner',null,'The Factory worker is down.'],
+    ['needs-owner','#8','A ticket needs a re-check decision.'],['needs-owner','#8','An Orchestrator planning reply is needed.'],
+    ['needs-owner','#9','A worker needs approval.'],['progress','#10','Ticket delivered.'],['goal-ended','#8','Goal terminated.']
+  ].sort());
+  assert.equal(observed.candidates.find(item=>item.hold==='H1')?.event.goal,'g1');
+  assert.ok(observed.candidates.some(item=>item.key==='banner:worker-down'));
+  assert.ok(!JSON.stringify(observed).includes(secret));
+});
+
+test('the watcher sees the end of a blocked goal that still has an open planning question',()=>{
+  const finished=goalView(goal({status:'COMPLETED',closedAt:at(1),openPlanningQuestion:'Which format?',outcomes:[
+    outcome({ticket:ticket('8'),receipt:{status:'Blocked'},events:[event('Working',2)]})]}),NOW);
+  const view=dashboardView([finished],context);
+  assert.equal(view.needsYou[0]?.state,'question');
+  assert.deepEqual(watchObservation(view).candidates.map(item=>item.event.kind),['needs-owner','goal-ended']);
+});
+
+test('a completed split goal with a rejected aggregate is blocked even when all tickets were delivered',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-rejected-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    const project={id:'p',repo:state,target:'main',checks:[],configFile:join(state,'crucible.json')};
+    const draft=store.createIntake('p','Split the work into two tickets.',{project});
+    const intake=store.updateIntake(draft.id,draft.revision,{pending:false,
+      temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
+    const data=new DashboardData(state,'http://localhost:8233/');
+    data.reports.set('run',{value:{runId:'run',status:'COMPLETED',closedAt:at(1),aggregate:false,
+      receipts:[{key:'a',status:'Delivered'},{key:'b',status:'Delivered'}]}});
+    const finished=goalView(await data.goalFacts(store,intake,'testbed'),NOW);
+    const view=dashboardView([finished],context);
+    assert.deepEqual(finished.outcomes.map(item=>item.state),['delivered','delivered']);
+    assert.deepEqual([finished.state,finished.result],['blocked','blocked']);
+    assert.equal(watchObservation(view).candidates.find(item=>item.event.kind==='goal-ended')?.event.reason,'Goal blocked.');
+  } finally {store.close();}
+});
+
+test('the watcher permission warning is visible on the dashboard even when no goals are active',()=>{
+  const health={...context.health,watcherWarning:'Watcher hooks are disabled because the state and queue are not owner-writable only.'};
+  assert.ok(dashboardView([],{...context,health}).banners.includes(health.watcherWarning));
+});
 
 test('planning questions remain answerable while another ticket is delivering',()=>{
   const question='Which export format should the second stage support?';
@@ -403,6 +468,184 @@ test('banners name an unreachable Temporal and a missing worker only while work 
   assert.equal(stale.stale,true);
 });
 
+test('an old worker exit is silent while the dashboard is idle',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-worker-exit-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  workerLogger(state)('exit',{reason:'process disappeared'});
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  const view=await data.refresh();
+  assert.deepEqual(view.banners,[]);
+  assert.ok(!watchObservation(view).candidates.some(item=>item.event.kind==='banner'));
+});
+
+test('only a missing worker during a running goal shows its exit in the worker banner',()=>{
+  const running=goalView(goal(),NOW);
+  const lastWorkerExit=`Last Factory worker exit at ${at(1)} (exit code unavailable): process disappeared`;
+  const up={...context.health,lastWorkerExit};
+  assert.deepEqual(dashboardView([running],{...context,health:up}).banners,[]);
+  const view=dashboardView([running],{...context,health:{...up,worker:'down'}});
+  assert.equal(view.banners.length,1);
+  assert.match(view.banners[0]!,/^No Factory worker is running.*crucible run --intake g1/);
+  assert.ok(view.banners[0]!.includes(lastWorkerExit));
+});
+
+test('a clean worker exit is never a failure explanation during recovery',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-clean-exit-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  const supervisor=new WorkerSupervisor();
+  supervisor.update=()=> 'Automatically restarting the Factory worker.';
+  const log=workerLogger(state);
+  log('exit',{code:1,reason:'crash'});
+  for(const reason of ['requested stop','activation']){
+    log('exit',{code:0,reason});
+    assert.deepEqual((await data.refresh(supervisor)).banners,[
+      'No Factory worker is running for this state. Automatically restarting the Factory worker.'
+    ],reason);
+  }
+});
+
+test('a paused goal shows automatic worker recovery, its failure reason and the last exit',()=>{
+  const paused = goalView(goal({paused:'user'}),NOW);
+  const health = {temporal:'up' as const,worker:'down' as const,lastWorkerExit:'Last Factory worker exit at 2026-12-01T05:31:00Z (code 1): crash'};
+  const view = (workerRecovery:string)=>dashboardView([paused],{...context,health:{...health,workerRecovery}});
+  const restarting=view('Automatically restarting the Factory worker.').banners;
+  assert.equal(restarting.length,1);
+  assert.match(restarting[0]!,/Automatically restarting.*Last Factory worker exit.*crash/);
+  const failing=view('Factory worker restarts are failing. Herdr refused launch.');
+  assert.match(failing.banners[0]!,/restarts are failing.*Herdr refused launch/);
+  assert.ok(watchObservation(failing).candidates.some(item=>item.key==='banner:worker-recovery'));
+  assert.match(view('Factory worker was stopped on request. To start it, run crucible run --intake g1.').banners.join(),
+    /stopped on request.*crucible run --intake g1/);
+});
+
+test('a deleted repository cannot prevent dashboard recovery of another running goal',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-recovery-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const data=new DashboardData(state,'http://localhost:8233/');
+  data.observeTemporal=async()=>{};
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    const intake=async(id:string)=>{
+      const repo=join(state,id);mkdirSync(repo);
+      await new GitDelivery().command(repo,'init','-b','main');
+      store.registerProject({id,repo,target:'main',checks:[]});
+      assert.deepEqual(store.fenceDrainedRepository(repo,id),[]);
+      assert.deepEqual(store.selectTemporalRoute(repo,id),[]);
+      const created=store.createIntake(id,id);
+      return store.updateIntake(created.id,created.revision,{temporalAdmission:{
+        revision:0,namespace:'default',taskQueue:'fixture',fingerprint:id,workflowId:id,runId:id,routeAttempt:id}});
+    };
+    const running=await intake('running'),finished=await intake('finished'),broken=await intake('broken');
+    rmSync(join(state,'finished'),{recursive:true,force:true});
+    rmSync(join(state,'broken'),{recursive:true,force:true});
+    data.health={value:{runs:new Set(['running','broken'])},unavailable:true};
+    const supervisor=new WorkerSupervisor();
+    supervisor.update=(_state,_store,id)=>{
+      assert.equal(id,running.id);
+      return 'Automatically restarting the Factory worker.';
+    };
+    const view=await data.refresh(supervisor);
+    assert.match(view.banners.join(),/Automatically restarting/);
+    const log=readFileSync(join(state,'worker.log'),'utf8');
+    assert.match(log,new RegExp(broken.id));
+    assert.doesNotMatch(log,new RegExp(finished.id));
+  } finally {store.close();}
+});
+
+test('missing, unreadable, malformed and oversized worker logs leave snapshots and goal detection available',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-worker-log-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.registerProject({id:'p',repo:state,target:'main',checks:[]});
+  store.createIntake('p','Wait for the owner');
+  store.close();
+  const data=new DashboardData(state,'http://localhost:8233/');
+  data.observeTemporal=async()=>{};
+  data.goalFacts=async()=>goal({openPlanningQuestion:'Which format?'});
+  const log=join(state,'worker.log');
+  const results=[];
+  for(const kind of ['unreadable','missing','malformed','oversized']) {
+    rmSync(log,{recursive:true,force:true});
+    if(kind==='unreadable')mkdirSync(log);
+    if(kind==='malformed')writeFileSync(log,'{unparseable}\n{"at":"today","event":"exit","reason":{"toString":1}}\n');
+    if(kind==='oversized'){writeFileSync(log,'');truncateSync(log,8*1024*1024);}
+    const view=await data.refresh(new WorkerSupervisor());
+    results.push([kind,view.banners.filter(line=>/worker log unavailable/i.test(line)).length,
+      watchObservation(view).candidates.some(item=>item.event.kind==='needs-owner')]);
+  }
+  assert.deepEqual(results,['unreadable','missing','malformed','oversized'].map(kind=>[kind,1,true]));
+});
+
+test('a locked watcher drops its oldest dashboard observations and reports one overflow banner',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-watch-backlog-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const queue=new WatchQueue(state);
+  queue.register({name:'reader'});
+  const db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+  const warning=join(state,'warning.txt');
+  writeFileSync(warning,'');
+  writeFileSync(join(state,'worker.log'),'');
+  const preload=join(state,'poll.mjs');
+  writeFileSync(preload,`import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    import {readFileSync} from 'node:fs';
+    DashboardData.prototype.observeTemporal=async()=>{};
+    const refresh=DashboardData.prototype.refresh;
+    DashboardData.prototype.refresh=async function(...args){
+      const view=await refresh.apply(this,args);
+      const warning=readFileSync(${JSON.stringify(warning)},'utf8');
+      if(warning)view.banners.push(warning);
+      return view;
+    };
+    const schedule=globalThis.setInterval;
+    globalThis.setInterval=(callback,interval,...args)=>{
+      if(interval===3000){process.on('message',()=>callback());return schedule(()=>{},60000);}
+      return schedule(callback,interval,...args);
+    };`);
+  const entry=fileURLToPath(new URL('../src/dashboard.ts',import.meta.url));
+  const child=spawn(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,entry,'--state',state,'--port','0'],
+    {env:{...process.env,LOCALAPPDATA:state,HF_DASHBOARD_PREVIEW:'0'},windowsHide:true,stdio:['ignore','pipe','inherit','ipc']});
+  const exited=once(child,'close');
+  try {
+    assert.ok(child.stdout);
+    const address=await Promise.race([
+      once(child.stdout,'data').then(([chunk])=>/http:\/\/127\.0\.0\.1:\d+/.exec(String(chunk))?.[0]),
+      exited.then(()=>undefined),
+    ]);
+    assert.ok(address);
+    const get=async()=>(await fetch(address+'/api/dashboard',{signal:AbortSignal.timeout(2000)})).json() as
+      Promise<{snapshot:{banners:string[]};servedAt:string}>;
+    let view=await get();
+    const watchLog=join(state,'watcher.log');
+    const countWarnings=()=>existsSync(watchLog) ? (readFileSync(watchLog,'utf8').match(/The dashboard raised a warning\./g)??[]).length : 0;
+    const baseline=countWarnings();
+    const poll=async()=>{
+      const previous=view.servedAt,deadline=Date.now()+2500;
+      child.send('poll');
+      do {await delay(5);view=await get();}while(view.servedAt===previous&&Date.now()<deadline);
+      assert.notEqual(view.servedAt,previous);
+    };
+    db.exec('BEGIN IMMEDIATE');
+    for(let i=0;i<48;i++){
+      writeFileSync(warning,`Fixture dashboard warning ${i}`);
+      await poll();
+    }
+    const overflow=view.snapshot.banners.filter(line=>/watcher.*oldest.*dropped/i.test(line));
+    db.exec('ROLLBACK');
+    for(let i=0;i<5;i++)await poll();
+    const warnings=countWarnings()-baseline;
+    // The watcher may record its overflow banner alongside the buffered fixture warnings.
+    assert.ok(warnings>1&&warnings<=33,`expected a bounded backlog, observed ${warnings} warnings`);
+    assert.equal(overflow.length,1);
+    assert.equal(view.snapshot.banners.filter(line=>/watcher.*oldest.*dropped/i.test(line)).length,0);
+  } finally {child.kill();await exited;db.close();queue.close();}
+});
+
 test('short titles keep the first sentence and cut long ones at a word',()=>{
   assert.equal(shortTitle('The CLI supports --version. It prints the version.'),'The CLI supports --version');
   const long = shortTitle('Add multi-currency support with an optional per-transaction currency column and a rates file for conversion');
@@ -415,6 +658,7 @@ test('the dashboard shows the Windows long-path warning even with no goals',asyn
   new FactoryStore(join(state,'factory.sqlite')).close();
   const data=new DashboardData(state,'http://localhost:8233','',()=>windowsLongPathWarning('win32',command=>
     command==='reg.exe'?'LongPathsEnabled    REG_DWORD    0x1':'system\tfalse'));
+  data.observeTemporal=async()=>{};
   assert.match((await data.refresh()).banners.join('\n'),/git config --global core\.longpaths true/);
 });
 
@@ -848,6 +1092,30 @@ test('a Codex worker\'s tail follows its retained event journal, not the final m
     writeFileSync(join(developer,'result.json'),JSON.stringify({id:'developer',exitCode:0,codebaseMemoryUsage:usage}));
     const completed=goalView(await data.goalFacts(store,intake,'testbed'));
     assert.deepEqual(completed.outcomes[0]!.codebaseMemoryUsage,usage);
+
+    const verifier=join(dirname(developer),'verifier');
+    mkdirSync(verifier);
+    const developerUsage={...usage,graphCompleted:2,graphFailed:1,graphRestarts:1,shellFallbackReads:6};
+    const verifierUsage={graphCalls:2,shellReads:8,nativeReads:0,graphToShellRatio:0.25,
+      graphCompleted:2,graphFailed:0,graphRestarts:1,shellFallbackReads:0};
+    writeFileSync(join(developer,'result.json'),JSON.stringify({id:'developer',exitCode:0,codebaseMemoryRole:'developer',codebaseMemoryUsage:developerUsage}));
+    writeFileSync(join(verifier,'started.json'),JSON.stringify({id:'verifier',startedAt:at(250)}));
+    writeFileSync(join(verifier,'codebase-memory-lifecycle.jsonl'),JSON.stringify({event:'restart',at:255})+'\n');
+    const report=data.reports.get(intake.temporalAdmission.runId)!.value!;
+    report.progress![0]!.events.push(
+      {stage:'Submitted',sequence:2,revision:0,invocation:'developer',directory:developer},
+      {stage:'Verifying',sequence:3,revision:0,invocation:'verifier',directory:verifier},
+      {stage:'Verified',sequence:4,revision:0,invocation:'verifier',directory:verifier});
+    const active=goalView(await data.goalFacts(store,intake,'testbed')).outcomes[0]!;
+    assert.equal(active.codebaseMemoryUsageByRole?.verifier?.graphRestarts,1);
+    writeFileSync(join(verifier,'result.json'),JSON.stringify({id:'verifier',exitCode:0,codebaseMemoryRole:'verifier',codebaseMemoryUsage:verifierUsage}));
+    const goal=goalView(await data.goalFacts(store,intake,'testbed'));
+    const ticket=goal.outcomes[0]!;
+    assert.deepEqual(ticket.codebaseMemoryUsage,{graphCalls:5,shellReads:20,nativeReads:1,graphToShellRatio:0.25,
+      graphCompleted:4,graphFailed:1,graphRestarts:2,shellFallbackReads:6});
+    assert.deepEqual(ticket.codebaseMemoryUsageByRole,{developer:developerUsage,verifier:verifierUsage});
+    assert.deepEqual(goal.codebaseMemoryUsage,ticket.codebaseMemoryUsage);
+    assert.deepEqual(goal.codebaseMemoryUsageByRole,ticket.codebaseMemoryUsageByRole);
   } finally {store.close();rmSync(state,{recursive:true,force:true});}
 });
 

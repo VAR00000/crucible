@@ -222,8 +222,9 @@ test('the explicit launcher bypasses an unrelated listener claiming this state a
 });
 
 test('the worker health check replaces a failed recorded dashboard on its original port',async()=>{
-  const state = join(directory,'supervision-state'), credentials = dashboardCredentials(state,app);
+  const state = join(directory,'supervision-state');
   mkdirSync(state);
+  const credentials = dashboardCredentials(state,app);
   const store = new DatabaseSync(join(state,'factory.sqlite'));store.close();
   const record = join(credentials,'server.json');
   const identity = codeIdentity();

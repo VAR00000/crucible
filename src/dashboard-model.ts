@@ -2,7 +2,7 @@
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
 import type {Invariant} from './invariant-verdict.ts';
-import type {CodebaseMemoryUsage} from './codebase-memory-hooks.ts';
+import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import type {OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
 
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean}
@@ -10,6 +10,7 @@ export interface TicketLink {label:string; url:string; title:string; closed?:boo
 export interface TimedEvent {
   stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; resumeAt?:string;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
+  codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
   /** The Verifier's verdict, on a verdict event. */
   verdict?:Verdict;
   check?:{phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer'};
@@ -112,6 +113,8 @@ export interface GoalFacts {
   /** The parent ticket the request resolves, from its brief. */
   parent?:TicketLink;
   aggregateReview?:{directory:string; at:string; end?:string; pass?:boolean; summary?:string; sendsBack?:string; tail?:Tail};
+  aggregatePassed?:boolean;
+  historyMissing?:boolean;
 }
 export type StepState = 'done'|'current'|'failed'|'waiting'|'todo';
 export interface StepView {name:string; state:StepState; at?:string; end?:string; note?:string;
@@ -135,6 +138,7 @@ export interface OutcomeView {
   checked?:true;
   key:string; title:string; ticket?:TicketLink; state:OutcomeState; step:string; since?:string; rounds:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
+  codebaseMemoryUsageByRole?:Record<string,CodebaseMemoryUsage>;
   pipeline:StepView[]; repairs:Repair[]; findings?:string[]; reason?:string; next?:string;
   repairKinds?:RepairKinds;
   /** What the owner is asked for while the ticket waits in its goal. */
@@ -185,10 +189,16 @@ export interface OutcomeView {
   phase?:OutcomePhase;
 }
 export type GoalState = 'planning'|'question'|'running'|'waiting'|'blocked'|'delivered'|'finished'|'stopped'|'unknown';
+export type GoalResult = 'delivered'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
 export interface GoalView {
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
+  codebaseMemoryUsage?:CodebaseMemoryUsage;
+  codebaseMemoryUsageByRole?:Record<string,CodebaseMemoryUsage>;
   reason?:string; next?:string; question?:string; startedAt?:string; endedAt?:string; temporal?:string;
+  /** The run's result, even if Needs you displays its open planning question. */
+  result?:GoalResult;
+  historyMissing?:boolean;
   openPlanningQuestion?:string;
   active:boolean; needsYou:boolean; tail?:Tail; stale?:boolean;
   /** The outcome key a Re-check action addresses. */
@@ -243,7 +253,8 @@ export interface Need {
   /** Primary first; empty when nothing on the dashboard can help (a provider limit resumes by itself). */
   suggestions:Suggestion[];
 }
-export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unknown'; source?:string; longPathWarning?:string}
+export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unknown'; source?:string; longPathWarning?:string; watcherWarning?:string;
+  workerRecovery?:string; lastWorkerExit?:string; workerLogWarning?:string}
 export interface DashboardView {
   at:string; state:string; build:string; temporalUi:string; banners:string[];
   running:GoalView[]; needsYou:GoalView[]; drafts:GoalView[]; recent:GoalView[]; history:GoalView[];
@@ -567,6 +578,12 @@ function reviewRounds(steps:StepView[]):ReviewRound[] {
 }
 const plural = (count:number,word:string) => count+' '+word+(count===1?'':'s');
 
+function memoryByRole(records:(readonly [string,CodebaseMemoryUsage])[]):Record<string,CodebaseMemoryUsage>|undefined {
+  const grouped = Map.groupBy(records,([role])=>role);
+  if(grouped.size)return Object.fromEntries([...grouped].map(([role,entries])=>
+    [role,sumCodebaseMemoryUsage(entries.map(([,usage])=>usage))!]));
+}
+
 export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'target'|'pausedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'>>,
   titles:Map<string,string>, settled:Set<string>):OutcomeView {
   const contention = [...new Map(facts.events.flatMap(event=>event.stage==='CheckContention'&&event.detail?
@@ -588,7 +605,13 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const delivered = receipt==='Delivered'||receipt==='Completed';
   const blocked = receipt==='Blocked';
   const running = goal.status==='RUNNING' && !goal.ended;
-  const usage = facts.events.findLast(event=>event.codebaseMemoryUsage)?.codebaseMemoryUsage;
+  const usageEvents = [...new Map(facts.events.filter(event=>event.codebaseMemoryUsage)
+    .map(event=>[event.directory,event])).values()];
+  const usage = sumCodebaseMemoryUsage(usageEvents.map(event=>event.codebaseMemoryUsage!));
+  const usageByRole = memoryByRole(usageEvents.flatMap(event=>{
+    const role=event.codebaseMemoryRole??(/^(developer|verifier)(?:-|$)/.exec(leaf(event.directory))?.[1]);
+    return role?[[role,event.codebaseMemoryUsage!] as const]:[];
+  }));
   const repairCount = Math.max(attempts(all)-1,facts.repairs.length);
   const repairKinds:RepairKinds = {verifier:facts.repairs.filter(repair=>repair.cause==='Verifier').length,
     check:facts.repairs.filter(repair=>repair.cause==='Check').length,merge:facts.repairs.filter(repair=>repair.cause==='Merge').length};
@@ -596,7 +619,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(facts.activity?.length?{activity:facts.activity}:{}),...(facts.decided?.length?{decisions:facts.decided}:{}),...(facts.decided?.some(item=>item.status==='active')?{decided:facts.decided.filter(item=>item.status==='active').at(-1)!}:{}),...(facts.team?.length?{team:facts.team}:{}),
     ...(facts.repairs.length?{repairKinds}:{}),
     commit:facts.commit,temporal:facts.temporal,...(facts.verdict?{verdict:facts.verdict}:{}),
-    ...(usage?{codebaseMemoryUsage:usage}:{})};
+    ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{})};
   const rules:Rule[] = [];
   const pipeline = attemptTimeline(all,facts.repairs,delivered?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules);
   for (const step of related) {
@@ -773,8 +796,12 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       headline:'Not started: waits for '+names.join(' and ')+', which '+(roots.length>1?'are':'is')+' blocked. Nothing is wrong with this ticket.',
       next:'It starts when '+names.join(' and ')+' is run again.'});
   }
+  const usage = sumCodebaseMemoryUsage(outcomes.flatMap(outcome=>outcome.codebaseMemoryUsage?[outcome.codebaseMemoryUsage]:[]));
+  const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
   const base = {id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
+    ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
+    ...(goal.historyMissing?{historyMissing:true}:{}),
     ...(goal.openPlanningQuestion?{openPlanningQuestion:goal.openPlanningQuestion}:{}),
     ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.permission?{permission:goal.permission}:{}),
     ...(goal.workers?.length?{workers:goal.workers}:{}),
@@ -818,9 +845,10 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     at:goal.startedAt,end:goal.closedAt,note:`${delivered} of ${outcomes.length} delivered`};
   const review = goal.outcomes.map(item=>item.finalReview).find(Boolean);
   const live = !review && goal.aggregateReview ? goal.aggregateReview : undefined;
+  const aggregateRejected = goal.status==='COMPLETED'&&(goal.aggregatePassed??goal.aggregateReview?.pass)===false;
   const reviewStep:StepView[] = single ? [] : [{name:'Final review',id:'final-review',
-    state:review?.verdict ? (review.verdict.pass?'done':'failed') : review ? 'current' : live ? (!live.end?'current':live.pass?'done':'failed') : summaryStep.state==='done' ? 'done' : 'todo',
-    at:review?.at??live?.at,end:review?.end??live?.end,note:review?.verdict ? (review.verdict.pass?'whole goal passed':'whole goal rejected')
+    state:aggregateRejected?'failed':review?.verdict ? (review.verdict.pass?'done':'failed') : review ? 'current' : live ? (!live.end?'current':live.pass?'done':'failed') : summaryStep.state==='done' ? 'done' : 'todo',
+    at:review?.at??live?.at,end:review?.end??live?.end??(aggregateRejected?goal.closedAt:undefined),note:aggregateRejected?'whole goal rejected':review?.verdict ? (review.verdict.pass?'whole goal passed':'whole goal rejected')
       : live ? (!live.end?'the Verifier reviews all tickets together':live.pass?'whole goal passed':'whole goal rejected') : 'whole goal, after the last ticket',
     ...(review?.verdict?{verdict:review.verdict}:{})}];
   const finalReview = !single && goal.aggregateReview ? {state:!goal.aggregateReview.end?'running' as const:goal.aggregateReview.pass?'passed' as const:'rejected' as const,at:goal.aggregateReview.at,
@@ -863,17 +891,24 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       const held = outcomes.filter(outcome=>outcome.state==='held').map(item=>item.ticket?.label??item.title);
       const line = single ? first.headline : 'Blocked at '+at+(blocked.length===1&&first.cause?' ('+first.cause+')':'')+'.'+
         (held.length?' '+held.join(' and ')+' did not start.':'');
-      return {...base,state:'blocked',step:single?'Blocked':'Blocked at '+at,since:ended,endedAt:ended,rounds,pipeline,
+      return {...base,state:'blocked',result:'blocked',step:single?'Blocked':'Blocked at '+at,since:ended,endedAt:ended,rounds,pipeline,
         active:false,needsYou:fresh,reason:single?first.reason:line,next:goal.superseded?'A later run took over this ticket.':first.next,headline:line,
         actions:fresh?[...(goal.tickets.length?['retry' as const]:[]),'dismiss']:[]};
     }
+    if (aggregateRejected) {
+      const fresh = !goal.superseded && !goal.dismissed && (!valid(ended) || now-Date.parse(ended)<BLOCKED_WINDOW);
+      return {...base,state:'blocked',result:'blocked',step:'Final review blocked',since:ended,endedAt:ended,rounds,pipeline,
+        active:false,needsYou:fresh,reason:'The whole-goal review did not pass.',headline:'The whole-goal review did not pass.',actions:fresh?['dismiss']:[]};
+    }
     const report = outcomes.length && outcomes.every(outcome=>outcome.step==='Report ready');
-    return {...base,state:'delivered',step:report?'Report ready':'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[],
+    return {...base,state:'delivered',result:'delivered',step:report?'Report ready':'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[],
       ...(single?.headline?{headline:single.headline}:outcomes.length>1?{headline:(report?'Report ready':'Delivered')+': all '+outcomes.length+' tickets'+(rounds?' after '+plural(rounds,'repair round'):'')+'.'}:{})};
   }
   if (goal.status) {
-    const words:Record<string,string> = {CANCELLED:'Cancelled',TERMINATED:'Terminated',FAILED:'Run failed',TIMED_OUT:'Run timed out'};
-    return {...base,state:'stopped',step:words[goal.status]??goal.status,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[]};
+    const stopped:Record<string,[GoalResult,string]> = {CANCELLED:['cancelled','Cancelled'],TERMINATED:['terminated','Terminated'],
+      FAILED:['failed','Run failed'],TIMED_OUT:['timed-out','Run timed out']};
+    const [result,step]=stopped[goal.status]??[undefined,goal.status];
+    return {...base,state:'stopped',result,step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[]};
   }
   return {...base,state:'unknown',step:goal.unavailable?'Status unavailable':'Starting',rounds,pipeline,active:false,needsYou:false,actions:[]};
 }
@@ -1032,12 +1067,18 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   projects:DashboardView['projects']}):DashboardView {
   const goals = all.filter(goal=>!goal.hidden);
   const banners:string[] = [];
-  const activity = goals.some(goal=>goal.active);
+  const activity = all.some(goal=>goal.active);
   if (context.health.source) banners.push(context.health.source);
   if (context.health.longPathWarning) banners.push(context.health.longPathWarning);
+  if (context.health.watcherWarning) banners.push(context.health.watcherWarning);
   if (context.health.temporal==='down') banners.push('Temporal is not reachable at 127.0.0.1:7233; progress shown is the last confirmed state. Start the Temporal compose stack.');
-  if (context.health.worker==='down' && activity && context.health.temporal!=='down')
-    banners.push('No Factory worker is running for this state, so running goals cannot advance. Any factory command (chat, intake, submit) starts it.');
+  const {worker,workerRecovery,lastWorkerExit} = context.health;
+  if (worker==='down' && (activity||workerRecovery)) {
+    const advice=workerRecovery??`To start it, run crucible run --intake ${all.find(goal=>goal.active)?.id??'<id>'} --state "${context.state}".`;
+    const explanation=lastWorkerExit && !advice.includes(lastWorkerExit) ? ' '+lastWorkerExit : '';
+    banners.push('No Factory worker is running for this state. '+advice+explanation);
+  }
+  if (context.health.workerLogWarning) banners.push(context.health.workerLogWarning);
   const newest = (a:GoalView,b:GoalView) => (Date.parse(b.endedAt??b.since??b.startedAt??'')||0)-(Date.parse(a.endedAt??a.since??a.startedAt??'')||0);
   // Runs of the same ticket(s) in a project: each knows its run number and the run it repeats.
   const byStart = [...goals].sort((a,b)=>(Date.parse(a.startedAt??'')||0)-(Date.parse(b.startedAt??'')||0));

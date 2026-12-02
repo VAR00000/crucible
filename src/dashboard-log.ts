@@ -9,7 +9,11 @@ export function errorStack(error:unknown):string {
 
 /** Keep one previous log alongside the current one. Logging failures must never stop the dashboard. */
 export function dashboardLogger(state:string,maxBytes=256*1024) {
-  const directory = join(state,'dashboard'), file = join(directory,'dashboard.log');
+  return jsonLineLogger(join(state,'dashboard'),'dashboard',maxBytes);
+}
+
+export function jsonLineLogger(directory:string,name:string,maxBytes=256*1024) {
+  const file = join(directory,name+'.log');
   return (event:string,fields:Record<string,string|number|boolean|null|undefined>={}) => {
     try {
       const at = new Date().toISOString();
@@ -24,8 +28,10 @@ export function dashboardLogger(state:string,maxBytes=256*1024) {
       const size = statSync(file,{throwIfNoEntry:false})?.size??0;
       if (size && size+line.length>maxBytes) renameSync(file,file+'.1');
       appendFileSync(file,line,{mode:0o600});
+      return true;
     } catch (error) {
-      console.error('Factory dashboard could not log '+event,error);
+      console.error('Factory '+name+' could not log '+event,error);
+      return false;
     }
   };
 }

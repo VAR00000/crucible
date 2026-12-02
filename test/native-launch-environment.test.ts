@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {cpSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,symlinkSync} from 'node:fs';
+import {cpSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,realpathSync,rmSync,symlinkSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -12,6 +13,7 @@ import {HerdrAdapter} from '../src/herdr.ts';
 import {GitDelivery} from '../src/git.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
+import {stateTaskQueue} from '../src/worker-queue.ts';
 import {nativeLaunchEnvironment,nativeLaunchFingerprint,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {rememberState} from '../src/startup.ts';
 import {claimTestRunner} from './runner-fixture.ts';
@@ -336,15 +338,23 @@ ${(await hc('read','--json',viewer)).text}`);});
 // fenced so the next start uses the human's own environment (no retained run is bound to it here).
 test('interactive startup fences a Temporal Worker that runs with another native environment',async t=>{
  const f=fixture(),store=new FactoryStore(join(f.root,'factory.sqlite')),worker=join(f.root,'worker.mjs');
- t.after(()=>{store.close();cleanupDirectory(f.root);});
+ const taskQueue=stateTaskQueue(store.filename);
  writeFileSync(worker,`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
- const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});store.claimRunner({address:'fixture',namespace:'default',taskQueue:'fixture'});
+ const store=new FactoryStore(${JSON.stringify(store.filename)});store.claimRunner({address:'fixture',namespace:'default',taskQueue:${JSON.stringify(taskQueue)}},
+ ${JSON.stringify(realpathSync.native(fileURLToPath(new URL('../',import.meta.url))).toLowerCase())});
  setInterval(()=>{},1000);`);
  const other={...f.environment,COPILOT_HOME:join(f.root,'other-home')};
  const child=spawn(process.execPath,[writeNativeLaunch(join(f.root,'runner-'+randomUUID()+'.mjs'),worker,[],other)],{windowsHide:true,stdio:'ignore'});
- const exited=new Promise(done=>child.once('exit',done));
- t.after(()=>{if(child.exitCode===null)child.kill();});
- await until(()=>store.runnerIsAlive());
+ let closed=false,spawnError:Error|undefined;
+ child.once('close',()=>{closed=true;});
+ child.once('error',error=>{spawnError=error;});
+ t.after(async()=>{
+  try{
+   if(child.exitCode===null&&child.signalCode===null&&child.pid)child.kill();
+   await until(()=>closed);
+  }finally{store.close();cleanupDirectory(f.root);}
+ });
+ await until(()=>{if(spawnError||closed)throw spawnError??Error('Worker fixture exited before claiming the state');return store.runnerIsAlive();});
  assert.equal(store.runnerOwner()!.nativeEnvironment,nativeLaunchFingerprint(other));
  const {replaceStaleTemporalWorker}=await import(new URL('../experiments/temporal/worker-startup.mjs',import.meta.url).href) as
   {replaceStaleTemporalWorker(store:FactoryStore,state:string):Promise<boolean>};
@@ -352,7 +362,7 @@ test('interactive startup fences a Temporal Worker that runs with another native
  t.after(()=>restoreTemporalNativeEnvironment(previous));
  restoreTemporalNativeEnvironment({...temporalNativeEnvironment(f.environment)});
  assert.equal(await replaceStaleTemporalWorker(store,f.root),true);
- await exited;
+ await until(()=>closed);
  assert.equal(store.runnerIsAlive(),false);
  restoreTemporalNativeEnvironment({...temporalNativeEnvironment(other)});
  assert.equal(await replaceStaleTemporalWorker(store,f.root),false,'Nothing is left to hand over');

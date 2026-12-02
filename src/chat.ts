@@ -1,6 +1,7 @@
 import { ensureTemporalRoute } from './temporal-route.ts';
 import {delegateSelectedTemporalIntake,processTemporalConsoleTurn} from './temporal-delegation.ts';
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {randomUUID} from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
@@ -10,37 +11,45 @@ import {RUNNER_PROTOCOL,type FactoryStore,type Intake} from './store.ts';
 import type { Project } from './project.ts';
 import {writeNativeLaunch,nativeLaunchFingerprint} from './native-launch-environment.ts';
 import {herdrApp} from './herdr-view.ts';
+import {canonicalPath,samePath} from './path-identity.ts';
 
 const execute = promisify(execFile);
-interface CoreTerminal {address:string;pid?:number;state:string;exit_code?:number;labels?:Record<string,string>}
+interface CoreTerminal {address:string;pid?:number;state:string;exit_code?:number;signal?:string;labels?:Record<string,string>}
 
-export function assertRunnerNativeEnvironment(store:FactoryStore):void{
+export function assertRunnerNativeEnvironment(store:FactoryStore,environment=process.env):void{
  if(!store.runnerIsAlive())return;
  const owner=store.runnerOwner()!;
- if((owner.protocol??0)>=RUNNER_PROTOCOL&&owner.nativeEnvironment!==nativeLaunchFingerprint())
+ if((owner.protocol??0)>=RUNNER_PROTOCOL&&owner.nativeEnvironment!==nativeLaunchFingerprint(environment))
   throw Error('The running factory uses a different native launch environment; preserve its work and restart with matching native settings');
 }
 
-function factoryCore():string {
-  return process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+function factoryCore(environment=process.env):string {
+  return environment.HERDR_CORE_PATH??join(environment.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+}
+
+export function workerPaneName(state:string):string {
+  const prefix='factory-worker-';
+  return prefix+createHash('sha256').update(canonicalPath(state)).digest('hex').slice(0,32-prefix.length);
 }
 
 export async function launchFactoryProcess(state:string,entry:string,args:string[],
-  foreground?:{name:string;context:string;cwd:string;environment:NodeJS.ProcessEnv}):Promise<string> {
-  const core=factoryCore();
+  foreground?:{name:string;context:string;cwd:string;environment:NodeJS.ProcessEnv},environment=process.env):Promise<string> {
+  const core=factoryCore(environment);
   const prefix=foreground?'foreground':'runner';
-  const launcher=writeNativeLaunch(join(state,prefix+'-'+randomUUID()+'.mjs'),entry,args,foreground?.environment);
-  const labels=foreground?['--name',foreground.name,'--label','factory-foreground='+foreground.name,
-    '--label','factory-foreground-context='+foreground.context]:[];
+  const launcher=writeNativeLaunch(join(state,prefix+'-'+randomUUID()+'.mjs'),entry,args,foreground?.environment??environment);
+  const name=foreground?.name??workerPaneName(state);
+  const workerEntry=canonicalPath(entry);
+  const labels=foreground?['--label','factory-foreground='+foreground.name,'--label','factory-foreground-context='+foreground.context]
+    :['--label','factory-worker-entry='+workerEntry];
   let stdout:string;
   try{
     ({stdout}=await execute(core,['run','--json','--bg','--no-parent','--cwd',foreground?.cwd??state,
-      '--label',`factory-state=${state}`,...labels,process.execPath,launcher],{windowsHide:true,timeout:15000}));
+      '--name',name,'--label',`factory-state=${state}`,...labels,process.execPath,launcher],{env:environment,windowsHide:true,timeout:15000}));
   }catch(error){
     // Core admits only one live terminal under this name. Join the winner after binding its labels.
-    if(!foreground)throw error;
-    const detail=await readCoreTerminal(foreground.name).catch(()=>undefined);
-    if(detail?.state!=='live'||detail.labels?.['factory-state']!==state||detail.labels?.['factory-foreground']!==foreground.name)throw error;
+    const detail=await readCoreTerminal(name,environment).catch(()=>undefined);
+    const expected=foreground?detail?.labels?.['factory-foreground']===name:detail?.labels?.['factory-worker-entry']===workerEntry;
+    if(detail?.state!=='live'||detail.labels?.['factory-state']!==state||!expected)throw error;
     return detail.address;
   }
   const terminal=JSON.parse(stdout).address;
@@ -48,8 +57,8 @@ export async function launchFactoryProcess(state:string,entry:string,args:string
   return terminal;
 }
 
-async function readCoreTerminal(terminal:string):Promise<CoreTerminal>{
-  return JSON.parse((await execute(factoryCore(),['get','--json',terminal],{windowsHide:true,timeout:15000})).stdout);
+async function readCoreTerminal(terminal:string,environment=process.env):Promise<CoreTerminal>{
+  return JSON.parse((await execute(factoryCore(environment),['get','--json',terminal],{env:environment,windowsHide:true,timeout:15000})).stdout);
 }
 
 export async function liveCoreTerminal(terminal:string){
@@ -87,9 +96,10 @@ export async function readFactoryTerminalOutput(terminal:string):Promise<string>
   return JSON.parse((await execute(factoryCore(),['read','--json','--lines','12',terminal],{windowsHide:true,timeout:15000})).stdout).text;
 }
 
-export async function inspectFactoryTerminal(state:string,terminal:string){
-  const detail=await readCoreTerminal(terminal);
-  if(detail.labels?.['factory-state']!==state)throw Error('Factory startup terminal ownership changed');
+export async function inspectFactoryTerminal(state:string,terminal:string,environment=process.env){
+  const detail=await readCoreTerminal(terminal,environment);
+  const owner=detail.labels?.['factory-state'];
+  if(!owner||!samePath(owner,state))throw Error('Factory startup terminal ownership changed');
   return detail;
 }
 

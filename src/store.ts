@@ -295,11 +295,18 @@ export interface TemporalWorkerBinding {
   identity: string;
 }
 
+export interface RunnerOwner {
+  pid:number; identity:string; protocol?:number; nativeEnvironment?:string; temporal?:TemporalWorkerBinding;
+  installation?:string; state?:string; terminal?:string; launchEnvironment?:Record<string,string|null>; stopped?:boolean;
+}
+
 export class FactoryStore {
   private readonly database: DatabaseSync;
   private readonly repositories: RepositoryOwnership;
+  readonly filename: string;
 
   constructor(filename: string, {readOnly=false} = {}) {
+    this.filename = filename;
     this.database = new DatabaseSync(filename,{readOnly});
     this.repositories = new RepositoryOwnership(filename);
     if(readOnly)return;
@@ -328,16 +335,17 @@ export class FactoryStore {
     }
   }
 
-  claimRunner(temporal?: TemporalWorkerBinding, installation?: string): () => void {
+  claimRunner(temporal?: TemporalWorkerBinding, installation?: string,
+    lifecycle?: Pick<RunnerOwner,'state'|'terminal'|'launchEnvironment'>): () => void {
     const owner = { pid: process.pid, identity: processIdentity(process.pid), token: randomUUID(),
       protocol: temporal ? TEMPORAL_WORKER_PROTOCOL : RUNNER_PROTOCOL, nativeEnvironment:nativeLaunchFingerprint(),
-      ...(temporal ? { temporal } : {}), ...(installation ? { installation } : {}) };
+      ...(temporal ? { temporal } : {}), ...(installation ? { installation } : {}), ...lifecycle };
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const row = this.database.prepare('SELECT owner FROM runner_lock WHERE id = 1').get();
       if (row) {
         const previous = JSON.parse(String(row.owner));
-        if (processIdentity(previous.pid) === previous.identity) throw new Error('A factory runner is already running');
+        if (!previous.stopped && processIdentity(previous.pid) === previous.identity) throw new Error('A factory runner is already running');
       }
       this.database.prepare('INSERT OR REPLACE INTO runner_lock VALUES (1, ?)').run(JSON.stringify(owner));
       this.database.exec('COMMIT');
@@ -346,7 +354,9 @@ export class FactoryStore {
       throw error;
     }
     return () => {
-      this.database.prepare('DELETE FROM runner_lock WHERE id = 1 AND owner = ?').run(JSON.stringify(owner));
+      if (lifecycle) this.database.prepare('UPDATE runner_lock SET owner = ? WHERE id = 1 AND owner = ?')
+        .run(JSON.stringify({...owner,stopped:true}),JSON.stringify(owner));
+      else this.database.prepare('DELETE FROM runner_lock WHERE id = 1 AND owner = ?').run(JSON.stringify(owner));
     };
   }
 
@@ -354,10 +364,10 @@ export class FactoryStore {
     const row = this.database.prepare('SELECT owner FROM runner_lock WHERE id = 1').get();
     if (!row) return false;
     const owner = JSON.parse(String(row.owner));
-    return processIdentity(owner.pid) === owner.identity;
+    return !owner.stopped && processIdentity(owner.pid) === owner.identity;
   }
 
-  runnerOwner(): { pid: number; identity: string; protocol?: number;nativeEnvironment?:string;temporal?:TemporalWorkerBinding;installation?:string } | undefined {
+  runnerOwner(): RunnerOwner | undefined {
     const row=this.database.prepare('SELECT owner FROM runner_lock WHERE id=1').get();
     return row?JSON.parse(String(row.owner)):undefined;
   }
