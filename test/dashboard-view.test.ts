@@ -1,12 +1,265 @@
 import assert from 'node:assert/strict';
+import {readdirSync,readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {ago,clock,duration,figure,filtered,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,status,stepDuration,stepIcon,summary,ticketRuns,wrapLayers} from '../tools/dashboard/view.js';
-import type {GoalView,OutcomeView} from '../src/dashboard-model.ts';
+import {ago,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketRuns,wrapLayers} from '../tools/dashboard/view.js';
+import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
+import {fixtureStates} from './dashboard-fixtures.ts';
+import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
 
 const now = Date.parse('2026-11-27T14:00:00Z');
 const before = (minutes:number) => new Date(now-minutes*60_000).toISOString();
 const goal = (id:string,project:string,extra:Partial<GoalView>={}):GoalView => ({id,project,projectName:project.toUpperCase(),title:id,tickets:[],
   state:'delivered',step:'Delivered',rounds:0,pipeline:[],outcomes:[],active:false,needsYou:false,actions:[],endedAt:before(30),...extra});
+
+test('a removed ticket keeps suggestions that can still act on the goal',()=>{
+  const actions = ['reply','approve','decline','dismiss','open'] as const;
+  const suggestions = [...actions,'recheck','pause'].map(action=>({action,label:action}));
+  const entry = {actions:[...actions,'recheck','pause'],needs:[{kind:'question',outcome:'gone',suggestions}]} as unknown as GoalView;
+  assert.deepEqual(ownerCases(entry)[0]?.controls.map(control=>control.action),actions);
+});
+
+test('incomplete needs keep available questions and never require a primary need',()=>{
+  const entry = {needs:[{kind:'question',question:'Which format?'}]} as unknown as GoalView;
+  assert.deepEqual(ownerCases(entry).map(card=>[card.question,card.reply]),[['Which format?',true]]);
+  assert.doesNotThrow(()=>ownerCases({outcomes:[{need:{kind:'blocked'}}]} as unknown as GoalView));
+});
+
+test('a question can arrive in the need, goal, ticket ask or rule summary',()=>{
+  const question = 'Which format?';
+  const base = {id:'g',actions:['reply'],needsYou:true};
+  const raw = {kind:'question',suggestions:[]};
+  for (const entry of [
+    {...base,needs:[{...raw,question}]},
+    {...base,needs:[{...raw,summary:question}]},
+    {...base,needs:[raw],openPlanningQuestion:question},
+    {...base,needs:[raw],question},
+    {...base,needs:[{...raw,ruleCard:{summary:[question]}}]},
+    {...base,needs:[{...raw,outcome:'a'}],outcomes:[{key:'a',ask:{question}}]},
+    {...base,needs:[{...raw,outcome:'a'}],outcomes:[{key:'a',ask:{ruleCard:{summary:[question]}}}]},
+  ]) {
+    const card = ownerCases(entry as unknown as GoalView)[0]!;
+    assert.deepEqual([card.question,card.reply],[question,true]);
+  }
+  const rule = ownerCases({...base,needs:[{...raw,summary:question,ruleCard:{summary:['A proposed rule.']}}]} as unknown as GoalView)[0]!;
+  assert.equal(rule.showQuestion,true,'the rule summary does not contain the question');
+});
+
+test('dashboard renderers use view rules for tracker labels, needs and step text',()=>{
+  const directory = new URL('../tools/dashboard/',import.meta.url);
+  const rawModelField = /(?:\?\.|(?<!\.)\.)\s*(?:step|needs?|needsYou)\b/;
+  const rawTrackerLabel = /\b(?:ticket|tickets\s*\[[^\]]+\])\s*\??\.\s*label\b/;
+  const violations = readdirSync(directory,{encoding:'utf8',recursive:true}).filter(file=>/\.(?:[cm]?js|ts|html)$/.test(file)&&file!=='view.js'&&file!=='view.d.ts')
+    .flatMap(file=>readFileSync(new URL(file.replaceAll('\\','/'),directory),'utf8').split('\n').flatMap((line,index)=>
+      rawModelField.test(line)||rawTrackerLabel.test(line)
+        ? [`${file}:${index+1} ${line.trim()}`] : []));
+  assert.deepEqual(violations,[]);
+});
+
+const kindFacts = {
+  question:{},
+  're-check':{needs:{kind:'recheck',reason:'The full check failed.'}},
+  approval:{},
+  'owner-decision':{needs:{kind:'decision',reason:'Review the recorded finding.'}},
+  're-planning':{needs:{kind:'replan',reason:'Re-plan this ticket.'}},
+  'blocked-after-repairs':{receipt:{status:'Blocked'},repairs:[{round:1,cause:'Check',findings:['A check failed.']}]},
+  blocked:{receipt:{status:'Blocked'}},
+  'external-wait':{needs:null,events:[{stage:'NeedsOwner',directory:'a/developer',at:before(2)}]},
+} satisfies Record<NeedKind,Partial<OutcomeFacts>>;
+const needKinds = Object.keys(kindFacts) as NeedKind[];
+const context = {at:before(0),state:'fixture',build:'test',temporalUi:'',health:{temporal:'up',worker:'up'},projects:[]} as const;
+
+function matrixSnapshot(kind:NeedKind,labelled:boolean,company:'alone'|'sibling'|'same ticket',answered:boolean,firstAnswered=answered) {
+  const outcome = (key:string,label?:string):OutcomeFacts => ({key,title:'Ticket '+key,dependencies:[],repairs:[],
+    ...(label?{ticket:{label,title:'Tracker title '+key,url:'https://example.test/'+key}}:{}),
+    events:[{stage:'Working',directory:key+'/developer',at:before(5)}]});
+  const approval = (key:string,answer:boolean):Approval => ({invocation:key,thread:'thread',requestId:1,
+    method:'item/commandExecution/requestApproval',role:'Developer',answered:answer?'accept':undefined});
+  const first:OutcomeFacts = {...outcome('a',labelled?'#12':undefined),...kindFacts[kind],
+    ...(kind==='approval'?{approval:approval('a',firstAnswered)}:{})};
+  if (kind==='question'&&company==='same ticket') Object.assign(first,kindFacts['re-check']);
+  const outcomes = company==='sibling'?[first,{...outcome('b','#42'),approval:approval('b',answered)}]:[first];
+  const facts:GoalFacts = {id:'g',project:'a',projectName:'A',title:'Original request',target:'main',pending:false,noWork:false,
+    turns:[],tickets:outcomes.flatMap(item=>item.ticket?[item.ticket]:[]),admitted:true,status:'RUNNING',outcomes,
+    openPlanningQuestion:kind==='question'||company==='same ticket'?'Which format?':undefined};
+  return dashboardView([goalView(facts,now)],{...context,projects:[]});
+}
+
+test('Needs you contract covers all 192 combinations from goal facts',async t=>{
+  for (const kind of needKinds) for (const labelled of [false,true]) {
+    for (const company of ['alone','sibling','same ticket'] as const) {
+      for (const removed of [false,true]) for (const answered of [false,true]) {
+        await t.test(JSON.stringify({kind,labelled,company,removed,answered}),()=>{
+          const {running:[snapshot]} = matrixSnapshot(kind,labelled,company,answered);
+          assert.ok(snapshot?.needs);
+          assert.ok(snapshot.needs.some(need=>need.kind===kind));
+          assert.equal(snapshot.needs.length,company==='alone'?1:2);
+          // Simulate a ticket leaving the plan after its need was recorded.
+          const entry = removed?{...snapshot,outcomes:snapshot.outcomes.filter(item=>item.key!=='a')}:snapshot;
+          const cards = ownerCases(entry);
+          assert.equal(cards.length,snapshot.needs.length);
+          for (const [index,need] of snapshot.needs.entries()) {
+            const card = cards[index]!;
+            const missing = removed&&need.outcome==='a';
+            const label = missing||!need.outcome?'Original request':need.outcome==='b'?'#42':labelled?'#12':'Ticket a';
+            const attention = need.kind!=='external-wait';
+            assert.equal(need.attention,attention);
+            assert.equal(card.attention,attention);
+            assert.equal(card.key,JSON.stringify(['g',need.outcome??'goal',need.id??need.kind]));
+            assert.equal(card.label,label);
+            assert.equal(card.notice,missing?'This ticket is no longer in the plan':undefined);
+            if (attention) assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
+              need.answered?['Waiting','Waiting','Waiting']:['Needs you','Needs you','Waiting for you']);
+            else {
+              assert.doesNotMatch([card.rowStatus,card.chipStatus,card.stepStatus].join(' '),/Needs you|Waiting for you/);
+              assert.equal(card.stepStatus,card.outcome?.step??entry.step);
+            }
+            const goalActions = ['reply','approve','decline','dismiss','open','answer','review'];
+            assert.deepEqual(card.controls,missing?need.suggestions.filter(item=>goalActions.includes(item.action)):need.suggestions);
+            assert.equal(card.reply,need.kind==='question');
+            assert.equal(card.question,need.question);
+          }
+        });
+      }
+    }
+  }
+});
+
+test('the first need stays unanswered when the second need is answered',()=>{
+  const entry = matrixSnapshot('approval',true,'sibling',false).running[0]!;
+  // Rebuild through the model with the second approval already answered.
+  const snapshot = matrixSnapshot('approval',true,'sibling',true,false).running[0]!;
+  assert.deepEqual(ownerCases(entry).map(card=>card.rowStatus),['Needs you','Needs you']);
+  assert.deepEqual(ownerCases(snapshot).map(card=>[card.ticketKey,card.rowStatus]),[['a','Needs you'],['b','Waiting']]);
+});
+
+test('view rules tolerate 400 random field deletions from real snapshots',()=>{
+  const snapshots = Object.values(fixtureStates(now));
+  let seed = 193;
+  const randomIndex = (length:number) => {
+    seed = (Math.imul(seed,1664525)+1013904223)>>>0;
+    return Math.floor(seed/2**32*length);
+  };
+  for (let index=0;index<400;index++) {
+    const snapshot = structuredClone(snapshots[randomIndex(snapshots.length)]!);
+    const fields:[object,string][] = [];
+    function collect(value:unknown) {
+      if (!value||typeof value!=='object') return;
+      for (const [key,child] of Object.entries(value)) {
+        if (!Array.isArray(value)) fields.push([value,key]);
+        collect(child);
+      }
+    }
+    collect(snapshot);
+    for (let count=1+randomIndex(25);count>0&&fields.length;count--) {
+      const [[parent,key]] = fields.splice(randomIndex(fields.length),1) as [[object,string]];
+      Reflect.deleteProperty(parent,key);
+    }
+    assert.doesNotThrow(()=>{
+      filtered(snapshot,'');
+      summary(snapshot,'',now);
+      projectBlocks(snapshot,now);
+      for (const entry of [...snapshot.running??[],...snapshot.needsYou??[],...snapshot.history??[],...snapshot.drafts??[]]) {
+        const cards = ownerCases(entry);
+        figure(entry,now);
+        liveRows(entry);
+        const runs = ticketRuns(snapshot,entry);
+        graphLayers(entry.outcomes??[]);
+        for (const outcome of entry.outcomes??[]) graphNode(outcome,entry,runs);
+        for (const card of cards) pipelineLanes(card.outcome??entry,card);
+      }
+    },'snapshot '+index);
+  }
+});
+
+test('Needs you goal keys and titleless ticket keys never borrow a tracker label',()=>{
+  const needs:Need[] = [{kind:'question',summary:'Which format?',suggestions:[]},
+    {kind:'blocked',outcome:'ticket-key',summary:'Stopped',suggestions:[]}];
+  const entry = {...goal('g','a',{title:'Request title',tickets:[{label:'#42',title:'Sibling',url:''}],
+    outcomes:[{key:'ticket-key',title:'',state:'blocked',step:'Stopped',repairs:[],rounds:0,pipeline:[]}]}),needs};
+  assert.deepEqual(ownerCases(entry).map(card=>[card.key,card.label]),[
+    [JSON.stringify(['g','goal','question']),'Request title'],[JSON.stringify(['g','ticket-key','blocked']),'ticket-key']
+  ]);
+});
+
+test('pipeline lanes group repairs, keep proposals neutral, and name the current owner step',()=>{
+  const lanes = pipelineLanes({step:'Waiting for your decision',state:'waiting',pipeline:[
+    {name:'Developer',state:'done'}, {name:'Verifier',state:'failed',findings:['Imported passwords get through.']},
+    {name:'Repair 1',state:'done'}, {name:'Checks',state:'failed',note:'Fast check failed'},
+    {name:'Repair 2',state:'done'}, {name:'Orchestrator triage',state:'done',note:'proposed: a rule'},
+    {name:'Ruling review',state:'done'}, {name:'Waited for you',state:'waiting',owner:true}, {name:'Merged',state:'todo'}
+  ]});
+  assert.deepEqual(lanes.map(lane=>lane.label),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+  const steps = lanes.flatMap(lane=>lane.steps);
+  assert.deepEqual(steps.map(step=>step.marker),['passed','failed','passed','failed','passed','neutral','passed','owner','unreached']);
+  assert.equal(steps.find(step=>step.name==='Verifier')?.reason,'Imported passwords get through.');
+  assert.deepEqual(steps.filter(step=>step.current).map(step=>step.name),['Waiting for you']);
+  assert.equal(steps.at(-1)?.connected,false);
+  assert.equal(steps.find(step=>step.name==='Checks')?.connected,true);
+});
+
+test('pipeline lanes preserve step results through pauses and select one current step',()=>{
+  const lanes = pipelineLanes({step:'Paused',state:'waiting',pipeline:[
+    {name:'Developer',state:'waiting'}, {name:'Merged',state:'todo'}
+  ]});
+  const steps = lanes.flatMap(lane=>lane.steps);
+  assert.deepEqual(steps.filter(step=>step.current).map(step=>[step.name,step.marker]),[['Paused','neutral']]);
+  assert.equal(steps.find(step=>step.name==='Developer')?.marker,'neutral');
+});
+
+test('approval chips and current steps use the same answer state',()=>{
+  for (const answered of ['accept','decline',undefined] as const) {
+    const item:OutcomeView = {key:'capture',title:'Capture',state:'waiting',step:'Developer waiting for your approval',rounds:0,repairs:[],
+      approval:{invocation:'worker',thread:'thread',requestId:1,method:'item/commandExecution/requestApproval',role:'Developer',answered},
+      pipeline:[{name:'Waiting for you',state:'waiting',owner:true}]};
+    const request = goal('approval','a',{outcomes:[item],needsYou:true,
+      need:{kind:'approval',outcome:item.key,summary:'Approval requested',suggestions:[]}});
+    const card = ownerCases(request)[0]!;
+    assert.deepEqual([outcomeStatus(item,card).label,...pipelineLanes(item,card).flatMap(lane=>lane.steps)
+      .filter(step=>step.current).map(step=>step.name)],answered?['Waiting','Waiting']:['Needs you','Waiting for you']);
+  }
+});
+
+test('a partial dashboard snapshot keeps the project usable and marks unavailable details',async t=>{
+  const missingSuggestions = {key:'capture',title:'Capture',state:'waiting',step:'Waiting for your decision',rounds:0,repairs:[],
+    pipeline:[{name:'Checks',state:'unrecognized'}],need:{kind:'re-check',outcome:'capture',summary:'Check stopped'}};
+  const unknownKind = {...missingSuggestions,key:'other',need:{kind:'unrecognized',outcome:'other',summary:'Unknown hold',suggestions:[]}};
+  const snapshot = {running:[{...goal('partial','a'),outcomes:undefined},{...goal('split','a'),outcomes:[missingSuggestions,unknownKind]}],
+    needsYou:[],history:[],projects:[{id:'a',name:'A',canStart:true}]} as unknown as Pick<DashboardView,'running'|'needsYou'|'history'|'projects'>;
+  const split = snapshot.running[1]!;
+  await t.test('missing outcomes',()=>{
+    assert.equal(projectTickets(snapshot,'a').tickets.length,2);
+    assert.match(projectBlocks(snapshot,now)[0]!.line,/Details unavailable/);
+  });
+  await t.test('missing suggestions',()=>assert.equal(ownerCases(split)[0]?.content.summary,'Details unavailable'));
+  await t.test('unknown step state',()=>assert.equal(pipelineLanes(split.outcomes[0]!).flatMap(lane=>lane.steps)[0]?.name,'Details unavailable'));
+  await t.test('unknown hold kind',()=>assert.equal(ownerCases(split)[1]?.content.summary,'Details unavailable'));
+});
+
+test('checks resumed after a hold have their own lane in the same round',()=>{
+  for (const [decision,label] of [['Re-check','Re-check'],['Use the proposed rule','After your decision']]) {
+    const lanes = pipelineLanes({step:'Delivered',state:'delivered',pipeline:[
+      {name:'Developer',state:'done'}, {name:'Checks',state:'failed',note:'Check failed'},
+      {name:'Waited for you',state:'done',owner:true,note:'decided: '+decision},
+      {name:'Checks',state:'done'}, {name:'Merged',state:'done'}
+    ]});
+    assert.deepEqual(lanes.map(lane=>[lane.label,lane.steps.map(step=>step.name)]),[
+      ['Round 1 · initial attempt',['Developer','Checks']],['Ruling',['Waited for you']],[label,['Checks','Merged']]
+    ]);
+  }
+});
+
+test('queue filtering and sorting retain project groups and do not mutate rows',()=>{
+  const rows = [
+    {id:'one',project:'a',ticket:'#10',title:'Source checks',status:'Running',role:'Verifier',activity:'Reviewing',updated:before(2)},
+    {id:'two',project:'b',ticket:'#1',title:'Source data',status:'Running',role:'Developer',activity:'Editing',updated:before(1)},
+    {id:'three',project:'a',ticket:'#2',title:'Source import',status:'Running',role:'Developer',activity:'Testing',updated:before(4)},
+    {id:'four',project:'b',ticket:'#9',title:'Reports',status:'Delivered',role:'',activity:'Merged',updated:before(5)}
+  ];
+  assert.deepEqual(queueGroups(rows,['a','b'],{search:' source ',status:'Running',sort:'ticket'}).map(group=>group.rows.map(row=>row.id)),[['three','one'],['two']]);
+  assert.deepEqual(queueGroups(rows,['a','b'],{project:'b',sort:'updated',descending:true}).map(group=>group.rows.map(row=>row.id)),[['two','four']]);
+  assert.deepEqual(queueGroups(rows,['a','b'],{search:'reviewing'}).map(group=>group.rows.map(row=>row.id)),[['one']]);
+  assert.deepEqual(rows.map(row=>row.id),['one','two','three','four']);
+});
 
 test('durations and times read as a person says them',()=>{
   assert.equal(duration(2900),'2 s');
@@ -31,13 +284,14 @@ test('a current step runs until now, a finished step uses its end, a step not st
 });
 
 test('every status has a word and an icon, so it reads without colour',()=>{
-  assert.deepEqual(status(goal('a','p',{state:'running',active:true})),{label:'Running',icon:'●',tone:'live'});
-  assert.deepEqual(status(goal('a','p',{state:'question',needsYou:true,actions:['reply','discard']})).label,'Your reply');
-  assert.deepEqual(status(goal('a','p',{state:'question',actions:['start','reply','discard']})).label,'Plan ready');
-  assert.deepEqual(status(goal('a','p',{state:'question',draft:true})).label,'Draft');
-  assert.deepEqual(status(goal('a','p',{state:'waiting',step:'Waiting for provider limit, resumes ~15:10'})).label,'Provider limit');
-  assert.deepEqual(status(goal('a','p',{state:'blocked',needsYou:true})),{label:'Blocked',icon:'✕',tone:'blocked'});
-  assert.deepEqual(status(goal('a','p',{state:'stopped',step:'Cancelled'})).label,'Cancelled');
+  const {label,icon,tone} = goalStatus(goal('a','p',{state:'running',active:true}));
+  assert.deepEqual({label,icon,tone},{label:'Running',icon:'●',tone:'live'});
+  assert.equal(goalStatus(goal('a','p',{state:'question',needsYou:true,actions:['reply','discard']})).label,'Your reply');
+  assert.equal(goalStatus(goal('a','p',{state:'question',actions:['start','reply','discard']})).label,'Plan ready');
+  assert.equal(goalStatus(goal('a','p',{state:'question',draft:true})).label,'Draft');
+  assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for provider limit, resumes ~15:10'})).label,'Provider limit');
+  assert.equal(goalStatus(goal('a','p',{state:'blocked',needsYou:true})).label,'Blocked');
+  assert.equal(goalStatus(goal('a','p',{state:'stopped',step:'Cancelled'})).label,'Cancelled');
 });
 
 test('Orchestrator text keeps bold runs as data and long text is clamped',()=>{

@@ -42,9 +42,11 @@
     html { background:#f4f5f7; color:#16181d; color-scheme:light dark; }
     @media (prefers-color-scheme:dark) { html:not([data-theme=light]) { background:#0e1015; color:#e8eaef; } }
     html[data-theme=dark] { background:#0e1015; color:#e8eaef; }
+    @media (min-width:1024px) { html { background:#101117 !important; color:#eef0f8 !important; color-scheme:dark; } }
     body { margin:0; }
   </style>
   <link rel="stylesheet" href="/dashboard.css">
+  <link rel="stylesheet" href="/desktop.css" media="(min-width:1024px)">
   <script type="module" src="/dashboard.js"></script>
 </head>
 <body>
@@ -59,7 +61,8 @@
         <details class="help" id="help"><summary>How to read this</summary>
           <div class="help-panel" role="note">
             <p><strong>Now</strong> shows what runs, per project; <strong>Needs you</strong> what waits for you, with the suggested way out first. Tap a line for its detail.</p>
-            <p>Each request goes through a pipeline. Hover a step for what it means; click an underlined step to see what happened there.</p>
+            <p>A green tick marks a passed step, a red cross marks a rejection or failure, and a pulsing blue dot marks a running step. Amber means waiting for you. A grey dot marks a proposal or a step with no recorded result. A hollow circle marks a step still ahead.</p>
+            <p>Grey connectors join reached steps within a round. A label starts each round and marks checks resumed after your decision. The current step carries the ticket's status. Open a rejection to read its evidence.</p>
             <dl>
               <dt>Planning</dt><dd>The Orchestrator (the factory's planning agent) turns your request into tickets. Each of its answers is one turn; open “What was asked and agreed” to read them.</dd>
               <dt>Ticket filed</dt><dd>The ticket in your tracker that this work delivers. A bigger request is split into several tickets that run in dependency order.</dd>
@@ -69,6 +72,9 @@
               <dt>Acceptance</dt><dd>The ticket's criteria: ✓ met, ✕ not met, ○ not judged yet. The ticket in your tracker shows the same ticks.</dd>
               <dt>Temporal run</dt><dd>The raw run history in Temporal, the engine that runs the factory durably.</dd>
             </dl>
+            <div class="desk-help">
+              <p>On desktop, sort by a column heading. Use / to search, J and K to move, Enter to open, and Esc to close. On Projects, drag to pan and use the zoom buttons or Ctrl+wheel.</p>
+            </div>
           </div>
         </details>
         <button type="button" id="signout" class="ghost" hidden>Sign out</button>
@@ -85,6 +91,7 @@
   <div id="banners" class="banners" role="alert"></div>
   <main id="main" tabindex="-1">
     <section id="signedout" class="card signed-out" role="alert" hidden></section>
+    <div id="desktop" hidden><aside class="desk-rail"></aside><div class="desk-content"></div></div>
     <div id="home">
       <section id="panel-now" class="panel" role="tabpanel" aria-labelledby="tab-now" tabindex="0"><div class="project-block skeleton-block" aria-hidden="true"><div class="project-head"><span class="project-mark skeleton"></span><span class="project-text"><span class="skeleton bar name"></span><span class="skeleton bar line"></span></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div></div><div class="project-block skeleton-block" aria-hidden="true"><div class="project-head"><span class="project-mark skeleton"></span><span class="project-text"><span class="skeleton bar name"></span><span class="skeleton bar line"></span></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div></div></section>
       <section id="panel-needs" class="panel" role="tabpanel" aria-labelledby="tab-needs" tabindex="0" hidden><div class="project-block skeleton-block" aria-hidden="true"><div class="project-head"><span class="project-mark skeleton"></span><span class="project-text"><span class="skeleton bar name"></span><span class="skeleton bar line"></span></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div></div></section>

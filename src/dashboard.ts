@@ -24,6 +24,8 @@ const files = new Map<string,[string,string]>([
   ['/boot.js',[join(assets,'boot.js'),'text/javascript; charset=utf-8']],
   ['/view.js',[join(assets,'view.js'),'text/javascript; charset=utf-8']],
   ['/dashboard.css',[join(assets,'dashboard.css'),'text/css; charset=utf-8']],
+  ['/desktop.css',[join(assets,'desktop.css'),'text/css; charset=utf-8']],
+  ['/desktop.js',[join(assets,'desktop.js'),'text/javascript; charset=utf-8']],
   ['/manifest.webmanifest',[join(assets,'manifest.webmanifest'),'application/manifest+json; charset=utf-8']],
   ...['favicon-16.png','favicon-32.png','apple-touch-icon.png','logo-64.png','logo-128.png','icon-192.png','icon-512.png']
     .map(name=>['/'+name,[join(assets,'icons',name),'image/png']] as [string,[string,string]]),

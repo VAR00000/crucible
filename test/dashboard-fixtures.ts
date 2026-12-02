@@ -68,7 +68,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     lastReply:'Repo facts are in: reports are plain text today and there is no CSV writer.\n\n**Q1 - Columns**: export the same columns as the text report (date, description, category, amount)? Recommended: yes.\n**Q2 - Encoding**: UTF-8 with a header row and RFC 4180 quoting? Recommended: yes.\n**Q3 - Location**: write to stdout unless --out names a file? Recommended: yes.\n\nAnswer Q1 to Q3, or say "as recommended".'});
   const settled = goal({id:'q3',admitted:false,status:undefined,ready:true,revision:7,title:'Category totals as a bar chart',turns:[{at:at(20),end:at(19)}],lastSpeaker:'assistant',
     lastReply:'Settled: a text bar chart under the totals, scaled to the widest bar, 40 characters wide. Nothing starts until you say go.'});
-  const draft = goal({id:'d1',admitted:false,status:undefined,title:'Fix the crash on a CSV with a header but no data rows',turns:[{at:at(300),end:at(299)}],lastSpeaker:'assistant',
+  const draft = goal({id:'d1',admitted:false,status:undefined,title:'Fix the crash on a CSV with a header but no data rows',turns:[{at:at(300),end:at(299)}],lastSpeaker:'assistant',ownerPending:true,
     lastReply:'Suggested route: diagnosing-bugs - crash report, so reproduce it and find the root cause before the ticket. Reply proceed, skip, or name another route.'});
   const blocked = goal({id:'b1',title:'Add --format json to the report',tickets:[ticket('18','Add --format json to the report')],status:'COMPLETED',startedAt:at(80),closedAt:at(52),ticketsAt:at(80),
     turns:[{at:at(83),end:at(80.5)}],outcomes:[outcome({title:'Add --format json to the report',ticket:ticket('18','Add --format json to the report'),
@@ -294,7 +294,45 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       events:[event('Working',10,'w/developer-repair-3')],tail:{role:'Developer',text:'Running pytest tests/test_reader.py -q',at:at(0.3)},
       team:[{name:'developer-generated-tests',tail:{role:'Developer',text:'Editing tests/test_reader_shapes.py',at:at(0.2)}},
         {name:'developer-adr',tail:{role:'Developer',text:'Editing docs/adr/0004-market-data-reader.md',at:at(0.5)}}]})]});
+  const rulingEvents = [...checkRepair.outcomes[0]!.events.slice(0,6),
+    event('Working',50,'w/developer-repair-1'),event('Submitted',44,'w/developer-repair-1'),
+    event('Rejected',43,'w/verifier-repair-1',{verdict:rejected('Passwords in escaped source text get through.')}),
+    event('Working',38,'w/developer-repair-2'),event('Submitted',33,'w/developer-repair-2'),
+    event('Rejected',31,'w/verifier-repair-2',{verdict:rejected('Passwords split across a folded line get through.')}),
+    event('Triage',29,'w/developer-triage-1',{end:at(27),detail:'Needs re-planning: the Verifier has rejected 3 rounds for one class of finding (boundary).'}),
+    event('Reviewing ruling',26,'w/developer-ruling-review-1')];
+  const desktopRule = {...askingForRule,outcomes:askingForRule.outcomes.map(item=>({...item,events:[...rulingEvents,event('NeedsOwner',20)],
+    temporal:'http://localhost:8233/namespaces/default/workflows/rule/run'}))};
+  const desktopReview = {...desktopRule,outcomes:desktopRule.outcomes.map(item=>({...item,events:rulingEvents,needs:null,
+    tail:{role:'Verifier',text:'Reviewing the proposed rule against the imported text contract.',at:at(0.3)}}))};
+  const desktopGoals = [running,repair,limit,question,draft,graphGoal,...history,
+    {...teamed,project:'rust-workbench',projectName:'rust-workbench',tickets:[ticket('81',teamed.title)],
+      outcomes:teamed.outcomes.map(item=>({...item,ticket:ticket('81',item.title)}))}];
+  const recheck = {...asking,outcomes:asking.outcomes.map(item=>({...item,needs:{kind:'recheck' as const,id:'H2',
+    reason:'The required check stopped while its worker was unavailable.'}}))};
+  const queued = {...multi,outcomes:multi.outcomes.map(item=>({...item,events:[],receipt:undefined,started:false,tail:undefined}))};
+  const sibling = outcome({key:'sibling',title:'Unlabelled sibling',events:[event('Working',10,'sibling/developer')]});
+  const withoutLabels = (request:GoalFacts) => ({...request,tickets:[],outcomes:[...request.outcomes.map(item=>({...item,ticket:undefined})),sibling]});
+  const labelledSibling = ticket('42','Labelled sibling');
+  const phoneHold = {...recheck,tickets:[labelledSibling],outcomes:[
+    {...recheck.outcomes[0]!,ticket:undefined},{...sibling,title:labelledSibling.title,ticket:labelledSibling}]};
+  const twoHolds = {...phoneHold,outcomes:[phoneHold.outcomes[0]!,
+    {...phoneHold.outcomes[0]!,key:'second-hold',title:'Second unlabelled hold'},phoneHold.outcomes[1]!]};
+  const reviewTickets = Array.from({length:5},(_,index)=>ticket(String(index+4),'Reporting change '+(index+1),true));
+  const reviewRejected = goal({id:'goal-review-rejected',title:'Make reports consistent',status:'COMPLETED',closedAt:at(1),
+    tickets:reviewTickets,aggregatePassed:false,outcomes:reviewTickets.map((item,index)=>outcome({
+      key:String(index+1),title:item.title,ticket:item,receipt:{status:'Delivered'},events:[event('Delivered',2)],
+      ...(index===4?{finalReview:{at:at(2),end:at(1),verdict:rejected('The reports use different totals.')}}:{})}))});
   return {
+    'phone-hold':dashboardView(views([phoneHold]),context()),
+    'phone-hold-after-replan':dashboardView(views([{...phoneHold,outcomes:phoneHold.outcomes.slice(0,1)}]),context()),
+    'two-holds':dashboardView(views([twoHolds]),context()),
+    'sibling-recheck':dashboardView(views([withoutLabels(recheck)]),context()),
+    'sibling-approval':dashboardView(views([withoutLabels(approval)]),context()),
+    desktop:dashboardView(views([...desktopGoals,desktopRule]),context()),
+    'desktop-review':dashboardView(views([...desktopGoals,desktopReview]),context()),
+    'desktop-owner':dashboardView(views([desktopRule,teamed,...history]),context()),
+    'desktop-controls':dashboardView(views([{...running,paused:'paused',pausedAt:at(1)},recheck,queued]),context()),
     'proposed-rule':dashboardView(views([askingForRule]),context()),
     idle:dashboardView(views([...history,draft]),context()),
     'check-repair':dashboardView(views([checkRepair,...history]),context()),
@@ -320,6 +358,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     'split-partly':dashboardView(views([splitPartly,external,...history]),context()),
     'split-blocked':dashboardView(views([splitBlocked,earlierCancelled,earlierBlocked,...history]),context()),
     'final-review':dashboardView(views([finalReview,...history]),context()),
+    'final-review-rejected':dashboardView(views([reviewRejected]),context()),
     resumed:dashboardView(views([resumed,...history]),context()),
     reruns:dashboardView(views([{...splitBlocked,superseded:true},splitPartly,earlierCancelled,earlierBlocked,...history]),context()),
     orchestrator:dashboardView(views([asking,teamed,...history]),context([{id:'fixture-toolkit',name:'fixture-toolkit',canStart:true,orchestrator:{state:'open'},

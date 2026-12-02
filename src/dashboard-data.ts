@@ -204,7 +204,7 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
-      ...(['Working','Submitted','Verifying','Triage'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
+      ...(['Working','Submitted','Verifying','Triage','Reviewing ruling'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
       ...(event.candidate?{candidate:event.candidate}:{}),...(event.check?{check:event.check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
       ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
@@ -306,9 +306,9 @@ export function ticketRelatedSteps(native:string,events:TimedEvent[],active:stri
  * The newest final review of a split request: the aggregate Verifier the goal workflow starts once every ticket is checked
  * (a run directory with aggregate-base.txt beside the outcome directories). Running while it has no result.
  */
-export function aggregateReview(native:string):NonNullable<GoalFacts['aggregateReview']>|undefined {
+export function aggregateReview(native:string,revision?:number):NonNullable<GoalFacts['aggregateReview']>|undefined {
   let runs:string[];
-  try {runs = readdirSync(native).filter(name=>/^temporal-\d+$/.test(name));} catch {return;}
+  try {runs = readdirSync(native).filter(name=>revision===undefined?/^temporal-\d+$/.test(name):name==='temporal-'+revision);} catch {return;}
   let newest:NonNullable<GoalFacts['aggregateReview']>|undefined;
   for (const run of runs) {
     let names:string[];
@@ -323,9 +323,10 @@ export function aggregateReview(native:string):NonNullable<GoalFacts['aggregateR
       const end = resultPath ? json<{completedAt?:string}>(resultPath)?.completedAt : undefined;
       const raw = end && contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
       const findings = Array.isArray(raw?.findings) ? raw.findings : [];
+      const summary = typeof raw?.summary==='string'&&raw.summary.trim() || findings.find(line=>typeof line==='string'&&line.trim());
       newest = {directory,at:started.startedAt,...(validTime(end)?{end}:{}),
         ...(typeof raw?.pass==='boolean'?{pass:raw.pass&&!findings.length}:{}),
-        ...(typeof raw?.summary==='string'&&raw.summary.trim()?{summary:readableText(raw.summary.trim())}:{}),
+        ...(summary?{summary:readableText(summary.trim())}:{}),
         ...(typeof raw?.repairOutcome==='string'?{sendsBack:raw.repairOutcome}:{})};
     }
   }
@@ -721,6 +722,10 @@ export class DashboardData {
     // What the live workers were actually launched with wins over the capture.
     const modes = launched.map(launchedMode).filter((mode):mode is 'yolo'|'sandboxed'=>!!mode);
     const permission = modes.includes('sandboxed') ? (modes.includes('yolo') ? 'mixed' : 'sandboxed') : modes.length ? 'yolo' : captured;
+    const retainedRejection = admission&&report?.status==='COMPLETED'&&report.aggregate===false&&!report.aggregateFinding
+      && outcomes.every(outcome=>outcome.receipt?.status==='Delivered');
+    const review = outcomes.length>1&&(report?.status==='RUNNING'||retainedRejection)
+      ? aggregateReview(native,retainedRejection?admission.revision:undefined) : undefined;
     return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
       ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
@@ -734,14 +739,14 @@ export class DashboardData {
       turns,ticketsAt,tickets,admitted:!!admission?.runId,status:report?.status,
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
-      ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:report?.aggregate,
+      ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:report?.aggregate,aggregateFinding:report?.aggregateFinding,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
       ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),
       // A split request that resolves a parent ticket names it, so the project graph can show the parent resolved.
       ...((ref=>{const id = ref && /\/issues\/(\d+)$/.exec(ref)?.[1];return id && plan.length>1 ? {parent:{label:'#'+id,url:ref!,title:intake.brief?.ticket?.title??''}} : {};})(intake.brief?.ticket?.ref)),
-      ...(outcomes.length>1&&report?.status==='RUNNING'?(review=>review?{aggregateReview:review}:{})(aggregateReview(native)):{}),
+      ...(review&&(!retainedRejection||review.pass===false)?{aggregateReview:review}:{}),
       outcomes};
   }
 }

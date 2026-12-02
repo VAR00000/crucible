@@ -13,7 +13,7 @@ import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WorkerSupervisor} from '../src/worker-supervision.ts';
 import {workerLogger} from '../src/worker-log.ts';
-import {dashboardView,goalView,needOf,shortTitle,verdictView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
+import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard-data.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 import {codeIdentity,ensureDashboard} from '../src/dashboard-launch.ts';
@@ -22,9 +22,10 @@ import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
-import {figure,graphNode,liveRows,projectBlocks,status,stepDuration} from '../tools/dashboard/view.js';
+import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,stepDuration} from '../tools/dashboard/view.js';
 import {openTickets} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
+import {fixtureStates} from './dashboard-fixtures.ts';
 import {nextIssue} from '../src/issues.ts';
 import {watchObservation} from '../src/watch-events.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
@@ -38,11 +39,69 @@ const event = (stage:string,minutes:number,directory='a/developer',extra:Partial
   ({stage,directory,at:at(minutes),...extra});
 const outcome = (extra:Partial<OutcomeFacts>={}):OutcomeFacts =>
   ({key:'outcome',title:'Add --version option to the CLI',dependencies:[],events:[],repairs:[],...extra});
+
+test('a parallel check does not pass a Verifier that has no verdict yet',()=>{
+  const events = [event('Working',30),event('Submitted',20),event('Verifying',15,'a/verifier'),
+    event('Checking',10,'a/check',{check:{phase:'candidate',position:1,total:1,startedAt:at(10)}})];
+  const live = outcomeView(outcome({events}),{status:'RUNNING',target:'main'},new Map(),new Set());
+  const steps = pipelineLanes(live).flatMap(lane=>lane.steps);
+  assert.deepEqual(steps.filter(step=>['Verifier','Checks'].includes(step.name)).map(step=>[step.name,step.marker,step.current]),
+    [['Verifier','running',false],['Checks','running',true]]);
+});
+
+test('unlabelled sibling needs carry the requesting outcome key',()=>{
+  const states = fixtureStates(NOW);
+  for (const [state,key] of [['sibling-recheck','capture'],['sibling-approval','outcome']] as const) {
+    const request = states[state]!.needsYou[0]!;
+    const owner = request.outcomes.find(item=>item.key===key)!;
+    assert.ok(request.outcomes.every(item=>!item.ticket));
+    assert.equal(request.need?.outcome,key);
+    assert.ok(request.need?.summary.includes(owner.title));
+    assert.equal(request.outcomes.find(item=>item.key==='sibling')?.need,undefined);
+  }
+});
+
+test('the dashboard retains a ruling review while it runs and after the owner is asked',()=>{
+  const events = [event('Working',30),event('Rejected',20,'a/verifier'),event('Triage',15,'a/developer-triage-1',{end:at(12)}),
+    event('Reviewing ruling',12,'a/developer-ruling-review-1')];
+  const run = {status:'RUNNING',target:'main'};
+  const live = outcomeView(outcome({events}),run,new Map(),new Set());
+  assert.deepEqual(live.rulingSteps?.map(({name,state})=>[name,state]),[['Orchestrator triage','done'],['Ruling review','current']]);
+  const held = outcomeView(outcome({events:[...events,event('NeedsOwner',10)],needs:{kind:'replan',reason:'Waiting for your decision',
+    ask:{question:'Apply the rule?',suggestions:[],review:{verdict:'conflict',objection:'The rule changes a promised output.'}}}}),run,new Map(),new Set());
+  assert.deepEqual(held.rulingSteps?.map(({state,note})=>[state,note]),[['done','Prepared a proposal'],['failed','The rule changes a promised output.']]);
+});
 const goal = (extra:Partial<GoalFacts>={}):GoalFacts => ({id:'g1',project:'p',projectName:'testbed',title:'Add --version option to the CLI',
   target:'main',pending:false,noWork:false,turns:[{at:at(30),end:at(29)}],tickets:[ticket('8')],ticketsAt:at(28),
   admitted:true,status:'RUNNING',startedAt:at(28),outcomes:[outcome()],...extra});
 const context = {at:new Date(NOW).toISOString(),state:'S',build:'b',temporalUi:'http://localhost:8233/',projects:[{id:'p',name:'testbed',canStart:true}],
   health:{temporal:'up' as const,worker:'up' as const}};
+
+test('a rejected final review is a goal-level need and leaves every delivered ticket delivered',()=>{
+  const request = fixtureStates(NOW)['final-review-rejected']!.needsYou[0]!;
+  const summary = 'All 5 tickets were delivered. The final review of the whole goal did not pass: The reports use different totals.';
+  const [card] = ownerCases(request);
+  assert.ok(card && card.content.kind==='blocked');
+  assert.equal(card.title,'Make reports consistent');
+  assert.equal(card.ticketKey,undefined);
+  assert.equal(card.trackerLabel,undefined);
+  assert.equal(card.content.ticket,undefined);
+  assert.equal(card.content.summary,summary);
+  assert.equal(card.controls.find(item=>item.action==='compose')?.text,'Make reports consistent: '+summary);
+  assert.equal(goalStatus(request,card).currentText,summary);
+  for (const ticket of request.outcomes) {
+    assert.equal(outcomeCase(request,ticket),undefined);
+    assert.equal(outcomeStatus(ticket).label,'Delivered');
+  }
+});
+
+test('a whole-goal rejection with no review evidence says no reason was recorded',()=>{
+  const tickets = [ticket('4'),ticket('5')];
+  const completed = goalView(goal({status:'COMPLETED',closedAt:at(1),aggregatePassed:false,tickets,
+    outcomes:tickets.map(item=>outcome({key:item.label,ticket:item,receipt:{status:'Delivered'}}))}),NOW);
+  assert.equal(needOf(completed)?.summary,
+    'All 2 tickets were delivered. The final review of the whole goal did not pass: no reason was recorded');
+});
 
 test('the watcher reads dashboard attention, ticket and terminal states without copying project content',()=>{
   const secret='secret project text';
@@ -76,13 +135,31 @@ test('a completed split goal with a rejected aggregate is blocked even when all 
     const intake=store.updateIntake(draft.id,draft.revision,{pending:false,
       temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
     const data=new DashboardData(state,'http://localhost:8233/');
-    data.reports.set('run',{value:{runId:'run',status:'COMPLETED',closedAt:at(1),aggregate:false,
+    data.reports.set('run',{value:{runId:'run',status:'COMPLETED',closedAt:at(1),aggregate:false,aggregateFinding:'The two reports disagree.',
       receipts:[{key:'a',status:'Delivered'},{key:'b',status:'Delivered'}]}});
     const finished=goalView(await data.goalFacts(store,intake,'testbed'),NOW);
     const view=dashboardView([finished],context);
     assert.deepEqual(finished.outcomes.map(item=>item.state),['delivered','delivered']);
     assert.deepEqual([finished.state,finished.result],['blocked','blocked']);
+    assert.equal(view.needsYou[0]?.need?.summary,
+      'All 2 tickets were delivered. The final review of the whole goal did not pass: The two reports disagree.');
     assert.equal(watchObservation(view).candidates.find(item=>item.event.kind==='goal-ended')?.event.reason,'Goal blocked.');
+
+    // Older retained reports can recover the finding from the accepted revision's local review.
+    const report = data.reports.get('run')!.value!;
+    data.reports.set('run',{value:{...report,aggregateFinding:undefined}});
+    for (const [revision,minutes,finding] of [[0,3,'The totals differ.'],[1,2,'A different review failed.']] as const) {
+      const base = join(data.artifactRoot(intake.id),'temporal-'+revision,'review');
+      const directory = join(base,'verifier');
+      mkdirSync(directory,{recursive:true});
+      writeFileSync(join(base,'aggregate-base.txt'),'fixture');
+      writeFileSync(join(directory,'started.json'),JSON.stringify({startedAt:at(minutes)}));
+      writeFileSync(join(directory,'result.json'),JSON.stringify({completedAt:at(1)}));
+      writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate:'fixture',pass:false,findings:[finding]}));
+    }
+    const retained = goalView(await data.goalFacts(store,intake,'testbed'),NOW);
+    assert.equal(needOf(retained)?.summary,
+      'All 2 tickets were delivered. The final review of the whole goal did not pass: The totals differ.');
   } finally {store.close();}
 });
 
@@ -271,6 +348,14 @@ test('an answerable repair cap offers re-check before any other action',()=>{
   assert.equal(combined.need?.suggestions.find(item=>item.primary)?.action,'recheck');
   assert.equal(combined.question,'Which format is next?');
   assert.ok(combined.actions.includes('reply'));
+  assert.deepEqual(combined.needs?.map(need=>[need.kind,need.outcome,need.question]),[
+    ['re-check','first',undefined],['question',undefined,'Which format is next?']
+  ]);
+  const single=goalView(goal({openPlanningQuestion:'Which format is next?',outcomes:[stopped]}),NOW);
+  const oneTicket=dashboardView([single],context).needsYou[0]!;
+  assert.deepEqual(oneTicket.needs?.map(need=>[need.kind,need.outcome,need.question]),[
+    ['re-check','first',undefined],['question','first','Which format is next?']
+  ]);
 });
 
 test('a retained hold message cannot offer Re-check after the workflow clears it',()=>{
@@ -347,9 +432,9 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   assert.equal(held.phase,'needs-owner');
   assert.equal(held.step,'Waiting for your decision');
   assert.equal(held.since,holdAt);
-  assert.equal(status(held).label,'Needs you');
+  assert.equal(outcomeStatus(held).label,'Waiting for you');
   const row = liveRows(current).find(item=>item.ticket==='#33')!;
-  assert.deepEqual([row.phase,row.doing],['needs-owner','Waiting for your decision']);
+  assert.deepEqual([row.phase,row.doing],['needs-owner','Waiting for you']);
   const node = graphNode(held,current);
   assert.deepEqual([node.phase,node.word,node.now],['needs-owner','Needs you',false]);
   assert.equal(graphNode(current.outcomes.find(item=>item.key==='repair')!,current).now,true);
@@ -553,6 +638,18 @@ test('banners name an unreachable Temporal and a missing worker only while work 
   assert.deepEqual(dashboardView([],{...context,health:{temporal:'up',worker:'down'}}).banners,[]);
   const stale = goalView(goal({unavailable:true}),NOW);
   assert.equal(stale.stale,true);
+});
+
+test('a provider wait and an owner question carry independent attention flags',()=>{
+  const provider = outcome({events:[event('Waiting',1,'a/developer',{detail:'Provider usage limit',resumeAt:at(-20)})]});
+  const model = dashboardView([goalView(goal({outcomes:[provider],openPlanningQuestion:'Which format?'}),NOW)],context);
+  const current = model.running[0]!;
+  assert.deepEqual(current.needs?.map(need=>[need.kind,need.attention]),[['external-wait',false],['question',true]]);
+  assert.deepEqual(ownerCases(model.needsYou[0]!).filter(card=>card.attention).map(card=>card.question),['Which format?']);
+  const paused = dashboardView([goalView(goal({paused:'user',outcomes:[provider]}),NOW)],context);
+  assert.equal(paused.running[0]?.step,'Paused');
+  assert.equal(paused.running[0]?.needs?.[0]?.attention,false);
+  assert.deepEqual(paused.needsYou,[]);
 });
 
 test('an old worker exit is silent while the dashboard is idle',async t=>{
@@ -1759,6 +1856,8 @@ test('Re-check in the Developer checkout ends the hold without a new Developer a
   const hold = steps.find(step=>step.owner)!;
   assert.deepEqual([hold.at,hold.end,hold.note],[at(40),at(20),'decided: Re-check'],'the Re-check ends the hold; nothing ticks after delivery');
   assert.ok(steps.every(step=>step.state!=='waiting'&&step.state!=='current'));
+  const resumed = pipelineLanes(view.outcomes[0]!).at(-1);
+  assert.deepEqual([resumed?.label,resumed?.steps.map(step=>step.name)],['Re-check',['Checks','Merged']]);
 });
 
 test('rebuilt attempts follow what each invocation left: a submission, an ended run without a result, a pass the Factory rejected',async()=>{
@@ -1911,6 +2010,7 @@ test('after its checks a ticket of a split request shows every phase until it is
     ticket16 = view.outcomes.find(item=>item.key==='activities')!;
     const rejected = ticket16.pipeline.find(step=>step.name==='Final review of the whole goal')!;
     assert.deepEqual([rejected.state,rejected.note],['failed','rejected: The activities report omits the budget column. · sends #16 back']);
+    assert.match(view.pipeline.find(step=>step.name==='Final review')!.note!,/The activities report omits the budget column\./);
     // A sibling still running: this ticket waits for it, by name.
     const sibling = outcome({key:'capture',title:'Capture',ticket:ticket('28','Capture'),events:[event('Working',5,'c/developer')]});
     view = goalView(facts(undefined,[sibling]),NOW);

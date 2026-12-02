@@ -27,7 +27,7 @@ export interface TemporalProgress {
   checkFailure?:string;deliveryFailure?:string};
 }
 export interface TemporalReportSnapshot {
- runId:string;status:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;paused?:boolean;progress?:TemporalProgress[];
+ runId:string;status:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;aggregateFinding?:string;paused?:boolean;progress?:TemporalProgress[];
  progressUnavailable?:boolean;
  invocations?:{id:string;directory:string}[];
  startedAt?:string;closedAt?:string;pausedByUser?:boolean;controlPhase?:string;

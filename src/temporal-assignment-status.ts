@@ -123,7 +123,7 @@ interface DrainActivity {
 }
 
 type CompletedGoal = GoalOutcomeReceipt[] | {outcomes:GoalOutcomeReceipt[];aggregate:{
-  pass:boolean;directory?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE;
+  pass:boolean;directory?:string;finding?:string;findings?:string[];failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE;
 }};
 
 async function completedGoalResult(node:Awaited<ReturnType<typeof recordedTemporalAssignment>>):Promise<CompletedGoal|undefined>{
@@ -571,7 +571,11 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
     };
     if(result){
       const receipts=Array.isArray(result)?result:result.outcomes;
-      return {runId,status:status.name,receipts,...await observeProgress(receipts),aggregate:Array.isArray(result)?undefined:result.aggregate.pass,...timing};
+      const aggregate=Array.isArray(result)?undefined:result.aggregate;
+      const finding=Array.isArray(aggregate?.findings)?aggregate.findings.find(line=>typeof line==='string'&&line.trim()):undefined;
+      const aggregateFinding=aggregate?.pass===false ? finding ?? aggregate.finding : undefined;
+      return {runId,status:status.name,receipts,...await observeProgress(receipts),aggregate:aggregate?.pass,
+        ...(typeof aggregateFinding==='string'&&aggregateFinding.trim()?{aggregateFinding}:{}),...timing};
     }
     if(status.name!=='RUNNING')return {runId,status:status.name,receipts:[],...timing};
     const [receipts,outcomes,control,invocations]=await Promise.all([

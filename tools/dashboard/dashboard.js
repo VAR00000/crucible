@@ -1,6 +1,15 @@
-import {ago,archivedCount,clock,duration,figure,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,status,stepDuration,stepIcon,ticketRuns,working,wrapLayers} from '/view.js';
+import {ago,approvalRequester,archivedCount,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,figure,goalActionState,goalStatus,goalWideActions,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,pipelineLanes,pipelineMarkers,projectBlocks,projectTicketReason,projectTickets,releaseFooter,repairLabel,richText,since,splitProgress,staleness,stepDuration,ticketLabel,ticketRuns,ticketStatusItem,trackerLinks,withEarlier,working,wrapLayers} from '/view.js';
+import {desktopDashboard} from '/desktop.js';
 
-const $ = id => document.getElementById(id);
+// Keep references to the static shells so only the active layout is attached to the document.
+const layoutNodes = new Map();
+const layoutSlots = new Map(['desktop','home','tabs-wrap','projects-page'].map(id=>{
+  const node = document.getElementById(id), anchor = document.createComment(id);
+  node.before(anchor);
+  for (const element of [node,...node.querySelectorAll('[id]')]) layoutNodes.set(element.id,element);
+  return [id,{node,anchor}];
+}));
+const $ = id => document.getElementById(id) ?? layoutNodes.get(id);
 const theme = new URLSearchParams(location.search).get('theme');
 if (theme==='dark'||theme==='light') document.documentElement.dataset.theme = theme;
 // Cookie domains ignore ports. This second value stays in browser storage for this exact origin.
@@ -35,11 +44,10 @@ const external = (label, url, className='link') => {
 const live = (from, prefix='', suffix='', compact=false) => from ? h('span',{class:'elapsed','data-since':from,'data-prefix':prefix,'data-suffix':suffix,
   'data-compact':compact?'true':undefined},prefix+since(from,Date.now(),compact)+suffix) : null;
 const rich = text => richText(text).map(part=>part.bold?h('strong',null,part.text):part.text);
-function chip(item) {
-  const value = status(item);
+function chip(value) {
   return h('span',{class:'chip '+value.tone},h('span',{class:'chip-icon','aria-hidden':'true'},value.icon),value.label);
 }
-const ticketChips = tickets => tickets.map(ticket=>external(ticket.label,ticket.url,'ticket'+(ticket.closed?' closed':'')));
+const ticketChips = (goal, outcome) => trackerLinks(goal,outcome).map(link=>external(link.text,link.url,'ticket'+(link.closed?' closed':'')));
 const commitLink = commit => commit ? (commit.url ? external('commit '+commit.sha.slice(0,7),commit.url) :
   h('span',{class:'muted',title:'Local commit on the target branch; not pushed'},'commit '+commit.sha.slice(0,7))) : null;
 
@@ -70,10 +78,19 @@ export const HELP = {
   Merged:'The verified candidate is merged into the target branch; the ticket is closed.',
   Tickets:'Each ticket runs its own Developer, Verifier, checks and merge, in dependency order.',
   'Final review':'After the last ticket, the Verifier reviews all tickets together against the whole request.',
+  'Orchestrator triage':'The Orchestrator works out how the ticket can continue after repeated rejections.',
+  'Ruling review':'The Verifier checks the proposed rule before it goes to you for a decision.',
+  'Waiting for you':'The ticket is on hold until you respond to the request.',
+  'Waited for you':'The ticket was on hold while the Factory waited for your response.',
   repair:'A repair round: the Verifier or a check rejected an attempt, and the same Developer got the findings and fixed them.',
   temporal:'Temporal is the engine that runs the factory\'s workflows durably; its page shows the raw run history.',
 };
-const helpFor = name => HELP[name] ?? (/^Repair \d+$/.test(name) ? 'The same Developer fixes what the step before it rejected. '+HELP.repair : '');
+function helpFor(name) {
+  if (/^Repair \d+$/.test(name)) return 'The same Developer fixes what the step before it rejected. '+HELP.repair;
+  if (/^(Waiting for|Not started: waits for) #/.test(name)) return 'This ticket can start after its prerequisite tickets are delivered.';
+  if (/^Waiting for provider limit\b/.test(name)) return 'The Factory resumes this ticket automatically when the provider limit resets.';
+  return HELP[name] ?? '';
+}
 const stepAnchor = (owner, step) => 'step-'+owner+'-'+step.id;
 const wide = new Set();
 /** More than three repair rounds: the middle rounds fold into one step that opens on request. */
@@ -85,29 +102,33 @@ function folded(steps, owner) {
   const owners = steps.slice(from,to).filter(step=>step.owner);
   return [...steps.slice(0,from),{name:'… '+hidden+' more rounds …',state:'gap',gap:true},...owners,...steps.slice(to)];
 }
-/** A step's one-line label; where the step has a verdict or findings it opens them, like the step's name. */
-const noteOf = (step, owner, told, className) => told&&owner
-  ? h('a',{href:'#'+stepAnchor(owner,step),class:className+' note-link',onclick:()=>reveal(stepAnchor(owner,step))},step.note)
-  : h('span',{class:className},step.note);
-function stepper(steps, owner, compact=false, talk) {
-  return h('ol',{class:'stepper'+(compact?' compact':''),'aria-label':'Pipeline'},folded(steps,owner).map(step=>{
-    if (step.gap) return h('li',{class:'step gap'},h('span',{class:'dot','aria-hidden':'true'},'…'),
-      h('button',{type:'button',class:'text-button step-name',onclick:()=>{wide.add(owner);render();}},step.name.replace(/^… | …$/g,'')),h('span',{class:'step-meta'},''));
-    const time = stepDuration(step);
-    const ticking = (step.state==='current'||step.state==='waiting') && step.at;
-    const told = step.findings?.length || step.verdict;
-    const name = h('span',{class:'step-name'},step.name,h('span',{class:'visually-hidden'},' ('+({done:'done',current:'in progress',failed:'failed',waiting:'waiting',todo:'not started'})[step.state]+')'));
-    return h('li',{class:'step '+step.state+(step.owner?' owner':''),title:[helpFor(step.name),step.at?clock(step.at)+(step.end?' – '+clock(step.end):''):''].filter(Boolean).join('\n'),
-      'aria-current':step.state==='current'?'step':null},
-      h('span',{class:'dot','aria-hidden':'true'},stepIcon(step.state)),
-      told&&owner ? h('a',{href:'#'+stepAnchor(owner,step),class:'step-link',onclick:()=>reveal(stepAnchor(owner,step))},name)
-        : step.name==='Planning'&&talk ? h('a',{href:'#'+talk,class:'step-link',onclick:()=>reveal(talk)},name) : name,
-      compact ? h('span',{class:'step-meta'},ticking ? live(step.at) : time) : h('span',{class:'step-meta'},ticking ? live(step.at) : time||(step.state!=='failed'&&!step.findings?step.note:'')||''),
-      compact && step.state==='failed' && step.note ? noteOf(step,owner,told,'step-note failed-note') : null,
-      // A ticket's own strip shows every step's one-line label on a phone, where it reads top to bottom with room for it.
-      compact && step.state!=='failed' && step.note ? noteOf(step,owner,told,'step-note'+(step.contribution||step.name==='Orchestrator triage'?'':' phone-note')) : null,
-      compact || !step.note || !(time||ticking||step.state==='failed') ? null : noteOf(step,owner,told,'step-note'+(step.state==='failed'?' failed-note':'')));
-  }));
+function stepper(item, owner, compact=false, talk, card) {
+  const lanes = pipelineLanes({...item,pipeline:folded(item.pipeline,owner)},card);
+  const stepClass = {passed:'done',failed:'failed',running:'current',owner:'waiting owner',unreached:'todo',neutral:'neutral'};
+  return h('ol',{class:'stepper'+(compact?' compact':''),'aria-label':'Pipeline'},lanes.flatMap(lane=>[
+    lane.label?h('li',{class:'step-group'},h('h4',null,lane.label)):null,
+    ...lane.steps.map((step,index)=>{
+      if (step.gap) return h('li',{class:'step gap'},h('span',{class:'dot','aria-hidden':'true'},'…'),
+        h('button',{type:'button',class:'text-button step-name',onclick:()=>{wide.add(owner);render();}},step.name.replace(/^… | …$/g,'')));
+      const [glyph,description] = pipelineMarkers[step.marker];
+      const name = h('span',{class:'step-name'},step.name,h('span',{class:'visually-hidden'},' ('+description+')'));
+      const anchor = (step.findings?.length||step.verdict)&&owner ? stepAnchor(owner,step) : step.name==='Planning'?talk:undefined;
+      const time = stepDuration(step);
+      const elapsed = step.at && (step.marker==='running'||step.current&&step.state==='waiting'&&!step.end);
+      const details = [...new Set([step.verdict?.summary,...step.verdict?.points??[],...step.findings??[]].filter(Boolean))];
+      const reason = step.reason && step.name==='Verifier'?'rejected: '+step.reason:step.reason;
+      const rejection = reason ? kept(owner+':lane:'+(step.id??step.at??lane.label+':'+index)+':'+step.name,{class:'step-rejection'},
+        h('summary',{class:'step-note failed-note'},reason),details.length?h('div',null,details.map(text=>h('p',null,text))):null) : null;
+      const classes = stepClass[step.marker]+(step.owner&&step.marker!=='owner'?' owner':'')+(step.connected?' connected':'');
+      return h('li',{class:'step '+classes,'data-marker':step.marker,'aria-current':step.current?'step':null,
+        title:[helpFor(step.name),step.at?clock(step.at)+(step.end?' – '+clock(step.end):''):''].filter(Boolean).join('\n')},
+        h('span',{class:'dot','aria-hidden':'true'},glyph),
+        anchor?h('a',{href:'#'+anchor,class:'step-link',onclick:()=>reveal(anchor)},name):name,
+        step.current&&step.name!==step.currentStatus?h('span',{class:'step-current'},step.currentStatus):null,
+        h('span',{class:'step-meta'},elapsed?live(step.at):time),
+        rejection ?? (step.note?h('span',{class:'step-note'},step.note):null));
+    })
+  ]));
 }
 /** Opens and scrolls to one entry of a story. */
 function reveal(anchor) {
@@ -118,7 +139,7 @@ function verdictBlock(verdict, key) {
   return h('div',{class:'verdict'},
     verdict.points.length?h('ul',{class:'points'},verdict.points.map((point,index)=>h('li',null,message(point,key+':p'+index)))):null,
     verdict.followUps.length?h('div',null,h('p',{class:'who'},'Follow-ups (not blocking)'),h('ul',{class:'points'},verdict.followUps.map(item=>h('li',null,item)))):null,
-    verdict.details.length?h('details',{class:'method'},h('summary',null,'Details: method, revisions, what was read'),verdict.details.map((item,index)=>message(item,key+':d'+index))):null);
+    verdict.details.length?kept(key+':method',{class:'method'},h('summary',null,'Details: method, revisions, what was read'),verdict.details.map((item,index)=>message(item,key+':d'+index))):null);
 }
 /** What happened, in order: every verdict and every failure with what the Developer then received. */
 function story(steps, owner) {
@@ -128,7 +149,7 @@ function story(steps, owner) {
     const anchor = stepAnchor(owner,step);
     const failed = step.state==='failed';
     const headline = step.verdict ? step.verdict.summary : (step.note ?? step.name+' failed');
-    const item = h('details',{id:anchor,class:'story-item '+(failed?'failed':'passed'),open:opened.has(anchor),ontoggle:()=>item.open?opened.add(anchor):opened.delete(anchor)},
+    const item = kept(anchor,{id:anchor,class:'story-item '+(failed?'failed':'passed')},
       h('summary',null,h('span',{class:'story-mark','aria-hidden':'true'},failed?'✕':'✓'),h('strong',null,step.name),
         h('span',{class:'story-head'},' '+headline),step.end?h('span',{class:'muted small'},' · '+clock(step.end)):null),
       h('div',{class:'story-body'},
@@ -141,8 +162,9 @@ function story(steps, owner) {
 /** The outcome in plain words, first on the ticket: what happened, why, the last finding, and what comes next. */
 function verdictBanner(item) {
   if (!item.headline) return null;
-  return h('div',{class:'verdict-banner '+status(item).tone,role:'note'},
-    h('p',{class:'banner-line'},h('span',{class:'banner-mark','aria-hidden':'true'},status(item).icon),item.headline),
+  const value = outcomeStatus(item);
+  return h('div',{class:'verdict-banner '+value.tone,role:'note'},
+    h('p',{class:'banner-line'},h('span',{class:'banner-mark','aria-hidden':'true'},value.icon),item.headline),
     item.next&&item.state!=='delivered'?h('p',{class:'banner-next'},h('strong',null,'Next: '),item.next):null);
 }
 /** One row per review: number, verdict, time, the Verifier's own sentence; it opens to the evidence and what the Developer got. */
@@ -156,7 +178,7 @@ function reviewList(item, owner) {
       const anchor = review.anchor ? stepAnchor(owner,{id:review.anchor}) : undefined, key = anchor ?? owner+':r'+review.review;
       const work = review.work ? stepDuration({...review.work,state:'done'}) : '', took = stepDuration({at:review.at,end:review.end,state:'done'});
       const times = [work?review.work.name+' '+work:'',took?(review.by==='Checks'?'checks ':'review ')+took:''].filter(Boolean).join(' · ');
-      const node = h('details',{id:anchor,class:'story-item review '+(review.pass?'passed':'failed'),open:opened.has(key),ontoggle:()=>node.open?opened.add(key):opened.delete(key)},
+      const node = kept(key,{id:anchor,class:'story-item review '+(review.pass?'passed':'failed')},
         h('summary',null,h('span',{class:'story-mark','aria-hidden':'true'},review.pass?'✓':'✕'),
           h('strong',null,review.contribution?review.contribution+' · Review '+review.review:review.by==='Checks'?'Checks':'Review '+review.review),
           h('span',{class:'review-verdict'},review.pass?'passed':review.by==='Checks'?'failed':'rejected'),
@@ -171,7 +193,7 @@ function reviewList(item, owner) {
             review.findings.map((finding,index)=>message(finding,key+':f'+index))):null));
       return h('li',null,node);
     })),
-    ...(item.rules??[]).map(rule=>h('details',{class:'method rule'},h('summary',null,'Full text of Invariant '+rule.index+': '+rule.title),h('p',{class:'message'},rule.text)))];
+    ...(item.rules??[]).map(rule=>kept(owner+':rule:'+rule.index,{class:'method rule'},h('summary',null,'Full text of Invariant '+rule.index+': '+rule.title),h('p',{class:'message'},rule.text)))];
 }
 function repairBadge(item, owner) {
   const label = repairLabel(item);
@@ -191,8 +213,28 @@ function acceptanceList(list, at) {
 const INVARIANT = {held:['✓','held','met'],violated:['✕','violated','unmet'],changed:['↻','changed','unmet']};
 /** A details element whose open state survives the live refresh. */
 function kept(key, attributes, ...children) {
-  const node = h('details',{...attributes,open:opened.has(key),ontoggle:()=>node.open?opened.add(key):opened.delete(key)},...children);
+  const node = h('details',{...attributes,'data-disclosure-key':key,open:opened.has(key),
+    ontoggle:()=>{if (node.isConnected) rememberDisclosure(node);}},...children);
+  const summary = node.firstElementChild;
+  if (summary?.localName==='summary') summary.dataset.keep = key;
   return node;
+}
+function rememberDisclosure(node) {
+  const key = node.dataset.disclosureKey;
+  if (node.open) opened.add(key);
+  else opened.delete(key);
+}
+function replaceKeepingScroll(container, nodes) {
+  const top = container.scrollTop, left = container.scrollLeft;
+  const positions = new Map([...container.querySelectorAll('[data-scroll-key]')]
+    .map(node=>[node.dataset.scrollKey,[node.scrollLeft,node.scrollTop]]));
+  container.replaceChildren(...nodes);
+  container.scrollLeft = left;
+  container.scrollTop = top;
+  for (const node of container.querySelectorAll('[data-scroll-key]')) {
+    const position = positions.get(node.dataset.scrollKey);
+    if (position) node.scrollTo(...position);
+  }
 }
 /** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence and rule. */
 function invariantList(list, at, owner) {
@@ -226,45 +268,89 @@ function checkTimeLine(time) {
 }
 function conversation(goal) {
   if (!goal.conversation?.length) return null;
-  const key = 'talk:'+goal.id;
+  const key = 'talk-'+goal.id;
   const turns = goal.conversation.filter(item=>item.role==='assistant').length;
-  const box = h('details',{id:'talk-'+goal.id,class:'method talk',open:opened.has(key)||opened.has('talk-'+goal.id),ontoggle:()=>box.open?opened.add(key):opened.delete(key)},
+  return kept(key,{id:key,class:'method talk'},
     h('summary',null,'What was asked and agreed in planning ('+turns+' Orchestrator turn'+(turns===1?'':'s')+')'),
     goal.conversation.map((item,index)=>h('div',{class:'turn '+item.role},h('p',{class:'who'},item.role==='user'?'You':'Orchestrator'),message(item.text,key+':'+index))));
-  return box;
 }
 
 // ---------- actions ----------
 const pending = new Map();
-/** The ticket an action on a goal concerns, by its label: the one its need names, else the goal's tickets. */
-const ticketLabel = goal => goal?.need?.ticket ?? (goal?.tickets?.length ? goal.tickets.map(ticket=>ticket.label).join(' and ') : 'this request');
+const inFlight = new Set();
+const actionKey = (goal, kind, extra) => JSON.stringify([goal?.id ?? (kind==='new'?'':extra.project) ?? '',
+  goalWideActions.has(kind)?'':extra.outcome ?? goal?.outcomeKey ??
+    (['approve','decline'].includes(kind)?approvalRequester(goal)?.key:undefined) ?? '',kind]);
+const actionAttrs = key => key ? {'data-action-key':key,disabled:inFlight.has(key)} : {};
+function setActionPending(key, active) {
+  if (active) inFlight.add(key);
+  else inFlight.delete(key);
+  for (const button of document.querySelectorAll('button[data-action-key]')) {
+    if (button.dataset.actionKey===key) button.disabled = active;
+  }
+}
+async function withAction(key, run) {
+  if (inFlight.has(key) || !$('signedout').hidden) return false;
+  setActionPending(key,true);
+  try {return await run();}
+  finally {setActionPending(key,false);}
+}
+const actionItem = (goal,kind,extra,display) => ({...display,key:actionKey(goal,kind,extra),run:()=>act(goal,kind,extra)});
+let ownerEpoch = 0;
+/** The ticket an action concerns, or the labels of a whole request. */
+function actionTargetLabel(goal) {
+  if (goal?.actionLabel) return goal.actionLabel;
+  const key = goal?.outcomeKey;
+  if (key!==undefined) {
+    const outcome = goal.outcomes?.find(item=>item.key===key);
+    return outcome ? ticketLabel(outcome) : key;
+  }
+  return goal?.title || 'this request';
+}
+function ticketActionScope(goal, outcome) {
+  if (!outcome) return goal;
+  return {...goal,outcomeKey:outcome.key,title:outcome.title||ticketLabel(outcome),tickets:outcome.ticket?[outcome.ticket]:[],
+    approval:outcome.approval,actions:goal.outcomes.length>1 ? (goal.actions??[]).filter(kind=>['pause','resume','cancel'].includes(kind)) : goal.actions};
+}
 const UNDO_MS = 8000;
-async function act(goal, kind, extra={}, button) {
+const act = (goal,kind,extra={}) => withAction(actionKey(goal,kind,extra),()=>postAction(goal,kind,extra));
+async function postAction(goal, kind, extra) {
+  const epoch = ownerEpoch;
   const confirmText = {cancel:'Cancel this goal? Running workers stop and its tickets stay open.',discard:'Discard this draft? The Orchestrator conversation is closed.',
-    retry:'Run '+ticketLabel(goal)+' again? The Orchestrator delivers that ticket once more.',
-    dismiss:'Dismiss '+ticketLabel(goal)+' from Needs you? The ticket stays open in your tracker.'}[kind];
-  if (confirmText && !extra.now && !confirm(confirmText)) return false;
-  // A dismissal waits a moment before it is sent, so it can be undone.
-  if (kind==='dismiss' && !extra.now) return new Promise(resolve=>{
-    const timer = setTimeout(()=>{toastDone();resolve(act(goal,kind,{...extra,now:true},button));},UNDO_MS);
-    const toastDone = () => {$('toast').classList.remove('show');};
-    toast('Dismissed '+ticketLabel(goal)+'.','ok',{label:'Undo',run:()=>{clearTimeout(timer);toast('Kept '+ticketLabel(goal)+' under Needs you.','ok');resolve(false);}},UNDO_MS);
-  });
-  delete extra.now;
-  if (button) button.disabled = true;
+    retry:'Run '+actionTargetLabel(goal)+' again? The Orchestrator delivers that ticket once more.',
+    dismiss:'Dismiss '+actionTargetLabel(goal)+' from Needs you?'+(goal?.wholeGoalHold?'':' The ticket stays open in your tracker.')}[kind];
+  if (confirmText && !confirm(confirmText)) return false;
   try {
+    if (kind==='dismiss') {
+      const send = await new Promise(resolve=>{
+        const timer = setTimeout(()=>resolve(true),UNDO_MS);
+        toast('Dismissed '+actionTargetLabel(goal)+'.','ok',{label:'Undo',run:()=>{
+          clearTimeout(timer);toast('Kept '+actionTargetLabel(goal)+' under Needs you.','ok');resolve(false);
+        }},UNDO_MS);
+      });
+      if (!send || epoch!==ownerEpoch) return false;
+    }
     const response = await fetch('/api/action',{method:'POST',headers:{...ownerHeaders(),'Content-Type':'application/json'},
       body:JSON.stringify({kind,intake:goal?.id,revision:goal?.revision,...extra}),signal:AbortSignal.timeout(30_000)});
     const result = await response.json().catch(()=>({ok:false,message:'The dashboard did not answer.'}));
+    if (epoch!==ownerEpoch) return false;
+    if (result.signedOut) {
+      expireSession(result);
+      return false;
+    }
     toast(result.message,result.ok?'ok':'error');
-    if (result.ok && goal) pending.set(goal.id,{text:result.message,at:Date.now(),kind,before:goal.step+'|'+goal.since+'|'+goal.question});
-    if (result.ok && kind==='reply') replies.delete(goal.id);
-    if (result.ok) {lastBody = '';void poll(true);}
-    return result.ok;
+    if (result.ok && goal) pending.set(goal.id,{text:result.message,at:Date.now(),outcome:extra.outcome,before:goalActionState(goal)});
+    if (result.ok && kind==='reply' && replies.get(goal.replyKey)===extra.text) replies.delete(goal.replyKey);
+    lastBody = '';
+    await poll(true);
+    return result.ok && epoch===ownerEpoch;
   } catch {
-    toast('The dashboard did not answer. Is it still running?','error');
+    if (epoch===ownerEpoch) {
+      toast('The dashboard did not answer. Is it still running?','error');
+      await poll(true);
+    }
     return false;
-  } finally {if (button) button.disabled = false;}
+  }
 }
 function toast(text, tone, action, ms=6000) {
   const element = $('toast');
@@ -274,15 +360,21 @@ function toast(text, tone, action, ms=6000) {
   toast.timer = setTimeout(()=>element.classList.remove('show'),ms);
 }
 const replies = new Map();
-function replyForm(goal) {
-  const id = 'reply-'+goal.id;
-  const area = h('textarea',{id,name:'reply',rows:2,placeholder:'Type your answer…','data-keep':id,value:replies.get(goal.id)??'',
-    oninput:()=>replies.set(goal.id,area.value),
-    onkeydown:event=>{if (event.key==='Enter'&&(event.ctrlKey||event.metaKey)) form.requestSubmit();}});
-  const send = h('button',{type:'submit',class:'primary'},'Send reply');
+function submitShortcut(event, form) {
+  if (event.key!=='Enter' || !(event.ctrlKey||event.metaKey)) return;
+  event.preventDefault();
+  if (!event.repeat) form.requestSubmit();
+}
+const replyId = (key, inSheet) => 'reply-'+(inSheet?'sheet-':'card-')+encodeURIComponent(key);
+function replyForm(goal, inSheet) {
+  const id = replyId(goal.replyKey,inSheet);
+  const area = h('textarea',{id,name:'reply',rows:2,placeholder:'Type your answer…','data-keep':id,value:replies.get(goal.replyKey)??'',
+    oninput:()=>replies.set(goal.replyKey,area.value),
+    onkeydown:event=>submitShortcut(event,form)});
+  const send = h('button',{type:'submit',class:'primary',...actionAttrs(actionKey(goal,'reply',{}))},'Send reply');
   const form = h('form',{class:'reply',onsubmit:event=>{
     event.preventDefault();
-    if (area.value.trim()) void act(goal,'reply',{text:area.value},send);
+    if (area.value.trim()) void act(goal,'reply',{text:area.value});
     else area.focus();
   }},h('label',{for:id,class:'visually-hidden'},'Your reply to the Orchestrator'),area,send);
   return form;
@@ -297,7 +389,7 @@ function actionBar(items, label, showAlternatives=false) {
   const primary = items.find(item=>item.primary);
   const common = items.filter(item=>item!==primary && !item.rare && !item.danger);
   const shown = common.slice(0,3), hidden = [...common.slice(3),...items.filter(item=>item!==primary && (item.rare||item.danger))];
-  const button = (item, tone) => h('button',{type:'button',class:tone,title:item.why??'','aria-description':item.amendment,
+  const button = (item, tone) => h('button',{type:'button',class:tone,title:item.why??'','aria-description':item.amendment,...actionAttrs(item.key),
     onclick:event=>void item.run(event.currentTarget)},item.label);
   const amendment = item => item.amendment?h('span',{class:'action-amendment'},item.amendment):null;
   return h('div',{class:'action-bar',role:'group','aria-label':label},
@@ -310,77 +402,91 @@ function actionBar(items, label, showAlternatives=false) {
 }
 /** More: the rare actions as a short menu; each says what it does. */
 function moreMenu(items, label) {
-  const menu = h('details',{class:'more-menu'},
+  const menu = kept('more:'+JSON.stringify(items.map(item=>[item.cardKey,item.key,item.label])),{class:'more-menu'},
     h('summary',{class:'secondary','aria-label':'More actions'+(label?': '+label:'')},h('span',{'aria-hidden':'true'},'More ⋯')),
-    h('div',{class:'more-list',role:'menu'},items.map(item=>h('button',{type:'button',role:'menuitem',class:item.danger?'danger':'secondary',
+    h('div',{class:'more-list',role:'menu'},items.map(item=>h('button',{type:'button',role:'menuitem',class:item.danger?'danger':'secondary',...actionAttrs(item.key),
       onclick:event=>{menu.open = false;void item.run(event.currentTarget);}},h('span',{class:'more-label'},item.label),
       item.why?h('span',{class:'more-why'},item.why):null,item.amendment?h('span',{class:'action-amendment'},item.amendment):null))));
   menu.addEventListener('keydown',event=>{if (event.key==='Escape' && menu.open) {event.stopPropagation();menu.open = false;menu.querySelector('summary').focus();}});
   return menu;
 }
 const approvalExtra = goal => ({invocation:goal.approval?.invocation,thread:goal.approval?.thread,request:goal.approval?.requestId});
-/** A need's suggestion as an action-bar item; only actions the dashboard has, the Orchestrator's ones open Start work prefilled. */
-function suggestionItem(goal, suggestion) {
-  const run = button => {
-    switch (suggestion.action) {
-      case 'answer': return openSheet({detail:goal.id,focus:'reply'});
-      case 'review': return openSheet({detail:goal.id,focus:'approval'});
-      case 'compose': return openSheet({start:goal.project,text:suggestion.text??''});
-      case 'reply': return act(goal,'reply',{text:suggestion.text},button);
-      case 'recheck': return act(goal,'recheck',{outcome:suggestion.outcome??goal.recheck},button);
-      case 'amend': return act(goal,'amend',{outcome:suggestion.outcome,hold:suggestion.hold,answer:suggestion.answer},button);
-      case 'retry': return act(goal,'retry',{text:goal.reason,...(suggestion.outcome?{outcome:suggestion.outcome}:{})},button);
-      case 'approve': case 'decline': return act(goal,suggestion.action,approvalExtra(goal),button);
-      default: return act(goal,suggestion.action,{},button);
-    }
-  };
-  return {label:suggestion.label,why:suggestion.why,primary:suggestion.primary,rare:suggestion.rare,
-    amendment:suggestion.action==='amend'?suggestion.text:undefined,run};
+const ownerTarget = card => ({detail:card.goal.id,ticket:card.ticketKey,needKey:card.key});
+/** A need's suggestion as an action-bar item. */
+function suggestionItem(goal, card, suggestion) {
+  const kind = suggestion.action, outcome = card.outcome?.key;
+  const display = {label:suggestion.label,why:suggestion.why,primary:suggestion.primary,rare:suggestion.rare,
+    cardKey:card.key,amendment:kind==='amend'?suggestion.text:undefined};
+  switch (kind) {
+    case 'answer': return {...display,run:()=>openSheet({...ownerTarget(card),focus:'reply'})};
+    case 'review': return {...display,run:()=>openSheet({...ownerTarget(card),ticket:outcome??approvalRequester(goal)?.key,focus:'approval'})};
+    case 'compose': return {...display,run:()=>openSheet({start:goal.project,text:suggestion.text??''})};
+    case 'reply': return actionItem(goal,kind,{text:suggestion.text},display);
+    case 'recheck': return actionItem(goal,kind,{outcome:outcome??goal.recheck},display);
+    case 'amend': return actionItem(goal,kind,{outcome,hold:suggestion.hold,answer:suggestion.answer},display);
+    case 'retry': return actionItem(goal,kind,{text:goal.reason,outcome},display);
+    case 'approve': case 'decline': return actionItem(goal,kind,approvalExtra(goal),display);
+    default: return actionItem(goal,kind,{},display);
+  }
 }
 /** What happened in one sentence, the latest findings when they matter, and the ways out. */
-function needBlock(goal, inSheet=false) {
-  const need = goal.need;
-  if (!need) return null;
-  const measurement = inSheet&&need.autoApply ? h('p',{class:'hint'},
-    'Would have applied: '+(need.autoApply.wouldApply?'yes':'no')+' · '+need.autoApply.reason) : null;
-  if(need.ruleCard){
-    const card=need.ruleCard;
-    const items=need.suggestions.map(suggestion=>({...suggestionItem(goal,suggestion),amendment:undefined}));
-    const ask=items.find((_,index)=>need.suggestions[index].action==='compose');
-    const answer=need.suggestions.find(item=>item.hold);
-    const ruleKey='rule:'+goal.id+':'+answer?.outcome+':'+answer?.hold;
-    const fullRule=h('details',{class:'full-rule',open:opened.has(ruleKey),ontoggle:()=>fullRule.open?opened.add(ruleKey):opened.delete(ruleKey)},
-      h('summary',null,'Show the full rule'),h('div',null,card.fullRule));
-    return h('div',{class:'need need-rule','data-need':need.kind},
+function needBlock(entry, inSheet=false) {
+  const {content,controls,question,showQuestion,notice,reply,approval} = entry;
+  const goal = {...ticketActionScope(entry.goal,entry.outcome),approval,replyKey:entry.key,
+    actionLabel:entry.outcome||notice?entry.label:undefined,
+    wholeGoalHold:!entry.outcome&&goalStatus(entry.goal,entry).wholeGoalHold};
+  const items = controls.map(suggestion=>suggestionItem(goal,entry,suggestion));
+  const questionBlock = showQuestion ? h('div',{class:'orchestrator'},h('p',{class:'who'},'Orchestrator'),
+    message(question,replyId(entry.key,inSheet)+':question')) : null;
+  const answerBox = reply?replyForm(goal,inSheet):null;
+  if (notice) return h('div',{class:'need','data-need':content.kind},h('p',{class:'need-summary'},notice),actionBar(items,entry.label),questionBlock,answerBox,
+    inSheet?approvalBlock(goal,entry.approvalControls):null);
+  const measurement = inSheet&&content.autoApply ? h('p',{class:'hint'},
+    'Would have applied: '+(content.autoApply.wouldApply?'yes':'no')+' · '+content.autoApply.reason) : null;
+  if(content.ruleCard){
+    const card=content.ruleCard;
+    const buttons=items.map(item=>({...item,amendment:undefined}));
+    const ask=buttons.find((_,index)=>controls[index].action==='compose');
+    const ruleKey='rule:'+entry.key;
+    const fullRule=kept(ruleKey,{class:'full-rule'},
+      h('summary',null,'Show the full rule'),h('div',{'data-scroll-key':ruleKey},card.fullRule));
+    return h('div',{class:'need need-rule','data-need':content.kind},
       ...card.summary.map(line=>h('p',{class:'need-summary'},line)),
       h('p',{class:'rule-note'},card.why),
-      need.recheckReason?h('p',{class:'rule-note'},need.recheckReason):null,
-      actionBar(items.filter(item=>item!==ask),goal.title,true),
+      content.recheckReason?h('p',{class:'rule-note'},content.recheckReason):null,
+      actionBar(buttons.filter(item=>item!==ask),entry.label,true),
       ask?h('button',{type:'button',class:'text-link',onclick:event=>void ask.run(event.currentTarget)},ask.label):null,
-      h('p',{class:'rule-note'},card.blocked),fullRule,measurement);
+      h('p',{class:'rule-note'},card.blocked),fullRule,questionBlock,answerBox,measurement);
   }
-  return h('div',{class:'need need-'+need.kind,'data-need':need.kind},
-    h('p',{class:'need-summary'},need.summary),
-    need.findings?.length?h('ul',{class:'need-findings'},need.findings.map(line=>h('li',null,line))):null,
-    // Inside the detail an approval is answered beside the request itself, not from here.
-    inSheet&&need.kind==='approval' ? null : actionBar(need.suggestions.map(item=>suggestionItem(goal,item)),goal.title),measurement);
+  return h('div',{class:'need need-'+content.kind,'data-need':content.kind},
+    h('p',{class:'need-summary'},content.summary),
+    content.findings?.length?h('ul',{class:'need-findings'},content.findings.map(line=>h('li',null,line))):null,
+    actionBar(items,entry.label),questionBlock,answerBox,inSheet?approvalBlock(goal,entry.approvalControls):null,measurement);
 }
 /** The goal's own controls (pause, resume, cancel, the worker terminal) that its need does not already offer. */
-function controls(goal) {
-  const covered = new Set((goal.need?.suggestions??[]).map(item=>item.action));
+function controls(goal, inline=false, cases=[]) {
+  const covered = new Set(cases.flatMap(card=>card.controls.map(item=>item.action)));
+  const outcome = goal.outcomeKey ?? cases[0]?.outcome?.key;
   const words = {pause:['Pause','Workers stop at their next safe point.'],resume:['Resume','Workers continue where they stopped.'],open:['Open terminal','The live worker terminal in Herdr.'],
     cancel:['Cancel goal','Running workers stop and its tickets stay open.'],dismiss:['Dismiss','Keeps the ticket open and stops showing it here.'],
     discard:['Discard draft','Closes the Orchestrator conversation.'],start:['Start delivery',''],retry:['Run again',''],approve:['Approve',''],decline:['Decline',''],recheck:['Re-check','']};
-  const items = (goal.actions??[]).filter(kind=>!['reply','approve','decline'].includes(kind) && !covered.has(kind) && words[kind]).map(kind=>({label:words[kind][0],why:words[kind][1]||undefined,
-    primary:kind==='resume'||undefined,danger:kind==='cancel'||undefined,rare:['dismiss','discard'].includes(kind)||undefined,
-    run:button=>act(goal,kind,kind==='retry'?{text:goal.reason}:kind==='recheck'?{outcome:goal.recheck}:['approve','decline'].includes(kind)?approvalExtra(goal):{},button)}));
-  return actionBar(items,'Controls for '+goal.title);
+  const items = (goal.actions??[]).filter(kind=>!['reply','approve','decline'].includes(kind) && !covered.has(kind) && words[kind]).map(kind=>
+    actionItem(goal,kind,kind==='retry'?{text:goal.reason,outcome}:kind==='recheck'?{outcome:outcome??goal.recheck}:{},
+      {label:words[kind][0],why:words[kind][1]||undefined,primary:kind==='resume'||undefined,danger:kind==='cancel'||undefined,
+        rare:['dismiss','discard'].includes(kind)||undefined}));
+  if (!inline) return actionBar(items,'Controls for '+goal.title);
+  const direct = items.filter(item=>['Pause','Resume','Cancel goal'].includes(item.label));
+  const more = items.filter(item=>!direct.includes(item));
+  return items.length?h('div',{class:'desk-controls','aria-label':'Run controls'},
+    direct.map(item=>h('button',{type:'button',class:item.danger?'danger':'secondary',title:item.why,...actionAttrs(item.key),
+      onclick:event=>void item.run(event.currentTarget)},item.label)),
+    actionBar(more,'Controls for '+goal.title)):null;
 }
 function note(goal) {
   const entry = pending.get(goal.id);
-  if (!entry) return null;
+  if (!entry || goal.outcomeKey && entry.outcome && entry.outcome!==goal.outcomeKey) return null;
   // The note lasts until the goal itself shows the effect.
-  if (Date.now()-entry.at>90_000 || goal.step+'|'+goal.since+'|'+goal.question!==entry.before) {pending.delete(goal.id);return null;}
+  if (Date.now()-entry.at>90_000 || goalActionState(goal)!==entry.before) {pending.delete(goal.id);return null;}
   return h('p',{class:'pending'},h('span',{class:'spinner','aria-hidden':'true'}),entry.text);
 }
 
@@ -388,18 +494,20 @@ function note(goal) {
 const MODE = {yolo:['full access','Workers run with full access and no approval prompts (permissions.yolo).'],
   mixed:['mixed','Some live workers have full access and others run in the Codex sandbox.'],
   sandboxed:['sandboxed','Codex workers run in their sandbox and ask before anything outside it; the request shows under Needs you (--no-yolo or permissions.yolo false).']};
-function head(goal, extra) {
+function head(goal, extra, value, outcome) {
   // Status and ticket numbers read first on one line; the title follows.
-  return h('div',{class:'card-head'},h('span',{class:'head-tags'},chip(goal),ticketChips(goal.tickets)),
+  return h('div',{class:'card-head'},h('span',{class:'head-tags'},chip(value),!value.wholeGoalHold&&ticketChips(goal,outcome)),
     h('h3',{class:'title'},h('span',null,goal.title)),
     h('span',{class:'project'},goal.projectName),
     goal.active&&goal.permission?h('span',{class:'mode '+goal.permission,title:MODE[goal.permission][1]},MODE[goal.permission][0]):null,extra);
 }
 /** What a waiting worker asks for, word for word, with the deadline after which the Factory declines it. */
-function approvalBlock(goal) {
+function approvalBlock(goal, buttons) {
   const asked = goal.approval;
   if (!asked) return null;
-  return h('div',{class:'callout approval'},h('p',{class:'callout-title',tabindex:'-1'},asked.role+(goal.need?.ticket?' on '+goal.need.ticket:'')+' asks for approval'),
+  const requester = approvalRequester(goal);
+  const name = requester && ticketLabel(requester);
+  return h('div',{class:'callout approval'},h('p',{class:'callout-title',tabindex:'-1'},asked.role+(name?' on '+name:'')+' asks for approval'),
     asked.cwd?h('p',{class:'muted small'},'In '+asked.cwd):null,
     asked.command?h('pre',{class:'command'},asked.command):null,
     asked.scopes?h('div',null,h('p',{class:'who'},'Requested permissions'),h('pre',{class:'command'},asked.scopes)):null,
@@ -408,14 +516,11 @@ function approvalBlock(goal) {
     asked.reason?h('p',null,h('strong',null,'Reason: '),asked.reason):null,
     asked.until?h('p',{class:'muted small'},'Declined automatically at '+clock(asked.until)+' if nobody answers.'):null,
     // The answer comes after the exact request: the command, where it runs, what it asks for and which ticket.
-    asked.answered?null:actionBar([
-      ...(asked.declineOnly||asked.truncated?[]:[{label:'Approve',primary:true,why:'The worker runs exactly this and continues.',run:button=>act(goal,'approve',approvalExtra(goal),button)}]),
-      {label:'Decline',primary:asked.declineOnly||asked.truncated||undefined,why:'The worker is told and continues without it.',run:button=>act(goal,'decline',approvalExtra(goal),button)}],
-      'Answer the approval'));
+    buttons.length?actionBar(buttons.map(({action,...display})=>actionItem(goal,action,approvalExtra(goal),display)),'Answer the approval'):null);
 }
-function links(goal) {
+function links(goal, wholeGoalHold=false) {
   const single = goal.outcomes.length===1 ? goal.outcomes[0] : undefined;
-  return h('p',{class:'links'},goal.tickets.map(ticket=>external('Open '+ticket.label+' ↗',ticket.url)),
+  return h('p',{class:'links'},!wholeGoalHold&&trackerLinks(goal).map(link=>external('Open '+link.text+' ↗',link.url)),
     commitLink(single?.commit),h('span',{title:HELP.temporal},external('Temporal run ↗',goal.temporal)));
 }
 function tail(value) {
@@ -423,37 +528,33 @@ function tail(value) {
   return h('p',{class:'tail'},h('span',{class:'tail-role'},value.role),h('span',{class:'tail-text'},value.text),value.at?h('span',{class:'muted'},' · ',live(value.at,'',' ago')):null);
 }
 /** Everything one ticket shows once opened: verdict first, the strip, live work, reviews, then the checklists as of the last review. */
-function ticketBody(item, owner, {strip=true,compact=true,reason=true,live=true}={}) {
-  const usage = item.codebaseMemoryUsage;
+function memoryUsageLine(usage) {
+  return usage?h('p',{class:'muted'},'Last worker · '+usage.graphCalls+' graph calls (attempted) vs '+usage.shellReads+' shell reads',
+    Number.isFinite(usage.graphToShellRatio)?' ('+usage.graphToShellRatio.toFixed(2)+' per shell read)':''):null;
+}
+function ticketBody(item, owner, {strip=true,compact=true,reason=true,live=true,card}={}) {
   return [verdictBanner(item),
-    strip?stepper(item.pipeline,owner,compact):null,live?tail(item.tail):null,
+    strip?stepper(item,owner,compact,undefined,card):null,live?tail(item.tail):null,
     reason&&item.reason&&!item.headline&&item.state!=='delivered'?h('p',{class:'reason'},item.reason):null,
     item.decisions?.length?kept(owner+':decisions',{class:'decision-history'},h('summary',null,'Decision history'),item.decisions.map(decisionDetail)):null,
     reviewList(item,owner),
     acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),checkTimeLine(item.checkTime),
-    usage?h('p',{class:'muted'},'Last worker · '+usage.graphCalls+' graph calls (attempted) vs '+usage.shellReads+' shell reads',
-      Number.isFinite(usage.graphToShellRatio)?' ('+usage.graphToShellRatio.toFixed(2)+' per shell read)':''):null].flat();
+    memoryUsageLine(item.codebaseMemoryUsage)].flat();
 }
 /** One ticket of a split request: its own state, step, rounds and time, then its verdict and reviews. */
-function outcomeRow(outcome, goal) {
+function outcomeRow(outcome, goal, activity, card=outcomeCase(goal,outcome)) {
+  const value = outcomeStatus(outcome,card);
   const owner = goal.id+'-'+outcome.key;
   const order = outcome.after?.length ? 'after '+outcome.after.join(' and ') : 'runs first';
   const busy = ['running','waiting','queued','held'].includes(outcome.state);
-  return h('li',{class:'outcome '+outcome.state},
-    h('div',{class:'outcome-head'},chip(outcome),outcome.ticket?external(outcome.ticket.label,outcome.ticket.url,'ticket'):null,
-      h('span',{class:'outcome-title'},outcome.title),
+  return h('li',{class:'outcome '+outcome.state,'data-goal':goal.id,'data-outcome':outcome.key},
+    h('div',{class:'outcome-head'},chip(value),ticketChips(goal,outcome),
+      h('span',{class:'outcome-title'},outcome.title||ticketLabel(outcome)),
       h('span',{class:'order',title:'Tickets run in dependency order; tickets with nothing left to wait for run in parallel.'},order),
-      busy?h('span',{class:'outcome-step'},outcome.step,['running','waiting'].includes(outcome.state)&&outcome.since?live(outcome.since,' · ','',phaseOf(outcome)==='needs-owner'):null):null,
-      repairBadge(outcome,owner)),
-    ...ticketBody(outcome,owner),h('p',{class:'links'},commitLink(outcome.commit),external('Temporal run ↗',outcome.temporal)));
-}
-/** The request's own progress, worded from its tickets: "2 of 5 delivered · 1 blocked · 2 not started". */
-function progress(goal) {
-  const count = state => goal.outcomes.filter(outcome=>outcome.state===state).length;
-  const delivered = count('delivered');
-  return [delivered+' of '+goal.outcomes.length+' delivered',
-    ...[['running','running'],['waiting','waiting'],['blocked','blocked'],['held','not started'],['queued','queued']]
-      .filter(([state])=>count(state)).map(([state,word])=>count(state)+' '+word)].join(' · ');
+      busy?h('span',{class:'outcome-step'},value.ruling?value.currentText:value.stepStatus,
+        ['running','waiting'].includes(outcome.state)&&outcome.since?live(outcome.since,' · ','',phaseOf(outcome)==='needs-owner'):null):null,
+      repairBadge(outcome,owner)),activity,
+    ...ticketBody(outcome,owner,{card}),h('p',{class:'links'},commitLink(outcome.commit),external('Temporal run ↗',outcome.temporal)));
 }
 /** The tickets of a split request, in dependency order. */
 function ticketTree(goal) {
@@ -596,27 +697,29 @@ function drawEdges(box) {
     return [svgPath(line,'graph-edge '+(edge.met?'met':'open')+(edge.back?' back':''),edge),svgPath(head,'graph-head',edge)];
   }));
 }
-addEventListener('resize',()=>{clearTimeout(drawEdges.timer);drawEdges.timer = setTimeout(()=>{if (requestView==='graph') render();},150);});
 function splitLine(goal) {
   if (!goal.split) return null;
-  return h('div',{class:'split'},h('p',{class:'split-line'},h('strong',null,'1 request · '+goal.split.count+' tickets'),' · '+progress(goal)+
+  return h('div',{class:'split'},h('p',{class:'split-line'},h('strong',null,'1 request · '+goal.split.count+' tickets'),' · '+splitProgress(goal)+
     (goal.startedAt?' · '+(goal.endedAt?'took '+duration(Date.parse(goal.endedAt)-Date.parse(goal.startedAt)):'for '+since(goal.startedAt)):'')),
-    h('details',{class:'method split-more'},h('summary',null,'How a split request runs'),
+    kept('split-method:'+goal.id,{class:'method split-more'},h('summary',null,'How a split request runs'),
       h('p',null,'The tickets run in dependency order, each with its own Developer, Verifier and checks; tickets with nothing left to wait for run in parallel. A final review checks them together.'+
         (goal.split.route?' Route: '+goal.split.route+'.':''))));
 }
-function runningCard(goal) {
+const goalPipeline = (goal, single) => ({...ticketStatusItem(goal),pipeline:goal.pipeline,rulingSteps:single?.rulingSteps});
+function runningCard(goal, activity, cases, card) {
   const single = goal.outcomes.length===1 ? goal.outcomes[0] : undefined;
   const owner = single?goal.id+'-'+single.key:goal.id;
-  return h('article',{class:'card goal '+status(goal).tone,'aria-label':goal.title},
-    head(goal,goal.startedAt?h('span',{class:'muted small'},'started '+ago(goal.startedAt)):null),
+  const value = single ? outcomeStatus(ticketStatusItem(goal),card) : goalStatus(goal,card);
+  return h('article',{class:'card goal '+value.tone,'aria-label':goal.title},
+    head(goal,goal.startedAt?h('span',{class:'muted small'},'started '+ago(goal.startedAt)):null,value,single),
     splitLine(goal),
     // A split request's tickets each show their own step; the request shows only its own progress.
     // A split request shows its own progress; each ticket says what it is doing, once.
-    h('p',{class:'now'},h('span',{class:'now-step'},single||!goal.split?goal.step:progress(goal)),goal.since?live(goal.since,'for '):null,repairBadge(single??goal,owner)),
+    h('p',{class:'now'},h('span',{class:'now-step'},single&&value.ruling?value.currentText:single||!goal.split?value.stepStatus:splitProgress(goal)),
+      goal.since?live(goal.since,'for '):null,repairBadge(single??goal,owner)),activity,
     note(goal),
     single?verdictBanner(single):verdictBanner(goal),
-    stepper(goal.pipeline,owner,false,goal.conversation?.length?'talk-'+goal.id:undefined),
+    stepper(goalPipeline(goal,single),owner,false,goal.conversation?.length?'talk-'+goal.id:undefined,card),
     goal.workers?.length?h('ul',{class:'muted small','aria-label':'Live worker models'},goal.workers.map(worker=>
       h('li',null,(worker.name??worker.role[0].toUpperCase()+worker.role.slice(1))+' · '+worker.model+' ('+worker.cli+(worker.reasoning?', '+worker.reasoning:'')+')'))):null,
     tail(goal.tail),
@@ -626,52 +729,51 @@ function runningCard(goal) {
     ticketSection(goal),
     single?null:story(goal.pipeline,goal.id),
     conversation(goal),
-    h('div',{class:'card-foot'},controls(goal),links(goal)));
+    h('div',{class:'card-foot'},controls(goal,false,cases),links(goal)));
 }
 /** In a split request, the ticket that needs the owner, named inside the request. */
-function needsTicket(goal) {
+function needsTicket(goal, cases) {
   if (goal.outcomes.length<2) return null;
-  const ticket = goal.outcomes.find(outcome=>outcome.ticket?.label===goal.need?.ticket && (outcome.need||outcome.approval||outcome.state==='blocked'))
-    ?? goal.outcomes.find(outcome=>outcome.state==='blocked') ?? goal.outcomes.find(outcome=>outcome.state==='waiting');
+  const ticket = primaryOwnerCase(cases.filter(card=>card.outcome))?.outcome;
   if (!ticket) return null;
-  const held = goal.outcomes.filter(outcome=>outcome.state==='held').map(outcome=>outcome.ticket?.label??outcome.title);
-  return h('p',{class:'needs-ticket'},'In this request: ',ticket.ticket?external(ticket.ticket.label,ticket.ticket.url,'ticket'):null,' ',ticket.title,
+  const held = goal.outcomes.filter(outcome=>outcome.state==='held').map(ticketLabel);
+  return h('p',{class:'needs-ticket'},'In this request: ',...ticketChips(goal,ticket),' ',ticket.title||ticketLabel(ticket),
     held.length?h('span',{class:'muted'},' · '+held.join(' and ')+' wait for it and did not start'):null);
 }
-function needsCard(goal) {
+function needsCard(goal, cases, card) {
   const single = goal.outcomes.length===1 ? goal.outcomes[0] : undefined;
-  const asking = goal.state==='question';
+  const asking = goal.state==='question' && !goal.outcomeKey;
   const owner = single?goal.id+'-'+single.key:goal.id;
+  const value = single ? outcomeStatus(ticketStatusItem(goal),card) : goalStatus(goal,card);
   return h('article',{class:'card goal attention','aria-label':goal.title},
-    head(goal,single&&phaseOf(single)==='needs-owner'?h('span',{class:'muted small'},single.step,live(single.since,' · ','',true)):
-      h('span',{class:'muted small'},asking?'asked '+ago(goal.since):'stopped '+ago(goal.endedAt??goal.since))),
+    head(goal,single&&phaseOf(single)==='needs-owner'?h('span',{class:'muted small'},value.stepStatus,live(single.since,' · ','',true)):
+      h('span',{class:'muted small'},asking?'asked '+ago(goal.since):'stopped '+ago(goal.endedAt??goal.since)),value,single),
     !asking?splitLine(goal):null,
     note(goal),
-    needsTicket(goal),
+    needsTicket(goal,cases),
     !asking?verdictBanner(single??goal):null,
-    goal.question?h('div',{class:'orchestrator'},h('p',{class:'who'},'Orchestrator'),message(goal.question,goal.id+':q')):null,
-    approvalBlock(goal),
     goal.reason&&!goal.approval&&!goal.headline?h('p',{class:'reason'},h('strong',null,'Why: '),goal.reason):null,
     goal.next&&!goal.headline?h('p',{class:'next'},h('strong',null,'What to do: '),goal.next):null,
-    asking?replyForm(goal):null,
-    !asking&&goal.pipeline.length?stepper(goal.pipeline,owner):null,
+    !asking&&goal.pipeline.length?stepper(goalPipeline(goal,single),owner,false,undefined,card):null,
     !asking&&single?ticketBody(single,owner,{strip:false,reason:false,live:false}).slice(1):null,
-    !asking?ticketSection(goal):null,
+    !asking&&!value.wholeGoalHold?ticketSection(goal):null,
     !asking&&!single?story(goal.pipeline,goal.id):null,
     asking?null:conversation(goal),
-    h('div',{class:'card-foot'},controls(goal),links(goal)));
+    h('div',{class:'card-foot'},controls(goal,false,cases),links(goal,value.wholeGoalHold)));
 }
 /** A finished request, opened from History: its verdict, pipeline, tickets and story, and its earlier attempts. */
-function finishedCard(goal) {
+function finishedCard(goal, cases, card) {
   const took = goal.startedAt&&goal.endedAt ? duration(Date.parse(goal.endedAt)-Date.parse(goal.startedAt)) : '';
   const single = goal.outcomes.length===1 ? goal.outcomes[0] : undefined;
   const key = 'history:'+goal.id;
   const owner = single?goal.id+'-'+single.key:goal.id;
-  return h('article',{class:'card goal finished '+status(goal).tone,'aria-label':goal.title},
-    head(goal,h('span',{class:'finished-meta'},h('span',{class:'muted small'},[clock(goal.endedAt??goal.since),took?'took '+took:''].filter(Boolean).join(' · ')),repairBadge(single??goal,owner))),
+  const value = single ? outcomeStatus(ticketStatusItem(goal),card) : goalStatus(goal,card);
+  return h('article',{class:'card goal finished '+value.tone,'aria-label':goal.title},
+    head(goal,h('span',{class:'finished-meta'},h('span',{class:'muted small'},[clock(goal.endedAt??goal.since),took?'took '+took:''].filter(Boolean).join(' · ')),
+      repairBadge(single??goal,owner)),value,single),
     splitLine(goal),
     single?verdictBanner(single):verdictBanner(goal),
-    stepper(goal.pipeline,owner,false,goal.conversation?.length?'talk-'+goal.id:undefined),
+    stepper(goalPipeline(goal,single),owner,false,goal.conversation?.length?'talk-'+goal.id:undefined,card),
     single?ticketBody(single,owner,{strip:false,reason:false,live:false}).slice(1):null,
     goal.reason&&!goal.headline?h('p',{class:'reason'},goal.reason):null,
     ticketSection(goal),
@@ -680,7 +782,7 @@ function finishedCard(goal) {
     conversation(goal),
     goal.earlier?.length?h('div',{class:'earlier-list'},h('p',{class:'who'},goal.earlier.length===1?'1 earlier attempt':goal.earlier.length+' earlier attempts'),
       h('ul',{class:'rows'},goal.earlier.map(item=>h('li',null,requestRow(item))))):null,
-    h('div',{class:'card-foot'},controls(goal),links(goal)));
+    h('div',{class:'card-foot'},controls(goal,false,cases),links(goal)));
 }
 
 // ---------- keyed rendering: unchanged parts keep their DOM, focus and typing ----------
@@ -692,15 +794,19 @@ function reconcile(container, items, keyOf, render, extra='') {
     if (pending.has(item.id)) note(item);
     if (old && old.dataset.signature===signature) return old;
     const focused = old?.contains(document.activeElement) ? document.activeElement : null;
+    old?.querySelectorAll('[data-disclosure-key]').forEach(rememberDisclosure);
     const node = render(item);
     node.dataset.key = key;node.dataset.signature = signature;
-    if (focused?.dataset.keep) {
-      const again = node.querySelector(`[data-keep="${focused.dataset.keep}"]`);
-      if (again) queueMicrotask(()=>{again.focus();again.setSelectionRange?.(focused.selectionStart,focused.selectionEnd);});
+    const focusKey = focused?.dataset.keep ?? focused?.dataset.actionKey;
+    if (focusKey) {
+      const attr = focused.dataset.keep ? 'data-keep' : 'data-action-key';
+      const again = node.querySelector(`[${attr}="${CSS.escape(focusKey)}"]`);
+      if (again) queueMicrotask(()=>{again.focus({preventScroll:true});again.setSelectionRange?.(focused.selectionStart,focused.selectionEnd);});
     }
     return node;
   });
-  if (nodes.length!==container.children.length || nodes.some((node,index)=>container.children[index]!==node)) container.replaceChildren(...nodes);
+  if (nodes.length!==container.children.length || nodes.some((node,index)=>container.children[index]!==node))
+    replaceKeepingScroll(container,nodes);
 }
 const empty = (text, ...extra) => h('div',{class:'empty'},h('p',null,text),...extra);
 
@@ -710,7 +816,9 @@ const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
 const query = () => new URLSearchParams(location.search);
 /** Two pages on one script: the main page at / and the Projects page at /projects. */
-const PAGE = /^\/projects\/?$/.test(location.pathname) ? 'projects' : 'home';
+const pageOfUrl = () => /^\/projects\/?$/.test(location.pathname) ? 'projects' : 'home';
+let PAGE = pageOfUrl(), desktopHome;
+const wideScreen = matchMedia('(min-width:1024px)');
 const outgoing = [];
 
 // ---------- where the page is: the sheet and the full-page graph live in the URL hash, so Back closes them ----------
@@ -735,15 +843,21 @@ let composed = {project:'',chosen:'',text:''}, focusAfter = '', opener;
 function openSheet(target) {
   opener = document.activeElement;
   const params = hashParams();
-  for (const name of ['detail','ticket','start']) params.delete(name);
+  for (const name of ['detail','ticket','need','start']) params.delete(name);
   if (target.start!==undefined) {composed = {project:target.start,chosen:target.start,text:target.text??''};params.set('start',target.start||'-');}
-  else {params.set('detail',target.detail);if (target.ticket) params.set('ticket',target.ticket);}
+  else {
+    params.set('detail',target.detail);
+    if (target.ticket) params.set('ticket',target.ticket);
+    if (target.needKey) params.set('need',target.needKey);
+  }
   focusAfter = target.focus ?? '';
   setHash(params,$('sheet').hidden);
 }
-const closeSheet = () => leave(['detail','ticket','start']);
+const closeSheet = () => leave(['detail','ticket','need','start']);
 addEventListener('popstate',route);
 function route() {
+  PAGE = pageOfUrl();
+  syncPageLink();
   legacy();
   const full = PAGE==='projects' && hashParams().get('full')==='1';
   if (!full && fullscreen()) document.exitFullscreen?.().catch(()=>{});
@@ -767,6 +881,7 @@ function legacy() {
 legacy();
 function chooseTab(value, focus=false) {
   tab = value;
+  desktopHome = undefined;
   try {sessionStorage.setItem(TAB_KEY,value);} catch {/* Storage may be disabled. */}
   render();
   if (focus) $('tab-'+value).focus();
@@ -784,40 +899,42 @@ function projectHeader(block, {menu=true,heading='h3'}={}) {
     h('div',{class:'project-text'},h(heading,{class:'project-name'},block.name),h('div',{class:'project-line'},block.line)),
     menu?projectMenu(block):null);
 }
-function projectMenu(block) {
+function projectMenu(block, openGraph) {
   const orchestrator = block.orchestrator;
   const items = [
     {label:'Start work',why:'Describe a goal for the Orchestrator.',run:()=>openSheet({start:block.id})},
     {label:orchestrator?.state==='show'?'Show Orchestrator':'Open Orchestrator',
       why:orchestrator?.state==='blocked'?orchestrator.reason:orchestrator?.state==='show'?'Brings the running Orchestrator to the front in Herdr.':'Starts the Orchestrator in Herdr, as crucible in its folder would.',
-      run:button=>orchestrator?.state==='blocked' ? toast(orchestrator.reason??'The Orchestrator cannot start here.','error') : openOrchestrator(block.id,button)},
-    {label:'Project graph',why:'Every ticket of the project as one graph.',run:()=>{location.href = '/projects?project='+encodeURIComponent(block.id);}},
+      key:actionKey(undefined,'orchestrator',{project:block.id}),
+      run:()=>orchestrator?.state==='blocked' ? toast(orchestrator.reason??'The Orchestrator cannot start here.','error') : act(undefined,'orchestrator',{project:block.id})},
+    {label:'Project graph',why:'Every ticket of the project as one graph.',run:openGraph??(()=>{location.href = '/projects?project='+encodeURIComponent(block.id);})},
     block.archived
-      ? {label:'Unarchive project',why:'Shows it on the tabs and in the picker again.',run:button=>act(undefined,'unarchive',{project:block.id},button)}
-      : {label:'Archive project',danger:true,why:'Hides it from the tabs and the picker; its history stays.',
-        run:button=>{if (confirm('Archive '+block.name+'? It leaves the tabs and the picker; its history stays and Show archived brings it back.')) return act(undefined,'archive',{project:block.id},button);}}];
+      ? actionItem(undefined,'unarchive',{project:block.id},{label:'Unarchive project',why:'Shows it on the tabs and in the picker again.'})
+      : {label:'Archive project',danger:true,why:'Hides it from the tabs and the picker; its history stays.',key:actionKey(undefined,'archive',{project:block.id}),
+        run:()=>{if (confirm('Archive '+block.name+'? It leaves the tabs and the picker; its history stays and Show archived brings it back.')) return act(undefined,'archive',{project:block.id});}}];
   return h('div',{class:'project-menu'},moreMenu(items.map(item=>({...item})),block.name));
 }
 const ACCENTS = 6;
 /** Each project keeps its colour: its place among the registered projects. */
 const accentOf = id => {const index = view?.projects.findIndex(project=>project.id===id) ?? -1;return 'var(--accent-'+((index<0?view.projects.length:index)%ACCENTS)+')';};
 /** One line per request: state, number, title and one figure. */
-function requestRow(goal, extra='', outcome) {
-  const value = status(outcome??goal);
-  // A need names the one ticket it concerns; a split request otherwise shows its first ticket and how many more.
-  const ticket = outcome?.ticket?.label ?? goal.need?.ticket ?? (goal.tickets.length>1 ? goal.tickets[0].label+' +'+(goal.tickets.length-1) : goal.tickets[0]?.label ?? '');
-  return h('button',{type:'button',class:'row-line '+value.tone+(extra?' '+extra:''),'data-goal':goal.id,onclick:()=>openSheet({detail:goal.id,ticket:outcome?.key})},
-    h('span',{class:'row-state '+value.tone},h('span',{class:'row-icon','aria-hidden':'true'},value.icon),value.label),
-    h('span',{class:'row-number'},ticket||'–'),h('span',{class:'row-title'},outcome?.title??goal.title),
-    h('span',{class:'row-figure'},outcome?.step??figure(goal)));
+function requestRow(goal, extra='', outcome, card=outcomeCase(goal,outcome)) {
+  const value = outcome ? outcomeStatus(outcome,card) : goalStatus(goal,card);
+  const ticket = outcome ? ticketLabel(outcome) : '';
+  return h('button',{type:'button',class:'row-line '+value.tone+(extra?' '+extra:''),'data-goal':goal.id,'data-outcome':outcome?.key,
+    onclick:()=>openSheet(card&&extra!=='request-row'?ownerTarget(card):{detail:goal.id,ticket:outcome?.key})},
+    h('span',{class:'row-state '+value.tone},h('span',{class:'row-icon','aria-hidden':'true'},value.icon),value.rowStatus),
+    h('span',{class:'row-number'},ticket||'–'),h('span',{class:'row-title'},outcome ? outcome.title||ticket : goal.title),
+    h('span',{class:'row-figure'},card?.attention||outcome ? value.stepStatus : figure(goal)));
 }
 /** A live ticket or contributor with reserved space for the worker's latest activity. */
 function liveRow(row) {
-  const phase = PHASES[row.phase] ?? PHASES.running;
-  const target = row.outcome && row.goal.outcomes.length>1 ? {detail:row.goal.id,ticket:row.outcome.key} : {detail:row.goal.id};
+  const value = row.value;
+  const target = {detail:row.goal.id,ticket:row.outcome?.key};
   const activity = row.tail;
-  return h('button',{type:'button',class:'row-line live-row phase-'+row.phase+(row.sub?' sub-row':''),'data-goal':row.goal.id,onclick:()=>openSheet(target)},
-    h('span',{class:'row-state phase-'+row.phase},h('span',{class:'row-icon','aria-hidden':'true'},phase.icon),row.phase==='external-wait'?'Waiting':phase.word),
+  return h('button',{type:'button',class:'row-line live-row phase-'+row.phase+(row.sub?' sub-row':''),'data-goal':row.goal.id,'data-outcome':target.ticket,
+    onclick:()=>openSheet(target)},
+    h('span',{class:'row-state phase-'+row.phase},h('span',{class:'row-icon','aria-hidden':'true'},value.graphIcon),value.liveRowStatus),
     h('span',{class:'row-number'},row.ticket||'–'),h('span',{class:'row-title'},row.title),
     h('span',{class:'row-figure'},[row.role,row.doing].filter(Boolean).join(' · ')+(row.since?' · ':''),live(row.since,'','',row.phase==='needs-owner')),
     h('span',{class:'row-tail'+(activity?'':' quiet')},activity ? tailParts(activity)
@@ -836,11 +953,12 @@ function decisionDetail(decision) {
 function decidedLine(row) {
   const decision = row.decided, all = row.outcome?.decisions ?? [decision];
   const overruled = decision.review?.overrules?.length ? ' · overrules '+decision.review.overrules.map(item=>item.finding).join(', ') : '';
+  const extra = {outcome:row.outcome.key,decision:decision.id};
   return h('div',{class:'decided-line'},kept('live-decisions:'+row.goal.id+':'+row.outcome.key,null,
       h('summary',null,(decision.by==='owner'?'You decided: ':'Orchestrator decided: ')+decision.title+overruled+(all.length>1?' ('+all.length+' decisions)':'')),
       ...all.map(decisionDetail)),
     h('button',{type:'button',class:'secondary',title:'Revokes this decision; the ticket follows its acceptance and asks you how to continue.',
-      onclick:event=>act(row.goal,'revoke',{outcome:row.outcome?.key??row.goal.outcomes[0]?.key,decision:decision.id},event.currentTarget)},'Override'));
+      ...actionAttrs(actionKey(row.goal,'revoke',extra)),onclick:()=>act(row.goal,'revoke',extra)},'Override'));
 }
 /** What a worker did, read as: who, what kind (said, running, reading, editing, testing), and the text; commands and paths in monospace. */
 function activityKind(text) {
@@ -893,7 +1011,7 @@ function nowBlock(block) {
       sending.map(sent=>h('li',null,h('div',{class:'row-line live-row sending'},h('span',{class:'row-state live'},h('span',{class:'spinner','aria-hidden':'true'}),'Sending'),
         h('span',{class:'row-number'},'–'),h('span',{class:'row-title'},sent.text),h('span',{class:'row-figure'},'Handing the goal to the Orchestrator…')))),
       // A split request has its own line with its phase, above its live tickets.
-      block.running.flatMap(goal=>[...(goal.outcomes.length>1?[h('li',{class:'request-item'},requestRow(goal,'request-row'))]:[]),
+      block.running.flatMap(goal=>[...(goal.outcomes.length>1?[h('li',{class:'request-item'},requestRow(goal,'request-row',undefined,primaryOwnerCase(ownerCases(goal))))]:[]),
         ...liveRows(goal).map(row=>h('li',null,liveRow(row),row.decided?decidedLine(row):null))]))
       : h('p',{class:'block-quiet'},'Nothing running.'),
     folding('drafts:'+block.id,'Drafts',block.drafts.length,h('p',{class:'hint'},'Planning conversations nobody answered; they disappear after 24 hours.'),historyRows(block.drafts)),
@@ -912,14 +1030,11 @@ function toggleArchived() {
 /** Show archived (n): at the bottom of the tabs and of the picker. */
 const archivedLink = () => archivedCount(view) ? h('button',{type:'button',class:'text-button show-archived','data-key':'archived','data-signature':String(showArchived)+archivedCount(view),
   onclick:toggleArchived},(showArchived?'Hide archived':'Show archived')+' ('+archivedCount(view)+')') : null;
-function needItems(goal) {
-  const others = goal.outcomes.filter(outcome=>outcome.need && (outcome.need.ticket!==goal.need?.ticket||outcome.need.kind!==goal.need?.kind));
-  return [h('li',{class:'need-item'},requestRow(goal),needBlock(goal)),
-    ...others.map(outcome=>h('li',{class:'need-item'},requestRow(goal,'',outcome),needBlock({...goal,need:outcome.need})))];
-}
 function needsBlock(block) {
   return h('section',{class:'project-block','aria-label':block.name,style:'--accent:'+accentOf(block.id)},projectHeader(block),
-    h('ul',{class:'rows needs'},block.needs.flatMap(needItems)));
+    h('ul',{class:'rows needs'},block.attention.map(card=>
+      h('li',{class:'need-item','data-goal':card.goal.id,'data-outcome':card.outcome?.key,'data-need-key':card.key},
+        requestRow(card.goal,'',card.outcome,card),needBlock(card)))));
 }
 function renderHome() {
   const chosen = query().get('project') ?? '';
@@ -939,39 +1054,32 @@ function renderHome() {
   if (tab==='now') reconcile($('panel-now'),[...(blocks.length?blocks:[{id:'none'}]),...(archivedCount(view)?[{id:'archived-link'}]:[])],block=>block.id,
     block=>block.id==='none' ? empty('No project is registered yet: run crucible init in a repository.') : block.id==='archived-link' ? archivedLink() : nowBlock(block),extra);
   else {
-    const waiting = blocks.filter(block=>block.needs.length);
+    const waiting = blocks.filter(block=>block.needsCount);
     reconcile($('panel-needs'),waiting.length?waiting:[{id:'calm'}],block=>block.id,
       block=>block.id==='calm' ? h('p',{class:'calm'},h('span',{'aria-hidden':'true'},'✓ '),'Nothing needs you right now.') : needsBlock(block),extra);
   }
 }
-async function openOrchestrator(project, button) {
-  if (button) button.disabled = true;
-  try {await act(undefined,'orchestrator',{project});}
-  finally {if (button) button.disabled = false;lastBody = '';void poll(true);}
-}
-
 // ---------- the sheet: a request's or a ticket's existing detail, or Start work ----------
 function findGoal(id) {
-  const all = [...view.needsYou,...view.running,...(view.drafts??[]),...view.history];
+  const all = dashboardGoals(view);
   return all.find(goal=>goal.id===id);
 }
-function detailFor(goal, ticketKey) {
-  const outcome = ticketKey ? goal.outcomes.find(item=>item.key===ticketKey) : undefined;
-  if (outcome && goal.outcomes.length>1) return h('div',{class:'sheet-detail'},
-    h('p',{class:'in-request'},'In request: ',h('strong',null,goal.title),' ',h('button',{type:'button',class:'text-button',onclick:()=>openSheet({detail:goal.id})},'Open the whole request')),
-    goal.active?activityBlock(outcome):null,
-    outcome.need?needBlock({...goal,need:outcome.need},true):null,
-    h('article',{class:'card goal ticket-detail','aria-label':outcome.title},h('ol',{class:'outcomes','aria-label':'Ticket detail'},outcomeRow(outcome,goal))));
-  const card = goal.draft||view.needsYou.includes(goal) ? needsCard(goal) : goal.active ? runningCard(goal) : finishedCard(withEarlier(goal));
-  const working = goal.active ? goal.outcomes.find(item=>item.tail) ?? (goal.tail?{tail:goal.tail}:undefined) : undefined;
-  return h('div',{class:'sheet-detail'},activityBlock(working),needBlock(goal,true),card);
-}
-/** A finished request knows its earlier attempts, as History folds them. */
-function withEarlier(goal) {
-  const labels = new Set(goal.tickets.map(ticket=>ticket.label));
-  const start = Date.parse(goal.startedAt??'');
-  const earlier = labels.size ? view.history.filter(item=>item.id!==goal.id&&item.project===goal.project&&Date.parse(item.startedAt??'')<start&&item.tickets.some(ticket=>labels.has(ticket.label))) : [];
-  return {...goal,earlier};
+function detailFor(goal, outcome, scoped, cases, card) {
+  const needs = cases.map(entry=>needBlock(entry,true));
+  if (outcome && goal.outcomes.length>1) {
+    const activity = goal.active?activityBlock(outcome):null;
+    const ruling = outcomeStatus(outcome,card).ruling;
+    return h('div',{class:'sheet-detail'},
+      h('p',{class:'in-request'},'In request: ',h('strong',null,goal.title),' ',h('button',{type:'button',class:'text-button',onclick:()=>openSheet({detail:goal.id})},'Open the whole request')),
+      ruling?null:activity,needs,controls(scoped,false,cases),
+      h('article',{class:'card goal ticket-detail','aria-label':outcome.title},
+        h('ol',{class:'outcomes','aria-label':'Ticket detail'},outcomeRow(outcome,goal,ruling?activity:null,card))));
+  }
+  const activity = goal.active?activityBlock(goal.outcomes.find(item=>item.tail)??goal):null;
+  const ruling = goal.outcomes.length===1 && outcomeStatus(goal.outcomes[0],card).ruling;
+  const article = goal.draft||cases.some(entry=>entry.attention) ? needsCard(scoped,cases,card)
+    : goal.active ? runningCard(scoped,ruling?activity:null,cases,card) : finishedCard(withEarlier(scoped,view.history),cases,card);
+  return h('div',{class:'sheet-detail'},ruling?null:activity,needs,article);
 }
 function startForm(project, text) {
   const projects = view.projects;
@@ -979,7 +1087,7 @@ function startForm(project, text) {
     const option = new Option(item.name+(item.canStart?'':' (start once from the CLI)'),item.id);option.selected = item.id===project;return option;}));
   const area = h('textarea',{id:'start-text',name:'text',rows:5,required:true,'data-keep':'start-text',value:text,
     placeholder:'Describe what you want built or fixed. The Orchestrator suggests a route and asks what it needs.',
-    onkeydown:event=>{if (event.key==='Enter'&&(event.ctrlKey||event.metaKey)) form.requestSubmit();}});
+    onkeydown:event=>submitShortcut(event,form)});
   const hint = h('p',{class:'hint',id:'start-hint'});
   const explain = () => {
     const chosen = projects.find(item=>item.id===select.value);
@@ -987,15 +1095,18 @@ function startForm(project, text) {
       chosen?.canStart===false ? 'This project has no known project file yet; start it once with crucible chat or intake.' : 'The Orchestrator answers under Needs you. Ctrl+Enter sends.';
   };
   select.addEventListener('change',explain);explain();
-  const send = h('button',{type:'submit',class:'primary'},'Send to the Orchestrator');
+  const send = h('button',{type:'submit',class:'primary',...actionAttrs(actionKey(undefined,'new',{}))},'Send to the Orchestrator');
   const form = h('form',{id:'start-form',class:'start',onsubmit:async event=>{
     event.preventDefault();
     const value = area.value.trim();
     if (!value) {area.focus();return;}
-    if (await act(undefined,'new',{project:select.value,text:value},send)) {
-      outgoing.push({text:value,project:select.value,at:Date.now()});
-      composed = {project:'',chosen:'',text:''};
-      closeSheet();
+    const project = select.value, draft = composed;
+    if (await act(undefined,'new',{project,text:value})) {
+      outgoing.push({text:value,project,at:Date.now()});
+      if (composed===draft && hashParams().has('start') && draft.text.trim()===value && (draft.chosen||project)===project) {
+        composed = {project:'',chosen:'',text:''};
+        closeSheet();
+      }
     }
   }},h('label',{class:'field'},h('span',null,'Project'),select),h('label',{class:'field'},h('span',null,'Goal for the Orchestrator'),area),
     h('div',{class:'action-bar'},h('div',{class:'action-primary'},send,hint)));
@@ -1007,30 +1118,50 @@ function renderSheet() {
   const params = hashParams(), sheet = $('sheet');
   const detail = params.get('detail'), start = params.get('start');
   const goal = detail ? findGoal(detail) : undefined;
-  const open = !!goal || start!==null;
+  const ticketKey = params.get('ticket');
+  const outcome = ticketKey===null ? undefined : goal?.outcomes.find(item=>item.key===ticketKey);
+  const needKey = params.get('need');
+  const cases = goal ? ownerCases(goal).filter(card=>ticketKey===null||card.ticketKey===ticketKey) : [];
+  const selected = cases.find(card=>card.key===needKey);
+  const card = selected ?? primaryOwnerCase(cases);
+  const staleTicket = detail!==null && ticketKey!==null && !outcome;
+  const open = !!goal || staleTicket || start!==null;
   if (!open) {
     if (!sheet.hidden) {
       sheet.hidden = true;document.documentElement.classList.remove('sheet-open');$('sheet-body').replaceChildren();
-      if (opener?.isConnected) opener.focus({preventScroll:true});
+      if (opener?.isConnected && opener.getClientRects().length) opener.focus({preventScroll:true});
+      else if (wideScreen.matches) (desktop.focusedRow()??$('main')).focus({preventScroll:true});
     }
     return;
   }
-  const wasHidden = sheet.hidden;
+  const wasHidden = sheet.hidden, wideDetail = wideScreen.matches&&!!goal;
+  const switched = (sheet.dataset.desktop==='true')!==wideDetail;
+  sheet.dataset.desktop = String(wideDetail);
   sheet.hidden = false;document.documentElement.classList.add('sheet-open');
-  const ticketKey = params.get('ticket') ?? undefined;
-  if (goal) {
-    const outcome = ticketKey ? goal.outcomes.find(item=>item.key===ticketKey) : undefined;
-    $('sheet-title').textContent = goal.projectName+' · '+(outcome?.ticket?.label ?? (goal.tickets.map(ticket=>ticket.label).join(' ')||'request'));
-    reconcile($('sheet-body'),[{...goal,ticketKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),item=>detailFor(goal,item.ticketKey),'|'+[...more].join());
+  if ((staleTicket || goal?.detailsUnavailable) && cases.length) {
+    $('sheet-title').textContent = goal.title;
+    reconcile($('sheet-body'),[{goal,ticketKey,needKey}],()=>JSON.stringify([detail,ticketKey,needKey]),
+      ()=>h('div',{class:'sheet-detail'},cases.map(entry=>needBlock(entry,true))));
+  } else if (staleTicket || goal?.detailsUnavailable) {
+    $('sheet-title').textContent = staleTicket ? 'Ticket '+ticketKey : goal.projectName;
+    reconcile($('sheet-body'),[{detail,ticketKey,staleTicket}],()=>JSON.stringify([detail,ticketKey,'unavailable']),
+      ()=>empty(staleTicket?'This ticket is no longer active.':detailsUnavailable));
+  } else if (goal) {
+    const scoped = ticketActionScope(goal,outcome);
+    $('sheet-title').textContent = goal.projectName+' · '+(outcome ? ticketLabel(outcome) : goal.title);
+    reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
+      ()=>wideDetail ? desktop.detail(goal,outcome,{scoped,cases,card}) : detailFor(goal,outcome,scoped,cases,card),
+      '|'+[...more].join()+(wideDetail?'|desktop:'+desktop.detailTab:''));
   } else {
     $('sheet-title').textContent = 'Start work';
     const project = start==='-' ? (view.projects[0]?.id ?? '') : start;
     reconcile($('sheet-body'),[{id:'start:'+project}],item=>item.id,()=>(composed.project||'-')===start ? startForm(composed.chosen||project,composed.text) : startForm(project,''));
   }
-  if (wasHidden) {
-    $('sheet-body').scrollTop = 0;
+  if (wasHidden || switched || focusAfter) {
+    if (wasHidden) $('sheet-body').scrollTop = 0;
     queueMicrotask(()=>{
-      const target = focusAfter==='reply' ? $('sheet-body').querySelector('textarea') : focusAfter==='approval' ? $('sheet-body').querySelector('.approval .callout-title') : start!==null ? $('start-text') : $('sheet-close');
+      const target = focusAfter==='reply' ? (selected&&document.getElementById(replyId(selected.key,true)))??$('sheet-body').querySelector('textarea')
+        : focusAfter==='approval' ? $('sheet-body').querySelector('.approval .callout-title') : start!==null ? $('start-text') : $('sheet-close');
       if (focusAfter==='approval') $('sheet-body').querySelector('.approval')?.scrollIntoView({block:'start'});
       (target ?? $('sheet-close')).focus({preventScroll:true});
       focusAfter = '';
@@ -1120,7 +1251,7 @@ const views = new Map();
 function renderProjects() {
   const blocks = projectBlocks(view,Date.now(),showArchived);
   const wanted = query().get('project');
-  const block = blocks.find(item=>item.id===wanted) ?? blocks.find(item=>item.running.length||item.needs.length) ?? blocks[0];
+  const block = blocks.find(item=>item.id===wanted) ?? blocks.find(item=>item.running.length||item.needsCount) ?? blocks[0];
   const picker = $('project-picker');
   const pickerKey = blocks.map(item=>item.id+':'+item.mark).join('|')+'|'+block?.id;
   if (picker.dataset.key!==pickerKey) {
@@ -1129,7 +1260,12 @@ function renderProjects() {
       onclick:()=>{const next = query();next.set('project',item.id);history.replaceState(history.state,'',location.pathname+'?'+next+location.hash);render();}},
       h('span',{class:'project-mark small','aria-hidden':'true'},item.mark),item.name)),archivedLink()].filter(Boolean));
   }
-  if (!block) {$('project-view').replaceChildren(empty('No project is registered yet: run crucible init in a repository.'));return;}
+  if (!block) {
+    disposeGraphs($('project-view'));
+    $('project-view').replaceChildren(empty('No project is registered yet: run crucible init in a repository.'));
+    delete $('project-view').dataset.signature;
+    return;
+  }
   const {tickets,requests} = projectTickets(view,block.id);
   const hide = query().get('delivered')==='hide';
   const done = new Set(requests.filter(request=>request.tickets.every(entry=>phaseOf(entry.outcome)==='delivered')).map(request=>request.goal));
@@ -1144,6 +1280,7 @@ function renderProjects() {
   const toggle = done.size ? h('label',{class:'small-toggle'},h('input',{type:'checkbox',checked:hide,onchange:event=>{
     const next = query();event.currentTarget.checked ? next.set('delivered','hide') : next.delete('delivered');
     history.replaceState(history.state,'',location.pathname+'?'+next+location.hash);render();}}),' Hide fully delivered requests') : null;
+  disposeGraphs(box);
   box.replaceChildren(h('div',{class:'project-block wide',style:'--accent:'+accentOf(block.id)},projectHeader(block,{heading:'h2'}),toggle),
     shown.length ? graphPanel(block,shown,portrait,selected,requests) : empty(tickets.length?'Every request of this project is delivered.':'No tickets yet: the Orchestrator is still planning.'),
     block.history.length||block.drafts.length ? h('div',{class:'project-block'},folding('projects-history:'+block.id,'History',block.history.length,historyRows(block.history)),
@@ -1154,36 +1291,28 @@ const PAD = 24;
 const GROUP_KEY = 'hf-group-requests';
 const grouping = portrait => {try {const saved = localStorage.getItem(GROUP_KEY);return saved ? saved==='on' : !portrait;} catch {return !portrait;}};
 const setGrouping = on => {try {localStorage.setItem(GROUP_KEY,on?'on':'off');} catch {/* Storage may be disabled. */}};
-/** Why a ticket has not started, or what it holds up: one line on its node. */
-function reasonText(entry, phase, holds) {
-  if (['not-started','waits-for-ticket'].includes(phase)) {
-    if (entry.waitsFor?.length) return 'waits for '+entry.waitsFor.join(', ');
-    if (/^Not run since/.test(entry.outcome.step??'')) return entry.outcome.step.replace(/^Not run since/,'not run since');
-    return entry.goal.active ? 'queued' : 'never scheduled: its request ended';
-  }
-  return holds.get(entry.key)?.length ? 'holds up '+holds.get(entry.key).join(', ') : '';
-}
-function reasonOf(entry, phase, holds) {
-  const text = reasonText(entry,phase,holds);
+function reasonOf(entry, text) {
   if (!text) return null;
   // A wait names its blocker; tapping the name brings the blocker into view.
   return entry.waitsFor?.length && /^waits for/.test(text)
     ? h('span',{class:'node-reason waits','data-pan':entry.waitsFor[0]},text+' →')
     : h('span',{class:'node-reason'+(/^holds up/.test(text)?' holds':'')},text);
 }
-function graphPanel(block, tickets, portrait, selected, requests=[]) {
+function graphPanel(block, tickets, portrait, selected, requests=[], desktopGraph=false) {
   const busy = entry => !['delivered','not-started','waits-for-ticket','stopped'].includes(phaseOf(entry.outcome));
   const order = entry => Number(String(entry.key).replace(/\D/g,''))||0;
   const layout = graphLayout(tickets.map(entry=>({key:entry.key,deps:entry.deps,order:order(entry),busy:busy(entry),entry})),GRAPH,portrait?'down':'across');
   // What holds whom up: a waiting ticket's open prerequisites, by their latest state.
   const holds = new Map();
   for (const entry of tickets) for (const blocker of entry.waitsFor??[]) (holds.get(blocker) ?? holds.set(blocker,[]).get(blocker)).push(entry.key);
-  const size = {w:layout.width+PAD*2,h:layout.height+PAD*2};
+  const names = new Map(tickets.map(entry=>[entry.key,ticketLabel(entry.outcome)]));
+  const top = desktopGraph?PAD+34:PAD;
+  const size = {w:layout.width+PAD*2,h:layout.height+top+PAD};
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns,'svg');
   svg.setAttribute('class','project-edges');svg.setAttribute('aria-hidden','true');
   svg.setAttribute('width',String(size.w));svg.setAttribute('height',String(size.h));
-  const group = document.createElementNS(ns,'g');group.setAttribute('transform',`translate(${PAD} ${PAD})`);svg.append(group);
+  const group = document.createElementNS(ns,'g');group.setAttribute('transform',`translate(${PAD} ${top})`);svg.append(group);
   for (const edge of layout.edges) {
     const met = phaseOf(tickets.find(entry=>entry.key===edge.from).outcome)==='delivered';
     const blocking = (tickets.find(entry=>entry.key===edge.to).waitsFor??[]).includes(edge.from);
@@ -1193,27 +1322,30 @@ function graphPanel(block, tickets, portrait, selected, requests=[]) {
     }
   }
   const nodes = layout.nodes.map(node=>{
-    const entry = node.item.entry, phase = phaseOf(entry.outcome), shown = PHASES[phase];
+    const entry = node.item.entry, phase = phaseOf(entry.outcome);
+    const shown = outcomeStatus(entry.outcome,outcomeCase(entry.goal,entry.outcome));
     const live = working(entry.outcome);
     const rounds = entry.outcome.rounds, round = rounds && live ? 'round '+rounds : '';
     const rejected = entry.outcome.repairKinds?.verifier ?? (entry.outcome.reviews??[]).filter(review=>!review.pass&&review.by==='Verifier').length;
     const request = requests.find(item=>item.tag===entry.request);
-    const why = reasonText(entry,phase,holds);
-    const said = [entry.key,entry.outcome.title,shown.word,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
+    const why = projectTicketReason(entry,holds,names);
+    const label = names.get(entry.key);
+    const said = [label,entry.outcome.title,shown.graphWord,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
       entry.runs>1?'ran '+entry.runs+' times':'',live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
     const id = entry.goal.id+'~'+entry.outcome.key;
     return h('button',{type:'button',class:'graph-node project-node '+phase+(live?' current':''),'data-node':entry.key,'aria-label':said,title:said,
-      'aria-pressed':String(selected===id),style:`left:${node.x+PAD}px;top:${node.y+PAD}px;width:${node.w}px;height:${node.h}px`,
+      'data-desk-focus':desktopGraph?'node:'+entry.key:undefined,
+      'aria-pressed':String(selected===id),'data-detail':id,style:`left:${node.x+PAD}px;top:${node.y+top}px;width:${node.w}px;height:${node.h}px`,
       onclick:event=>{
         const pan = event.target.closest?.('[data-pan]');
         if (pan) {event.stopPropagation();event.currentTarget.closest('.graph-panel')?.querySelector('.graph-viewport')?.panTo?.(pan.dataset.pan);return;}
-        openSheet({detail:entry.goal.id,ticket:entry.goal.outcomes.length>1?entry.outcome.key:undefined});}},
+        openSheet({detail:entry.goal.id,ticket:entry.outcome.key});}},
       live?h('span',{class:'graph-now','aria-hidden':'true'},'NOW'):null,
-      h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.icon),h('span',{class:'graph-label'},entry.outcome.ticket?.label??'–'),
+      h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.graphIcon),h('span',{class:'graph-label'},label),
         h('span',{class:'node-counters'},rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?h('span',{class:'graph-runs'},'↻'+entry.runs):null)),
       h('span',{class:'node-title','aria-hidden':'true'},entry.outcome.title),
-      h('span',{class:'node-foot','aria-hidden':'true'},h('span',{class:'graph-state'},shown.word),round?h('span',{class:'graph-round'},' · '+round):null),
-      reasonOf(entry,phase,holds));
+      h('span',{class:'node-foot','aria-hidden':'true'},h('span',{class:'graph-state'},shown.graphWord),round?h('span',{class:'graph-round'},' · '+round):null),
+      reasonOf(entry,why));
   });
   // Which request a ticket came from: a quiet caption above the request's first ticket, when there is room for it.
   const captions = grouping(portrait) ? requests.flatMap(request=>{
@@ -1221,12 +1353,15 @@ function graphPanel(block, tickets, portrait, selected, requests=[]) {
     if (!first) return [];
     const day = request.goal.startedAt ? new Date(request.goal.startedAt).toLocaleDateString('en-GB',{day:'numeric',month:'short'}) : '';
     const title = request.goal.title.length>34 ? request.goal.title.slice(0,33).replace(/\s+\S*$/,'')+'…' : request.goal.title;
-    return [h('span',{class:'request-caption',title:request.goal.title,style:`left:${first.x+PAD}px;top:${first.y+PAD-24}px;width:${first.w}px`},title+(day?' · '+day:''))];
+    return [h('span',{class:'request-caption',title:request.goal.title,style:`left:${first.x+PAD}px;top:${first.y+top-24}px;width:${first.w}px`},title+(day?' · '+day:''))];
   }) : [];
-  const key = block.id+'|'+(portrait?'p':'l')+'|'+tickets.length+'|'+document.documentElement.classList.contains('graph-full');
+  const stages = desktopGraph ? [...new Set(layout.nodes.map(node=>node.x))].sort((a,b)=>a-b).map((x,i)=>
+    h('span',{class:'desk-stage',style:'left:'+(x+PAD)+'px'},'Stage '+(i+1))) : [];
+  const key = block.id+'|'+(desktopGraph?'desktop':portrait?'p':'l')+'|'+
+    (desktopGraph?tickets.map(entry=>entry.key).join(','):tickets.length)+'|'+document.documentElement.classList.contains('graph-full');
   const known = views.get(key);
   // Born small: a canvas wider than a phone never widens the page before its scale is set.
-  const canvas = h('div',{class:'graph-canvas',style:`width:${size.w}px;height:${size.h}px;transform:${known?`translate(${known.x}px,${known.y}px) scale(${known.s})`:'scale(0.05)'}`},svg,captions,nodes);
+  const canvas = h('div',{class:'graph-canvas',style:`width:${size.w}px;height:${size.h}px;transform:${known?`translate(${known.x}px,${known.y}px) scale(${known.s})`:'scale(0.05)'}`},svg,stages,captions,nodes);
   const viewport = h('div',{class:'graph-viewport',tabindex:'0','aria-label':'Graph of '+block.name+'. Drag to pan; pinch, Ctrl+wheel or the zoom buttons to zoom.'},canvas);
   const zoom = (label, factor, text) => h('button',{type:'button',class:'secondary zoom','aria-label':label,'data-zoom':String(factor)},text);
   const fit = h('button',{type:'button',class:'secondary zoom','aria-label':'Fit to width'},'Fit');
@@ -1234,17 +1369,30 @@ function graphPanel(block, tickets, portrait, selected, requests=[]) {
   const bar = h('div',{class:'graph-bar'},
     full ? h('span',{class:'graph-bar-title'},block.name) : h('span',{class:'graph-hint'},portrait?'⟲ Rotate for the wide view':'Drag to pan · pinch or Ctrl+wheel to zoom'),
     h('div',{class:'zoom-tools'},h('button',{type:'button',class:'secondary zoom group-toggle','aria-pressed':String(grouping(portrait)),
-        onclick:()=>{setGrouping(!grouping(portrait));$('project-view').dataset.signature = '';render();}},'Group by request'),
+        onclick:()=>{setGrouping(!grouping(portrait));$('project-view').dataset.signature = '';if (desktopGraph) desktop.invalidate();render();}},'Group by request'),
       zoom('Zoom out',0.8,'−'),fit,zoom('Zoom in',1.25,'+'),
-      full ? h('button',{type:'button',id:'graph-exit',class:'primary',onclick:exitFull},'Exit') : h('button',{type:'button',id:'graph-full',class:'secondary',onclick:enterFull},'Full page')));
+      full ? h('button',{type:'button',id:'graph-exit',class:'primary',onclick:exitFull},'Exit') : h('button',{type:'button',id:'graph-full',class:'secondary',onclick:enterFull},desktopGraph?'Full screen':'Full page')));
   const legend = h('ul',{class:'graph-legend','aria-label':'Legend'},
     Object.keys(PHASES).filter(phase=>tickets.some(entry=>phaseOf(entry.outcome)===phase)).map(phase=>h('li',{class:'legend-item '+phase},h('span',{class:'legend-swatch','aria-hidden':'true'},PHASES[phase].icon),LEGEND[phase])),
     h('li',null,'A → B: B waits for A'),h('li',{class:'legend-blocking'},h('span',{class:'legend-swatch','aria-hidden':'true'},'⇢'),'Amber dashed arrow: what a waiting ticket still waits for'),
     h('li',null,'✕2: rejected by the Verifier twice'),h('li',null,'↻3: the ticket ran three times'),
     h('li',null,'A caption above a ticket: the request it came from'));
-  queueMicrotask(()=>panZoom(viewport,canvas,size,key,portrait,full,bar,fit));
-  highlight(viewport,selected?tickets.find(entry=>entry.goal.id+'~'+entry.outcome.key===selected)?.key:undefined);
-  return h('div',{class:'graph-panel'+(full?' full':'')},bar,viewport,full?null:legend);
+  const listeners = new AbortController();
+  queueMicrotask(()=>panZoom(viewport,canvas,size,key,portrait,full,bar,fit,desktopGraph,listeners.signal));
+  const highlightNode = highlight(viewport,nodes.find(node=>node.dataset.detail===selected)?.dataset.node);
+  const panel = h('div',{class:'graph-panel'+(full?' full':'')+(desktopGraph?' desk-graph':'')},bar,viewport,full?null:legend);
+  panel.dispose = ()=>listeners.abort();
+  if (desktopGraph) panel.selectDetail = id=>{
+    if (selected===id) return;
+    selected = id;
+    const node = nodes.find(node=>node.dataset.detail===id);
+    for (const other of nodes) other.setAttribute('aria-pressed',String(other===node));
+    highlightNode(node?.dataset.node);
+  };
+  return panel;
+}
+function disposeGraphs(container) {
+  for (const panel of container.querySelectorAll('.graph-panel')) panel.dispose?.();
 }
 function enterFull() {
   const params = hashParams();params.set('full','1');
@@ -1275,9 +1423,10 @@ function highlight(viewport, chosen) {
   viewport.addEventListener('pointerout',event=>{const node = event.target.closest?.('.project-node');if (node && event.pointerType==='mouse' && !node.contains(event.relatedTarget)) set(chosen);});
   viewport.addEventListener('focusin',event=>{const node = event.target.closest?.('.project-node');if (node) set(node.dataset.node);});
   viewport.addEventListener('focusout',()=>set(chosen));
+  return key=>{chosen=key;set(key);};
 }
 /** Drag to pan, two fingers to pinch, Ctrl+wheel or the buttons to zoom; a drag never counts as a tap, and only the canvas moves. */
-function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton) {
+function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton, desktopGraph, signal) {
   if (!viewport.isConnected) return;
   const box = () => viewport.getBoundingClientRect();
   const MARGIN = 12;
@@ -1288,7 +1437,15 @@ function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton) {
     : portrait ? Math.min(size.h*fitWidth()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
   viewport.style.height = Math.max(portrait?260:220,Math.round(height))+'px';
   let state = views.get(key);
-  if (!state) views.set(key,state = fitted());
+  if (!state) {
+    const initial = fitted();
+    if (desktopGraph && initial.s<fitWidth()) {
+      initial.s = fitWidth();
+      initial.x = (box().width-size.w*initial.s)/2;
+      initial.y = MARGIN;
+    }
+    views.set(key,state=initial);
+  }
   const clamp = () => {
     const {width,height:tall} = box(), w = size.w*state.s, hgt = size.h*state.s;
     state.x = w<=width ? Math.min(Math.max(state.x,0),width-w) : Math.min(40,Math.max(width-w-40,state.x));
@@ -1319,7 +1476,9 @@ function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton) {
     }
   };
   const end = event=>{if (pointers.delete(event.pointerId)) begin();};
-  addEventListener('pointermove',move);addEventListener('pointerup',end);addEventListener('pointercancel',end);
+  addEventListener('pointermove',move,{signal});
+  addEventListener('pointerup',end,{signal});
+  addEventListener('pointercancel',end,{signal});
   viewport.addEventListener('click',event=>{if (moved) {event.stopPropagation();event.preventDefault();moved = false;}},true);
   viewport.addEventListener('wheel',event=>{if (!event.ctrlKey) return;event.preventDefault();const origin = box();zoomAt(event.deltaY<0?1.12:1/1.12,event.clientX-origin.left,event.clientY-origin.top);},{passive:false});
   viewport.addEventListener('keydown',event=>{
@@ -1340,7 +1499,10 @@ function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton) {
   };
 }
 let resizing;
-addEventListener('resize',()=>{clearTimeout(resizing);resizing = setTimeout(()=>{if (PAGE==='projects') render();else if (requestView==='graph') render();},150);});
+addEventListener('resize',()=>{
+  clearTimeout(resizing);
+  resizing = setTimeout(()=>{if (PAGE==='projects'||!wideScreen.matches&&requestView==='graph') render();},150);
+});
 
 // ---------- render ----------
 /** Dismiss the shell after rendering the snapshot or signed-out answer. */
@@ -1380,19 +1542,41 @@ function resume() {
 }
 addEventListener('pageshow',event=>{if (event.persisted) resume();});
 document.addEventListener('visibilitychange',()=>{if (document.visibilityState==='visible') resume();});
+let mountedLayout;
+function mountLayout(layout) {
+  if (mountedLayout===layout) return;
+  mountedLayout = layout;
+  const active = {desktop:['desktop'],home:['tabs-wrap','home'],projects:['projects-page'],signedOut:[]}[layout];
+  if (!active.includes('desktop')) desktop.unmount(layout==='signedOut');
+  for (const id of ['panel-now','panel-needs','project-picker','project-view']) {
+    const node = $(id);
+    if (active.includes(id.startsWith('panel-')?'home':'projects-page')) continue;
+    disposeGraphs(node);
+    node.replaceChildren();
+    delete node.dataset.key;
+    delete node.dataset.signature;
+  }
+  for (const [id,{node,anchor}] of layoutSlots) {
+    node.hidden = !active.includes(id);
+    if (node.hidden) node.remove();
+    else if (!node.isConnected) anchor.after(node);
+  }
+}
 function render() {
   if (!view) return;
   for (const [index,sent] of [...outgoing].entries()) {
-    const arrived = [...view.running,...view.needsYou].some(goal=>goal.project===sent.project&&Date.parse(goal.startedAt??'')>=sent.at-10_000);
+    const arrived = dashboardGoals(view).some(goal=>goal.project===sent.project&&(goal.active||ownerCases(goal).some(card=>card.attention))&&Date.parse(goal.startedAt??'')>=sent.at-10_000);
     if (arrived || Date.now()-sent.at>180_000) outgoing.splice(outgoing.indexOf(sent),1);
     void index;
   }
-  $('home').hidden = PAGE!=='home' || !$('signedout').hidden;
-  $('projects-page').hidden = PAGE!=='projects' || !$('signedout').hidden;
   if (!$('signedout').hidden) return;
-  if (PAGE==='home') renderHome(); else renderProjects();
+  const wide = wideScreen.matches;
+  mountLayout(wide?'desktop':PAGE);
+  if (wide) desktop.render(view,PAGE==='projects'?'projects':desktopHome??(tab||'now'),projectBlocks(view,Date.now(),showArchived));
+  else if (PAGE==='home') renderHome();
+  else renderProjects();
   renderSheet();
-  $('state').textContent = 'State '+view.state+(view.versionLabel?' · '+view.versionLabel:'');
+  $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel);
   banners();
 }
 function banners() {
@@ -1425,11 +1609,18 @@ function signedOut(result) {
   box.hidden = !out;
   $('tabs-wrap').hidden = out;
   if (out) {
-    $('home').hidden = true;$('projects-page').hidden = true;
-    // Nothing of the signed-in page stays over the way back in: no open detail, no full-page graph, no focus trap.
+    if (view) ownerEpoch++;
+    view = undefined;
+    mountLayout('signedOut');
+    pending.clear();replies.clear();outgoing.length = 0;
+    opened.clear();expanded.clear();wide.clear();picked.clear();views.clear();more.clear();
+    composed = {project:'',chosen:'',text:''};focusAfter = '';
+    $('state').textContent = '';$('updated').removeAttribute('title');
+    $('count-now').textContent = '';$('count-needs').textContent = '';
+    $('toast').classList.remove('show','actionable');$('toast').replaceChildren();
     const sheet = $('sheet');
     if (sheet.contains(document.activeElement)) document.activeElement.blur();
-    sheet.hidden = true;$('sheet-body').replaceChildren();opener = undefined;
+    sheet.hidden = true;$('sheet-body').replaceChildren();$('sheet-title').textContent = '';opener = undefined;
     document.documentElement.classList.remove('sheet-open','graph-full');
     if (fullscreen()) document.exitFullscreen?.().catch(()=>{});
     const params = hashParams();
@@ -1449,19 +1640,38 @@ function signedOut(result) {
       ' in config.json on the Factory machine; this page then opens without a link.'):null,
     result.tailscaleLogin&&result.tailscale?h('p',null,'Your Tailscale login is not on the allow-list of this dashboard (dashboard.tailscaleUsers).'):null);
 }
+function expireSession(result) {
+  appliedPoll = ++pollSequence;
+  signedOut(result);
+  $('signout').hidden = true;
+  problem = '';offline = '';
+  booted(true);tick();
+}
+const signOutKey = actionKey(undefined,'signout',{});
 async function signOut() {
   try {
     const response = await fetch('/api/signout',{method:'POST',headers:{...ownerHeaders(),'Content-Type':'application/json'},body:'{}'});
     const result = await response.json().catch(()=>({message:'The dashboard did not answer.'}));
     try {localStorage.removeItem('hf-owner-origin');} catch {/* Storage may be disabled. */}
+    if (response.ok || response.status===401) expireSession({signedOut:true});
     toast(result.message,response.ok?'ok':'error');
-  } finally {lastBody = '';void poll(true);}
+  } catch {
+    toast('The dashboard did not answer. Is it still running?','error');
+  } finally {
+    lastBody = '';
+    await poll(true);
+  }
 }
-$('signout').addEventListener('click',()=>void signOut());
+$('signout').dataset.actionKey = signOutKey;
+$('signout').addEventListener('click',()=>void withAction(signOutKey,signOut));
+let pollSequence = 0, appliedPoll = 0;
 async function poll(once=false) {
+  const sequence = ++pollSequence;
   try {
     const response = await fetch('/api/dashboard',{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
     const text = await response.text();
+    if (sequence<appliedPoll) return;
+    appliedPoll = sequence;
     if (text!==lastBody || (response.ok && refreshing())) {
       const result = JSON.parse(text);
       if (result.signedOut || response.ok) {
@@ -1471,7 +1681,7 @@ async function poll(once=false) {
       problem = result.signedOut ? '' : result.problem ?? '';
       if (result.signedOut) booted(true);
       else if (response.ok && result.snapshot) {
-        view = result.snapshot;
+        view = dashboardSnapshot(result.snapshot);
         render();
         if (booting() || refreshing()) booted(false);
       }
@@ -1489,19 +1699,70 @@ async function poll(once=false) {
       $('updated').title = new Date(lastUpdate).toISOString();
     }
   } catch {
+    if (sequence<appliedPoll) return;
     failedSince ??= Date.now();
     showLoading();
     bootFailed();
     offline = 'The dashboard server is not answering. It starts again with the next factory command, or run crucible dashboard.';
+  } finally {
+    tick();
+    if (!once) setTimeout(poll,2000);
   }
-  tick();
-  if (!once) setTimeout(poll,2000);
 }
-// The header links to the other page; the current one is marked.
-const link = $('nav-page');
-if (PAGE==='projects') {link.href = '/';link.textContent = '‹ Main';link.setAttribute('aria-label','Back to the main page');}
-else {link.href = '/projects'+(query().get('project')?'?project='+encodeURIComponent(query().get('project')):'');link.textContent = 'Projects';}
-document.documentElement.dataset.page = PAGE;
+function syncPageLink() {
+  const link = $('nav-page');
+  if (PAGE==='projects') {link.href = '/';link.textContent = '‹ Main';link.setAttribute('aria-label','Back to the main page');}
+  else {
+    link.href = '/projects'+(query().get('project')?'?project='+encodeURIComponent(query().get('project')):'');
+    link.textContent = 'Projects';link.removeAttribute('aria-label');
+  }
+  document.documentElement.dataset.page = PAGE;
+}
+function navigateDesktop(name, project) {
+  const next = query();
+  if (name!==(PAGE==='projects'?'projects':desktopHome??(tab||'now'))) scrollTo(0,0);
+  if (name==='projects') {
+    if (project!==undefined) next.set('project',project);
+  } else {
+    if (PAGE==='projects') {next.delete('project');next.delete('delivered');}
+    chooseTabForDesktop(name==='needs'?'needs':'now');
+    desktopHome = name;
+  }
+  const path = name==='projects'?'/projects':'/';
+  const url = path+(next.size?'?'+next:'');
+  if (path!==location.pathname) history.pushState(null,'',url);
+  else if (url!==location.pathname+location.search) history.replaceState(history.state,'',url);
+  route();
+}
+function chooseTabForDesktop(name) {
+  tab = name;
+  try {sessionStorage.setItem(TAB_KEY,name);} catch {/* Storage may be disabled. */}
+}
+const desktop = desktopDashboard($('desktop'),{
+  h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,query,
+  archived:()=>showArchived,render,navigate:navigateDesktop,controls,note,activityBlock,
+  decisionDetail,reviewList,acceptanceList,invariantList,checkTimeLine,memoryUsageLine,conversation,withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,disposeGraphs,
+  hideDelivered(hide) {
+    const next = query();
+    hide ? next.set('delivered','hide') : next.delete('delivered');
+    history.replaceState(history.state,'',location.pathname+(next.size?'?'+next:'')+location.hash);
+    render();
+  },
+});
+if (PAGE==='home') desktop.initialProject(query().get('project'));
+function syncLayout() {
+  const brand = document.querySelector('.brand');
+  if (wideScreen.matches) brand.setAttribute('role','presentation');
+  else brand.removeAttribute('role');
+}
+wideScreen.addEventListener('change',()=>{
+  if (!tab && PAGE==='home') tab = 'now';
+  if (!wideScreen.matches && PAGE==='home' && ['history','drafts'].includes(desktopHome)) openFolds = desktopHome;
+  syncLayout();
+  render();
+});
+syncLayout();
+syncPageLink();
 if (hashParams().has('full') && PAGE==='projects') document.documentElement.classList.add('graph-full');
 setInterval(tick,1000);
 void poll();
