@@ -1,15 +1,30 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {pathToFileURL} from 'node:url';
+import {registerHooks} from 'node:module';
 import {FactoryStore} from '../src/store.ts';
+import {activationInProgress,lockInstallationStartup,lockWorkerStartup,workerInstallation} from '../src/worker-ownership.ts';
+import {canonicalPath,samePath} from '../src/path-identity.ts';
+import {factoryTaskQueue} from '../src/worker-queue.ts';
 
 const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).href);
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
+const sourceRoot = new URL('../',import.meta.url);
+const activatorFile = 'scripts/activate.mjs';
+const startupFile = 'experiments/temporal/worker-startup.mjs';
+const ownershipFile = 'src/worker-ownership.ts';
+const predecessorRoot = (name:string) => new URL('./fixtures/'+name+'/',import.meta.url);
+
+function copyReleaseFile(source:URL,root:string,file:string,snapshot=file) {
+  const destination=join(root,file);
+  mkdirSync(dirname(destination),{recursive:true});
+  copyFileSync(new URL(snapshot,source),destination);
+}
 
 test('activation refuses a dirty checkout, a different branch, and a non-fast-forward before inspecting processes',async()=>{
   const {activate} = await script();
@@ -124,26 +139,28 @@ test('activation smoke tests project config and exercises self-refusal against a
   smokeTest(root);
 });
 
-function releaseFixture(t: import('node:test').TestContext){
+function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:string,phase:'previous'|'next')=>void){
   const root = mkdtempSync(join(tmpdir(),'hf-activate-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const git = (args:string[]) => spawnSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true});
+  const git = (args:string[]) => spawnSync('git',writeRelease?['-c','core.autocrlf=false',...args]:args,{cwd:root,encoding:'utf8',windowsHide:true});
   const must = (...args:string[]) => {
     const run = git(args);
     assert.equal(run.status,0,run.stderr);
     return run.stdout.trim();
   };
   const commit = (version:string) => {
-    writeFileSync(join(root,'package.json'),JSON.stringify({name:'fixture',version}));
+    writeFileSync(join(root,'package.json'),JSON.stringify(writeRelease?{name:'fixture',type:'module',version}:{name:'fixture',version}));
     writeFileSync(join(root,'package-lock.json'),version);
     must('add','.');
     must('-c','user.name=Activation Fixture','-c','user.email=activation@example.invalid','commit','-m',version);
     return must('rev-parse','HEAD');
   };
   must('init','-b','main');
-  writeFileSync(join(root,'.gitignore'),'.factory/\nnode_modules/\ndist/\n');
+  writeFileSync(join(root,'.gitignore'),'.factory/\nnode_modules/\ndist/\n/active state/\n/idle state/\n');
+  writeRelease?.(root,'previous');
   const previous = commit('1.0.0');
   must('switch','-c','next');
+  writeRelease?.(root,'next');
   const next = commit('2.0.0');
   must('switch','main');
   for(const directory of ['node_modules','dist']){
@@ -198,7 +215,7 @@ test('running goals and a named Orchestrator block activation, and force stops o
   assert.ok(calls.some(call=>/Orchestrator demo.*old code/.test(call)));
   assert.ok(calls.indexOf('smoke')<calls.indexOf('dashboard'));
   assert.ok(calls.some(call=>call.includes('http://127.0.0.1:8240/')));
-  assert.deepEqual(readdirSync(join(root,'.factory')),[]);
+  assert.deepEqual(readdirSync(join(root,'.factory')),['worker-activation.sqlite']);
 });
 
 test('activation refusal names the owner-held goal and ticket and how to unblock activation',async t=>{
@@ -232,11 +249,24 @@ for(const step of ['npm install','lockfile verification','npm run build','smoke 
     const fail = () => {throw Error('injected failure');};
     const activateOptions = {...options,inspect:()=>processes.slice(1,3),
       npm:(args:string[],cwd:string)=>{
+        assert.equal(activationInProgress(root),true);
         options.npm(args,cwd);
         if(step==='lockfile verification'&&args[0]==='ci')writeFileSync(join(cwd,'package-lock.json'),'changed');
         if(step===(args[0]==='ci'?'npm install':'npm run build'))fail();
       },
       smoke:step==='smoke test'?fail:options.smoke,
+      worker:async({state}:{state:string})=>{
+        assert.equal(must('rev-parse','HEAD'),previous);
+        assert.equal(activationInProgress(root),false);
+        const installation=await lockInstallationStartup(root,false);
+        assert.ok(installation,'a worker can enter the installation startup gate again');
+        installation.close();
+        mkdirSync(state,{recursive:true});
+        const gate=await lockWorkerStartup(state,false);
+        assert.ok(gate,'a worker can enter the state startup gate again');
+        gate.close();
+        calls.push('worker restored');
+      },
       dashboard:async()=>{if(step==='dashboard'&&calls.filter(call=>call==='dashboard').length===0){
         calls.push('dashboard');fail();
       }return options.dashboard();},
@@ -246,10 +276,184 @@ for(const step of ['npm install','lockfile verification','npm run build','smoke 
     assert.equal(must('rev-parse','HEAD'),previous);
     assert.equal(must('status','--porcelain'),'');
     for(const directory of ['node_modules','dist'])assert.deepEqual(readdirSync(join(root,directory)),['previous']);
-    assert.deepEqual(readdirSync(join(root,'.factory')),[]);
+    assert.deepEqual(readdirSync(join(root,'.factory')),['worker-activation.sqlite']);
+    assert.equal(activationInProgress(root),false);
+    assert.ok(calls.includes('worker restored'),'the stopped worker can start on the restored release');
     assert.ok(calls.includes('dashboard'),'the stopped dashboard is restarted with the restored version');
   });
 }
+
+for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of [false,true]){
+  test(`${predecessor} keeps its activation marker during a worker startup attempt (${rollback?'rollback':'upgrade'})`,async t=>{
+    const snapshot=predecessorRoot(predecessor),supervised=predecessor==='predecessor-b';
+    const {root,previous,next,options,must,processes,calls}=releaseFixture(t,(root,phase)=>{
+      if(phase==='previous'){
+        // Share support modules. Git switches the activator and the worker startup modules under test.
+        cpSync(new URL('src/',sourceRoot),join(root,'src'),{recursive:true});
+        for(const file of ['scripts/windows-job.cs','experiments/temporal/worker-queue.mjs','experiments/temporal/worker-readiness.ts'])
+          copyReleaseFile(sourceRoot,root,file);
+        copyReleaseFile(snapshot,root,activatorFile);
+        if(supervised){
+          copyReleaseFile(snapshot,root,startupFile);
+          copyReleaseFile(snapshot,root,ownershipFile,ownershipFile+'.txt');
+        }
+      }else{
+        for(const file of [activatorFile,startupFile,ownershipFile])copyReleaseFile(sourceRoot,root,file);
+      }
+    });
+    const rootURL=pathToFileURL(root+'/'),startup=new URL(startupFile,rootURL).href;
+    // The old activator keeps its loaded modules. A new startup reads the replaced files from the same root.
+    const installedStartup=startup+'?installed';
+    const stubs=new Map([
+      ['@temporalio/client','export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};'],
+      ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
+      ['../../deploy/temporal/compose-service.mjs',`export function localTemporalDeployment(){throw Error('Expected the captured Temporal address');}
+        export function restartRetainedTemporalDeployment(){throw Error('Unexpected Temporal recovery');}`],
+      ['../../src/chat.ts',`export function assertRunnerNativeEnvironment(){}; export function inspectFactoryTerminal(){throw Error('Worker did not claim');}
+        export async function launchFactoryProcess(...args){globalThis[Symbol.for('predecessor activation launch')](...args);return 'fixture';}`],
+    ]);
+    const hooks=registerHooks({resolve(specifier,context,nextResolve){
+      const parent=context.parentURL;
+      if(parent===startup||parent===installedStartup){
+        const stub=stubs.get(specifier);
+        if(stub)return nextResolve('data:text/javascript,'+encodeURIComponent(stub),context);
+        // The ownership module uses the URL's .ts suffix to locate the installation root.
+        if(parent===installedStartup&&specifier.endsWith('/'+ownershipFile))
+          return nextResolve(new URL(ownershipFile+'?installed.ts',rootURL).href,context);
+      }
+      if(parent?.startsWith(rootURL.href)&&!specifier.startsWith('.')&&!URL.canParse(specifier))
+        return nextResolve(specifier,{...context,parentURL:import.meta.url});
+      return nextResolve(specifier,context);
+    }});
+    const worker=processes[1]!,state=worker.state,address='127.0.0.1:7311',namespace='predecessor-fixture';
+    const workerArgs=[state,'',address,namespace];
+    const environment={...process.env,LOCALAPPDATA:root,HERDR_TEMPORAL_ADDRESS:address,HERDR_TEMPORAL_NAMESPACE:namespace};
+    mkdirSync(state);
+    const store=new FactoryStore(join(state,'factory.sqlite'));
+    const launches:string[]=[],dashboards:string[]=[];
+    let release:(()=>void)|undefined;
+    const globals=globalThis as Record<symbol,unknown>,launchKey=Symbol.for('predecessor activation launch');
+    globals[launchKey]=(directory:string,entry:string,args:string[],_parent:unknown,env:NodeJS.ProcessEnv)=>{
+      assert.equal(activationInProgress(root),false);
+      assert.equal(directory,state);
+      assert.ok(samePath(entry,join(root,'experiments','temporal','run-worker.mjs')));
+      assert.deepEqual(args,workerArgs);
+      assert.equal(env.HERDR_TEMPORAL_ADDRESS,address);
+      assert.equal(env.HERDR_TEMPORAL_NAMESPACE,namespace);
+      release=store.claimRunner({address,namespace,taskQueue:factoryTaskQueue(canonicalPath(store.filename)),identity:'fixture'},
+        canonicalPath(root),{state});
+      launches.push(must('rev-parse','HEAD'));
+    };
+    try {
+      const {activate}=await import(new URL(activatorFile,rootURL).href);
+      const start=async()=>{
+        const {ensureTemporalWorker}=await import(installedStartup);
+        return ensureTemporalWorker(store,state,'',{environment});
+      };
+      const activation=activate(root,next,{...options,inspect:()=>[{...worker,args:workerArgs},processes[2]],
+        dashboard:async()=>{
+          const head=must('rev-parse','HEAD');
+          if(head===next){
+            assert.ok(readFileSync(join(root,startupFile)).equals(readFileSync(new URL(startupFile,sourceRoot))));
+            assert.equal(activationInProgress(root),true);
+            await assert.rejects(start,/Factory activation is in progress/);
+            assert.equal(activationInProgress(root),true,'the attempted startup leaves the marker in place');
+            dashboards.push(head);
+            if(rollback)throw Error('forced dashboard failure');
+          }else{
+            assert.equal(head,previous);
+            assert.equal(activationInProgress(root),!supervised);
+            if(supervised){
+              assert.deepEqual(launches,[previous],'B restores the worker before restarting the dashboard');
+              assert.ok(readFileSync(join(root,startupFile)).equals(readFileSync(new URL(startupFile,snapshot))));
+            }else{
+              const gate=await lockInstallationStartup(root,false);
+              gate?.close();
+              assert.equal(activationInProgress(root),true,'A keeps its directory marker during rollback');
+            }
+            dashboards.push(head);
+          }
+          return options.dashboard();
+        },
+      });
+      if(rollback)await assert.rejects(activation,/forced dashboard failure.*previous release was preserved/);
+      else {
+        await activation;
+        assert.deepEqual(launches,[]);
+        // Verify the installed worker can start once activation clears the marker.
+        assert.equal((await start()).address,address);
+      }
+      assert.deepEqual(dashboards,rollback?[next,previous]:[next]);
+      assert.deepEqual(launches,rollback?(supervised?[previous]:[]):[next]);
+      assert.equal(must('rev-parse','HEAD'),rollback?previous:next);
+      for(const directory of ['node_modules','dist'])
+        assert.deepEqual(readdirSync(join(root,directory)),[rollback?'previous':'new']);
+      assert.deepEqual(calls.filter(call=>call.startsWith('stop ')),['stop 21','stop 22']);
+      assert.equal(existsSync(join(root,'.factory','activate.lock')),false);
+      const gate=await lockInstallationStartup(root,false);
+      assert.ok(gate,'the worker startup gate is available after activation');
+      gate.close();
+    }finally{
+      release?.();
+      store.close();
+      delete globals[launchKey];
+      hooks.deregister();
+    }
+  });
+}
+
+test('rollback restarts the previous worker for its state after deleting the original intake repository',async t=>{
+  const {root,next,options,processes,active,must,previous,calls}=releaseFixture(t);
+  const oldRepo=join(active,'removed-repo');
+  mkdirSync(oldRepo,{recursive:true});
+  const store=new FactoryStore(join(active,'factory.sqlite'));
+  store.registerProject({id:'removed',repo:oldRepo,target:'main',checks:[]});
+  const intake=store.createIntake('removed','Old launch');
+  rmSync(oldRepo,{recursive:true,force:true});
+  const address='127.0.0.1:7311',namespace='rollback-fixture';
+  const launched:string[][]=[];
+  let release:(()=>void)|undefined;
+  const activator=new URL('../scripts/activate.mjs?rollback-fixture',import.meta.url).href;
+  const startup=new URL('../experiments/temporal/worker-startup.mjs?rollback-fixture',import.meta.url).href;
+  const fixtures=new Map([
+    ['@temporalio/client',`export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};`],
+    ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
+    ['../../src/chat.ts',`export function assertRunnerNativeEnvironment(){}; export function inspectFactoryTerminal(){throw Error('worker has not claimed');}
+      export async function launchFactoryProcess(...args){globalThis[Symbol.for('activation rollback fixture')](...args);return 'fixture';}`],
+  ]);
+  const hooks=registerHooks({resolve(specifier,context,nextResolve) {
+    if(context.parentURL===activator&&specifier.endsWith('/worker-startup.mjs'))return nextResolve(startup,context);
+    const stub=context.parentURL===startup&&fixtures.get(specifier);
+    return nextResolve(stub?'data:text/javascript,'+encodeURIComponent(stub):specifier,context);
+  }});
+  const globals=globalThis as Record<symbol,unknown>,fixture=Symbol.for('activation rollback fixture');
+  globals[fixture]=(_state:string,_entry:string,args:string[])=>{
+    assert.equal(must('rev-parse','HEAD'),previous);
+    launched.push(args);
+    release=store.claimRunner({address,namespace,taskQueue:factoryTaskQueue(canonicalPath(store.filename)),identity:'fixture'},
+      canonicalPath(workerInstallation),{state:active});
+  };
+  try {
+    const {activate}=await import(activator);
+    await assert.rejects(activate(root,next,{...options,inspect:()=>[{...processes[0],args:[active,intake.id,address,namespace]}],
+      smoke:()=>{throw Error('forced rollback');}}),/forced rollback.*previous release was preserved.*crucible run --intake <id>/);
+    assert.equal(launched.length,1,calls.find(call=>call.includes('worker could not restart'))??'rollback must launch a state worker');
+    assert.equal(launched[0]![0],active);
+    assert.equal(launched[0]![1],'');
+    assert.deepEqual(launched[0]!.slice(2,4),[address,namespace]);
+    assert.ok(store.runnerIsAlive());
+  } finally {release?.();store.close();delete globals[fixture];hooks.deregister();}
+});
+
+test('a deliberate activation stop must be recorded before signalling a main-era worker',async t=>{
+  const {root,next,options,active,processes,calls}=releaseFixture(t);
+  mkdirSync(active);
+  new FactoryStore(join(active,'factory.sqlite')).close();
+  mkdirSync(join(active,'worker.log'));
+  const {activate}=await script();
+  await assert.rejects(activate(root,next,{...options,inspect:()=>[processes[0]]}),/record.*worker stop/i);
+  assert.ok(!calls.includes('stop 20'));
+});
 
 test('the real Windows process inventory finds this install\'s running dashboard by its verified identity',async t=>{
   const {inspectInstallation} = await script();

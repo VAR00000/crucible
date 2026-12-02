@@ -205,7 +205,8 @@ export class HerdrAdapter {
     }catch{/* Unavailable input evidence cannot authorize a retry. */}
   }
 
-  async launch(invocation: Invocation, beforeStart?: () => void | Promise<void>, retryDispatch = false): Promise<Handle> {
+  async launch(invocation: Invocation, beforeStart?: () => void | Promise<void>, retryDispatch = false,
+    onRetained?:()=>void): Promise<Handle> {
     if (invocation.timeoutMs !== undefined && (!Number.isSafeInteger(invocation.timeoutMs) || invocation.timeoutMs < 0 || invocation.timeoutMs > MAX_TIMEOUT_MS)) {
       throw new Error(`Invocation timeout must be integer milliseconds from 0 to ${MAX_TIMEOUT_MS}; 0 means no deadline`);
     }
@@ -222,12 +223,14 @@ export class HerdrAdapter {
     const existing = await this.find(invocation);
     if (existing) {
       if(this.requiresWorkerContainment(existing))await this.waitForWorkerContainment(existing);
+      onRetained?.();
       return existing;
     }
     if (existsSync(manifest)) {
       if (existsSync(join(invocation.directory, 'started.json'))) {
         const retained={ id: invocation.id, address: `retained:${invocation.id}`, directory: invocation.directory };
         if(this.requiresWorkerContainment(retained))await this.waitForWorkerContainment(retained);
+        onRetained?.();
         return retained;
       }
     } else if(!publishInvocationArtifact(manifest,JSON.stringify(invocation))&&readFileSync(manifest,'utf8')!==JSON.stringify(invocation))

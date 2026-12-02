@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import type {MvpHookPolicy} from '../src/mvp-hook.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId} from '../src/codebase-memory.ts';
-import {readCodebaseMemoryUsage} from '../src/codebase-memory-hooks.ts';
+import {readCodebaseMemoryUsage} from '../src/codebase-memory-usage.ts';
 
 const directory=mkdtempSync(join(tmpdir(),'hf-hook-cli-')),snapshot=captureInstructions(directory),policy=join(directory,'policy.json');
 const invocation:MvpHookPolicy={version:1,invocation:'cli-test',mode:'review',cwd:directory,snapshot,allowedPaths:null};

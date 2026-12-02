@@ -41,8 +41,9 @@ export function nativeLaunchFingerprint(environment:NodeJS.ProcessEnv=process.en
  return createHash('sha256').update(JSON.stringify(selected)).digest('hex');
 }
 /** Ordinary in-memory inheritance for a direct child, with relative native directories bound before cwd changes. */
-export function nativeChildEnvironment(environment:NodeJS.ProcessEnv=process.env):NodeJS.ProcessEnv{
- const child={...environment},selected=nativeLaunchEnvironment(environment);
+export function nativeChildEnvironment(environment:NodeJS.ProcessEnv=process.env,
+ selected=nativeLaunchEnvironment(environment)):NodeJS.ProcessEnv{
+ const child={...environment};
  for(const key of Object.keys(child))if(names.includes(key.toUpperCase()))delete child[key];
  for(const [name,value] of Object.entries(selected))if(value!==null)child[name]=value;
  return child;

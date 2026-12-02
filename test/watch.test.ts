@@ -1,0 +1,476 @@
+import assert from 'node:assert/strict';
+import {execFile,execFileSync} from 'node:child_process';
+import {createHmac} from 'node:crypto';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
+import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {test,type TestContext} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {dashboardView,goalView,type GoalFacts,type Health} from '../src/dashboard-model.ts';
+import {processIdentity} from '../src/process-identity.ts';
+import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.ts';
+import {WatchQueue} from '../src/watch-queue.ts';
+import {WatchDelivery} from '../src/watch-delivery.ts';
+
+const up:Health={temporal:'up',worker:'up'};
+const now=()=>new Date().toISOString();
+const ticket={label:'#17',url:'https://example.test/issues/17',title:'Private project title'};
+function goal(id:string,project:string,extra:Partial<GoalFacts>={}):GoalFacts {
+  return {id,project,projectName:project,title:ticket.title,target:'main',pending:false,noWork:false,tickets:[ticket],turns:[],
+    admitted:true,status:'RUNNING',outcomes:[{key:'one',title:ticket.title,ticket,dependencies:[],events:[],repairs:[]}],...extra};
+}
+function snapshot(goals:GoalFacts[],health=up) {
+  return watchObservation(dashboardView(goals.map(item=>goalView(item)),{at:now(),state:'fixture',build:'test',temporalUi:'http://example.test',health,projects:[]}));
+}
+function state(t:TestContext,hooks=false) {
+  // Hook tests control ACLs under the checkout. The harness temp tree may have foreign owners.
+  const prefix=hooks&&process.platform==='win32' ? fileURLToPath(new URL('../.crucible-watch-',import.meta.url)) : join(tmpdir(),'crucible-watch-');
+  const directory=mkdtempSync(prefix);
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  return directory;
+}
+const log=(state:string)=>readFileSync(join(state,'watcher.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+const hold=(id:string)=>goal('g','p',{outcomes:[{...goal('g','p').outcomes[0]!,events:[{stage:'NeedsOwner',directory:'private'}],
+  needs:{id,kind:'decision',reason:'private hold text'}}]});
+
+const database=(directory:string)=>join(directory,'watcher','queue.sqlite');
+function watchAcl(path:string,shared=false,windowsDefault=false,inheritOnly=false) {
+  if(process.platform!=='win32') {
+    chmodSync(path,statSync(path).isDirectory()?(shared?0o722:0o700):(shared?0o622:0o600));
+    return;
+  }
+  const script=`$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$path = $env:WATCH_ACL_TEST_PATH
+$acl = Get-Acl -LiteralPath $path
+if ($env:WATCH_ACL_TEST_INHERIT_ONLY -eq 'yes') {
+  $others = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($others, 'FullControl', 'ObjectInherit', 'InheritOnly,NoPropagateInherit', 'Allow'))
+  Set-Acl -LiteralPath $path -AclObject $acl
+  return
+}
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($rule in $acl.Access) { $acl.RemoveAccessRuleSpecific($rule) }
+$inherit = if ((Get-Item -LiteralPath $path).PSIsContainer) { 'ContainerInherit,ObjectInherit' } else { 'None' }
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow'))
+if ($env:WATCH_ACL_TEST_DEFAULT -eq 'yes') {
+  foreach ($value in @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')) {
+    $account = [Security.Principal.SecurityIdentifier]::new($value)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', $inherit, 'None', 'Allow'))
+  }
+  $creator = [Security.Principal.SecurityIdentifier]::new('S-1-3-0')
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($creator, 'FullControl', $inherit, 'InheritOnly', 'Allow'))
+}
+if ($env:WATCH_ACL_TEST_SHARED -eq 'yes') {
+  $others = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($others, 'Modify', 'None', 'None', 'Allow'))
+}
+Set-Acl -LiteralPath $path -AclObject $acl`;
+  execFileSync(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+    ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+    {env:{...process.env,WATCH_ACL_TEST_PATH:path,WATCH_ACL_TEST_SHARED:shared?'yes':'no',
+      WATCH_ACL_TEST_DEFAULT:windowsDefault?'yes':'no',WATCH_ACL_TEST_INHERIT_ONLY:inheritOnly?'yes':'no'},windowsHide:true,timeout:10_000});
+}
+
+function privateQueue(directory:string) {
+  watchAcl(directory);
+  const queue=new WatchQueue(directory);
+  for(const path of [join(directory,'watcher'),database(directory),database(directory)+'-wal',database(directory)+'-shm'])
+    if(existsSync(path))watchAcl(path);
+  return queue;
+}
+
+test('Windows hooks accept inherited single-owner ACLs through state and ancestor junctions',async t=>{
+  if(process.platform!=='win32')return t.skip('Requires Windows ACLs and junctions');
+  const root=state(t,true);
+  // Use the ordinary LocalAppData inheritance shape observed on this machine, with its owner and service principals.
+  watchAcl(root,false,true);
+  const directory=join(root,'state'),alias=join(root,'alias'),ancestor=join(root,'ancestor');
+  mkdirSync(directory);
+  watchAcl(directory,false,false,true);
+  symlinkSync(directory,alias,'junction');
+  symlinkSync(root,ancestor,'junction');
+  const queue=new WatchQueue(directory);
+  try {
+    queue.register({name:'direct',wake:{method:'command',cwd:directory,command:{line:'echo direct'}}});
+    for(const [name,path] of [['alias',alias],['ancestor',join(ancestor,'state')]] as const) {
+      const linked=new WatchQueue(path);
+      try {
+        linked.register({name,wake:{method:'command',cwd:directory,command:{line:'echo hooked'}}});
+        assert.equal(await linked.verifyHooks(),true);
+      } finally {linked.close();}
+    }
+    watchAcl(directory,true);
+    const linked=new WatchQueue(alias);
+    try {assert.equal(await linked.verifyHooks(),false);}
+    finally {linked.close();}
+  } finally {queue.close();}
+});
+
+test('shared state and queue permissions refuse hook registration and skip existing hooks once',async t=>{
+  const directory=state(t,true),queue=privateQueue(directory),delivery=new WatchDelivery(queue);
+  const output=join(directory,'ran');
+  const wake={method:'command' as const,cwd:directory,command:{executable:process.execPath,args:['-e',
+    `require('node:fs').writeFileSync(${JSON.stringify(output)},'ran')`]}};
+  try {
+    queue.register({name:'command',wake});
+    for(const path of [directory,database(directory)]) {
+      watchAcl(path,true);
+      assert.throws(()=>queue.register({name:'refused',wake:{method:'webhook',url:'http://127.0.0.1:1',secretFile:output}}),/Watcher hooks.*owner/i);
+      if(path===directory)watchAcl(path);
+    }
+    queue.register({name:'reader'});
+    queue.observe(snapshot([hold('H1')]));
+    await delivery.pump();
+    await delivery.pump();
+    assert.equal(existsSync(output),false);
+    assert.match(queue.hookWarning??'',/Watcher hooks are disabled/);
+    assert.equal(log(directory).filter(row=>row.event==='hooks-disabled').length,1);
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'needs-owner');
+  } finally {await delivery.stop();queue.close();}
+});
+
+test('wait commits its claim before output and retries a failed write with the same event id',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory),producer=new WatchQueue(directory);
+  try {
+    queue.register({name:'reader'});
+    producer.observe(snapshot([hold('H1')]));
+    let id:string|undefined;
+    await assert.rejects(queue.wait('reader',{timeoutMs:0,write:event=>{
+      id=event.id;
+      producer.observe(snapshot([hold('H2')]));
+      throw Error('output unavailable');
+    }}),/output unavailable/);
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.id,id);
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'needs-owner');
+    assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
+  } finally {queue.close();producer.close();}
+});
+
+test('a busy watcher database fails immediately so the detector can keep polling and retry the observation',t=>{
+  const directory=state(t),queue=new WatchQueue(directory),writer=new DatabaseSync(database(directory));
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    const observation=snapshot([hold('H1')]),started=performance.now();
+    assert.throws(()=>queue.observe(observation),/database is locked/);
+    assert.ok(performance.now()-started<250);
+    writer.exec('ROLLBACK');
+    queue.observe(observation);
+    assert.ok(log(directory).some(row=>row.payload?.kind==='needs-owner'));
+  } finally {writer.close();queue.close();}
+});
+
+test('a late registration receives each open hold and follows the live stream',async t=>{
+  const directory=state(t);
+  let queue=new WatchQueue(directory);
+  const holdInQ={...hold('Q'),id:'q-goal',project:'q'};
+  queue.observe(snapshot([hold('old')]));
+  queue.observe(snapshot([hold('H1'),holdInQ]));
+  queue.close();
+  queue=new WatchQueue(directory);
+  try {
+    const first=await queue.wait('late',{timeoutMs:0});
+    const second=await queue.wait('late',{timeoutMs:0});
+    assert.deepEqual([first?.goal,second?.goal],['g','q-goal']);
+    queue.register({name:'scoped',project:'q'});
+    assert.equal((await queue.wait('scoped',{timeoutMs:0}))?.id,second?.id);
+    queue.observe(snapshot([hold('H1'),holdInQ]));
+    assert.equal(await queue.wait('late',{timeoutMs:0}),undefined);
+    queue.observe(snapshot([hold('H2'),holdInQ]));
+    assert.equal((await queue.wait('late',{timeoutMs:0}))?.goal,'g');
+  } finally {queue.close();}
+});
+
+test('restart reconciles known endings and expired history before emitting idle',async t=>{
+  const directory=state(t);
+  let queue=new WatchQueue(directory);
+  queue.register({name:'reader'});
+  queue.observe(snapshot([goal('expired','p'),goal('completed','q')]));
+  queue.close();
+  queue=new WatchQueue(directory);
+  try {
+    const expired={...goal('expired','p',{status:undefined,unavailable:true}),historyMissing:true};
+    queue.observe(snapshot([expired],{...up,temporal:'down'}));
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'banner');
+    assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
+    const current=snapshot([expired,goal('completed','q',{status:'CANCELLED',closedAt:now()})]);
+    queue.observe(current);
+    queue.observe(current);
+    const events=[];
+    for(let event;event=await queue.wait('reader',{timeoutMs:0});)events.push([event.kind,event.goal,event.project,event.state,event.reason]);
+    assert.deepEqual(events,[
+      ['goal-ended','completed','q','cancelled','Goal cancelled.'],['goal-ended','expired','p','unknown','Goal ended with unknown state.'],
+      ['idle',null,null,undefined,'No active goals remain.']
+    ]);
+  } finally {queue.close();}
+});
+
+test('retention prunes consumed rows by age and count and preserves unread rows and sequence order',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory),db=new DatabaseSync(database(directory));
+  try {
+    queue.register({name:'fast',events:['banner']});
+    queue.register({name:'slow',goal:'slow'});
+    db.prepare('INSERT INTO watch_seen(key) VALUES (?)').run('legacy-key');
+    queue.observe(snapshot([goal('slow','p',{status:'CANCELLED',closedAt:now()})]));
+    assert.equal(db.prepare("SELECT 1 FROM watch_seen WHERE key='legacy-key'").get(),undefined);
+    const continuous={key:'continuous',stable:true as const,
+      event:{kind:'progress' as const,project:'p',goal:'visible',ticket:null,reason:'Continues to be visible'}};
+    const sample=(index:number,time=now())=>queue.observe({time,complete:true,active:[],uncertain:[],candidates:[{
+      key:String(index),stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:'x'.repeat(2200)+index}
+    },continuous]});
+    for(let index=0;index<300;index++) {
+      sample(index,index===0?'2000-01-01T00:00:00.000Z':now());
+      assert.ok(await queue.wait('fast',{timeoutMs:0}));
+    }
+    sample(300);
+    assert.ok(Number(db.prepare('SELECT count(*) AS count FROM watch_events').get()!.count)<=257);
+    assert.ok(Number(db.prepare('SELECT count(*) AS count FROM watch_seen').get()!.count)<=257);
+    assert.equal(db.prepare("SELECT 1 FROM watch_seen WHERE key='0'").get(),undefined);
+    assert.equal(db.prepare("SELECT 1 FROM watch_seen WHERE key='continuous'").get(),undefined);
+    assert.equal(db.prepare("SELECT 1 FROM watch_events WHERE json_extract(body,'$.time') LIKE '2000%'").get(),undefined);
+    assert.ok(existsSync(join(directory,'watcher.log.1')));
+    assert.ok(statSync(join(directory,'watcher.log')).size<=256*1024);
+    assert.equal((await queue.wait('slow',{timeoutMs:0}))?.goal,'slow');
+    assert.match((await queue.wait('fast',{timeoutMs:0}))?.reason??'',/300$/);
+  } finally {db.close();queue.close();}
+});
+
+test('a permanently failing hook becomes undeliverable once and the next event can run',t=>{
+  const directory=state(t,true),queue=privateQueue(directory);
+  try {
+    queue.register({name:'broken',wake:{method:'command',cwd:directory,command:{line:'exit 1'}}});
+    queue.observe(snapshot([hold('H1')]));
+    const clock=Date.now();
+    const first=queue.claim('broken',clock,1)!;
+    queue.settle(first,{failure:'failed'},clock+60_000);
+    assert.equal(queue.claim('broken',clock+30_000,1),undefined);
+    for(let attempt=2;attempt<=5;attempt++) {
+      const time=clock+(attempt-1)*60_000;
+      const claim=queue.claim('broken',time,1)!;
+      assert.equal(claim.event.id,first.event.id);
+      queue.settle(claim,{failure:'failed'},time+60_000);
+    }
+    assert.equal(queue.claim('broken',clock+600_000,1),undefined);
+    assert.equal(log(directory).filter(row=>row.event==='undeliverable'&&row.id===first.event.id).length,1);
+    queue.observe(snapshot([hold('H2')]));
+    const second=queue.claim('broken',clock+600_000,1);
+    assert.ok(second);
+    assert.notEqual(second.event.id,first.event.id);
+  } finally {queue.close();}
+});
+
+test('watch wait reports an offline detector once and can explicitly wait without a detector',async t=>{
+  const directory=state(t),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const run=(...args:string[])=>promisify(execFile)(process.execPath,['--no-warnings',cli,'watch','wait','--name','reader',
+    '--state',directory,...args],{timeout:5000});
+  await assert.rejects(run(),(error:unknown)=>{
+    const {code,stdout,stderr}=error as {code:number;stdout:string;stderr:string};
+    assert.equal(code,3);
+    assert.equal(stdout,'');
+    assert.match(stderr,/^[^\n]*events cannot arrive until the dashboard is running\.[\r\n]+$/i);
+    return true;
+  });
+  assert.equal((await run('--no-detector-check','--timeout','0.02')).stderr,'');
+});
+
+test('a durable observation produces each kind once and scopes events to matching registrations',async t=>{
+  const directory=state(t);
+  let queue=new WatchQueue(directory);
+  queue.register({name:'one',events:[...watchKinds]});
+  queue.register({name:'two',events:[...watchKinds]});
+  queue.register({name:'project',project:'p'});
+  queue.register({name:'goal',goal:'other'});
+  queue.observe(snapshot([goal('old','p',{status:'CANCELLED',closedAt:'2000-01-01T00:00:00.000Z'})]));
+  const active=snapshot([hold('H1'),goal('other','q')],{...up,temporal:'down'});
+  queue.observe(active);
+  queue.observe(active);
+  queue.close();
+  queue=new WatchQueue(directory);
+  try {
+    queue.observe(active);
+    const finished=goal('g','p',{status:'COMPLETED',closedAt:now(),outcomes:[{...goal('g','p').outcomes[0]!,receipt:{status:'Delivered'}}]});
+    queue.observe(snapshot([finished,goal('other','q',{ended:true})]));
+    assert.ok(!log(directory).some(item=>item.event==='detected'&&item.payload.kind==='idle'));
+    const ended=snapshot([finished,goal('other','q',{status:'CANCELLED',closedAt:now(),unavailable:true})]);
+    queue.observe(ended);
+    queue.observe(ended);
+    const read=async(name:string)=>{
+      const events:WatchEvent[]=[];
+      while(await queue.wait(name,{timeoutMs:0,write:event=>events.push(event)})) {/* Drain waking events. */}
+      return events;
+    };
+    const first=await read('one'),second=await read('two');
+    assert.deepEqual(first.map(event=>event.kind),['banner','needs-owner','goal-ended','goal-ended','idle']);
+    assert.deepEqual(first,second);
+    for(const name of ['one','two']) {
+      const progress:WatchEvent[]=[];
+      assert.equal(queue.progress(name,event=>progress.push(event)),true);
+      assert.deepEqual(progress.map(event=>[event.kind,event.ticket]),[['progress','#17']]);
+      assert.equal(queue.progress(name,()=>assert.fail('duplicate progress')),false);
+    }
+    assert.deepEqual((await read('project')).map(event=>event.kind),['needs-owner','goal-ended']);
+    assert.deepEqual((await read('goal')).map(event=>[event.kind,event.goal]),[['goal-ended','other']]);
+    assert.deepEqual(Object.keys(first[1]!).sort(),['goal','id','kind','project','reason','ticket','time']);
+    assert.equal(log(directory).filter(item=>item.event==='detected').length,6);
+    assert.ok(!readFileSync(join(directory,'watcher.log'),'utf8').includes('private hold text'));
+  } finally {queue.close();}
+});
+
+test('wait blocks on an empty queue, consumes each event once, and ack only suppresses that registration',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory),producer=new WatchQueue(directory);
+  try {
+    queue.register({name:'other'});
+    let completed=false;
+    const pending=queue.wait('implicit',{timeoutMs:2000,pollMs:5}).then(result=>{completed=true;return result;});
+    await delay(20);
+    assert.equal(completed,false);
+    producer.observe(snapshot([hold('H1')]));
+    const first=await pending;
+    assert.equal(first?.kind,'needs-owner');
+    assert.equal(queue.acknowledge('implicit',first!.id),true);
+    producer.observe(watchObservation(undefined,'dashboard unavailable'));
+    producer.observe(snapshot([goal('g','p',{status:undefined,unavailable:true})]));
+    producer.observe(snapshot([hold('H1')]));
+    assert.equal((await queue.wait('implicit',{timeoutMs:0}))?.kind,'banner');
+    assert.equal(await queue.wait('implicit',{timeoutMs:10,pollMs:3}),undefined);
+    assert.equal((await queue.wait('other',{timeoutMs:0}))?.id,first!.id);
+    producer.observe(snapshot([hold('H2')]));
+    assert.equal(queue.acknowledge('implicit','H2'),true);
+    assert.equal(await queue.wait('implicit',{timeoutMs:0}),undefined);
+    assert.equal((await queue.wait('other',{timeoutMs:0}))?.kind,'banner');
+    assert.equal((await queue.wait('other',{timeoutMs:0}))?.kind,'needs-owner');
+    producer.observe(snapshot([hold('H3')]));
+    await assert.rejects(queue.wait('implicit',{timeoutMs:0,write:()=>{throw Error('output unavailable');}}),/output unavailable/);
+    const competing=await Promise.all([queue.wait('implicit',{timeoutMs:0}),producer.wait('implicit',{timeoutMs:0})]);
+    assert.equal(competing.filter(Boolean).length,1);
+    const obsolete=queue.wait('implicit',{timeoutMs:1000,pollMs:5});
+    producer.unregister('implicit');
+    producer.register({name:'implicit'});
+    producer.observe(snapshot([hold('H4')]));
+    await assert.rejects(obsolete,/registration changed/);
+    assert.equal((await queue.wait('implicit',{timeoutMs:0}))?.kind,'needs-owner');
+    assert.ok(!log(directory).some(item=>item.event==='detected'&&item.payload.kind==='idle'));
+  } finally {producer.close();queue.close();}
+});
+
+test('signed webhook retries are durable and do not hold up the working registration',async t=>{
+  const directory=state(t,true),secretFile=join(directory,'secret.txt'),secret='test key\n';
+  writeFileSync(secretFile,secret);
+  const attempts:{path:string;body:string;signature:string|undefined}[]=[];
+  let releaseSlow:()=>void=()=>{};
+  const server=createServer(async(request,response)=>{
+    const chunks:Buffer[]=[];
+    for await(const chunk of request)chunks.push(chunk);
+    const body=Buffer.concat(chunks).toString();
+    attempts.push({path:request.url!,body,signature:request.headers['x-crucible-signature'] as string|undefined});
+    if(request.url==='/slow'&&attempts.filter(item=>item.path==='/slow').length===1) {
+      releaseSlow=()=>{if(!response.headersSent)response.writeHead(503).end('private response body');};
+    } else response.writeHead(204).end();
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  let queue=privateQueue(directory),delivery=new WatchDelivery(queue,{retryMs:20});
+  try {
+    const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
+    queue.register({name:'slow',wake:{method:'webhook',url:origin+'/slow',secretFile}});
+    queue.register({name:'fast',wake:{method:'webhook',url:origin+'/fast',secretFile}});
+    queue.observe(snapshot([hold('H1')]));
+    const pending=delivery.pump();
+    const deadline=Date.now()+2500;
+    while((!attempts.some(item=>item.path==='/slow')||!log(directory).some(item=>item.event==='delivered'&&item.name==='fast'))&&Date.now()<deadline)await delay(5);
+    assert.ok(log(directory).some(item=>item.event==='delivered'&&item.name==='fast'));
+    releaseSlow();
+    await pending;
+    assert.ok(log(directory).some(item=>item.event==='failure'&&item.name==='slow'));
+    await delivery.stop();
+    queue.close();
+    queue=new WatchQueue(directory);
+    delivery=new WatchDelivery(queue,{retryMs:20});
+    await delay(30);
+    await delivery.pump();
+    assert.deepEqual(attempts.map(item=>item.path).sort(),['/fast','/slow','/slow']);
+    for(const attempt of attempts)assert.equal(attempt.signature,'sha256='+createHmac('sha256',secret).update(attempt.body).digest('hex'));
+    assert.equal(new Set(attempts.map(item=>item.body)).size,1);
+    assert.ok(!readFileSync(join(directory,'watcher.log'),'utf8').includes('private response body'));
+  } finally {
+    releaseSlow();
+    await delivery.stop();
+    queue.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+  }
+});
+
+test('commands receive only the event on stdin, retry nonzero exits, and time out with their child processes',async t=>{
+  const directory=state(t,true),queue=privateQueue(directory);
+  const delivery=new WatchDelivery(queue,{budgetMs:2500,retryMs:15});
+  try {
+    const direct=(name:string,...args:string[])=>queue.register({name,wake:{method:'command',cwd:directory,command:{executable:process.execPath,args}}});
+    direct('direct','-e',`const fs=require('node:fs');
+      fs.writeFileSync('hook-input',fs.readFileSync(0,'utf8'));
+      console.log('q7nL3w\\nSECOND_LINE_MUST_NOT_BE_LOGGED');
+      if(!fs.existsSync('retry')) {fs.writeFileSync('retry','');process.exitCode=19;
+        console.error('Authorization: Bearer credential-value');
+        console.error('a'.repeat(12000));}`);
+    const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+    const registered=await promisify(execFile)(process.execPath,['--no-warnings',cli,'watch','register',
+      '--state',directory,'--name','shell','--log-output','--command','echo a && echo b && echo token=credential-value 1>&2'],
+      {cwd:directory,windowsHide:true,timeout:8000}).catch((error:Error)=>error);
+    queue.observe(snapshot([hold('H1')]));
+    await delivery.pump();
+    assert.ok(log(directory).some(item=>item.name==='direct'&&item.event==='failure'&&item.failure==='Watcher command exited with 19.'));
+    const failed=log(directory).find(item=>item.name==='direct'&&item.event==='failure');
+    assert.ok(!JSON.stringify(log(directory)).includes('credential-value'));
+    assert.ok(!JSON.stringify(log(directory)).includes('q7nL3w'));
+    assert.ok(!JSON.stringify(log(directory)).includes('SECOND_LINE_MUST_NOT_BE_LOGGED'));
+    assert.equal(failed.exitCode,19);
+    assert.ok(failed.durationMs>=0);
+    assert.ok(failed.stderrBytes>12000);
+    await delay(20);
+    await delivery.pump();
+    const delivered=log(directory).find(item=>item.name==='direct'&&item.event==='delivered');
+    assert.equal(JSON.parse(readFileSync(join(directory,'hook-input'),'utf8')).ticket,'#17');
+    assert.equal(delivered.stdout,undefined);
+    assert.ok(delivered.stdoutBytes>0);
+    assert.ok(!(registered instanceof Error),String(registered));
+    assert.equal(log(directory).find(item=>item.name==='shell'&&item.event==='delivered').stdout,'a');
+    assert.equal(log(directory).find(item=>item.name==='shell'&&item.event==='delivered').stderr,'[redacted]');
+    const childPid=join(directory,'child-pid');
+    direct('timeout','-e',`const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(() => {},10000)'],{stdio:'ignore'});
+      require('node:fs').writeFileSync('child-pid',String(child.pid));setInterval(() => {},10000);`);
+    queue.unregister('direct');
+    queue.unregister('shell');
+    queue.observe(snapshot([hold('H2')]));
+    await delivery.pump();
+    assert.ok(log(directory).some(item=>item.name==='timeout'&&item.failure==='Watcher command timed out or stopped.'));
+    const pid=Number(readFileSync(childPid,'utf8'));
+    if(process.platform==='win32') {
+      const deadline=Date.now()+1000;
+      while(processIdentity(pid)&&Date.now()<deadline)await delay(20);
+      assert.equal(processIdentity(pid),undefined);
+    }
+  } finally {await delivery.stop();queue.close();}
+});
+
+test('watch CLI uses only its own state and returns a single JSON line or nothing',async t=>{
+  const directory=state(t),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const run=(...args:string[])=>promisify(execFile)(process.execPath,['--no-warnings',cli,'watch',...args,'--state',directory],{timeout:8000});
+  assert.equal((await run('wait','--name','implicit','--timeout','0','--no-detector-check')).stdout,'');
+  await run('register','--name','scoped','--project','p','--events','needs-owner,progress');
+  const queue=new WatchQueue(directory);
+  try {queue.reportDetector();queue.observe(snapshot([hold('H1')]));} finally {queue.close();}
+  const {stdout}=await run('wait','--name','scoped','--timeout','0');
+  assert.equal(stdout.trim().split('\n').length,1);
+  const event=JSON.parse(stdout);
+  assert.equal(event.kind,'needs-owner');
+  await run('ack','--name','scoped',event.id);
+  assert.equal((await run('wait','--name','scoped','--timeout','0')).stdout,'');
+  assert.deepEqual(JSON.parse((await run('list')).stdout).map((item:{name:string})=>item.name),['implicit','scoped']);
+  await run('unregister','--name','scoped');
+  assert.equal(existsSync(join(directory,'factory.sqlite')),false);
+});

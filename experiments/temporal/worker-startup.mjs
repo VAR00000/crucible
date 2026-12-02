@@ -13,7 +13,11 @@ import { readbackUnavailable, temporalConnectTimeout, temporalRpc, temporalWorkf
 import { localTemporalDeployment, restartRetainedTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
 import { probeTemporalStartup, waitForWorkerReady } from './worker-readiness.ts';
 import { factoryTaskQueue } from './worker-queue.mjs';
+import { stateTaskQueue } from '../../src/worker-queue.ts';
 import { factoryHome } from '../../src/state-home.ts';
+import { activationInProgress, assertWorkerOwner, assertWorkerState, lockWorkerStartup } from '../../src/worker-ownership.ts';
+import { recordMissingWorkerExit, workerEvents, workerLogger } from '../../src/worker-log.ts';
+import { samePath } from '../../src/path-identity.ts';
 
 function compatibleWorkerBinding(owner) {
   const binding = owner?.temporal;
@@ -40,44 +44,57 @@ export async function connectWorker(address, namespace, recover, verify) {
   }
 }
 
-export async function ensureTemporalWorker(store, state, intake, { replaceStaleEnvironment } = {}) {
-  const route = store.temporalRouteForIntake(intake);
-  if (!route) throw new Error('Temporal startup needs a selected repository route');
-  const intakeRecord = store.intake(intake);
-  const retained = intakeRecord.temporalAdmission ?? intakeRecord.temporalTurn;
+export async function ensureTemporalWorker(store, state, intake, options = {}) {
+  assertWorkerState(store, state);
+  const gate = options.startupLocked ? undefined : await lockWorkerStartup(state);
+  try { return await ensureWorker(store, state, intake, options); }
+  finally { gate?.close(); }
+}
+
+async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onlyIfMissing, environment = process.env }) {
+  if (activationInProgress()) throw Error('Factory activation is in progress');
+  const route = intake ? store.temporalRouteForIntake(intake) : undefined;
+  if (intake && (!route || !samePath(route.state,store.filename))) throw new Error('Temporal startup needs a selected repository route in this state');
+  if (!intake && (intake!=='' || !environment.HERDR_TEMPORAL_ADDRESS || !environment.HERDR_TEMPORAL_NAMESPACE))
+    throw new Error('State worker startup requires a Temporal address and namespace');
+  const intakeRecord = intake ? store.intake(intake) : undefined;
+  const retained = intakeRecord?.temporalAdmission ?? intakeRecord?.temporalTurn;
   if (retained?.routeAttempt !== undefined && retained.routeAttempt !== route.attempt) {
     throw new Error('A retained Temporal assignment requires its original route for worker startup');
   }
   const assertSelectedRoute = () => {
-    if (!isDeepStrictEqual(store.temporalRouteForIntake(intake), route)) {
+    if (intake && !isDeepStrictEqual(store.temporalRouteForIntake(intake), route)) {
       throw new Error('Temporal repository route changed during worker startup');
     }
   };
   const running = store.runnerIsAlive();
-  const initialOwner = running ? store.runnerOwner() : undefined;
-  const activeWorker = initialOwner?.temporal;
+  const initialOwner = store.runnerOwner();
+  const activeWorker = running ? initialOwner?.temporal : undefined;
   if (running && !activeWorker) {
     throw new Error('The legacy Runner still owns this Factory state');
   }
   // Only a human startup may replace a Worker for its native environment: it is the authority on launch settings,
   // while background relaunchers can carry an older session environment.
-  const staleEnvironment = activeWorker && initialOwner.nativeEnvironment !== nativeLaunchFingerprint();
+  if (onlyIfMissing && activeWorker) return activeWorker;
+  const staleEnvironment = activeWorker && initialOwner.nativeEnvironment !== nativeLaunchFingerprint(environment);
   const environmentRefresh = staleEnvironment && replaceStaleEnvironment === true;
   const replaceWorker = activeWorker && ((initialOwner.protocol ?? 0) < TEMPORAL_WORKER_PROTOCOL || environmentRefresh);
+  if (replaceWorker || (!running && initialOwner?.temporal?.identity && initialOwner.installation)) assertWorkerOwner(state, initialOwner);
   if (replaceWorker && (process.platform !== 'win32' || processIdentity(initialOwner.pid) !== initialOwner.identity)) {
     throw new Error('The running Temporal worker uses an incompatible Factory protocol and its process ownership could not be verified');
   }
   if (replaceWorker && staleEnvironment && !environmentRefresh) {
     throw new Error('The running Temporal worker uses a different native launch environment; recover with matching native settings');
   }
-  const configured=process.env.HERDR_TEMPORAL_ADDRESS;
-  const boundAddress = retained?.address ?? activeWorker?.address;
-  const directory = process.env.LOCALAPPDATA && join(factoryHome(process.env.LOCALAPPDATA), 'temporal');
+  const configured=onlyIfMissing ? undefined : environment.HERDR_TEMPORAL_ADDRESS;
+  const previousWorker = onlyIfMissing ? initialOwner?.temporal : activeWorker;
+  const boundAddress = retained?.address ?? previousWorker?.address;
+  const directory = environment.LOCALAPPDATA && join(factoryHome(environment.LOCALAPPDATA), 'temporal');
   const address = configured ?? boundAddress ?? await localTemporalDeployment({ directory }).ensureReady();
-  const namespace = retained?.namespace ?? process.env.HERDR_TEMPORAL_NAMESPACE ?? activeWorker?.namespace ?? 'default';
+  const namespace = retained?.namespace ?? (onlyIfMissing ? undefined : environment.HERDR_TEMPORAL_NAMESPACE) ?? previousWorker?.namespace ?? 'default';
   const changedEndpoint = retained?.address && retained.address !== address;
   if (changedEndpoint && !retained.runId) throw Error('Temporal endpoint differs from the unacknowledged assignment');
-  const taskQueue = factoryTaskQueue(route.state);
+  const taskQueue = route ? factoryTaskQueue(route.state) : stateTaskQueue(store.filename);
   const matchesBinding = worker => worker?.address === address && worker.namespace === namespace && worker.taskQueue === taskQueue;
   if (activeWorker && !matchesBinding(activeWorker)) throw new Error('The owned Factory worker is bound to a different runtime');
   const recover = !configured && boundAddress && directory
@@ -86,22 +103,31 @@ export async function ensureTemporalWorker(store, state, intake, { replaceStaleE
     const client = new Client({ connection, namespace }).workflow;
     const field = intakeRecord.temporalAdmission ? 'temporalAdmission' : 'temporalTurn';
     const { execution } = await connection.withDeadline(Date.now() + temporalWorkflowTimeout, () => recordedTemporalAssignment(client, store, intake, field));
+    if (onlyIfMissing && execution.status.name !== 'RUNNING') throw Error('The retained Temporal run has finished');
     return { workflowId: execution.workflowId, runId: execution.runId };
   } : undefined;
   const connection = await connectWorker(address, namespace, recover, verify);
   try {
     assertSelectedRoute();
+    if (activationInProgress()) throw Error('Factory activation is in progress');
     if (replaceWorker && isDeepStrictEqual(store.runnerOwner(), initialOwner)) {
-      fenceWorker(initialOwner);
+      fenceWorker(state, initialOwner, environmentRefresh ? 'native launch environment changed' : 'worker protocol upgrade');
       assertSelectedRoute();
     }
     if (!store.runnerIsAlive()) {
+      await recordMissingWorkerExit(state, store.runnerOwner());
+      if (activationInProgress()) throw Error('Factory activation is in progress');
       const entry = fileURLToPath(new URL('./run-worker.mjs', import.meta.url));
-      const terminal = await launchFactoryProcess(state, entry, [state, intake, address, namespace]);
+      const terminal = await launchFactoryProcess(state, entry, [state, intake, address, namespace], undefined, environment);
       const deadline = Date.now() + 15_000;
       while (!store.runnerIsAlive()) {
-        const detail = await inspectFactoryTerminal(state, terminal);
-        if (detail.state !== 'live') throw new Error('Temporal worker exited before claiming Factory ownership');
+        const detail = await inspectFactoryTerminal(state, terminal, environment);
+        if (detail.state !== 'live') {
+          const message='Temporal worker exited before claiming Factory ownership'+(detail.exit_code==null?'':` (code ${detail.exit_code})`);
+          if(!workerEvents(state).some(event=>event.event==='exit'&&event.terminal===terminal))
+            workerLogger(state)('exit',{terminal,pid:detail.pid,code:detail.exit_code??null,signal:detail.signal??null,reason:message});
+          throw Error(message);
+        }
         if (Date.now() >= deadline) throw new Error('Temporal worker ownership is not yet observed');
         await delay(50);
       }
@@ -111,7 +137,7 @@ export async function ensureTemporalWorker(store, state, intake, { replaceStaleE
     if (!matchesBinding(worker)) {
       throw new Error('The owned Factory worker is bound to a different runtime');
     }
-    assertRunnerNativeEnvironment(store);
+    assertRunnerNativeEnvironment(store, environment);
     await waitForWorkerReady(connection, worker);
     assertSelectedRoute();
     if (!store.runnerIsAlive() || !isDeepStrictEqual(store.runnerOwner(), owner)) {
@@ -121,8 +147,10 @@ export async function ensureTemporalWorker(store, state, intake, { replaceStaleE
   } finally { await connection.close(); }
 }
 
-function fenceWorker({ pid, identity }) {
+function fenceWorker(state, { pid, identity }, detail) {
   // Native writers keep their own containment and identities for Activity retry.
+  if (!workerLogger(state)('stop-request',{pid,identity,reason:'requested stop',detail}))
+    throw Error('Could not record the Factory worker stop request');
   if (stopOwnedProcess(pid, identity) === 'foreign' || processIdentity(pid) === identity) {
     throw new Error('The previous Temporal worker could not be fenced');
   }
@@ -130,9 +158,18 @@ function fenceWorker({ pid, identity }) {
 
 /** Interactive startup: hand an environment-stale Worker over to one launched in the current human environment. */
 export async function replaceStaleTemporalWorker(store, state) {
+  assertWorkerState(store, state);
+  const gate=await lockWorkerStartup(state);
+  try { return await replaceStaleWorker(store, state); }
+  finally { gate.close(); }
+}
+
+async function replaceStaleWorker(store, state) {
   if (!store.runnerIsAlive()) return false;
   const owner = store.runnerOwner();
   if (!owner?.temporal || owner.nativeEnvironment === nativeLaunchFingerprint()) return false;
+  assertWorkerOwner(state,owner);
+  if (activationInProgress()) throw Error('Factory activation is in progress');
   if (process.platform !== 'win32' || processIdentity(owner.pid) !== owner.identity)
     throw Error('The running Temporal worker uses a different native launch environment and its process ownership could not be verified');
   const runtime = owner.temporal;
@@ -142,10 +179,12 @@ export async function replaceStaleTemporalWorker(store, state) {
         retained.taskQueue !== runtime.taskQueue) continue;
     const route = store.temporalRouteForIntake(intake.id);
     if (!route || (retained.routeAttempt !== undefined && retained.routeAttempt !== route.attempt)) continue;
-    await ensureTemporalWorker(store, state, intake.id, { replaceStaleEnvironment: true });
+    await ensureWorker(store, state, intake.id, { replaceStaleEnvironment: true });
     return true;
   }
   // No retained execution is bound to this runtime; the next Worker start uses the current environment.
-  fenceWorker(owner);
+  if (activationInProgress()) throw Error('Factory activation is in progress');
+  fenceWorker(state,owner,'native launch environment changed');
+  await recordMissingWorkerExit(state,owner);
   return true;
 }

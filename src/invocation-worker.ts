@@ -26,7 +26,8 @@ import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWor
 import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
  codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
-import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,readCodebaseMemoryUsage} from './codebase-memory-hooks.ts';
+import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory} from './codebase-memory-hooks.ts';
+import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 
 // A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
 const invocation = applyBackendRebind(JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Invocation);
@@ -166,7 +167,7 @@ async function prepareMemory():Promise<void>{
  let indexed=false;
  const cli=invocation.backend?.cli??(invocation.nativeCopilot?'copilot':undefined);if(!cli)return;
  let memory=await prepareCodebaseMemory(invocation.cwd,invocation.codebaseMemory!==false);
- let providerArgs=memory.status==='ready'?codebaseMemoryProviderArgs(cli,invocation.cwd,memory.executable!,true,process.env):[];
+ let providerArgs=memory.status==='ready'?codebaseMemoryProviderArgs(cli,invocation.cwd,memory.executable!,true,process.env,invocation.directory):[];
  const expected=invocation.expectedCodebaseMemory;
  if(memory.status==='ready'){
   if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
@@ -212,7 +213,9 @@ async function refreshWorkerMemoryAtExit():Promise<void>{
 }
 function memoryUsage(){
  const directory=join(invocation.directory,'mvp-guard');
- if(existsSync(join(directory,'policy.json')))try{return {codebaseMemoryUsage:readCodebaseMemoryUsage(directory)};}
+ if(invocation.codebaseMemoryStatus?.status==='ready'||existsSync(join(directory,'policy.json')))try{
+  return {codebaseMemoryUsage:readCodebaseMemoryUsage(directory,invocation.directory),codebaseMemoryRole:invocation.decisionRole??invocation.agent?.role};
+ }
  catch(error){record('codebase-memory-usage-error',{reason:String(error)});}
  return {};
 }
@@ -245,7 +248,7 @@ try{
       throw Error('Required native Copilot resume journal workspace or version is invalid');
     const mvp=prepareMvpHooks(invocation);
     const sessionName=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
-    args=[...invocation.args,...(invocation.codebaseMemoryStatus?.status==='ready'?invocation.codebaseMemoryLaunchArgs??codebaseMemoryProviderArgs('copilot',invocation.cwd,invocation.codebaseMemoryStatus.executable!,true):[]),
+    args=[...invocation.args,...(invocation.codebaseMemoryLaunchArgs??[]),
       ...(invocation.agent?.role==='verifier'?['--excluded-tools','task','write_agent']:[]),
       ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions),'--experimental','--session-id',session,
       ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];

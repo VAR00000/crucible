@@ -16,15 +16,17 @@ import {projectFile} from './dashboard-actions.ts';
 import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButton} from './dashboard-orchestrator.ts';
 import {checkRuns,checkTiming} from './check-budget.ts';
 import {dashboardView,goalView,shortTitle,verdictView,type CheckTime,type GoalFacts,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent} from './dashboard-model.ts';
+import {lastWorkerExit,readWorkerLog} from './worker-log.ts';
+import type {WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
 import {archivedProjects} from './dashboard-archive.ts';
 import {documentInvariants,invariantExcerpt} from './architecture.ts';
 import type {Invocation} from './herdr.ts';
 import {readInvocationInput} from './invocation-input.ts';
 import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
-import type {CodebaseMemoryUsage} from './codebase-memory-hooks.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
+import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
@@ -190,16 +192,18 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
     // A resumed Developer reports the invocation it resumes; the newest Working directory's own receipt still gives its start.
     if (event.stage==='Working' && !event.at && started?.startedAt && event.invocation && started.id!==event.invocation &&
       !events.slice(index+1).some(other=>other.stage==='Working')) event = {...event,at:started.startedAt};
-    const result = readable ? json<{id:string;completedAt?:string;codebaseMemoryUsage?:CodebaseMemoryUsage}>(join(event.directory,'result.json')) : undefined;
+    const resultPath = readable ? contained(native,event.directory,'result.json') : undefined;
+    const result = resultPath ? json<UsageReceipt & {id:string;completedAt?:string}>(resultPath) : undefined;
     // Events rebuilt from a finished result carry no invocation ID; their directory alone identifies the receipt.
     const start = !event.invocation||started?.id===event.invocation ? started?.startedAt : undefined;
     const end = !event.invocation||result?.id===event.invocation ? result?.completedAt : undefined;
-    const usage = !event.invocation||result?.id===event.invocation ? result?.codebaseMemoryUsage : undefined;
+    const usage = result?.codebaseMemoryUsage&&(!event.invocation||result.id===event.invocation) ? usageEvidence(result) :
+      (!event.invocation||started?.id===event.invocation) ? observedUsage(native,event.directory) : {};
     const at = event.at ?? (['Submitted','Verified','Rejected','Unavailable'].includes(event.stage) ? end :
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
-      ...(['Working','Submitted','Verifying','Triage'].includes(event.stage)&&validTime(end)?{end}:{}),...(usage?{codebaseMemoryUsage:usage}:{}),
+      ...(['Working','Submitted','Verifying','Triage'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
       ...(event.candidate?{candidate:event.candidate}:{}),...(event.check?{check:event.check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
       ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
@@ -207,6 +211,21 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
   // A hold for the owner starts when the rejection that caused it came back, not when its Developer started.
   timed.forEach((event,index)=>{if (event.stage==='NeedsOwner' && !events[index]!.at && index) {const before = timed.slice(0,index).flatMap(item=>[item.at,item.end]).filter(validTime).sort().at(-1);if (before) event.at = before; else delete event.at;}});
   return timed;
+}
+
+type UsageReceipt = Pick<TimedEvent,'codebaseMemoryUsage'|'codebaseMemoryRole'>;
+function usageEvidence(result?:UsageReceipt):UsageReceipt {
+  if(!result?.codebaseMemoryUsage)return {};
+  return {codebaseMemoryUsage:result.codebaseMemoryUsage,codebaseMemoryRole:result.codebaseMemoryRole};
+}
+
+function observedUsage(native:string,directory:string):UsageReceipt {
+  if(!contained(native,directory,'codebase-memory-lifecycle.jsonl'))return {};
+  const guard=join(directory,'mvp-guard');
+  try{
+    const codebaseMemoryUsage=readCodebaseMemoryUsage(contained(native,guard,'codebase-memory-usage.jsonl')?guard:undefined,directory);
+    return {codebaseMemoryUsage};
+  }catch{return {};}
 }
 
 /**
@@ -325,21 +344,22 @@ export function earlierInvocations(native:string,events:TimedEvent[],repo?:strin
     // Every candidate and every file is checked before it is opened: a sibling junction or a linked receipt is not this ticket's.
     if (!contained(native,directory)) return [];
     const read = <T>(file:string) => {const path = contained(native,directory,file);return path ? json<T>(path) : undefined;};
-    const started = read<{startedAt?:string}>('started.json'), result = read<{completedAt?:string}>('result.json');
+    const started = read<{startedAt?:string;id?:string}>('started.json'), result = read<UsageReceipt & {completedAt?:string;id?:string}>('result.json');
     if (!validTime(started?.startedAt) || Date.parse(started.startedAt)>=begins) return [];
     const done = validTime(result?.completedAt) ? result.completedAt : undefined;
     const raw = contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
+    const usage = started.id===result?.id ? usageEvidence(result) : {};
     // A Developer submitted only when its result names a candidate; a run that merely ended says the result is unavailable.
-    if (name.startsWith('developer')) return [{stage:'Working',directory,at:started.startedAt},
+    if (name.startsWith('developer')) return [{stage:'Working',directory,at:started.startedAt,...usage},
       ...(done?[{stage:typeof raw?.candidate==='string'&&raw.candidate||raw?.coordination?'Submitted':'Ended',directory,at:done}]:[])];
-    if (!done) return [{stage:'Verifying',directory,at:started.startedAt}];
+    if (!done) return [{stage:'Verifying',directory,at:started.startedAt,...usage}];
     // The run ended but left no readable verdict: say so, never a pass.
-    if (typeof raw?.pass!=='boolean') return [{stage:'Verifying',directory,at:started.startedAt},{stage:'Unavailable',directory,at:done}];
+    if (typeof raw?.pass!=='boolean') return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:'Unavailable',directory,at:done}];
     // The Factory enforces invariants itself: a raw pass with a broken invariant was a rejection.
     const broken = Array.isArray(raw.invariants) && raw.invariants.some(item=>!!item&&typeof item==='object'&&['violated','changed'].includes((item as {status?:unknown}).status as string));
     const passed = raw.pass && !broken;
     const verdict = readVerdict(native,directory,!passed,repo);
-    return [{stage:'Verifying',directory,at:started.startedAt},{stage:passed?'Verified':'Rejected',directory,at:done,...(verdict?{verdict}:{})}];
+    return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:passed?'Verified':'Rejected',directory,at:done,...(verdict?{verdict}:{})}];
   });
   return rebuilt.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
 }
@@ -474,7 +494,7 @@ export class DashboardData {
     return this.pushed.get(sha) ? {...short,url:`${base}/commit/${sha}`} : short;
   }
 
-  async refresh() {
+  async refresh(supervisor?:WorkerSupervisor,watcherWarning?:string) {
     const store = new FactoryStore(join(this.state,'factory.sqlite'),{readOnly:true});
     if (this.routeState) Object.assign(store as unknown as {repositories:RepositoryOwnership},{repositories:new RepositoryOwnership(join(this.routeState,'factory.sqlite'))});
     try {
@@ -488,6 +508,19 @@ export class DashboardData {
       const turnsToClose = intakes.flatMap(intake=>turnsOf(intake)).filter(turn=>turn.runId&&!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId)).reverse();
       await this.observeTemporal([...bindings.values()],turnsToClose);
       const running = this.health.value?.runs ?? new Set<string>();
+      let worker:Health['worker'] = 'down';
+      try {worker = owner && store.runnerIsAlive() ? 'up' : 'down';} catch {worker = 'unknown';}
+      let candidate:string|undefined;
+      if(supervisor && worker==='down'){
+        const {activeWorkerIntake,workerIntakeCandidates,workerIntakeHasRoute}=await import('./temporal-assignment-status.ts');
+        const candidates=workerIntakeCandidates(store);
+        candidate=candidates.find(candidate=>candidate.retained.runId&&running.has(candidate.retained.runId)&&
+          workerIntakeHasRoute(store,candidate))?.id;
+        const unacknowledged=candidates.filter(({retained})=>!retained.runId);
+        if(!candidate && unacknowledged.length && !this.health.unavailable)
+          candidate=await activeWorkerIntake(store,unacknowledged).catch(()=>undefined);
+      }
+      const workerRecovery = worker==='down' ? supervisor?.update(this.state,store,candidate) : undefined;
       const toRead = intakes.filter(intake=>!this.reading.has(intake.temporalAdmission?.runId??'')&&readPriority(intake.temporalAdmission?.runId,this.reports,running,this.missing)>0)
         .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing));
       const reads = this.health.unavailable ? [] : toRead.slice(0,12).map(async intake=>{
@@ -511,9 +544,10 @@ export class DashboardData {
       // A run without a live worker can take many seconds to answer; it lands in a later refresh instead of holding this one.
       await Promise.race([Promise.all(reads),new Promise(resolve=>setTimeout(resolve,4000).unref())]);
       this.retain();
-      let worker:Health['worker'] = 'down';
-      try {worker = owner && store.runnerIsAlive() ? 'up' : 'down';} catch {worker = 'unknown';}
-      const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',worker,longPathWarning:this.longPathWarning};
+      const log=readWorkerLog(this.state);
+      const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',worker,longPathWarning:this.longPathWarning,watcherWarning,
+        workerRecovery,lastWorkerExit:lastWorkerExit(log.events,{includeClean:false}),
+        workerLogWarning:log.unavailable?'Worker log unavailable.':undefined};
       const names = new Map(projects.map(project=>[project.id,basename(project.repo)||project.id]));
       // A request that names a ticket the factory already bound shows as that ticket before its own binding exists.
       // Tickets the factory created carry their real title; a later binding by reference reuses it.
@@ -670,7 +704,8 @@ export class DashboardData {
       turns,ticketsAt,tickets,admitted:!!admission?.runId,status:report?.status,
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
-      ended,unavailable:sample?.unavailable,
+      ended,unavailable:sample?.unavailable,aggregatePassed:report?.aggregate,
+      historyMissing:!!admission?.runId && !this.health.unavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
       ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),

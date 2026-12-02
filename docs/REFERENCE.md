@@ -158,6 +158,41 @@ Put the HTTPS origin Tailscale shows and your Tailscale login in the global conf
 
 Open the origin from a device signed in with that login. The dashboard trusts the identity header from a loopback proxy on a configured origin. Local processes can supply this header, so this setup trusts the host. Without an allowed login, pass the configured origin to `crucible dashboard --origin` and open the printed link. The allow-list controls Tailscale identity access separately from browser sessions.
 
+### Watching runs
+
+The supervised dashboard records watcher events from its regular goal-state refresh. Subscriptions, unread events, and acknowledgements persist in `watcher/queue.sqlite` across dashboard restarts and activations. Consumed events are kept for up to seven days within the latest 256 events. Open holds and events still needed by a registration are retained. The audit log rotates at 256 KiB and keeps one previous file, `watcher.log.1`.
+
+```text
+crucible watch register --name <name> [--project <id>] [--goal <id>] [--events <a,b>]
+crucible watch list
+crucible watch unregister --name <name>
+crucible watch wait --name <name> [--timeout <seconds>] [--no-detector-check]
+crucible watch ack --name <name> <event-id-or-hold>
+crucible watch list --name <name> --progress
+```
+
+Use the same `--state <directory>` as the dashboard for a custom state. A new registration receives the matching holds open in the latest confirmed snapshot, then follows new events. Project and goal filters match those IDs. Global warnings and idle events go to unscoped registrations. Acknowledging a hold skips its pending wake for that name. If multiple holds share an ID, use the event ID. The owner still answers the request through the normal dashboard or CLI action.
+
+Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `project`, `goal`, `ticket`, and a one-line `reason`. The project and goal fields contain IDs and the ticket field contains a label such as `#17`. An inapplicable field is `null`. Reasons use fixed wording.
+
+| Kind | When it is queued |
+| --- | --- |
+| `needs-owner` | A new hold, planning question, or permission request appears in Needs you. |
+| `banner` | A new dashboard warning appears, including worker, Temporal, and refresh failures. |
+| `goal-ended` | The dashboard observes a terminal result, supplied in `state`. When the dashboard can no longer read the history of a previously active goal, its state is `unknown`. |
+| `idle` | The dashboard confirms that no active goals remain after observing active work. |
+| `progress` | A ticket is delivered. Opt in with `--events`, then drain progress as JSON lines with `watch list --name <name> --progress`. Progress never wakes a registration. |
+
+Each registration has one wake method. The default event selection includes all four waking kinds. Use `--wake wait`, `--wake command`, or `--wake webhook` to name the method explicitly when registering.
+
+- **Wait.** Run `crucible watch wait --name my-agent` as a background command. An unknown name registers with defaults. A queued event returns immediately as one JSON line. A failed write leaves that event available with the same ID. With an empty queue, a detector heartbeat older than 15 seconds or absent produces one stderr line and exit code 3. Use `--no-detector-check` to wait without a heartbeat. The optional timeout exits successfully with empty stdout when no event arrives.
+- **Command.** Add `--command "<cmd>"` to `register` for a shell line. To launch a native executable directly, put `--command <executable> -- [args...]` last. The hook runs in the registration's working directory, receives one JSON line on stdin, and has 15 seconds to exit successfully. By default, `watcher.log` records exit code, duration, and byte counts. Add `--log-output` before any executable arguments to include a redacted first line of up to 160 characters per stream.
+- **Webhook.** Add `--webhook <url> --secret-file <path>` to `register`. Crucible sends an HTTP POST with the event as the JSON body and `X-Crucible-Signature: sha256=<hex>`, an HMAC-SHA256 of the exact request body using the secret file's bytes. A 2xx response completes delivery.
+
+Failed hooks retry every minute with the same event ID. The fifth failure is recorded as undeliverable and the registration advances. A crash between a receiver acting and the cursor advancing can repeat delivery.
+
+Hooks run with the owner's permissions. On Windows, registration and delivery resolve junctions and symlinks in the state path before checking its ACLs. The current user must own the state directory and `watcher/queue.sqlite`. Trusted system principals may also own the watcher subdirectory and journal, WAL and shared-memory files. The check accepts write grants to the current user, SYSTEM, Administrators and TrustedInstaller, as well as inherited CREATOR OWNER grants. It refuses write access by other principals on the state and watcher paths, and checks whether another account can replace an ancestor's child. A failed check disables hooks and records one warning in the log and on the dashboard. Wait registrations still work.
+
 ### Temporal setup
 
 The default worker startup manages [the Compose deployment](../deploy/temporal/compose.yaml). PostgreSQL stores Temporal history. One-shot services apply the schema and create the `default` namespace. The project name remains `herdr-factory-temporal` and task queues keep their `herdr-factory` prefix. The loopback defaults are `127.0.0.1:7233` for Temporal and `http://127.0.0.1:8233` for its UI.
@@ -175,6 +210,8 @@ Manually resetting a goal workflow in Temporal is unsupported because slot grant
 ### Activation and migration
 
 `npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Drain goals and close Orchestrators first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. `--force` leaves busy workers and open Orchestrators running. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
+
+On the first upgrade from a release without worker supervision, a failed build can restore the old dashboard while leaving its worker down. To restart it, choose a retained intake whose repository still exists and run `crucible run --intake <id> --state "<directory>"`.
 
 An interactive start can move the old state home when it is idle. The migration leaves a junction to preserve paths. `npm run migrate-state` performs the migration on demand. `npm run link-cli` replaces the old same-checkout link and verifies the current command and its deprecated alias. Keep the junction. See [cleanup](CLEANUP.md).
 

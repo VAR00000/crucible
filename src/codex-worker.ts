@@ -31,7 +31,7 @@ export function codexRoleCommand(invocation:Invocation){
  // Replace transport keys while retaining native per-server policy, including enabled=false.
  return {...command,args:[...command.args,
   ...(invocation.agent?.role==='verifier'?['-c','features.multi_agent=false']:[]),
-  ...(invocation.codebaseMemoryStatus?.status==='ready'?invocation.codebaseMemoryLaunchArgs??codebaseMemoryProviderArgs('codex',invocation.cwd,invocation.codebaseMemoryStatus.executable!,true):[]),
+  ...(invocation.codebaseMemoryStatus?.status==='ready'?invocation.codebaseMemoryLaunchArgs??codebaseMemoryProviderArgs('codex',invocation.cwd,invocation.codebaseMemoryStatus.executable!,true,process.env,invocation.directory):[]),
   '-c','mcp_servers.herdr_factory.command='+JSON.stringify(process.execPath),
   '-c','mcp_servers.herdr_factory.args='+JSON.stringify([module,join(invocation.directory,'invocation.json')])]};
 }

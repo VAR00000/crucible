@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,copyFileSync,rmSync,constants} from 'node:fs';
-import {join,resolve,dirname,delimiter} from 'node:path';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,existsSync,copyFileSync,rmSync,constants} from 'node:fs';
+import {join,resolve,relative,dirname,delimiter} from 'node:path';
 import {homedir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
@@ -46,10 +46,12 @@ const git=async(...args)=>(await execute('git',args,{cwd:repo,windowsHide:true,t
 await git('init','-b','main');await git('config','user.name','Factory Zero Turn');await git('config','user.email','fixture@example.invalid');
 writeFileSync(join(repo,'package.json'),JSON.stringify({name:'cold-startup-fixture',private:true,scripts:{test:'node --test'}}));
 await git('add','.');await git('commit','-m','cold startup fixture');
-const baseline=await git('rev-parse','HEAD'),candidate=(await execute('git',['rev-parse','HEAD'],{windowsHide:true})).stdout.trim();
-const sourcePaths=(await execute('git',['ls-files','src','roles'],{windowsHide:true})).stdout.trim().split(/\r?\n/);
+const baseline=await git('rev-parse','HEAD');
+const sourcePaths=['src','roles'].flatMap(directory=>readdirSync(directory,{recursive:true,withFileTypes:true})
+ .filter(entry=>entry.isFile()).map(entry=>join(entry.parentPath,entry.name)));
 sourcePaths.push('test/live/codex-cold-startup.mjs','test/live/codex-public-policy.ts','test/live/codex-public-policy.cs','test/live/codex-test-policy.ts');
-const sources=sourcePaths.map(path=>({path:resolve(path),sha256:hash(resolve(path))}));
+const sources=sourcePaths.sort().map(path=>({path:resolve(path),sha256:hash(resolve(path))}));
+const sourceDigest=createHash('sha256').update(JSON.stringify(sources.map(({path,sha256})=>[relative('.',path),sha256]))).digest('hex');
 const hc=async(...args)=>JSON.parse((await execute(core,args,{windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
 const store=new FactoryStore(join(state,'factory.sqlite')),job=randomUUID(),ownerPath=join(root,'launcher-owner.json');
 const cli=resolve('src/cli.ts'),entry=join(root,'entry.mjs'),launcher=join(root,'launch.mjs'),observations=[];
@@ -152,7 +154,7 @@ finally{
  catch(error){fail(error);}
  if(errors.length)outcome={...outcome,status:'failed',errors};
  const cleanup=shutdownErrors.length?'unconfirmed':'stopped';
- const proof={candidate,root,baseline,outcome,guard,sources,settings,owners,turnsStarted,cleanup,
+ const proof={sourceDigest,root,baseline,outcome,guard,sources,settings,owners,turnsStarted,cleanup,
   mcp:nativeEvents.filter(e=>e.method==='mcpServer/startupStatus/updated'),observations};
  writeFileSync(join(root,'proof.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify({root,outcome,turnsStarted,cleanup}));store.close();
 }

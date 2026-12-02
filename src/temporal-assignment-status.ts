@@ -1,8 +1,8 @@
-import { Client, Connection, WorkflowNotFoundError, WorkflowUpdateStage,
+import { Client, Connection, ServiceError, WorkflowNotFoundError, WorkflowUpdateStage,
   type WorkflowClient, type WorkflowExecutionDescription } from '@temporalio/client';
 import type proto from '@temporalio/proto';
 import { dirname, join } from 'node:path';
-import { stateLocation } from './path-identity.ts';
+import { samePath, stateLocation } from './path-identity.ts';
 import { type GoalOutcomeReceipt } from './assignment-result.ts';
 import type { FactoryStore, Intake, TemporalAdmission } from './store.ts';
 import { temporalEvidenceLookup, type TemporalEvidenceLookup } from './recovery-evidence.ts';
@@ -18,6 +18,7 @@ import { readbackUnavailable, TemporalRpcError, temporalConnectTimeout, temporal
   temporalRpc, temporalWorkflowTimeout } from './temporal-rpc.ts';
 import { settleObservedTickets, settleTicket, ticketView } from './tickets.ts';
 import { blockedRoots } from './outcome-text.ts';
+import { workerLogger } from './worker-log.ts';
 
 type AdmissionField = 'temporalAdmission' | 'temporalTurn';
 
@@ -228,10 +229,18 @@ function historyCounters({ historyLength, historySize }: Pick<WorkflowExecutionD
   return { events: historyLength, ...(historySize === undefined ? {} : { bytes: historySize }) };
 }
 
-export async function routedAssignmentStatus(client: WorkflowClient, store: FactoryStore, intake: string, outcome?: string) {
+export async function routedAssignmentStatus(client: WorkflowClient, store: FactoryStore, intake: string, outcome?: string,
+  onGoalRunning?: (running: boolean) => void):
+  Promise<Awaited<ReturnType<typeof assignmentStatus>> & {workers?: NonNullable<ReturnType<typeof liveWorkerModel>>[]}> {
   const goal = await recordedTemporalAssignment(client, store, intake);
+  onGoalRunning?.(goal.execution.status.name === 'RUNNING');
   const node = outcome ? await recordedGoalOutcome(client, goal, outcome) : goal;
-  const status = await assignmentStatus(node, !!outcome);
+  let status: Awaited<ReturnType<typeof assignmentStatus>>;
+  try { status = await assignmentStatus(node, !!outcome); }
+  catch(error) {
+    if(node.execution.status.name!=='RUNNING'||!statusReadbackUnavailable(error)||store.runnerIsAlive())throw error;
+    return assignmentSummary(node.execution);
+  }
   const views = status.status === 'RUNNING' ? await temporalWorkerViews(client,node).catch(error=>{
     if(error instanceof WorkflowNotFoundError||readbackUnavailable(error))return [];
     throw error;
@@ -240,14 +249,18 @@ export async function routedAssignmentStatus(client: WorkflowClient, store: Fact
   return { ...status, ...(workers.length ? {workers} : {}) };
 }
 
+function assignmentSummary(execution:WorkflowExecutionDescription) {
+  return {workflowId:execution.workflowId,runId:execution.runId,status:execution.status.name,history:historyCounters(execution)};
+}
+
 async function assignmentStatus({handle,execution}:Awaited<ReturnType<typeof recordedTemporalAssignment>>,
   includeEvidence:boolean,artifactRoot?:string) {
-  const { workflowId, runId, status } = execution;
+  const { status } = execution;
   const completedGoal=await completedGoalResult({handle,execution});
   const evidence=includeEvidence&&status.name==='COMPLETED'
     ?(await temporalEvidenceRuntime()).evidenceReferences(execution,await handle.result(),{artifactRoot}):undefined;
   return {
-    workflowId, runId, status: status.name, history: historyCounters(execution),
+    ...assignmentSummary(execution),
     ...(evidence?{evidence}:{}),
     ...(status.name==='CANCELLED'&&execution.memo?.unconfirmedVerifierStop
       ?{unconfirmedVerifierStop:execution.memo.unconfirmedVerifierStop}:{}),
@@ -278,6 +291,11 @@ export async function withTemporalIntake<T>(
     throw new Error('Intake has no acknowledged Temporal run on the selected route');
   }
   const endpoint = process.env.HERDR_TEMPORAL_ADDRESS ?? retained.address ?? address;
+  return withTemporalBinding(retained,endpoint,use,recover);
+}
+
+async function withTemporalBinding<T>(retained:TemporalAdmission, endpoint:string,
+  use:(client:WorkflowClient)=>Promise<T>, recover?:()=>Promise<void>):Promise<T> {
   const connection = Connection.lazy({ address: endpoint, connectTimeout: temporalConnectTimeout });
   let connected = false;
   try {
@@ -289,11 +307,50 @@ export async function withTemporalIntake<T>(
     if (!recover || (connected && !readbackUnavailable(error))) throw error;
   } finally { await connection.close(); }
   await recover();
-  return withTemporalIntake(store, intake, address, use, field);
+  return withTemporalBinding(retained,endpoint,use);
 }
 
+/** Server-side Describe works for paused and owner-waiting goals while their worker is absent. */
+export function workerIntakeCandidates(store:FactoryStore) {
+  const worker=store.runnerOwner()?.temporal;
+  return store.intakes().reverse().flatMap(intake=>{
+    const retained=intake.temporalAdmission ?? (intake.pending ? intake.temporalTurn : undefined);
+    if(!retained || (!retained.runId && retained.startIssued===false)) return [];
+    if(worker && (retained.taskQueue!==worker.taskQueue || retained.namespace!==worker.namespace ||
+      (retained.address && retained.address!==worker.address))) return [];
+    return [{id:intake.id,retained}];
+  });
+}
 
-export async function inspectTemporalIntake(store: FactoryStore, intake: string, address: string, outcome?: string):
+export function workerIntakeHasRoute(store:FactoryStore,{id,retained}:ReturnType<typeof workerIntakeCandidates>[number]):boolean {
+  try {
+    const route=store.temporalRouteForIntake(id);
+    return !!route && samePath(route.state,store.filename) &&
+      (retained.routeAttempt===undefined || retained.routeAttempt===route.attempt);
+  } catch(error) {
+    workerLogger(dirname(store.filename))('observation-error',{detail:`Could not resolve the worker route for intake ${id}. ${String(error)}`});
+    return false;
+  }
+}
+
+export async function activeWorkerIntake(store:FactoryStore,candidates=workerIntakeCandidates(store)):Promise<string|undefined> {
+  let failure:unknown;
+  for(let offset=0;offset<candidates.length;offset+=8) {
+    const observations=await Promise.allSettled(candidates.slice(offset,offset+8).map(async ({id,retained})=>{
+      const {execution}=await withTemporalBinding(retained,retained.address??'127.0.0.1:7233',
+        client=>describeRetainedAssignment(client,retained,retained.runId));
+      if(execution.status.name==='RUNNING' && workerIntakeHasRoute(store,{id,retained})) return id;
+    }));
+    for(const result of observations) {
+      if(result.status==='fulfilled' && result.value) return result.value;
+      if(result.status==='rejected' && !missingHistory(result.reason)) failure??=result.reason;
+    }
+  }
+  if(failure) throw failure;
+}
+
+export async function inspectTemporalIntake(store: FactoryStore, intake: string, address: string, outcome?: string,
+  onGoalRunning?: (running: boolean) => void):
   Promise<Awaited<ReturnType<typeof routedAssignmentStatus>> & { workflowType?: 'intakeTurnWorkflow'; retired?: true; tickets?: ReturnType<typeof ticketView>[] }> {
   const current = store.intake(intake);
   const field = statusAdmissionField(current);
@@ -302,8 +359,12 @@ export async function inspectTemporalIntake(store: FactoryStore, intake: string,
   const retained = current[field];
   if (retained?.address && retained.runId && retained.routeAttempt && store.temporalRouteForIntake(intake)?.attempt !== retained.routeAttempt) {
     const state = store.retiredTemporalAssignmentState(current, field);
-    if (state) return inspectRetiredTemporalAssignment(retained, retained.address, retained.runId,
-      outcome ? { key: outcome, artifactRoot: temporalArtifactRoot(state, current, retained) } : undefined);
+    if (state) {
+      const status = await inspectRetiredTemporalAssignment(retained, retained.address, retained.runId,
+        outcome ? { key: outcome, artifactRoot: temporalArtifactRoot(state, current, retained) } : undefined);
+      onGoalRunning?.(false);
+      return status;
+    }
   }
   if (planning) {
     return withTemporalIntake(store, intake, address, async client => {
@@ -314,7 +375,7 @@ export async function inspectTemporalIntake(store: FactoryStore, intake: string,
         workflowType: 'intakeTurnWorkflow' as const, history: historyCounters(execution),...(worker?{workers:[worker]}:{}) };
     }, 'temporalTurn');
   }
-  const status = await withTemporalIntake(store, intake, address, client => routedAssignmentStatus(client, store, intake, outcome));
+  const status = await withTemporalIntake(store, intake, address, client => routedAssignmentStatus(client, store, intake, outcome, onGoalRunning));
   if (outcome) return status;
   // A finished goal settles its tickets the delivery activity did not (Blocked, Cancelled, or a missed close).
   const tickets = await settleObservedTickets(store, intake, status);
@@ -693,6 +754,10 @@ export function historyUnavailable(store: FactoryStore, intake: string) {
     goal: store.goalStatus(intake) };
 }
 
+export function statusReadbackUnavailable(error:unknown):boolean {
+  return error instanceof ServiceError || error instanceof TemporalRpcError;
+}
+
 export async function temporalConversationStatus(store: FactoryStore, intake: string, address: string, outcome?: string) {
   const current = store.intake(intake);
   const field = statusAdmissionField(current);
@@ -706,7 +771,8 @@ export async function temporalConversationStatus(store: FactoryStore, intake: st
   } catch (error) {
     if (missingHistory(error)) return { ...identity, ...historyUnavailable(store, intake) };
     return { ...identity, status: 'UNAVAILABLE' as const,
-      ...(error instanceof TemporalRpcError ? { diagnostic: error.message } : {}) };
+      ...(error instanceof TemporalRpcError ? { diagnostic: error.message } : {}),
+      ...(!store.runnerIsAlive() ? { goal: store.goalStatus(intake) } : {}) };
   }
 }
 

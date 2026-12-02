@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {copyFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {isAbsolute,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {downloadFile,downloadVerifiedAsset,latestReleaseVersion,sha256File as sha256} from './github-release.ts';
 import type {CliBackend} from './backend-config.ts';
 import {processIdentity} from './process-identity.ts';
@@ -51,24 +52,31 @@ export function codebaseMemoryProjectId(workspace:string):string{
 export const downloadPinnedArchive=downloadFile;
 
 /** Arguments that attach the graph server to one real workspace. */
-export function codebaseMemoryProviderArgs(cli:CliBackend,cwd:string,executable:string,enabled=true,environment:NodeJS.ProcessEnv=process.env):string[]{
+export function codebaseMemoryProviderArgs(cli:CliBackend,cwd:string,executable:string,enabled=true,environment:NodeJS.ProcessEnv=process.env,
+ invocationDirectory?:string):string[]{
  if(!enabled)return [];
  if(!cwd||!executable)throw Error('Codebase Memory requires an executable and requesting workspace');
  const cache=codebaseMemoryCacheRoot(environment),runtime=codebaseMemoryRuntimeRoot(environment);
+ const nativeArgs=cli==='claude'?['--tool-profile=analysis']:[];
+ const extension=import.meta.url.endsWith('.ts')?'ts':'js';
+ const command=invocationDirectory?process.execPath:executable;
+ const args=invocationDirectory?[fileURLToPath(new URL('./codebase-memory-mcp.'+extension,import.meta.url)),
+  executable,cwd,invocationDirectory,...nativeArgs]:nativeArgs;
  if(cli==='codex')return [
-  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.command=`+JSON.stringify(executable),
-  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.args=[]`,
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.command=`+JSON.stringify(command),
+  '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.args=`+JSON.stringify(args),
   '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.cwd=`+JSON.stringify(cwd),
   '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.startup_timeout_sec=60`,
+  ...(invocationDirectory?['-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.tool_timeout_sec=60`]:[]),
   '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.enabled_tools=`+JSON.stringify(CODEBASE_MEMORY_TOOLS),
   '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.env.CBM_CACHE_DIR=`+JSON.stringify(cache),
   '-c',`mcp_servers.${CODEBASE_MEMORY_SERVER}.env.CBM_RUNTIME_DIR=`+JSON.stringify(runtime)
  ];
  if(cli==='claude')return ['--mcp-config',JSON.stringify({mcpServers:{[CODEBASE_MEMORY_SERVER]:{
-  type:'stdio',command:executable,args:['--tool-profile=analysis'],env:{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtime}
+  type:'stdio',command,args,env:{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtime}
  }}})];
  return ['--additional-mcp-config='+JSON.stringify({mcpServers:{[CODEBASE_MEMORY_SERVER]:{
-  type:'local',command:executable,args:[],cwd,tools:CODEBASE_MEMORY_TOOLS,timeout:60000,env:{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtime}
+  type:'local',command,args,cwd,tools:CODEBASE_MEMORY_TOOLS,timeout:60000,env:{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtime}
  }}})];
 }
 
