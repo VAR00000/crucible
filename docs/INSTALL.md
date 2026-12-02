@@ -99,7 +99,9 @@ Use the full command, checkout and state paths recorded in the runbook. Set `$Re
 & $CrucibleCommand update $Release --install $CrucibleInstall --state $CrucibleState
 ```
 
-List the states first. Drain their goals and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update fetches it, creates and reports each SQLite backup, runs activation and reports the installed release or rollback outcome. SQLite backups remain available afterward. Activation retains its recovery files if it cannot complete recovery and prints the manual worker start command when needed.
+List the states first. Drain their goals and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
+
+The installed release runs the upgrade. When upgrading from 1.1.0 in PowerShell 7, run the update from Windows PowerShell or Command Prompt, or clear `PSModulePath` for the update command. Releases from 1.1.1 onward can run the update from PowerShell 7 with its usual environment.
 
 To upgrade a checkout that predates `update`, run the new release's entry point with the same `update --install` and `--state` arguments. Update warns before handing over to the older activator and attempts to restore any stopped worker left behind after success or rollback. The recovery command uses a retained intake. If that intake's repository is gone, choose a retained admission or issued planning turn for the currently selected project.
 

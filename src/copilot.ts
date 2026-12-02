@@ -5,7 +5,7 @@ import type { AgentCommand, IntakeCommand } from './role-command.ts';
 import { invocationTimeouts } from './timeouts.ts';
 import {copilotSessionArgs} from './copilot-session.ts';
 import {engineeringGuidance,engineeringMethods,instructionRoot,nativeSkillRoot} from './engineering-skills.ts';
-import {routeSuggestion} from './intake-workflow.ts';
+import {intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
 import {architectureRules,architectureRulesLine,recordedArchitecture} from './architecture.ts';
 import {readLessons} from './lessons.ts';
 import {hasMvpReviewPolicy,type MvpReviewBinding} from './mvp-verdict.ts';
@@ -119,7 +119,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
   };
 };
 
-export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs = job ? [job] : []) => {
+export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs = job ? [job] : [], store) => {
   const snapshot=job?.instructions??intake.instructions,root=instructionRoot(snapshot);
   const skills=engineeringGuidance('intake',snapshot);
   const instructions = readFileSync(join(root,'roles/orchestrator.md'), 'utf8');
@@ -165,7 +165,8 @@ export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs =
       + 'Use "ticket":{"ref":"issue or work item URL or id"} for an existing ticket the human named; each plan outcome may carry its own ticket. '
       + 'When the human agreed an architecture draft, put the complete agreed text of ARCHITECTURE.md and each decision record in "documents":[{"path":"ARCHITECTURE.md","content":"..."}] on the brief or on the foundation plan outcome; the factory commits them verbatim before its Developer starts. '
       + 'An outcome that the human explicitly chose to change a recorded invariant for carries "changesDecision":[<invariant number>] in that JSON (not only in notes) and an acceptance criterion that updates the record; otherwise it stays []. '
-      + routeSuggestion(intake, project).line + ' ' + architectureRulesLine(project) + ' ' + (readLessons(project.repo) ? `Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}. ` : '') 
+      + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project)].filter(Boolean).join(' ') + ' '
+      + (readLessons(project.repo) ? `Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}. ` : '')
       + 'Carry forward settled notes; ask only unresolved decisions. Dependencies must be existing job IDs supplied in context, otherwise use []. '
       + 'Set brief.effect to result for an evidenced assessment or research assignment that preserves source; change is the default for implementation. Plans may set each outcome effect separately. The same runner retains result ownership, independent verification and repair, completing with a report instead of a source commit. '
       + 'Keep cohesive work in one brief by default. When the goal has useful independently verifiable outcomes, add a top-level plan array alongside brief: '

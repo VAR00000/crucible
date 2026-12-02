@@ -8,6 +8,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {test, type TestContext} from 'node:test';
 import {Connection} from '@temporalio/client';
+import {dashboardCredentials, dashboardRecordFile} from '../src/dashboard-auth.ts';
 import {installer} from '../src/installer.ts';
 import {createInstallerSystem, type InstallerSystem} from '../src/installer-system.ts';
 import {readQuestions} from '../src/installer-questions.ts';
@@ -75,7 +76,9 @@ function fixture(t: TestContext) {
     processes: () => [],
     knownStates: async () => [state],
     active: async () => [],
-    activate: async () => { calls.push('activate'); },
+    checkUpgradeDashboard: async () => {},
+    freeDisk: () => 1n << 40n,
+    activate: async (_profile, _commit, _states, beforeStop) => { await beforeStop(); calls.push('activate'); },
   };
   const answerFile = join(base, 'answers.yaml');
   writeFileSync(answerFile, 'Q4: {cli: codex, model: gpt-6-luna, reasoning: low}\nQ6: false\nQ8: 2\n');
@@ -148,6 +151,51 @@ test('doctor reads the release, exit log and watcher detector without writing st
   f.output.length = 0;
   await f.run(['doctor']);
   assert.ok(f.output.includes('PASS | Release | Crucible '+installedVersion));
+});
+
+test('doctor diagnoses an offline dashboard and watcher detector without starting them', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const {dashboardInstance, ...profile} = readInstallation(f.root)!;
+  assert.ok(dashboardInstance);
+  const queue = new WatchQueue(f.state);
+  queue.reportDetector();
+  queue.close();
+  await f.system.stopDashboard!({...profile, dashboardInstance});
+  const starts = f.calls.filter(call => call === 'dashboard').length;
+  for (const started of [true, false]) {
+    if (!started) writeFileSync(installationFile(f.root), JSON.stringify(profile));
+    f.output.length = 0;
+    assert.equal(await f.run(['doctor']), started ? 1 : 0, f.output.join('\n'));
+    const dashboard = f.output.find(line => line.includes(' | Dashboard | '));
+    assert.ok(dashboard, f.output.join('\n'));
+    assert.ok(dashboard.startsWith(started ? 'FAIL | ' : 'WARN | '), dashboard);
+    assert.ok(dashboard.includes(`crucible dashboard --no-open --state "${f.state}"`), dashboard);
+    assert.match(f.output.join('\n'), /^WARN \| Watcher detector \| .*watcher events are not being detected/im);
+    assert.equal(f.calls.filter(call => call === 'dashboard').length, starts);
+  }
+});
+
+test('doctor uses the selected state’s recorded dashboard port', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const credentials = dashboardCredentials(f.state, f.env.LOCALAPPDATA);
+  mkdirSync(credentials);
+  const port = 8241, instance = 'new-fixture', pid = 4321;
+  const record = dashboardRecordFile(credentials);
+  const saved = JSON.stringify({port, pid, instance, processIdentity: '123', root: f.root, identity: 'fixture'});
+  writeFileSync(record, saved);
+  f.system.health = async requested => requested === port
+    ? {root: f.root, state: f.state, pid, instance} : undefined;
+  f.system.portBusy = async requested => [8240, port].includes(requested);
+  const queue = new WatchQueue(f.state);
+  queue.reportDetector();
+  queue.close();
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.ok(f.output.includes('PASS | Dashboard | http://127.0.0.1:8241/'));
+  assert.match(f.output.join('\n'), /^PASS \| Watcher detector \| Running/m);
+  assert.equal(readFileSync(record, 'utf8'), saved);
 });
 
 test('setup reports failed prerequisites in a dry run', async t => {
@@ -446,10 +494,10 @@ test('update names in-flight goals and backs up SQLite before activating a versi
   assert.match(f.output.join('\n'), /goal-123/);
   assert.ok(!f.calls.includes('activate'));
   f.system.active = async () => [];
-  // The legacy activator never invokes a backup callback.
   const nextVersion = '4.6.0';
-  f.system.activate = async (_profile, next) => {
+  f.system.activate = async (_profile, next, _states, beforeStop) => {
     assert.equal(next, 'b'.repeat(40));
+    await beforeStop();
     const files = readdirSync(f.state).filter(name => /^factory-before-.*\.sqlite$/.test(name));
     assert.equal(files.length, 1);
     assert.ok(readFileSync(join(f.state, files[0]!)).subarray(0, 15).equals(Buffer.from('SQLite format 3')));
@@ -461,6 +509,70 @@ test('update names in-flight goals and backs up SQLite before activating a versi
   assert.ok(f.calls.some(call => call.startsWith('git fetch ') && call.endsWith(' refs/tags/v'+nextVersion)));
   assert.equal(readReleaseHistory(f.state).at(-1)?.version, nextVersion);
   assert.match(f.output.at(-1)!, /4\.5\.6 → Crucible 4\.6\.0 \(commit bbbbbbb, activated /);
+});
+
+for (const prerequisite of ['dashboard credentials', 'command links', 'dashboard port', 'backup disk space']) {
+  test(`update refuses ${prerequisite} before fetching, backing up or activating`, async t => {
+    const f = fixture(t);
+    assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+    const before = readdirSync(f.state);
+    f.calls.length = 0;
+    f.output.length = 0;
+    f.system.linked = () => ({root: f.root, valid: prerequisite !== 'command links'});
+    if (prerequisite.startsWith('dashboard')) f.system.checkUpgradeDashboard = async () => {
+      throw Error(`Unavailable ${prerequisite}`);
+    };
+    if (prerequisite === 'backup disk space') f.system.freeDisk = () => 0n;
+
+    assert.equal(await f.run(['update', 'v4.6.0']), 1, f.output.join('\n'));
+    assert.match(f.output.join('\n'), new RegExp(prerequisite === 'backup disk space' ? 'free disk space' : prerequisite, 'i'));
+    assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('git fetch ')));
+    assert.deepEqual(readdirSync(f.state), before);
+  });
+}
+
+for (const recoveryRequired of [false, true]) {
+  test(`update ${recoveryRequired ? 'names retained' : 'removes'} backups after activation fails`, async t => {
+    const f = fixture(t);
+    assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+    f.system.linked = () => ({root: f.root, valid: true});
+    const old = 'factory-before-another-update.sqlite';
+    writeFileSync(join(f.state, old), 'previous backup');
+    let attempt: string | undefined;
+    f.system.activate = async (_profile, _commit, _states, beforeStop) => {
+      await beforeStop();
+      attempt = readdirSync(f.state).find(name => name.startsWith('factory-before-') && name !== old);
+      assert.ok(attempt);
+      throw Object.assign(Error('Build failed.'), {recoveryRequired});
+    };
+
+    assert.equal(await f.run(['update', 'v4.6.0']), 1);
+    assert.match(f.output.at(-1)!, /Build failed/);
+    assert.ok(attempt);
+    assert.equal(existsSync(join(f.state, attempt)), recoveryRequired);
+    if (recoveryRequired) assert.ok(f.output.at(-1)!.includes(join(f.state, attempt)));
+    assert.equal(readFileSync(join(f.state, old), 'utf8'), 'previous backup');
+  });
+}
+
+test('update retains backups when an older activator cannot restart the previous worker', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const {activate: _fixtureActivate, ...overrides} = f.system;
+  const system = createInstallerSystem({...overrides, restartWorker: async () => { throw Error('worker unavailable'); }}, async () => ({
+    restartsWorkers: true,
+    runningGoals: async () => [],
+    activate: async (_root, _commit, {restartWorker}) => {
+      try { await restartWorker({kind: 'worker', state: f.state, pid: 42, identity: '42'}); }
+      catch (error) { throw Error(`The previous release was preserved. ${(error as Error).message}`); }
+    },
+  }));
+  f.system.activate = system.activate;
+  assert.equal(await f.run(['update', 'v4.6.0']), 1);
+  const backup = readdirSync(f.state).find(name => name.startsWith('factory-before-'));
+  assert.ok(backup);
+  assert.match(f.output.at(-1)!, /worker unavailable/);
+  assert.ok(f.output.at(-1)!.includes(join(f.state, backup)));
 });
 
 test('a profileless update drains and backs up the environment state and any named state', async t => {
@@ -479,7 +591,10 @@ test('a profileless update drains and backs up the environment state and any nam
   f.system.active = async (_profile, states) => states.some(state => samePath(state, selected))
     ? [{workflowId: 'running-environment-goal', state: selected}] : [];
   const activations: {home: string; states: string[]}[] = [];
-  f.system.activate = async (profile, _commit, states) => { activations.push({home: profile.state, states}); };
+  f.system.activate = async (profile, _commit, states, beforeStop) => {
+    await beforeStop();
+    activations.push({home: profile.state, states});
+  };
   assert.equal(await f.run(['update']), 1, f.output.join('\n'));
   assert.match(f.output.join('\n'), /running-environment-goal/);
   assert.equal(activations.length, 0);

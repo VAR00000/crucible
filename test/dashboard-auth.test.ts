@@ -12,7 +12,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {DashboardSessions,SESSION_MS,checkCredentialPath,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
+import {DashboardSessions,SESSION_MS,checkCredentialPath,checkDashboardCredentials,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
 import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,recordDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {stopOwnedProcess} from '../src/windows-job.ts';
@@ -194,8 +194,24 @@ test('Windows rejects a key with an ACL granting another principal read access',
 test('Windows dashboard credential checks work with a foreign PSModulePath',t=>{
   const credentials=dashboardCredentials(join(directory,'pwsh-state'),directory);
   const foreign=useForeignPowerShellModules(t,directory);
+  checkDashboardCredentials(credentials);
+  assert.ok(!existsSync(credentials),'preflight leaves a new credential directory absent');
   assert.match(ownerKey(credentials),/^[A-Za-z0-9_-]{43}$/);
+  checkDashboardCredentials(credentials);
   assert.equal(process.env.PSModulePath,foreign);
+});
+
+test('dashboard preflight refuses an invalid key or shared session file without replacing them',()=>{
+  const credentials=dashboardCredentials(join(directory,'preflight-state'),directory);
+  const key=ownerKey(credentials),file=join(credentials,'owner-key'),sessions=join(credentials,'sessions.json');
+  writeFileSync(file,'incomplete');
+  assert.throws(()=>checkDashboardCredentials(credentials),/owner key .* is invalid/);
+  assert.equal(readFileSync(file,'utf8'),'incomplete');
+  writeFileSync(file,key);
+  writeFileSync(sessions,'{}');
+  execFileSync(join(process.env.SystemRoot!,'System32','icacls.exe'),[sessions,'/grant','*S-1-1-0:(R)'],{windowsHide:true});
+  assert.throws(()=>checkDashboardCredentials(credentials),/accessible only to your Windows account/);
+  assert.equal(readFileSync(sessions,'utf8'),'{}');
 });
 
 test('Windows dashboard reports why its permission check could not run',()=>{

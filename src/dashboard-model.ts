@@ -14,10 +14,11 @@ export interface TimedEvent {
   codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
   /** The Verifier's verdict, on a verdict event. */
   verdict?:Verdict;
-  check?:{phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer'};
+  check?:{phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; details:string[];
+  findings?:string[];
   /** Each acceptance criterion's result, in acceptance order, when the Verifier gave one. */
   met?:boolean[];
   /** Each recorded architecture invariant as the Verifier reported it. */
@@ -34,6 +35,7 @@ export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'; at?:str
 /** A ticket's repair rounds by cause, so a multi-ticket goal never reads as one ticket in round N. */
 export interface RepairKinds {verifier:number; check:number; merge:number}
 export interface Tail {role:string; text:string; at?:string}
+export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
   /** The worker's recent activities, kept by the data layer across refreshes. */
   activity?:Tail[];
@@ -43,6 +45,7 @@ export interface OutcomeFacts {
   relatedSteps?:StepView[];
   /** Whether the live report has a worker for this ticket. */
   workerActive?:boolean;
+  workerOutput?:WorkerOutput[];
   receipt?:{status:string; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;
     /** Prerequisites that stopped, so this ticket never started. */
     blockedBy?:string[]};
@@ -120,9 +123,14 @@ export interface GoalFacts {
   historyMissing?:boolean;
 }
 export type StepState = 'done'|'current'|'failed'|'waiting'|'todo';
+export interface CheckRunView {
+  name:string; phase:'candidate'|'integration'; workspace?:'clean'|'developer';
+  result:'queued'|'running'|'waiting'|'passed'|'failed'|'superseded'; runMs?:number;
+}
 export interface StepView {name:string; state:StepState; at?:string; end?:string; note?:string;
   /** Anchor for links to this step, its verdict, and what a failure handed to the Developer. */
   id?:string; verdict?:Verdict; findings?:string[];
+  checkRuns?:CheckRunView[];
   /** The recorded rule a rejection cites, by number and short title. */
   rule?:string;
   /** The ticket waited for the owner here (a Re-check, re-planning or a decision). */
@@ -168,6 +176,7 @@ export interface OutcomeView {
   tail?:Tail; commit?:{sha:string; url?:string}; temporal?:string; verdict?:string;
   /** The worker's recent activities, oldest first (up to ten). */
   activity?:Tail[];
+  workerOutput?:WorkerOutput[];
   /** Tickets this one waits for, by label, and its place in the order (1 runs first). */
   after?:string[]; order?:number;
   /** Acceptance criteria with the last verdict's result: met, not met, or not yet judged. */
@@ -340,13 +349,6 @@ function checkLabel(check:NonNullable<TimedEvent['check']>) {
   if (check.tier) return check.tier.charAt(0).toUpperCase()+check.tier.slice(1)+' check'+(workspace?' ('+workspace+')':'');
   return `${check.phase==='integration'?'integration check':'check'} ${check.position} of ${check.total}`;
 }
-/** "1 min 12 s", "48 s": how long one step or one check took. */
-function span(from?:string, to?:string):string {
-  const seconds = Math.round((Date.parse(to??'')-Date.parse(from??''))/1000);
-  if (!Number.isFinite(seconds) || seconds<0) return '';
-  return seconds<60 ? seconds+' s' : Math.floor(seconds/60)+' min '+String(seconds%60).padStart(2,'0')+' s';
-}
-
 const strings = (value:unknown) => Array.isArray(value) ? value.filter((item):item is string=>typeof item==='string'&&!!item.trim()).map(item=>item.trim()) : [];
 const METHOD = /^(method applied|i (read|did not run|ran no|reviewed the)|no checks|checks? (were|are|remain) (not run|pending)|npm (test|run)|the runner owns|no red\/green|no development transcripts)/i;
 const FOLLOW = /^(non-blocking|follow-up|followup)[^:]*:\s*/i;
@@ -394,7 +396,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   const summary = own ?? (raw.pass ? 'Passed: the change meets its acceptance.' : 'Rejected: '+(findings[0] ? shortTitle(findings[0],160) : 'no reason given'));
   return {pass:raw.pass,summary,points:raw.pass?points:[...findings,...(structured?criteria.filter(item=>item.startsWith('Not met')):[])],followUps,
     details:raw.pass?details:[...(structured?[]:criteria),...evidence],
-    ...(structured?{met:listed.map(item=>(item as {met:boolean}).met)}:{}),...(invariants.length?{invariants}:{})};
+    ...(structured?{met:listed.map(item=>(item as {met:boolean}).met)}:{}),...(invariants.length?{invariants}:{}),...(findings.length?{findings}:{})};
 }
 
 /** Every attempt in order: each earlier attempt ends at the step that failed, with what the Developer then received. */
@@ -450,6 +452,31 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], finished:'deliver
 }
 const ordinal = (value:number) => value+(['th','st','nd','rd'][value%100>10&&value%100<14?0:value%10]??'th');
 
+const checkResult:Partial<Record<string,CheckRunView['result']>> = {
+  CheckPassed:'passed',CheckFailed:'failed',CheckSuperseded:'superseded',Waiting:'waiting',
+};
+
+/** A start and its eventual result describe one invocation, including a re-run of the same check in another directory. */
+function checkExecutions(events:TimedEvent[]):CheckRunView[] {
+  const executions = new Map<string,{startedAt?:string; last:TimedEvent; result:CheckRunView['result']}>();
+  for (const event of events) {
+    const check = event.check!;
+    const checking = event.stage==='Checking';
+    const result = checking ? (check.startedAt?'running':'queued') : checkResult[event.stage];
+    if (!result) continue;
+    const key = `${check.phase}:${check.position}:${event.directory}`;
+    const startedAt = check.startedAt ?? (checking?event.at:executions.get(key)?.startedAt);
+    executions.set(key,{startedAt,last:event,result});
+  }
+  return [...executions.values()].map(({startedAt,last,result})=>{
+    const check = last.check!;
+    const name = check.name || (check.tier ? check.tier[0]!.toUpperCase()+check.tier.slice(1)+' check' : `Check ${check.position}`);
+    const runMs = check.runMs ?? Date.parse(last.at??'')-Date.parse(startedAt??'');
+    return {name,phase:check.phase,result,...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
+      ...(['passed','failed','superseded'].includes(result)&&Number.isFinite(runMs)&&runMs>=0?{runMs}:{})};
+  });
+}
+
 /** The four delivery steps of one outcome's current round. */
 function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefined):[StepView,StepView,StepView,StepView] {
   const find = (...stages:string[]) => round.filter(event=>stages.includes(event.stage));
@@ -468,31 +495,21 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
   if (verifying) Object.assign(verifier,{state:'current',at:verifying.at});
   if (verdict) Object.assign(verifier,{state:verdict.stage==='Verified'?'done':'failed',at:verifier.at??verdict.at,end:verdict.at,
     note:verdict.stage==='Rejected'?'rejected':verdict.stage==='Unavailable'?'no valid verdict':'passed',...(verdict.verdict?{verdict:verdict.verdict}:{})});
+  const integrating = find('Integrating')[0], delivered = find('Delivered','Completed','Contributed')[0];
   const checkEvents = round.filter(event=>event.check);
   if (checkEvents.length) {
     const last = checkEvents.at(-1)!, check = last.check!;
     const failed = last.stage==='CheckFailed';
-    const allPassed = last.stage==='CheckPassed' && check.position===check.total && (!check.tier||check.phase==='integration');
+    // Reused integration receipts have no later integration event. Delivery confirms the passing checks sufficed.
+    const allPassed = last.stage==='CheckPassed' && (finished==='delivered'||!!delivered||
+      check.position===check.total&&(!check.tier||check.phase==='integration'));
+    const checkRuns = checkExecutions(checkEvents);
     Object.assign(checks,{state:failed?'failed':allPassed?'done':'current',at:checkEvents[0]!.at,
-      end:failed||allPassed?last.at:undefined,
-      note:failed?checkLabel(check)+' failed':allPassed?(check.total===1?'1 check':check.total+' checks')+' passed':
+      end:failed||allPassed?last.at:undefined,checkRuns,
+      note:failed?checkLabel(check)+' failed':allPassed?plural(checkRuns.filter(run=>run.result==='passed').length,'check')+' passed':
         last.stage==='Checking'?checkLabel(check)+(check.startedAt?' running':' queued'):last.stage==='Waiting'?'waiting on a prerequisite':
-        checkLabel(check)+' passed'});
-    if(checkEvents.some(event=>event.check?.tier)){
-      // One phrase per check with its own time; the workspace once when every check shares it.
-      const executions=new Map<string,{label:string;status:string;start?:string;end?:string;workspace?:string}>();
-      for(const event of checkEvents){
-        const check=event.check!, entry=executions.get(event.directory)??{label:(check.tier?check.tier.charAt(0).toUpperCase()+check.tier.slice(1):'Required')+' check',status:'queued',workspace:check.checkWorkspace};
-        if(event.stage==='Checking')Object.assign(entry,{status:check.startedAt?'running':'queued',start:check.startedAt??event.at});
-        else Object.assign(entry,{status:event.stage.replace(/^Check/,'').toLowerCase(),end:event.at});
-        executions.set(event.directory,entry);
-      }
-      const spaces=new Set([...executions.values()].map(entry=>entry.workspace).filter(Boolean));
-      checks.note=[...executions.values()].map(entry=>entry.label+' '+entry.status+(entry.end&&span(entry.start,entry.end)?' in '+span(entry.start,entry.end):'')+
-        (spaces.size>1&&entry.workspace?' ('+workspaceWord(entry.workspace)+')':'')).join(' · ')+(spaces.size===1?' ('+workspaceWord([...spaces][0])+')':'');
-    }
+        checkLabel(check)+(last.stage==='CheckSuperseded'?' superseded':' passed')});
   }
-  const integrating = find('Integrating')[0], delivered = find('Delivered','Completed','Contributed')[0];
   if (integrating) {
     Object.assign(merged,{state:'current',at:integrating.at});
     const lastCheck = checkEvents.at(-1);
@@ -506,7 +523,7 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
     for (const step of [developer,verifier,checks]) {
       if (step.state==='current'||step.state==='todo') Object.assign(step,{state:'done',neutral:true});
     }
-    if (!checkEvents.length) checks.note='no checks configured';
+    if (!checkEvents.length) checks.note='no check runs recorded';
   }
   if (finished==='blocked') for (const step of [developer,verifier,checks,merged]) if (step.state==='current') step.state='failed';
   return [developer,verifier,checks,merged];
@@ -659,6 +676,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const recurring = /rejected (\d+) rounds for one class of finding/.exec(facts.events.findLast(event=>event.stage==='Triage')?.detail??'');
   const base = {key:facts.key,title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
     ...(rulingSteps.length?{rulingSteps}:{}),...(recurring?{recurringRepairCount:Number(recurring[1])}:{}),
+    ...(facts.workerOutput?.length?{workerOutput:facts.workerOutput}:{}),
     ...(facts.activity?.length?{activity:facts.activity}:{}),...(facts.decided?.length?{decisions:facts.decided}:{}),...(facts.decided?.some(item=>item.status==='active')?{decided:facts.decided.filter(item=>item.status==='active').at(-1)!}:{}),...(facts.team?.length?{team:facts.team}:{}),
     ...(facts.repairs.length?{repairKinds}:{}),
     commit:facts.commit,temporal:facts.temporal,...(facts.verdict?{verdict:facts.verdict}:{}),
@@ -697,9 +715,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   Object.assign(base,checklist?.length?{checklist}:{},lastVerdict?.invariants?{invariants:lastVerdict.invariants}:{},facts.checkTime?{checkTime:facts.checkTime}:{});
   if (delivered) {
     const at = latest(...facts.events.map(event=>event.at));
-    // Delivered already says it passed: "Passed: the criteria hold" reads as "the criteria hold", a bare "Passed" as nothing.
-    const said = [...reviews].reverse().find(review=>review.pass)?.summary?.replace(/^Passed\b[:.,\s-]*/i,'');
-    const headline = (receipt==='Completed'?'Report ready':'Delivered')+(repairCount?' after '+plural(repairCount,'repair round'):'')+(said?': '+said:'.');
+    const headline = (receipt==='Completed'?'Report ready':'Delivered to '+goal.target)+(repairCount?' after '+plural(repairCount,'repair round'):'')+'.';
     return {...base,state:'delivered',step:receipt==='Completed'?'Report ready':'Delivered',since:at,pipeline,headline};
   }
   // A ticket that never ran because a prerequisite stopped is not blocked itself; goalView names what it waits for.

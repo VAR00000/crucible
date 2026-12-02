@@ -174,7 +174,7 @@ function readVerdict(native:string,directory:string,rejected=false,repo?:string)
   const name = basename(directory);
   const candidates = /^developer/.test(name) ? [join(dirname(directory),name.replace(/^developer/,'verifier')),join(dirname(directory),'verifier')] : [directory];
   for (const candidate of candidates) {
-    if (!contains(native,candidate)) continue;
+    if (!contained(native,candidate,'stdout.log')) continue;
     const raw = roleOutcome(candidate);
     if (!raw) continue;
     const reported = Array.isArray(raw?.invariants) && raw.invariants.length;
@@ -188,25 +188,31 @@ function readVerdict(native:string,directory:string,rejected=false,repo?:string)
 /** Event times come from the invocation receipts when the workflow did not stamp them. */
 export function timedEvents(native:string,events:NonNullable<Report['progress']>[number]['events'],closedAt?:string,repo?:string):TimedEvent[] {
   const timed = events.map((event,index)=>{
-    const readable = contains(native,event.directory);
-    const started = readable ? json<{id:string;startedAt?:string}>(join(event.directory,'started.json')) : undefined;
+    const startedPath = contained(native,event.directory,'started.json');
+    const started = startedPath ? json<{id:string;startedAt?:string}>(startedPath) : undefined;
     // A resumed Developer reports the invocation it resumes; the newest Working directory's own receipt still gives its start.
     if (event.stage==='Working' && !event.at && started?.startedAt && event.invocation && started.id!==event.invocation &&
       !events.slice(index+1).some(other=>other.stage==='Working')) event = {...event,at:started.startedAt};
-    const resultPath = readable ? contained(native,event.directory,'result.json') : undefined;
-    const result = resultPath ? json<UsageReceipt & {id:string;completedAt?:string}>(resultPath) : undefined;
+    const resultPath = contained(native,event.directory,'result.json');
+    const result = resultPath ? json<UsageReceipt & {id:string;completedAt?:string;verificationTiming?:{startedAt?:string;runMs?:number}}>(resultPath) : undefined;
     // Events rebuilt from a finished result carry no invocation ID; their directory alone identifies the receipt.
     const start = !event.invocation||started?.id===event.invocation ? started?.startedAt : undefined;
-    const end = !event.invocation||result?.id===event.invocation ? result?.completedAt : undefined;
-    const usage = result?.codebaseMemoryUsage&&(!event.invocation||result.id===event.invocation) ? usageEvidence(result) :
+    const matchingResult = !event.invocation||result?.id===event.invocation ? result : undefined;
+    const end = matchingResult?.completedAt;
+    const timing = matchingResult?.verificationTiming;
+    const checkStart = event.stage==='Checking' ? event.check?.startedAt??timing?.startedAt??(validTime(end)?start:undefined) : undefined;
+    const check = event.check && {...event.check,
+      ...(validTime(checkStart)?{startedAt:checkStart}:{}),
+      ...(Number.isFinite(timing?.runMs)?{runMs:timing!.runMs}:{})};
+    const usage = matchingResult?.codebaseMemoryUsage ? usageEvidence(matchingResult) :
       (!event.invocation||started?.id===event.invocation) ? observedUsage(native,event.directory) : {};
-    const at = event.at ?? (['Submitted','Verified','Rejected','Unavailable'].includes(event.stage) ? end :
+    const at = event.at ?? (['Submitted','Verified','Rejected','Unavailable','CheckPassed','CheckFailed','CheckSuperseded'].includes(event.stage) ? end :
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
       ...(['Working','Submitted','Verifying','Triage','Reviewing ruling'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
-      ...(event.candidate?{candidate:event.candidate}:{}),...(event.check?{check:event.check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
+      ...(event.candidate?{candidate:event.candidate}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
       ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
   });
   // A hold for the owner starts when the rejection that caused it came back, not when its Developer started.
@@ -672,6 +678,7 @@ export class DashboardData {
       const asking = workers.flatMap(directory=>pendingApprovals(directory)).sort((a,b)=>Date.parse(a.at??'')-Date.parse(b.at??''))[0];
       const prompt = asking ? undefined : workers.map(terminalPrompt).find(Boolean);
       const live = report?.status==='RUNNING' && !ended && !receipt && last && contains(native,last.directory) && (workers.length>0 || ['Working','Verifying','Waiting'].includes(last.stage)) ? latestActivity(workers,last.directory) : undefined;
+      const workerOutput = receipt || (report && report.status!=='RUNNING') ? finishedWorkerOutput(native,events) : undefined;
       // A ticket with a team: every live contributor besides the lead gets its own line.
       const team = workers.length>1 ? workers.filter(directory=>directory!==last?.directory).map(directory=>{
         const activity = latestActivity([directory],directory);
@@ -680,7 +687,7 @@ export class DashboardData {
       const delivered = [...events].reverse().find(event=>event.stage==='Delivered')?.candidate ?? binding?.settlement?.commit;
       const stop = child?.stop;
       const judged = [...events].reverse().find(event=>['Verified','Rejected'].includes(event.stage));
-      const said = judged && !live && contains(native,judged.directory) ? roleLog(judged.directory)?.final : undefined;
+      const said = judged && !live && contained(native,judged.directory,'stdout.log') ? roleLog(judged.directory)?.final : undefined;
       // A verdict that was only its JSON says nothing; the Verifier's recorded evidence does.
       const verdict = said && !/^Returned a /.test(said) ? said : child?.stop?.verification?.evidence?.length ? child.stop.verification.evidence.join('\n') : said;
       const aggregate = stop?.aggregate;
@@ -694,6 +701,7 @@ export class DashboardData {
         ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
         relatedSteps:ticketRelatedSteps(native,[...events,...contributionEvents],workers,report?.closedAt,project?.repo),
         workerActive:workers.length>0,
+        ...(workerOutput?.length?{workerOutput}:{}),
         ...(receipt?{receipt:{status:receipt.status,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
           ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
         paused:child?.paused,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
@@ -813,6 +821,24 @@ function latestActivity(directories:string[],fallback:string):{now?:string;at?:s
   }).sort((a,b)=>(Date.parse(b.at??'')||0)-(Date.parse(a.at??'')||0))[0];
   const log = roleLog(fallback);
   return newest(directories) ?? newest([fallback]) ?? (log ? {...log,role:roleOf(fallback)} : undefined);
+}
+
+/** The last output of each role is in the invocation artifacts, independently of the live activity feed. */
+function finishedWorkerOutput(native:string,events:TimedEvent[]):NonNullable<OutcomeFacts['workerOutput']> {
+  const developer = events.findLast(event=>event.stage==='Working'||event.stage==='Submitted');
+  const verifier = events.findLast(event=>['Verifying','Verified','Rejected'].includes(event.stage)&&!/^developer/.test(basename(event.directory)));
+  return ([['Developer',developer],['Verifier',verifier]] as const).flatMap(([role,event])=>{
+    if (!event) return [];
+    const {directory} = event;
+    const stdout = contained(native,directory,'stdout.log');
+    const journal = contained(native,directory,'codex-events.jsonl');
+    const log = stdout ? roleLog(directory) : undefined;
+    const candidate = role==='Developer' && stdout && !log?.final ? roleOutcome(directory)?.candidate : undefined;
+    const text = log?.final ?? (stdout?event.verdict?.summary:undefined) ??
+      (typeof candidate==='string'?'Submitted candidate '+candidate.slice(0,7):undefined) ??
+      (journal?codexLog(directory)?.now:undefined) ?? log?.now;
+    return [{role,retained:!!(stdout||journal),...(text?{text}:{})}];
+  });
 }
 
 /** How long the delivered candidate's checks took per tier, read from the outcome's retained check receipts. */
