@@ -15,6 +15,8 @@ import {processIdentity} from '../src/process-identity.ts';
 import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
+import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
+import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
 const up:Health={temporal:'up',worker:'up'};
 const now=()=>new Date().toISOString();
@@ -86,8 +88,8 @@ if ($env:WATCH_ACL_TEST_SHARED -eq 'yes') {
 Set-Acl -LiteralPath $path -AclObject $acl`;
   execFileSync(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
     ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
-    {env:{...process.env,WATCH_ACL_TEST_PATH:path,WATCH_ACL_TEST_SHARED:shared?'yes':'no',
-      WATCH_ACL_TEST_DEFAULT:windowsDefault?'yes':'no',WATCH_ACL_TEST_INHERIT_ONLY:inheritOnly?'yes':'no'},windowsHide:true,timeout:10_000});
+    {env:windowsPowerShellEnvironment({...process.env,WATCH_ACL_TEST_PATH:path,WATCH_ACL_TEST_SHARED:shared?'yes':'no',
+      WATCH_ACL_TEST_DEFAULT:windowsDefault?'yes':'no',WATCH_ACL_TEST_INHERIT_ONLY:inheritOnly?'yes':'no'}),windowsHide:true,timeout:10_000});
 }
 
 function privateQueue(directory:string) {
@@ -97,6 +99,17 @@ function privateQueue(directory:string) {
     if(existsSync(path))watchAcl(path);
   return queue;
 }
+
+test('Windows watcher hook registration and delivery accept private ACLs with a foreign PSModulePath',
+  {skip:process.platform!=='win32'},async t=>{
+  const directory=state(t,true),queue=privateQueue(directory);
+  try {
+    const foreign=useForeignPowerShellModules(t,state(t));
+    queue.register({name:'command',wake:{method:'command',cwd:directory,command:{line:'echo private'}}});
+    assert.equal(await queue.verifyHooks(),true);
+    assert.equal(process.env.PSModulePath,foreign);
+  } finally {queue.close();}
+});
 
 test('Windows hooks accept inherited single-owner ACLs through state and ancestor junctions',async t=>{
   if(process.platform!=='win32')return t.skip('Requires Windows ACLs and junctions');

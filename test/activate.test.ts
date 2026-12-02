@@ -664,7 +664,7 @@ test('Windows checkout inventory captures a process whose only checkout referenc
   const found = inspectWindowsProcesses(child.pid, true);
   assert.ok(found[0]?.cwd && samePath(found[0].cwd, root));
   assert.ok(found[0]?.executable && samePath(found[0].executable, process.execPath));
-  assert.deepEqual(checkoutProcesses(root, found).map(row => row.pid), [child.pid]);
+  assert.deepEqual(checkoutProcesses(root, found).users.map(row => row.pid), [child.pid]);
 });
 
 test('activation reports its outcome before discarding the rollback files', async t => {

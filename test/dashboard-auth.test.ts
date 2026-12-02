@@ -12,11 +12,12 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {DashboardSessions,SESSION_MS,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
+import {DashboardSessions,SESSION_MS,checkCredentialPath,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
 import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,recordDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {stopOwnedProcess} from '../src/windows-job.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
+import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-auth-'));
@@ -188,6 +189,22 @@ test('Windows rejects a key with an ACL granting another principal read access',
   const file=join(credentials,'owner-key');
   execFileSync(join(process.env.SystemRoot!,'System32','icacls.exe'),[file,'/grant','*S-1-1-0:(R)'],{windowsHide:true});
   assert.throws(()=>ownerKey(credentials),{message:'The dashboard credential directory and files must be accessible only to your Windows account.'});
+});
+
+test('Windows dashboard credential checks work with a foreign PSModulePath',t=>{
+  const credentials=dashboardCredentials(join(directory,'pwsh-state'),directory);
+  const foreign=useForeignPowerShellModules(t,directory);
+  assert.match(ownerKey(credentials),/^[A-Za-z0-9_-]{43}$/);
+  assert.equal(process.env.PSModulePath,foreign);
+});
+
+test('Windows dashboard reports why its permission check could not run',()=>{
+  assert.throws(()=>checkCredentialPath(join(directory,'missing-owner-key')),error=>{
+    assert.ok(error instanceof Error);
+    assert.match(error.message,/permission check could not run: .*missing-owner-key/i);
+    assert.doesNotMatch(error.message,/[\r\n]/);
+    return true;
+  });
 });
 
 test('the explicit launcher bypasses an unrelated listener claiming this state and verifies its own child',async()=>{

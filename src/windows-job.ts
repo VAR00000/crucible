@@ -32,8 +32,9 @@ export function windowsJobExecutable(timeout=15000):string{
   }
   return executable;
 }
-function invoke(args:string[],timeout=15000,path=windowsJobExecutable()):string{
-  return execFileSync(path,args,{windowsHide:true,encoding:'utf8',timeout}).trim();
+function invoke(args:string[],{timeout=15000,path=windowsJobExecutable(),env}:
+  {timeout?:number;path?:string;env?:NodeJS.ProcessEnv}={}):string{
+  return execFileSync(path,args,{windowsHide:true,encoding:'utf8',timeout,env}).trim();
 }
 
 /** The lock owner handles deletion synchronously before it can observe pipe EOF. */
@@ -90,7 +91,7 @@ export function readWorkerJobScope(): string | undefined {
   if (process.platform !== 'win32') return;
   if (cachedJobScope) return cachedJobScope;
   try {
-    const scope = invoke(['scope'], 2_000);
+    const scope = invoke(['scope'], {timeout: 2_000});
     if (/^[a-f0-9]{64}$/.test(scope)) cachedJobScope = scope;
     return cachedJobScope;
   } catch { return; }
@@ -175,11 +176,12 @@ export async function acquireVerificationSlot(owner?: string, verificationClass?
   });
 }
 /** Create the product process suspended, establish its kill-on-close Job Object, then resume it. */
-export function launchContainedProcess(id:string,executable:string,args:string[],cwd:string,logPath:string,receiptPath:string):{pid:number;identity:string}{
+export function launchContainedProcess(id:string,executable:string,args:string[],cwd:string,logPath:string,receiptPath:string,
+  env?:NodeJS.ProcessEnv):{pid:number;identity:string}{
   if(process.platform!=='win32')throw Error('Contained product launch requires native Windows');
   if(existsSync(receiptPath))throw Error('A prior contained product launch receipt needs reconciliation before relaunch');
   try{
-    const output=invoke(['launch-contained',id,cwd,executable,logPath,receiptPath,'--',...args]),match=output.match(/^(\d+)\|(\d+)$/);
+    const output=invoke(['launch-contained',id,cwd,executable,logPath,receiptPath,'--',...args],{env}),match=output.match(/^(\d+)\|(\d+)$/);
     if(!match)throw Error('Contained product launch returned invalid process identity');
     const receipt=JSON.parse(readFileSync(receiptPath,'utf8')) as {version:number;id:string;pid:number;identity:string;job:string};
     if(receipt.version!==1||receipt.id!==id||receipt.pid!==Number(match[1])||receipt.identity!==match[2]||receipt.job!==id)
@@ -248,7 +250,7 @@ export function workerJobMembership(id:string,pid:number,identity:string):'owned
 export function readProcessIdentity(pid:number,remainingMs?:()=>number):string|undefined{
   if(!Number.isSafeInteger(pid)||pid<=0)throw new Error('Invalid process identity');
   const path=windowsJobExecutable(remainingMs?.());
-  const result=invoke(['identity',String(pid)],remainingMs?.(),path);
+  const result=invoke(['identity',String(pid)],{timeout:remainingMs?.(),path});
   if(result==='absent')return;
   if(!/^\d+$/.test(result))throw new Error('Could not establish process identity');
   return result;
