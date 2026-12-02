@@ -249,7 +249,6 @@ The harness runs bounded pools and runs files that hold shared machine resources
 
 | Document | Purpose |
 | --- | --- |
-| [Introduction](docs/INTRO.md) | One-page guide for a live showcase. |
 | [Workflow example](docs/WORKFLOW-EXAMPLE.md) | Follow an example from intake to delivery. |
 | [Engineering methods](docs/ENGINEERING.md) | Developer, Verifier and runtime responsibilities. |
 | [Skills and intake routes](docs/SKILL-WORKFLOW.md) | Choose a method for a request. |
