@@ -155,6 +155,8 @@ test('read-only commands leave the worker, dashboard and Temporal lifecycle alon
   const root=mkdtempSync(join(tmpdir(),'crucible-read-only-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const state=join(root,'state'),marker=join(root,'service-started'),hook=join(root,'hook.mjs');
+  execFileSync('git',['init','-q','-b','main'],{cwd:root,windowsHide:true});
+  writeFileSync(join(root,'crucible.json'),JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[]}));
   mkdirSync(state);
   const store=new FactoryStore(join(state,'factory.sqlite'));
   store.registerProject({id:'fixture',repo:root,target:'main',checks:[]});
@@ -173,8 +175,10 @@ registerHooks({resolve(specifier,context,next){
   if(specifier==='./temporal-assignment-status.ts'&&context.parentURL.endsWith('/cli.ts'))
     return mock(real()+ 'export async function inspectTemporalIntake(){return {status:"RUNNING"};}');
   if(specifier==='./installer-system.ts'&&context.parentURL.endsWith('/installer.ts'))
-    return mock(real()+guard+'export function createInstallerSystem(){return {env:process.env,platform:"win32",nodeVersion:process.versions.node,'+
-      'windowsBuild:26100,print:console.log,run:()=>({ok:true,text:""}),linked:()=>({valid:false}),health:async()=>undefined,'+
+    return mock(real()+guard+'import {execFileSync} from "node:child_process";'+
+      'export function createInstallerSystem(){return {env:process.env,platform:"win32",nodeVersion:process.versions.node,'+
+      'windowsBuild:26100,print:console.log,run:(cmd,args)=>({ok:true,text:args.includes("--show-toplevel")?execFileSync(cmd,args,{encoding:"utf8"}).trim():""}),'+
+      'linked:()=>({valid:false}),health:async()=>undefined,'+
       'temporal:async()=>({reachable:true,namespace:true}),portBusy:async()=>false,worker:()=>({running:false,canStart:true}),'+
       'catalog:async()=>({present:true,signedIn:true,models:[]}),fixWorker:service,startDashboard:service,stopDashboard:service};}');
   return next(specifier,context);
@@ -200,7 +204,8 @@ registerHooks({resolve(specifier,context,next){
     {args:['--version','--state',state],code:0},
     {args:['config','--state',state],code:0},
     {args:['conversation',intake.id,'--state',state],code:0},
-    {args:['doctor','--install',root],code:1,output:/Crucible doctor/},
+    {args:['doctor','--install',root],code:1,
+      output:/^INFO \| Project steering documents \| .*ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/m},
     {args:['watch','list','--state',state],code:0},
     {args:watch('wait','--timeout','0','--no-detector-check'),code:0},
     {args:watch('ack','hold-1'),code:0},

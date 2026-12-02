@@ -23,7 +23,7 @@ function rowOf(goal, outcome, live) {
   const card = goal.draft ? undefined : outcome ? outcomeCase(goal,outcome) : primaryOwnerCase(ownerCases(goal));
   const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
   const ticket = live?.ticket ?? ticketLabel(outcome);
-  const activity = live?.tail?.text ?? item.tail?.text ?? item.headline ?? goal.headline ?? chip.stepStatus;
+  const activity = live?.tail?.text ?? item.tail?.text ?? chip.headlineText ?? goalStatus(goal).headlineText ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,
     project:goal.project,projectName:goal.projectName,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
     role:live?.role??'',activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
@@ -370,7 +370,7 @@ export function desktopDashboard(root, ui) {
 
 function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
   const {h,external,openSheet,controls,note,needBlock,activityBlock,decidedLine,decisionDetail,
-    reviewList,acceptanceList,invariantList,checkTimeLine,memoryUsageLine,conversation,withEarlier,commitLink,live} = ui;
+    reviewList,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,conversation,withEarlier,commitLink,live} = ui;
   const item = outcome??(goal.outcomes.length===1 ? goal.outcomes[0] : goal);
   const statusItem = ticketStatusItem(goal,outcome);
   const value = statusItem===goal?goalStatus(goal,card):outcomeStatus(statusItem,card);
@@ -383,10 +383,6 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
   const open = (other,ticket) => openSheet({detail:other.id,ticket:ticket?.key});
   const links = entry => h('div',{class:'desk-detail-links'},entry);
   const label = outcome ? ticketLabel(outcome) : '';
-  const checks = (item.pipeline??[]).filter(step=>/^Checks\b/.test(step.name) && step.state!=='todo');
-  const findings = [item.findings?.[0],...(item.pipeline??[]).filter(step=>step.state==='failed').toReversed().flatMap(step=>step.findings??[])]
-    .filter(Boolean);
-  const latestRejection = flow.flatMap(group=>group.steps).findLast(step=>step.marker==='failed');
   const decisions = item.decisions??[];
   const dependencies = (item.dependsOn??[]).map(key=>goal.outcomes.find(ticket=>ticket.key===key)).filter(Boolean);
   const context = (heading, ...children) => h('section',{class:'desk-context-section'},h('h3',null,heading),...children);
@@ -436,7 +432,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
         tab==='events' ? eventHistory(ui,{...item,pipeline}) : null,
         tab==='evidence' ? h('div',{class:'desk-evidence'},
           reviewList(item,owner),acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),
-          checkTimeLine(item.checkTime),item.verdict?h('p',null,item.verdict):null,
+          item.verdict?h('p',null,item.verdict):null,
           memoryUsageLine(item.codebaseMemoryUsage),
           conversation(goal),!goal.active?withEarlier(goal).earlier?.map(earlier=>button('Earlier run · '+earlier.title,()=>open(earlier))):null,
           links([...tracker.map(link=>external('Open '+link.text+' ↗',link.url)),commitLink(item.commit)]),
@@ -447,14 +443,12 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
           h('span',{class:'muted'},outcomeStatus(ticket,outcomeCase(goal,ticket,cases)).label))))):null),
       h('aside',{class:'desk-context','aria-label':'Ticket context'},
         h('h3',{class:'desk-context-heading'},'Context'),
-        context('Worker output',recent??h('p',{class:'muted'},'No worker output recorded.'),
+        context('Worker output',finishedWorkerBlock(item)??recent??h('p',{class:'muted'},'No worker output recorded.'),
           item.team?.map(member=>h('p',{class:'desk-team-line'},h('strong',null,member.name),member.tail?' · '+member.tail.text:null)),
           workers.length?h('ul',{class:'desk-models','aria-label':'Live worker models'},workers.map(worker=>h('li',null,
             (worker.name??worker.role)+' · '+worker.model+' ('+worker.cli+(worker.reasoning?', '+worker.reasoning:'')+')'))):null),
-        context('Findings',findings.length ? h('ul',null,[...new Set(findings)].slice(0,3).map(text=>h('li',null,text)))
-          : h('p',{class:'muted'},latestRejection?.reason??'No findings recorded.')),
-        context('Check results',checks.length?h('ul',null,checks.map(step=>h('li',null,step.note??('Checks '+markers[step.state==='done'?'passed':step.state==='failed'?'failed':'running'][1].toLowerCase()))))
-          : h('p',{class:'muted'},'No checks have run.'),checkTimeLine(item.checkTime)),
+        context('Findings',findingsBlock(item,true)),
+        context('Check results',checkResultsBlock(item,true)),
         context('Decisions',item.decided?decidedLine({goal,outcome:item,decided:item.decided}):
           decisions.length?decisions.map(decision=>ui.kept(owner+':decision:'+decision.id,null,h('summary',null,decision.title),decisionDetail(decision)))
           : h('p',{class:'muted'},'No decisions recorded.')),

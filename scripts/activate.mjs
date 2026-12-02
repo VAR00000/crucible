@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
 import { dashboardListeners as readDashboardListeners, DEFAULT_PORT, ensureDashboard } from '../src/dashboard-launch.ts';
 import { processIdentity } from '../src/process-identity.ts';
 import { FactoryStore } from '../src/store.ts';
@@ -39,10 +40,6 @@ export { installationProcesses };
 
 export function inspectInstallation(root, defaultState, pid) {
   return installationProcesses(root, inspectWindowsProcesses(pid), { defaultState });
-}
-
-function listenerCommandLine(pid) {
-  return inspectWindowsProcesses(pid)[0]?.commandLine;
 }
 
 export async function runningGoals(states, temporal = () => import('@temporalio/client'), { ownerHolds = true } = {}) {
@@ -146,13 +143,15 @@ function cleanRelease(git) {
 }
 
 export const restartsWorkers = true;
+export const supportsBeforeStop = true;
 
 export async function activate(root, target, {
   force = false, defaultState = process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA ?? '.'), states = [],
   dashboardPort = DEFAULT_PORT,
-  git = args => run('git', args, { cwd: root, timeout: 30_000 }),
+  git = args => run('git', args, { cwd: root, timeout: 30_000, env: {...process.env, GIT_OPTIONAL_LOCKS: '0'} }),
   inspect = () => inspectInstallation(root, defaultState).map(captureWorkerRuntime), running = runningGoals,
-  dashboardListeners = readDashboardListeners, listenerCommand = listenerCommandLine,
+  dashboardListeners = readDashboardListeners, listenerCommand, probePort,
+  checkCredentials = checkActivationCredentials, beforeStop,
   stop = ({ pid, identity }) => stopOwnedProcess(pid, identity),
   restartWorker = process => restartInstallationWorker(root, process),
   npm = (args, cwd) => {
@@ -167,20 +166,8 @@ export async function activate(root, target, {
   if (ancestry.status === 1) throw Error('The target is not a fast-forward from main.');
   checked(ancestry, 'git merge-base');
 
-  const listeners = dashboardListeners().filter(item => item.port === dashboardPort);
-  const rejectListener = ({ port, pid }, cause) => {
-    let command;
-    try { command = listenerCommand(pid); } catch { /* The PID still identifies the listener for the owner. */ }
-    throw Error(`Dashboard port ${port} is held by PID ${pid}, whose checkout could not be verified. Close it before activating. Command line: ${command || '(unavailable)'}`, { cause });
-  };
-  let processes;
-  try { processes = inspect(); }
-  catch (error) {
-    if (listeners.length) rejectListener(listeners[0], error);
-    throw error;
-  }
-  const foreign = listeners.find(({ pid }) => !processes.some(process => process.kind === 'dashboard' && process.pid === pid));
-  if (foreign) rejectListener(foreign);
+  let processes = await inspectActivationPort(dashboardPort, inspect, {listeners:dashboardListeners, listenerCommand, probePort});
+  checkCredentials(defaultState, processes);
   const factory = join(root, '.factory');
   mkdirSync(factory, { recursive: true });
   if (key(factory) !== join(key(root), '.factory')) throw Error('Activation scratch must be inside this checkout.');
@@ -223,6 +210,7 @@ export async function activate(root, target, {
     for (const process of foregrounds) print('Warning: ' + name(process) + ' keeps the old code until reopened.');
     const busy = new Set(goals.map(goal => key(goal.state)));
     if (cleanRelease(git) !== previous) throw Error('The checkout changed during activation preflight.');
+    await beforeStop?.();
     scratch = mkdtempSync(join(factory, 'activate-'));
     step = 'process stop';
     for (const process of processes) {
@@ -284,6 +272,7 @@ export async function activate(root, target, {
         const head = cleanRelease(git);
         if (head !== previous && head !== next) throw Error('The release branch moved during activation.');
         if (head !== previous) checked(git(['reset', '--keep', previous]), 'git reset --keep');
+        if (cleanRelease(git) !== previous) throw Error('The previous release could not be verified.');
       }
       for (const { path, backup, existed } of backups.reverse()) {
         if (existsSync(path)) renameSync(path, backup + '.failed');
@@ -292,7 +281,8 @@ export async function activate(root, target, {
     } catch (rollback) {
       keepBackups = true;
       keepLock = true;
-      throw Error(failure + ' Rollback needs attention at ' + scratch + '. ' + rollback.message);
+      throw Object.assign(Error(failure + ' Rollback needs attention at ' + scratch + '. ' + rollback.message, {cause:rollback}),
+        {recoveryRequired:true});
     }
   } finally {
     try { if (!keepLock) unlinkSync(lock); }
@@ -306,11 +296,12 @@ export async function activate(root, target, {
       catch (restart) { restartErrors.push(workerRestartFailure(root, stoppedWorker, restart)); }
     }
     if (failure) {
+      const restarted = stoppedWorkers.length - restartErrors.length;
       for (const state of stoppedDashboards) {
         try { await dashboard(state); }
-        catch (restart) { print('Warning: the previous dashboard could not restart. ' + restart.message); }
+        catch (restart) { restartErrors.push(`The previous dashboard in ${state} could not restart. ${restart.message}`); }
       }
-      print(`Activation failed. The previous release was preserved. Restarted ${stoppedWorkers.length - restartErrors.length} stopped worker(s).`);
+      print(`Activation failed. The previous release was preserved. Restarted ${restarted} stopped worker(s).`);
       failure += ' The previous release was preserved. If a worker is still down, use a retained intake for its state and run ' +
         workerStartCommand('<directory>') + '.';
     } else {
@@ -328,8 +319,8 @@ export async function activate(root, target, {
     }
     if (restartErrors.length) {
       keepBackups = true;
-      throw Error([failure ?? `${installed} is installed.`, ...restartErrors,
-        `Activation recovery files are retained at ${scratch}.`].join('\n'));
+      throw Object.assign(Error([failure ?? `${installed} is installed.`, ...restartErrors,
+        `Activation recovery files are retained at ${scratch}.`].join('\n')), {recoveryRequired:true});
     }
     if (failure) throw Error(failure);
     print('Activated ' + installed);
@@ -356,7 +347,11 @@ if (process.argv[1] && key(process.argv[1]) === key(fileURLToPath(import.meta.ur
     if (!target || surplus.length) throw Error('Usage: npm run activate -- <commit-or-branch> [--force] [--state <directory>]...');
     if (process.platform !== 'win32' || key(process.cwd()) !== key(installation))
       throw Error('Run activation from the Windows installation checkout.');
-    if (profile) applyInstallationEnvironment(profile);
+    if (profile) {
+      applyInstallationEnvironment(profile);
+      const {checkUpdateCommandLinks,createInstallerSystem} = await import('../src/installer-system.ts');
+      checkUpdateCommandLinks(createInstallerSystem({}), profile);
+    }
     await activate(installation, target, { force: values.force, states, dashboardPort: profile?.answers.Q9.port });
   } catch (error) {
     console.error(error.message);

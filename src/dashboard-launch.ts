@@ -5,7 +5,7 @@ import {join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {checkCredentialPath,dashboardCredentials} from './dashboard-auth.ts';
+import {checkCredentialPath,dashboardCredentials,dashboardRecordFile} from './dashboard-auth.ts';
 import {processIdentity} from './process-identity.ts';
 import {stopOwnedProcess} from './windows-job.ts';
 import {FactoryStore} from './store.ts';
@@ -51,10 +51,9 @@ export function dashboardListeners():Listener[] {
   });
 }
 
-const recordFile = (directory:string) => join(directory,'server.json');
-function readRecord(directory:string):ServerRecord|undefined {
+export function readDashboardRecord(directory:string):ServerRecord|undefined {
   try {
-    const item=JSON.parse(readFileSync(recordFile(directory),'utf8')) as ServerRecord;
+    const item=JSON.parse(readFileSync(dashboardRecordFile(directory),'utf8')) as ServerRecord;
     return Number.isInteger(item.port)&&item.port>0&&item.port<=65535
       &&Number.isSafeInteger(item.pid)&&item.pid>0&&/^\d+$/.test(item.processIdentity)&&typeof item.root==='string'
       &&typeof item.identity==='string'&&typeof item.instance==='string'?item:undefined;
@@ -63,7 +62,7 @@ function readRecord(directory:string):ServerRecord|undefined {
 
 export async function checkDashboard(state:string,{signal,ensure=ensureDashboard,activating=activationInProgress}:
   {signal?:AbortSignal;ensure?:typeof ensureDashboard;activating?:()=>boolean}={}) {
-  const record = readRecord(dashboardCredentials(state));
+  const record = readDashboardRecord(dashboardCredentials(state));
   if (!record || signal?.aborted) return;
   const timeout = AbortSignal.timeout(5000);
   try {
@@ -92,7 +91,7 @@ export async function watchDashboard(state:string,signal:AbortSignal) {
 function ownsListener(directory:string,record:ServerRecord,sockets:Listener[]):boolean {
   if(key(record.root)!==key(factoryRoot)
     ||!sockets.some(item=>item.address==='127.0.0.1'&&item.port===record.port&&item.pid===record.pid))return false;
-  checkCredentialPath(recordFile(directory));
+  checkCredentialPath(dashboardRecordFile(directory));
   return processIdentity(record.pid)===record.processIdentity;
 }
 
@@ -137,7 +136,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     } finally {store.close();}
     const directory=dashboardCredentials(state),identity=codeIdentity();
     checkCredentialPath(directory,true);
-    const current=readRecord(directory);
+    const current=readDashboardRecord(directory);
     if (restart) {
       // A CLI invocation may already have replaced the dashboard while the health probe was in flight.
       if (!current || current.instance!==restart.instance) return;
@@ -164,7 +163,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     if(!force&&!restart)return result(port,instance,true);
     const deadline=Date.now()+8000;
     while(Date.now()<deadline){
-      const record=readRecord(directory);
+      const record=readDashboardRecord(directory);
       if(record?.port===port&&record.instance===instance&&record.identity===identity
         &&(viaCore||record.pid===child.pid)){
         const sockets=dashboardListeners();
@@ -182,8 +181,8 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
 export function recordDashboard(directory:string,port:number,identity:string,instance:string) {
   const owner=processIdentity(process.pid);
   if(!owner)throw Error('The dashboard could not verify its process identity.');
-  const lastRestartAt = readRecord(directory) ? new Date().toISOString() : null;
-  const file=recordFile(directory),temp=file+'.'+instance+'.tmp';
+  const lastRestartAt = readDashboardRecord(directory) ? new Date().toISOString() : null;
+  const file=dashboardRecordFile(directory),temp=file+'.'+instance+'.tmp';
   writeFileSync(temp,JSON.stringify({port,pid:process.pid,processIdentity:owner,identity,root:factoryRoot,instance}),{flag:'wx',mode:0o600});
   try{renameSync(temp,file);}finally{if(existsSync(temp))unlinkSync(temp);}
   return lastRestartAt;

@@ -2,6 +2,7 @@ import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import type {Project} from './project.ts';
 import {listInvariants,type Invariant} from './invariant-verdict.ts';
+import {LESSONS_FILE,readLessons} from './lessons.ts';
 import {factoryHome} from './state-home.ts';
 
 /** crucible.json `architecture`: `rules` names the project's house-rules file instead of .factory/architecture.md. */
@@ -102,4 +103,25 @@ export function recordedArchitecture(workspace:string|undefined):{document?:stri
   const recorded={...(existsSync(document)?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warning?{warnings:[warning]}:{}),
     ...(markdown(decisions).length?{decisions}:{})};
   return Object.keys(recorded).length?recorded:undefined;
+}
+
+export function projectSteeringNotice(repo:string):string|undefined{
+  const file=(name:string)=>{
+    try{return statSync(join(repo,name)).isFile();}catch{return false;}
+  };
+  const architecture=file('ARCHITECTURE.md');
+  let invariants=false;
+  if(architecture){
+    try{invariants=documentInvariants(readFileSync(join(repo,'ARCHITECTURE.md'),'utf8')).invariants.length>0;}
+    catch{/* The invariant text is unavailable. */}
+  }
+  const missing=[
+    ...(!architecture?['ARCHITECTURE.md with invariants']:!invariants?['invariants in ARCHITECTURE.md']:[]),
+    ...['CONTEXT.md','GLOSSARY.md'].filter(name=>!file(name)),
+    ...(!markdown(join(repo,'docs','adr')).length?['docs/adr/']:[]),
+    ...(!readLessons(repo)?[LESSONS_FILE]:[]),
+  ];
+  if(!missing.length)return;
+  const checks=!architecture?' Architecture and invariant checks are inactive.':!invariants?' Invariant checks are inactive.':'';
+  return `Missing steering documents (${missing.join(', ')}).${checks} Ask the Orchestrator for an Architecture intake to record them.`;
 }

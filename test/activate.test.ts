@@ -192,6 +192,7 @@ function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:s
   const calls:string[]=[];
   const options = {
     git,defaultState:active,inspect:()=>processes,dashboardListeners:()=>[],running:async()=>[],print:(message:string)=>calls.push(message),
+    checkCredentials:()=>{},probePort:async()=>{},
     stop:({pid}:{pid:number})=>calls.push('stop '+pid),
     restartWorker:async ({pid}:{pid:number})=>{calls.push('restart '+pid);},
     npm:(args:string[],cwd:string)=>{
@@ -409,6 +410,35 @@ test('a listener with a relative dashboard entry blocks activation before any ch
   assert.equal(must('rev-parse','HEAD'),previous);
   assert.equal(existsSync(join(root,'.factory')),false);
   assert.deepEqual(calls,[]);
+});
+
+test('activation checks dashboard credentials before scratch, backups or process stops',async t=>{
+  const {activate} = await script();
+  const {root,previous,next,calls,options,must}=releaseFixture(t);
+  await assert.rejects(activate(root,next,{...options,force:true,
+    checkCredentials:()=>{throw Error('Dashboard permission check did not run');},
+    beforeStop:async()=>{calls.push('backup');},
+  }),/Dashboard permission check did not run/);
+  assert.equal(must('rev-parse','HEAD'),previous);
+  assert.equal(existsSync(join(root,'.factory')),false);
+  assert.deepEqual(calls,[]);
+});
+
+test('activation retains its recovery files when the previous dashboard cannot restart',async t=>{
+  const {activate} = await script();
+  const {root,previous,next,options,must,processes}=releaseFixture(t);
+  await assert.rejects(activate(root,next,{...options,inspect:()=>[processes[2]],
+    smoke:()=>{throw Error('forced smoke failure');},
+    dashboard:async()=>{throw Error('previous dashboard unavailable');},
+  }),error=>{
+    assert.ok(error instanceof Error);
+    assert.equal(Reflect.get(error,'recoveryRequired'),true);
+    assert.match(error.message,/previous dashboard.*unavailable/s);
+    const scratch = readdirSync(join(root,'.factory')).find(name=>name.startsWith('activate-'));
+    assert.ok(scratch && error.message.includes(join(root,'.factory',scratch)));
+    return true;
+  });
+  assert.equal(must('rev-parse','HEAD'),previous);
 });
 
 for(const step of ['npm install','lockfile verification','npm run build','smoke test','dashboard']){
@@ -784,6 +814,7 @@ test('update stages the actual previous release and restores its legacy worker a
   let releaseToStage = base, failBuild = true, stagedInstalls = 0;
   const fakes: Partial<InstallerSystem> = {
     env, print: line => lines.push(line), linked: () => ({valid: false}),
+    checkUpgradeDashboard: async () => {},
     processes: () => {
       const owner = owners();
       return owner ? [{pid: owner.pid, created: owner.identity, commandLine: [process.execPath, workerEntry, ...workerArgs.slice(0, 2)]
@@ -806,7 +837,7 @@ test('update stages the actual previous release and restores its legacy worker a
         stagedInstalls++;
         assert.equal(owners(), undefined, 'the legacy activator stops the worker before staging');
         const backups = readdirSync(workerState).filter(name => /^factory-before-.*\.sqlite$/.test(name));
-        assert.equal(backups.length, stagedInstalls, 'update itself must back up the worker state before the old activator runs');
+        assert.equal(backups.length, 1, 'only this attempt has a backup when the old activator runs');
         assert.equal(readFileSync(join(workerState, backups[0]!), 'utf8').slice(0, 15), 'SQLite format 3');
         assert.deepEqual(readdirSync(cwd!).filter(name => name !== '.npmrc').sort(), ['package-lock.json', 'package.json']);
         for (const file of ['package.json', 'package-lock.json']) {
@@ -846,6 +877,7 @@ test('update stages the actual previous release and restores its legacy worker a
     assert.equal(git(root, 'rev-parse', 'HEAD'), base);
     assert.equal(readFileSync(join(root, 'dist', 'previous'), 'utf8'), 'old build');
     assert.equal(owners()?.pid, child?.pid);
+    assert.ok(!readdirSync(workerState).some(name => name.startsWith('factory-before-')));
   }
   failBuild = false;
   assert.equal(await run(), 0, lines.join('\n'));

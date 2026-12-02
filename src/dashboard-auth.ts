@@ -3,7 +3,7 @@ import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import type {IncomingMessage} from 'node:http';
 import {homedir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {globalConfigFile,stateIdentity} from './state-home.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
@@ -25,10 +25,13 @@ export const dashboardCredentials=(state:string,base=process.platform==='win32'?
  return !existsSync(current)&&existsSync(legacy)?legacy:current;
 };
 const keyFile=(directory:string)=>join(directory,'owner-key');
+const sessionFile=(directory:string)=>join(directory,'sessions.json');
+export const dashboardRecordFile=(directory:string)=>join(directory,'server.json');
 const ACL_ERROR='The dashboard credential directory and files must be accessible only to your Windows account.';
 const ACL_REJECTED=10;
+type CredentialPathMode='file'|'check-directory'|'create-directory';
 
-function windowsPrivate(path:string,create=false):void{
+function windowsPrivate(path:string,mode:CredentialPathMode):void{
  // Create the directory with its final ACL, then verify owner, access rules and reparse-point status.
  const script=`$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -36,7 +39,12 @@ $ProgressPreference = 'SilentlyContinue'
 try {
   $path = $env:HF_DASHBOARD_CREDENTIAL_PATH
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-  if ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes' -and -not (Test-Path -LiteralPath $path)) {
+  $mode = $env:HF_DASHBOARD_CREDENTIAL_MODE
+  if ($mode -eq 'check-directory' -and -not (Test-Path -LiteralPath $path)) {
+    [void](Get-Acl -LiteralPath ([IO.Path]::GetDirectoryName($path)))
+    exit 0
+  }
+  if ($mode -eq 'create-directory' -and -not (Test-Path -LiteralPath $path)) {
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetOwner($sid)
     $acl.SetAccessRuleProtection($true, $false)
@@ -46,7 +54,7 @@ try {
   }
   $item = Get-Item -LiteralPath $path -Force
   if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit ${ACL_REJECTED} }
-  if ($item.PSIsContainer -ne ($env:HF_DASHBOARD_CREATE_DIRECTORY -eq 'yes')) { exit ${ACL_REJECTED} }
+  if ($item.PSIsContainer -ne ($mode -ne 'file')) { exit ${ACL_REJECTED} }
   $acl = Get-Acl -LiteralPath $path
   # An elevated member of Administrators creates files owned by that group (the default on Windows Server).
   $owners = @($sid.Value)
@@ -61,7 +69,7 @@ try {
 `;
  const result=spawnSync(join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
   ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
-  {env:windowsPowerShellEnvironment({...process.env,HF_DASHBOARD_CREDENTIAL_PATH:path,HF_DASHBOARD_CREATE_DIRECTORY:create?'yes':'no'}),
+  {env:windowsPowerShellEnvironment({...process.env,HF_DASHBOARD_CREDENTIAL_PATH:path,HF_DASHBOARD_CREDENTIAL_MODE:mode}),
     stdio:['ignore','ignore','pipe'],encoding:'utf8',windowsHide:true,timeout:60_000});
  if(result.status===0)return;
  if(result.status===ACL_REJECTED)throw Error(ACL_ERROR);
@@ -71,17 +79,42 @@ try {
  throw Error('The dashboard permission check could not run: '+detail.split(/[\r\n]/,1)[0]);
 }
 
-export function checkCredentialPath(path:string,createDirectory=false):void{
- if(process.platform==='win32'){windowsPrivate(path,createDirectory);return;}
- if(createDirectory){
+function verifyCredentialPath(path:string,mode:CredentialPathMode):void{
+ if(process.platform==='win32'){windowsPrivate(path,mode);return;}
+ if(mode==='create-directory'){
   try{mkdirSync(path,{mode:0o700});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
  }
+ if(mode==='check-directory'&&!lstatSync(path,{throwIfNoEntry:false})){
+  statSync(dirname(path));
+  return;
+ }
  const stat=lstatSync(path);
- if((createDirectory?!stat.isDirectory():!stat.isFile())||stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)
+ if((mode==='file'?!stat.isFile():!stat.isDirectory())||stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)
   throw Error('The dashboard credential directory and files must be accessible only to your account.');
 }
 
+export function checkCredentialPath(path:string,createDirectory=false):void{
+ verifyCredentialPath(path,createDirectory?'create-directory':'file');
+}
+
 const VALID_KEY=/^[A-Za-z0-9_-]{43}$/;
+function readOwnerKey(file:string):string{
+ const key=readFileSync(file,'utf8').trim();
+ if(!VALID_KEY.test(key))throw Error(`The dashboard owner key ${file} is invalid.`);
+ return key;
+}
+
+/** Exercise the dashboard's permission check and verify any existing credentials without creating files. */
+export function checkDashboardCredentials(directory:string):void{
+ verifyCredentialPath(directory,'check-directory');
+ const key=keyFile(directory),sessions=sessionFile(directory);
+ for(const path of [key,dashboardRecordFile(directory),sessions,sessions+'.lock']){
+  if(!lstatSync(path,{throwIfNoEntry:false}))continue;
+  checkCredentialPath(path);
+  if(path===key)readOwnerKey(key);
+ }
+}
+
 /** The state's key; a present but invalid or truncated key file fails closed instead of being trusted or replaced. */
 export function ownerKey(directory:string):string{
  checkCredentialPath(directory,true);
@@ -89,9 +122,7 @@ export function ownerKey(directory:string):string{
  try{writeFileSync(file,randomBytes(32).toString('base64url'),{flag:'wx',mode:0o600});}
  catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
  checkCredentialPath(file);
- const key=readFileSync(file,'utf8').trim();
- if(!VALID_KEY.test(key))throw Error(`The dashboard owner key ${file} is invalid.`);
- return key;
+ return readOwnerKey(file);
 }
 const scope=(state:string,port:number)=>hash(JSON.stringify([stateKey(state),port])).slice(0,16);
 export const ownerCookie=(state:string,port:number)=>'hf_owner_'+scope(state,port);
@@ -219,7 +250,6 @@ export class DashboardSessions {
   });
  }
 }
-const sessionFile=(directory:string)=>join(directory,"sessions.json");
 /** Signs out every device of this state. */
 export function revokeSessions(directory:string):void{
  if(!lstatSync(directory,{throwIfNoEntry:false}))return;
