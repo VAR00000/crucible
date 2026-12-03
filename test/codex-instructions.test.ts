@@ -1,94 +1,14 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync,writeFileSync,appendFileSync,renameSync,readFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {writeFileSync,appendFileSync,renameSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {randomUUID,createHash} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
-import {codexInstructionObserver,codexInstructionBoundary,codexInstructionJournal} from '../src/codex-instructions.ts';
+import {codexInstructionObserver,codexInstructionBoundary} from '../src/codex-instructions.ts';
 import {observeCodexFactory} from '../src/codex-reports.ts';
 import {captureNativeInput} from '../src/native-journal.ts';
-
-function fixture(suffix=''){
- const root=mkdtempSync(join(tmpdir(),'hf-codex-guidance-'+suffix));
- execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
- const store=new FactoryStore(join(root,'factory.sqlite'));store.registerProject({id:'p',repo:root,target:'main',checks:[]});
- const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()};
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const,snapshot=captureInstructions(root);
- const intake=store.createNativeIntake('p',{session,owner,backend,suppliedInstructions:snapshot}),file=join(root,'rollout.jsonl'),binding=join(root,'binding.json');
- writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,backend,bootstrap:'fixture'}));
- writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:session,cli_version:'0.167.0'}})+'\n');
- store.updateIntake(intake.id,intake.revision,{native:{...intake.native!,codexSession:{id:session,path:file}}});
- const factory=openNativeFactory(binding),prompt=nativeAgentPrompt(snapshot),append=(...rows:unknown[])=>appendFileSync(file,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
- const context=(text=prompt,time=1793999456.7799728)=>({type:'response_item',payload:{type:'message',role:'developer',content:[{type:'input_text',text}],
-  internal_chat_message_metadata_passthrough:{turn_id:'auto-compact-0',create_time:time,content_item_kinds:['generic.developer_instructions'],
-   content_item_metadata:[{provenance:{type:'developer_instructions',from_additional_requirements:false}}]}}});
- const turn=(id='turn')=>({type:'turn_context',payload:{turn_id:id}});
- let messages=0;
- const response=(id='turn')=>({type:'response_item',payload:{type:'message',role:'assistant',phase:'commentary',content:[{type:'output_text',text:'Observed progress.'}]},
-  metadata:{client_authored:false,retained_source:{complete:true,id:{turn_id:id,message_id:'message-'+(++messages),role:'assistant'}}}});
- const boundary=codexInstructionBoundary(file),source={session,path:file,start:0,identity:boundary.identity};
- const event=(id='turn')=>({method:'turn/started',params:{threadId:session,turn:{id}}});
- return {root,store,factory,intake,snapshot,session,owner,file,prompt,source,append,context,turn,response,event,close(){factory.close();store.close();}};
-}
-
-for(const kind of ['application','disabled','hook','foreign-turn','wrong-key'])test(`native application assignment context requires explicit scope and current provider provenance: ${kind}`,()=>{
- const f=fixture();try{
-  let evidence:any;
-  const observer=codexInstructionJournal(f.source,{validate:()=>{},publish:value=>{evidence=value;},applicationAssignment:kind!=='disabled'});
-  const assignment='Current resumed role assignment.',row:any=f.context(`<herdr-factory-assignment>${assignment}</herdr-factory-assignment>`),meta=row.payload.internal_chat_message_metadata_passthrough;
-  meta.turn_id=kind==='foreign-turn'?'older-turn':'turn';
-  meta.content_item_kinds=[kind==='wrong-key'?'additional_content.other':'additional_content.herdr-factory-assignment'];
-  meta.content_item_metadata=[{provenance:{type:'harness',hook:kind==='hook'}}];
-  observer.accept(f.event());f.append(f.turn(),row,f.response());observer.refresh();
-  if(kind==='application'){
-   assert.equal(evidence?.text,assignment);assert.equal(evidence.transport,'additionalContext');assert.equal(evidence.turn,'turn');
-   observer.accept(f.event('collection'));assert.equal(evidence,undefined);
-   f.append(f.turn('collection'),f.response('collection'));observer.refresh();
-   assert.equal((evidence as any)?.text,assignment);assert.equal((evidence as any)?.turn,'collection','Collection requires new output while retaining this invocation’s acknowledged application context');
-  }
-  else assert.equal(evidence,undefined);
-  observer.close();
- }finally{f.close();}
-});
-
-for(const kind of ['acknowledged','provider-unannotated','unacknowledged','wrong-id','wrong-hash','client-authored','malformed-client-flag','hook-source','turn-before-ack','context-before-ack','partial-context-before-ack','old-history'])test(`refreshed factory context requires its acknowledged producer and a later native turn: ${kind}`,()=>{
- const f=fixture();try{
-  const observer=codexInstructionObserver(f.factory,f.source),checkpoint={id:randomUUID(),sha256:createHash('sha256').update(f.prompt).digest('hex')};
-  if(kind==='wrong-hash')checkpoint.sha256='0'.repeat(64);
-  const row:any=f.context(`<herdr-factory-guidance id="${kind==='wrong-id'?randomUUID():checkpoint.id}">\n${f.prompt}\n</herdr-factory-guidance>`);
-  const meta=row.payload.internal_chat_message_metadata_passthrough;meta.content_item_kinds=['unknown'];delete meta.content_item_metadata;
-  row.metadata={client_authored:kind==='client-authored'};
-  if(kind==='provider-unannotated')delete row.metadata;
-  if(kind==='malformed-client-flag')row.metadata.client_authored='false';
-  if(kind==='hook-source')meta.content_item_metadata=[{provenance:{type:'harness',hook:true}}];
-  if(kind==='old-history')f.append(row);
-  observer.expectInjection(checkpoint);
-  if(kind!=='old-history')f.append(row);observer.refresh();
-  if(kind==='turn-before-ack'){observer.accept(f.event());f.append(f.turn(),f.response());observer.refresh();}
-  if(kind==='context-before-ack')f.append(f.turn());
-  const context=JSON.stringify(f.turn()),split=Math.floor(context.length/2);
-  if(kind==='partial-context-before-ack')appendFileSync(f.file,context.slice(0,split));
-  if(kind!=='unacknowledged')observer.acknowledgeInjection(checkpoint.id);
-  if(kind!=='turn-before-ack'){
-   observer.accept(f.event());
-   if(kind==='partial-context-before-ack')appendFileSync(f.file,context.slice(split)+'\n');
-   else if(kind!=='context-before-ack')f.append(f.turn());
-   f.append(f.response());observer.refresh();
-  }
-  else observer.refresh();
-  const loaded=f.store.intake(f.intake.id).native!.loadedInstructions;
-  if(['acknowledged','provider-unannotated'].includes(kind)){
-   assert.equal(loaded?.revision,f.snapshot.revision);assert.equal(loaded.transport,'factoryInjection');assert.equal(loaded.source?.checkpoint,checkpoint.id);
-  }else assert.equal(loaded?.revision,undefined);
-  observer.close();
- }finally{f.close();}
-});
+import {codexInstructionFixture as fixture} from './codex-instruction-fixture.ts';
 
 test('a loaded Codex revision requires native guidance and a canonical response in the observed turn',()=>{
  const f=fixture();try{

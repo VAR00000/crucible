@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -54,7 +55,10 @@ test('a resumed controlled gate fences a live witness and retains the stopped wi
   const sequence=json(beat).sequence;await until(()=>json(beat).sequence>sequence);
   assert.equal(processIdentity(first.child.pid!),first.identity);first.child.kill();await first.done;
   assert.notEqual(processIdentity(first.child.pid!),first.identity);
-  const resumed=start();await until(()=>json(ready).identity===resumed.identity&&json(beat).identity===resumed.identity);
+  const resumed=start();
+  // The new heartbeat follows readiness publication. Opening ready during startup can block its replacement on Windows.
+  await until(()=>json(beat).identity===resumed.identity);
+  assert.equal(json(ready).identity,resumed.identity);
   assert.deepEqual(readFileSync(ready+'.prior-'+owner.identity),previous);assert.notEqual(json(ready).identity,owner.identity);
  }finally{
   for(const record of children)if(record.child.pid&&record.identity&&processIdentity(record.child.pid)===record.identity){record.child.kill();await record.done;}

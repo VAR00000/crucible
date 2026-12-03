@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 export const RUNNER_PROTOCOL=81;
-export const TEMPORAL_WORKER_PROTOCOL=101;
+export const TEMPORAL_WORKER_PROTOCOL=104;
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'node:path';
 import type { Workspace } from './git.ts';

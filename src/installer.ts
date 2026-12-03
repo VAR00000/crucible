@@ -1,20 +1,22 @@
 import {randomBytes, randomUUID} from 'node:crypto';
-import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {dirname, isAbsolute, join, resolve} from 'node:path';
+import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {backup, DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual, parseArgs} from 'node:util';
 import {projectSteeringNotice} from './architecture.ts';
+import {formatWhatsNew,readChangelog,releaseNotes} from './changelog.ts';
 import {CLI_BACKENDS, parseBackendLayer, repositoryProjectFile, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
 import {dashboardCredentials, dashboardRecordFile, parseDashboardConfig} from './dashboard-auth.ts';
 import {readDashboardRecord} from './dashboard-launch.ts';
-import {canonicalPath, distributionRoot, inside, installationFile, pathKey, readInstallation, registerInstallation,
+import {dashboardTask, type DashboardTaskResult} from './dashboard-task.ts';
+import {canonicalPath, distributionRoot, inside, installationFile, installationStateTask, knownInstallationStates, pathKey, readInstallation, registerInstallation,
   samePath, temporalAddressKey,
   type Installation, type InstallAnswers, type ProjectDefaults} from './installation-profile.ts';
 import {collectAnswers, effectiveRoles, readAnswers, readQuestions, type Catalogs} from './installer-questions.ts';
 import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, createInstallerSystem, existingShims, firstCommand,
-  readJson, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
+  readJson, repairMovedCommandLink, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
   temporalPasswordFile, type Health, type InstallerSystem} from './installer-system.ts';
 import {parsePermissions} from './permissions.ts';
 import {parseTriageSettings} from './orchestrator-triage.ts';
@@ -24,12 +26,15 @@ import {factoryHome, stateOverride} from './state-home.ts';
 import {FactoryStore} from './store.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
-import {activeRelease,formatVersion,packagedSourceCommit,readPackageVersion,recordInstalledRelease} from './release.ts';
+import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,
+  recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,releaseDatabaseManifest,releaseDatabasePaths,type ReleaseBackup} from './release.ts';
+import {releaseRepository as publicRepository} from './public-releases.ts';
+import {releaseVersion,type ReleaseChannel} from './release-version.ts';
 import {inspectWatchQueue} from './watch-queue.ts';
 import {lastWorkerExit,workerEvents} from './worker-log.ts';
 
 const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'), 'utf8'));
-const releaseRepository = new URL(manifest.repository.url).href;
+const releaseRepository = publicRepository();
 const DEFAULT_PORTS = [7233, 8233, 8240];
 const INSTALL_BRANCH = 'main';
 const WINDOWS_ONLY = 'Crucible’s installer currently requires native Windows. Please run this command on Windows.';
@@ -41,8 +46,8 @@ const ownerMarker = (state: string) => join(state, '.crucible-install-owner.json
 const skill = 'crucible-superagent';
 const help = [
   'Usage: crucible setup [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
-  '       crucible doctor [--deep] [--fix]',
-  '       crucible update [<release>] [--list-states] [--state <directory>]...',
+  '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
+  '       crucible update [<version>] [--channel canary|stable] [--check | --list-states] [--json] [--state <directory>]...',
   '       crucible uninstall [--stop-only] [--state <directory>]...',
   'Use --install <checkout> to select a specific installation.',
 ].join('\n');
@@ -51,26 +56,32 @@ type Options = ReturnType<typeof options>;
 function options(args: string[]) {
   const parsed = parseArgs({args, allowPositionals: true, options: {
     yes: {type: 'boolean'}, answers: {type: 'string'}, 'dry-run': {type: 'boolean'},
-    'use-existing': {type: 'boolean'}, separate: {type: 'boolean'}, deep: {type: 'boolean'}, fix: {type: 'boolean'},
-    'list-states': {type: 'boolean'}, install: {type: 'string'}, state: {type: 'string', multiple: true}, 'stop-only': {type: 'boolean'}, help: {type: 'boolean'},
+    'use-existing': {type: 'boolean'}, separate: {type: 'boolean'}, offline: {type: 'boolean'}, deep: {type: 'boolean'}, fix: {type: 'boolean'},
+    'list-states': {type: 'boolean'}, check: {type: 'boolean'}, channel: {type: 'string'}, json: {type: 'boolean'},
+    install: {type: 'string'}, state: {type: 'string', multiple: true}, 'stop-only': {type: 'boolean'}, help: {type: 'boolean'},
   }});
   const [command, release, ...extra] = parsed.positionals;
   const allowed: Record<string, string[]> = {setup: ['yes', 'answers', 'dry-run', 'use-existing', 'separate'],
-    doctor: ['deep', 'fix'], update: ['list-states', 'state'], uninstall: ['stop-only', 'state']};
+    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'channel', 'json'], uninstall: ['stop-only', 'state']};
+  const channel = parsed.values.channel;
+  const selectedChannel: ReleaseChannel|undefined = channel==='stable' || channel==='canary' ? channel : undefined;
   if (!command || !allowed[command] || extra.length || (release && command !== 'update') ||
       Object.keys(parsed.values).some(key => !['help', 'install'].includes(key) && !allowed[command]!.includes(key)) ||
-      (parsed.values.yes && parsed.values.answers) || (parsed.values.separate && parsed.values['use-existing']))
+      (parsed.values.yes && parsed.values.answers) || (parsed.values.separate && parsed.values['use-existing']) ||
+      (parsed.values.offline && (parsed.values.deep || parsed.values.fix)) ||
+      (channel !== undefined && !selectedChannel) ||
+      (parsed.values['list-states'] && (release || channel || parsed.values.check)) || (release !== undefined && !releaseVersion(release)))
     throw Error(help);
-  return {...parsed.values, command, release};
+  return {...parsed.values, command, release, channel:selectedChannel};
 }
 
 interface Destination {root: string; state: string; config: string; prefix: string}
-interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true}
+interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string}
 const row = (name: string, ok: boolean, note: string, required = true): Row => ({name, ok, note, required});
+const rowStatus = ({info, ok, required, warning}: Row) => info ? 'INFO' : ok ? 'PASS' : required ? 'FAIL' : warning ? 'WARN' : 'SKIP';
 function table(system: InstallerSystem, title: string, rows: Row[]): boolean {
   system.print(title + '\nStatus | Requirement | Result');
-  for (const {ok, required, name, note, info, warning} of rows)
-    system.print(`${info ? 'INFO' : ok ? 'PASS' : required ? 'FAIL' : warning ? 'WARN' : 'SKIP'} | ${name} | ${note}`);
+  for (const entry of rows) system.print(`${rowStatus(entry)} | ${entry.name} | ${entry.note}`);
   return rows.every(item => item.ok || !item.required);
 }
 
@@ -92,16 +103,18 @@ function destination(system: InstallerSystem, opts: Options): Destination {
   const root = resolve(selected ?? join(app, 'Programs', 'Crucible'));
   const state = resolve(opts.command === 'update' ? env.CRUCIBLE_DEFAULT_STATE ?? home :
     opts.state?.[0] ?? env.CRUCIBLE_INSTALL_STATE ?? stateOverride(env) ?? home);
-  const dryNpm = opts['dry-run'] ? ['--logs-max=0', '--no-update-notifier', '--no-timing', '--cache', distributionRoot] : [];
-  const prefix = env.CRUCIBLE_INSTALL_PREFIX ?? command(system, 'npm', ['prefix', '--global', ...dryNpm],
+  // npm can still prune existing logs with logs-max=0. A regular file prevents its log directory scan.
+  const readOnlyNpm = opts['dry-run'] || opts.command === 'update' || (opts.command === 'doctor' && !opts.fix)
+    ? ['--logs-max=0', '--no-update-notifier', '--no-timing', '--cache', distributionRoot, '--logs-dir', join(distributionRoot, 'package.json')] : [];
+  const prefix = opts.check ? dirname(process.execPath) : env.CRUCIBLE_INSTALL_PREFIX ?? command(system, 'npm', ['prefix', '--global', ...readOnlyNpm],
     'npm could not find its global command folder. Repair Node.js or set CRUCIBLE_INSTALL_PREFIX to an absolute folder.');
   if (!isAbsolute(prefix)) throw Error('Set CRUCIBLE_INSTALL_PREFIX to an absolute folder.');
   return {root, state, config: resolve(env.CRUCIBLE_INSTALL_CONFIG ?? env.CRUCIBLE_CONFIG ?? join(home, 'config.json')), prefix: resolve(prefix)};
 }
 
-function profileFor(system: InstallerSystem, paths: Destination): Installation {
+function profileFor(system: InstallerSystem, paths: Destination, acceptMoved = false): Installation {
   const root = paths.root;
-  const installed = readInstallation(root);
+  const installed = readInstallation(root, {acceptMoved});
   if (installed) return installed;
   const env = system.env;
   const address = env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
@@ -154,7 +167,7 @@ function atLeast(actual: string, floor: string): boolean {
   return true;
 }
 
-function baseRows(system: InstallerSystem, profile: Installation, bundled = profile.answers.Q3.mode === 'bundled', dry = false): Row[] {
+function baseRows(system: InstallerSystem, profile: Installation, bundled = profile.answers.Q3.mode === 'bundled', skipProbes = false): Row[] {
   const git = system.run('git', ['--version']).ok;
   const longPaths = windowsLongPathWarning(system.platform, (exe, args) => {
     const target = exe === 'git' && existsSync(profile.root) ? profile.root : undefined;
@@ -169,8 +182,8 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
     row('Git', git, git ? 'Installed.' : 'Install Git for Windows and reopen the terminal.'),
     row('Git and Windows long paths', !longPaths, longPaths ?? 'Both enabled.'),
   ];
-  if (dry) return [...base, row('Docker, Compose, Herdr and GitHub probes', false,
-    'not checked in a dry run: Docker, Compose, Herdr and GitHub.', false)];
+  if (skipProbes) return [...base, row('Docker, Compose, Herdr and GitHub probes', false,
+    'These checks require live tools and services.', false)];
   const docker = system.run('docker', ['--version']).ok;
   const compose = system.run('docker', ['compose', 'version']).ok;
   const engine = system.run('docker', ['info']).ok;
@@ -264,6 +277,52 @@ function writeJson(file: string, value: unknown, create = false): void {
 
 function saveProfile(profile: Installation, create = false): void {
   writeJson(installationFile(profile.root), profile, create);
+}
+
+function autostartStates(profile: Installation, states: string[] = []) {
+  return [...new Map([profile.state, ...knownInstallationStates(profile.root), ...states].map(state => [pathKey(state), state])).values()];
+}
+
+const unrecordedTaskNotice = (name: string) =>
+  `Dashboard autostart task ${name} was left in place. This installation has no creation record for it.`;
+
+function configureDashboardTask(system: InstallerSystem, profile: Installation, enable: boolean, strict = true, state = profile.state) {
+  const primary = samePath(profile.state, state);
+  if (primary && enable && profile.answers.Q15 !== true) {
+    profile = {...profile, answers: {...profile.answers, Q15: true}};
+    saveProfile(profile);
+  }
+  const result = dashboardTask(system, profile, enable ? 'install' : 'remove', state);
+  if (!enable && result.status === 'unrecorded')
+    system.print(unrecordedTaskNotice(result.name));
+  else if (result.status !== (enable ? 'correct' : 'missing')) {
+    if (strict) throw Error(result.status === 'unrecorded' ? `${result.name} has no creation record for this installation.` :
+      `The dashboard task ${result.name} points to another installation or state, or its ownership could not be verified.`);
+    return {profile, result};
+  }
+  if (!primary) return {profile, result};
+  const updated = {...profile, answers: {...profile.answers, Q15: enable},
+    dashboardTask: result.status === 'correct' ? result.task : undefined};
+  if (!isDeepStrictEqual(profile, updated)) saveProfile(updated);
+  return {profile: updated, result};
+}
+
+function inspectAutostart(system: InstallerSystem, profile: Installation, fix: boolean, state: string) {
+  const managed = existsSync(installationFile(profile.root));
+  const repair = fix && managed && profile.answers.Q15 !== false;
+  let observed: DashboardTaskResult;
+  try { observed = repair ? configureDashboardTask(system, profile, true, false, state).result : dashboardTask(system, profile, 'inspect', state); }
+  catch (error) {
+    return {status: 'unavailable' as const, required: repair, note: (error as Error).message};
+  }
+  const {status, name, changed} = observed;
+  if (status === 'correct') return {status, name, changed, boot: observed.task.boot, interval: observed.task.interval,
+    required: false, note: `${name} runs ${observed.task.boot ? 'at system start and logon' : 'at logon (boot requires more rights)'} and every 5 minutes.`};
+  if (status === 'unrecorded') return {status, name, required: repair, note: `${name} has no creation record for this installation.`};
+  if (status === 'mismatch') return {status, name, required: repair,
+    note: `${name} points to another installation or state, or has different task settings.`};
+  return {status, name, required: repair, note: profile.answers.Q15 === false ? 'Disabled in setup.' :
+    managed ? 'Missing. Run crucible doctor --fix to register it.' : 'Missing. Use setup to register the installation and its task.'};
 }
 
 function configDiff(before: unknown, after: unknown, path = ''): string[] {
@@ -367,10 +426,34 @@ async function startTemporal(system: InstallerSystem, profile: Installation): Pr
   return true;
 }
 
-async function doctor(system: InstallerSystem, profile: Installation, opts: Pick<Options,'fix'|'deep'> = {}): Promise<number> {
+function operatorSkillRow(system: InstallerSystem, profile: Installation): Row {
+  const source = join(profile.root,'skills',skill);
+  if (!existsSync(join(source,'SKILL.md'))) return row('Operator skill',false,'This release has no bundled operator skill.',false);
+  const user = system.env.USERPROFILE??homedir();
+  const copies = [join(system.env.CLAUDE_CONFIG_DIR??join(user,'.claude'),'skills',skill),
+    join(user,'.agents','skills',skill)].filter(path=>existsSync(join(path,'SKILL.md')));
+  const files = readdirSync(source,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile())
+    .map(entry=>relative(source,join(entry.parentPath,entry.name)));
+  const done = copies.length>0 && copies.every(copy=>files.every(file=>{
+    try { return readFileSync(join(source,file)).equals(readFileSync(join(copy,file))); }
+    catch { return false; }
+  }));
+  return {...row('Operator skill',done,done?'Done. Operator skill copies match this release.' :
+    copies.length?'Not done. Refresh the installed copies from skills/crucible-superagent.' :
+      'Not done. If an agent operates Crucible, give it the bundled crucible-superagent skill.',false),warning:!!copies.length||undefined};
+}
+
+async function doctor(system: InstallerSystem, profile: Installation, opts: Pick<Options,'fix'|'deep'|'json'|'offline'> = {}): Promise<number> {
   let configValid = false;
   let bindings: Record<string, BackendBinding> = {};
-  const rows = baseRows(system, profile);
+  const rows = baseRows(system, profile, undefined, opts.offline);
+  const report = (details: Record<string,unknown> = {}) => {
+    if (!opts.json) return table(system, 'Crucible doctor', rows) ? 0 : 1;
+    const ok = rows.every(item => item.ok || !item.required);
+    system.print(JSON.stringify({ok, state: profile.state, ...details, rows,
+      checks: rows.map(entry => ({name: entry.name, status: rowStatus(entry), detail: entry.note, required: entry.required}))}));
+    return ok ? 0 : 1;
+  };
   try {
     const config = readJson(profile.config);
     const layer = parseBackendLayer(config, 'global');
@@ -390,6 +473,14 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       for (const entry of rows.filter(item => item.name.startsWith('GitHub'))) entry.required = true;
     configValid = true;
   } catch { /* The same fix covers missing or invalid configuration without printing any contents. */ }
+  const writable = stateWritable(profile.state);
+  rows.push(row('Configuration', configValid, configValid ? profile.config : `Run setup or repair ${profile.config}.`));
+  rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
+  if (opts.offline) {
+    rows.push(row('Runtime checks', false,
+      'Temporal, agent sign-in and model support, workers, dashboards and command links require a provisioned installation.', false));
+    return report();
+  }
   const linked = system.linked(profile.prefix);
   const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
   const configuredPort = profile.answers.Q9.port;
@@ -406,9 +497,6 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     }
   }
   rows.push(...await portRows(system, profile, temporal.reachable, health, dashboardPort));
-  rows.push(row('Configuration', configValid, configValid ? profile.config : `Run setup or repair ${profile.config}.`));
-  const writable = stateWritable(profile.state);
-  rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
   rows.push(row('Temporal server', temporal.reachable, temporal.reachable ? profile.answers.Q3.address :
     'Start the selected server or verify its address and firewall settings.'));
   rows.push(row('Temporal namespace', temporal.namespace, temporal.namespace ? profile.answers.Q3.namespace :
@@ -429,28 +517,73 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     'Verify the worker build, installed dependencies and Temporal.')));
   const lastExit=lastWorkerExit(workerEvents(profile.state));
   rows.push(row('Worker log',!!lastExit,lastExit??'No worker exit is recorded.',false));
+  const serving = !!health && samePath(health.state, profile.state);
   const match = matchesDashboard(health, profile);
+  const link = commandLinksMatch(system, profile, linked);
+  if (opts.fix && !existsSync(installationFile(profile.root)) && link && configValid && writable &&
+      checkoutPresent(profile.root) && existsSync(join(profile.state, 'factory.sqlite'))) {
+    verifyLocations(profile);
+    const answers = applyCurrent(savedConfig(profile), profile.answers);
+    profile = {...profile, answers: {...answers, Q15: true, Q9: {...answers.Q9, port: dashboardPort}},
+      dashboardInstance: match ? health?.instance : undefined};
+    saveProfile(profile, true);
+    registerInstallation(system.env.LOCALAPPDATA!, profile.root);
+  }
   const started = !!profile.dashboardInstance || existsSync(dashboardRecordFile(credentials)) ||
     existsSync(join(profile.state,'dashboard','dashboard.log'));
-  rows.push({...row('Dashboard', match, match ? `http://127.0.0.1:${dashboardPort}/` :
+  const url = `http://127.0.0.1:${dashboardPort}/`;
+  rows.push({...row('Dashboard', serving, match ? url : serving ? `Another installation is serving this state at ${url}.` :
     `No dashboard is serving this state. Run crucible dashboard --no-open --state "${profile.state}".`, started), warning: true});
+  const repairStates = opts.fix && profile.answers.Q15 !== false && existsSync(installationFile(profile.root))
+    ? await system.knownStates(profile) : [];
+  const autostartChecks = autostartStates(profile, repairStates).map(state => {
+    const {required, note, ...result} = inspectAutostart(system, profile, !!opts.fix, state);
+    const label = samePath(state, profile.state) ? 'Dashboard autostart' : `Dashboard autostart (${state})`;
+    rows.push({...row(label, result.status === 'correct' && result.boot, note, required), warning: true});
+    return {...result, detail: note};
+  });
   const release=activeRelease(profile.state,profile.state);
-  const version=readPackageVersion(profile.root)??release?.version;
+  const version=release?.version??readPackageVersion(profile.root);
   rows.push(row('Release',!!(version??release),version||release
     ? formatVersion(version,release?.commit,release?.activatedAt) : 'Installed version unavailable.',false));
+  const channel = release?.channel??profile.channel??'stable';
+  rows.push(row('Release channel',true,channel,false));
+  const notice = readInstallation(profile.root) || release?.channel ?
+    await system.releaseNotice(profile.root,version,channel,profile.checkForUpdates!==false) :
+    {status:'unavailable'} as const;
+  rows.push(notice.status==='available' ?
+    {...row('Release updates',true,'Update available · '+notice.version+'. Run crucible update --check.',false),
+      availableVersion:notice.version,info:true} :
+    row('Release updates',notice.status==='current',({
+      current:'Already on the latest version.',
+      disabled:'Automatic release checks are off.',
+      unavailable:'No release check is available for this channel today.',
+      checking:'A release check is in progress.',
+    })[notice.status],false));
+  const checks = new Set(releaseNotes(readChangelog(profile.root)??readChangelog()??[],version,'0.0.0',true).sections
+    .flatMap(section=>section.actions.map(action=>action.check)));
+  if (checks.has('operator-skill')) rows.push({...operatorSkillRow(system,profile),check:'operator-skill'});
   let watchers:{names:string[];detector:boolean}|undefined;
   try{watchers=inspectWatchQueue(profile.state);}catch{/* Diagnostics leave an unreadable queue untouched. */}
   const names=watchers?.names;
   rows.push(row('Watchers',!!names,names?`${names.length} registration(s)${names.length?' · '+names.join(', '):''}`:'Watcher queue unavailable.',false));
-  const detector=match&&watchers?.detector===true;
+  if (checks.has('watcher-registration'))
+    rows.push({...row('Watcher registration',!!names?.length,names?.length ? 'Done. A watcher is registered.' :
+      names ? 'Not done. Use crucible watch register if you want wake-ups.' : 'The watcher queue could not be checked.',false),
+      check:'watcher-registration'});
+  const detector=serving&&watchers?.detector===true;
   rows.push({...row('Watcher detector',detector,detector?'Running in the dashboard.' :
-    match?'Offline for this state. No recent detector heartbeat.':'Offline for this state. Watcher events are not being detected.',
+    serving?'Offline for this state. No recent detector heartbeat.':'Offline for this state. Watcher events are not being detected.',
     false), warning: true});
-  const link = commandLinksMatch(system, profile, linked);
   rows.push(row('Both command links', link, link ? profile.prefix : 'Link this installation with setup. For separate installations use the printed full command path.'));
   const projectRoot = system.run('git', ['rev-parse', '--show-toplevel']);
-  if (projectRoot.ok && projectRoot.text && repositoryProjectFile(projectRoot.text))
-    rows.push({...row('Project steering documents', true, projectSteeringNotice(projectRoot.text) ?? 'All steering documents are present.'), info: true});
+  if (projectRoot.ok && projectRoot.text && repositoryProjectFile(projectRoot.text)) {
+    const missing = projectSteeringNotice(projectRoot.text);
+    rows.push(checks.has('steering-documents') ?
+      {...row('Project steering documents',!missing,missing?'Not done. '+missing:'Done. All steering documents are present.',false),
+        warning:true,check:'steering-documents'} :
+      {...row('Project steering documents',true,missing??'All steering documents are present.'),info:true});
+  }
   if (opts.deep) {
     for (const [role, binding] of Object.entries(bindings)) {
       const verified = backend.every(item => item.ok) && await system.deep(binding);
@@ -458,12 +591,18 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
         'Verify the model, effort and provider account, then retry doctor --deep.'));
     }
   }
-  return table(system, 'Crucible doctor', rows) ? 0 : 1;
+  return report({
+    dashboard: serving ? {status: 'serving', url, root: health?.root} : {status: 'offline', port: dashboardPort},
+    autostart: autostartChecks[0],
+  });
 }
 
-function namedStates(profile: Installation, system: InstallerSystem, supplied: string[] = []): Promise<string[]> {
-  return system.knownStates(profile).then(found => [...new Map([profile.state, ...found, ...supplied]
-    .map(state => [pathKey(state), canonicalPath(state)])).values()]);
+async function namedStates(profile: Installation, system: InstallerSystem, supplied: string[] = [], forUpdate = false): Promise<string[]> {
+  if (forUpdate) checkReleaseLocations(profile.root, [profile.state, ...supplied]);
+  const found = await system.knownStates(profile, forUpdate);
+  if (forUpdate) checkReleaseLocations(profile.root, found);
+  const states = [profile.state, ...found, ...supplied];
+  return [...new Map(states.map(state => [pathKey(state), canonicalPath(state)])).values()];
 }
 
 async function refuseActive(system: InstallerSystem, profile: Installation, states: string[]) {
@@ -474,57 +613,140 @@ async function refuseActive(system: InstallerSystem, profile: Installation, stat
 
 function checkBackupSpace(system: InstallerSystem, states: string[]): string[] {
   const sources: string[] = [];
-  const volumes = new Map<bigint, {state: string; bytes: bigint}>();
+  const volumes = new Map<bigint, {directory: string; bytes: bigint}>();
   for (const state of states) {
-    const source = join(state, 'factory.sqlite');
-    const info = statSync(source, {bigint: true, throwIfNoEntry: false});
-    if (!info) continue;
-    if (!info.isFile()) throw Error(`The SQLite database at ${source} is unavailable for backup.`);
-    const {dev} = statSync(state, {bigint: true});
-    const volume = volumes.get(dev) ?? {state, bytes: 0n};
-    volume.bytes += info.size + (statSync(source + '-wal', {bigint: true, throwIfNoEntry: false})?.size ?? 0n);
-    volumes.set(dev, volume);
-    sources.push(source);
+    const backups = releaseBackupDirectory(state);
+    const target = statSync(backups, {bigint: true, throwIfNoEntry: false});
+    if (target && !target.isDirectory()) throw Error(`The database backups folder at ${backups} must be a directory.`);
+    for (const source of releaseDatabasePaths(state)) {
+      const info = statSync(source, {bigint: true, throwIfNoEntry: false});
+      if (!info) continue;
+      if (!info.isFile()) throw Error(`The SQLite database at ${source} is unavailable for backup.`);
+      const device = target?.dev ?? statSync(state, {bigint: true}).dev;
+      const volume = volumes.get(device) ?? {directory:target ? backups : state, bytes: 0n};
+      volume.bytes += info.size + (statSync(source + '-wal', {bigint: true, throwIfNoEntry: false})?.size ?? 0n);
+      volumes.set(device, volume);
+      sources.push(source);
+    }
   }
-  for (const {state, bytes} of volumes.values()) {
-    const available = system.freeDisk(state);
+  for (const {directory, bytes} of volumes.values()) {
+    const available = system.freeDisk(directory);
     if (available < bytes)
-      throw Error(`Insufficient free disk space for SQLite backups on the volume for ${state} (${bytes} bytes needed, ${available} available).`);
+      throw Error(`Insufficient free disk space for SQLite backups on the volume for ${directory} (${bytes} bytes needed, ${available} available).`);
   }
   return sources;
 }
 
+async function refreshUpdatedInstallation(system: InstallerSystem, profile: Installation, states: string[], repairLink: boolean, channel?: ReleaseChannel) {
+  if (repairLink) repairMovedCommandLink(system, profile);
+  const installed = readInstallation(profile.root, {acceptMoved: true});
+  if (!installed) return;
+  const health = await system.health(installed.answers.Q9.port);
+  const refreshed = {...installed, channel: channel ?? installed.channel,
+    dashboardInstance: matchesDashboard(health, installed) ? health?.instance : undefined};
+  saveProfile(refreshed);
+  registerInstallation(system.env.LOCALAPPDATA!, refreshed.root);
+  if (refreshed.answers.Q15 !== false && (refreshed.answers.Q15 || refreshed.dashboardTask))
+    for (const state of autostartStates(refreshed, states)) {
+      const {result} = configureDashboardTask(system, refreshed, true, true, state);
+      if (result.changed) system.print(`Updated dashboard autostart task ${result.name}.`);
+    }
+}
+
 async function update(system: InstallerSystem, profile: Installation, opts: Options): Promise<number> {
-  if (!checkoutPresent(profile.root) && !readInstallation(profile.root))
+  const managed = existsSync(installationFile(profile.root));
+  if (!managed && !checkoutPresent(profile.root))
     throw Error('Select the existing Crucible checkout with CRUCIBLE_INSTALL_ROOT, or choose setup --separate.');
-  const states = await namedStates(profile, system, [stateOverride(system.env) ?? profile.state, ...(opts.state ?? [])]);
-  if (opts['list-states']) { for (const state of states) system.print(state); return 0; }
-  await refuseActive(system, profile, states);
-  const selected = opts.release ?? INSTALL_BRANCH;
-  if (!/^[a-z\d][a-z\d/._-]*$/i.test(selected) || selected.includes('..'))
-    throw Error('Choose a published release tag, branch or commit ID.');
-  checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT));
-  await system.checkUpgradeDashboard(profile);
-  checkBackupSpace(system, states);
-  const ref = /^v\d+\.\d+\.\d+$/.test(selected) ? 'refs/tags/'+selected : selected;
-  const before = command(system, 'git', ['rev-parse', 'HEAD'], 'Run update against the installed Git checkout.', profile.root);
-  const previousVersion = readPackageVersion(profile.root);
-  command(system, 'git', ['fetch', '--no-tags', releaseRepository, ref],
-    'Could not fetch the selected release. Check its name and access to the public repository.', profile.root,
-    {GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never'});
-  const next = command(system, 'git', ['rev-parse', '--verify', 'FETCH_HEAD^{commit}'],
-    'Git did not resolve the fetched release. Retry with a published tag, branch or commit ID.', profile.root);
-  const previousRelease=activeRelease(profile.state,profile.state);
-  if (next === before && previousRelease?.commit === next) {
-    system.print(`Already running ${formatVersion(previousRelease.version??previousVersion,next,previousRelease.activatedAt)}.`);
+  const installationStates = (forUpdate = false) => namedStates(profile, system,
+    [stateOverride(system.env) ?? profile.state, ...(opts.state ?? [])], forUpdate);
+  const output = system.print;
+  const report = (data: object, text: string) => output(opts.json ? JSON.stringify(data, null, 2) : text);
+  if (opts['list-states']) {
+    const states = await installationStates();
+    report({states}, states.join('\n'));
     return 0;
   }
+  const states = opts.check ? [] : await installationStates(true);
+  const installedHead = () => command(system,'git',['rev-parse','HEAD'],'Run update against the installed Git checkout.',profile.root);
+  const before = opts.check ? undefined : installedHead();
+  const previousRelease = activeRelease(profile.state, profile.state);
+  const previousVersion = previousRelease?.version ?? readPackageVersion(profile.root);
+  const previousChannel = previousRelease?.channel ?? profile.channel ?? 'stable';
+  const channel = opts.channel ?? previousChannel;
+  const selected = releaseVersion(opts.release ?? await system.latestRelease(channel));
+  if (!selected) throw Error(`The public ${channel} release has an invalid version tag.`);
+  if (selected.channel !== channel)
+    throw Error(`${selected.tag} is a ${selected.channel} release. Use --channel ${selected.channel} to switch channels.`);
+  const {version, tag} = selected;
+  const transition = (previousVersion ?? 'Unknown version')+' -> '+version;
+  const ref = 'refs/tags/'+tag;
+  const gitEnv = {GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never'};
+  let published: string|undefined;
+  const publishedCommit = () => {
+    if (published) return published;
+    const tags = command(system, 'git', ['ls-remote', '--exit-code', releaseRepository, ref, ref+'^{}'],
+      `Could not find published tag ${tag}. Check its name and access to the public repository.`, profile.root, gitEnv);
+    const objects = new Map(tags.split(/\r?\n/).map(line => {
+      const [id, name] = line.split('\t');
+      return [name, id];
+    }));
+    const commit = objects.get(ref+'^{}') ?? objects.get(ref);
+    if (!commit || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(commit)) throw Error(`The public tag ${tag} has no commit.`);
+    return published = commit;
+  };
+  const current = previousVersion === version && previousChannel === channel &&
+    (before??installedHead())===publishedCommit();
+  const plan = {status:current?'current':'available',currentVersion:previousVersion??null,currentChannel:previousChannel,version,channel,tag};
+  const currentMessage = opts.release ? `Crucible is already on ${version} (${channel}).` :
+    `Crucible is already on the latest version for ${channel} (${version}).`;
+  if (opts.check) {
+    if (opts.release) publishedCommit();
+    report(plan, current ? currentMessage : `${transition} (${channel})`);
+    return 0;
+  }
+  if (managed) verifyLocations(profile);
+  const movedTask = profile.dashboardTask && !samePath(profile.dashboardTask.action.directory, profile.root);
+  const currentInPlace = current && !opts.release && !movedTask;
+  if (currentInPlace && (previousRelease?.commit !== before || !commandLinksMatch(system, profile))) {
+    report(plan, currentMessage);
+    return 0;
+  }
+  let repairLink = false;
+  if (!currentInPlace) {
+    await refuseActive(system, profile, states);
+    repairLink = !!checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT));
+  }
+  if (current && previousRelease?.commit === before) {
+    if (opts.json) system.print = system.progress;
+    await refreshUpdatedInstallation(system, profile, states, repairLink, channel);
+    const running = `Already running ${formatVersion(version,before,previousRelease?.activatedAt)} (${channel}).`;
+    report(plan, opts.release ? running : `${currentMessage}\n${running}`);
+    return 0;
+  }
+  await system.checkUpgradeDashboard(profile);
+  checkReleaseLocations(profile.root, states);
+  checkBackupSpace(system, states);
+  if (!before) throw Error('Could not read the installed commit.');
+  const expected = publishedCommit();
+  if (opts.json) system.print = system.progress;
+  system.print(transition);
+  command(system, 'git', ['fetch', '--no-tags', releaseRepository, ref],
+    'Could not fetch the selected release. Check its name and access to the public repository.', profile.root, gitEnv);
+  const next = command(system, 'git', ['rev-parse', '--verify', 'FETCH_HEAD^{commit}'],
+    'Git did not resolve the fetched release. Retry with a published tag.', profile.root);
+  if (next !== expected) throw Error(`The fetched commit changed while resolving ${tag}. Retry update.`);
   const backups: string[] = [];
+  let databaseBackup: ReleaseBackup|undefined;
+  let recorded = false;
   try {
-    await system.activate(profile, next, states, async () => {
+    recorded = await system.activate(profile, next, states, async () => {
+      checkReleaseLocations(profile.root, states);
       const stamp = backupStamp();
-      for (const source of checkBackupSpace(system, states)) {
-        const destination = join(dirname(source), `factory-before-${stamp}.sqlite`);
+      const sources = checkBackupSpace(system, states);
+      for (const state of states) moveLegacyReleaseBackups(state);
+      for (const source of sources) {
+        const destination = releaseBackupPath(source, stamp);
+        mkdirSync(dirname(destination), {recursive: true});
         const database = new DatabaseSync(source, {readOnly: true});
         try {
           writeFileSync(destination, '', {flag: 'wx'});
@@ -533,7 +755,17 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
         } finally { database.close(); }
         system.print(`Database backup ${destination}`);
       }
-    });
+      const present = new Set(sources.map(pathKey));
+      databaseBackup = {from: before, stamp, files: states.flatMap(releaseDatabasePaths).map(file => {
+        const path = pathKey(file);
+        return {path, present: present.has(path)};
+      })};
+      return databaseBackup;
+    }, {expectedHead:before, previousChannel, previousVersion, channel, version,
+      confirmRestore: async prompt => {
+        try { return confirm(await system.ask(prompt)); }
+        catch (error) { throw Error(prompt + '\nOpen an interactive terminal to confirm the restore.', {cause: error}); }
+      }}) === true;
   } catch (error) {
     if (backups.length && activationNeedsRecovery(error))
       throw Error(`${(error as Error).message}\nDatabase backups retained for recovery:\n${backups.join('\n')}`, {cause: error});
@@ -545,18 +777,18 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
       throw Error(`${(error as Error).message}\nCould not remove database backups:\n${remaining.join('\n')}`, {cause: error});
     throw error;
   }
-  const version=readPackageVersion(profile.root);
-  const release=recordInstalledRelease(profile.state,{version,commit:next,now:()=>new Date(),print:system.print,changes:prior=>{
+  const release=recorded ? activeRelease(profile.state,profile.state) : recordInstalledRelease(profile.state,
+    {version,channel,updatedFrom:previousVersion,commit:next,databases:releaseDatabaseManifest(states),databaseBackup,
+      now:()=>new Date(),print:system.print,changes:prior=>{
     const log=system.run('git',['log','-10','--format=%s',(prior?.commit??before)+'..'+next],profile.root);
     return log.ok?log.text.split(/\r?\n/).filter(Boolean):[];
   }});
-  const installed = readInstallation(profile.root);
-  if (installed) {
-    const health = await system.health(installed.answers.Q9.port);
-    saveProfile({...installed, dashboardInstance: matchesDashboard(health, installed) ? health?.instance : undefined});
-  }
+  await refreshUpdatedInstallation(system, profile, states, repairLink, release?.commit===next ? channel : undefined);
   const changes = system.run('git', ['diff', '--stat', before, next, '--'], profile.root);
-  system.print(`Release ${previousRelease?.version??previousVersion??before.slice(0,7)} → ${formatVersion(version,next,release?.activatedAt)}${changes.ok && changes.text ? '\n' + changes.text : ''}`);
+  const whatsNew = releaseNotes(readChangelog(profile.root)??[],version,previousVersion);
+  report({...plan,status:'updated',commit:next,backups,whatsNew},
+    `Installed ${formatVersion(version,next,release?.activatedAt)} (${channel}).${changes.ok && changes.text ? '\n' + changes.text : ''}`+
+    '\n\n'+formatWhatsNew(whatsNew));
   return 0;
 }
 
@@ -575,12 +807,25 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
     throw Error(`The worker for ${profile.state} is still running. Close its Herdr worker terminal after draining goals, then retry.`);
   const hasState = existsSync(profile.state);
   const dropState = !stopOnly && hasState && confirm(await system.ask(`Delete the history and local state at ${profile.state}? [no]`));
+  for (const state of autostartStates(profile)) {
+    if (!profile.answers.Q15 && !installationStateTask(profile, state)) {
+      if (existsSync(installationFile(profile.root))) {
+        const observed = inspectAutostart(system, profile, false, state);
+        if (observed.status === 'unrecorded') system.print(unrecordedTaskNotice(observed.name));
+      }
+      continue;
+    }
+    const {result} = configureDashboardTask(system, profile, false, true, state);
+    if (result.changed) system.print(`Removed dashboard autostart task ${result.name}.`);
+  }
   // Temporal only reports pollers for named queues or workers that opt in to heartbeats.
   // Empty visibility and worker results therefore cannot establish exclusive use.
   system.print(profile.temporalStarted
     ? 'Temporal kept running. The server cannot verify all task-queue pollers, so exclusive use cannot be established.'
     : 'Temporal kept running. This installation has no record of starting the server.');
-  if (profile.dashboardInstance) await system.stopDashboard(profile);
+  if (profile.dashboardInstance || profile.dashboardTask ||
+      existsSync(dashboardRecordFile(dashboardCredentials(profile.state, system.env.LOCALAPPDATA))))
+    await system.stopDashboard(profile);
   if (!stopOnly) await system.unlink(profile);
   if (dropState) {
     let marked = false;
@@ -635,7 +880,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
           return 1;
         }
       }
-      if (dry) { system.print('Would check for in-flight goals, fetch the release, back up SQLite and activate the existing installation.'); return 0; }
+      if (dry) { system.print('Would check for in-flight goals, fetch the release, back up SQLite, activate the installation and refresh its recorded dashboard task.'); return 0; }
       return update(system, profileFor(system, !explicitRoot && linked.root ? {...paths, root: linked.root} : paths), {...opts, command: 'update'});
     }
     if (choice !== 'separate') {
@@ -668,7 +913,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   });
   const answers: InstallAnswers = {...collected, Q4: collected.Q4 ?? placeholder.answers.Q4,
     Q6: collected.Q6 ?? placeholder.answers.Q6};
-  let profile: Installation = {...paths, version: 1, ...previous, root: canonicalPath(answers.Q1), state: canonicalPath(answers.Q2), answers};
+  let profile: Installation = {...paths, version: 1, channel:'stable', ...previous, root: canonicalPath(answers.Q1), state: canonicalPath(answers.Q2), answers};
   if (separate) {
     if (inside(paths.state, profile.state) || inside(profile.state, paths.state) || samePath(paths.root, profile.root) ||
         (linked.root && samePath(linked.root, profile.root)) || DEFAULT_PORTS.includes(answers.Q9.port) ||
@@ -721,6 +966,9 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       system.print('Would save a local database credential if needed, start the owned Temporal Compose project and wait for health.');
     if (answers.Q3.mode === 'existing') system.print(`Would use Temporal at ${answers.Q3.address} in namespace ${answers.Q3.namespace}.`);
     if (!matchesDashboard(health, profile)) system.print(`Would start the dashboard at http://127.0.0.1:${answers.Q9.port}/.`);
+    system.print(answers.Q15
+      ? 'Would register a per-user dashboard task at logon and system start where permitted, with a check every 5 minutes.'
+      : previous?.dashboardTask ? 'Would remove the dashboard autostart task.' : 'Dashboard autostart disabled.');
     if (answers.Q9.open) system.print('Would open the dashboard in the browser.');
     if (answers.Q13) system.print(`Would initialize ${answers.Q13} with detected checks.`);
     if (answers.Q14) system.print('Would copy the operator skill to Claude Code.');
@@ -777,9 +1025,15 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     profile.dashboardInstance = (await system.startDashboard(profile)).instance;
     saveProfile(profile);
   }
+  for (const state of autostartStates(profile)) {
+    try {
+      if (answers.Q15 || installationStateTask(profile, state))
+        profile = configureDashboardTask(system, profile, !!answers.Q15, true, state).profile;
+    } catch (error) { system.print((error as Error).message); }
+  }
   const version=readPackageVersion(profile.root);
   const release=recordInstalledRelease(profile.state,{version,commit:releaseCommit,now:()=>new Date(),
-    print:system.print,changes:()=>[]});
+    databases:releaseDatabaseManifest([profile.state,...knownInstallationStates(profile.root)]),print:system.print,changes:()=>[]});
   const checked = await doctor(system, profile);
   if (checked) return checked;
   if (answers.Q13) {
@@ -816,6 +1070,8 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
   if (system.platform !== 'win32') { system.print(WINDOWS_ONLY); return 1; }
   let input: ReturnType<typeof createInterface> | undefined;
   let lines: AsyncIterator<string> | undefined;
+  const output = system.print;
+  let json = false;
   if (!overrides.ask && process.stdin.isTTY) system.ask = async prompt => {
     input ??= createInterface({input: process.stdin, crlfDelay: Infinity});
     lines ??= input[Symbol.asyncIterator]();
@@ -827,19 +1083,22 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
   try {
     const opts = options(args);
     if (opts.help) { system.print(help); return 0; }
+    json = !!opts.json;
     const paths = destination(system, opts);
     if (opts.command === 'setup') return await setup(system, paths, opts);
-    const profile = profileFor(system, paths);
+    const profile = profileFor(system, paths, opts.command === 'update');
     if (opts.command === 'doctor') return await doctor(system, profile, opts);
-    if (!checkoutPresent(profile.root) && !readInstallation(profile.root)) throw Error('Choose the installation checkout with CRUCIBLE_INSTALL_ROOT.');
+    if (opts.command === 'uninstall' && !checkoutPresent(profile.root) && !readInstallation(profile.root))
+      throw Error('Choose the installation checkout with CRUCIBLE_INSTALL_ROOT.');
     return await (opts.command === 'update' ? update(system, profile, opts) : uninstall(system, profile, opts));
   } catch (error) {
     const message = (error as Error).message;
     // Filesystem errors can include contents in diagnostics from other tools. Report the operation and its fix.
     const code = (error as NodeJS.ErrnoException).code;
-    if (code && ['EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'ENOSPC', 'EBUSY'].includes(code))
-      system.print(`Could not access a required file (${code}). Check the selected paths, permissions and free space, then retry.`);
-    else system.print(code?.startsWith('ERR_PARSE_ARGS_') ? message + '\n' + help : message);
+    const detail = code && ['EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'ENOSPC', 'EBUSY'].includes(code)
+      ? `Could not access a required file (${code}). Check the selected paths, permissions and free space, then retry.`
+      : code?.startsWith('ERR_PARSE_ARGS_') ? message + '\n' + help : message;
+    output(json ? JSON.stringify({ok:false, status:'error', error:detail}) : detail);
     return 1;
   } finally { input?.close(); }
 }

@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -16,7 +18,7 @@ import {specificFinding} from '../outcome-reason.ts';
 
 // A Blocked receipt names its own cause, and an outcome waiting on it names that prerequisite and its cause,
 // so the ticket, status --intake and the dashboard show the finding instead of a generic aggregate sentence.
-for(const ownerRoute of [false,true])test(`blocked receipts preserve the real finding ${ownerRoute?'after the owner response deadline':'without an owner route'}`,{timeout:120_000},async t=>{
+for(const ownerRoute of [false,true])test(`blocked receipts preserve the real finding ${ownerRoute?'after the owner response deadline':'without an owner route'}`,{skip: herdrCoreSkip, timeout:120_000},async t=>{
   assert.equal(specificFinding(["Stopped after 2 repair rounds; the Verifier's last findings follow.",'Required check npm test did not pass']),
     'Required check npm test did not pass (Stopped after 2 repair rounds)');
   assert.equal(specificFinding(['Only finding']),'Only finding');

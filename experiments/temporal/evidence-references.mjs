@@ -106,8 +106,9 @@ export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoo
       ...(verification.status === 'unavailable' && verification.failureCode === TEMPORAL_ISSUE_SOURCE_UNAVAILABLE
         ? { failureCode: verification.failureCode } : {}),
     } } : {}),
-    ...(aggregate?.pass === false && aggregate.failureCode === TEMPORAL_ISSUE_SOURCE_UNAVAILABLE
-      ? { aggregate: { pass: false, failureCode: aggregate.failureCode, artifact: readArtifact(aggregate.directory) } } : {}),
+    ...(aggregate?.failureCode === TEMPORAL_ISSUE_SOURCE_UNAVAILABLE
+      ? { aggregate: { ...(aggregate.status==='unavailable'?{status:aggregate.status}:{pass:false}),
+        failureCode: aggregate.failureCode, artifact: readArtifact(aggregate.directory) } } : {}),
     checks: selected.map(check => ({
       stage: check.stage, invocation: check.invocation, candidate: check.candidate, base: check.base, exitCode: check.exitCode,
       ...(check.reusedFrom?{reusedFrom:check.reusedFrom}:{}),...(check.policyHash?{policyHash:check.policyHash}:{}),

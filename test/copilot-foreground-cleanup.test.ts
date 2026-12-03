@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync,existsSync,readFileSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
@@ -10,7 +12,7 @@ import {cleanupCopilotForeground} from './live/copilot-foreground-cleanup.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {processIdentity} from '../src/process-identity.ts';
 
-test('a failing foreground handover still closes its actual owned tree and pane after late owner publication',async t=>{
+test('a failing foreground handover still closes its actual owned tree and pane after late owner publication',{skip: herdrCoreSkip},async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-foreground-cleanup-')),execute=promisify(execFile);
  const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs/herdr-core/hc.exe');
  const hc=async(...args:string[])=>JSON.parse((await execute(core,args,{windowsHide:true,timeout:15000})).stdout);

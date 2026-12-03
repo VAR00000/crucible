@@ -58,7 +58,13 @@ function readOptional(path) {
   }
 }
 
-export function createPublicScan(root, info = console.log, exclusions = []) {
+export function createPublicScan(root, info = console.log, exclusions = [], readEntry = path => {
+  const file = join(root,path), stat = lstatSync(file,{throwIfNoEntry:false});
+  if (!stat) return;
+  if (stat.isSymbolicLink()) return {link:true,bytes:readlinkSync(file,{encoding:'buffer'})};
+  if (!stat.isFile()) throw Error(path+':1: unsupported file type');
+  return {bytes:readFileSync(file)};
+}) {
   const denylistPath = process.env.CRUCIBLE_PUBLIC_DENYLIST ?? join(homedir(), '.crucible', 'public-denylist.txt');
   const denylist = readOptional(resolve(denylistPath));
   if (denylist === undefined) info('Private deny-list was not found. Running generic rules only.');
@@ -67,10 +73,9 @@ export function createPublicScan(root, info = console.log, exclusions = []) {
     id: 'private-denylist', pattern: new RegExp(entries.map(escapeRegex).join('|'), 'gi'),
   }] : rules;
   const exceptions = new Map();
-  const allowlistPath = join(root, 'public-scan-allowlist.json');
-  const allowlistStat = lstatSync(allowlistPath, {throwIfNoEntry: false});
-  if (allowlistStat && !allowlistStat.isFile()) throw Error('The public scan allow-list must be a regular file.');
-  for (const {path, pattern, reason} of JSON.parse(readOptional(allowlistPath) ?? '[]')) {
+  const allowlist = readEntry('public-scan-allowlist.json');
+  if (allowlist?.link) throw Error('The public scan allow-list must be a regular file.');
+  for (const {path, pattern, reason} of JSON.parse(allowlist?.bytes.toString('utf8') ?? '[]')) {
     if (typeof path !== 'string' || !path || typeof pattern !== 'string' || !pattern
         || typeof reason !== 'string' || !reason.trim()) throw Error('Invalid public scan exception');
     const patterns = exceptions.get(path) ?? [];
@@ -127,12 +132,10 @@ export function createPublicScan(root, info = console.log, exclusions = []) {
 
   function scanFile(path) {
     const hits = scanText(path, path, 'filename');
-    const absolute = join(root, path);
-    const stat = lstatSync(absolute, {throwIfNoEntry: false});
-    if (!stat) return hits;
-    if (stat.isSymbolicLink()) return [...hits, ...scanText(path, readlinkSync(absolute), 'link target')];
-    if (!stat.isFile()) throw Error(path + ':1: unsupported file type');
-    const bytes = readFileSync(absolute);
+    const entry = readEntry(path);
+    if (!entry) return hits;
+    const {link,bytes} = entry;
+    if (link) return [...hits, ...scanText(path, bytes.toString('utf8'), 'link target')];
     hits.push(...scanBytes(path, bytes, ''));
     const compressed = /\.gz$/i.test(path) || (bytes[0] === 0x1f && bytes[1] === 0x8b);
     let content = bytes;

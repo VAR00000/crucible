@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +13,7 @@ import { processIdentity } from '../src/process-identity.ts';
 import { readWorkerJobScope } from '../src/windows-job.ts';
 
 const execute = promisify(execFile);
-test('a replacement observer reattaches the same live writer after an isolated Core crash', async (t) => {
+test('a replacement observer reattaches the same live writer after an isolated Core crash', {skip: herdrCoreSkip}, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-core-crash-'));
   const environment = { ...process.env, HC_SESSION: `factory-test-${crypto.randomUUID()}`,
     XDG_STATE_HOME: join(directory, 'state'), XDG_CONFIG_HOME: join(directory, 'config'), HC_SETTLE_MS: '0' };

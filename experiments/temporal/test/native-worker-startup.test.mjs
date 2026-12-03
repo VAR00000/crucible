@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {dockerCiSkip, herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,7 +11,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { Client, Connection } from '@temporalio/client';
+import { Client } from '@temporalio/client';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../../../src/store.ts';
 import { GitDelivery } from '../../../src/git.ts';
 import { HerdrAdapter } from '../../../src/herdr.ts';
@@ -20,7 +22,7 @@ import { processConsoleTurn } from '../console-turn.mjs';
 import { reconcileIntakeTurn } from '../intake-turn-client.ts';
 import { factoryTaskQueue } from '../worker-queue.mjs';
 import { workerReady } from '../worker-readiness.ts';
-import { service } from './service.mjs';
+import { connectFixture, service } from './service.mjs';
 
 const execute = promisify(execFile);
 
@@ -34,7 +36,7 @@ async function until(predicate, description) {
   assert.fail(description);
 }
 
-test('CLI recovery starts, reuses and replaces the owned native Temporal worker', { skip: process.platform !== 'win32' }, async () => {
+test('CLI recovery starts, reuses and replaces the owned native Temporal worker', { skip: herdrCoreSkip || process.platform !== 'win32' }, async () => {
   const core = process.env.HERDR_CORE_PATH;
   assert.ok(core, 'Native recovery needs the verified Herdr Core executable');
   const root = mkdtempSync(join(tmpdir(), 'hf-temporal-startup-'));
@@ -194,7 +196,7 @@ test('CLI recovery starts, reuses and replaces the owned native Temporal worker'
 });
 
 test('native console cold-start provisions Compose and reuses the ready Worker', {
-  skip: process.platform !== 'win32' ? 'needs native Windows' : process.env.HERDR_TEMPORAL_NATIVE_COMPOSE_STARTUP !== '1' && 'opt-in: needs a dedicated empty Docker engine (DOCKER_HOST) and HERDR_TEMPORAL_NATIVE_COMPOSE_STARTUP=1',
+  skip: herdrCoreSkip || dockerCiSkip || (process.platform !== 'win32' ? 'needs native Windows' : process.env.HERDR_TEMPORAL_NATIVE_COMPOSE_STARTUP !== '1' && 'opt-in: needs a dedicated empty Docker engine (DOCKER_HOST) and HERDR_TEMPORAL_NATIVE_COMPOSE_STARTUP=1'),
   timeout: 240_000,
 }, async t => {
   const core = process.env.HERDR_CORE_PATH;
@@ -249,7 +251,7 @@ test('native console cold-start provisions Compose and reuses the ready Worker',
     assert.equal(processIdentity(owner.pid), owner.identity);
     assert.equal(first.address, owner.temporal.address);
     assert.equal(first.taskQueue, factoryTaskQueue(store.temporalRouteForRepository(repo).state));
-    const connection = await Connection.connect({ address: first.address, connectTimeout: 5_000 });
+    const connection = await connectFixture(first.address);
     try { assert.equal(await workerReady(connection, owner.temporal), true); }
     finally { await connection.close(); }
 

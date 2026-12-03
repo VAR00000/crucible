@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
@@ -16,6 +18,7 @@ import {FactoryStore} from '../src/store.ts';
 import {assertRunnerNativeEnvironment} from '../src/chat.ts';
 
 const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+const coreSkip=herdrCoreSkip||(process.platform!=='win32'?'Requires native Windows':!existsSync(core)&&`Herdr Core CLI is missing at ${core}`);
 
 const wait=async(done:()=>boolean)=>{const end=Date.now()+10000;while(!done()&&Date.now()<end)await delay(20);assert.ok(done());};
 async function ownerFixture(){
@@ -85,7 +88,7 @@ test('invalid or stale check ownership denies ordinary and Codex payloads before
 });
 
 test('stopping a check also contains its Core-created worker and preserves an unrelated worker',
- {skip:process.platform!=='win32'||!existsSync(core)},async()=>{
+ {skip:coreSkip},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-check-core-')),workspace=join(root,'repo');mkdirSync(workspace);
  const marker=join(root,'worker.json'),payload=join(root,'payload.mjs');
  writeFileSync(payload,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/herdr.ts',import.meta.url).href)};
@@ -123,7 +126,7 @@ test('stopping a check also contains its Core-created worker and preserves an un
 });
 
 test('an abruptly exited live fixture controller stops its Core worker without stopping an unrelated worker',
- {skip:process.platform!=='win32'||!existsSync(core)},async()=>{
+ {skip:coreSkip},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-fixture-controller-')),workspace=join(root,'repo');mkdirSync(workspace);
  const marker=join(root,'controller-worker.json'),script=join(root,'fixture-controller.mjs'),control={id:'lifecycle-test',mode:'codex'};
  writeFileSync(join(root,'control.json'),JSON.stringify(control,null,2));
@@ -184,7 +187,7 @@ test('malformed or stale fixture control is rejected before claiming a controlle
 });
 
 test('normal fixture controller completion leaves no Core worker or watcher behind',
- {skip:process.platform!=='win32'||!existsSync(core)},async()=>{
+ {skip:coreSkip},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-fixture-controller-complete-')),workspace=join(root,'repo');mkdirSync(workspace);
  const control={id:'normal-completion-test'},script=join(root,'fixture-controller.mjs'),done=join(root,'done.json');
  writeFileSync(join(root,'control.json'),JSON.stringify(control,null,2));

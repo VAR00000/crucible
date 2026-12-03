@@ -39,6 +39,7 @@ export function pendingRequestDirectory(state:string,intake:string,invocation:st
 
 /** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
 export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
+  releaseId?:string;
   /** The goal outcome a Re-check addresses. */
   outcome?:string;
   /** The worker request an approve or decline answers. */
@@ -113,6 +114,11 @@ function message(state:string,text:string):string {
 /** `active` gives a run's live invocation directories as the dashboard last read them from Temporal. */
 export async function performAction(state:string,request:ActionRequest,options:{active?:(runId:string)=>string[]|undefined;
   busy?:(project:string)=>string|undefined;launch?:(args:string[])=>Promise<unknown>;onError?:(error:unknown)=>void}={}):Promise<ActionResult> {
+  if (request.kind==='dismiss-whats-new') {
+    const {dismissWhatsNew} = await import('./dashboard-release.ts');
+    return dismissWhatsNew(state,request.releaseId) ?
+      {ok:true,message:'Release notes dismissed.'} : {ok:false,message:'The release changed. Open the latest release notes.'};
+  }
   const launch = options.launch ?? (args=>runCli(state,args));
   const text = typeof request.text==='string' ? request.text.trim() : '';
   if (request.kind==='archive' || request.kind==='unarchive') {
@@ -201,11 +207,13 @@ export async function performAction(state:string,request:ActionRequest,options:{
       }
       case 'recheck': {
         if (!admitted) return {ok:false,message:'This goal is not running.'};
-        if (typeof request.outcome!=='string' || !request.outcome) return {ok:false,message:'No ticket was named.'};
+        if (request.outcome!==undefined && (typeof request.outcome!=='string' || !request.outcome)) return {ok:false,message:'Invalid ticket key.'};
+        if ((!request.outcome||request.hold!==undefined) && (typeof request.hold!=='string' || !request.hold))
+          return {ok:false,message:'Refresh the dashboard to Re-check the current final review hold.'};
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
         const status = await import('./temporal-assignment-status.ts');
-        const result=await status.requestTemporalRecheck(store,intake.id,address,request.outcome);
-        return result.status==='recheck-requested'?{ok:true,message:'Re-check requested. The checks run again on the same candidate.'}
+        const result=await status.requestTemporalRecheck(store,intake.id,address,request.outcome,request.hold);
+        return result.status==='recheck-requested'?{ok:true,message:'Re-check requested on the same candidate.'}
           :{ok:false,message:result.reason};
       }
       case 'amend': case 'revoke': {

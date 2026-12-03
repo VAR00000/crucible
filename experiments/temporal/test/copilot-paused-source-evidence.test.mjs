@@ -1,3 +1,4 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { testModel } from '../../../test/live/model-policy.ts';

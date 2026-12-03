@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {connectCodex,DEFER_CODEX_SERVER_REQUEST} from '../src/codex-connection.ts';
