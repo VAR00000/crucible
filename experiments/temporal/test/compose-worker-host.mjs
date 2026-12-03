@@ -11,6 +11,7 @@ import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../../../src/store.ts';
 import { factoryTaskQueue } from '../worker-queue.mjs';
 import { ensureTemporalWorker } from '../worker-startup.mjs';
 import { runTemporalWorker } from '../worker-host.mjs';
+import { connectFixture } from './service.mjs';
 
 test('the host worker announces actual polling and shuts down on request', async t => {
   const address = process.env.HERDR_TEMPORAL_ADDRESS;
@@ -37,8 +38,8 @@ test('the host worker announces actual polling and shuts down on request', async
   const binding = { address, namespace: 'default', taskQueue: factoryTaskQueue(initialRoute.state), identity: 'host-' + randomUUID() };
   const controller = new AbortController();
   const ready = Promise.withResolvers();
+  const connection = await connectFixture(address);
   const running = runTemporalWorker({ ...binding, signal: controller.signal, onReady: ready.resolve });
-  let connection;
   try {
     const startup = await Promise.race([ready.promise, running]);
     assert.deepEqual(startup, binding);
@@ -74,7 +75,6 @@ test('the host worker announces actual polling and shuts down on request', async
     await assert.rejects(ensureTemporalWorker(unacknowledged, state, 'fixture'), /endpoint differs from the unacknowledged assignment/);
     const legacy = { ...store, runnerOwner: () => ({ ...owner, temporal: undefined }) };
     await assert.rejects(ensureTemporalWorker(legacy, state, 'fixture'), /legacy Runner still owns/);
-    connection = await Connection.connect({ address, connectTimeout: 5_000 });
     const client = new Client({ connection, namespace: binding.namespace });
     const id = 'paused-worker-host';
     const invocation = { id, directory: id, cwd: '.', executable: 'must-not-launch', args: [] };
@@ -113,6 +113,6 @@ test('the host worker announces actual polling and shuts down on request', async
   } finally {
     controller.abort();
     try { await running; }
-    finally { await connection?.close(); }
+    finally { await connection.close(); }
   }
 });

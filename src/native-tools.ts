@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {publicationEvidence} from './publication-evidence.ts';
 import {publicationReadback} from './publication-readback.ts';
 import {GitDelivery} from './git.ts';
+import {finalReviewReport} from './final-review.ts';
 
 import {FactoryStore} from './store.ts';
 import {processIdentity} from './process-identity.ts';
@@ -530,7 +531,7 @@ async function call(name:string,args:any){
       const status=await temporalStatus(intake.id);
       finished=status?.status==='CANCELLED'||(status?.status==='COMPLETED'&&'outcomeReceipts' in status&&
         !!status.outcomeReceipts?.length&&status.outcomeReceipts.every(outcome=>outcome.status!=='Blocked')&&
-        (status.outcomeReceipts.length===1||('aggregate' in status&&status.aggregate?.pass===true)));
+        (status.outcomeReceipts.length===1||('aggregate' in status&&!!status.aggregate&&finalReviewReport(status.aggregate).aggregate!==false)));
     }
     if(!separate&&!finished)
       throw Error('Active assignments need an explicit separate-goal request. If this captured message requests separate work, read factory-context and supply its intake, turn and revision; otherwise answer or amend the existing work.');

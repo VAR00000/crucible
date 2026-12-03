@@ -1,4 +1,4 @@
-import {assertTemporalIssueSources,retainIssue} from '../../src/issues.ts';
+import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../../src/issues.ts';
 import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationProgress,readInvocationResult} from '../../src/herdr.ts';
 import {sharedCheckActive} from '../../src/shared-check.ts';
 import {retainedNativeModel} from '../../src/native-worker-model.ts';
@@ -830,6 +830,19 @@ export async function executeInvocation(scheduled){
   beat();
   const heartbeat=globalThis.setInterval(beat,1000);
   try{
+    // This also intercepts intake commands already recorded with a bare gh executable.
+    const issue=context.info.workflowType==='intakeTurnWorkflow'&&githubIssueRequest(scheduled.args);
+    if(issue){
+      const projects=[scheduled.cwd];
+      if(state){
+        const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+        try {projects.push(...store.projects().map(project=>project.repo));}
+        finally {store.close();}
+      }
+      const source=await captureGithubIssue(issue,scheduled.id,scheduled.directory,projects,undefined,context.cancellationSignal);
+      context.cancellationSignal.throwIfAborted();
+      return {state:'completed',directory:source.directory,exitCode:source.status==='read'?0:1};
+    }
     // This identity survives a lost launch or completion acknowledgement.
     const predecessor=invocation.verifierTransportPredecessor;
     const stopped=new Error(verifierStopReason);

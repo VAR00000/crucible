@@ -129,6 +129,8 @@ export const ownerCookie=(state:string,port:number)=>'hf_owner_'+scope(state,por
 // Cookies use host scope. Give the local owner page a different host from ordinary loopback services.
 export const ownerOrigin=(state:string,port:number)=>`http://hf-${scope(state,port)}.localhost:${port}`;
 const BOOTSTRAP_MS=5*60_000;
+// The launcher and dashboard can observe slightly different wall times.
+const BOOTSTRAP_CLOCK_SKEW_MS=1000;
 const sign=(key:string,parts:unknown[])=>createHmac('sha256',Buffer.from(key,'base64url')).update(JSON.stringify(parts)).digest('base64url');
 export function ownerLink(origin:string,key:string,instance:string,now=Date.now()):string{
  const payload=randomBytes(32).toString('base64url')+'.'+(now+BOOTSTRAP_MS);
@@ -198,7 +200,7 @@ export class DashboardSessions {
  exchange(token:string,origin:string,now=Date.now()):{credential:string;proof:string}|undefined{
   const [nonce,expiry,signature,...rest]=token.split(".");
   const expires=Number(expiry);
-  if(!nonce||!VALID_KEY.test(nonce)||!signature||rest.length||!/^\d+$/.test(expiry??"")||expires<=now||expires>now+BOOTSTRAP_MS
+  if(!nonce||!VALID_KEY.test(nonce)||!signature||rest.length||!/^\d+$/.test(expiry??"")||expires<=now||expires>now+BOOTSTRAP_MS+BOOTSTRAP_CLOCK_SKEW_MS
     ||!same(signature,sign(this.key,[this.instance,origin,nonce+"."+expiry])))return;
   for(const [id,end] of this.used)if(end<=now)this.used.delete(id);
   if(this.used.has(nonce))return;

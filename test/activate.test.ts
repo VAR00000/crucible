@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawn,spawnSync,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
@@ -9,7 +10,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
-import {FactoryStore} from '../src/store.ts';
+import {FactoryStore,TEMPORAL_WORKER_PROTOCOL} from '../src/store.ts';
 import {activationInProgress,lockInstallationStartup,lockWorkerStartup,workerInstallation} from '../src/worker-ownership.ts';
 import {canonicalPath} from '../src/path-identity.ts';
 import {factoryTaskQueue} from '../src/worker-queue.ts';
@@ -154,9 +155,11 @@ test('activation smoke tests project config and exercises self-refusal against a
   smokeTest(root);
 });
 
-function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:string,phase:'previous'|'next')=>void){
-  const root = mkdtempSync(join(tmpdir(),'hf-activate-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
+function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:string,phase:'previous'|'next')=>void,name='fixture'){
+  const base = mkdtempSync(join(tmpdir(),'hf-activate-'));
+  const root = join(base,'checkout');
+  mkdirSync(root);
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
   const git = (args:string[]) => spawnSync('git',['-c','core.autocrlf=false',...args],{cwd:root,encoding:'utf8',windowsHide:true});
   const must = (...args:string[]) => {
     const run = git(args);
@@ -164,14 +167,16 @@ function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:s
     return run.stdout.trim();
   };
   const commit = (version:string) => {
-    writeFileSync(join(root,'package.json'),JSON.stringify({name:'fixture',type:'module',version}));
+    writeFileSync(join(root,'package.json'),JSON.stringify({name,type:'module',version}));
     writeFileSync(join(root,'package-lock.json'),version);
     must('add','.');
     must('-c','user.name=Activation Fixture','-c','user.email=activation@example.invalid','commit','-m',version);
     return must('rev-parse','HEAD');
   };
   must('init','-b','main');
-  writeFileSync(join(root,'.gitignore'),'.factory/\nnode_modules/\ndist/\n/active state/\n/idle state/\n');
+  writeFileSync(join(root,'.gitignore'),'.factory/\nnode_modules/\ndist/\n');
+  mkdirSync(join(root,'src'));
+  writeFileSync(join(root,'src','store.ts'),`export const TEMPORAL_WORKER_PROTOCOL=${TEMPORAL_WORKER_PROTOCOL};\n`);
   writeRelease?.(root,'previous');
   const previous = commit('1.0.0');
   must('switch','-c','next');
@@ -182,7 +187,7 @@ function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:s
     mkdirSync(join(root,directory));
     writeFileSync(join(root,directory,'previous'),'working');
   }
-  const active = join(root,'active state'),idle = join(root,'idle state');
+  const active = join(base,'active state'),idle = join(base,'idle state');
   const processes = [
     {pid:20,identity:'20',kind:'worker',state:active},
     {pid:21,identity:'21',kind:'worker',state:idle},
@@ -213,8 +218,244 @@ function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:s
     smoke:()=>{calls.push('smoke');assert.ok(existsSync(join(root,'dist','new')));},
     dashboard:async()=>{calls.push('dashboard');return 'http://127.0.0.1:8240/';},
   };
-  return {root,previous,next,calls,options,active,processes,must};
+  return {root,previous,next,calls,options,active,idle,processes,must};
 }
+
+for (const location of ['default state', 'named state', 'running state', 'legacy state', 'backup directory', 'legacy backup directory']) {
+  test(`activation refuses a ${location} inside the checkout before writing or stopping processes`, async t => {
+    const {activate} = await script();
+    const f = releaseFixture(t);
+    const inside = location === 'legacy state' ? join(f.root,'.factory','state') : join(f.root,'dist','state');
+    mkdirSync(inside,{recursive:true});
+    const database = join(inside,'factory.sqlite');
+    new FactoryStore(database).close();
+    if (location.endsWith('directory')) {
+      mkdirSync(f.active);
+      symlinkSync(inside,join(f.active,location === 'backup directory' ? 'backups' : 'watcher'),'junction');
+    }
+    const previous = readFileSync(database);
+    const scratch = join(f.root,'.factory');
+    const scratchBefore = existsSync(scratch) ? readdirSync(scratch) : undefined;
+    const states = location === 'named state' ? [inside] : [];
+    const processes = location === 'running state' ? [{...f.processes[2],state:inside}] : [];
+
+    await assert.rejects(activate(f.root,f.next,{...f.options,states,inspect:()=>processes,
+      defaultState:location === 'default state' ? inside : f.active,beforeStop:()=>{f.calls.push('backup');},
+    }),/outside the checkout/i);
+    assert.deepEqual(f.calls,[]);
+    assert.equal(f.must('rev-parse','HEAD'),f.previous);
+    assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : undefined,scratchBefore);
+    assert.deepEqual(readFileSync(database),previous);
+    if (!location.endsWith('directory')) assert.equal(existsSync(f.active),false);
+  });
+}
+
+test('an idle canary can activate stable on another history and roll back a failed build',async t=>{
+  const {activate} = await script();
+  const f = releaseFixture(t);
+  const database = join(f.active, 'factory.sqlite');
+  mkdirSync(f.active);
+  new FactoryStore(database).close();
+  f.must('switch', '-c', 'stable');
+  writeFileSync(join(f.root,'package.json'), '{"name":"fixture","version":"2.0.0"}');
+  writeFileSync(join(f.root,'package-lock.json'), '2.0.0');
+  f.must('add','package.json','package-lock.json');
+  f.must('-c','user.name=Activation Fixture','-c','user.email=activation@example.invalid','commit','-m','stable release');
+  const stable = f.must('rev-parse','HEAD');
+  f.must('checkout','-B','main',f.next);
+  const selection = {expectedHead:f.next, previousChannel:'canary', previousVersion:'2.0.0-canary.20261202',
+    channel:'stable', version:'2.0.0'};
+  const activateStable = (beforeStop: () => void) => activate(f.root, stable,
+    {...f.options, inspect:()=>[], beforeStop, selection});
+  await assert.rejects(activate(f.root,stable,{...f.options,inspect:()=>[],selection,
+    npm:(args:string[],cwd:string)=>{if(args[0]==='run') throw Error('Fixture build failure.'); f.options.npm(args,cwd);}}),
+    /Fixture build failure.*previous release was preserved/s);
+  assert.equal(f.must('rev-parse','HEAD'),f.next);
+  assert.equal(readFileSync(join(f.root,'dist','previous'),'utf8'),'working');
+  f.calls.length = 0;
+  await activateStable(()=>f.calls.push('backup'));
+  assert.equal(f.must('branch','--show-current'),'main');
+  assert.equal(f.must('rev-parse','HEAD'),stable);
+  assert.ok(f.calls.indexOf('backup') < f.calls.indexOf('ci'));
+  assert.equal(readReleaseHistory(f.active).at(-1)?.channel,'stable');
+});
+
+test('a downgrade checks the recorded schemas of factory and watcher databases before backup',async t=>{
+  const {activate} = await script();
+  const f = releaseFixture(t);
+  const custom = f.idle;
+  const factory = join(f.active,'factory.sqlite'), queue = join(custom,'watcher','queue.sqlite');
+  mkdirSync(f.active);
+  mkdirSync(dirname(queue),{recursive:true});
+  new FactoryStore(factory).close();
+  const changeQueue = (sql:string) => {
+    using database = new DatabaseSync(queue);
+    database.exec(sql);
+  };
+  changeQueue('CREATE TABLE events (id INTEGER PRIMARY KEY);');
+  const options = {...f.options,states:[custom],inspect:()=>[],smoke:()=>{},
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+  await activate(f.root,f.previous,options);
+  const canary = '2.0.0-canary.20261202';
+  await activate(f.root,f.next,{...options,selection:{expectedHead:f.previous,previousChannel:'stable',previousVersion:'1.0.0',
+    channel:'canary',version:canary}});
+  changeQueue('CREATE INDEX changed_without_a_version ON events (id);');
+  const downgrade = (beforeStop:()=>void) => activate(f.root,f.previous,{...options,beforeStop,selection:{
+    expectedHead:f.next,previousChannel:'canary',previousVersion:canary,channel:'stable',version:'1.0.0'}});
+  let backedUp = false;
+  await assert.rejects(downgrade(()=>{backedUp=true;}), /state migration.*queue\.sqlite/s);
+  assert.equal(backedUp,false);
+  assert.equal(f.must('rev-parse','HEAD'),f.next);
+  const history = JSON.parse(readFileSync(join(f.active,'releases.json'),'utf8'));
+  assert.equal(history[0].databases.length,2);
+  assert.deepEqual(history[0].databases.map((item:{path:string;schema:string})=>{
+    assert.match(item.schema,/^[a-f0-9]{64}$/);
+    return canonicalPath(item.path);
+  }),[canonicalPath(factory),canonicalPath(queue)]);
+  assert.deepEqual(history[1].databases,history[0].databases);
+  changeQueue('DROP INDEX changed_without_a_version; INSERT INTO events VALUES (1);');
+  await downgrade(()=>{backedUp=true;});
+  assert.equal(backedUp,true);
+  assert.equal(f.must('rev-parse','HEAD'),f.previous);
+});
+
+for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous', 'restore', 'missing', 'failed build'] as const) {
+  test(`legacy stable downgrade uses the upgrade backup (${scenario})`, async t => {
+    const {activate} = await script();
+    const f = releaseFixture(t, (root, phase) => {
+      if (phase === 'previous') {
+        mkdirSync(join(root, 'src'), {recursive:true});
+        writeFileSync(join(root, 'src', 'cli.ts'), '');
+      }
+    }, 'crucible');
+    const factory = join(f.active, 'factory.sqlite');
+    const queue = join(f.active, 'watcher', 'queue.sqlite');
+    const backups = join(f.active, 'backups');
+    mkdirSync(dirname(queue), {recursive: true});
+    const change = (file: string, sql: string) => {
+      using database = new DatabaseSync(file);
+      database.exec(sql);
+    };
+    const rows = (file: string) => {
+      using database = new DatabaseSync(file, {readOnly: true});
+      return database.prepare('SELECT id FROM work ORDER BY id').all().map(row => row.id);
+    };
+    for (const file of [factory, queue]) change(file,
+      'PRAGMA journal_mode = WAL; CREATE TABLE work (id INTEGER PRIMARY KEY); INSERT INTO work VALUES (1);');
+    if (scenario !== 'match') {
+      writeFileSync(join(f.active, 'releases.json'), JSON.stringify([{
+        id: 'legacy', commit: f.previous, version: '1.0.0', activatedAt: '2024-01-01T00:00:00.000Z', previous: null, changes: [],
+      }]));
+    }
+    const output: string[] = [], prompts: string[] = [];
+    let remote = f.next, answer = '', failBuild = false;
+    const run = (channel: 'stable' | 'canary') => installer(['update', '--channel', channel], {
+      env: {LOCALAPPDATA: f.root, CRUCIBLE_INSTALL_ROOT: f.root, CRUCIBLE_DEFAULT_STATE: f.active,
+        CRUCIBLE_INSTALL_PREFIX: join(f.root, 'bin')},
+      print: line => output.push(line), linked: () => ({valid: false}),
+      ask: async prompt => { prompts.push(prompt); return answer; },
+      knownStates: async () => [f.active], active: async () => [], checkUpgradeDashboard: async () => {},
+      latestRelease: async () => channel === 'canary' ? 'v2.0.0-canary.20261202' : 'v1.0.0',
+      run: (command, args) => {
+        assert.equal(command, 'git');
+        if (args[0] === 'ls-remote') return {ok: true, text: remote + '\t' + args.at(-2)};
+        if (args[0] === 'fetch') return {ok: true, text: ''};
+        if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: remote};
+        return {ok: true, text: f.must(...args)};
+      },
+      activate: async (_profile, next, states, beforeStop, selection) => {
+        await activate(f.root, next, {...f.options, states, beforeStop, selection, inspect: () => [f.processes[2]],
+          npm: (args: string[], cwd: string) => {
+            if (args[0] === 'run' && failBuild) {
+              assert.deepEqual(rows(factory), [1]);
+              assert.deepEqual(rows(queue), [1]);
+              assert.equal(readdirSync(backups).filter(name=>name.startsWith('restore-')).length,2);
+              assert.ok(!readdirSync(dirname(queue)).some(name=>name.startsWith('restore-')));
+              assert.doesNotThrow(() => change(queue, 'CREATE INDEX newer ON work (id);'));
+              throw Error('Fixture build failure.');
+            }
+            mkdirSync(join(cwd, args[0] === 'ci' ? 'node_modules' : 'dist'));
+          }, smoke: () => {}});
+        return true;
+      },
+    });
+    assert.equal(await run('canary'), 0, output.join('\n'));
+    const backup = readdirSync(backups).find(file => /^queue-before-.*\.sqlite$/.test(file));
+    assert.ok(backup);
+    if (scenario === 'older backup' || scenario === 'adjacent backup') {
+      fs.renameSync(join(backups,backup),join(dirname(queue),backup));
+      const factoryBackup = backup.replace(/^queue-/, 'factory-');
+      fs.renameSync(join(backups,factoryBackup),join(f.active,factoryBackup));
+    }
+    if (scenario === 'older backup' || scenario === 'ambiguous') {
+      const history = readReleaseHistory(f.active).map(({databaseBackup, ...release}) => release);
+      writeFileSync(join(f.active, 'releases.json'), JSON.stringify(history));
+      if (scenario === 'ambiguous') copyFileSync(join(backups, backup),
+        join(backups, 'queue-before-2024-01-02T00-00-00.000Z-12345678.sqlite'));
+    }
+    for (const file of [factory, queue]) change(file, 'INSERT INTO work VALUES (2);');
+    if (scenario === 'restore' || scenario === 'adjacent backup' || scenario === 'failed build')
+      change(queue, 'CREATE INDEX newer ON work (id);');
+    if (scenario === 'missing') {
+      rmSync(join(backups, backup));
+      copyFileSync(queue, join(backups, 'queue-before-unrelated.sqlite'));
+    }
+    remote = f.previous;
+    f.calls.length = 0;
+    output.length = 0;
+    if (scenario === 'missing' || scenario === 'ambiguous') {
+      assert.equal(await run('stable'), 1);
+      assert.match(output.join('\n'), scenario === 'missing' ? /no .*upgrade backup.*queue\.sqlite/is : /no verified upgrade backup/i);
+      assert.deepEqual(prompts, []);
+      assert.equal(f.must('rev-parse', 'HEAD'), f.next);
+    } else if (scenario === 'match' || scenario === 'older backup') {
+      assert.equal(await run('stable'), 0, output.join('\n'));
+      assert.deepEqual(prompts, []);
+      assert.equal(f.must('rev-parse', 'HEAD'), f.previous);
+      assert.deepEqual(rows(factory), [1, 2]);
+      assert.deepEqual(rows(queue), [1, 2]);
+      assert.deepEqual(rows(join(backups, backup)), [1]);
+    } else {
+      assert.equal(await run('stable'), 1);
+      assert.match(prompts[0] ?? '', /work done since the upgrade will be lost/i);
+      assert.ok(!f.calls.some(call => call.startsWith('stop ')));
+      assert.equal(f.must('rev-parse', 'HEAD'), f.next);
+      assert.deepEqual(rows(factory), [1, 2]);
+      assert.deepEqual(rows(queue), [1, 2]);
+      answer = 'yes';
+      failBuild = scenario === 'failed build';
+      assert.equal(await run('stable'), failBuild ? 1 : 0, output.join('\n'));
+      assert.equal(f.must('rev-parse', 'HEAD'), failBuild ? f.next : f.previous);
+      assert.deepEqual(rows(factory), failBuild ? [1, 2] : [1]);
+      assert.deepEqual(rows(queue), failBuild ? [1, 2] : [1]);
+      const createIndex = () => change(queue, 'CREATE INDEX newer ON work (id);');
+      if (failBuild) {
+        assert.match(output.join('\n'), /Fixture build failure.*previous release was preserved/s);
+        assert.throws(createIndex, /index newer already exists/i);
+      } else assert.doesNotThrow(createIndex);
+      assert.deepEqual(rows(join(backups, backup)), [1]);
+    }
+    assert.ok(!existsSync(join(dirname(queue),backup)));
+  });
+}
+
+test('activation restarts every stopped dashboard after success and rollback',async t=>{
+  const {activate} = await script();
+  for (const fail of [false,true]) {
+    const f = releaseFixture(t);
+    const custom = f.idle;
+    const started:string[] = [];
+    const run = activate(f.root,f.next,{...f.options,
+      inspect:()=>[f.processes[2],{kind:'dashboard',state:custom,pid:24,identity:'24'}],
+      smoke:()=>{if(fail)throw Error('Fixture smoke failure.');},
+      dashboard:async(state:string)=>{started.push(state);return 'http://fixture.invalid/';},
+    });
+    if (fail) await assert.rejects(run,/previous release was preserved/);
+    else await run;
+    assert.deepEqual(started,[f.active,custom]);
+    assert.deepEqual(f.calls.filter(call=>call.startsWith('stop ')),['stop 22','stop 24']);
+  }
+});
 
 test('running goals and a named Orchestrator block activation, and force stops only idle workers and dashboards',async t=>{
   const {activate} = await script();
@@ -247,10 +488,10 @@ test('activation records the package version, UTC IDs, commit subjects and the p
     },smoke:()=>{}});
   }
   assert.deepEqual(history(),[
-    {id:'2026.12.01',version:'2.0.0',commit:next,activatedAt:'2026-12-01T19:40:00.000Z',previous:null,changes:['2.0.0']},
-    {id:'2026.12.01.2',version:'2.0.0',commit:next,activatedAt:'2026-12-01T22:15:00.000Z',previous:'2026.12.01',changes:[]},
-    {id:'2026.12.01.3',version:'2.0.0',commit:next,activatedAt:'2026-12-01T23:59:00.000Z',previous:'2026.12.01.2',changes:[]},
-    {id:'2026.12.02',version:'2.0.0',commit:next,activatedAt:'2026-12-02T00:01:00.000Z',previous:'2026.12.01.3',changes:[]},
+    {id:'2026.12.01',version:'2.0.0',commit:next,activatedAt:'2026-12-01T19:40:00.000Z',previous:null,changes:['2.0.0'],databases:[]},
+    {id:'2026.12.01.2',version:'2.0.0',commit:next,activatedAt:'2026-12-01T22:15:00.000Z',previous:'2026.12.01',changes:[],databases:[]},
+    {id:'2026.12.01.3',version:'2.0.0',commit:next,activatedAt:'2026-12-01T23:59:00.000Z',previous:'2026.12.01.2',changes:[],databases:[]},
+    {id:'2026.12.02',version:'2.0.0',commit:next,activatedAt:'2026-12-02T00:01:00.000Z',previous:'2026.12.01.3',changes:[],databases:[]},
   ]);
   assert.ok(calls.includes(`Activated Crucible 2.0.0 (commit ${next.slice(0,7)}, activated 2026-12-01 22:15 UTC)`));
   await assert.rejects(activate(root,next,{...options,force:true,now:()=>new Date('2026-12-02T00:02Z'),
@@ -397,6 +638,21 @@ test('activation refusal names the owner-held goal and ticket and how to unblock
   await assert.rejects(activate(root,next,{...options,running}),error=>error instanceof Error&&
     error.message.includes('factory-intake-held')&&error.message.includes(ticket)&&/answer or re-check/i.test(error.message)&&
     /cancel/i.test(error.message));
+});
+
+test('even force cannot activate an older worker protocol while a goal can replay on the shared queue',async t=>{
+  const {activate}=await script();
+  const {root,previous,next,options,active,must,calls}=releaseFixture(t,(directory,release)=>{
+    mkdirSync(join(directory,'src'),{recursive:true});
+    writeFileSync(join(directory,'src','store.ts'),
+      `export const TEMPORAL_WORKER_PROTOCOL=${release==='previous'?102:101};\n`);
+  });
+  const running=async()=>[{state:active,workflowId:'factory-intake-running',runId:'running',workflowType:'goalWorkflow'}];
+  await assert.rejects(activate(root,next,{...options,running,force:true}),/worker protocol 101.*running goals/i);
+  assert.equal(must('rev-parse','HEAD'),previous);
+  assert.ok(!calls.some(call=>call.startsWith('stop ')));
+  await assert.rejects(activate(root,next,{...options,force:true}),/Close Orchestrator demo.*older worker protocol/);
+  assert.equal(must('rev-parse','HEAD'),previous);
 });
 
 test('a listener with a relative dashboard entry blocks activation before any changes, even with force',async t=>{
@@ -829,6 +1085,7 @@ test('update stages the actual previous release and restores its legacy worker a
     run: (command, args, cwd) => {
       if (command === 'git') {
         if (args[0] === 'fetch') return {ok: true, text: ''};
+        if (args[0] === 'ls-remote') return {ok: true, text: releaseToStage+'\t'+args.at(-2)};
         if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: releaseToStage};
         return {ok: true, text: git(cwd!, ...args)};
       }
@@ -836,9 +1093,10 @@ test('update stages the actual previous release and restores its legacy worker a
       if (args[0] === 'ci') {
         stagedInstalls++;
         assert.equal(owners(), undefined, 'the legacy activator stops the worker before staging');
-        const backups = readdirSync(workerState).filter(name => /^factory-before-.*\.sqlite$/.test(name));
+        const directory = join(workerState,'backups');
+        const backups = readdirSync(directory).filter(name => /^factory-before-.*\.sqlite$/.test(name));
         assert.equal(backups.length, 1, 'only this attempt has a backup when the old activator runs');
-        assert.equal(readFileSync(join(workerState, backups[0]!), 'utf8').slice(0, 15), 'SQLite format 3');
+        assert.equal(readFileSync(join(directory, backups[0]!), 'utf8').slice(0, 15), 'SQLite format 3');
         assert.deepEqual(readdirSync(cwd!).filter(name => name !== '.npmrc').sort(), ['package-lock.json', 'package.json']);
         for (const file of ['package.json', 'package-lock.json']) {
           const staged = readFileSync(join(cwd!, file), 'utf8').trim().replaceAll('\r\n', '\n');
@@ -868,7 +1126,7 @@ test('update stages the actual previous release and restores its legacy worker a
         dashboard: async () => 'http://fixture.invalid/'});
     },
   }));
-  const run = () => installer(['update', releaseToStage, '--install', root, '--state', state],
+  const run = () => installer(['update', releaseToStage===base?'v1.0.0':'v2.0.0', '--install', root, '--state', state],
     {...fakes, activate: system.activate, active: system.active, knownStates: system.knownStates});
   for (const release of [base, target]) {
     releaseToStage = release;
@@ -877,7 +1135,7 @@ test('update stages the actual previous release and restores its legacy worker a
     assert.equal(git(root, 'rev-parse', 'HEAD'), base);
     assert.equal(readFileSync(join(root, 'dist', 'previous'), 'utf8'), 'old build');
     assert.equal(owners()?.pid, child?.pid);
-    assert.ok(!readdirSync(workerState).some(name => name.startsWith('factory-before-')));
+    assert.ok(!readdirSync(join(workerState,'backups')).some(name => name.startsWith('factory-before-')));
   }
   failBuild = false;
   assert.equal(await run(), 0, lines.join('\n'));

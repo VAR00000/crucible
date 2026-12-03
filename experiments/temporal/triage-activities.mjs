@@ -292,6 +292,10 @@ export async function revokeTicketDecision(location,decision){
 
 /** Admits one invocation at its start against the project's parallelism and the machine; a failure to read admits it. */
 export async function acquireDispatchSlot(invocation,owner,workflowId,wait){
+  return acquireDispatchSlotWithSample(invocation,owner,workflowId,wait);
+}
+
+export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,wait,sample){
   const {admitDispatch,dispatchTicket}=await import('./dispatch-slots.mjs');
   const {Context}=await import('@temporalio/activity');
   let parallelism;
@@ -306,7 +310,7 @@ export async function acquireDispatchSlot(invocation,owner,workflowId,wait){
   }:undefined;
   const acquire=async()=>{
     try{return await admitDispatch({repo:invocation.cwd,owner,kind:invocation.checkName!==undefined||invocation.checkTier?'local':'agent',
-      ticket:dispatchTicket(workflowId),parallelism,stale});
+      ticket:dispatchTicket(workflowId),parallelism,stale,sample:sample?.()});
     }catch{return {admitted:true};}
   };
   if(!wait)return acquire();

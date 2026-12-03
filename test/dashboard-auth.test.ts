@@ -1,10 +1,11 @@
+import './require-harness.ts';
 // Exercise the bootstrap exchange and origin-bound owner sessions against the real fixture HTTP server.
 import assert from 'node:assert/strict';
 import {after,before,test} from 'node:test';
 import {execFile,execFileSync,spawn,type ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
-import {createServer,request as httpRequest} from 'node:http';
+import {createServer,request as httpRequest,type IncomingHttpHeaders} from 'node:http';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -16,7 +17,7 @@ import {DashboardSessions,SESSION_MS,checkCredentialPath,checkDashboardCredentia
 import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,recordDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {stopOwnedProcess} from '../src/windows-job.ts';
-import {fixtureStates} from './dashboard-fixtures.ts';
+import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
@@ -31,10 +32,7 @@ before(async()=>{
   writeFileSync(fixture,JSON.stringify(fixtureStates().approval));
   server = spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--fixture',fixture,'--port','0','--launch-id',instance],
     {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:app}});
-  port = await new Promise<number>((resolve,reject)=>{
-    server!.stdout!.on('data',chunk=>{const found = /127\.0\.0\.1:(\d+)/.exec(String(chunk))?.[1];if (found) resolve(Number(found));});
-    server!.once('exit',code=>reject(Error('fixture server exited '+code)));
-  });
+  port = await dashboardFixturePort(server);
   key = readFileSync(join(dashboardCredentials(fixture,directory),'owner-key'),'utf8');
   cookieName = ownerCookie(fixture,port);
 });
@@ -44,7 +42,7 @@ after(async()=>{
 });
 
 function call(path:string,{method='GET',headers={},body}:{method?:string;headers?:Record<string,string>;body?:string}={}) {
-  return new Promise<{status:number;headers:Record<string,string|string[]|undefined>;body:string}>((resolve,reject)=>{
+  return new Promise<{status:number;headers:IncomingHttpHeaders;body:string}>((resolve,reject)=>{
     const request = httpRequest({host:'127.0.0.1',port,path,method,headers:{host:'127.0.0.1:'+port,...headers}},response=>{
       let text = '';response.on('data',chunk=>text+=chunk);response.on('end',()=>resolve({status:response.statusCode!,headers:response.headers,body:text}));
     });
@@ -54,9 +52,24 @@ function call(path:string,{method='GET',headers={},body}:{method?:string;headers
 const local=()=>ownerOrigin(fixture,port);
 const localHost=()=>new URL(local()).host;
 const bootstrap=(origin:string,now?:number)=>new URL(ownerLink(origin,key,instance,now)).search;
-const proof=(location:string|string[]|undefined)=>String(location).split('#owner=')[1]??'';
+function sessionHeaders(opened:Awaited<ReturnType<typeof call>>) {
+  assert.equal(opened.status,303);
+  const cookie = opened.headers['set-cookie']?.[0]?.split(';',1)[0];
+  assert.ok(cookie?.startsWith(cookieName+'='),'bootstrap did not issue the owner cookie');
+  const originProof = opened.headers.location?.split('#owner=')[1]??'';
+  assert.match(originProof,/^[A-Za-z0-9_-]{43}$/,'bootstrap did not issue the origin proof');
+  return {cookie:cookie!,'x-hf-owner-origin':originProof};
+}
 const action = (headers:Record<string,string>) => call('/api/action',{method:'POST',body:JSON.stringify({kind:'approve',intake:'a1'}),
   headers:{'content-type':'application/json',host:localHost(),origin:local(),...headers}});
+
+test('a bootstrap still exchanges when the dashboard clock is slightly behind the launcher',()=>{
+  const now=Date.UTC(2026,0,15,12), origin=local(), sessions=new DashboardSessions(key,instance);
+  const token=(issued:number)=>new URLSearchParams(bootstrap(origin,issued)).get('bootstrap')!;
+  assert.ok(sessions.exchange(token(now+1_000),origin,now));
+  assert.equal(sessions.exchange(token(now+1_001),origin,now),undefined,'the launcher can be at most one second ahead');
+  assert.equal(sessions.exchange(token(now-5*60_000),origin,now),undefined,'a link at its expiry cannot be exchanged');
+});
 
 test('a bootstrap is single-use and exchanges for a separate HttpOnly, SameSite=Strict session',async()=>{
   assert.equal((await action({})).status,401,'a same-origin request without a session cannot act');
@@ -64,18 +77,17 @@ test('a bootstrap is single-use and exchanges for a separate HttpOnly, SameSite=
   const query=bootstrap(local()),host=localHost();
   assert.ok(!query.includes(key),'the durable key is absent from the URL');
   const opened = await call('/'+query+'&project=p',{headers:{host}});
-  assert.equal(opened.status,303);
+  const session = sessionHeaders(opened);
   assert.match(String(opened.headers.location),/^\/\?project=p#owner=[A-Za-z0-9_-]{43}$/);
   const cookie = String(opened.headers['set-cookie']);
-  assert.ok(cookie.startsWith(cookieName+'='),'one cookie per state');
   assert.match(cookie,/^hf_owner_[0-9a-f]{16}=[^;]+; HttpOnly; SameSite=Strict; Path=\//);
-  assert.equal((await action({cookie:cookie.split(';')[0]!})).status,401,'a cookie forwarded from a different port cannot act by itself');
-  assert.equal((await action({cookie:cookie.split(';')[0]!,'x-hf-owner-origin':proof(opened.headers.location)})).status,200);
+  assert.equal((await action({cookie:session.cookie})).status,401,'a cookie forwarded from a different port cannot act by itself');
+  assert.equal((await action(session)).status,200);
   assert.equal((await call('/'+query,{headers:{host}})).headers['set-cookie'],undefined);
   assert.ok(!cookie.includes(key),'the durable key is absent from the session');
   assert.equal((await action({cookie:cookieName+'='+key})).status,401,'the durable key is not a session');
   assert.equal((await call('/?bootstrap=wrong',{headers:{host}})).headers['set-cookie'],undefined);
-  assert.equal((await call('/'+bootstrap(local(),Date.now()-5*60_000),{headers:{host}})).headers['set-cookie'],undefined,'an expired link cannot be exchanged');
+  assert.equal((await call('/'+bootstrap(local(),Date.now()-6*60_000),{headers:{host}})).headers['set-cookie'],undefined,'an expired link cannot be exchanged');
   assert.doesNotMatch((await call('/api/dashboard')).body,new RegExp(key),'the key is never in the snapshot');
 });
 
@@ -90,9 +102,8 @@ test('external Host, Origin and proxies require an origin-bound session',async()
   const query=bootstrap(remoteOrigin);
   assert.equal((await call('/'+query,{headers:{host:localHost()}})).headers['set-cookie'],undefined,'the bootstrap is bound to the remote origin');
   const opened = await call('/'+query,{headers:external});
+  const session = sessionHeaders(opened), {cookie} = session;
   assert.match(String(opened.headers['set-cookie']),/; Secure$/,'over tailscale serve the cookie is Secure');
-  const cookie = String(opened.headers['set-cookie']).split(';')[0]!;
-  const session={cookie,'x-hf-owner-origin':proof(opened.headers.location)};
   assert.equal((await call('/api/dashboard',{headers:{...external,cookie}})).status,401);
   assert.equal((await call('/api/dashboard',{headers:{...external,...session}})).status,200);
   assert.equal((await action({...external,...session,origin:remoteOrigin})).status,200,'actions work through the configured origin');
@@ -111,13 +122,12 @@ test('a malformed or garbage credential is no credential and cannot take the das
 
 test('a failed action handler logs its stack and leaves the HTTP listener healthy',async()=>{
   const log = join(directory,'dashboard','dashboard.log');
-  const opened = await call('/'+bootstrap(local()),{headers:{host:localHost()}});
-  const cookie = String(opened.headers['set-cookie']).split(';')[0]!;
+  const session = sessionHeaders(await call('/'+bootstrap(local()),{headers:{host:localHost()}}));
   const journal = fixture+'.actions.jsonl';
   rmSync(journal,{force:true});
   mkdirSync(journal);
   try {
-    assert.equal((await action({cookie,'x-hf-owner-origin':proof(opened.headers.location)})).status,500);
+    assert.equal((await action(session)).status,500);
     assert.equal((await call('/api/health')).status,200);
     const output = readFileSync(log,'utf8');
     assert.match(output,/"event":"start".*"build":"[a-f0-9]+".*"port":\d+/);
@@ -145,10 +155,7 @@ test('a snapshot serialization error leaves the poll loop and listener running',
     {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:app}});
   const exited = once(child,'close');
   try {
-    const at = await new Promise<number>((resolve,reject)=>{
-      child.stdout!.on('data',chunk=>{const found = /127\.0\.0\.1:(\d+)/.exec(String(chunk))?.[1];if (found) resolve(Number(found));});
-      child.once('exit',code=>reject(Error('poll server exited '+code)));
-    });
+    const at = await dashboardFixturePort(child);
     const url = 'http://127.0.0.1:'+at;
     const deadline = Date.now()+10_000;
     while (Date.now()<deadline) {
@@ -395,11 +402,7 @@ test('a read-only preview answers every action itself and admits its own origin 
   const start = async (extra:Record<string,string>) => {
     const child = spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--fixture',fixture,'--port','0','--launch-id',randomUUID()],
       {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:app,...env,...extra}});
-    const at = await new Promise<number>((resolve,reject)=>{
-      child.stdout!.on('data',chunk=>{const found = /127\.0\.0\.1:(\d+)/.exec(String(chunk))?.[1];if (found) resolve(Number(found));});
-      child.once('exit',code=>reject(Error('preview server exited '+code)));
-    });
-    return {child,at};
+    return {child,at:await dashboardFixturePort(child)};
   };
   const ask = (at:number,path:string,options:{method?:string;body?:string}={}) => new Promise<{status:number;body:string}>((resolve,reject)=>{
     const sent = httpRequest({host:'127.0.0.1',port:at,path,method:options.method??'GET',headers:{host:new URL(previewOrigin).host,origin:previewOrigin,

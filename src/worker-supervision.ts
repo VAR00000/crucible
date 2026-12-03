@@ -79,7 +79,8 @@ export class WorkerSupervisor {
   update(state:string,store:FactoryStore,intake:string|undefined):string|undefined {
     const owner=store.runnerOwner();
     if(!intake && !owner) return;
-    if(owner && !ownsWorker(state,owner)) return unknownOwner;
+    const manual=(message:string)=>intake?`${message} To start it, run ${workerStartCommand(state,intake)}.`:message;
+    if(owner && !ownsWorker(state,owner)) return manual(unknownOwner);
     if(activationInProgress()) return 'Worker recovery is waiting for Factory activation to finish.';
     const events=workerEvents(state);
     const stopped=intake&&requestedStop(state,intake,owner,events);
@@ -93,7 +94,8 @@ export class WorkerSupervisor {
         .finally(()=>{this.restoring=undefined;});
     }
     if(!intake) return;
-    if(this.logBlocked) return logUnavailable;
-    return restartStatus(events,Date.now(),!!this.restoring)??restarting;
+    if(this.logBlocked) return manual(logUnavailable);
+    const status=restartStatus(events,Date.now(),!!this.restoring)??restarting;
+    return status===restarting?status:manual(status);
   }
 }

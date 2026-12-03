@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -26,7 +28,7 @@ test('long verification slots scale with logical processors unless explicitly co
 });
 
 test('the Windows verification slot spans worktrees and survives a queued cancellation or owner exit', {
-  skip: process.platform !== 'win32',
+  skip: herdrCoreSkip || process.platform !== 'win32',
   timeout: 75_000,
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-verification-slot-'));

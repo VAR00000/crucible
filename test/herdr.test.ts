@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -271,7 +273,7 @@ test('a matching receipt without exact wrapper kernel ownership cannot authorize
  finally{if(processIdentity(child.pid)===identity)stopOwnedProcess(child.pid,identity);if(child.exitCode===null&&child.signalCode===null)await new Promise<void>(resolve=>child.once('exit',()=>resolve()));}
 });
 
-test('a single transient unowned query is reconciled before rejecting a fast completed worker',async()=>{
+test('a single transient unowned query is reconciled before rejecting a fast completed worker',{skip: herdrCoreSkip},async()=>{
  const directory=mkdtempSync(join(tmpdir(),'hf-transient-membership-')),adapter=new HerdrAdapter(),id=crypto.randomUUID();
  const seam=adapter as unknown as {workerJobMembership:(job:string,pid:number,identity:string)=>'owned'|'exited'|'absent'|'foreign'|'unowned'};
  const original=seam.workerJobMembership.bind(adapter);let queries=0;
@@ -409,7 +411,7 @@ test('a missing receipt plus a vanished wrapper and result cannot settle an unce
  }finally{if(processIdentity(child.pid)===childIdentity)stopOwnedProcess(child.pid,childIdentity);}
 });
 
-test('contained shutdown waits when PID observation briefly lags an empty kernel job',async()=>{
+test('contained shutdown waits when PID observation briefly lags an empty kernel job',{skip: herdrCoreSkip},async()=>{
  const directory=mkdtempSync(join(tmpdir(),'hf-stop-observation-lag-')),adapter=new HerdrAdapter();
  const handle=await adapter.launch({id:crypto.randomUUID(),directory,cwd:directory,executable:process.execPath,
   args:['-e','setInterval(()=>{},1000)']});
@@ -432,7 +434,7 @@ test('contained shutdown waits when PID observation briefly lags an empty kernel
  }finally{observer.recordedProcessIsAlive=original;await adapter.stop(handle);}
 });
 
-for(const mode of ['complete','partial','retry','crash','display','exited-error','root-loss'])test(`stopping an invocation ${mode==='root-loss'?'contains descendants when only the wrapper is killed':mode==='exited-error'?'reconciles an error after the whole process tree exited':mode==='display'?'recovers terminal lookup after confirmed tree termination':mode==='crash'?'retains uncertainty across controller death':mode==='partial'?'retains an unresolved partial tree stop':mode==='retry'?'retries a failed stop while its identified root remains alive':'fences its native Git hook before closing the terminal'}`,async()=>{
+for(const mode of ['complete','partial','retry','crash','display','exited-error','root-loss'])test(`stopping an invocation ${mode==='root-loss'?'contains descendants when only the wrapper is killed':mode==='exited-error'?'reconciles an error after the whole process tree exited':mode==='display'?'recovers terminal lookup after confirmed tree termination':mode==='crash'?'retains uncertainty across controller death':mode==='partial'?'retains an unresolved partial tree stop':mode==='retry'?'retries a failed stop while its identified root remains alive':'fences its native Git hook before closing the terminal'}`,{skip: herdrCoreSkip},async()=>{
   const partial=['partial','retry','crash'].includes(mode);
   const directory=mkdtempSync(join(tmpdir(),'hf-stop-tree-')),id=crypto.randomUUID(),git=new GitDelivery();
   const stopStarted=join(directory,'stop-started'),releaseStop=join(directory,'release-stop');
@@ -601,7 +603,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
   }
 });
 
-test('a real worker terminal reports its role and activity to Herdr without a separate watch process',async()=>{
+test('a real worker terminal reports its role and activity to Herdr without a separate watch process',{skip: herdrCoreSkip},async()=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-visible-worker-')),adapter=new HerdrAdapter();
   const id=crypto.randomUUID(),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
   const handle=await adapter.launch({id,directory,cwd:directory,executable:process.execPath,
@@ -622,7 +624,7 @@ test('a real worker terminal reports its role and activity to Herdr without a se
   }finally{await adapter.stop(handle);}
 });
 
-for(const mode of ['final','malformed','background','unnamed','large-tail','late-failure'])test(`a native worker retains its ${mode} journal before orderly exit`,async()=>{
+for(const mode of ['final','malformed','background','unnamed','large-tail','late-failure'])test(`a native worker retains its ${mode} journal before orderly exit`,{skip: herdrCoreSkip},async()=>{
   const malformed=mode==='malformed',background=mode==='background';
   const largeTail=mode==='large-tail'||mode==='late-failure',lateFailure=mode==='late-failure';
   const directory=mkdtempSync(join(tmpdir(),'hf-native-worker-')),adapter=new HerdrAdapter(undefined,{...process.env,COPILOT_HOME:join(directory,'home')}),id=crypto.randomUUID();
@@ -673,7 +675,7 @@ for(const mode of ['final','malformed','background','unnamed','large-tail','late
   }finally{await adapter.stop(handle);}
 });
 
-test('large retained assignments reach the child intact without Windows command-line expansion',async()=>{
+test('large retained assignments reach the child intact without Windows command-line expansion',{skip: herdrCoreSkip},async()=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-large-input-')),adapter=new HerdrAdapter();
   const assignment='retained assignment\n'.repeat(5000);
   const handle=await adapter.launch({id:crypto.randomUUID(),directory,cwd:directory,executable:process.execPath,
@@ -686,7 +688,7 @@ test('large retained assignments reach the child intact without Windows command-
   }finally{await adapter.stop(handle);}
 });
 
-test('a synchronous Windows launch failure retains its actual cause instead of becoming an unexplained interruption',{skip:process.platform!=='win32'},async()=>{
+test('a synchronous Windows launch failure retains its actual cause instead of becoming an unexplained interruption',{skip:herdrCoreSkip||process.platform!=='win32'},async()=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-launch-failure-')),adapter=new HerdrAdapter();
   const handle=await adapter.launch({id:crypto.randomUUID(),directory,cwd:directory,executable:process.execPath,args:['-e','x'.repeat(40000)]});
   try{
@@ -696,7 +698,7 @@ test('a synchronous Windows launch failure retains its actual cause instead of b
   }finally{await adapter.stop(handle);}
 });
 
-test('a replacement observer recovers real command output and its failure exit code', async (t) => {
+test('a replacement observer recovers real command output and its failure exit code', {skip: herdrCoreSkip}, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-herdr-'));
   const adapter = new HerdrAdapter();
   const handle = await adapter.launch({
@@ -721,7 +723,7 @@ test('a replacement observer recovers real command output and its failure exit c
   assert.match(readFileSync(join(directory, 'stderr.log'), 'utf8'), /observable-error/);
 });
 
-test('a native reader holding the initial process record cannot interrupt command completion', async () => {
+test('a native reader holding the initial process record cannot interrupt command completion', {skip: herdrCoreSkip}, async () => {
   const directory=mkdtempSync(join(tmpdir(),'hf-process-record-reader-')),script=join(directory,'reader.ps1');
   writeFileSync(script,`param([string]$directory)
     [IO.File]::WriteAllText((Join-Path $directory 'reader-ready'),'ready')
@@ -748,7 +750,7 @@ test('a native reader holding the initial process record cannot interrupt comman
   }finally{writeFileSync(join(directory,'reader-release'),'release');await reader;if(handle)await adapter.stop(handle);}
 });
 
-test('stopping requires the matching invocation and interruption cannot become completion', async (t) => {
+test('stopping requires the matching invocation and interruption cannot become completion', {skip: herdrCoreSkip}, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-stop-'));
   const adapter = new HerdrAdapter();
   const handle = await adapter.launch({
@@ -765,7 +767,7 @@ test('stopping requires the matching invocation and interruption cannot become c
   assert.equal((await adapter.observe(handle)).state, 'interrupted');
 });
 
-test('an invocation deadline survives observer replacement and stops descendant writers', async (t) => {
+test('an invocation deadline survives observer replacement and stops descendant writers', {skip: herdrCoreSkip}, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-deadline-'));
   const adapter = new HerdrAdapter();
   const timeoutMs = 10000;
@@ -794,7 +796,7 @@ test('an invocation deadline survives observer replacement and stops descendant 
   assert.notEqual(processIdentity(pid), identity, 'No descendant writer survives the deadline');
 });
 
-test('removed Herdr display records do not lose completion evidence or replay the command', async () => {
+test('removed Herdr display records do not lose completion evidence or replay the command', {skip: herdrCoreSkip}, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-retained-'));
   const adapter = new HerdrAdapter();
   const invocation = { id: crypto.randomUUID(), directory, cwd: directory, executable: process.execPath,

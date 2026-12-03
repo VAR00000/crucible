@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
@@ -18,16 +19,19 @@ test('version reads the active release without a project, SQLite or Temporal',t=
   const env={...process.env,LOCALAPPDATA:root,CRUCIBLE_STATE:join(root,'state'),
     HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',HERDR_FACTORY_DASHBOARD:'off'};
   mkdirSync(env.CRUCIBLE_STATE);
-  const release={id:'2026.12.01.2',version:'4.2.3',commit:'a'.repeat(40),activatedAt:'2026-12-01T19:40:00.000Z',
+  const release={id:'2026.12.01.2',version:'4.2.3-canary.20261201',channel:'canary',commit:'a'.repeat(40),activatedAt:'2026-12-01T19:40:00.000Z',
     previous:'2026.12.01',changes:['Fix ticket delivery']};
   writeFileSync(join(env.CRUCIBLE_STATE,'releases.json'),JSON.stringify([release]));
-  const run=(command:string)=>spawnSync(process.execPath,[cli,command],{cwd:root,env,encoding:'utf8',timeout:10_000});
+  const run=(...command:string[])=>spawnSync(process.execPath,[cli,...command],{cwd:root,env,encoding:'utf8',timeout:10_000});
   for(const command of ['version','--version']){
     const result=run(command);
     assert.equal(result.status,0,result.stderr);
-    assert.equal(result.stdout.trim(),'Crucible 4.2.3 (commit aaaaaaa, activated 2026-12-01 19:40 UTC)');
+    assert.equal(result.stdout.trim(),'Crucible 4.2.3-canary.20261201 (commit aaaaaaa, activated 2026-12-01 19:40 UTC) · canary channel');
     assert.equal(existsSync(join(env.CRUCIBLE_STATE,'factory.sqlite')),false);
   }
+  const details = run('version','--json');
+  assert.equal(details.status,0,details.stderr);
+  assert.deepEqual(JSON.parse(details.stdout),{version:release.version,channel:release.channel,commit:release.commit,activatedAt:release.activatedAt});
   const status=run('status');
   assert.equal(status.status,0,status.stderr);
   assert.deepEqual(JSON.parse(status.stdout),{release,goals:[]});
@@ -52,8 +56,28 @@ test('version falls back to the installed package with legacy or missing history
   writeFileSync(file,legacy);
   const result=run();
   assert.equal(result.status,0,result.stderr);
-  assert.equal(result.stdout.trim(),`Crucible ${packageVersion} (commit bbbbbbb, activated 2026-12-01 19:40 UTC)`);
+  assert.equal(result.stdout.trim(),`Crucible ${packageVersion} (commit bbbbbbb, activated 2026-12-01 19:40 UTC) · stable channel`);
   assert.equal(readFileSync(file,'utf8'),legacy);
+});
+
+test('whatsnew lists every intervening version in text and JSON without starting services',t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-whats-new-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const state=join(root,'state'), env={...process.env,LOCALAPPDATA:root,CRUCIBLE_DEFAULT_STATE:state};
+  mkdirSync(state);
+  const release={id:'2026.12.02',version:'1.3.0',commit:'c'.repeat(40),channel:'stable',updatedFrom:'1.1.1',
+    activatedAt:'2026-12-02T12:00:00Z',previous:null,changes:[]};
+  writeFileSync(join(state,'releases.json'),JSON.stringify([release]));
+  const run=(...args:string[])=>spawnSync(process.execPath,[cli,'whatsnew',...args],{cwd:root,env,encoding:'utf8',timeout:10_000});
+  const json=run('--json');
+  assert.equal(json.status,0,json.stderr);
+  const notes=JSON.parse(json.stdout);
+  assert.deepEqual(notes.sections.map((item:{version:string})=>item.version),['1.2.0','1.2.1','1.3.0']);
+  const text=run('--since','v1.2.1');
+  assert.equal(text.status,0,text.stderr);
+  assert.match(text.stdout,/1\.3\.0[\s\S]*What changed[\s\S]*What to do after updating/);
+  assert.doesNotMatch(text.stdout,/1\.2\.0/);
+  assert.equal(existsSync(join(state,'factory.sqlite')),false);
 });
 
 test('a custom project state reads the release of its selected installation',t=>{

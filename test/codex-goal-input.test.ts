@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,appendFileSync,renameSync,truncateSync,linkSync,readFileSync} from 'node:fs';

@@ -1,12 +1,19 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { persistedWindowsPath } from './cli-runtime.ts';
+import { findHelperExecutable, pathExecutables } from './helper-executable.ts';
 import { publishInvocationArtifact, readScopedInvocationArtifact } from './invocation-input.ts';
+import { insidePath, samePath } from './path-identity.ts';
 import { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from './temporal-evidence-signatures.ts';
 import type { Intake } from './store.ts';
 
 export interface IssueRequest { url: string; message: number }
-export interface IssueSource extends IssueRequest {
+export interface RetainedIssue {
+  url: string;
   status: 'read' | 'unavailable';
   observedAt: string;
   invocation: string;
@@ -16,8 +23,10 @@ export interface IssueSource extends IssueRequest {
   title?: string;
   error?: string;
 }
+export interface IssueSource extends IssueRequest, RetainedIssue {}
+export type IssueReviewSource = Pick<RetainedIssue,'url'|'status'|'file'|'title'|'error'>;
 
-export function validateSourceArtifact(source: IssueSource, directory = source.directory) {
+export function validateSourceArtifact(source: RetainedIssue, directory = source.directory) {
   if (source.status === 'unavailable' && source.file === undefined && source.sha256 === undefined) return;
   if (source.status !== 'read') throw new Error('Temporal source read has an invalid artifact status');
   const bytes = readScopedInvocationArtifact(directory, source.file, 'issue.json', 'Temporal source artifact');
@@ -30,7 +39,7 @@ export function validateSourceArtifact(source: IssueSource, directory = source.d
   throw new Error('Retained Temporal source artifact was changed');
 }
 
-export function assertTemporalIssueSources(sources: readonly IssueSource[] | undefined, operation: string) {
+export function assertTemporalIssueSources(sources: readonly RetainedIssue[] | undefined, operation: string) {
   for (const source of sources ?? []) {
     try { validateSourceArtifact(source); }
     catch (cause) {
@@ -52,10 +61,150 @@ export function temporalIssueSourceViews(sources: readonly IssueSource[] | undef
     }
   });
 }
-export type IssueCommand = (url: string) => { executable: string; args: string[] };
+const fields = 'url,number,title,body,comments,state,updatedAt';
+export const githubIssueArgs = (url:string) => ['issue','view',url,'--json',fields];
+export function githubIssueRequest(args:readonly string[]) {
+  if(args.length===5&&args[0]==='issue'&&args[1]==='view'&&args[3]==='--json'&&args[4]===fields) return args[2];
+}
 
-export const githubIssueCommand: IssueCommand = url => ({ executable: process.env.GH_EXECUTABLE ?? 'gh.exe',
-  args: ['issue', 'view', url, '--json', 'url,number,title,body,comments,state,updatedAt'] });
+function parseIssue(stdout: string) {
+  const value = JSON.parse(stdout);
+  if (typeof value?.title !== 'string' || typeof value.body !== 'string' || typeof value.url !== 'string'
+    || !Number.isSafeInteger(value.number) || value.number < 1 || !Array.isArray(value.comments)
+    || value.comments.some((comment: any) => typeof comment?.body !== 'string')) throw new Error('Incomplete issue response');
+  return value;
+}
+
+const execute = promisify(execFile);
+const issueUnavailable = 'GitHub issue could not be read.';
+const captureLimit = 'GitHub issue capture limit reached.';
+const issueLimit = 'GitHub issue exceeds the capture size limit.';
+const maxIssueBytes = 512 * 1024;
+const activeReads = new Set<Promise<unknown>>();
+let githubCli:string|undefined;
+
+export function githubIssueBudget() {
+  return {bytes:1024 * 1024, deadline:Date.now() + 60_000};
+}
+
+export function issueReviewSource<T extends RetainedIssue>(source:T):T|IssueReviewSource {
+  if(source.status==='read')return source;
+  const {url,status,error}=source;
+  return {url,status,error:error===captureLimit||error===issueLimit?error:issueUnavailable};
+}
+
+const outsideProjects = (path:string,projects:readonly string[]) =>
+  !projects.some(project=>samePath(project,path)||insidePath(project,path));
+
+function* githubCliCandidates() {
+  const configured=process.env.GH_EXECUTABLE;
+  if(configured!==undefined&&!/^gh(?:\.exe)?$/i.test(configured)){
+    yield configured;
+    return;
+  }
+  yield* pathExecutables('gh.exe',process.env.PATH);
+  yield* pathExecutables('gh.exe',persistedWindowsPath());
+}
+
+function installedGithubCli(cwd:string,projects:readonly string[],failed?:string) {
+  const working=process.cwd(),outside=[cwd,...projects];
+  if(dirname(working)!==working)outside.push(working);
+  const settings={outside,excludeCheckouts:true,skip:failed};
+  const cached=findHelperExecutable([githubCli],settings);
+  if(cached)return {path:cached,fromCache:true};
+  githubCli=findHelperExecutable(githubCliCandidates(),settings);
+  if(githubCli)return {path:githubCli,fromCache:false};
+}
+
+function githubReadEnvironment(cwd:string):NodeJS.ProcessEnv {
+  const allowed=['SystemRoot','WINDIR','TEMP','TMP','APPDATA','LOCALAPPDATA','USERPROFILE','HOME','XDG_CONFIG_HOME',
+    'GH_CONFIG_DIR','GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN','HTTPS_PROXY','NO_PROXY'];
+  return {...Object.fromEntries(allowed.map(name=>[name,process.env[name]])),
+    PATH:cwd,NoDefaultCurrentDirectoryInExePath:'1',GH_PROMPT_DISABLED:'1',GH_NO_UPDATE_NOTIFIER:'1'};
+}
+
+function parseBoundIssue(bytes:Buffer,url:string) {
+  const issue=parseIssue(bytes.toString('utf8'));
+  if(issue.url.toLowerCase()!==url.toLowerCase()||String(issue.number)!==url.split('/').at(-1))
+    throw Error('Issue response does not match the bound ticket');
+  return issue;
+}
+
+/** Read an already bound GitHub issue. Retries reuse the snapshot retained for this review attempt. */
+export async function captureGithubIssue(url:string,invocation:string,directory:string,project:string|readonly string[],
+  budget=githubIssueBudget(),signal?:AbortSignal):Promise<RetainedIssue> {
+  const source = {url, invocation, directory};
+  const file = join(directory, 'issue.json');
+  const unavailable = (error=issueUnavailable):RetainedIssue =>
+    ({...source,status:'unavailable',observedAt:new Date().toISOString(),error});
+  const maxBytes = () => Math.min(maxIssueBytes,budget.bytes);
+  let charged=0;
+  try {
+    signal?.throwIfAborted();
+    if (budget.bytes<=0||Date.now()>=budget.deadline) return unavailable(captureLimit);
+    if (!existsSync(file)) {
+      const address=new URL(url);
+      if(address.protocol!=='https:'||address.username||address.password||address.search||address.hash||
+        !/^\/[^/]+\/[^/]+\/issues\/[1-9]\d*$/.test(address.pathname))return unavailable();
+      const projects=typeof project==='string'?[project]:project;
+      const windows=process.env.SystemRoot??process.env.WINDIR;
+      if(!windows||!isAbsolute(windows))return unavailable();
+      const cwd=join(windows,'System32');
+      if(!outsideProjects(cwd,projects))return unavailable();
+      while(activeReads.size>=2&&Date.now()<budget.deadline){
+        const timer=new AbortController();
+        try {
+          await Promise.race([...activeReads,delay(Math.max(1,budget.deadline-Date.now()),undefined,
+            {signal:signal?AbortSignal.any([signal,timer.signal]):timer.signal,ref:false})]);
+        } finally {timer.abort();}
+      }
+      const deadline=Math.min(Date.now()+10_000,budget.deadline),maxBuffer=maxBytes();
+      if(Date.now()>=deadline||maxBuffer<=0)return unavailable(captureLimit);
+      const executable=installedGithubCli(cwd,projects);
+      if(!executable)return unavailable();
+      const read=async (path:string)=>{
+        const timeout=deadline-Date.now();
+        if(timeout<=0)return {stdout:Buffer.alloc(0),failure:captureLimit};
+        let started=false;
+        try {
+          const running=execute(path,githubIssueArgs(url),{cwd,env:githubReadEnvironment(cwd),windowsHide:true,
+            encoding:'buffer',timeout,maxBuffer,signal});
+          started=running.child.pid!==undefined;
+          return await running;
+        } catch (error) {
+          const {code,stdout}=error as NodeJS.ErrnoException & {stdout?:Buffer};
+          return {
+            stdout:Buffer.isBuffer(stdout)?stdout:Buffer.alloc(0),
+            failure:code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'?(maxBuffer<maxIssueBytes?captureLimit:issueLimit):issueUnavailable,
+            startFailed:!started&&!signal?.aborted,
+          };
+        }
+      };
+      const request=read(executable.path).then(result=>{
+        if(!executable.fromCache||!('startFailed' in result)||!result.startFailed)return result;
+        const replacement=installedGithubCli(cwd,projects,executable.path);
+        return replacement?read(replacement.path):result;
+      });
+      activeReads.add(request);
+      const result=await request.finally(()=>activeReads.delete(request));
+      charged=Math.min(result.stdout.length,maxBuffer);
+      budget.bytes-=charged;
+      if ('failure' in result) return unavailable(result.failure);
+      signal?.throwIfAborted();
+      parseBoundIssue(result.stdout,url);
+      mkdirSync(directory, {recursive: true});
+      publishInvocationArtifact(file,result.stdout);
+    }
+    const stat=lstatSync(file),remaining=Math.min(maxIssueBytes,budget.bytes+charged);
+    if(stat.size>remaining)return unavailable(stat.size>maxIssueBytes?issueLimit:captureLimit);
+    const bytes = readScopedInvocationArtifact(directory, file, 'issue.json', 'Bound ticket capture');
+    if(bytes.length>remaining)return unavailable(bytes.length>maxIssueBytes?issueLimit:captureLimit);
+    budget.bytes-=Math.max(0,bytes.length-charged);
+    const issue = parseBoundIssue(bytes,url);
+    return {...source, status: 'read', file, title: issue.title, observedAt: stat.mtime.toISOString(),
+      sha256: createHash('sha256').update(bytes).digest('hex')};
+  } catch { return unavailable(); }
+}
 
 export function nextIssue(intake: Intake): IssueRequest | undefined {
   const supplied = new Map<string, number>();
@@ -81,28 +230,22 @@ export function retainIssue(request: IssueRequest, invocation: string, directory
   try {
     if (outcome.state !== 'completed' || outcome.exitCode !== 0) throw new Error(`Issue read ${outcome.state}, exit ${outcome.exitCode}`);
     const stdout = join(directory, 'stdout.log');
-    if (retainDigest && (!lstatSync(directory).isDirectory() || !lstatSync(stdout).isFile())) {
-      throw new Error('Issue command output must be a regular file in its invocation directory');
-    }
-    const value = JSON.parse(readFileSync(stdout, 'utf8'));
-    if (typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.url !== 'string'
-      || !Number.isSafeInteger(value.number) || value.number < 1 || !Array.isArray(value.comments)
-      || value.comments.some((comment: any) => typeof comment?.body !== 'string')) throw new Error('Incomplete issue response');
     const file = join(directory, 'issue.json');
-    const bytes = Buffer.from(JSON.stringify(value, null, 2));
+    const captured=existsSync(file);
+    const output=captured?file:stdout;
+    const stat=lstatSync(output);
+    if(!stat.isFile()||stat.size>maxIssueBytes)throw Error(issueLimit);
+    const retained=readScopedInvocationArtifact(directory,output,captured?'issue.json':'stdout.log','Bound issue capture');
+    const bytes=captured?retained:Buffer.from(JSON.stringify(parseIssue(retained.toString('utf8')),null,2));
+    const value=parseBoundIssue(bytes,request.url);
     if (!retainDigest) {
       writeFileSync(file, bytes);
       return { ...source, status: 'read', file, title: value.title };
     }
-    publishInvocationArtifact(file, bytes);
-    const retained = lstatSync(file);
-    if (!retained.isFile() || !readFileSync(file).equals(bytes)) throw new Error('Retained issue artifact changed');
-    return { ...source, status: 'read', file, title: value.title, observedAt: retained.mtime.toISOString(),
+    if(!captured)publishInvocationArtifact(file, bytes);
+    const snapshot = lstatSync(file);
+    if (!snapshot.isFile() || !readFileSync(file).equals(bytes)) throw new Error('Retained issue artifact changed');
+    return { ...source, status: 'read', file, title: value.title, observedAt: snapshot.mtime.toISOString(),
       sha256: createHash('sha256').update(bytes).digest('hex') };
-  } catch (error) {
-    const stderr = join(directory, 'stderr.log');
-    const reason = existsSync(stderr) && (!retainDigest || (lstatSync(directory).isDirectory() && lstatSync(stderr).isFile()))
-      ? readFileSync(stderr, 'utf8').trim().slice(-2000) : '';
-    return { ...source, error: `${String(error)}${reason ? `: ${reason}` : ''}. Inspect the retained command output; paste the issue text or resend its URL after restoring access.` };
-  }
+  } catch { return {...source,error:issueUnavailable}; }
 }

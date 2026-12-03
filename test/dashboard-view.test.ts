@@ -1,12 +1,43 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readdirSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
+
+test('the shared What’s new page renders each release as an article with its changes and actions',()=>{
+  class Element {
+    dataset:Record<string,string> = {};
+    children:(Element|string)[] = [];
+    tag:string;
+    constructor(tag:string) { this.tag = tag; }
+    setAttribute() {}
+    addEventListener() {}
+    append(...children:unknown[]) { this.children.push(...children.map(value=>value instanceof Element?value:String(value))); }
+    replaceChildren(...children:unknown[]) { this.children.length = 0; this.append(...children); }
+    get text():string { return this.children.map(child=>child instanceof Element?child.text:child).join(' '); }
+  }
+  const page = new Element('section');
+  const source = readFileSync(new URL('../tools/dashboard/dashboard.js',import.meta.url),'utf8');
+  const helper = source.slice(source.indexOf('function h('),source.indexOf('const external'));
+  const render = source.slice(source.indexOf('function renderWhatsNew('),source.indexOf('\nfunction render()'));
+  const view = {whatsNew:{releaseId:'fixture',sections:[
+    {version:'2.0.0',changes:['Fixture change'],actions:[{text:'Run `fixture`'}]},
+    {version:'2.1.0',changes:['Another change'],actions:[]},
+  ]}};
+  runInNewContext(`${helper}\n${render}\nrenderWhatsNew();`,{
+    $:()=>page, document:{createElement:(tag:string)=>new Element(tag)}, view, actionAttrs:()=>({}), actionKey:()=>'',
+  });
+  const articles = page.children.slice(1);
+  assert.deepEqual(articles.map(child=>child instanceof Element?child.tag:child),['article','article']);
+  assert.match((articles[0] as Element).text,/2\.0\.0.*Fixture change.*Run\s+fixture/);
+  assert.match((articles[1] as Element).text,/2\.1\.0.*Another change.*Nothing to do/);
+});
 
 const now = Date.parse('2026-11-27T14:00:00Z');
 const before = (minutes:number) => new Date(now-minutes*60_000).toISOString();
