@@ -1,9 +1,10 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -18,9 +19,10 @@ import { FactoryStore } from '../../../src/store.ts';
 import * as activities from '../activities.mjs';
 import { reconcileRoutedGoal } from '../assignment-client.ts';
 import { delegateTemporalIntake } from '../delegate-intake.mjs';
-import {service,factoryWorkflows} from './service.mjs';
+import {acquireFixtureDispatchSlot,connectFixture,executeFixtureCommand,service,factoryWorkflows} from './service.mjs';
+import { until } from './recovery-worker.mjs';
 
-test('an idle native foreground sees the prior goal advance through verification, recovery and its dependent', async t => {
+test('an idle native foreground sees the prior goal advance through verification, recovery and its dependent', { skip: herdrCoreSkip, timeout: 155_000 }, async t => {
   const started = performance.now(), milestones = {};
   const mark = name => { milestones[name] = Math.round(performance.now() - started); };
   const root = mkdtempSync(join(tmpdir(), 'hf-handoff-')), repo = join(root, 'repo');
@@ -31,11 +33,12 @@ test('an idle native foreground sees the prior goal advance through verification
   await git.command(repo, 'config', 'user.name', 'Fixture');
   await git.command(repo, 'config', 'user.email', 'fixture@example.invalid');
   const project = { id: 'fixture', repo, target: 'main', concurrency: 2,
-    checks: [{ name: 'Git sanity', kind: 'test', executable: 'git', args: ['diff', '--check'], runOnIntegration: true }] };
+    checks: [{ name: 'Git sanity', kind: 'test', executable: process.execPath, args: ['-e',
+      "require('node:child_process').execFileSync('git',['diff','--check'],{stdio:'inherit'})"], runOnIntegration: true }] };
   const base = await git.target(project);
   const database = join(root, 'factory.sqlite'), store = new FactoryStore(database);
   const address = process.env.HERDR_HANDOFF_TEMPORAL_ADDRESS;
-  const external = address ? await Connection.connect({ address, connectTimeout: 5_000 }) : undefined;
+  const external = address ? await connectFixture(address) : undefined;
   const server = external ? { address, connection: external, close: () => external.close() }
     : await service(root, { readinessTimeoutMs: 90_000 });
   const savedAddress = process.env.HERDR_TEMPORAL_ADDRESS, savedState = process.env.HERDR_TEMPORAL_FACTORY_STATE;
@@ -44,10 +47,10 @@ test('an idle native foreground sees the prior goal advance through verification
   process.env.HERDR_TEMPORAL_FACTORY_STATE = root;
   const connection = await connectTemporalWorker(server.address);
   const queue = randomUUID(), captured = Promise.withResolvers(), release = Promise.withResolvers();
-  const verifying = Promise.withResolvers(), secondStarted = Promise.withResolvers();
+  const verifying = Promise.withResolvers();
   const dependentStarted = Promise.withResolvers(), dependentInvocations = [], heldInvocations = [];
   const verifierGate = join(root, 'release-verifier'), dependentGate = join(root, 'release-dependent'), reports = [];
-  const heldGate=join(root,'release-held-author');
+  const heldGate=join(root,'release-held-author'), heldStarted=join(root,'held-author-started');
   let handle, second, factory, reopened, worker, workerRun;
   const stopWorker=async()=>{
     if(worker?.getState()==='RUNNING')worker.shutdown();
@@ -71,13 +74,14 @@ test('an idle native foreground sees the prior goal advance through verification
     const bind=intake=>writeFileSync(file,JSON.stringify({state:root,project:project.id,intake:intake.id,session:intake.native.session,backend,...owner}));
     bind(intake);
     factory=openNativeFactory(file);
-    const workerOptions = { connection, taskQueue: queue, ...await factoryWorkflows(),
-      activities: { ...activities,
+    const workerOptions = { connection, taskQueue: queue, shutdownForceTime: 10_000, ...await factoryWorkflows(),
+      activities: { ...activities, acquireDispatchSlot: acquireFixtureDispatchSlot,
         async prepareGoalOutcome(...args) {
           const [{ backend, backendCommand, nativeCopilot, nativeResume, ...author }, children, review] = await activities.prepareGoalOutcome(...args);
           const script = "const fs=require('node:fs'), cp=require('node:child_process');const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();";
           if(author.agent.task==='Keep the separate scheduler goal open'){
             return [{...author,executable:process.execPath,args:['-e',script+`
+              fs.writeFileSync(${JSON.stringify(heldStarted)},'started');
               const gate=${JSON.stringify(heldGate)}, timer=setInterval(()=>{
                 if(!fs.existsSync(gate))return;
                 clearInterval(timer);
@@ -110,7 +114,6 @@ test('an idle native foreground sees the prior goal advance through verification
         async executeInvocation(invocation){
           if(invocation.agent?.task==='Keep the separate scheduler goal open'){
             heldInvocations.push(invocation.id);
-            secondStarted.resolve();
           }
           if(invocation.agent?.role==='verifier')verifying.resolve();
           if(invocation.agent?.task==='Extend the verified guide'&&invocation.agent.role==='developer'){
@@ -118,7 +121,7 @@ test('an idle native foreground sees the prior goal advance through verification
             if(dependentInvocations.length===1)mark('dependentActivity');
             dependentStarted.resolve(invocation.id);
           }
-          return activities.executeInvocation(invocation);
+          return invocation.checkName === undefined ? activities.executeInvocation(invocation) : executeFixtureCommand(invocation);
         },
         async preparePolicy(invocation, candidate, base, project, _slot, admission) {
           captured.resolve(candidate);
@@ -139,7 +142,7 @@ test('an idle native foreground sees the prior goal advance through verification
         const deadline=Date.now()+30_000;
         let control=await handle.query('controlState');
         while(control.phase==='Pausing'&&Date.now()<deadline){
-          await delay(100);
+          await delay(100, undefined, { signal: t.signal });
           control=await handle.query('controlState');
         }
         const {phase,pausedByUser,controlRevision}=control;
@@ -147,8 +150,8 @@ test('an idle native foreground sees the prior goal advance through verification
         return control;
       };
     };
-    {
-      try {
+    try {
+      await server.connection.withAbortSignal(t.signal, async () => {
         const client = new Client({ connection: server.connection }).workflow;
         const start=item=>delegateTemporalIntake(store,root,item.id,item.revision,
           async()=>({address:server.address,namespace:'default',taskQueue:queue}));
@@ -165,15 +168,16 @@ test('an idle native foreground sees the prior goal advance through verification
         bind(current);
         const admittedSecond=await start(current);
         second=client.getHandle(admittedSecond.workflowId,admittedSecond.runId);
-        await Promise.race([secondStarted.promise,second.result().then(result=>assert.fail(JSON.stringify(result)))]);
+        await Promise.race([until(() => existsSync(heldStarted)),second.result().then(result=>assert.fail(JSON.stringify(result)))]);
         const waitForHeld=await pauseAtBoundary(second);
+        // The accepted goal pause takes effect at the held author's next Activity boundary.
         writeFileSync(heldGate,'release');
         const retainedPause=await waitForHeld();
         const before=store.intake(current.id);
         const relay = async (foreground = factory, observed = () => true) => {
           const controller=new AbortController();let cycles=0;
           const deadline=Date.now()+45000;
-          await observeCodexFactory(foreground,{signal:controller.signal,
+          await observeCodexFactory(foreground,{signal:AbortSignal.any([controller.signal,t.signal]),
             refreshInstructions:()=>{if(cycles++&&(observed()||Date.now()>=deadline))controller.abort();},
             reportReady:()=>false,
             report:async()=>assert.fail('Temporal lifecycle status must not start a model turn'),
@@ -200,6 +204,7 @@ test('an idle native foreground sees the prior goal advance through verification
         assert.equal(heldBeforeRestart.length,1);
         await stopWorker();
         await startWorker();
+        mark('workerRestarted');
         const afterRestart=new FactoryStore(database);
         try {
           for(const [id,expected] of [[previous.id,admitted],[current.id,admittedSecond]]){
@@ -215,6 +220,7 @@ test('an idle native foreground sees the prior goal advance through verification
         assert.deepEqual(dependentInvocations,[]);
         mark('workerReconciled');
         await handle.executeUpdate('setAssignmentPaused',{args:[{paused:false,expectedRevision:independentPause.controlRevision}]});
+        mark('resumed');
         await Promise.race([verifying.promise,handle.result().then(result=>assert.fail(JSON.stringify(result)))]);
         await relay(reopened,()=>reported('Verifying'));
         assert.ok(reported('Verifying'),`Expected independent verification dispatch, received ${JSON.stringify(reports)}`);
@@ -285,17 +291,24 @@ test('an idle native foreground sees the prior goal advance through verification
         t.diagnostic(JSON.stringify({previous:previous.id,current:current.id,run:admitted.runId,currentRun:admittedSecond.runId,
           candidate,base,target,dependentInvocation:next,readbackFailures:failedQueries,retainedPause,milestones,reports}));
         t.diagnostic('Replacement Worker reconciled both exact runs, continued the independent goal once, and retained the other pause.');
-      } finally {
-        release.resolve();
-        writeFileSync(verifierGate,'release');
-        writeFileSync(dependentGate,'release');
-        writeFileSync(heldGate,'release');
-        if(worker?.getState()==='RUNNING'){
-          if(second){await second.cancel();await second.result().catch(()=>{});}
-          if(handle){await handle.cancel().catch(()=>{});await handle.result().catch(()=>{});}
+      });
+    } catch (error) {
+      t.diagnostic(JSON.stringify({milestones,reports,dependentInvocations,heldInvocations}));
+      throw error;
+    } finally {
+      release.resolve();
+      writeFileSync(verifierGate,'release');
+      writeFileSync(dependentGate,'release');
+      writeFileSync(heldGate,'release');
+      try {
+        if (worker?.getState()==='RUNNING') {
+          await server.connection.withDeadline(Date.now()+5_000, () =>
+            Promise.allSettled([second,handle].filter(Boolean).map(async workflow => {
+              await workflow.cancel();
+              await workflow.result();
+            })));
         }
-        await stopWorker();
-      }
+      } finally { await stopWorker(); }
     }
   } finally {
     reopened?.close();

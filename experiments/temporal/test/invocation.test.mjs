@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {mkdtempSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -25,7 +27,7 @@ test('invocation Activity heartbeats during pending native launch and observatio
     observing.resolve();
     return observed.promise;
   });
-  const context={cancellationSignal:new AbortController().signal,heartbeat:details=>beats.push(details)};
+  const context={info:{attempt:1},cancellationSignal:new AbortController().signal,heartbeat:details=>beats.push(details)};
   const running=asyncLocalStorage.run(context,()=>activities.executeInvocation(invocation));
   let launchBeats,observeBeats;
   try{
@@ -49,7 +51,7 @@ test('invocation Activity heartbeats during pending native launch and observatio
   assert.ok(beats.every(beat=>beat.invocation===id&&beat.directory===invocation.directory));
 });
 
-test('a pause racing a successful native completion retains an open paused workflow',async()=>{
+test('a pause racing a successful native completion retains an open paused workflow',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-pause-completion-')),server=await service(root);
   const connection=await NativeConnection.connect({address:server.address}),id=randomUUID();
   const client=new Client({connection:server.connection}),ready=join(root,'ready'),release=join(root,'release');
@@ -80,7 +82,7 @@ test('a pause racing a successful native completion retains an open paused workf
   }
 });
 
-for(const cancel of [false,true])test(`a Temporal parent receives its child result before ${cancel?'cancellation':'executing collection'}`,async()=>{
+for(const cancel of [false,true])test(`a Temporal parent receives its child result before ${cancel?'cancellation':'executing collection'}`,{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-child-')),server=await service(root);
   const connection=await NativeConnection.connect({address:server.address});
   const client=new Client({connection:server.connection}),id=randomUUID(),evidence=join(root,'contribution');
@@ -125,7 +127,7 @@ for(const cancel of [false,true])test(`a Temporal parent receives its child resu
   }
 });
 
-test('Temporal activity completion requires observed Herdr execution, not a launch receipt',async()=>{
+test('Temporal activity completion requires observed Herdr execution, not a launch receipt',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-invocation-')),server=await service(root);
   const connection=await NativeConnection.connect({address:server.address});
   const client=new Client({connection:server.connection}),id=randomUUID(),marker=join(root,'completed');
@@ -150,7 +152,7 @@ test('Temporal activity completion requires observed Herdr execution, not a laun
   }
 });
 
-test('Temporal retries a lost Core launch acknowledgement without another writer', async t => {
+test('Temporal retries a lost Core launch acknowledgement without another writer', {skip: herdrCoreSkip}, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-launch-ack-'));
   const id = randomUUID(), launched = join(root, 'launched'), release = join(root, 'release');
   const invocation = { id, directory: join(root, 'invocation'), cwd: root, executable: process.execPath, timeoutMs: 60_000,

@@ -73,6 +73,8 @@ export function watchObservation(view?:DashboardView,problem?:string):WatchObser
       const turn=index!==undefined&&index>=0?index:goal.openPlanningQuestion?undefined:goal.since;
       notice(identity(goal.id,'question',turn,question),'An Orchestrator planning reply is needed.',undefined,true);
     }
+    if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
+      notice(identity(run,'final-review',goal.aggregateHold.id),'The final review needs a re-check decision.',undefined,true,goal.aggregateHold.id);
     if(!goal.stale&&needs.has(goal.id)&&goal.active)for(const outcome of goal.outcomes) {
       const ticket=outcome.ticket?.label;
       const approval=outcome.approval;

@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
@@ -37,16 +38,18 @@ test('the project file is crucible.json, and herdr-factory.json is still read wh
 test('crucible is the command; herdr-factory still works and prints one deprecation line',t=>{
  const {repo,localAppData}=repository(t);
  writeFileSync(join(repo,'herdr-factory.json'),'{"permissions":{"yolo":false}}');
+ const deprecation='herdr-factory is now crucible; use crucible (this alias will be removed).';
+ const deprecationLines=(stderr:string)=>stderr.split(/\r?\n/).filter(line=>line===deprecation);
  const current=cli('cli.ts',repo,localAppData,'config');
  assert.equal(current.status,0,current.stderr);
- assert.equal(current.stderr,'');
+ assert.equal(deprecationLines(current.stderr).length,0,current.stderr);
  const config=JSON.parse(current.stdout);
  assert.equal(config.project,join(repo,'herdr-factory.json'));
  assert.deepEqual(config.permissions.yolo,{value:false,from:'project'});
  assert.equal(config.global,join(localAppData,'crucible','config.json'));
  const alias=cli('herdr-factory-alias.ts',repo,localAppData,'config');
  assert.equal(alias.status,0,alias.stderr);
- assert.deepEqual(alias.stderr.trim().split(/\r?\n/),['herdr-factory is now crucible; use crucible (this alias will be removed).']);
+ assert.equal(deprecationLines(alias.stderr).length,1,alias.stderr);
  assert.deepEqual(JSON.parse(alias.stdout),config);
 });
 

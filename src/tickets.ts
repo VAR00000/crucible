@@ -197,21 +197,22 @@ export async function settleTicket(store:FactoryStore,id:string,key:string,resul
 }
 
 /** A goal status the factory observed (CLI status, Orchestrator context); settles what the delivery activity did not. */
-export interface ObservedGoal {status:string;outcomeReceipts?:{key:string;status:string;waiting?:{reason:string;resumeCondition?:string};reason?:string;blockedBy?:string[]}[];aggregate?:{pass?:boolean;finding?:string}}
+export interface ObservedGoal {status:string;outcomeReceipts?:{key:string;status:string;waiting?:{reason:string;resumeCondition?:string};reason?:string;blockedBy?:string[]}[];aggregate?:{pass?:boolean;finding?:string;status?:string;reason?:string}}
 export async function settleObservedTickets(store:FactoryStore,id:string,goal:ObservedGoal|undefined,options:Options={}):Promise<TicketBinding[]>{
   try{
     const open=store.tickets(id).filter(item=>!item.settlement);
     if(!goal||!open.length||!['COMPLETED','CANCELLED','FAILED','TERMINATED'].includes(goal.status))return store.tickets(id);
     const receipts=goal.outcomeReceipts??[];
+    const goalReason=goal.aggregate?.finding??goal.aggregate?.reason;
     for(const item of open){
       const receipt=receipts.find(entry=>entry.key===item.outcome);
       const roots=receipt?.status==='Blocked'?blockedRoots(receipts,item.outcome):[];
       const label=(key:string)=>{const url=store.tickets(id).find(entry=>entry.outcome===key)?.ticket?.url;return /\/(\d+)$/.exec(url??'')?.[1]?'#'+/\/(\d+)$/.exec(url!)![1]:key;};
       const result:TicketResult=receipt?.status==='Delivered'?{outcome:'Delivered'}
         :roots.length?{outcome:'Blocked',waitsFor:roots.map(label),reason:shortReason(roots.map(key=>{const root=receipts.find(entry=>entry.key===key)!;return root.waiting?.reason??root.reason??'';}).join('; '))}
-        :receipt?.status==='Blocked'?{outcome:'Blocked',reason:receipt.waiting?.reason??receipt.reason??goal.aggregate?.finding??`it did not pass verification or delivery; details: crucible status --intake ${id} ${item.outcome}`,
+        :receipt?.status==='Blocked'?{outcome:'Blocked',reason:receipt.waiting?.reason??receipt.reason??goalReason??`it did not pass verification or delivery; details: crucible status --intake ${id} ${item.outcome}`,
           ...(receipt.waiting?.resumeCondition===expiredOwnerResponse?{ownerHoldExpired:true}:{})}
-        :goal.status==='COMPLETED'?{outcome:'Blocked',reason:goal.aggregate?.finding??`the goal ended without delivering it; details: crucible status --intake ${id}`}
+        :goal.status==='COMPLETED'?{outcome:'Blocked',reason:goalReason??`the goal ended without delivering it; details: crucible status --intake ${id}`}
         :{outcome:'Cancelled',reason:goal.status==='CANCELLED'?'the goal was cancelled':`the goal workflow ended ${goal.status}`};
       await settleTicket(store,id,item.outcome,result,options);
     }

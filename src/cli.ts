@@ -15,7 +15,9 @@ import {watchWorker} from './worker-watch.ts';
 import {openWorkerView} from './herdr-view.ts';
 import {failedTurn,intakeReplyText,writeIntakeReply} from './intake-output.ts';
 import {openIntakeQuestion,retireIntake} from './intake-workflow.ts';
-import {activeRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
+import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './release.ts';
+import {formatWhatsNew,precedingVersion,readChangelog,releaseNotes} from './changelog.ts';
+import {releaseVersion} from './release-version.ts';
 import {nativeChat} from './native-frontend.ts';
 import {nativeChildEnvironment} from './native-launch-environment.ts';
 import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendBinding,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './backend-config.ts';
@@ -53,11 +55,12 @@ const commands: Record<string, CommandSyntax> = {
   delegate: {usage: ' <intake-id> <revision>'+permissionUsage, operands: [2,2], options: permissions},
   submit: {usage: ' <project.json> <brief.json>'+permissionUsage, operands: [2,2], options: permissions},
   status: {usage: ' [--intake <intake-id> [outcome]]', operands: [0,1], options: ['intake']},
-  version: {usage: ''},
-  '--version': {usage: ''},
+  version: {usage: ' [--json]', options: ['json']},
+  '--version': {usage: ' [--json]', options: ['json']},
+  whatsnew: {usage: ' [--since <version>] [--json]', options: ['since','json']},
   discard: {usage: ' <intake-id>', operands: [1,1]},
   dismiss: {usage: ' <intake-id>', operands: [1,1]},
-  dashboard: {usage: ' [--no-open | --origin <origin> | --revoke]', options: ['no-open','origin','revoke']},
+  dashboard: {usage: ' [--no-open | --origin <origin> | --revoke | --ensure [--json]]', options: ['no-open','origin','revoke','ensure','json']},
   'project archive': {usage: ' <project-id>', operands: [1,1]},
   'project unarchive': {usage: ' <project-id>', operands: [1,1]},
   open: {usage: ' <intake-id>', operands: [1,1]},
@@ -70,27 +73,27 @@ const commands: Record<string, CommandSyntax> = {
   resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]', operands: [2,3], options: ['intake'], requires: 'intake'},
   cancel: {usage: ' --intake <intake-id> [outcome]', operands: [0,1], options: ['intake'], requires: 'intake'},
   amend: {usage: ' --intake <intake-id> <revision> <request-id> <message.txt> [outcome]', operands: [3,4], options: ['intake'], requires: 'intake'},
-  recheck: {usage: ' --intake <intake-id> <outcome>', operands: [1,1], options: ['intake'], requires: 'intake'},
+  recheck: {usage: ' --intake <intake-id> [<outcome>]', operands: [0,1], options: ['intake'], requires: 'intake'},
   watch: {usage: ' <job-id> [--once]', operands: [1,1], options: ['once']},
-  'watch register': {usage: ' --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--wake <method>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>]',
-    options: ['name','project','goal','events','wake','command','webhook','secret-file','log-output'], requires: 'name'},
+  'watch register': {usage: ' --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--wake <method>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>] [--yes]',
+    options: ['name','project','goal','events','wake','command','webhook','secret-file','log-output','yes'], requires: 'name'},
   'watch list': {usage: ' [--name <name> --progress]', options: ['name','progress']},
   'watch unregister': {usage: ' --name <name>', options: ['name'], requires: 'name'},
   'watch wait': {usage: ' --name <name> [--timeout <seconds>] [--no-detector-check]', options: ['name','timeout','no-detector-check'], requires: 'name'},
   'watch ack': {usage: ' --name <name> <event-id-or-hold>', operands: [1,1], options: ['name'], requires: 'name'},
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
     options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
-  doctor: {usage: ' [--install <checkout>] [--deep] [--fix]', options: ['install','deep','fix'], installer: true},
-  update: {usage: ' [release] [--install <checkout>] [--state <directory>]... [--list-states]', operands: [0,1],
-    options: ['install','state','list-states'], installer: true},
+  doctor: {usage: ' [--install <checkout>] [--offline | [--deep] [--fix]] [--json]', options: ['install','offline','deep','fix','json'], installer: true},
+  update: {usage: ' [<version>] [--channel canary|stable] [--check | --list-states] [--json] [--install <checkout>] [--state <directory>]...',
+    operands: [0,1], options: ['install','state','list-states','channel','check','json'], installer: true},
   uninstall: {usage: ' [--install <checkout>] [--state <directory>]... [--stop-only]',
     options: ['install','state','stop-only'], installer: true},
   'skill-freshness-check': {usage: '', internal: true},
 };
 const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake',
-  'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers']);
+  'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since']);
 const exclusiveOptions = [
-  ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke'],
+  ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke','ensure'],
   ['yes','answers'], ['use-existing','separate'], ['command','webhook'],
 ];
 
@@ -103,7 +106,7 @@ function showUsage(command?: string, error?: string): never {
   const usage = lines.length&&command ? 'Usage: '+lines.join('\n       ') :
     ['Usage: crucible [command] [--state <directory>]','crucible --help',...lines].join('\n');
   const direct = command==='watch'||command==='watch register'
-    ? '\nFor a direct command, put --command <executable> -- [args...] last.' : '';
+    ? '\nFor a direct command, put --command <executable> -- <arg> [args...] last.' : '';
   writeFileSync(error?2:1, (error ? error+'\n' : '')+usage+direct+'\n');
   process.exit(error?1:0);
 }
@@ -124,7 +127,8 @@ function parseCommandLine(input: string[]) {
     const equals = arg.indexOf('=');
     const name = arg.slice(arg.startsWith('--')?2:0, equals<0?undefined:equals);
     const next = head[index+1];
-    const takesNext = next!==undefined&&!isFlag(next)&&(valueOptions.has(name)||name==='github'&&next.includes('/'));
+    const takesNext = next!==undefined&&!isFlag(next)&&(valueOptions.has(name)&&!(name==='check'&&words[0]==='update')||
+      name==='github'&&next.includes('/'));
     const value = equals>=0 ? arg.slice(equals+1) : takesNext ? head[++index] : undefined;
     flags.push({name,value,inline:equals>=0});
   }
@@ -141,14 +145,17 @@ function parseCommandLine(input: string[]) {
   if (name==='watch'&&input.length===1) showUsage(name);
   if (!spec) return fail(name==='project'?'Choose archive or unarchive.':'Unknown command.');
   if (name===undefined&&tail) fail('Provide a command before --.');
+  if (tail?.length===0) fail('Provide arguments after --.');
 
   const options = new Map<string,string>();
   const allowed = new Set(spec.options);
   if (!spec.installer) allowed.add('state');
   for (const {name:flag,value,inline} of flags) {
     if (!allowed.has(flag)) fail('Unknown option for this command.');
-    if (valueOptions.has(flag)&&!value) fail('--'+flag+' requires a value.');
-    if (inline&&(!spec.installer||!valueOptions.has(flag))) fail('Use --'+flag+' without an inline value.');
+    const takesValue = valueOptions.has(flag)&&!(flag==='check'&&command==='update');
+    if (takesValue&&!value) fail('--'+flag+' requires a value.');
+    if ((inline&&(!spec.installer||!takesValue))||(!takesValue&&value!==undefined&&flag==='check'))
+      fail('Use --'+flag+' without a value.');
     if (options.has(flag)&&!spec.installer&&!['check','plain','native',...permissions].includes(flag))
       fail('--'+flag+' may be specified once.');
     options.set(flag,value??'true');
@@ -172,6 +179,7 @@ function parseCommandLine(input: string[]) {
     if (tail&&!forwarding) fail('Use --command <executable> to pass arguments after --.');
     if (options.has('webhook')!==options.has('secret-file')) fail('--webhook and --secret-file must be used together.');
     if (options.has('log-output')&&!forwarding) fail('--log-output requires --command.');
+    if (options.has('yes')&&!forwarding&&!options.has('webhook')) fail('--yes requires --command or --webhook.');
     const wake = options.get('wake');
     if (wake!==undefined&&wake!==(forwarding?'command':options.has('webhook')?'webhook':'wait'))
       fail('--wake must match the configured wait, command or webhook method.');
@@ -179,8 +187,11 @@ function parseCommandLine(input: string[]) {
   const timeout = options.get('timeout');
   if (timeout!==undefined&&(!/^\d+(?:\.\d+)?$/.test(timeout)||!Number.isFinite(Number(timeout)*1000)))
     fail('--timeout requires a non-negative number of seconds.');
+  const since = options.get('since');
+  if (since!==undefined&&!releaseVersion(since)) fail('--since requires a version or release tag.');
   if ((options.has('private')||options.has('public'))&&!options.has('github'))
     fail('--private and --public require --github.');
+  if (name==='dashboard'&&options.has('json')&&!options.has('ensure')) fail('--json requires --ensure.');
   const revision = name==='delegate' ? operands[1] : ['pause','resume','amend'].includes(name??'') ? operands[0] : undefined;
   if (revision!==undefined&&(!revision.trim()||!Number.isSafeInteger(Number(revision))||Number(revision)<0))
     fail('Provide a non-negative integer revision.');
@@ -207,7 +218,7 @@ if (spec.installer) {
 }
 const stateOption = options.get('state');
 const explicitState = stateOption ?? stateOverride();
-const readOnly = ['status','version','--version','config','conversation','watch'].includes(startupCommand);
+const readOnly = ['status','version','--version','whatsnew','config','conversation','watch'].includes(startupCommand);
 let installation: Installation | undefined;
 try {
   installation = readInstallation(distributionRoot);
@@ -234,11 +245,40 @@ try{
     ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA??'.')));
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
 const jsonOutput = options.has('json');
+if(startupCommand==='dashboard'&&options.has('ensure')){
+  try {
+    const {createInstallerSystem}=await import('./installer-system.ts');
+    const {ensureServingDashboard}=await import('./dashboard-launch.ts');
+    const temporal=installation?.answers.Q3??{mode:'existing' as const,address:process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',
+      namespace:process.env.HERDR_TEMPORAL_NAMESPACE??'default'};
+    const result=await ensureServingDashboard(state,temporal,createInstallerSystem({}));
+    console.log(jsonOutput?JSON.stringify(result):result.status==='waiting'?result.message:
+      (result.status==='started'?'Dashboard started at ':'Dashboard already serving at ')+result.url);
+  } catch(error) {
+    const message=error instanceof Error?error.message:String(error);
+    if(jsonOutput)console.log(JSON.stringify({status:'error',state,message}));
+    else console.error(message);
+    process.exitCode=1;
+  }
+  process.exit();
+}
 let startupConfiguration:BackendConfiguration|undefined;
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 if(startupCommand==='version'||startupCommand==='--version'){
-  const release=activeRelease(state);
-  console.log(formatVersion(release?.version??readPackageVersion(),release?.commit??installedCommit(),release?.activatedAt));
+  const release=installationRelease(state);
+  const version=release?.version??readPackageVersion(), commit=release?.commit??installedCommit();
+  const channel=release?.channel??installation?.channel??'stable', activatedAt=release?.activatedAt;
+  console.log(jsonOutput ? JSON.stringify({version:version??null,channel,commit:commit??null,activatedAt:activatedAt??null}) :
+    formatVersion(version,commit,activatedAt)+' · '+channel+' channel');
+  process.exit(0);
+}
+if(startupCommand==='whatsnew'){
+  try {
+    const release = installationRelease(state), since = options.get('since');
+    const notes = releaseNotes(readChangelog()??[],release?.version??readPackageVersion(),
+      since??precedingVersion(process.env.CRUCIBLE_DEFAULT_STATE??state,release),since!==undefined);
+    console.log(jsonOutput ? JSON.stringify(notes,null,2) : formatWhatsNew(notes));
+  } catch (error) {console.error((error as Error).message);process.exit(1);}
   process.exit(0);
 }
 const nativeMode=!plain&&(nativeRequested||!!(process.stdin.isTTY&&process.stdout.isTTY));
@@ -587,7 +627,7 @@ try {
     } else if (command === 'cancel') {
       console.log(JSON.stringify(await requestTemporalControl(store, intake, address, { kind: 'cancel', outcome: args[3] }), null, 2));
     } else if(command==='recheck'){
-      const outcome=args[3]!;
+      const outcome=args[3];
       const result=await requestTemporalRecheck(store,intake,address,outcome);
       console.log(JSON.stringify({...result,intake,outcome},null,2));
       if(result.status==='not-applicable'){

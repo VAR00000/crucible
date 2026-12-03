@@ -1,15 +1,18 @@
 import {execFileSync,spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
-import {join,relative,resolve,sep} from 'node:path';
+import {isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkCredentialPath,dashboardCredentials,dashboardRecordFile} from './dashboard-auth.ts';
+import {herdrCoreExecutable} from './herdr-view.ts';
+import type {TemporalSettings} from './installation-profile.ts';
+import type {InstallerSystem} from './installer-system.ts';
 import {processIdentity} from './process-identity.ts';
 import {stopOwnedProcess} from './windows-job.ts';
 import {FactoryStore} from './store.ts';
-import {activationInProgress,ownsWorker} from './worker-ownership.ts';
+import {activationInProgress,lockInstallationStartup,ownsWorker} from './worker-ownership.ts';
 
 export const factoryRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./dashboard.ts':'./dashboard.js',import.meta.url));
@@ -42,7 +45,9 @@ const key = (path:string) => {
 interface ServerRecord {port:number;pid:number;processIdentity:string;identity:string;root:string;instance:string}
 interface Listener {port:number;pid:number;address:string}
 export function dashboardListeners():Listener[] {
-  const output=execFileSync(join(process.env.SystemRoot??'C:/Windows','System32','netstat.exe'),['-ano'],
+  const executable=join(process.env.SystemRoot??'C:/Windows','System32','netstat.exe');
+  if(!isAbsolute(executable))throw Error('The Windows netstat executable path must be absolute.');
+  const output=execFileSync(executable,['-ano'],
     {encoding:'utf8',windowsHide:true,timeout:5000});
   return output.split(/\r?\n/).flatMap(line=>{
     // A TCP listener has no remote address; this also works with localized state labels.
@@ -62,7 +67,8 @@ export function readDashboardRecord(directory:string):ServerRecord|undefined {
 
 export async function checkDashboard(state:string,{signal,ensure=ensureDashboard,activating=activationInProgress}:
   {signal?:AbortSignal;ensure?:typeof ensureDashboard;activating?:()=>boolean}={}) {
-  const record = readDashboardRecord(dashboardCredentials(state));
+  const directory = dashboardCredentials(state);
+  const record = readDashboardRecord(directory);
   if (!record || signal?.aborted) return;
   const timeout = AbortSignal.timeout(5000);
   try {
@@ -71,7 +77,8 @@ export async function checkDashboard(state:string,{signal,ensure=ensureDashboard
     if (response.ok) {
       const health = await response.json() as Partial<ServerRecord>&{state?:string};
       if (health.state && key(health.state)===key(state) && health.pid===record.pid
-        && health.identity===record.identity && health.instance===record.instance && typeof health.root==='string' && key(health.root)===key(record.root)) return;
+        && health.identity===record.identity && health.instance===record.instance && typeof health.root==='string' &&
+        key(health.root)===key(record.root) && ownsListener(directory,record,dashboardListeners())) return;
     } else await response.body?.cancel();
   } catch {/* An absent, hung or invalid listener is treated as unhealthy. */}
   if (!signal?.aborted&&!activating()) return ensure(state,{restart:record});
@@ -88,8 +95,8 @@ export async function watchDashboard(state:string,signal:AbortSignal) {
   }
 }
 
-function ownsListener(directory:string,record:ServerRecord,sockets:Listener[]):boolean {
-  if(key(record.root)!==key(factoryRoot)
+function ownsListener(directory:string,record:ServerRecord,sockets:Listener[],root=factoryRoot):boolean {
+  if(key(record.root)!==key(root)
     ||!sockets.some(item=>item.address==='127.0.0.1'&&item.port===record.port&&item.pid===record.pid))return false;
   checkCredentialPath(dashboardRecordFile(directory));
   return processIdentity(record.pid)===record.processIdentity;
@@ -98,15 +105,63 @@ function ownsListener(directory:string,record:ServerRecord,sockets:Listener[]):b
 function launch(state:string,port:number,instance:string) {
   const args = ['--no-warnings',entry,'--state',state,'--port',String(port),'--launch-id',instance];
   // A detached child still inherits the Herdr terminal's Windows Job Object; Herdr Core gives it its own lifetime.
-  const localAppData = process.env.LOCALAPPDATA;
-  const core = process.platform==='win32' && process.env.HC_TERMINAL_ID
-    ? process.env.HERDR_CORE_PATH ?? (localAppData?join(localAppData,'Programs','herdr-core','hc.exe'):'hc') : undefined;
+  const core = process.platform==='win32' && process.env.HC_TERMINAL_ID ? herdrCoreExecutable() : undefined;
   const command = core ?? process.execPath;
   const argv = core ? ['run','--bg','--no-parent','--no-notify','--rm','--cwd',factoryRoot,'--label','factory-dashboard='+port,'--',process.execPath,...args] : args;
   const child = spawn(command,argv,{cwd:factoryRoot,detached:true,stdio:'ignore',windowsHide:true});
   child.once('error',()=>{});
   child.unref();
   return {child,viaCore:!!core};
+}
+
+function configuredDashboardPort(state:string,env:NodeJS.ProcessEnv) {
+  const port=Number(env.CRUCIBLE_DASHBOARD_PORT);
+  const configuredState=env.CRUCIBLE_DASHBOARD_STATE;
+  if(Number.isInteger(port)&&port>=1024&&port<=65535&&(!configuredState||key(configuredState)===key(state)))return port;
+}
+
+type DashboardEnsureResult = {status:'running'|'started';state:string;url:string} |
+  {status:'waiting';state:string;reason:'temporal-unavailable'|'activation'|'disabled';message:string};
+
+/** A scheduled check reuses any dashboard already serving the selected state. */
+export async function ensureServingDashboard(state:string, temporal:TemporalSettings,
+  system:Pick<InstallerSystem,'env'|'health'|'temporal'>,{start=ensureDashboard,root=factoryRoot}={}):Promise<DashboardEnsureResult> {
+  const port=configuredDashboardPort(state,system.env);
+  const credentials=dashboardCredentials(state,system.env.LOCALAPPDATA);
+  const serving=async()=>{
+    const record=readDashboardRecord(credentials);
+    if (!record) return;
+    const health=await system.health(record.port);
+    if (health && key(health.state)===key(state) && key(health.root)===key(record.root) &&
+      health.pid===record.pid && health.instance===record.instance && ownsListener(credentials,record,dashboardListeners(),root))
+      return {status:'running' as const,state,url:`http://127.0.0.1:${record.port}/`};
+  };
+  const healthy=await serving();
+  if(healthy)return healthy;
+  if(system.env.HERDR_FACTORY_DASHBOARD==='off')
+    return {status:'waiting',state,reason:'disabled',message:'Dashboard startup is disabled by HERDR_FACTORY_DASHBOARD.'};
+  if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
+  const waiting={status:'waiting',state,reason:'activation',message:'Dashboard startup is waiting for Factory startup or activation.'} as const;
+  if(activationInProgress(root))return waiting;
+  if(!(await system.temporal(temporal)).namespace)
+    return {status:'waiting',state,reason:'temporal-unavailable',
+      message:`Waiting for Temporal at ${temporal.address} in namespace ${temporal.namespace}.`};
+  const gate=await lockInstallationStartup(root,false);
+  if(!gate)return waiting;
+  try {
+    if(activationInProgress(root))return waiting;
+    const current=await serving();
+    if(current)return current;
+    try {
+      const result=await start(state,{force:true,startOnly:true,expectedPort:port});
+      if(result)return {status:result.started?'started':'running',state,url:result.url};
+    } catch (error) {
+      const other=await serving();
+      if(other)return other;
+      throw error;
+    }
+    throw Error('The dashboard could not start. Check its selected port with crucible doctor.');
+  } finally { gate.close(); }
 }
 
 /**
@@ -120,10 +175,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     if (!force && (process.env.HERDR_FACTORY_DASHBOARD==='off' || process.env.NODE_TEST_CONTEXT)) return;
     if (!force && activationInProgress()) return;
     if (!existsSync(join(state,'factory.sqlite'))) return;
-    const configured = Number(process.env.CRUCIBLE_DASHBOARD_PORT);
-    const configuredState = process.env.CRUCIBLE_DASHBOARD_STATE;
-    if (expectedPort===undefined && Number.isInteger(configured) && configured>=1024 && configured<=65535 &&
-        (!configuredState || key(configuredState)===key(state))) expectedPort=configured;
+    expectedPort ??= configuredDashboardPort(state,process.env);
     // A state in the temporary directory belongs to a test or a throwaway run; it only gets a dashboard on request.
     if (!force && key(state).startsWith(key(tmpdir())+sep)) return;
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
@@ -153,8 +205,11 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
       sockets=dashboardListeners();
     }
     const preferred=current?.port??DEFAULT_PORT;
+    const defaultState=process.env.CRUCIBLE_DASHBOARD_STATE;
+    const reserved=defaultState&&key(defaultState)!==key(state)?configuredDashboardPort(defaultState,process.env):undefined;
     const ports=expectedPort===undefined?[preferred,...Array.from({length:PORTS},(_,index)=>DEFAULT_PORT+index).filter(port=>port!==preferred)]:[expectedPort];
-    const port=ports.find(port=>!sockets.some(item=>item.port===port&&(expectedPort!==undefined||item.address==='127.0.0.1'||item.address==='0.0.0.0')));
+    const port=ports.find(port=>(expectedPort!==undefined||port!==reserved)&&
+      !sockets.some(item=>item.port===port&&(expectedPort!==undefined||item.address==='127.0.0.1'||item.address==='0.0.0.0')));
     if(port===undefined){
       if(restart)throw Error('The recorded dashboard port '+restart.port+' is still occupied.');
       return;

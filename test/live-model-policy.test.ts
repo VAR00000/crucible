@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {testModelPreferences,assertTestPreferences,assertTestModelEvents,assertTestLaunch,installedVersion,configureTestDelegates,testDelegateToolPolicy,assertTestModelTree} from './live/model-policy.ts';

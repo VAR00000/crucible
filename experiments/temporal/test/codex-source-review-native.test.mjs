@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip, signedInAgentCiSkip} from '../../../test/fixture-prerequisites.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -168,7 +170,7 @@ test(liveMixedRepair ? 'native Copilot repairs a failed check and native Codex v
   : repair ? 'the accountable Codex Developer receives the real failed-check handoff with zero turns'
   : live ? 'native Codex reviews and publishes an archived candidate through Temporal'
   : 'the bound source review reaches the real Codex verifier admission boundary with zero turns',
-  { skip: process.platform !== 'win32' ? 'needs native Windows' : !executable && 'opt-in: set HERDR_TEMPORAL_NATIVE_CODEX to a native Codex executable', timeout: live ? 480_000 : mixedRepair ? 200_000 : 120_000 }, async t => {
+  { skip: herdrCoreSkip || (live && signedInAgentCiSkip) || (process.platform !== 'win32' ? 'needs native Windows' : !executable && 'opt-in: set HERDR_TEMPORAL_NATIVE_CODEX to a native Codex executable'), timeout: live ? 480_000 : mixedRepair ? 200_000 : 120_000 }, async t => {
     assert.ok(process.env.HERDR_CORE_PATH, 'Set HERDR_CORE_PATH to the pinned Core executable');
     assert.ok(!mixedRepair || !liveRepair, 'Select one repair provider');
     assert.ok(!repair || !prepare, 'Use the repair preflight independently of source review');

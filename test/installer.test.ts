@@ -1,26 +1,35 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, isAbsolute, join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {test, type TestContext} from 'node:test';
 import {Connection} from '@temporalio/client';
 import {dashboardCredentials, dashboardRecordFile} from '../src/dashboard-auth.ts';
+import {dashboardTask} from '../src/dashboard-task.ts';
 import {installer} from '../src/installer.ts';
 import {createInstallerSystem, type InstallerSystem} from '../src/installer-system.ts';
 import {readQuestions} from '../src/installer-questions.ts';
-import {installationFile, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
+import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
 import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {FactoryStore} from '../src/store.ts';
 import {readReleaseHistory} from '../src/release.ts';
+import {dailyReleaseNotice} from '../src/public-releases.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {workerLogger} from '../src/worker-log.ts';
 import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
+import {watchAcl, watchHookState} from './watch-fixtures.ts';
 
 const installedVersion = '4.5.6';
+interface TaskAction {executable: string; arguments: string; directory: string}
+interface ScheduledTask {name: string; action: TaskAction; boot: boolean; interval: string}
 const fixtureModels = {
   codex: [{id: 'gpt-6-luna', reasoning: ['low']},
     {id: 'gpt-6.2-sol', reasoning: ['low', 'medium', 'high']}, {id: 'gpt-6.2-astra', reasoning: ['low', 'high']}],
@@ -28,6 +37,35 @@ const fixtureModels = {
   claude: [{id: 'claude-haiku-5-5', reasoning: ['low']}, {id: 'haiku', reasoning: ['low']},
     {id: 'claude-sonnet-5-5', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-5', reasoning: ['low', 'high']}],
 };
+
+function runSchedulerScript(command: string, script: string, env: NodeJS.ProcessEnv, task: ScheduledTask | undefined, boot: boolean) {
+  const connection = /\$service = New-Object -ComObject 'Schedule\.Service'\r?\n\$service\.Connect\(\)\r?\n\$folder = \$service\.GetFolder\('\\'\)/;
+  assert.match(script, connection);
+  const fake = String.raw`
+$fixtureTask = ConvertFrom-Json $env:FIXTURE_SCHEDULED_TASK
+$folder = [pscustomobject]@{}
+$folder | Add-Member ScriptMethod GetTask { param($name) return $fixtureTask }
+$folder | Add-Member ScriptMethod DeleteTask { param($name, $flags) }
+function Read-Task($registered) {
+  return @{valid=(Test-Action $registered.action $request.action); managed=$true; action=$registered.action; boot=$registered.boot}
+}
+function Register-Task([bool]$boot, [int]$flags) {
+  if ($boot -and $env:FIXTURE_BOOT_ALLOWED -eq 'no') { throw [UnauthorizedAccessException]::new('Fixture boot denied') }
+  return @{name=$name; action=$request.action; boot=$boot; interval='PT5M'}
+}
+`;
+  const isolated = script.replace(connection, () => fake).replace(/^\$sid = .+$/m, () => "$sid = 'S-1-5-21-1'");
+  assert.doesNotMatch(isolated, /New-Object -ComObject/);
+  return runPowerShell(command, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(isolated, 'utf16le').toString('base64')],
+    {...env, FIXTURE_SCHEDULED_TASK: JSON.stringify(task ?? null), FIXTURE_BOOT_ALLOWED: boot ? 'yes' : 'no'});
+}
+
+function runPowerShell(command: string, args: string[], env: NodeJS.ProcessEnv) {
+  const result = spawnSync(command, args, {env: windowsPowerShellEnvironment({...process.env, ...env}), cwd: tmpdir(),
+    encoding: 'utf8', windowsHide: true, timeout: 15_000});
+  assert.ifError(result.error);
+  return {ok: result.status === 0, text: result.stdout.trim() || result.stderr.trim()};
+}
 
 function fixture(t: TestContext) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'crucible-installer-')));
@@ -39,12 +77,58 @@ function fixture(t: TestContext) {
   const root = join(base, 'checkout'), state = join(base, 'state'), config = join(base, 'config.json');
   const prefix = join(base, 'bin'), calls: string[] = [], output: string[] = [], questions: string[] = [];
   const missing = new Set<string>();
+  const tasks = new Map<string, ScheduledTask>();
+  const scheduler = {bootAllowed: true, useScript: false};
+  const runTask: NonNullable<InstallerSystem['run']> = (command, args, _cwd, env) => {
+    const request = JSON.parse(env!.CRUCIBLE_DASHBOARD_TASK!) as {
+      operation: 'inspect' | 'install' | 'remove'; key: string; action: TaskAction; previous?: ScheduledTask;
+    };
+    assert.match(command, /WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i);
+    assert.deepEqual(args.slice(0, -1), ['-NoProfile', '-NonInteractive', '-EncodedCommand']);
+    const script = Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
+    assert.match(script, /Schedule\.Service/);
+    assert.match(script, /Crucible Dashboard-/);
+    assert.match(script, /Triggers\.Create\(9\)/, 'logon');
+    assert.match(script, /Triggers\.Create\(8\)/, 'system start');
+    assert.match(script, /PT5M/, 'periodic check');
+    assert.match(request.key, /^[a-f\d]{32}$/);
+    const name = 'Crucible Dashboard-S-1-5-21-1-' + request.key;
+    calls.push('task ' + request.operation);
+    if (scheduler.useScript) {
+      const current = [...tasks.values()].find(task => task.name.endsWith('-' + request.key));
+      const result = runSchedulerScript(command, script, env!, current, scheduler.bootAllowed);
+      assert.ok(result.ok, result.text);
+      const observed = JSON.parse(result.text);
+      if (observed.changed) {
+        if (request.operation === 'remove') tasks.delete(current!.name);
+        else tasks.set(observed.name, observed.task);
+      }
+      return result;
+    }
+    const matches = (action: TaskAction) => JSON.stringify(tasks.get(name)?.action) === JSON.stringify(action);
+    const sameOwner = !request.previous || request.previous.name === name;
+    const owned = sameOwner && !!request.previous && matches(request.previous.action);
+    const current = tasks.get(name);
+    let changed = false;
+    if (request.operation === 'install' && sameOwner &&
+        (!current || owned && (!matches(request.action) || !current.boot && scheduler.bootAllowed))) {
+      tasks.set(name, {name, action: request.action, boot: scheduler.bootAllowed, interval: 'PT5M'});
+      changed = true;
+    } else if (request.operation === 'remove' && owned) changed = tasks.delete(name);
+    const task = tasks.get(name);
+    const status = !sameOwner ? 'mismatch' : !task ? 'missing' : !request.previous && !changed ? 'unrecorded' :
+      (changed || owned) && matches(request.action) ? 'correct' : 'mismatch';
+    return {ok: true, text: JSON.stringify({name, status, task, changed})};
+  };
   const env = {LOCALAPPDATA: base, CRUCIBLE_INSTALL_ROOT: root, CRUCIBLE_INSTALL_STATE: state,
     CRUCIBLE_INSTALL_CONFIG: config, CRUCIBLE_INSTALL_PREFIX: prefix};
   let listening = false, temporalListening = false, fetched = false;
   const system: Partial<InstallerSystem> = {
     platform: 'win32', windowsBuild: 26100, nodeVersion: '26.0.0', env,
     print: line => output.push(line),
+    latestRelease: async () => 'v4.6.0',
+    releaseNotice: (root,version,channel,enabled) => dailyReleaseNotice(root,version,channel,
+      {enabled,wait:false,lookup:(chosen,singleRequest)=>system.latestRelease!(chosen,singleRequest)}),
     ask: async prompt => { questions.push(prompt); return ''; },
     run: (command, args, cwd) => {
       const key = [command, ...args].join(' ');
@@ -58,6 +142,7 @@ function fixture(t: TestContext) {
       }
       if (args[0] === 'branch') return {ok: true, text: 'main'};
       if (args[0] === 'fetch') fetched = true;
+      if (args[0] === 'ls-remote') return {ok: true, text: (args.at(-2)==='refs/tags/v'+installedVersion&&!fetched?'a':'b').repeat(40)+'\t'+args.at(-2)};
       if (args[0] === 'rev-parse') return {ok: true, text: (fetched && args.includes('FETCH_HEAD^{commit}') ? 'b' : 'a').repeat(40)};
       if (args.includes('--no-recreate')) temporalListening = true;
       if (args[0] === 'ci' || (args[0] === 'run' && args[1] === 'build')) assert.equal(cwd, root);
@@ -82,8 +167,12 @@ function fixture(t: TestContext) {
   };
   const answerFile = join(base, 'answers.yaml');
   writeFileSync(answerFile, 'Q4: {cli: codex, model: gpt-6-luna, reasoning: low}\nQ6: false\nQ8: 2\n');
-  return {base, root, state, config, prefix, env, system, calls, output, questions, missing, cleanup, answerFile,
-    run: (args: string[]) => installer(args, system)};
+  return {base, root, state, config, prefix, env, system, calls, output, questions, missing, cleanup, answerFile, tasks, scheduler,
+    run: (args: string[]) => installer(args, {...system, run: (...call) => {
+      if (call[3]?.CRUCIBLE_DASHBOARD_TASK) return runTask(...call);
+      if (call[3]?.CRUCIBLE_DASHBOARD_TASK_PATHS) return {ok: true, text: ''};
+      return system.run!(...call);
+    }})};
 }
 
 test('all installer commands refuse other platforms before looking at anything', async t => {
@@ -120,6 +209,452 @@ test('setup consumes YAML answers, builds and links a fresh installation, and re
   assert.deepEqual(readReleaseHistory(f.state), [release]);
 });
 
+test('setup asks one autostart question with a yes default and registers its exact action', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--dry-run']), 0, f.output.join('\n'));
+  const prompts = f.questions.filter(question => /start.*dashboard|dashboard.*start/i.test(question));
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0]!, /Default: true/);
+  assert.match(f.output.join('\n'), /Would register.*dashboard.*5 minutes/i);
+  assert.ok(!f.calls.some(call => call.startsWith('task ')));
+  assert.ok(!existsSync(f.root));
+
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.equal(f.tasks.size, 1);
+  const task = [...f.tasks.values()][0]!;
+  assert.match(task.name, /^Crucible Dashboard-S-1-5-21-1-[a-f\d]{32}$/);
+  assert.equal(task.action.executable, process.execPath);
+  assert.equal(task.action.arguments, `"${join(f.root, 'scripts', 'crucible.mjs')}" dashboard --ensure --state "${f.state}"`);
+  assert.equal(task.action.directory, f.root);
+  assert.equal(task.boot, true);
+  assert.equal(task.interval, 'PT5M');
+  assert.deepEqual(JSON.parse(readFileSync(installationFile(f.root), 'utf8')).dashboardTask, task);
+
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = async () => { assert.equal(f.tasks.size, 0, 'remove autostart before removing command links'); };
+  assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+  assert.equal(f.tasks.size, 0);
+  assert.equal(JSON.parse(readFileSync(installationFile(f.root), 'utf8')).dashboardTask, undefined);
+});
+
+async function taskPathFixture(t: TestContext) {
+  const directory = watchHookState(t);
+  if (!directory) return;
+  const parent = realpathSync.native(directory);
+  // The ancestor check permits inherited grants that would make the installed files writable.
+  watchAcl(parent);
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0);
+  const profile = readInstallation(f.root)!;
+  const checkout = join(parent, 'checkout'), script = join(checkout, 'scripts', 'crucible.mjs'), node = join(parent, 'node.exe');
+  const helper = join(dirname(script), 'install-environment.mjs'), manifest = join(checkout, 'package.json');
+  const native = join(dirname(script), 'windows-job.cs');
+  const built = join(checkout, 'dist', 'src'), entry = join(built, 'cli.js');
+  const module = join(built, 'nested', 'dashboard.js'), modules = join(checkout, 'node_modules');
+  const dependency = join(modules, 'example', 'index.js');
+  mkdirSync(dirname(script), {recursive: true});
+  mkdirSync(dirname(module), {recursive: true});
+  mkdirSync(dirname(dependency), {recursive: true});
+  for (const file of [node, script, helper, native, manifest, entry, module, dependency]) writeFileSync(file, '');
+  const acl = (path: string, rights?: string) => {
+    const result = spawnSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+      [path, ...(rights ? ['/grant', `*S-1-5-32-545:(${rights})`] : ['/remove:g', '*S-1-5-32-545'])],
+      {encoding: 'utf8', windowsHide: true});
+    assert.equal(result.status, 0, result.stderr);
+  };
+  let schedulerCalls = 0;
+  const install = (prepare?: (script: string) => string) => dashboardTask({env: f.env, run: (command, args, _cwd, env) => {
+    if (env?.CRUCIBLE_DASHBOARD_TASK_PATHS) {
+      assert.ok(isAbsolute(command));
+      const paths = JSON.parse(env.CRUCIBLE_DASHBOARD_TASK_PATHS);
+      assert.deepEqual(paths, {executable: process.execPath, script, directory: checkout});
+      if (prepare) args = [...args.slice(0, -1), Buffer.from(prepare(Buffer.from(args.at(-1)!, 'base64').toString('utf16le')), 'utf16le').toString('base64')];
+      return runPowerShell(command, args, {...env, CRUCIBLE_DASHBOARD_TASK_PATHS: JSON.stringify({...paths, executable: node})});
+    }
+    schedulerCalls++;
+    return {ok: true, text: JSON.stringify({status: 'missing', name: 'fixture', changed: false})};
+  }}, {...profile, root: checkout, dashboardTask: undefined}, 'install');
+  return {parent, checkout, node, script, helper, native, manifest, built, entry, module, modules, dependency, acl, install,
+    schedulerCalls: () => schedulerCalls};
+}
+
+test('autostart refuses a writable executable, script, checkout or replaceable ancestor', async t => {
+  const f = await taskPathFixture(t);
+  if (!f) return;
+  const {parent, checkout, script, node, acl, install, schedulerCalls} = f;
+  for (const [path, rights] of [[node, 'GW'], [script, 'GW'], [checkout, 'DC'], [parent, 'DC']] as const) {
+    acl(path, rights);
+    try {
+      assert.throws(install, error => error instanceof Error && error.message.includes(path) && /write|replace/i.test(error.message));
+      assert.equal(schedulerCalls(), 0);
+    } finally { acl(path); }
+  }
+  assert.equal(install().status, 'missing');
+  assert.equal(schedulerCalls(), 1);
+});
+
+test('autostart checks the installed code and dependency directory before registering', async t => {
+  const f = await taskPathFixture(t);
+  if (!f) return;
+  const paths = [f.entry, f.module, dirname(f.module), f.built, dirname(f.built), f.helper, f.native, f.manifest, f.modules];
+  for (const path of paths) {
+    f.acl(path, 'GW');
+    try {
+      assert.throws(f.install, error => error instanceof Error && error.message.includes(`'${path}'`) && /write|replace/i.test(error.message));
+      assert.equal(f.schedulerCalls(), 0);
+    } finally { f.acl(path); }
+  }
+  const modules = join(f.parent, 'dependencies');
+  renameSync(f.modules, modules);
+  symlinkSync(modules, f.modules, 'junction');
+  assert.throws(f.install, error => error instanceof Error && error.message.includes(`'${f.modules}'`) && /reparse point/i.test(error.message));
+  assert.equal(f.schedulerCalls(), 0);
+  rmSync(f.modules);
+  renameSync(modules, f.modules);
+
+  f.acl(f.dependency, 'GW');
+  assert.equal(f.install().status, 'missing', 'package contents are outside the ACL walk');
+  assert.equal(f.schedulerCalls(), 1);
+});
+
+test('autostart accepts private cloud placeholders and still refuses redirects or writable placeholders', async t => {
+  const f = await taskPathFixture(t);
+  if (!f) return;
+  // Simulate the metadata of a files-on-demand directory while checking a real ACL.
+  const install = (tag: string) => f.install(script => {
+    const placeholder = f.checkout.replaceAll("'", "''");
+    const entryPoint = 'try {\n  $paths = ConvertFrom-Json';
+    assert.ok(script.includes(entryPoint));
+    return script.replace(entryPoint, () => String.raw`
+function Get-Item([string]$LiteralPath, [switch]$Force) {
+  $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force:$Force
+  if ($LiteralPath -eq '${placeholder}') {
+    return [pscustomobject]@{Attributes=($item.Attributes -bor [IO.FileAttributes]::ReparsePoint); PSIsContainer=$item.PSIsContainer}
+  }
+  return $item
+}
+function Get-ReparseTag([string]$path) {
+  if ($path -ne '${placeholder}') { throw "Unexpected reparse point '$path'." }
+  return [Convert]::ToUInt32('${tag}', 16)
+}
+${entryPoint}`);
+  });
+  assert.equal(install('9000001A').status, 'missing');
+  for (const tag of ['A0000003', 'A000000C']) {
+    assert.throws(() => install(tag), error => error instanceof Error &&
+      error.message.includes(`'${f.checkout}'`) && /reparse point/i.test(error.message));
+  }
+  f.acl(f.checkout, 'GW');
+  try {
+    assert.throws(() => install('9000001A'), error => error instanceof Error &&
+      error.message.includes(`'${f.checkout}'`) && /write|replace/i.test(error.message));
+  } finally { f.acl(f.checkout); }
+  assert.equal(f.schedulerCalls(), 1);
+});
+
+test('doctor fix schedules each registered dashboard state with a fixed task name', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0);
+  const state = join(f.base, 'other state');
+  mkdirSync(state);
+  new FactoryStore(join(state, 'factory.sqlite')).close();
+  registerInstallationState(readInstallation(f.root)!, state);
+  f.system.knownStates = async () => [f.state, state];
+  assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
+  const name = 'Crucible Dashboard-S-1-5-21-1-' + createHash('sha256').update(state.toLowerCase()).digest('hex').slice(0, 32);
+  const task = f.tasks.get(name);
+  assert.ok(task?.boot);
+  assert.equal(task.action.arguments, `"${join(f.root, 'scripts', 'crucible.mjs')}" dashboard --ensure --state "${state}"`);
+  assert.equal(f.tasks.size, 2);
+  assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
+  assert.equal(f.tasks.get(name), task);
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = async () => {};
+  assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+  assert.equal(f.tasks.size, 0);
+});
+
+test('a newly serving secondary dashboard records its own autostart task', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0);
+  const profile = readInstallation(f.root)!;
+  const state = join(f.base, 'secondary'), preload = join(f.base, 'dashboard-preload.mjs');
+  mkdirSync(state);
+  new FactoryStore(join(state, 'factory.sqlite')).close();
+  assert.deepEqual(knownInstallationStates(f.root), []);
+  const module = JSON.stringify(new URL('../src/installation-profile.ts', import.meta.url).href);
+  const mocks = {
+    './installation-profile.ts': `export {installationStateTask,samePath} from ${module};
+      import {readInstallation as read} from ${module}; export const readInstallation=()=>read(${JSON.stringify(f.root)});`,
+    './installer-system.ts': `export const createInstallerSystem=()=>({env:process.env,run(_command,_args,_cwd,env){
+      if(env.CRUCIBLE_DASHBOARD_TASK_PATHS)return {ok:true,text:''};
+      const {key,operation,action}=JSON.parse(env.CRUCIBLE_DASHBOARD_TASK);
+      if(operation!=='install')throw Error('Unexpected scheduler operation '+operation);
+      const name='Crucible Dashboard-S-1-5-21-1-'+key;
+      return {ok:true,text:JSON.stringify({name,status:'correct',changed:true,task:{name,action,boot:true,interval:'PT5M'}})};
+    }});`,
+    './windows-long-paths.ts': `export const installedGit=()=>${JSON.stringify(join(f.base, 'missing-git.exe'))};
+      export const windowsLongPathWarning=()=>undefined;`,
+  };
+  writeFileSync(preload, `import {registerHooks,syncBuiltinESMExports} from 'node:module';
+    import childProcess from 'node:child_process';
+    const spawnSync=childProcess.spawnSync;
+    childProcess.spawnSync=(command,args,options)=>{
+      if(options?.env?.CRUCIBLE_DASHBOARD_TASK)throw Error('The scheduler must stay mocked');
+      return spawnSync(command,args,options);
+    };
+    syncBuiltinESMExports();
+    const mocks=${JSON.stringify(mocks)};
+    registerHooks({resolve(specifier,context,next){
+      const source=specifier==='./windows-long-paths.ts'||context.parentURL?.endsWith('/src/dashboard.ts')?mocks[specifier]:undefined;
+      return source?{url:'data:text/javascript;base64,'+Buffer.from(source).toString('base64'),shortCircuit:true}:next(specifier,context);
+    }});`);
+  const env: NodeJS.ProcessEnv = {...process.env, LOCALAPPDATA:f.base, CRUCIBLE_DEFAULT_STATE:f.state, CRUCIBLE_CONFIG:f.config,
+    HF_DASHBOARD_PREVIEW:'0', HERDR_FACTORY_DASHBOARD:'1', HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'};
+  delete env.NODE_TEST_CONTEXT;
+  const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, fileURLToPath(new URL('../src/dashboard.ts', import.meta.url)),
+    '--state', state, '--port', '0'], {env, cwd:f.root, windowsHide:true, stdio:'ignore'});
+  const exited = once(child, 'close');
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!installationStateTask(profile, state) && child.exitCode === null && Date.now() < deadline) await delay(50);
+    const task = installationStateTask(profile, state);
+    assert.ok(task?.boot);
+    assert.equal(task.action.directory, f.root);
+    assert.equal(task.action.arguments, `"${join(f.root, 'scripts', 'crucible.mjs')}" dashboard --ensure --state "${state}"`);
+    assert.deepEqual(knownInstallationStates(f.root), [state]);
+  } finally { child.kill(); await exited; }
+});
+
+test('uninstall reports and leaves a matching unrecorded dashboard task', async t => {
+  const f = fixture(t);
+  f.scheduler.useScript = true;
+  assert.equal(await f.run(['setup', '--yes']), 0);
+  const file = installationFile(f.root), {dashboardTask: task, ...profile} = readInstallation(f.root)!;
+  assert.ok(task);
+  writeFileSync(file, JSON.stringify(profile));
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = async () => {};
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--fix']), 1, f.output.join('\n'));
+  assert.equal(readInstallation(f.root)!.dashboardTask, undefined);
+  assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+  assert.deepEqual(f.tasks.get(task.name), task);
+  assert.ok(f.output.some(line => line.includes(task.name) && /record/i.test(line)), f.output.join('\n'));
+  f.output.length = 0;
+  assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+  assert.deepEqual(f.tasks.get(task.name), task);
+  assert.ok(f.output.some(line => line.includes(task.name) && /record/i.test(line)), f.output.join('\n'));
+});
+
+test('doctor fix upgrades an owned logon-only dashboard task when boot becomes available', async t => {
+  const f = fixture(t);
+  f.scheduler.useScript = true;
+  f.scheduler.bootAllowed = false;
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const task = readInstallation(f.root)!.dashboardTask!;
+  assert.equal(task.boot, false);
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
+  assert.deepEqual(f.tasks.get(task.name), task, 'keep the working fallback while boot is denied');
+  f.scheduler.bootAllowed = true;
+  assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
+  assert.equal(f.tasks.get(task.name)?.boot, true);
+  assert.equal(readInstallation(f.root)!.dashboardTask?.boot, true);
+  assert.match(f.output.join('\n'), /WARN \| Dashboard autostart \| .*at logon/);
+  assert.match(f.output.join('\n'), /PASS \| Dashboard autostart \| .*at system start/);
+});
+
+test('doctor reads the task, fixes a legacy profile and reports the logon-only fallback', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.tasks.clear();
+  const file = installationFile(f.root);
+  const legacy = JSON.parse(readFileSync(file, 'utf8'));
+  delete legacy.dashboardTask;
+  delete legacy.answers.Q15;
+  writeFileSync(file, JSON.stringify(legacy));
+  f.scheduler.bootAllowed = false;
+  const firstCall = f.calls.length;
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--json']), 0, f.output.join('\n'));
+  const report = JSON.parse(f.output.join('\n'));
+  assert.equal(report.autostart.status, 'missing');
+  assert.equal(report.dashboard.status, 'serving');
+  assert.deepEqual(f.calls.slice(firstCall).filter(call => call.startsWith('task ')), ['task inspect']);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), legacy);
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--fix', '--json']), 0, f.output.join('\n'));
+  assert.equal(JSON.parse(f.output.join('\n')).autostart.status, 'correct');
+  const task = [...f.tasks.values()][0]!;
+  assert.equal(task.boot, false);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).dashboardTask, task);
+
+  task.action = {...task.action, arguments: task.action.arguments.replace(f.state, join(f.base, 'other state'))};
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /WARN \| Dashboard autostart \| .*another installation or state/i);
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--fix', '--json']), 1, f.output.join('\n'));
+  assert.equal(JSON.parse(f.output.join('\n')).autostart.status, 'mismatch');
+  assert.equal(f.tasks.get(task.name), task);
+});
+
+test('doctor fix records autostart for a linked installation that predates installation profiles', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const file = installationFile(f.root);
+  rmSync(file);
+  f.tasks.clear();
+  mkdirSync(join(f.root, '.git'));
+  mkdirSync(join(f.root, 'src'));
+  writeFileSync(join(f.root, 'src', 'cli.ts'), '');
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--fix', '--json']), 0, f.output.join('\n'));
+  assert.equal(JSON.parse(f.output.join('\n')).autostart.status, 'correct');
+  const installed = readInstallation(f.root)!;
+  assert.equal(installed.state, f.state);
+  assert.equal(installed.ownsState, undefined);
+  assert.deepEqual(installed.dashboardTask, [...f.tasks.values()][0]);
+});
+
+for (const current of [false, true]) test(current
+  ? 'update --check leaves an already-current moved installation alone and update repairs it without activation'
+  : 'update repairs stale command links and the recorded task after a move, then runs again', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const [name] = f.tasks.keys();
+  const moved = join(f.base, 'different checkout');
+  const link = join(f.prefix, 'node_modules', 'crucible');
+  mkdirSync(dirname(link), {recursive: true});
+  symlinkSync(f.root, link, 'junction');
+  mkdirSync(join(f.root, 'scripts'));
+  const names = ['crucible', 'herdr-factory'];
+  for (const name of names) {
+    writeFileSync(join(f.root, 'scripts', name + '.mjs'), 'console.log(import.meta.filename);');
+    writeFileSync(join(f.prefix, name + '.cmd'),
+      `@echo off\r\n"${process.execPath}" "%~dp0\\node_modules\\crucible\\scripts\\${name}.mjs" %*\r\n`);
+  }
+  f.system.linked = createInstallerSystem({env: f.env}).linked;
+  assert.deepEqual(f.system.linked(f.prefix), {root: f.root, valid: true});
+  renameSync(f.root, moved);
+  assert.ok(samePath(readlinkSync(link), f.root));
+  assert.equal(existsSync(link), false);
+  assert.deepEqual(f.system.linked(f.prefix), {root: undefined, valid: false});
+  f.system.health = async () => undefined;
+  const activate = f.system.activate!, run = f.system.run!;
+  let head: string | undefined;
+  f.system.activate = async (...args) => { await activate(...args); head = args[1]; };
+  f.system.run = (command, args, cwd, env) => command === 'git' && args.join(' ') === 'rev-parse HEAD' && head
+    ? {ok: true, text: head} : run(command, args, cwd, env);
+  if (current) {
+    f.system.latestRelease = async () => 'v' + installedVersion;
+    const recorded = readFileSync(installationFile(moved), 'utf8');
+    const task = f.tasks.get(name!);
+    f.output.length = 0;
+    assert.equal(await f.run(['update', '--check', '--json', '--install', moved]), 0, f.output.join('\n'));
+    assert.equal(JSON.parse(f.output.join('\n')).status, 'current');
+    assert.ok(samePath(readlinkSync(link), f.root));
+    assert.equal(readFileSync(installationFile(moved), 'utf8'), recorded);
+    assert.equal(f.tasks.get(name!), task);
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    f.output.length = 0;
+    assert.equal(await f.run(['update', '--install', moved]), 0, f.output.join('\n'));
+    assert.ok(samePath(readlinkSync(link), moved), 'the command junction should point to the moved checkout');
+    for (const command of names) {
+      const result = spawnSync(join(process.env.SystemRoot!, 'System32', 'cmd.exe'), ['/d', '/c', '.\\' + command + '.cmd'],
+        {cwd: f.prefix, encoding: 'utf8', windowsHide: true, env: {SystemRoot: process.env.SystemRoot, Path: f.prefix,
+          LOCALAPPDATA: f.base, CRUCIBLE_STATE: f.state, HERDR_FACTORY_DASHBOARD: 'off'}});
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), join(moved, 'scripts', command + '.mjs'));
+    }
+    assert.deepEqual([...f.tasks.keys()], [name]);
+    const task = f.tasks.get(name!)!;
+    assert.equal(task.action.directory, moved);
+    assert.equal(task.action.arguments, `"${join(moved, 'scripts', 'crucible.mjs')}" dashboard --ensure --state "${f.state}"`);
+    assert.deepEqual(JSON.parse(readFileSync(installationFile(moved), 'utf8')).dashboardTask, task);
+  }
+  assert.equal(f.calls.filter(call => call === 'activate').length, current ? 0 : 1);
+  assert.match(f.output.join('\n'), /Already running/);
+});
+
+test('plain doctor with a real npm prefix lookup leaves the npm cache and logs untouched', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0);
+  const {CRUCIBLE_INSTALL_PREFIX: _prefix, ...selected} = f.env;
+  const cache = join(f.base, 'npm-cache'), logs = join(f.base, 'npm-logs');
+  const env = {...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name))), ...selected,
+    npm_config_prefix: f.prefix, npm_config_cache: cache, npm_config_logs_dir: logs, npm_config_timing: 'true',
+    npm_config_userconfig: join(f.base, 'user.npmrc'), npm_config_globalconfig: join(f.base, 'global.npmrc')};
+  const real = createInstallerSystem({env}).run, fake = f.system.run!;
+  let queried = false;
+  f.system.env = env;
+  f.system.run = (command, args, cwd, extra) => {
+    if (command !== 'npm') return fake(command, args, cwd, extra);
+    assert.deepEqual(args.slice(0, 2), ['prefix', '--global']);
+    queried = true;
+    return real(command, args, f.base, extra);
+  };
+  const before = readdirSync(f.base);
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.ok(queried);
+  assert.deepEqual(readdirSync(f.base), before);
+  mkdirSync(logs);
+  const existing = '2000-01-01T00_00_00_000Z-debug-0.log';
+  writeFileSync(join(logs, existing), 'retained npm log');
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.deepEqual(readdirSync(logs), [existing]);
+  assert.equal(readFileSync(join(logs, existing), 'utf8'), 'retained npm log');
+});
+
+test('doctor fix honors an explicit setup opt-out', async t => {
+  const f = fixture(t);
+  writeFileSync(f.answerFile, 'Q15: false\n');
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Dashboard autostart \| .*disabled/i);
+  assert.equal(f.tasks.size, 0);
+  assert.ok(!f.calls.includes('task install'));
+});
+
+test('offline doctor checks temporary configuration and state without live prerequisites', async t => {
+  const f = fixture(t);
+  mkdirSync(f.root);
+  for (const command of ['docker', 'hc', 'gh']) f.missing.add(command);
+  assert.equal(await f.run(['setup', '--dry-run', '--yes', '--use-existing', '--install', f.root]), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Would use the authorized checkout/);
+  assert.equal(existsSync(f.state), false);
+
+  mkdirSync(f.state);
+  cpSync(new URL('./fixtures/ci-install-config.json', import.meta.url), f.config);
+  f.system.health = async () => assert.fail('Offline doctor must skip dashboard health');
+  f.system.catalog = async () => assert.fail('Offline doctor must skip agent CLI discovery');
+  f.system.temporal = async () => assert.fail('Offline doctor must skip Temporal connectivity');
+  f.system.worker = () => assert.fail('Offline doctor must skip worker discovery');
+  assert.equal(await f.run(['doctor', '--offline']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /PASS \| Configuration \|/);
+  assert.match(f.output.join('\n'), /PASS \| State writable \|/);
+  assert.match(f.output.join('\n'), /SKIP \| Runtime checks \|/);
+  assert.equal(f.calls.some(call => /^(?:docker|hc|gh) /.test(call)), false);
+  assert.deepEqual(readdirSync(f.state), []);
+
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--offline', '--json']), 0);
+  const report = JSON.parse(f.output.join('\n'));
+  assert.equal(report.ok, true);
+  assert.equal(report.state, f.state);
+  assert.equal(report.checks.find((check: {name: string}) => check.name === 'Runtime checks')?.status, 'SKIP');
+
+  f.output.length = 0;
+  writeFileSync(f.config, '{"default":');
+  assert.equal(await f.run(['doctor', '--offline']), 1);
+  assert.match(f.output.join('\n'), /^FAIL \| Configuration \|/m);
+});
+
 test('doctor reads the release, exit log and watcher detector without writing state', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
@@ -138,8 +673,10 @@ test('doctor reads the release, exit log and watcher detector without writing st
   await f.run(['doctor']);
   const report = f.output.join('\n');
   assert.match(report, /Release \| Crucible 4\.5\.6 \(commit aaaaaaa, activated /);
+  assert.match(report, /PASS \| Release channel \| stable/);
   assert.match(report, /Last Factory worker exit.*code 17.*process disappeared/);
   assert.match(report, /Watchers \| 1 registration.*operator/);
+  assert.match(report, /Watcher registration \| Done/);
   assert.match(report, /Watcher detector \| Running/);
   assert.deepEqual(contents(), prior);
   assert.deepEqual(readFileSync(database),snapshot);
@@ -151,6 +688,65 @@ test('doctor reads the release, exit log and watcher detector without writing st
   f.output.length = 0;
   await f.run(['doctor']);
   assert.ok(f.output.includes('PASS | Release | Crucible '+installedVersion));
+});
+
+test('doctor reports whether an installed operator skill matches the release notes action', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const source = join(f.root,'skills','crucible-superagent'), installed = join(f.base,'operator','skills','crucible-superagent');
+  f.system.env = {...f.env, USERPROFILE:f.base, CLAUDE_CONFIG_DIR:join(f.base,'operator')};
+  for (const dir of [source, installed]) mkdirSync(dir,{recursive:true});
+  writeFileSync(join(source,'SKILL.md'),'current');
+  writeFileSync(join(installed,'SKILL.md'),'out of date');
+  const report = async () => {
+    f.output.length = 0;
+    await f.run(['doctor','--json']);
+    return JSON.parse(f.output.join('\n')).rows.find((item:{check?:string})=>item.check==='operator-skill');
+  };
+  assert.match((await report()).note,/Not done/);
+  writeFileSync(join(installed,'SKILL.md'),'current');
+  assert.match((await report()).note,/Done/);
+});
+
+test('doctor shows the newer version and honors the installation opt-out',async t=>{
+  const f = fixture(t);
+  let requests = 0;
+  f.system.latestRelease = async (channel,singleRequest) => {
+    assert.equal(channel,'stable');
+    assert.equal(singleRequest,true);
+    requests++;
+    return 'v4.6.0';
+  };
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']),0,f.output.join('\n'));
+  assert.match(f.output.join('\n'),/Release updates \| Update available.*4\.6\.0/);
+  assert.equal(requests,1);
+  const file = installationFile(f.root);
+  writeFileSync(file,JSON.stringify({...readInstallation(f.root),checkForUpdates:false}));
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']),0,f.output.join('\n'));
+  assert.match(f.output.join('\n'),/Release updates \| Automatic release checks are off/);
+  assert.equal(requests,1);
+});
+
+test('doctor finishes while the automatic release request is still pending',async t=>{
+  const f = fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const factory = join(f.root,'.factory');
+  for (const name of readdirSync(factory).filter(name=>name.startsWith('release-check-'))) rmSync(join(factory,name));
+  f.output.length = 0;
+  const pending = Promise.withResolvers<string>(), started = Promise.withResolvers<void>();
+  f.system.latestRelease = () => {started.resolve(); return pending.promise;};
+  const doctor = f.run(['doctor']);
+  try {
+    await Promise.race([started.promise,doctor.then(()=>assert.fail('The check never started.'))]);
+    assert.equal(await Promise.race([doctor,delay(250,'still waiting')]),0);
+    assert.match(f.output.join('\n'),/release check is in progress/);
+  } finally {
+    pending.resolve('v4.6.0');
+    await doctor;
+  }
 });
 
 test('doctor diagnoses an offline dashboard and watcher detector without starting them', async t => {
@@ -372,6 +968,8 @@ test('a second install uses separate state, configuration, command links, and po
   assert.equal(await f.run(['setup', '--yes', '--separate']), 0, f.output.join('\n'));
   assert.equal(readFileSync(join(f.state, 'original'), 'utf8'), 'leave this in place');
   assert.ok(existsSync(join(f.state + '-second', 'config.json')));
+  const task = readInstallation(f.root + '-second')!.dashboardTask;
+  assert.ok(task?.action.arguments.endsWith(`--state "${f.state}-second"`));
 });
 
 test('existing paths require consent before any install command uses them', async t => {
@@ -495,12 +1093,13 @@ test('update names in-flight goals and backs up SQLite before activating a versi
   assert.ok(!f.calls.includes('activate'));
   f.system.active = async () => [];
   const nextVersion = '4.6.0';
+  const backups = join(f.state, 'backups');
   f.system.activate = async (_profile, next, _states, beforeStop) => {
     assert.equal(next, 'b'.repeat(40));
     await beforeStop();
-    const files = readdirSync(f.state).filter(name => /^factory-before-.*\.sqlite$/.test(name));
+    const files = readdirSync(backups).filter(name => /^factory-before-.*\.sqlite$/.test(name));
     assert.equal(files.length, 1);
-    assert.ok(readFileSync(join(f.state, files[0]!)).subarray(0, 15).equals(Buffer.from('SQLite format 3')));
+    assert.ok(readFileSync(join(backups, files[0]!)).subarray(0, 15).equals(Buffer.from('SQLite format 3')));
     writeFileSync(join(f.root,'package.json'), JSON.stringify({name:'crucible',version:nextVersion}));
     f.calls.push('activate');
   };
@@ -508,7 +1107,143 @@ test('update names in-flight goals and backs up SQLite before activating a versi
   assert.ok(f.calls.includes('activate'));
   assert.ok(f.calls.some(call => call.startsWith('git fetch ') && call.endsWith(' refs/tags/v'+nextVersion)));
   assert.equal(readReleaseHistory(f.state).at(-1)?.version, nextVersion);
-  assert.match(f.output.at(-1)!, /4\.5\.6 → Crucible 4\.6\.0 \(commit bbbbbbb, activated /);
+  assert.ok(f.output.includes('4.5.6 -> 4.6.0'));
+  assert.match(f.output.at(-1)!, /Installed Crucible 4\.6\.0 \(commit bbbbbbb, activated /);
+});
+
+test('update backs up the watcher queue with its registrations under the state backups folder',async t=>{
+  const f = fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const queue = new WatchQueue(f.state);
+  try { queue.register({name:'operator'}); } finally { queue.close(); }
+  const watcher = join(f.state,'watcher');
+  const backups = join(f.state,'backups');
+  f.system.activate = async (_profile,_next,_states,beforeStop) => {
+    await beforeStop();
+    assert.deepEqual(readdirSync(watcher).filter(name=>/^queue-before-.*\.sqlite$/.test(name)),[]);
+    const files = readdirSync(backups).filter(name=>/^queue-before-.*\.sqlite$/.test(name));
+    assert.equal(files.length,1);
+    assert.ok(readdirSync(backups).some(name=>/^factory-before-.*\.sqlite$/.test(name)));
+    using database = new DatabaseSync(join(backups,files[0]!),{readOnly:true});
+    assert.equal(database.prepare('SELECT name FROM watch_registrations').get()?.name,'operator');
+  };
+  assert.equal(await f.run(['update','v4.6.0']),0,f.output.join('\n'));
+  assert.match(f.output.join('\n'),/Database backup .*queue-before-/);
+});
+
+for (const managed of [false, true]) for (const location of ['default state', 'named state', 'backup directory', 'legacy backup directory']) {
+  test(`update refuses a ${location} inside the checkout ${managed ? 'with' : 'without'} an installation record`, async t => {
+    const f = fixture(t);
+    if (managed) assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+    else {
+      mkdirSync(join(f.root, '.git'), {recursive: true});
+      mkdirSync(join(f.root, 'src'));
+      writeFileSync(join(f.root, 'src', 'cli.ts'), '');
+      writeFileSync(join(f.root, 'package.json'), '{"name":"crucible"}');
+    }
+    const inside = join(f.root, 'dist', 'state');
+    mkdirSync(inside, {recursive: true});
+    const state = location.endsWith('state') ? inside : f.state;
+    mkdirSync(state, {recursive: true});
+    new FactoryStore(join(state, 'factory.sqlite')).close();
+    f.system.env = {...f.env, CRUCIBLE_DEFAULT_STATE: location === 'default state' ? inside : f.state};
+    if (managed && location === 'default state') {
+      const profile = readInstallation(f.root)!;
+      writeFileSync(installationFile(f.root), JSON.stringify({...profile, state: inside}));
+    }
+    if (location.endsWith('directory'))
+      symlinkSync(inside, join(state, location === 'backup directory' ? 'backups' : 'watcher'), 'junction');
+    const before = readdirSync(inside);
+    f.calls.length = 0;
+    f.output.length = 0;
+    f.system.linked = () => ({root: f.root, valid: true});
+    f.system.knownStates = async () => assert.fail('Explicit paths must be checked before state discovery.');
+
+    const args = ['update', 'v4.6.0', ...(location === 'named state' ? ['--state', inside] : [])];
+    assert.equal(await f.run(args), 1, f.output.join('\n'));
+    assert.match(f.output.join('\n'), /outside the checkout/i);
+    assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('git fetch ')));
+    assert.deepEqual(readdirSync(inside), before);
+  });
+}
+
+test('a downgrade without an installed changelog reports that there are no notes',async t=>{
+  const f = fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const changelog = join(f.root,'CHANGELOG.md');
+  writeFileSync(changelog,'## 4.5.5\n\n### What changed\n\n- Fixture change\n\n### What to do after updating\n\n- Old checkout instructions\n');
+  f.output.length = 0;
+  f.system.activate = async (_profile,_next,_states,beforeStop) => {
+    await beforeStop();
+    rmSync(changelog);
+    writeFileSync(join(f.root,'package.json'),JSON.stringify({name:'crucible',version:'4.5.5'}));
+  };
+  assert.equal(await f.run(['update','v4.5.5']),0,f.output.join('\n'));
+  assert.match(f.output.at(-1)!,/No release notes for this version range/);
+  assert.doesNotMatch(f.output.at(-1)!,/Old checkout instructions/);
+});
+
+test('update --check reports the stable release without inspecting services or writing state', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.output.length = 0;
+  f.calls.length = 0;
+  const original = readFileSync(installationFile(f.root), 'utf8');
+  const states = readdirSync(f.state);
+  f.system.latestRelease = async channel => {
+    assert.equal(channel, 'stable');
+    return 'v4.6.0';
+  };
+  f.system.knownStates = async () => assert.fail('A release check must not inspect processes or Temporal');
+  f.system.activate = async () => assert.fail('A release check must not activate');
+  assert.equal(await f.run(['update', '--check', '--json']), 0, f.output.join('\n'));
+  assert.deepEqual(JSON.parse(f.output.join('\n')), {
+    status:'available', currentVersion:'4.5.6', currentChannel:'stable', version:'4.6.0', channel:'stable', tag:'v4.6.0',
+  });
+  assert.deepEqual(f.calls, []);
+  assert.equal(readFileSync(installationFile(f.root), 'utf8'), original);
+  assert.deepEqual(readdirSync(f.state), states);
+});
+
+test('update reports the current version without fetching when the release is already installed', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.output.length = 0;
+  f.calls.length = 0;
+  f.system.latestRelease = async () => 'v'+installedVersion;
+  f.system.active = async () => assert.fail('No goals need to drain for a no-op');
+  assert.equal(await f.run(['update']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /already on the latest version/);
+  assert.ok(!f.calls.some(call => call.startsWith('git fetch ')));
+});
+
+test('channel switches use released tags, announce before backing up, and persist the selected version', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.output.length = 0;
+  f.system.latestRelease = async channel => channel === 'canary' ? 'v4.6.0-canary.20261202' : 'v4.5.6';
+  assert.equal(await f.run(['update', 'v4.6.0-canary.20261202']), 1);
+  assert.match(f.output.at(-1)!, /--channel canary/);
+  const backupDirectory = join(f.state, 'backups');
+  const backups = () => existsSync(backupDirectory) ? readdirSync(backupDirectory).filter(name => /^factory-before-.*\.sqlite$/.test(name)) : [];
+  f.system.activate = async (_profile, _commit, _states, beforeStop, selection) => {
+    const switchingBack = selection.channel === 'stable';
+    const from = switchingBack ? '4.6.0-canary.20261202' : '4.5.6';
+    const to = switchingBack ? '4.5.6' : '4.6.0-canary.20261202';
+    assert.ok(f.output.includes(from+' -> '+to));
+    assert.equal(selection.previousChannel, switchingBack ? 'canary' : 'stable');
+    assert.equal(backups().length, switchingBack ? 1 : 0);
+    await beforeStop();
+    assert.equal(backups().length, switchingBack ? 2 : 1);
+  };
+  assert.equal(await f.run(['update', '--channel', 'canary']), 0, f.output.join('\n'));
+  assert.equal(readInstallation(f.root)?.channel, 'canary');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.channel, 'canary');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.6.0-canary.20261202');
+  assert.equal(await f.run(['update', '--channel', 'stable']), 0, f.output.join('\n'));
+  assert.equal(readInstallation(f.root)?.channel, 'stable');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.channel, 'stable');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.5.6');
 });
 
 for (const prerequisite of ['dashboard credentials', 'command links', 'dashboard port', 'backup disk space']) {
@@ -536,12 +1271,13 @@ for (const recoveryRequired of [false, true]) {
     const f = fixture(t);
     assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
     f.system.linked = () => ({root: f.root, valid: true});
-    const old = 'factory-before-another-update.sqlite';
+    const old = 'factory-before-2026-01-02T03-04-05.000Z-12345678.sqlite';
+    const backups = join(f.state, 'backups');
     writeFileSync(join(f.state, old), 'previous backup');
     let attempt: string | undefined;
     f.system.activate = async (_profile, _commit, _states, beforeStop) => {
       await beforeStop();
-      attempt = readdirSync(f.state).find(name => name.startsWith('factory-before-') && name !== old);
+      attempt = readdirSync(backups).find(name => name.startsWith('factory-before-') && name !== old);
       assert.ok(attempt);
       throw Object.assign(Error('Build failed.'), {recoveryRequired});
     };
@@ -549,9 +1285,10 @@ for (const recoveryRequired of [false, true]) {
     assert.equal(await f.run(['update', 'v4.6.0']), 1);
     assert.match(f.output.at(-1)!, /Build failed/);
     assert.ok(attempt);
-    assert.equal(existsSync(join(f.state, attempt)), recoveryRequired);
-    if (recoveryRequired) assert.ok(f.output.at(-1)!.includes(join(f.state, attempt)));
-    assert.equal(readFileSync(join(f.state, old), 'utf8'), 'previous backup');
+    assert.equal(existsSync(join(backups, attempt)), recoveryRequired);
+    if (recoveryRequired) assert.ok(f.output.at(-1)!.includes(join(backups, attempt)));
+    assert.equal(existsSync(join(f.state, old)), false);
+    assert.equal(readFileSync(join(backups, old), 'utf8'), 'previous backup');
   });
 }
 
@@ -569,10 +1306,11 @@ test('update retains backups when an older activator cannot restart the previous
   }));
   f.system.activate = system.activate;
   assert.equal(await f.run(['update', 'v4.6.0']), 1);
-  const backup = readdirSync(f.state).find(name => name.startsWith('factory-before-'));
+  const backups = join(f.state, 'backups');
+  const backup = readdirSync(backups).find(name => name.startsWith('factory-before-'));
   assert.ok(backup);
   assert.match(f.output.at(-1)!, /worker unavailable/);
-  assert.ok(f.output.at(-1)!.includes(join(f.state, backup)));
+  assert.ok(f.output.at(-1)!.includes(join(backups, backup)));
 });
 
 test('a profileless update drains and backs up the environment state and any named state', async t => {
@@ -600,9 +1338,13 @@ test('a profileless update drains and backs up the environment state and any nam
   assert.equal(activations.length, 0);
   f.system.active = async () => [];
   assert.equal(await f.run(['update']), 0, f.output.join('\n'));
-  const backedUp = (state: string) => readdirSync(state).some(name => /^factory-before-.*\.sqlite$/.test(name));
+  const backedUp = (state: string) => {
+    const directory = join(state, 'backups');
+    return existsSync(directory) && readdirSync(directory).some(name => /^factory-before-.*\.sqlite$/.test(name));
+  };
   assert.ok(backedUp(selected));
   assert.equal(backedUp(custom), false);
+  f.system.latestRelease = async () => 'v4.6.1';
   assert.equal(await f.run(['update', '--state', custom]), 0, f.output.join('\n'));
   const activation = activations.at(-1);
   assert.ok(activation && samePath(activation.home, home));

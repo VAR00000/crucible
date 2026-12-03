@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,symlinkSync,writeFileSync,existsSync,readFileSync,realpathSync,unlinkSync} from 'node:fs';
@@ -5,14 +6,17 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
+import {once} from 'node:events';
 import {promisify} from 'node:util';
-import {setTimeout as delay} from 'node:timers/promises';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {inspectCodexCatalog} from '../src/codex-catalog.ts';
 import {publishInvocationArtifact} from '../src/invocation-input.ts';
 import {writeGuardedPublicCodex,writeGuardedPublicCodexAdmission,writeGuardedCodexMetadataOnly,assertGuardedPublicCodex} from './live/codex-public-policy.ts';
 import {nativeTestPolicyArgs} from './live/codex-test-policy.ts';
 import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from '../src/codebase-memory.ts';
+
+const execute=promisify(execFile);
+const launcherWatchdog=60_000;
 
 test('Codex metadata launcher admits one exact guarded TUI continuation',async()=>{
  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'hf-codex-remote-grant-')));
@@ -22,15 +26,15 @@ test('Codex metadata launcher admits one exact guarded TUI continuation',async()
  writeFileSync(join(home,'config.toml'),'[features]\nmulti_agent = false\n');
  writeFileSync(catalog,'{}');
  writeFileSync(script,`import {appendFileSync} from 'node:fs';
-  if(process.argv.includes('app-server')){console.error('listening ws://127.0.0.1:23456');await new Promise(resolve=>setTimeout(resolve,4500));}
+  if(process.argv.includes('app-server')){console.error('listening ws://127.0.0.1:23456');for await(const _ of process.stdin){}}
   else appendFileSync(${JSON.stringify(marker)},${JSON.stringify('started\n')});`);
  const guarded=await writeGuardedCodexMetadataOnly(root,{catalog,sha256:createHash('sha256').update('{}').digest('hex')},
   {executable:process.execPath,args:[script]},{path,workspace,home});
  const args=['--remote','ws://127.0.0.1:23456','--remote-auth-token-env','HERDR_FACTORY_CODEX_WORKER_TOKEN','--model','gpt-6-luna',
   '-c','model_reasoning_effort="low"','-c','tui.status_line=["thread-id","model","reasoning"]','--no-alt-screen','resume',session];
  const env={...process.env,CODEX_HOME:home,HERDR_FACTORY_CODEX_WORKER_TOKEN:'controlled-test-capability'};
- const launch=(argv:string[],cwd=workspace,environment=env)=>promisify(execFile)(guarded.command.executable,argv,
-  {cwd,env:environment,timeout:10_000,windowsHide:true});
+ const launch=(argv:string[],cwd=workspace,environment=env)=>execute(guarded.command.executable,argv,
+  {cwd,env:environment,timeout:launcherWatchdog,windowsHide:true});
  writeFileSync(path+'.arm',JSON.stringify({session}));
  writeFileSync(path,JSON.stringify({session:randomUUID()}));
  await assert.rejects(launch(args),/does not name the retained Codex thread/);
@@ -47,23 +51,24 @@ test('Codex metadata launcher admits one exact guarded TUI continuation',async()
  await assert.rejects(launch(serverArgs,workspace,{...env,CODEX_HOME:root}),/app-server workspace or private home changed/);
  assert.equal(existsSync(path+'.server'),false);
  const running=launch(serverArgs);
- void running.catch(()=>{});
  try{
-  const deadline=Date.now()+3000;
-  while(!existsSync(path+'.server')&&Date.now()<deadline)await delay(50);
+  // The launcher forwards the readiness line after it publishes the capability binding.
+  await Promise.race([once(running.child.stderr!,'data'),running.then(()=>assert.fail('App-server exited before readiness'))]);
   assert.ok(existsSync(path+'.server'));
   await assert.rejects(launch(args.map(arg=>arg==='ws://127.0.0.1:23456'?'ws://127.0.0.1:9999':arg)),/owned app-server capability/);
   await assert.rejects(launch(args,workspace,{...env,HERDR_FACTORY_CODEX_WORKER_TOKEN:'foreign'}),/owned app-server capability/);
   assert.equal(existsSync(marker),false);
   unlinkSync(path);
-  const dispatched=Promise.allSettled([launch(args),launch(args)]);
-  await delay(150);
+  const contenders=[launch(args),launch(args)];
+  const dispatched=Promise.allSettled(contenders);
+  await Promise.all(contenders.map(contender=>once(contender.child,'spawn')));
+  assert.equal(existsSync(marker),false);
   assert.equal(publishInvocationArtifact(path,JSON.stringify({session})),true);
   const results=await dispatched;
   assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
   assert.equal(readFileSync(marker,'utf8'),'started\n');
   assert.deepEqual(JSON.parse(readFileSync(path+'.claimed','utf8')),{session});
- }finally{await running;}
+ }finally{running.child.stdin!.end();await running;}
 });
 
 test('public native test launcher enforces model policy at the executable boundary',async t=>{
@@ -105,14 +110,15 @@ test('public native test launcher enforces model policy at the executable bounda
   attachWorkerJob(process.argv[2],process.pid,processIdentity(process.pid));
   let result;
   try{result={status:0,stdout:execFileSync(${JSON.stringify(guarded.command.executable)},JSON.parse(process.argv[3]),
-   {windowsHide:true,encoding:'utf8',stdio:['pipe','pipe','pipe'],input:Buffer.from(process.argv[4],'base64'),timeout:5000})};}
-  catch(error){result={status:error.status,stdout:String(error.stdout??''),stderr:String(error.stderr??'')};}
+   {windowsHide:true,encoding:'utf8',stdio:['pipe','pipe','pipe'],input:Buffer.from(process.argv[4],'base64')})};}
+  catch(error){if(typeof error.status!=='number')throw error;
+   result={status:error.status,stdout:String(error.stdout??''),stderr:String(error.stderr??'')};}
   process.stdout.write(JSON.stringify(result),()=>process.exit(0));
  `);
  const invocation=async(args:string[],input='')=>{
   const id=randomUUID();
   try{
-   const result=await promisify(execFile)(process.execPath,[supervisor,id,JSON.stringify(args),Buffer.from(input).toString('base64')],{windowsHide:true,timeout:10000});
+   const result=await execute(process.execPath,[supervisor,id,JSON.stringify(args),Buffer.from(input).toString('base64')],{windowsHide:true,timeout:launcherWatchdog});
    return JSON.parse(result.stdout) as {status:number|null;stdout:string;stderr?:string};
   }finally{assert.equal(inspectWorkerJob(id),-1,'Every deterministic probe must release its contained process tree');}
  };

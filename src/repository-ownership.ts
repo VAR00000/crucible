@@ -6,6 +6,7 @@ import { type Invocation } from './herdr.ts';
 import type { Intake, Job, TemporalAdmission } from './store.ts';
 import type { Project } from './project.ts';
 import { migratedIdentity } from './state-home.ts';
+import { installedGit } from './windows-long-paths.ts';
 
 // Route reads share the rollback-journal database with dispatch and publication writes.
 const ownershipReadOptions={readOnly:true,timeout:5000} as const;
@@ -19,7 +20,7 @@ function commonDirectory(repo: string): string;
 function commonDirectory(repo: string, allowUninitialized: true): string | undefined;
 function commonDirectory(repo: string, allowUninitialized = false): string | undefined {
   try {
-    return canonicalPath(execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+    return canonicalPath(execFileSync(installedGit(repo), ['rev-parse', '--path-format=absolute', '--git-common-dir'],
       { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' } }).trim());
   } catch (error) {
     const failure = error as { status?: number; stderr?: string };

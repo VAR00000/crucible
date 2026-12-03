@@ -33,6 +33,8 @@ Q11: local
 
 `--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
 
+Setup offers to start the dashboard automatically on Windows. Set `Q15: false` in an answers file to disable it. On an existing installation, run `doctor --fix` using its command path to register the task. Use `doctor --json` for the dashboard listener and task status. See [dashboard autostart](REFERENCE.md#dashboard-autostart).
+
 ### Docker Engine in WSL2
 
 On Windows Server with WSL2 available, run Docker Engine inside the Linux distribution. Install the Windows Docker CLI and Compose v2 with support for inline configs. Set `DOCKER_HOST` in the Windows terminal to the engine endpoint before running setup or doctor. The following commands use an engine already listening on a loopback-only endpoint forwarded by WSL2.
@@ -92,18 +94,27 @@ Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a 
 
 ## Update
 
-Use the full command, checkout and state paths recorded in the runbook. Set `$Release` to the published version tag you want to install.
+Use the full command, checkout and state paths recorded during setup.
 
 ```powershell
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState --list-states
-& $CrucibleCommand update $Release --install $CrucibleInstall --state $CrucibleState
+& $CrucibleCommand update --check --install $CrucibleInstall
+& $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState
 ```
 
 List the states first. Drain their goals and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
 
+Use `--channel canary` to switch to the latest daily build. Use `--channel stable` to return to the last stable release. For an older stable release with no recorded schemas, update compares the databases with the backup made when leaving that release. If the schemas differ, update asks before restoring the backup. Restoring it discards database work done since the upgrade. To pin a published version, add its tag as the first argument after `update`.
+
+Read the release notes printed after updating or open **What's new** in the dashboard. Run `crucible whatsnew --json` for structured actions and `crucible doctor` for their check status. [Release channels](REFERENCE.md#release-channels)
+
 The installed release runs the upgrade. When upgrading from 1.1.0 in PowerShell 7, run the update from Windows PowerShell or Command Prompt, or clear `PSModulePath` for the update command. Releases from 1.1.1 onward can run the update from PowerShell 7 with its usual environment.
 
+On versions before 1.3.0, use the explicit published version tag for the first upgrade to this updater. Channel switches to a release before 1.3.0 restore that release's CLI and dashboard behavior.
+
 To upgrade a checkout that predates `update`, run the new release's entry point with the same `update --install` and `--state` arguments. Update warns before handing over to the older activator and attempts to restore any stopped worker left behind after success or rollback. The recovery command uses a retained intake. If that intake's repository is gone, choose a retained admission or issued planning turn for the currently selected project.
+
+After moving an idle managed checkout, restore both command links to the new path and select it with `update --install <checkout>`. Update uses the retained state and refreshes the recorded dashboard task to run the new path.
 
 ## Uninstall
 
@@ -111,7 +122,7 @@ To upgrade a checkout that predates `update`, run the new release's entry point 
 & $CrucibleCommand uninstall --install $CrucibleInstall --state $CrucibleState --stop-only
 ```
 
-Drain goals and close the selected state's Herdr worker terminal. The example stops the dashboard recorded for that installation and keeps both commands. For removal, get approval and omit `--stop-only`. Uninstall removes command links owned by the selected checkout, keeps the checkout and asks before deleting eligible owned state and its contents. Temporal and its local credential stay in place because exclusive use cannot be verified.
+Drain goals and close the selected state's Herdr worker terminal. The example removes the autostart task, stops the dashboard recorded for that installation and keeps both commands. To enable autostart again, select it in setup. For removal, get approval and omit `--stop-only`. Uninstall removes command links owned by the selected checkout, keeps the checkout and asks before deleting eligible owned state and its contents. Temporal and its local credential stay in place because exclusive use cannot be verified.
 
 ## Troubleshooting
 

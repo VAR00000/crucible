@@ -1,18 +1,22 @@
 import {execFile} from 'node:child_process';
-import {join} from 'node:path';
+import {isAbsolute,join} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import type {FactoryStore} from './store.ts';
 
 const execute=promisify(execFile);
-const app=()=>process.env.HERDR_APP_PATH??join(process.env.LOCALAPPDATA!,'Programs/herdr-app/herdr-app.exe');
-const core=()=>process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs/herdr-core/hc.exe');
+function herdrExecutable(file:string) {
+  if(!isAbsolute(file))throw Error('The Herdr executable path must be absolute.');
+  return file;
+}
+export const herdrAppExecutable=()=>herdrExecutable(process.env.HERDR_APP_PATH??join(process.env.LOCALAPPDATA??'','Programs/herdr-app/herdr-app.exe'));
+export const herdrCoreExecutable=()=>herdrExecutable(process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA??'','Programs/herdr-core/hc.exe'));
 class HerdrAppRejection extends Error {}
 
 export async function herdrApp(command:string,args?:Record<string,unknown>):Promise<any>{
   let result;
   try{
-    result=JSON.parse((await execute(app(),args?['do',command,JSON.stringify(args)]:[command],{windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
+    result=JSON.parse((await execute(herdrAppExecutable(),args?['do',command,JSON.stringify(args)]:[command],{windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
   }catch(error){
     const failure=error as {code?:number;killed?:boolean;stdout?:string};
     if(failure.code!==1||failure.killed||!failure.stdout)throw error;
@@ -76,7 +80,7 @@ let openingView:Promise<unknown>=Promise.resolve();
 
 export async function releaseInvocationView(invocationId:string,terminal:string,parent:string):Promise<void>{
   if(terminal.startsWith('retained:'))return;
-  const detail=JSON.parse((await execute(core(),['get','--json',terminal],{windowsHide:true,timeout:15000})).stdout);
+  const detail=JSON.parse((await execute(herdrCoreExecutable(),['get','--json',terminal],{windowsHide:true,timeout:15000})).stdout);
   if(detail.state!=='finished'||detail.labels?.['factory-invocation']!==invocationId)return;
   const before=await herdrApp('status'),layout=await herdrApp('ls');
   const panes=layout.spaces?.flatMap((space:any)=>space.tabs?.flatMap((tab:any)=>tab.terminals??[])??[])??[];
@@ -107,7 +111,7 @@ async function attachInvocationView(invocationId:string,terminal:string,parent:s
     return eligible();
   };
   if(!canPlace()||terminal.startsWith('retained:'))return;
-  const detail=JSON.parse((await execute(core(),['get','--json',terminal],{windowsHide:true,timeout:15000})).stdout);
+  const detail=JSON.parse((await execute(herdrCoreExecutable(),['get','--json',terminal],{windowsHide:true,timeout:15000})).stdout);
   if(!canPlace()||detail.state!=='live'||detail.labels?.['factory-invocation']!==invocationId)return;
   const before=await herdrApp('status');
   if(!canPlace())return;

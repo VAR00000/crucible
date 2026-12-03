@@ -1,6 +1,8 @@
+import '../../../test/require-harness.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -244,30 +246,32 @@ test('root preparation captures both qualified roles and preserves the reserved 
     assert.equal(realpathSync.native(goalAuthor.cwd), join(physicalRoot, 'goal-work', 'work'));
     assert.equal(goalReview.invocation.cwd, goalAuthor.cwd);
     assert.equal(await git.command(goalAuthor.cwd, 'rev-parse', 'HEAD'), base);
-    const environment = { ...process.env, HC_SESSION: `workspace-proof-${randomUUID()}`, HC_SETTLE_MS: '0',
-      XDG_STATE_HOME: join(directory, 'core-state'), XDG_CONFIG_HOME: join(directory, 'core-config') };
-    for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) delete environment[key];
-    const core = process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
-    const adapter = new HerdrAdapter(core, environment);
-    const invocation = { id: randomUUID(), cwd: goalAuthor.cwd, directory: join(directory, 'native-cwd'),
-      executable: process.execPath, args: ['-e', "console.log(require('node:fs').realpathSync.native(process.cwd()))"], timeoutMs: 60_000 };
-    let handle;
-    try {
-      handle = await adapter.launch(invocation);
-      const deadline = Date.now() + 60_000;
-      let observed = await adapter.observe(handle);
-      while (observed.state === 'running' && Date.now() < deadline) {
-        await delay(100);
-        observed = await adapter.observe(handle);
-      }
-      assert.equal(observed.state, 'completed');
-      assert.equal(observed.exitCode, 0);
-      assert.equal(readFileSync(join(invocation.directory, 'stdout.log'), 'utf8').trim(), realpathSync.native(goalAuthor.cwd));
-    } finally {
+    await t.test('Herdr launches the role in the physical worktree', {skip: herdrCoreSkip}, async () => {
+      const environment = { ...process.env, HC_SESSION: `workspace-proof-${randomUUID()}`, HC_SETTLE_MS: '0',
+        XDG_STATE_HOME: join(directory, 'core-state'), XDG_CONFIG_HOME: join(directory, 'core-config') };
+      for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) delete environment[key];
+      const core = process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
+      const adapter = new HerdrAdapter(core, environment);
+      const invocation = { id: randomUUID(), cwd: goalAuthor.cwd, directory: join(directory, 'native-cwd'),
+        executable: process.execPath, args: ['-e', "console.log(require('node:fs').realpathSync.native(process.cwd()))"], timeoutMs: 60_000 };
+      let handle;
       try {
-        if (handle && adapter.inspectInvocationProcesses(invocation) === 'LIVE') await adapter.stop(handle);
-      } finally { execFileSync(core, ['server', 'stop'], { env: environment, windowsHide: true, timeout: 15_000 }); }
-    }
+        handle = await adapter.launch(invocation);
+        const deadline = Date.now() + 60_000;
+        let observed = await adapter.observe(handle);
+        while (observed.state === 'running' && Date.now() < deadline) {
+          await delay(100);
+          observed = await adapter.observe(handle);
+        }
+        assert.equal(observed.state, 'completed');
+        assert.equal(observed.exitCode, 0);
+        assert.equal(readFileSync(join(invocation.directory, 'stdout.log'), 'utf8').trim(), realpathSync.native(goalAuthor.cwd));
+      } finally {
+        try {
+          if (handle && adapter.inspectInvocationProcesses(invocation) === 'LIVE') await adapter.stop(handle);
+        } finally { execFileSync(core, ['server', 'stop'], { env: environment, windowsHide: true, timeout: 15_000 }); }
+      }
+    });
     const legacy = join(directory, 'goal', 'legacy-work', 'work');
     await git.create(project, 'legacy-work', legacy, base);
     const [legacyAuthor] = await prepareGoalOutcome(manifest, plan[1], 'legacy-work');

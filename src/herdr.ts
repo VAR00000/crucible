@@ -8,8 +8,10 @@ export interface Invocation {
   /** Immutable input before any inline amendment in stdin. */
   stdinArtifact?: { sha256: string };
   /** Approved Temporal issue receipts checked by the native worker before provider launch. */
-  temporalIssueSources?: readonly import('./issues.ts').IssueSource[];
+  temporalIssueSources?: readonly import('./issues.ts').RetainedIssue[];
   timeoutMs?: number;
+  /** Bounds Temporal recovery for a final goal reviewer. */
+  finalReviewAttempt?:true|'single';
   /** Queue a required command on the Windows host before starting its deadline. */
   verificationSlot?: true;
   verificationClass?: 'short';

@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -37,7 +39,7 @@ function* containedLaunchDirectories(directory) {
   if (existsSync(join(directory, 'containment-required.json'))) yield directory;
 }
 
-test('a paused native source assignment reopens its stopped session after Temporal restart', async t => {
+test('a paused native source assignment reopens its stopped session after Temporal restart', { skip: herdrCoreSkip }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-temporal-paused-source-'));
   const repo = join(root, 'repo'), home = join(root, 'copilot'), git = new GitDelivery(), adapter = new HerdrAdapter();
   const previousHome = process.env.COPILOT_HOME;

@@ -1,3 +1,4 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -82,7 +83,7 @@ async function fixture(t,tier,legacy=false){
     retain(invocation,execFileSync(invocation.executable,invocation.args,{cwd:repo,encoding:'utf8',windowsHide:true}));
     return invocation;
   });
-  const deliver=()=>asyncLocalStorage.run({heartbeat(){},cancellationSignal:new AbortController().signal},
+  const deliver=()=>asyncLocalStorage.run({info:{attempt:1},heartbeat(){},cancellationSignal:new AbortController().signal},
     ()=>deliverCandidate(owner,review,evidence,policy,verifier,undefined,checkout?.path));
   return {owner,repo,checkout,evidence,review,receipt,deliver,base,candidate,policy,git,project,target:()=>git.target(project)};
 }

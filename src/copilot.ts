@@ -14,6 +14,7 @@ import {recoveryEvidence} from './recovery-evidence.ts';
 import {contributionInterface} from './assignments.ts';
 import {ROLE_ASSIGNMENT} from './invariant-verdict.ts';
 import {requiredProjectChecks} from './project.ts';
+import {issueReviewSource} from './issues.ts';
 
 const roleAssignment=ROLE_ASSIGNMENT;
 const roleEvidence='\n\nBefore returning the role\'s JSON result, complete its evidence array with the name and supplied revision of each method actually applied, and the observed action/result that substantiates that use. Report unexecuted guidance as supplied only. This provenance accompanies the behavioral and quality evidence; it cannot substitute for it.';
@@ -79,7 +80,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     goal: job.goal,
     goalReview: job.goalReview,
     alreadySatisfied: job.satisfaction,
-    sources: job.sources,
+    sources: job.sources?.map(issueReviewSource),
     waiting: job.waiting,
     recovery: job.recovery,
     mergeReview:job.mergeReview,mergePreservation:job.mergePreservation,
@@ -102,7 +103,9 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     ...(job.feedbackEvidence ?? []),
     ...(job.result?[job.result.directory]:[]),...(job.artifactDirectory?[job.artifactDirectory]:[]),
     ...relatedJobs.flatMap(item=>[...(item.workspace?[item.workspace.path]:[]),...(item.result?[item.result.directory]:[]),...(item.verification?[item.verification.directory]:[]),...(item.artifactDirectory?[item.artifactDirectory]:[])]),
-    ...(job.sources ?? []).map(source => source.directory),
+    ...(job.sources ?? []).flatMap(source => source.file ? [source.directory] : []),
+    ...(job.goalReview?.outcomes.flatMap(outcome => outcome.ticketSource?.file ? [dirname(outcome.ticketSource.file)] : []) ?? []),
+    ...(job.goalReview?.parentTicketSource?.file ? [dirname(job.goalReview.parentTicketSource.file)] : []),
     ...project.checks.map(check => check.executable).filter(isAbsolute).map(dirname),
     ...project.checks.flatMap(check => check.args).filter(isAbsolute)
       .map(path => statSync(path, { throwIfNoEntry: false })?.isDirectory() ? path : dirname(path)),

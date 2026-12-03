@@ -1,6 +1,6 @@
 ---
 name: crucible-superagent
-description: Operate Crucible projects as the owner's stand-in. Use when asked to start, steer, watch or report on a Crucible run (any project with a crucible.json), to answer an Orchestrator or a ticket that "needs you", to end a Developer/Verifier loop, to set up a wake-up watcher instead of polling, or to triage and file bugs against Crucible itself.
+description: Operate Crucible as the owner's stand-in. Use to start, steer, watch or report on a Crucible run, answer Orchestrators or tickets that "need you", end a Developer/Verifier loop, set up a wake-up watcher, update the installation, or triage and file Crucible bugs.
 ---
 
 # Crucible superagent
@@ -24,10 +24,10 @@ You sit **between the human owner and Crucible's Orchestrators**. You write the 
 
 ## The loop
 
-1. **Orient**: what runs, what needs the owner. [commands.md](references/commands.md)
+1. **Orient**. Check what runs and what needs the owner. For release channels, post-update checks or dashboard autostart and recovery, follow [commands.md](references/commands.md).
 2. **Start work** with a brief that leaves no term undefined. [intake-briefs.md](references/intake-briefs.md)
-3. **Set a watcher and stop.** Never poll. [watchers.md](references/watchers.md), [watch.sh](scripts/watch.sh)
-4. **When woken, triage**: read all rounds, classify, act. [triage.md](references/triage.md)
+3. **Set a watcher and stop.** Use [watchers.md](references/watchers.md) to choose a wake method, convert an older hook queue or recover an offline detector. Use [watch.sh](scripts/watch.sh) on older installs without `crucible watch`.
+4. **Triage when woken.** Read all rounds and act on the current hold. For a final review waiting on evidence, follow [Final review](references/commands.md#final-review). For ticket decisions, use [triage.md](references/triage.md).
 5. **Report**: short, named by project, numbers, what you verified yourself, your own mistakes.
 6. **File** what Crucible should have managed without you. [crucible-bugs.md](references/crucible-bugs.md)
 7. **Clean up** what you created.

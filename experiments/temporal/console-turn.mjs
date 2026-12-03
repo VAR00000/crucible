@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Client, Connection } from '@temporalio/client';
 import { backendIntakeCommand } from '../../src/backend-command.ts';
 import { captureInstructions } from '../../src/engineering-skills.ts';
-import { assertTemporalIssueSources, githubIssueCommand, nextIssue } from '../../src/issues.ts';
+import { assertTemporalIssueSources, githubIssueArgs, nextIssue } from '../../src/issues.ts';
 import { withTemporalIntake } from '../../src/temporal-assignment-status.ts';
 import { invocationTimeouts } from '../../src/timeouts.ts';
 import { intakeProject } from '../../src/intake-workflow.ts';
@@ -26,7 +26,7 @@ function reserveConsoleInvocation(store, state, turn) {
   const invocationId = randomUUID();
   const identity = { cwd: project.repo, id: invocationId, directory: join(state, 'invocations', invocationId) };
   if (issue) {
-    const spec = { ...identity, ...githubIssueCommand(issue.url), timeoutMs: 60_000 };
+    const spec = { ...identity, executable:process.execPath, args:githubIssueArgs(issue.url), timeoutMs: 60_000 };
     return store.updateIntake(turn.id, turn.revision, { temporalTurnInvocation: spec, temporalTurnIssue: issue });
   }
   const selection = store.selection();
