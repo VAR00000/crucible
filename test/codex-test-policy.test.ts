@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {restrictTestCatalog,verifyNativeTestPolicy,guardNativeTestLaunch,guardNativeTestInvocation} from './live/codex-test-policy.ts';

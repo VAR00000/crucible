@@ -7,12 +7,14 @@ import type {DashboardView} from './dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard} from './dashboard-launch.ts';
 import {performAction,type ActionRequest,type ActionResult} from './dashboard-actions.ts';
 import {dashboardLogger,errorStack} from './dashboard-log.ts';
+import {installationStateTask,readInstallation,samePath} from './installation-profile.ts';
 import {defaultStateDirectory} from './state-home.ts';
 import {WorkerSupervisor} from './worker-supervision.ts';
 import {watchObservation,type WatchObservation} from './watch-events.ts';
 import {watchBusy,WatchQueue} from './watch-queue.ts';
 import {WatchDelivery} from './watch-delivery.ts';
-import {recordStartedRelease} from './release.ts';
+import {readPackageVersion,recordStartedRelease} from './release.ts';
+import {dailyReleaseNotice} from './public-releases.ts';
 import {DashboardSessions,dashboardConfig,dashboardCredentials,fromLoopback,ownerCookie,ownerKey,ownerOrigin,parseDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
 
 const assets = join(factoryRoot,'tools','dashboard');
@@ -20,6 +22,7 @@ const files = new Map<string,[string,string]>([
   ['/',[join(assets,'index.html'),'text/html; charset=utf-8']],
   // The Projects page is the same page; the script draws it for this path.
   ['/projects',[join(assets,'index.html'),'text/html; charset=utf-8']],
+  ['/whats-new',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/dashboard.js',[join(assets,'dashboard.js'),'text/javascript; charset=utf-8']],
   ['/boot.js',[join(assets,'boot.js'),'text/javascript; charset=utf-8']],
   ['/view.js',[join(assets,'view.js'),'text/javascript; charset=utf-8']],
@@ -122,6 +125,18 @@ function stopWatch() {
   if(current)void current.delivery.stop().then(()=>current.queue.close()).catch(()=>log('watcher-error',{detail:'The watcher queue could not close.'}));
 }
 
+async function availableRelease(view:DashboardView):Promise<string|undefined> {
+  if (releasePending) return;
+  try {
+    const installation = readInstallation(factoryRoot);
+    if (!installation && !view.release?.channel) return;
+    view.releaseChannel = view.release?.channel??installation?.channel??'stable';
+    const notice = await dailyReleaseNotice(factoryRoot,view.release?.version??readPackageVersion(factoryRoot),
+      view.releaseChannel,{enabled:installation?.checkForUpdates!==false,wait:false});
+    return notice.status==='available' ? notice.version : undefined;
+  } catch { return; }
+}
+
 function update() {
   advanceWatch();
   refreshing ??= (async()=>{
@@ -135,6 +150,10 @@ function update() {
       const value = fixture
         ? JSON.parse(readFileSync(fixture,'utf8'))
         : await data!.refresh(workerSupervisor,watcherWarning());
+      if (!fixture && !preview) {
+        const version = await availableRelease(value);
+        if (version) value.updateAvailable = version;
+      }
       const view = fixture ? {...value,at:value.at==='now'?new Date().toISOString():value.at} :
         preview ? {...value,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...value.banners]} :
         watcherOverflow ? {...value,banners:[...value.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']} : value;
@@ -292,6 +311,16 @@ server.listen(port,'127.0.0.1',()=>{
     try {
       lastRestartAt = recordDashboard(keyDirectory,listening,identity,instance);
       if (lastRestartAt) log('restart',{port:listening,pid:process.pid,lastRestartAt});
+      if (!preview && !process.env.NODE_TEST_CONTEXT && process.env.HERDR_FACTORY_DASHBOARD!=='off') {
+        void (async()=>{
+          const profile=readInstallation(factoryRoot);
+          if (profile?.answers.Q15!==true || samePath(profile.state,state) || installationStateTask(profile,state)) return;
+          const {createInstallerSystem}=await import('./installer-system.ts');
+          const {dashboardTask}=await import('./dashboard-task.ts');
+          const task=dashboardTask(createInstallerSystem({}),profile,'install',state);
+          if (task.status!=='correct') throw Error(`The dashboard task ${task.name} could not be recorded for ${state}.`);
+        })().catch(error=>log('autostart-error',{stack:errorStack(error)}));
+      }
     } catch (error) {log('record-error',{stack:errorStack(error)});}
     poll = setInterval(()=>void update(),3000).unref();
   }

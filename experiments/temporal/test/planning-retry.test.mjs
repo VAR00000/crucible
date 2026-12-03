@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -25,7 +27,7 @@ async function fixtureService(t,root){
 }
 
 // A planning turn that returns no structured result is asked once more before the owner sees a failure.
-test('planning turn without a structured result is retried once',{timeout:120_000},async t=>{
+test('planning turn without a structured result is retried once',{skip: herdrCoreSkip, timeout:120_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-planning-retry-')),id=randomUUID(),turns=join(root,'turns.txt');
   // The first turn ends in prose; the reminder turn answers with the intake JSON.
   const script=`const fs=require('node:fs'),input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(turns)},'turn\\n');
@@ -95,7 +97,7 @@ test('planning correction and reply retention work with a fake Orchestrator and 
   }
 });
 
-test('the same planning workflow corrects two refusals or reports every refusal at the limit',{timeout:120_000},async t=>{
+test('the same planning workflow corrects two refusals or reports every refusal at the limit',{skip: herdrCoreSkip, timeout:120_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-planning-correct-')),taskQueue=randomUUID();
   const server=await fixtureService(t,root);if(!server)return;
   t.after(()=>server.close());

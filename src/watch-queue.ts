@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto';
-import {closeSync,constants,existsSync,fstatSync,fsyncSync,ftruncateSync,lstatSync,mkdirSync,openSync,realpathSync,renameSync,writeSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {closeSync,constants,existsSync,fstatSync,fsyncSync,ftruncateSync,lstatSync,openSync,renameSync,writeSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {watchKinds,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
-import {checkHookSecurity,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
+import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
 export type WatchWake={method:'wait'}|{method:'command';command:Command;cwd:string;logOutput?:true}|{method:'webhook';url:string;secretFile:string};
@@ -29,7 +29,7 @@ const detectorFresh=(at:unknown,now=Date.now())=>{
 export function inspectWatchQueue(state:string):{names:string[];detector:boolean}{
   const file=join(state,'watcher','queue.sqlite');
   if(!existsSync(file))return {names:[],detector:false};
-  const db=new DatabaseSync(file,{readOnly:true});
+  const db=new DatabaseSync(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),{readOnly:true});
   try{
     const names=db.prepare('SELECT name FROM watch_registrations ORDER BY name').all().map(row=>String(row.name));
     const report=db.prepare("SELECT value FROM watch_meta WHERE key='detector'").get();
@@ -58,11 +58,207 @@ function logLine(body:string) {
   return Buffer.from(JSON.stringify(record)+'\n');
 }
 
+const watchName=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
+
 function registration(input:WatchRegistration):Registration {
-  if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(input.name))throw Error('Watcher names must be 1–80 letters, digits, dots, underscores or hyphens and start with a letter or digit.');
+  if(!watchName.test(input.name))throw Error('Watcher names must be 1–80 letters, digits, dots, underscores or hyphens and start with a letter or digit.');
   const events=[...new Set(input.events??watchKinds.filter(kind=>kind!=='progress'))];
   if(!events.length||events.some(kind=>!watchKinds.includes(kind)))throw Error('Choose watcher events from '+watchKinds.join(', ')+'.');
   return {...input,events,wake:input.wake??{method:'wait'}};
+}
+
+function initializeWatchSchema(db:DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS watch_events (
+      seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, project TEXT, goal TEXT,
+      hold TEXT, body TEXT NOT NULL, replay_only INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS watch_event_holds ON watch_events(hold);
+    CREATE TABLE IF NOT EXISTS watch_seen (
+      key TEXT PRIMARY KEY, seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS watch_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS watch_registrations (
+      name TEXT PRIMARY KEY, token TEXT NOT NULL, document TEXT NOT NULL, created TEXT NOT NULL,
+      cursor INTEGER NOT NULL, progress_cursor INTEGER NOT NULL,
+      head INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+      lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS watch_acknowledged (
+      name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
+      seq INTEGER REFERENCES watch_events(seq), PRIMARY KEY(name,seq)
+    );
+    CREATE TABLE IF NOT EXISTS watch_log (seq INTEGER PRIMARY KEY, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS watch_log_state (id INTEGER PRIMARY KEY CHECK(id=1), size INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS watch_open_holds (
+      key TEXT PRIMARY KEY, seq INTEGER NOT NULL REFERENCES watch_events(seq)
+    );
+    CREATE TABLE IF NOT EXISTS watch_pending_holds (
+      name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
+      seq INTEGER REFERENCES watch_events(seq), PRIMARY KEY(name,seq)
+    );
+    CREATE TABLE IF NOT EXISTS watch_reads (
+      name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
+      progress INTEGER NOT NULL, seq INTEGER NOT NULL REFERENCES watch_events(seq),
+      lease TEXT NOT NULL, lease_until INTEGER NOT NULL, PRIMARY KEY(name,progress)
+    );
+  `);
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='replay_only'").get())
+    db.exec('ALTER TABLE watch_events ADD COLUMN replay_only INTEGER NOT NULL DEFAULT 0');
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_seen') WHERE name='seq'").get())
+    db.exec('ALTER TABLE watch_seen ADD COLUMN seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE');
+  db.exec('CREATE INDEX IF NOT EXISTS watch_seen_seq ON watch_seen(seq)');
+  db.exec("INSERT OR IGNORE INTO watch_meta SELECT 'tail',coalesce(max(seq),0) FROM watch_events");
+}
+
+const legacyDocumentBytes=1024*1024;
+const legacyText=(value:unknown,maxBytes=4096):value is string=>
+  typeof value==='string'&&value.length>0&&Buffer.byteLength(value)<=maxBytes&&!value.includes('\0');
+const legacyNullableText=(value:unknown):value is string|null=>value===null||legacyText(value);
+const legacyName=(value:unknown):value is string=>typeof value==='string'&&watchName.test(value);
+const legacyKind=(value:unknown):value is WatchKind=>watchKinds.some(kind=>kind===value);
+const legacySequence=(value:unknown,min=0n):value is bigint=>
+  typeof value==='bigint'&&value>=min&&value<BigInt(Number.MAX_SAFE_INTEGER);
+const legacyObject=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const legacyEventStates=new Set(['delivered','blocked','cancelled','terminated','failed','timed-out','unknown']);
+
+function legacyTime(value:unknown):value is string {
+  if(!legacyText(value,32))return false;
+  const date=new Date(value);
+  return Number.isFinite(date.getTime())&&date.toISOString()===value;
+}
+
+function legacyDocument(value:unknown) {
+  if(!legacyText(value,legacyDocumentBytes))return;
+  try {
+    const item:unknown=JSON.parse(value);
+    if(legacyObject(item))return item;
+  } catch {/* An invalid document is skipped with its row. */}
+}
+
+function legacyCheckpoint(document:unknown) {
+  const item=legacyDocument(document);
+  if(!item)return;
+  const {baseline,sampled,active,edges,details}=item;
+  if(!legacyTime(baseline)||typeof sampled!=='boolean'||!Array.isArray(active)||!active.every(goal=>legacyText(goal))||
+    !Array.isArray(edges)||!edges.every(edge=>Array.isArray(edge)&&edge.length===2&&legacyText(edge[0])&&legacyNullableText(edge[1])))return;
+  let goals:NonNullable<ObservationState['details']>|undefined;
+  if(details!==undefined) {
+    if(!legacyObject(details))return;
+    goals=Object.create(null) as NonNullable<ObservationState['details']>;
+    for(const [goal,detail] of Object.entries(details)) {
+      if(!legacyText(goal)||!legacyObject(detail)||!legacyText(detail.project)||!legacyNullableText(detail.ticket))return;
+      goals[goal]={project:detail.project,ticket:detail.ticket};
+    }
+  }
+  return JSON.stringify({baseline,sampled,active,edges,details:goals});
+}
+
+function importLegacyWatchRows(legacy:DatabaseSync,db:DatabaseSync) {
+  const table=legacy.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? AND rootpage>0");
+  const rows=(name:string,layout:string,{select=layout,previous}:{select?:string;previous?:string}={})=>{
+    // Use native PRAGMAs so legacy objects cannot shadow the schema checks.
+    if(!table.get(name)||legacy.prepare(`PRAGMA main.table_list(${name})`).get()?.type!=='table')return [];
+    const actual=legacy.prepare(`PRAGMA main.table_xinfo(${name})`).all();
+    const matches=(names:string[])=>names.length===actual.length&&names.every((column,index)=>
+      actual[index]?.name===column&&actual[index]?.hidden===0n);
+    const older=previous?.split(' ');
+    const columns=matches(layout.split(' '))?select.split(' '):older&&matches(older)?older:undefined;
+    if(!columns)return [];
+    // Project only fixed columns and keep excessively large fields out of JS memory.
+    const fields=columns.map(column=>`CASE WHEN octet_length(${column})>${legacyDocumentBytes} THEN X'' ELSE ${column} END AS ${column}`);
+    return legacy.prepare(`SELECT ${fields.join(',')} FROM main.${name} NOT INDEXED`).iterate();
+  };
+  const removed:string[]=[];
+  let skipped=0;
+  const registrationFields='name token document created cursor progress_cursor';
+  const keepRegistration=db.prepare(`INSERT OR IGNORE INTO watch_registrations(${registrationFields.replaceAll(' ',',')}) VALUES (?,?,?,?,?,?)`);
+  for(const {name,token,document,created,cursor,progress_cursor} of rows('watch_registrations',
+    registrationFields+' head attempts retry_at lease lease_until',{select:registrationFields})) {
+    const item=legacyDocument(document);
+    if(!legacyName(name)||!legacyText(token,128)||!legacyTime(created)||!legacySequence(cursor)||!legacySequence(progress_cursor)||
+      !item||item.name!==name||!legacyObject(item.wake)) {skipped++;continue;}
+    const {project,goal,events,wake}=item;
+    if((project!==undefined&&!legacyText(project))||(goal!==undefined&&!legacyText(goal))||
+      !Array.isArray(events)||!events.length||events.length>watchKinds.length||!events.every(legacyKind)) {skipped++;continue;}
+    if(wake.method==='command'||wake.method==='webhook') {removed.push(name);continue;}
+    if(wake.method!=='wait') {skipped++;continue;}
+    const safe=JSON.stringify({name,project,goal,events,wake:{method:'wait'}});
+    if(!keepRegistration.run(name,token,safe,created,cursor,progress_cursor).changes)skipped++;
+  }
+
+  const eventFields='seq id kind project goal hold body';
+  const keepEvent=db.prepare('INSERT OR IGNORE INTO watch_events(seq,id,kind,project,goal,hold,body,replay_only) VALUES (?,?,?,?,?,?,?,?)');
+  for(const {seq,id,kind,project,goal,hold,body,replay_only=0n} of rows('watch_events',eventFields+' replay_only',{previous:eventFields})) {
+    const event=legacyDocument(body);
+    if(!legacySequence(seq,1n)||!legacyText(id)||!legacyKind(kind)||!legacyNullableText(project)||!legacyNullableText(goal)||
+      !legacyNullableText(hold)||(replay_only!==0n&&replay_only!==1n)||!event||
+      event.id!==id||event.kind!==kind||event.project!==project||event.goal!==goal||
+      !legacyTime(event.time)||!legacyNullableText(event.ticket)||!legacyText(event.reason)) {skipped++;continue;}
+    const {time,ticket,reason,state}=event;
+    if(state!==undefined&&(typeof state!=='string'||!legacyEventStates.has(state))) {skipped++;continue;}
+    const safe=JSON.stringify({id,time,kind,project,goal,ticket,reason,state});
+    if(!keepEvent.run(seq,id,kind,project,goal,hold,safe,replay_only).changes)skipped++;
+  }
+
+  const eventExists=db.prepare('SELECT 1 FROM watch_events WHERE seq=?');
+  const holdExists=db.prepare("SELECT 1 FROM watch_events WHERE seq=? AND kind='needs-owner'");
+  const registrationExists=db.prepare('SELECT 1 FROM watch_registrations WHERE name=?');
+  const keepSeen=db.prepare('INSERT OR IGNORE INTO watch_seen VALUES (?,?)');
+  for(const {key,seq=null} of rows('watch_seen','key seq',{previous:'key'})) {
+    if(!legacyText(key)||(seq!==null&&(!legacySequence(seq,1n)||!eventExists.get(seq)))||!keepSeen.run(key,seq).changes)skipped++;
+  }
+  const keepCheckpoint=db.prepare('INSERT OR IGNORE INTO watch_checkpoint VALUES (1,?)');
+  for(const {id,document} of rows('watch_checkpoint','id document')) {
+    const safe=legacyCheckpoint(document);
+    if(id!==1n||!safe||!keepCheckpoint.run(safe).changes)skipped++;
+  }
+  const keepHold=db.prepare('INSERT OR IGNORE INTO watch_open_holds VALUES (?,?)');
+  for(const {key,seq} of rows('watch_open_holds','key seq')) {
+    if(!legacyText(key)||!legacySequence(seq,1n)||!holdExists.get(seq)||!keepHold.run(key,seq).changes)skipped++;
+  }
+  for(const name of ['watch_pending_holds','watch_acknowledged']) {
+    const keep=db.prepare(`INSERT OR IGNORE INTO ${name} VALUES (?,?)`);
+    for(const row of rows(name,'name seq')) {
+      if(!legacyName(row.name)||!legacySequence(row.seq,1n)||!registrationExists.get(row.name)||
+        !holdExists.get(row.seq)||!keep.run(row.name,row.seq).changes)skipped++;
+    }
+  }
+  let tail=0n;
+  for(const {key,value} of rows('watch_meta','key value')) {
+    if(key!=='tail')continue;
+    // Older writers bound the tail as a JS number, which SQLite can store as text ending in ".0".
+    const seq=typeof value==='string'&&/^(0|[1-9]\d{0,15})(\.0)?$/.test(value)?BigInt(value.replace(/\.0$/,'')):undefined;
+    if(!legacySequence(seq))skipped++;
+    else if(seq>tail)tail=seq;
+  }
+  db.prepare("UPDATE watch_meta SET value=max(?,(SELECT coalesce(max(seq),0) FROM watch_events)) WHERE key='tail'").run(tail);
+  return {removed:removed.sort(),skipped};
+}
+
+/** Import data into the current schema from a read-only snapshot of a previously writable queue. */
+export function copyLegacyWatchQueue(source:string,target:string) {
+  const db=new DatabaseSync(target);
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
+    initializeWatchSchema(db);
+    const log=lstatSync(join(dirname(dirname(target)),'watcher.log'),{throwIfNoEntry:false});
+    if(log?.isFile()&&log.nlink===1)db.prepare('INSERT INTO watch_log_state VALUES (1,?)').run(log.size);
+    const file=lstatSync(source,{throwIfNoEntry:false});
+    if(!file)return {removed:[],skipped:0};
+    if(!file.isFile()||file.nlink!==1)throw Error(`The legacy watcher queue at '${source}' is no longer a private file.`);
+
+    const legacy=new DatabaseSync(source,{readOnly:true,readBigInts:true});
+    try {
+      legacy.enableDefensive?.(true);
+      legacy.exec('PRAGMA trusted_schema=OFF; BEGIN;');
+      db.exec('BEGIN');
+      const report=importLegacyWatchRows(legacy,db);
+      db.exec('COMMIT');
+      return report;
+    } finally {legacy.close();}
+  } finally {db.close();}
 }
 
 /** A separate state database keeps the event log, detection checkpoint and cursors in the same commit. */
@@ -77,9 +273,7 @@ export class WatchQueue {
   private logFailed=false;
 
   constructor(state:string,{busyMs=0}:{busyMs?:number}={}) {
-    const directory=join(state,'watcher');
-    mkdirSync(directory,{recursive:true,mode:0o700});
-    this.state=process.platform==='win32'?realpathSync.native(state):resolve(state);
+    this.state=createWatchDirectory(state);
     this.logFile=join(this.state,'watcher.log');
     this.queuePath=join(this.state,'watcher','queue.sqlite');
     this.db=new DatabaseSync(this.queuePath);
@@ -91,50 +285,7 @@ export class WatchQueue {
         PRAGMA synchronous=FULL;
         PRAGMA foreign_keys=ON;
       `);
-      this.transaction(()=>{
-        this.db.exec(`
-        CREATE TABLE IF NOT EXISTS watch_events (
-          seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, project TEXT, goal TEXT,
-          hold TEXT, body TEXT NOT NULL, replay_only INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS watch_event_holds ON watch_events(hold);
-        CREATE TABLE IF NOT EXISTS watch_seen (
-          key TEXT PRIMARY KEY, seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS watch_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS watch_registrations (
-          name TEXT PRIMARY KEY, token TEXT NOT NULL, document TEXT NOT NULL, created TEXT NOT NULL,
-          cursor INTEGER NOT NULL, progress_cursor INTEGER NOT NULL,
-          head INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
-          lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS watch_acknowledged (
-          name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
-          seq INTEGER REFERENCES watch_events(seq), PRIMARY KEY(name,seq)
-        );
-        CREATE TABLE IF NOT EXISTS watch_log (seq INTEGER PRIMARY KEY, body TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS watch_log_state (id INTEGER PRIMARY KEY CHECK(id=1), size INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS watch_open_holds (
-          key TEXT PRIMARY KEY, seq INTEGER NOT NULL REFERENCES watch_events(seq)
-        );
-        CREATE TABLE IF NOT EXISTS watch_pending_holds (
-          name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
-          seq INTEGER REFERENCES watch_events(seq), PRIMARY KEY(name,seq)
-        );
-        CREATE TABLE IF NOT EXISTS watch_reads (
-          name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
-          progress INTEGER NOT NULL, seq INTEGER NOT NULL REFERENCES watch_events(seq),
-          lease TEXT NOT NULL, lease_until INTEGER NOT NULL, PRIMARY KEY(name,progress)
-        );
-      `);
-        if(!this.db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='replay_only'").get())
-          this.db.exec('ALTER TABLE watch_events ADD COLUMN replay_only INTEGER NOT NULL DEFAULT 0');
-        if(!this.db.prepare("SELECT 1 FROM pragma_table_info('watch_seen') WHERE name='seq'").get())
-          this.db.exec('ALTER TABLE watch_seen ADD COLUMN seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE');
-        this.db.exec('CREATE INDEX IF NOT EXISTS watch_seen_seq ON watch_seen(seq)');
-        this.db.exec("INSERT OR IGNORE INTO watch_meta SELECT 'tail',coalesce(max(seq),0) FROM watch_events");
-      });
+      this.transaction(()=>initializeWatchSchema(this.db));
     } catch(error) {this.db.close();throw error;}
   }
 
@@ -161,27 +312,38 @@ export class WatchQueue {
 
   reportDetector(now=Date.now()) {this.setMeta('detector',now);}
 
-  get hookWarning() {return this.meta('hooks-disabled')?hookSecurityWarning:undefined;}
+  private hasHooks() {
+    return !!this.db.prepare("SELECT 1 FROM watch_registrations WHERE json_extract(document,'$.wake.method') IN ('command','webhook') LIMIT 1").get();
+  }
+
+  get hookWarning() {return this.meta('hooks-disabled')&&this.hasHooks()?hookSecurityWarning:undefined;}
 
   async verifyHooks() {
-    const allowed=await inspectHookSecurity(this.state)&&this.queueStillBound();
-    this.noteHookSecurity(allowed);
-    return allowed;
+    const refusal=await inspectHookSecurity(this.state)??this.queueBindingError();
+    this.noteHookSecurity(refusal);
+    return !refusal;
   }
 
-  private queueStillBound() {
+  private queueBindingError() {
     try {
       const current=lstatSync(this.queuePath,{bigint:true});
-      return current.isFile()&&current.dev===this.queueIdentity.dev&&current.ino===this.queueIdentity.ino;
-    } catch {return false;}
+      if(current.isFile()&&current.dev===this.queueIdentity.dev&&current.ino===this.queueIdentity.ino)return;
+    } catch {/* Report a missing or inaccessible queue by its path. */}
+    return `Watcher hooks are disabled at '${this.queuePath}'. The open queue no longer matches the file at that path.`;
   }
 
-  private noteHookSecurity(allowed:boolean) {
-    if(allowed===!this.hookWarning)return;
+  private clearHookWarning() {this.db.prepare("DELETE FROM watch_meta WHERE key='hooks-disabled'").run();}
+
+  private noteHookSecurity(refusal:string|undefined) {
+    const disabled=this.meta('hooks-disabled');
+    if(!refusal) {
+      if(disabled)this.clearHookWarning();
+      return;
+    }
+    if(disabled||!this.hasHooks())return;
     this.change(()=>{
-      if(allowed) this.db.prepare("DELETE FROM watch_meta WHERE key='hooks-disabled'").run();
-      else if(this.db.prepare("INSERT OR IGNORE INTO watch_meta VALUES ('hooks-disabled','yes')").run().changes)
-        this.audit('hooks-disabled',{reason:hookSecurityWarning});
+      if(this.hasHooks()&&this.db.prepare("INSERT OR IGNORE INTO watch_meta VALUES ('hooks-disabled','yes')").run().changes)
+        this.audit('hooks-disabled',{reason:refusal});
     });
   }
 
@@ -334,9 +496,8 @@ export class WatchQueue {
   register(input:WatchRegistration,implicit=false) {
     const item=registration(input);
     if(item.wake.method!=='wait') {
-      const allowed=checkHookSecurity(this.state)&&this.queueStillBound();
-      this.noteHookSecurity(allowed);
-      if(!allowed)throw Error(hookSecurityWarning);
+      const refusal=checkHookSecurity(this.state)??this.queueBindingError();
+      if(refusal)throw Error(refusal);
     }
     return this.transaction(()=>{
       const tail=this.tail();
@@ -344,6 +505,7 @@ export class WatchQueue {
       const changes=this.db.prepare('INSERT OR IGNORE INTO watch_registrations(name,token,document,created,cursor,progress_cursor) VALUES (?,?,?,?,?,?)')
         .run(item.name,token,JSON.stringify(item),new Date().toISOString(),tail,tail).changes;
       if(!changes&&!implicit)throw Error('A watcher named '+item.name+' is already registered.');
+      if(changes&&item.wake.method!=='wait')this.clearHookWarning();
       if(changes&&item.events.includes('needs-owner'))this.db.prepare(`
         INSERT INTO watch_pending_holds(name,seq)
         SELECT ?,e.seq FROM watch_open_holds h JOIN watch_events e ON h.seq=e.seq

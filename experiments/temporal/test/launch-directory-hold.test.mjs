@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +21,7 @@ Runtime.install({ logger: new DefaultLogger('ERROR') });
 const workflowsPath = fileURLToPath(new URL('../workflows.ts', import.meta.url));
 
 test('Windows holds a proven launch directory failure on the exact Activity until repair or cancellation',
-  { skip: process.platform !== 'win32' }, async t => {
+  { skip: herdrCoreSkip || process.platform !== 'win32' }, async t => {
     const root = mkdtempSync(join(tmpdir(), 'hf-launch-hold-')), queue = randomUUID();
     const server = await service(root), connection = await NativeConnection.connect({ address: server.address });
     const client = new Client({ connection: server.connection });

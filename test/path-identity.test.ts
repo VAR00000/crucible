@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,realpathSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';

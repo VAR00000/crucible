@@ -1,9 +1,9 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Context } from '@temporalio/activity';
@@ -11,11 +11,10 @@ import { Client } from '@temporalio/client';
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker';
 import {createFactoryWorker} from '../create-worker.mjs';
 import { RECOVERED_VERIFIER_PAUSED } from '../../../src/temporal-evidence-signatures.ts';
-import { acquireDispatchSlot, releaseDispatchSlot } from '../activities.mjs';
-import { service } from './service.mjs';
+import { factoryWorkflows, sharedTemporalService } from './service.mjs';
 
 Runtime.install({ logger: new DefaultLogger('ERROR') });
-const workflowsPath = fileURLToPath(new URL('../workflows.ts', import.meta.url));
+const startTemporal = sharedTemporalService();
 
 async function waitFor(description, read) {
   const deadline = Date.now() + 15_000;
@@ -50,12 +49,14 @@ for (const inherited of [false, true]) test(
     const stopStarted = Promise.withResolvers();
     const releaseStop = Promise.withResolvers();
     let authorRuns = 0, resumedReviews = 0, stopCalls = 0, stopped = false;
-    const server = await service(root);
+    const workflows = await factoryWorkflows();
+    const server = await startTemporal();
     const connection = await NativeConnection.connect({ address: server.address });
     const client = new Client({ connection: server.connection });
     let workflow, parent;
-    const worker = await createFactoryWorker({ connection, taskQueue: queue, workflowsPath, activities: {
-      acquireDispatchSlot, releaseDispatchSlot,
+    const worker = await createFactoryWorker({ connection, taskQueue: queue, ...workflows, activities: {
+      acquireDispatchSlot: async () => ({ admitted: true }),
+      releaseDispatchSlot: async () => {},
       async executeInvocation(spec) {
         if (spec.id === parentOwner.id) return { state: 'completed', exitCode: 0, directory: spec.directory };
         if (spec.id === owner.id) {
@@ -148,7 +149,7 @@ for (const inherited of [false, true]) test(
           assert.equal(authorRuns, 1, 'The completed source work is retained');
           assert.equal(resumedReviews, 1, 'One authorized resume runs one new review');
           assert.equal(stopCalls, 1);
-          await Worker.runReplayHistory({ workflowsPath }, await workflow.fetchHistory(), workflow.workflowId);
+          await Worker.runReplayHistory(workflows, await workflow.fetchHistory(), workflow.workflowId);
           if (inherited) await parent.result();
           t.diagnostic('Original invocation retained; public pause follows confirmed stop; one review resumes');
         } finally {
@@ -159,7 +160,6 @@ for (const inherited of [false, true]) test(
       });
     } finally {
       await connection.close();
-      await server.close();
     }
   },
 );

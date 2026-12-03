@@ -1,9 +1,11 @@
 import {writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {createInterface} from 'node:readline';
 import {defaultStateDirectory,stateOverride} from './state-home.ts';
 import {repositoryState} from './startup.ts';
 import type {WatchEvent,WatchKind} from './watch-events.ts';
-import {WatchDetectorOffline,WatchQueue,type WatchWake} from './watch-queue.ts';
+import {copyLegacyWatchQueue,WatchDetectorOffline,WatchQueue,type WatchWake} from './watch-queue.ts';
+import {prepareHookRegistration} from './watch-security.ts';
 
 export type WatchCommand='register'|'list'|'unregister'|'wait'|'ack';
 
@@ -22,12 +24,33 @@ function wakeMethod(fields:ReadonlyMap<string,string>,args?:string[]):WatchWake 
 
 const printEvent=(event:WatchEvent)=>writeFileSync(1,JSON.stringify(event)+'\n');
 
+async function approveProtection(notice:string,yes:boolean) {
+  writeFileSync(2,notice+'\n');
+  if(yes)return true;
+  if(!process.stdin.isTTY||!process.stderr.isTTY)return false;
+  const input=createInterface({input:process.stdin,crlfDelay:Infinity});
+  try {
+    writeFileSync(2,'Change watcher permissions? [y/N] ');
+    const reply=await input[Symbol.asyncIterator]().next();
+    return !reply.done&&/^(y|yes)$/i.test(reply.value.trim());
+  } finally {input.close();}
+}
+
 export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<string,string>,id?:string,commandArgs?:string[]) {
   const name=fields.get('name');
   const wake=command==='register'?wakeMethod(fields,commandArgs):undefined;
   const stateFlag=fields.get('state');
   const explicit=stateFlag??stateOverride();
-  const state=explicit?resolve(explicit):await repositoryState(process.cwd(),defaultStateDirectory());
+  const selected=explicit?resolve(explicit):await repositoryState(process.cwd(),defaultStateDirectory());
+  let state=selected;
+  if(wake&&wake.method!=='wait') {
+    const prepared=await prepareHookRegistration(selected,notice=>approveProtection(notice,fields.has('yes')),copyLegacyWatchQueue);
+    state=prepared.state;
+    if(prepared.removed?.length)writeFileSync(2,`Register these watcher hooks again (${prepared.removed.join(', ')}).\n`);
+    if(prepared.skipped)writeFileSync(2,`Skipped ${prepared.skipped} invalid legacy watcher ${prepared.skipped===1?'row':'rows'}.\n`);
+    for(const path of prepared.movedAside??[])writeFileSync(2,`A conflicting watcher path was moved to '${path}'.\n`);
+    if(prepared.retired)writeFileSync(2,`The old watcher directory was retained at '${prepared.retired}'.\n`);
+  }
   const queue=new WatchQueue(state,{busyMs:25});
   try {
     switch(command) {

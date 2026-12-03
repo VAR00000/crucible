@@ -7,6 +7,7 @@ import type { BackendSelection } from '../../src/backend-config.ts';
 import { captureGoalManifest } from './goal-preparation.ts';
 import type { goalWorkflow, intakeTurnWorkflow, invocationProof } from './workflows.ts';
 import { temporalReadbackRpc } from '../../src/temporal-rpc.ts';
+import { activationInProgress, lockInstallationStartup } from '../../src/worker-ownership.ts';
 
 interface AssignmentStart {
   workflowId: string;
@@ -66,7 +67,12 @@ export async function startRoutedGoal(
   client: WorkflowClient, store: FactoryStore, intake: string, revision: number, taskQueue: string, directory: string, backend?: BackendSelection,
 ) {
   const manifest = await captureGoalManifest(store, intake, revision, directory, backend,client);
-  return startRoutedWorkflow<typeof goalWorkflow>(client, store, intake, revision, taskQueue, 'goalWorkflow', [manifest]);
+  // Hold the same gate as the activation inventory until the start RPC is reconciled.
+  const gate = await lockInstallationStartup();
+  try {
+    if (activationInProgress()) throw Error('Factory activation is in progress');
+    return await startRoutedWorkflow<typeof goalWorkflow>(client, store, intake, revision, taskQueue, 'goalWorkflow', [manifest]);
+  } finally { gate?.close(); }
 }
 
 export function reconcileRoutedGoal(client: WorkflowClient, store: FactoryStore, intake: string, retained: TemporalAdmission) {

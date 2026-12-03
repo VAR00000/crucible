@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync} from 'node:fs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
@@ -15,13 +16,15 @@ import {createFactoryWorker} from '../create-worker.mjs';
 import {GitDelivery} from '../../../src/git.ts';
 import {HerdrAdapter} from '../../../src/herdr.ts';
 import {captureInstructions} from '../../../src/engineering-skills.ts';
-import * as activities from '../activities.mjs';
-import {service,factoryWorkflows} from './service.mjs';
+import * as factoryActivities from '../activities.mjs';
+import {sharedTemporalService,factoryWorkflows,privateCheckRuntime} from './service.mjs';
+
+const startTemporal=sharedTemporalService();
 
 export const REPAIR_MODES=['repair','source-rereview','still-broken-rereview','unrelated-rereview','bounded-repair-artifact','policy-repair','deadline-check-repair','deadline-environment-repair','deadline-delayed-recovery','changed-check-environment','restored-check-launcher','restored-explicit-check-launcher','restored-quoted-check-launcher','missing-check-launcher','legacy-check-launcher','restored-check-executable','restored-check-executable-with-cmd-builtin','same-candidate-rejected','frozen-candidate','large-verifier-repair','interrupt-large-verifier-repair','amend-large-verifier-repair','cancel','native-repair','native-check-repair','native-interrupt-review','native-interrupt-final-review','native-interrupt-model-review','native-interrupt-model-parent-pause','round-cap'];
 /** One scenario; the test files that import this module each register a share of REPAIR_MODES, so they can run in parallel. */
 export function repairCase(mode){
-test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,async t=>{
+test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,{skip: herdrCoreSkip},async t=>{
   const boundedArtifact=mode==='bounded-repair-artifact';
   const cancel=mode==='cancel';
   const finalReview=mode==='native-interrupt-final-review';
@@ -49,6 +52,9 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
   const deliver=rereview||finalReview||checkRepair||largeVerdict||policyRepair;
   const verdictMarker=['Detailed','evidence','for','the','rejected','source'].join(' ');
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-repair-')),repo=join(root,'repo'),git=new GitDelivery();
+  const activities=toolCheck
+    ?(await privateCheckRuntime(root,fileURLToPath(new URL('../../../',import.meta.url)))).activities
+    :factoryActivities;
   const tooling=join(root,'recovered-tooling'),originalPath=process.env.PATH;
   const tool='factory-fixture-check',npmCli=process.env.npm_execpath??join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
   const launcherDirectory=quotedLauncher?'tool dir':explicitLauncher?'tools':'node_modules/.bin';
@@ -94,11 +100,8 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
   const base=await git.target(project),workspace=await git.create(project,randomUUID(),join(root,'owner'));
   const launcher=join(workspace.path,launcherDirectory,tool+'.cmd');
   if(launcherCheck)mkdirSync(dirname(launcher),{recursive:true});
-  const server=await service(root);
-  const connection=await NativeConnection.connect({address:server.address}).catch(async error=>{
-    await server.close();
-    throw error;
-  });
+  const server=await startTemporal();
+  const connection=await NativeConnection.connect({address:server.address});
   const client=new Client({connection:server.connection}),id=randomUUID();
   const amendment='Complete the revised usage example.';
   const child={id:randomUUID(),directory:join(root,'child'),cwd:root,executable:process.execPath,timeoutMs:15000,
@@ -242,14 +245,20 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
   let changedVerdict,interrupted,interruptedCheck,launchesAtPause;
   const checkLaunches=[],rejectedChecks=new Map(),settledReviews=new Set();
   try{
+    const unchangedPoll=Promise.withResolvers();
+    let unchangedProbes=0;
     const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),
-      activities:{...activities,async executeInvocation(invocation){
+      activities:{...activities,async changedFailedCheckInputs(...args){
+        const changed=await activities.changedFailedCheckInputs(...args);
+        if(delayedRecovery&&!changed&&++unchangedProbes===2)unchangedPoll.resolve();
+        return changed;
+      },async executeInvocation(invocation){
         if(invocation.checkName==='documentation')checkLaunches.push(invocation);
         if(legacyCheck&&[owner.id+'-check-0',owner.id+'-check-0-recheck'].includes(invocation.id)){
           const observed=await activities.executeInvocation(invocation);
           const file=join(invocation.directory,'result.json'),{retryCheckInputs,missingCheckLauncher,...legacy}=JSON.parse(readFileSync(file,'utf8'));
-          assert.ok(retryCheckInputs);
-          assert.equal(missingCheckLauncher,true);
+          if(!retryCheckInputs||missingCheckLauncher!==true)
+            throw ApplicationFailure.nonRetryable('The native check did not retain the missing launcher and its retry inputs','TestAssertion');
           writeFileSync(file,JSON.stringify(legacy));
           const {missingCheckLauncher:_,...legacyObservation}=observed;
           return legacyObservation;
@@ -317,7 +326,8 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
           if(!waiting)await setTimeout(250);
         }
         assert.ok(waiting,'Diagnosed timeout must stay live until its environment changes');
-        await setTimeout(2500);
+        // The workflow must complete a second probe without re-running the check.
+        await unchangedPoll.promise;
         assert.equal(readFileSync(join(root,'checks'),'utf8'),'check\n');
         process.env.PATH=originalPath+';'+tooling;
       }
@@ -580,7 +590,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         if(handle&&(await adapter.observe(handle)).state==='running')await adapter.stop(handle);
       }
     }finally{
-      try{await connection.close();}finally{await server.close();}
+      await connection.close();
     }
   }
 });

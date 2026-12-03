@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -15,7 +17,7 @@ import {service,factoryWorkflows} from './service.mjs';
 // One contributor left untracked generated directories, another left a tracked edit
 // uncommitted after committing its work. The first is a repair round (ignore them), not a dead end; the second,
 // already collected by the owner, cannot block the owner's clean candidate, which is what is verified.
-test('unignored generated files are a repair round and a contribution the owner already holds cannot block its candidate',async()=>{
+test('unignored generated files are a repair round and a contribution the owner already holds cannot block its candidate',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-capture-')),repo=join(root,'repo');mkdirSync(repo);
   const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','proof@example.invalid');
   await git.command(repo,'config','core.autocrlf','false');

@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -14,7 +16,7 @@ import {factoryWorkflows,service} from './service.mjs';
 
 // A rejection made only of evidence no candidate can produce waits for the owner.
 for(const mode of ['ticket owner','contribution']){
-  test('historical-only rejection as '+mode,{timeout:240_000},async t=>{
+  test('historical-only rejection as '+mode,{skip: herdrCoreSkip, timeout:240_000},async t=>{
     const root=mkdtempSync(join(tmpdir(),'hf-owner-hold-')),repo=join(root,'repo'),git=new GitDelivery();
     mkdirSync(repo);
     const command=(...args)=>git.command(repo,...args);

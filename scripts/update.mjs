@@ -31,7 +31,9 @@ await step('codebase-memory','Codebase Memory',async()=>{
  return result.status==='current'?`already at ${result.version}`:`updated ${result.previous??'(none)'} -> ${result.version}`;
 });
 await step('temporal-cli','Temporal CLI test fixture',async()=>{
- const releases='https://github.com/temporalio/cli/releases',version=await latestReleaseVersion(releases);
+ const releases='https://github.com/temporalio/cli/releases',pinned=process.env.HERDR_TEMPORAL_CLI_VERSION;
+ if(pinned!==undefined&&!/^\d+\.\d+\.\d+$/.test(pinned))throw Error('HERDR_TEMPORAL_CLI_VERSION must be a major.minor.patch version');
+ const version=pinned??await latestReleaseVersion(releases);
  const target=join(root,'.factory','temporal-tools','cli'),record=join(target,'installed.json');
  let current;try{current=JSON.parse(readFileSync(record,'utf8')).version;}catch{}
  if(current===version)return `already at ${version}`;

@@ -6,8 +6,12 @@ import type {Invocation} from './herdr.ts';
 import {defaultTemporalFixtureCli,resolveTemporalFixtureOverride} from './temporal-fixture-path.ts';
 import {declaredTool,selectsDeclaredTool} from './workspace-tools.ts';
 import {planAffectedCheck} from './affected-checks.ts';
+import {pathDirectories} from './helper-executable.ts';
 
 export const fixtureInspectionFailure='Could not inspect fixture check inputs:';
+const npmLifecycleTimeoutSeconds=20;
+class NpmLifecycleTimeout extends Error {}
+
 const fixtureVersions={'Herdr Core':/^hc\s+\d+\.\d+\.\d+\S*(?:\s|$)/, Python:/^Python 3\.\d+\.\d+\S*(?:\s|$)/,
   'Temporal CLI':/^temporal version \d+\.\d+\.\d+\S*(?:\s|$)/, jscpd:/^jscpd \d+\.\d+\.\d+\S*(?:\s|$)/};
 // Herdr's terminal presentation variables differ from its non-terminal exec
@@ -98,7 +102,7 @@ function npmLifecycle(cwd: string, node: string, npm: string) {
   try {
     // Use npm's effective configuration, including project, user and environment settings.
     const config = JSON.parse(execFileSync(node, [npm, 'config', 'list', '--json', '--long', '--logs-max=0', '--update-notifier=false'], {
-      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 5000,
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: npmLifecycleTimeoutSeconds*1000,
     }));
     // npm omits redacted values from JSON, including paths containing UUIDs.
     // Only an explicit null means that npm falls back to ComSpec.
@@ -107,29 +111,21 @@ function npmLifecycle(cwd: string, node: string, npm: string) {
     const shell = realpathSync.native(selected);
     if (shell.toLowerCase() !== realpathSync.native(join(WINDIR, 'System32', 'cmd.exe')).toLowerCase()) return;
     return { shell, defaultNodeOptions: config['node-options'] === null };
-  } catch { /* Unobservable npm configuration cannot establish the lifecycle. */ }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT')
+      throw new NpmLifecycleTimeout(`Could not inspect within ${npmLifecycleTimeoutSeconds} s while reading npm configuration in '${cwd}'. Retry the check.`);
+    // Unobservable npm configuration cannot establish the lifecycle.
+  }
 }
 
 /** npm's Windows command shell searches the working directory, PATH and PATHEXT. */
 export function windowsShellTool(cwd: string, searchPath: string, name: string): string | undefined {
-  const { WINDIR, PATHEXT, NoDefaultCurrentDirectoryInExePath } = process.env;
-  if (process.platform !== 'win32' || !WINDIR || !PATHEXT) return;
+  const { PATHEXT, NoDefaultCurrentDirectoryInExePath } = process.env;
+  if (process.platform !== 'win32' || !PATHEXT) return;
   // When set (Claude Code and hardened shells set it), cmd.exe skips the working directory and searches PATH only.
-  const query = NoDefaultCurrentDirectoryInExePath === undefined ? name : '$PATH:' + name;
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
-  let output: string;
-  try {
-    output=execFileSync(join(WINDIR, 'System32', 'where.exe'), [query], {
-      cwd, env: { ...env, PATH: searchPath }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 5000,
-    });
-  } catch (error) {
-    if ((error as {status?:number}).status===1) return;
-    throw error;
-  }
-  const matches = output.trim().split(/\r?\n/);
-  // where.exe also returns extensionless POSIX shims which cmd.exe skips.
-  const extensions = PATHEXT.toLowerCase().split(';').filter(Boolean);
-  return matches.find(match => extensions.includes(extname(match).toLowerCase()));
+  const directories = [...pathDirectories(searchPath)];
+  if (NoDefaultCurrentDirectoryInExePath === undefined) directories.unshift(cwd);
+  return resolveWindowsNpmTool(cwd,directories,name,path=>statSync(path,{throwIfNoEntry:false})?.isFile()===true);
 }
 
 type CheckCommandInput=Pick<Invocation,'cwd'|'checkLogicalCwd'|'executable'|'args'|'checkAdmission'|'affectedCheck'>;
@@ -406,7 +402,8 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
     return {digest:hash.digest('hex'),ready:missing.length===0&&fixturePrerequisites.length===0,fixturePrerequisites};
   }catch(error){
     if(fixtureCheck){
-      const detail=`${fixtureInspectionFailure} ${String(error)}. Restore read access to the reported input and retry.`;
+      const reason=error instanceof NpmLifecycleTimeout?error.message:`${String(error)}. Restore read access to the reported input and retry.`;
+      const detail=`${fixtureInspectionFailure} ${reason}`;
       return {digest:undefined,ready:false,inspectionFailure:detail,
         fixturePrerequisites:[detail]};
     }

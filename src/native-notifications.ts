@@ -10,7 +10,7 @@ import {refreshNativeInstructions,type SessionAgents,type SessionTasks} from './
 import {wakeCopilotReports,observeCopilotReport,reconcileCopilotReports,type CopilotReportSession} from './copilot-reports.ts';
 import {GlassboxReviewLedger,recoverGlassboxCompletions} from './glassbox-review.ts';
 import {join as pathJoin} from 'node:path';
-import {collectTemporalWorkflowReports,collectRunnerApprovalReports,type TemporalReportReader} from './temporal-workflow-reports.ts';
+import {collectTemporalWorkflowReports,collectRunnerApprovalReports,finalReviewSummary,type TemporalReportReader} from './temporal-workflow-reports.ts';
 
 type Log=(message:string,options:{level:'info'|'warning'})=>Promise<unknown>;
 interface NativeSession extends CopilotReportSession {
@@ -44,7 +44,7 @@ export async function relayTemporalGoalReports(store:FactoryStore,id:string,seen
   }
   if(pending.length>8||snapshot.status==='RUNNING'||!eligible())return;
   const negative=snapshot.status!=='COMPLETED'||snapshot.aggregate===false||snapshot.receipts.some(receipt=>receipt.status==='Blocked');
-  const summary=snapshot.aggregate===undefined?'':snapshot.aggregate?' Independent aggregate review passed.':' Independent aggregate review did not pass.';
+  const summary=finalReviewSummary(snapshot);
   await log(`Temporal goal · ${snapshot.status}.${summary}`,{level:negative?'warning':'info'});
   seen.set(terminal,'reported');
 }

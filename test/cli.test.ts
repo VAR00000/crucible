@@ -1,13 +1,19 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {Server, Socket} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import sqlite from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {dashboardCredentials, dashboardRecordFile, ownerKey} from '../src/dashboard-auth.ts';
+import {factoryRoot, recordDashboard} from '../src/dashboard-launch.ts';
+import {processIdentity} from '../src/process-identity.ts';
 
 const cli = new URL('../src/cli.ts', import.meta.url);
 // The fullest valid positional form for each command that takes operands.
@@ -42,6 +48,46 @@ const operands: Record<string, string[]> = {
   'watch ack': ['--name', 'fixture', 'event'],
   update: ['v1.2.1'],
 };
+
+test('dashboard --ensure --json rejects listeners without a matching process record', async t => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'crucible-dashboard-ensure-'));
+  const state = join(root, 'state');
+  let pid = process.pid;
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const server = createServer((request, response) => {
+    assert.equal(request.url, '/api/health');
+    response.end(JSON.stringify({root: factoryRoot, state, pid, instance: 'fixture'}));
+  }).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const {port} = server.address() as {port: number};
+  const check = async () => {
+    const child = childProcess.spawn(process.execPath, [fileURLToPath(cli), 'dashboard', '--ensure', '--json', '--state', state], {
+      cwd: root, env: {...process.env, LOCALAPPDATA: root, CRUCIBLE_DASHBOARD_PORT: String(port), CRUCIBLE_DASHBOARD_STATE: state,
+        HERDR_FACTORY_DASHBOARD: 'off', HERDR_TEMPORAL_ADDRESS: '127.0.0.1:1'}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => {stdout += String(data);});
+    child.stderr.on('data', data => {stderr += String(data);});
+    assert.equal((await once(child, 'close'))[0], 0, stderr);
+    assert.equal(stderr, '');
+    return JSON.parse(stdout);
+  };
+  assert.equal((await check()).status, 'waiting', 'an unrecorded listener is untrusted');
+  assert.deepEqual(fs.readdirSync(root), []);
+  const credentials = dashboardCredentials(state, root);
+  ownerKey(credentials);
+  recordDashboard(credentials, port, 'fixture-code', 'fixture');
+  assert.deepEqual(await check(), {status: 'running', state, url: `http://127.0.0.1:${port}/`});
+  const file = dashboardRecordFile(credentials), record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({...record, processIdentity: '0'}));
+  assert.equal((await check()).status, 'waiting', 'a reused PID is untrusted');
+  pid = process.ppid;
+  const identity = processIdentity(pid);
+  assert.ok(identity);
+  fs.writeFileSync(file, JSON.stringify({...record, pid, processIdentity: identity}));
+  assert.equal((await check()).status, 'waiting', 'the recorded process must own the socket');
+});
 
 test('CLI preflights help and malformed arguments for every command in its usage', async t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'crucible-cli-'));
@@ -128,6 +174,10 @@ test('CLI preflights help and malformed arguments for every command in its usage
     const valueFlag = ['setup', 'doctor', 'update', 'uninstall'].includes(name) ? '--install' : '--state';
     await run([...args, valueFlag], 'error', usage);
     await run([...args, 'unexpected-operand'], 'error', usage);
+    if (name === 'watch' || name.startsWith('watch ')) await run([...args, '--'], 'error', usage);
+    if (name === 'watch register') await run([...args, '--command', process.execPath, '--'], 'error', usage);
+    if (['watch list', 'watch unregister', 'watch wait'].includes(name))
+      await run([...args, '--', 'unexpected-operand'], 'error', usage);
   });
   await t.test('option boundaries and missing arguments', async () => {
     await run(['--state', '--help', 'dashboard'], 'help', 'Usage: crucible dashboard');
@@ -139,6 +189,8 @@ test('CLI preflights help and malformed arguments for every command in its usage
     await run(['config', '--state', '--'], 'error', 'Usage: crucible config');
     await run(['dashboard', '--origin', '--no-open'], 'error', 'Usage: crucible dashboard');
     await run(['dashboard', '--no-open', '--revoke'], 'error', 'Usage: crucible dashboard');
+    await run(['dashboard', '--ensure', '--origin', 'https://dashboard.example.invalid'], 'error', 'Usage: crucible dashboard');
+    await run(['dashboard', '--json'], 'error', 'Usage: crucible dashboard');
     await run(['run'], 'error', 'Usage: crucible run');
     await run(['status', 'outcome'], 'error', 'Usage: crucible status');
     await run(['watch', 'register', '--name'], 'error', 'Usage: crucible watch register');

@@ -2,6 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync,realpathSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {installedGit} from './windows-long-paths.ts';
 
 const installation=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 // The former wording stays for one release: activating from a Herdr Factory release runs its smoke test, which expects it.
@@ -15,10 +16,10 @@ const pathKey=(path:string)=>{
 };
 
 /** The checkout root and shared git directory, or the plain directory outside Git. */
-function location(path:string):{root:string;common?:string}{
+function location(path:string,project=path):{root:string;common?:string}{
   if(!existsSync(path))return {root:pathKey(path)};
   try{
-    const [root,common]=execFileSync('git',['rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir'],
+    const [root,common]=execFileSync(installedGit(path,project),['rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir'],
       {cwd:path,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore']}).trim().split(/\r?\n/);
     if(root&&common)return {root:pathKey(root),common:pathKey(common)};
   }catch{}
@@ -38,7 +39,7 @@ const factories=new Map<string,{root:string;common?:string;name?:string}>();
  */
 export function assertNotFactoryRepository(repo:string,factoryRoot:string=installation):void{
   let own=factories.get(factoryRoot);
-  if(!own){const found=location(factoryRoot);factories.set(factoryRoot,own={...found,name:packageName(found.root)});}
+  if(!own){const found=location(factoryRoot,repo);factories.set(factoryRoot,own={...found,name:packageName(found.root)});}
   const target=location(repo),name=own.name;
   if(target.root===own.root||(own.common&&target.common===own.common)||
     (name!==undefined&&(factoryNames.has(name)?factoryNames:new Set([name])).has(packageName(target.root)??'')&&existsSync(join(target.root,'src','cli.ts'))))throw Error(refusal);

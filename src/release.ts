@@ -1,18 +1,129 @@
 import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,realpathSync,renameSync,rmdirSync,rmSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {distributionRoot} from './installation-profile.ts';
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,rmdirSync,rmSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
+import {basename,dirname,isAbsolute,join,relative,sep} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {canonicalPath,distributionRoot,inside,knownInstallationStates,pathKey,samePath} from './installation-profile.ts';
 import {factoryHome} from './state-home.ts';
+import {installedGit} from './windows-long-paths.ts';
 import {activationInProgress} from './worker-ownership.ts';
+import type {ReleaseChannel} from './release-version.ts';
 
 export interface Release {
   id:string;
   version?:string;
+  channel?:ReleaseChannel;
+  updatedFrom?:string;
   commit:string;
   activatedAt:string;
   previous:string|null;
   changes:string[];
+  databases?:ReleaseDatabase[];
+  databaseBackup?:ReleaseBackup;
+}
+
+interface ReleaseDatabase {path:string; schema:string}
+export interface ReleaseBackup {
+  from:string;
+  stamp:string;
+  files:{path:string; present:boolean}[];
+}
+
+const backupStampPattern = /^(\d{4}-\d{2}-\d{2}T)(\d{2})-(\d{2})-(\d{2})(\.\d{3}Z)-[a-f0-9]{8}$/;
+const backupPrefix = (file:string) => `${basename(file,'.sqlite')}-before-`;
+export const releaseDatabasePaths = (state:string) => [join(state,'factory.sqlite'),join(state,'watcher','queue.sqlite')];
+export const releaseBackupDirectory = (state:string) => join(state,'backups');
+export function releaseBackupPath(file:string,stamp:string):string {
+  const directory = dirname(file);
+  const state = basename(file)==='queue.sqlite' ? dirname(directory) : directory;
+  return join(releaseBackupDirectory(state),`${backupPrefix(file)}${stamp}.sqlite`);
+}
+
+export const legacyCheckoutStates = (root:string) => [join(root,'.factory','state'),join(root,'.factory')]
+  .filter(state=>releaseDatabasePaths(state).some(existsSync));
+
+function checkBackupDirectory(state:string,directory:string) {
+  if (samePath(state,directory) || inside(join(state,'watcher'),directory))
+    throw Error(`Use a separate backups folder at ${directory}, outside the watcher directory.`);
+}
+
+export function checkReleaseLocations(root:string,states:readonly string[]):void {
+  const checkoutPaths = [root,canonicalPath(root)];
+  const inCheckout = (path:string) => inside(root,path) || checkoutPaths.some(checkout=>{
+    const part = relative(checkout,path);
+    return !isAbsolute(part) && part!=='..' && !part.startsWith('..'+sep);
+  });
+  for (const state of new Set(states)) {
+    if (inCheckout(state)) throw Error(`State ${state} must be outside the checkout ${root}.`);
+    const backups = releaseBackupDirectory(state);
+    for (const directory of [backups,join(state,'watcher')])
+      if (inCheckout(directory)) throw Error(`Database backup location ${directory} must be outside the checkout ${root}.`);
+    checkBackupDirectory(state,backups);
+  }
+}
+
+function* backupFiles(file:string,directory:string) {
+  const prefix = backupPrefix(file);
+  if (!existsSync(directory)) return;
+  for (const entry of readdirSync(directory,{withFileTypes:true})) {
+    if (!entry.isFile() || !entry.name.startsWith(prefix) || !entry.name.endsWith('.sqlite')) continue;
+    const stamp = entry.name.slice(prefix.length,-'.sqlite'.length);
+    if (backupStampPattern.test(stamp)) yield {name:entry.name,stamp};
+  }
+}
+
+export function moveLegacyReleaseBackups(state:string):void {
+  const directory = releaseBackupDirectory(state);
+  for (const file of releaseDatabasePaths(state)) for (const {name} of backupFiles(file,dirname(file))) {
+    checkBackupDirectory(state,directory);
+    mkdirSync(directory,{recursive:true});
+    const source = join(dirname(file),name), destination = join(directory,name);
+    // Publish without replacing a backup. A retry can finish removing the original link.
+    try { linkSync(source,destination); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code==='ENOENT' && !lstatSync(source,{throwIfNoEntry:false})) continue;
+      if (code!=='EEXIST') throw Error(`Could not move the database backup at ${source} to ${destination}.`,{cause:error});
+    }
+    const old = lstatSync(source,{bigint:true,throwIfNoEntry:false});
+    if (!old) continue;
+    const saved = lstatSync(destination,{bigint:true,throwIfNoEntry:false});
+    if (!old.isFile() || !saved?.isFile() || old.dev!==saved.dev || old.ino!==saved.ino)
+      throw Error(`Conflicting database backup paths ${source} and ${destination}.`);
+    try { unlinkSync(source); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code!=='ENOENT') throw error; }
+  }
+}
+
+/** Older updaters left only timestamped files. Require a single backup set between the two recorded activations. */
+export function legacyReleaseBackup(from:Release,to:Release,states:string[]):ReleaseBackup|undefined {
+  if (to.previous!==from.id || (to.updatedFrom && from.version && to.updatedFrom!==from.version)) return;
+  const start = Date.parse(from.activatedAt), end = Date.parse(to.activatedAt);
+  if (!(start<end)) return;
+  let snapshot:ReleaseBackup|undefined;
+  for (const state of states) for (const file of releaseDatabasePaths(state)) {
+    for (const {stamp} of backupFiles(file,releaseBackupDirectory(state))) {
+      const time = Date.parse(stamp.replace(backupStampPattern,'$1$2:$3:$4$5'));
+      if (!(time>=start && time<=end)) continue;
+      if (snapshot && snapshot.stamp!==stamp) return;
+      snapshot ??= {from:from.commit,stamp,files:[]};
+      snapshot.files.push({path:pathKey(file),present:true});
+    }
+  }
+  return snapshot;
+}
+
+export function releaseDatabaseSchema(file:string):string {
+  using database = new DatabaseSync(file,{readOnly:true});
+  const schema = database.prepare(`SELECT type, name, tbl_name, sql FROM main.sqlite_schema
+    WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY type, name`).all();
+  return createHash('sha256').update(JSON.stringify(schema)).digest('hex');
+}
+
+export function releaseDatabaseManifest(states:readonly string[]):ReleaseDatabase[] {
+  const files = new Map(states.flatMap(releaseDatabasePaths).filter(file=>statSync(file,{throwIfNoEntry:false}))
+    .map(file=>[pathKey(file),file]));
+  return [...files].sort(([a],[b])=>a.localeCompare(b)).map(([path,file])=>({path,schema:releaseDatabaseSchema(file)}));
 }
 
 export function readPackageVersion(root=distributionRoot):string|undefined{
@@ -32,7 +143,7 @@ export function packagedSourceCommit(root=distributionRoot):string|undefined{
 export function installedCommit(root=distributionRoot):string|undefined{
   if(existsSync(join(root,'.git'))){
     try{
-      return execFileSync('git',['rev-parse','--verify','HEAD'],{cwd:root,encoding:'utf8',windowsHide:true,
+      return execFileSync(installedGit(root),['rev-parse','--verify','HEAD'],{cwd:root,encoding:'utf8',windowsHide:true,
         stdio:['ignore','pipe','ignore'],timeout:5000}).trim();
     }catch{/* Git may be unavailable. */}
   }
@@ -55,12 +166,23 @@ const recoveredFile=(state:string)=>join(state,'releases.recovered.json');
 export const releaseLock=(state:string)=>join(state,'release.lock');
 const historyFile=(state:string)=>existsSync(recoveredFile(state))?recoveredFile(state):releaseFile(state);
 
+function validBackup(backup:ReleaseBackup|null):boolean {
+  return typeof backup?.from==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(backup.from)
+    && typeof backup.stamp==='string' && backupStampPattern.test(backup.stamp)
+    && Array.isArray(backup.files) && backup.files.every(file=>typeof file?.path==='string' && typeof file.present==='boolean');
+}
+
 function readHistory(file:string):Release[]{
   const history:unknown=JSON.parse(readFileSync(file,'utf8'));
   if(!Array.isArray(history)||!history.every(entry=>entry&&typeof entry.id==='string'&&typeof entry.commit==='string'
     &&(entry.version===undefined||typeof entry.version==='string')
+    &&(entry.channel===undefined||entry.channel==='stable'||entry.channel==='canary')
+    &&(entry.updatedFrom===undefined||typeof entry.updatedFrom==='string')
     &&typeof entry.activatedAt==='string'&&(entry.previous===null||typeof entry.previous==='string')
-    &&Array.isArray(entry.changes)&&entry.changes.every((change:unknown)=>typeof change==='string')))
+    &&Array.isArray(entry.changes)&&entry.changes.every((change:unknown)=>typeof change==='string')
+    &&(entry.databaseBackup===undefined||validBackup(entry.databaseBackup))
+    &&(entry.databases===undefined||Array.isArray(entry.databases)&&entry.databases.every((database:ReleaseDatabase|null)=>
+      typeof database?.path==='string'&&typeof database.schema==='string'&&/^[a-f0-9]{64}$/.test(database.schema)))))
     throw Error('Unsupported release history format');
   return history;
 }
@@ -81,6 +203,11 @@ export function activeRelease(state:string,installationState?:string):Release|nu
   }catch{return null;}
 }
 
+/** A selected installation owns the channel even when a command serves a different project state. */
+export function installationRelease(state:string):Release|null{
+  return activeRelease(process.env.CRUCIBLE_DEFAULT_STATE??state);
+}
+
 function writeReleaseHistory(file:string,history:Release[]):void{
   const temporary=file+'.'+randomUUID()+'.tmp';
   try{
@@ -95,8 +222,9 @@ function preserveHistory(file:string):string|undefined{
 }
 
 /** Callers hold the state directory's activation lock. History failures never affect a running release. */
-export function recordRelease(state:string,{version,commit,now,changes,once=false,print=console.warn}:{
-  version?:string; commit:string; now:()=>Date; changes:(prior?:Release)=>string[]; once?:boolean; print?:(line:string)=>void;
+export function recordRelease(state:string,{version,channel,updatedFrom,commit,now,changes,databases,databaseBackup,once=false,print=console.warn}:{
+  version?:string; channel?:ReleaseChannel; updatedFrom?:string; commit:string; now:()=>Date; changes:(prior?:Release)=>string[];
+  databases?:ReleaseDatabase[]; databaseBackup?:ReleaseBackup; once?:boolean; print?:(line:string)=>void;
 }):Release|undefined{
   let notice:string|undefined;
   try{
@@ -116,15 +244,18 @@ export function recordRelease(state:string,{version,commit,now,changes,once=fals
     const prior=history.at(-1);
     let release:Release;
     if(once&&prior?.commit===commit){
-      if(!version||prior.version)return prior;
-      release={...prior,version};
+      if ((!version||prior.version) && (!channel||prior.channel===channel) && (!databases||prior.databases) &&
+          (!databaseBackup||prior.databaseBackup)) return prior;
+      release={...prior,version:version??prior.version,channel:channel??prior.channel,updatedFrom:updatedFrom??prior.updatedFrom,
+        databases:prior.databases??databases,databaseBackup:prior.databaseBackup??databaseBackup};
       history[history.length-1]=release;
     }else{
       const activatedAt=now().toISOString(),day=activatedAt.slice(0,10).replaceAll('-','.');
       const used=new Set(history.map(entry=>entry.id));
       let id=day;
       for(let number=2;used.has(id);number++)id=day+'.'+number;
-      release={id,version,commit,activatedAt,previous:prior?.id??null,changes:changes(prior)};
+      release={id,version,channel:channel??prior?.channel,updatedFrom,commit,activatedAt,previous:prior?.id??null,
+        changes:changes(prior),databases,databaseBackup};
       history.push(release);
     }
     try{writeReleaseHistory(file,history);}
@@ -161,7 +292,7 @@ export function recordInstalledRelease(state:string,options:Parameters<typeof re
 
 /** A dashboard started by a preceding activator can record the release once its listener is up. */
 export function recordStartedRelease(root:string,state:string,print:(line:string)=>void):boolean{
-  const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,
+  const git=(...args:string[])=>execFileSync(installedGit(root),args,{cwd:root,encoding:'utf8',windowsHide:true,
     stdio:['ignore','pipe','ignore'],timeout:5000}).trim();
   const samePath=(left:string,right:string)=>{
     const a=realpathSync.native(left),b=realpathSync.native(right);
@@ -177,7 +308,8 @@ export function recordStartedRelease(root:string,state:string,print:(line:string
     if(git('branch','--show-current')!=='main')return true;
     commit=git('rev-parse','HEAD');
   }catch{return true;}
-  const release=recordInstalledRelease(home,{version:readPackageVersion(root),commit,print,now:()=>{
+  const release=recordInstalledRelease(home,{version:readPackageVersion(root),commit,print,
+    databases:releaseDatabaseManifest([home,...knownInstallationStates(root)]),now:()=>{
     try{
       const reflog=git('reflog','-1','--date=iso-strict','--format=%gD%x09%gs','HEAD');
       const activated=/^HEAD@\{([^}]+)\}\tmerge .*: Fast-forward$/.exec(reflog);

@@ -1,33 +1,42 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFile,execFileSync} from 'node:child_process';
+import childProcess,{execFile,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
 import {createHmac} from 'node:crypto';
-import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
+import fs,{existsSync,mkdirSync,readFileSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {tmpdir} from 'node:os';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {test,type TestContext} from 'node:test';
+import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {dashboardView,goalView,type GoalFacts,type Health} from '../src/dashboard-model.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {copyLegacyWatchQueue,WatchQueue} from '../src/watch-queue.ts';
+import {prepareHookRegistration} from '../src/watch-security.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
-import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
+import {administrators,assertProtectedWatcher,database,goal,hold,now,readWatchAcl,sandboxGroup,selectHookFixtureRoot,snapshot,up,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
 
-const up:Health={temporal:'up',worker:'up'};
-const now=()=>new Date().toISOString();
-const ticket={label:'#17',url:'https://example.test/issues/17',title:'Private project title'};
-function goal(id:string,project:string,extra:Partial<GoalFacts>={}):GoalFacts {
-  return {id,project,projectName:project,title:ticket.title,target:'main',pending:false,noWork:false,tickets:[ticket],turns:[],
-    admitted:true,status:'RUNNING',outcomes:[{key:'one',title:ticket.title,ticket,dependencies:[],events:[],repairs:[]}],...extra};
-}
-function snapshot(goals:GoalFacts[],health=up) {
-  return watchObservation(dashboardView(goals.map(item=>goalView(item)),{at:now(),state:'fixture',build:'test',temporalUi:'http://example.test',health,projects:[]}));
-}
+test('hook fixtures use the first private root in temp, LocalAppData, checkout order',()=>{
+  const roots=['temp','local','checkout'] as const;
+  for(const [chosen,expectedChecks] of [
+    ['temp',['temp']],
+    ['local',['temp','local']],
+    ['checkout',['temp','local','checkout']],
+    [undefined,['temp','local','checkout']],
+  ] as const) {
+    const checked:string[]=[];
+    const root=selectHookFixtureRoot(...roots,candidate=>{
+      checked.push(candidate);
+      return candidate===chosen;
+    });
+    assert.equal(root,chosen);
+    assert.deepEqual(checked,expectedChecks);
+  }
+  assert.equal(selectHookFixtureRoot('temp',undefined,'checkout',root=>root==='checkout'),'checkout');
+});
 
 test('legacy finished goals emit goal-ended without a needs-owner event for their last reply',()=>{
   const observation=snapshot(['COMPLETED','CANCELLED','TERMINATED','TIMED_OUT','blocked','final review'].map(id=>
@@ -40,69 +49,12 @@ test('legacy finished goals emit goal-ended without a needs-owner event for thei
     ['goal-ended','blocked'],['goal-ended','blocked'],
   ].sort());
 });
-function state(t:TestContext,hooks=false) {
-  // Hook tests control ACLs under the checkout. The harness temp tree may have foreign owners.
-  const prefix=hooks&&process.platform==='win32' ? fileURLToPath(new URL('../.crucible-watch-',import.meta.url)) : join(tmpdir(),'crucible-watch-');
-  const directory=mkdtempSync(prefix);
-  t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  return directory;
-}
 const log=(state:string)=>readFileSync(join(state,'watcher.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
-const hold=(id:string)=>goal('g','p',{outcomes:[{...goal('g','p').outcomes[0]!,events:[{stage:'NeedsOwner',directory:'private'}],
-  needs:{id,kind:'decision',reason:'private hold text'}}]});
-
-const database=(directory:string)=>join(directory,'watcher','queue.sqlite');
-function watchAcl(path:string,shared=false,windowsDefault=false,inheritOnly=false) {
-  if(process.platform!=='win32') {
-    chmodSync(path,statSync(path).isDirectory()?(shared?0o722:0o700):(shared?0o622:0o600));
-    return;
-  }
-  const script=`$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$path = $env:WATCH_ACL_TEST_PATH
-$acl = Get-Acl -LiteralPath $path
-if ($env:WATCH_ACL_TEST_INHERIT_ONLY -eq 'yes') {
-  $others = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($others, 'FullControl', 'ObjectInherit', 'InheritOnly,NoPropagateInherit', 'Allow'))
-  Set-Acl -LiteralPath $path -AclObject $acl
-  return
-}
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl.SetOwner($sid)
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($rule in $acl.Access) { $acl.RemoveAccessRuleSpecific($rule) }
-$inherit = if ((Get-Item -LiteralPath $path).PSIsContainer) { 'ContainerInherit,ObjectInherit' } else { 'None' }
-$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow'))
-if ($env:WATCH_ACL_TEST_DEFAULT -eq 'yes') {
-  foreach ($value in @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')) {
-    $account = [Security.Principal.SecurityIdentifier]::new($value)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', $inherit, 'None', 'Allow'))
-  }
-  $creator = [Security.Principal.SecurityIdentifier]::new('S-1-3-0')
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($creator, 'FullControl', $inherit, 'InheritOnly', 'Allow'))
-}
-if ($env:WATCH_ACL_TEST_SHARED -eq 'yes') {
-  $others = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($others, 'Modify', 'None', 'None', 'Allow'))
-}
-Set-Acl -LiteralPath $path -AclObject $acl`;
-  execFileSync(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
-    ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
-    {env:windowsPowerShellEnvironment({...process.env,WATCH_ACL_TEST_PATH:path,WATCH_ACL_TEST_SHARED:shared?'yes':'no',
-      WATCH_ACL_TEST_DEFAULT:windowsDefault?'yes':'no',WATCH_ACL_TEST_INHERIT_ONLY:inheritOnly?'yes':'no'}),windowsHide:true,timeout:10_000});
-}
-
-function privateQueue(directory:string) {
-  watchAcl(directory);
-  const queue=new WatchQueue(directory);
-  for(const path of [join(directory,'watcher'),database(directory),database(directory)+'-wal',database(directory)+'-shm'])
-    if(existsSync(path))watchAcl(path);
-  return queue;
-}
-
 test('Windows watcher hook registration and delivery accept private ACLs with a foreign PSModulePath',
-  {skip:process.platform!=='win32'},async t=>{
-  const directory=state(t,true),queue=privateQueue(directory);
+  {skip:process.platform!=='win32'&&'Requires Windows ACLs'},async t=>{
+  const directory=watchHookState(t);
+  if(!directory)return;
+  const queue=new WatchQueue(directory);
   try {
     const foreign=useForeignPowerShellModules(t,state(t));
     queue.register({name:'command',wake:{method:'command',cwd:directory,command:{line:'echo private'}}});
@@ -113,12 +65,13 @@ test('Windows watcher hook registration and delivery accept private ACLs with a 
 
 test('Windows hooks accept inherited single-owner ACLs through state and ancestor junctions',async t=>{
   if(process.platform!=='win32')return t.skip('Requires Windows ACLs and junctions');
-  const root=state(t,true);
+  const root=watchHookState(t);
+  if(!root)return;
   // Use the ordinary LocalAppData inheritance shape observed on this machine, with its owner and service principals.
-  watchAcl(root,false,true);
+  watchAcl(root,{reset:'windows'});
   const directory=join(root,'state'),alias=join(root,'alias'),ancestor=join(root,'ancestor');
   mkdirSync(directory);
-  watchAcl(directory,false,false,true);
+  watchAcl(directory,{grant:'FullControl',inherit:'file-template'});
   symlinkSync(directory,alias,'junction');
   symlinkSync(root,ancestor,'junction');
   const queue=new WatchQueue(directory);
@@ -131,24 +84,108 @@ test('Windows hooks accept inherited single-owner ACLs through state and ancesto
         assert.equal(await linked.verifyHooks(),true);
       } finally {linked.close();}
     }
-    watchAcl(directory,true);
-    const linked=new WatchQueue(alias);
-    try {assert.equal(await linked.verifyHooks(),false);}
-    finally {linked.close();}
+    for(const grant of ['DeleteSubdirectoriesAndFiles','ChangePermissions','TakeOwnership']) {
+      watchAcl(directory,{reset:'private',grant});
+      const linked=new WatchQueue(alias);
+      try {
+        assert.equal(await linked.verifyHooks(),false,grant);
+        assert.throws(()=>linked.register({name:'refused',wake:{method:'command',cwd:directory,command:{line:'echo refused'}}}),
+          error=>String(error).includes(directory)&&String(error).includes(sandboxGroup),grant);
+      } finally {linked.close();}
+    }
   } finally {queue.close();}
 });
 
-test('shared state and queue permissions refuse hook registration and skip existing hooks once',async t=>{
-  const directory=state(t,true),queue=privateQueue(directory),delivery=new WatchDelivery(queue);
+test('Windows hooks register and deliver with Administrators ownership and inherited state Modify',async t=>{
+  if(process.platform!=='win32')return t.skip('Requires Windows ACLs');
+  const root=watchHookState(t);
+  if(!root)return;
+  const directory=join(root,'state');
+  watchAcl(root,{reset:'windows',grant:'Modify',inherit:'children'});
+  mkdirSync(directory);
+  watchAcl(directory,{owner:administrators});
+  const stateAcl=readWatchAcl(directory);
+  assert.equal(stateAcl.owner,administrators);
+  assert.ok(stateAcl.rules.some(rule=>rule.sid===sandboxGroup&&rule.inherited));
+  new WatchQueue(directory).close();
+  watchAcl(database(directory),{owner:administrators});
+  assert.equal(readWatchAcl(database(directory)).owner,administrators);
+  await watchCli(directory,'--name','command','--command',process.execPath,'--','-e',
+    "const fs=require('node:fs');fs.writeFileSync('delivered.json',fs.readFileSync(0,'utf8'));");
+  const queue=new WatchQueue(directory),delivery=new WatchDelivery(queue);
+  try {
+    assertProtectedWatcher(directory);
+    queue.observe(snapshot([hold('H1')]));
+    await delivery.pump();
+    assert.equal(JSON.parse(readFileSync(join(directory,'delivered.json'),'utf8')).kind,'needs-owner');
+  } finally {await delivery.stop();queue.close();}
+});
+
+test('Windows watcher hooks accept a cloud placeholder ancestor only when its ACL is safe',async t=>{
+  if(process.platform!=='win32')return t.skip('Requires Windows ACLs');
+  const root=watchHookState(t);
+  if(!root)return;
+  const directory=join(root,'state');
+  watchAcl(root);
+  mkdirSync(directory);
+  new WatchQueue(directory).close();
+  const run=childProcess.execFileSync;
+  let tag='9000001A';
+  const seam=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    if(!options.env?.CRUCIBLE_WATCH_ACL_OPERATION)return run(command,args,options);
+    const script=Buffer.from(args.at(-1)!,'base64').toString('utf16le');
+    const entry='try {\n  $script:aclPath = $dir';
+    assert.ok(script.includes(entry));
+    const rewritten=script.replace(entry,()=>String.raw`
+function Get-Item([string]$LiteralPath, [switch]$Force) {
+  $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force:$Force
+  if ($LiteralPath -eq $env:FIXTURE_PLACEHOLDER) {
+    return [pscustomobject]@{Attributes=($item.Attributes -bor [IO.FileAttributes]::ReparsePoint); PSIsContainer=$item.PSIsContainer}
+  }
+  return $item
+}
+function Get-ReparseTag([string]$path) {
+  if ($path -ne $env:FIXTURE_PLACEHOLDER) { throw "Unexpected reparse point '$path'." }
+  return [Convert]::ToUInt32('${tag}', 16)
+}
+${entry}`);
+    return run(command,[...args.slice(0,-1),Buffer.from(rewritten,'utf16le').toString('base64')],
+      {...options,env:{...options.env,FIXTURE_PLACEHOLDER:root}});
+  });
+  syncBuiltinESMExports();
+  try {
+    const prepare=()=>prepareHookRegistration(directory,async()=>assert.fail('Queue already has a private ACL'),copyLegacyWatchQueue);
+    assert.equal((await prepare()).state,fs.realpathSync.native(directory));
+    for(tag of ['A0000003','A000000C'])
+      await assert.rejects(prepare(),error=>String(error).includes(root)&&/path-redirecting reparse point/i.test(String(error)));
+    tag='9000001A';
+    watchAcl(root,{grant:'FullControl'});
+    await assert.rejects(prepare(),error=>String(error).includes(root)&&/replacement access/i.test(String(error)));
+  } finally {seam.mock.restore();syncBuiltinESMExports();}
+});
+
+test('shared watcher and queue permissions refuse hook registration and skip existing hooks once',async t=>{
+  const directory=watchHookState(t);
+  if(!directory)return;
+  const queue=new WatchQueue(directory),delivery=new WatchDelivery(queue);
   const output=join(directory,'ran');
   const wake={method:'command' as const,cwd:directory,command:{executable:process.execPath,args:['-e',
     `require('node:fs').writeFileSync(${JSON.stringify(output)},'ran')`]}};
   try {
     queue.register({name:'command',wake});
-    for(const path of [directory,database(directory)]) {
-      watchAcl(path,true);
-      assert.throws(()=>queue.register({name:'refused',wake:{method:'webhook',url:'http://127.0.0.1:1',secretFile:output}}),/Watcher hooks.*owner/i);
-      if(path===directory)watchAcl(path);
+    const watcher=join(directory,'watcher'),file=database(directory);
+    const paths=[watcher,file];
+    if(process.platform==='win32') {
+      const extra=join(watcher,'extra');
+      writeFileSync(extra,'fixture');
+      paths.splice(1,0,extra);
+    }
+    for(const path of paths) {
+      watchAcl(path,{grant:'Modify'});
+      assert.throws(()=>queue.register({name:'refused',wake:{method:'webhook',url:'http://127.0.0.1:1',secretFile:output}}),
+        error=>String(error).includes(path)&&(process.platform!=='win32'||String(error).includes(sandboxGroup)));
+      assert.equal(queue.hookWarning,undefined);
+      if(path!==file)watchAcl(path);
     }
     queue.register({name:'reader'});
     queue.observe(snapshot([hold('H1')]));
@@ -267,7 +304,9 @@ test('retention prunes consumed rows by age and count and preserves unread rows 
 });
 
 test('a permanently failing hook becomes undeliverable once and the next event can run',t=>{
-  const directory=state(t,true),queue=privateQueue(directory);
+  const directory=watchHookState(t);
+  if(!directory)return;
+  const queue=new WatchQueue(directory);
   try {
     queue.register({name:'broken',wake:{method:'command',cwd:directory,command:{line:'exit 1'}}});
     queue.observe(snapshot([hold('H1')]));
@@ -385,7 +424,9 @@ test('wait blocks on an empty queue, consumes each event once, and ack only supp
 });
 
 test('signed webhook retries are durable and do not hold up the working registration',async t=>{
-  const directory=state(t,true),secretFile=join(directory,'secret.txt'),secret='test key\n';
+  const directory=watchHookState(t);
+  if(!directory)return;
+  const secretFile=join(directory,'secret.txt'),secret='test key\n';
   writeFileSync(secretFile,secret);
   const attempts:{path:string;body:string;signature:string|undefined}[]=[];
   let releaseSlow:()=>void=()=>{};
@@ -399,7 +440,7 @@ test('signed webhook retries are durable and do not hold up the working registra
     } else response.writeHead(204).end();
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  let queue=privateQueue(directory),delivery=new WatchDelivery(queue,{retryMs:20});
+  let queue=new WatchQueue(directory),delivery=new WatchDelivery(queue,{retryMs:20});
   try {
     const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
     queue.register({name:'slow',wake:{method:'webhook',url:origin+'/slow',secretFile}});
@@ -432,7 +473,9 @@ test('signed webhook retries are durable and do not hold up the working registra
 });
 
 test('commands receive only the event on stdin, retry nonzero exits, and time out with their child processes',async t=>{
-  const directory=state(t,true),queue=privateQueue(directory);
+  const directory=watchHookState(t);
+  if(!directory)return;
+  const queue=new WatchQueue(directory);
   const delivery=new WatchDelivery(queue,{budgetMs:2500,retryMs:15});
   try {
     const direct=(name:string,...args:string[])=>queue.register({name,wake:{method:'command',cwd:directory,command:{executable:process.execPath,args}}});
@@ -501,8 +544,10 @@ test('watch CLI uses only its own state and returns a single JSON line or nothin
 });
 
 test('watch register preserves help flags passed to the executable after --',async t=>{
-  const directory=state(t,true),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
-  privateQueue(directory).close();
+  const directory=watchHookState(t);
+  if(!directory)return;
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  new WatchQueue(directory).close();
   const tail=['--help','-h','--fixture-flag'];
   const result=await promisify(execFile)(process.execPath,['--no-warnings',cli,'watch','register',
     '--state',directory,'--name','direct','--command',process.execPath,'--',...tail],

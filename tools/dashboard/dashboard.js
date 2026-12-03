@@ -3,7 +3,7 @@ import {desktopDashboard} from '/desktop.js';
 
 // Keep references to the static shells so only the active layout is attached to the document.
 const layoutNodes = new Map();
-const layoutSlots = new Map(['desktop','home','tabs-wrap','projects-page'].map(id=>{
+const layoutSlots = new Map(['desktop','home','tabs-wrap','projects-page','whats-new-page'].map(id=>{
   const node = document.getElementById(id), anchor = document.createComment(id);
   node.before(anchor);
   for (const element of [node,...node.querySelectorAll('[id]')]) layoutNodes.set(element.id,element);
@@ -447,7 +447,8 @@ function suggestionItem(goal, card, suggestion) {
     case 'review': return {...display,run:()=>openSheet({...ownerTarget(card),ticket:outcome??approvalRequester(goal)?.key,focus:'approval'})};
     case 'compose': return {...display,run:()=>openSheet({start:goal.project,text:suggestion.text??''})};
     case 'reply': return actionItem(goal,kind,{text:suggestion.text},display);
-    case 'recheck': return actionItem(goal,kind,{outcome:outcome??goal.recheck},display);
+    case 'recheck': return actionItem(goal,kind,{outcome:suggestion.outcome??outcome??(goal.aggregateHold?undefined:goal.recheck),
+      hold:suggestion.hold},display);
     case 'amend': return actionItem(goal,kind,{outcome,hold:suggestion.hold,answer:suggestion.answer},display);
     case 'retry': return actionItem(goal,kind,{text:goal.reason,outcome},display);
     case 'approve': case 'decline': return actionItem(goal,kind,approvalExtra(goal),display);
@@ -492,11 +493,14 @@ function needBlock(entry, inSheet=false) {
 function controls(goal, inline=false, cases=[]) {
   const covered = new Set(cases.flatMap(card=>card.controls.map(item=>item.action)));
   const outcome = goal.outcomeKey ?? cases[0]?.outcome?.key;
+  const recheckOutcome = outcome ?? (goal.aggregateHold?undefined:goal.recheck);
+  const recheck = {outcome:recheckOutcome,hold:recheckOutcome
+    ? goal.outcomes?.find(item=>item.key===recheckOutcome)?.hold : goal.aggregateHold?.id};
   const words = {pause:['Pause','Workers stop at their next safe point.'],resume:['Resume','Workers continue where they stopped.'],open:['Open terminal','The live worker terminal in Herdr.'],
     cancel:['Cancel goal','Running workers stop and its tickets stay open.'],dismiss:['Dismiss','Keeps the ticket open and stops showing it here.'],
     discard:['Discard draft','Closes the Orchestrator conversation.'],start:['Start delivery',''],retry:['Run again',''],approve:['Approve',''],decline:['Decline',''],recheck:['Re-check','']};
   const items = (goal.actions??[]).filter(kind=>!['reply','approve','decline'].includes(kind) && !covered.has(kind) && words[kind]).map(kind=>
-    actionItem(goal,kind,kind==='retry'?{text:goal.reason,outcome}:kind==='recheck'?{outcome:outcome??goal.recheck}:{},
+    actionItem(goal,kind,kind==='retry'?{text:goal.reason,outcome}:kind==='recheck'?recheck:{},
       {label:words[kind][0],why:words[kind][1]||undefined,primary:kind==='resume'||undefined,danger:kind==='cancel'||undefined,
         rare:['dismiss','discard'].includes(kind)||undefined}));
   if (!inline) return actionBar(items,'Controls for '+goal.title);
@@ -842,8 +846,7 @@ let lastUpdate, failedSince;
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
 const query = () => new URLSearchParams(location.search);
-/** Two pages on one script: the main page at / and the Projects page at /projects. */
-const pageOfUrl = () => /^\/projects\/?$/.test(location.pathname) ? 'projects' : 'home';
+const pageOfUrl = () => ({'/projects':'projects','/whats-new':'whats-new'})[location.pathname.replace(/\/$/,'')]??'home';
 let PAGE = pageOfUrl(), desktopHome;
 const wideScreen = matchMedia('(min-width:1024px)');
 const outgoing = [];
@@ -1579,7 +1582,8 @@ let mountedLayout;
 function mountLayout(layout) {
   if (mountedLayout===layout) return;
   mountedLayout = layout;
-  const active = {desktop:['desktop'],home:['tabs-wrap','home'],projects:['projects-page'],signedOut:[]}[layout];
+  const active = {desktop:['desktop'],home:['tabs-wrap','home'],projects:['projects-page'],
+    'whats-new':['whats-new-page'],signedOut:[]}[layout];
   if (!active.includes('desktop')) desktop.unmount(layout==='signedOut');
   for (const id of ['panel-now','panel-needs','project-picker','project-view']) {
     const node = $(id);
@@ -1595,6 +1599,31 @@ function mountLayout(layout) {
     else if (!node.isConnected) anchor.after(node);
   }
 }
+function renderWhatsNew() {
+  const page = $('whats-new-page'), notes = view.whatsNew;
+  const key = notes?.releaseId??'dismissed';
+  if (page.dataset.key===key) return;
+  page.dataset.key = key;
+  const extra = {releaseId:notes?.releaseId}, action = 'dismiss-whats-new';
+  const dismiss = async () => {
+    if (await act(undefined,action,extra)) {
+      history.replaceState(null,'','/');
+      route();
+      $('main').focus();
+    }
+  };
+  const items = lines => h('ul',null,lines.map(line=>h('li',null,
+    line.split(/(`[^`]+`)/g).map(part=>part.startsWith('`')?h('code',null,part.slice(1,-1)):part))));
+  page.replaceChildren(
+    h('div',{class:'card-head'},h('h2',{id:'whats-new-title',class:'title'},"What's new"),
+      notes?h('button',{type:'button',class:'secondary',...actionAttrs(actionKey(undefined,action,extra)),onclick:dismiss},'Dismiss'):null),
+    ...(notes ? notes.sections.map(section=>h('article',{class:'card whats-new-release'},
+      h('h3',null,section.version),h('h4',null,'What changed'),items(section.changes),
+      h('h4',null,'What to do after updating'),
+      section.actions.length?items(section.actions.map(item=>item.text)):h('p',null,'Nothing to do'))) :
+      [h('p',{class:'muted'},'No new release notes.')]),
+  );
+}
 function render() {
   if (!view) return;
   for (const [index,sent] of [...outgoing].entries()) {
@@ -1604,12 +1633,14 @@ function render() {
   }
   if (!$('signedout').hidden) return;
   const wide = wideScreen.matches;
-  mountLayout(wide?'desktop':PAGE);
-  if (wide) desktop.render(view,PAGE==='projects'?'projects':desktopHome??(tab||'now'),projectBlocks(view,Date.now(),showArchived));
+  mountLayout(wide&&PAGE!=='whats-new'?'desktop':PAGE);
+  if (PAGE==='whats-new') renderWhatsNew();
+  else if (wide) desktop.render(view,PAGE==='projects'?'projects':desktopHome??(tab||'now'),projectBlocks(view,Date.now(),showArchived));
   else if (PAGE==='home') renderHome();
   else renderProjects();
   renderSheet();
-  $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel);
+  $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel,view.updateAvailable,view.releaseChannel);
+  $('whats-new-link').hidden = !view.whatsNew || PAGE==='whats-new';
   banners();
 }
 function banners() {
@@ -1661,6 +1692,7 @@ function signedOut(result) {
     history.replaceState(null,'',location.pathname+location.search+(params.size?'#'+params:''));
   }
   if (!out) return;
+  $('whats-new-link').hidden = true;
   if (box.dataset.key===JSON.stringify(result)) return;
   box.dataset.key = JSON.stringify(result);
   const expired = query().get('signin')==='expired';
@@ -1744,7 +1776,7 @@ async function poll(once=false) {
 }
 function syncPageLink() {
   const link = $('nav-page');
-  if (PAGE==='projects') {link.href = '/';link.textContent = '‹ Main';link.setAttribute('aria-label','Back to the main page');}
+  if (PAGE!=='home') {link.href = '/';link.textContent = '‹ Main';link.setAttribute('aria-label','Back to the main page');}
   else {
     link.href = '/projects'+(query().get('project')?'?project='+encodeURIComponent(query().get('project')):'');
     link.textContent = 'Projects';link.removeAttribute('aria-label');

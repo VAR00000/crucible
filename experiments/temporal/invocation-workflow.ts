@@ -10,6 +10,7 @@ import {contributionInput,recoveryInput,sourceVerificationInput} from './contrib
 import {contributionIdentities,identified} from './contribution-identity.ts';
 import {specificFinding} from './outcome-reason.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,expiredOwnerResponse,MILLISECONDS_PER_HOUR} from '../../src/owner-hold.ts';
+import {finalReviewCouldNotRun,type FinalReviewResult,type FinalReviewUnavailable,type FinalReviewVerdict} from '../../src/final-review.ts';
 import {bindsSourceMvpReview} from './source-mvp-binding.ts';
 import {renewedInvocationId} from './session-identity.ts';
 import type {SourceRejection} from '../../src/source-repair-review.ts';
@@ -44,6 +45,13 @@ const activities=proxyActivities<InvocationActivities>(invocationOptions);
 const replacementOptions={...invocationOptions,retry:{...invocationOptions.retry,maximumAttempts:2}};
 const replacementExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>(replacementOptions);
 const replacementStop=proxyActivities<Pick<InvocationActivities,'stopInvocation'>>({...replacementOptions,startToCloseTimeout:'2 minutes'});
+const finalReviewWindow='20 minutes';
+const finalReviewExecutionOptions={...replacementOptions,startToCloseTimeout:finalReviewWindow,scheduleToCloseTimeout:finalReviewWindow} as const;
+const finalReviewExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>(finalReviewExecutionOptions);
+const finalReviewExecutionOnce=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>({...finalReviewExecutionOptions,
+  retry:{maximumAttempts:1}});
+const finalReviewCleanupOptions={...replacementOptions,startToCloseTimeout:'30 seconds',scheduleToCloseTimeout:'30 seconds'} as const;
+const finalReviewStop=proxyActivities<Pick<InvocationActivities,'stopInvocation'>>(finalReviewCleanupOptions);
 const dispatchWaiting=(decisionTurn=false)=>proxyActivities<{
   acquireDispatchSlot(invocation:Invocation,owner:string,workflowId:string,wait:true):Promise<{admitted:boolean}>;
 }>(decisionTurn?{...admissionActivityOptions(),retry:{maximumAttempts:1}}:admissionActivityOptions());
@@ -130,6 +138,7 @@ const resumeAssessment=proxyActivities<Pick<typeof assessment,'prepareResume'>>(
 const decisionActivities=proxyActivities<Pick<typeof assessment,
   'prepareOrchestratorTriage'|'readOrchestratorTriage'|'prepareRulingReview'|'readRulingReview'|'bindSplitRemainder'|'recordTicketDecision'|
   'readAssignments'|'acquireDispatchSlot'|'releaseDispatchSlot'>>({...assessmentOptions,retry:{maximumAttempts:1}});
+const finalReviewDispatch=proxyActivities<Pick<typeof assessment,'acquireDispatchSlot'|'releaseDispatchSlot'>>(finalReviewCleanupOptions);
 
 const publication=proxyActivities<{
   deliverCandidate(owner:Invocation,review:Review,outcome:InvocationOutcome,policy:Policy|undefined,verifier:Invocation,sourceMvp?:SourceMvpReview,checkout?:string):Promise<Delivery>;
@@ -158,6 +167,7 @@ interface Verification {candidate?:string;base:string;transportPolicyHash?:strin
   ledger?:LedgerNote[]}
 export interface CheckFailure {name?:string;tier?:'fast'|'full';stage:'candidate'|'integration';afterReview?:true}
 export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
+  resumeCondition?:string;
   /** Names this wait, so an answer can only settle the question it was given for. */
   id?:string;
   /** The Orchestrator's one question with its suggested answers; the chosen answer is applied as the amendment. */
@@ -180,9 +190,8 @@ interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevisio
 interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team}
+interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;finalReview?:true;boundedFinalReview?:true|'required';goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team}
 interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;policyHash?:string;finding?:string;reconciliation?:string;index?:number}
-type AggregateVerdict=Awaited<ReturnType<typeof readAggregateGoalReview>>&{failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE};
 interface CheckObservation {flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 interface ReconciliationReviewOrigin extends PassedCheckReview {
@@ -214,7 +223,7 @@ export interface InvocationOutcome {
   /** An extra first-review pass that failed twice, reported beside the signed verdict, never inside it. */
   secondOpinion?:string;
   missingCheckLauncher?:true;
-  environmentalRecheck?:true;authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;aggregate?:AggregateVerdict;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
+  environmentalRecheck?:true;authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;aggregate?:FinalReviewResult;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
 
 function acceptedContribution(outcome?:InvocationOutcome):boolean{
   return !!(outcome?.verification?.pass||outcome?.assignment?.integrated&&!patched('verify-empty-contributions'));
@@ -271,6 +280,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   let budget:RepairBudget|undefined,ownerRechecks=0,recheckRequests=0,recheckHandled=0;
   let blockedHold=false,reopenedRound=false;
   let ownerNeed:OwnerHold|undefined;
+  let finalReviewHold=false;
   // First-line handling of stops by the Orchestrator: the ticket's decision records, the provenance of the amendments
   // that carry them, the owner's pending answer and revocations, and the brief they apply to.
   let decisions:DecisionRecord[]=[];
@@ -285,14 +295,17 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   const ledgerLocation:LedgerLocation|undefined=review?.ticket&&review.temporalRoute?.state
     ?{state:review.temporalRoute.state,intake:review.ticket.intake,key:review.ticket.key}:undefined;
   const completedRepairKinds=()=>budget?.used?{repairKinds:{...budget.kinds}}:{};
-  const recheckUnavailable=()=>{
+  const recheckUnavailable=(hold?:string)=>{
+    if((hold!==undefined||finalReviewHold&&currentReview?.boundedFinalReview)&&hold!==ownerNeed?.id)
+      return 'That hold is no longer open.';
     if(amendments.instructions.length>amendments.applied||pendingAnswer||revokes.length)
       return 'An amendment or owner decision is being applied.';
     if(ownerNeed?.kind!=='recheck'||control.phase!=='Running')return 'There is no reviewed candidate waiting for checks.';
+    if(ownerNeed.resumeCondition&&inherited.paused)return 'Resume the goal before requesting Re-check.';
     if(recheckRequests>recheckHandled)return 'A Re-check request is already in progress.';
   };
-  setHandler(defineUpdate('recheck'),()=>{
-    const reason=recheckUnavailable();
+  setHandler(defineUpdate<unknown,[{hold:string}?]>('recheck'),request=>{
+    const reason=recheckUnavailable(request?.hold);
     if(reason)return {status:'not-applicable' as const,reason};
     recheckRequests++;
     return {status:'recheck-requested' as const};
@@ -328,7 +341,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       verification:verification&&{status:verification.status,directory:verification.directory},
       ...(verification?.status==='rejected'?{kind:repairKind(verification)}:{}),
       ...(outcome.verifierTransportFailures?.length?{verifierTransportFailures:outcome.verifierTransportFailures}:{}),
-      aggregate:aggregate&&{pass:aggregate.pass,directory:aggregate.directory},
+      aggregate:aggregate&&'pass' in aggregate?{pass:aggregate.pass,directory:aggregate.directory}:undefined,
       ...(outcome.checks?.length||outcome.integrationChecks?.length?{checks,
         remainingChecks:(outcome.checks?.length??0)+(outcome.integrationChecks?.length??0)-checks.length}:{}),
       ...(changedFiles?{changedFiles}:{}),
@@ -564,7 +577,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     publishHold();
     await yieldSlot();
     try{
-      if(goalOutcome&&ledgerLocation&&recheckRequests===recheckHandled&&patched('announce-answerable-ticket')){
+      if(goalOutcome&&ledgerLocation&&!hold.resumeCondition&&recheckRequests===recheckHandled&&patched('announce-answerable-ticket')){
         const notice=`${workflowInfo().runId}/${current.id}`;
         if(deadline===undefined)await assessment.announceBlockedTicket(ledgerLocation,notice,current.reason);
         else{
@@ -597,6 +610,14 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         await waitForInheritedResume();
       }
     }finally{ownerNeed=undefined;}
+  };
+  const awaitFinalReviewEvidence: AwaitFinalReviewEvidence=async (waiting,deadline)=>{
+    finalReviewHold=true;
+    try {
+      const response=await awaitOwner({kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition},deadline);
+      if(response==='recheck')recheckHandled=recheckRequests;
+      return response;
+    } finally {finalReviewHold=false;}
   };
   setHandler(defineSignal<[string]>('amend'),instruction=>{
     if(typeof instruction==='string'&&instruction.trim())amend(instruction);
@@ -826,12 +847,12 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       },transportRecovery,(prior,policy)=>{
         recordedSupersededAttempt=true;
         recordAttempt(prior,policy);
-      });}
+      },currentReview?.finalReview?awaitFinalReviewEvidence:undefined);}
     finally{awaitingInvocation=false;transportRecovery=undefined;}
     if(!result.unconfirmedVerifierStop&&(goalManaged||pauseAfterOperation))await waitAtPauseBoundary();
     // The scheduled Verifier was fenced or stopped. Reconcile and renew through
     // the normal resume path once the owning outcome can run again.
-    if(result.failureCode===PROVIDER_WAIT_PAUSED||result.verification?.failureCode===RECOVERED_VERIFIER_PAUSED)
+    if(!invocation.finalReviewAttempt&&(result.failureCode===PROVIDER_WAIT_PAUSED||result.verification?.failureCode===RECOVERED_VERIFIER_PAUSED))
       throw new NativeInvocationInterrupted();
     if(!preserveRecoveryInput){
       if(result.model)invocation={...invocation,args:nativeModelArgs(invocation.args,result.model)};
@@ -852,7 +873,8 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       const id=uuid4();owner={...invocation,id,directory:derivedArtifactDirectory(invocation.directory,`-collect-${id}`)};observation=undefined;repairs=0;
       continue;
     }
-    if(result.state==='interrupted'&&!owner.decisionRole&&(owner.nativeCopilot||owner.backend?.cli==='codex'&&owner.agent?.role==='developer')){
+    if(result.state==='interrupted'&&!invocation.finalReviewAttempt&&!owner.decisionRole&&
+      (owner.nativeCopilot||owner.backend?.cli==='codex'&&owner.agent?.role==='developer')){
       if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
       interrupted={state:result.state,directory:result.directory,failure:result.failure,failureCode:result.failureCode};
       throw new NativeInvocationInterrupted();
@@ -1296,7 +1318,7 @@ function verifierTransportCause(verifier:Invocation,observed:InvocationOutcome):
   if(observed.failure==='Error: Codex connection closed')return 'Codex connection closed';
 }
 
-export function retainedAggregateLaunchFailure(observed:InvocationOutcome,prepared:AggregateReviewBinding):AggregateVerdict|undefined{
+export function retainedAggregateLaunchFailure(observed:InvocationOutcome,prepared:AggregateReviewBinding):FinalReviewVerdict|undefined{
   if(observed.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE){
     return {candidate:prepared.candidate,fingerprint:prepared.fingerprint,directory:observed.directory,
       pass:false,repairable:false,findings:['Aggregate verifier did not complete'],evidence:[],failureCode:observed.failureCode};
@@ -1558,12 +1580,13 @@ interface TransportRecoveryControl {active:boolean;revision:()=>string;boundary:
 async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,children:Contribution[],review?:Review,retained:InvocationOutcome[]=[],observation?:InvocationOutcome,retainedKeys:string[]=[],boundary?:()=>Promise<void>,
   startNested?:StartAssignmentChild,view?:(invocation?:Invocation)=>void,observePolicy?:(policy:Policy|undefined,checks:Invocation[])=>void,waitForGoalPublication?:()=>Promise<void>,
   rejectedAttempt?:RejectedAttempt,observeStage?:ObserveStage,observeReview?:(review:PassedCheckReview,retainForChecks:boolean)=>void,
-  transportRecovery?:TransportRecoveryControl,recordSupersededAttempt?:(outcome:InvocationOutcome,policy?:Policy)=>void):Promise<InvocationOutcome>{
+  transportRecovery?:TransportRecoveryControl,recordSupersededAttempt?:(outcome:InvocationOutcome,policy?:Policy)=>void,
+  awaitFinalReviewEvidence?:AwaitFinalReviewEvidence):Promise<InvocationOutcome>{
   let invoked=false;
   let publishing:string|undefined;
   let openCheckWorkspace:{repo:Pick<Project,'repo'>;path:string;owner?:string}|undefined;
   let executing=invocation;
-  const dispatch=invocation.decisionRole?decisionActivities:assessment;
+  const dispatch=invocation.finalReviewAttempt?finalReviewDispatch:invocation.decisionRole?decisionActivities:assessment;
   try{
     if(boundary)await boundary();
     const scoped=(child:Contribution)=>!!(child.key&&child.review?.sourceContribution);
@@ -1668,7 +1691,9 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       observeStage?.('Working',executing);
       view?.(executing);
       try{
-        result=await (executing.decisionRole?replacementExecution:activities).executeInvocation(executing);
+        const execution=executing.finalReviewAttempt==='single'?finalReviewExecutionOnce:executing.finalReviewAttempt?finalReviewExecution:
+          executing.decisionRole?replacementExecution:activities;
+        result=await execution.executeInvocation(executing);
         const retainExecution=executing.nativeCopilot||
           executing.nativeResume?.provider==='codex'&&executing.nativeResume.required;
         if(retainExecution&&!result.execution)result={...result,execution:executing};
@@ -2225,28 +2250,44 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
           const {manifest,key,outcomes}=review.aggregate;
           const own:AggregateOutcomeEvidence={key,status:'Verified',workflowId:workflowInfo().workflowId,
             evidenceDirectory:verification.directory,candidate,briefRevision:review.team?.briefRevision??1};
-          let prepared:Awaited<ReturnType<typeof prepareAggregateReview>>;
-          try{prepared=await prepareAggregateReview(manifest,[...outcomes,own],uuid4(),{key,base:aggregateBase,candidate});}
-          catch(error){
+          const unpublished={key,base:aggregateBase,candidate};
+          const executeVerifier=(spec:Invocation)=>runAssignmentChild(`${workflowInfo().workflowId}/aggregate-verifier/${spec.id}`,[spec],startNested);
+          if(awaitFinalReviewEvidence){
+            aggregate=await runFinalGoalReview(manifest,[...outcomes,own],executeVerifier,(waiting,deadline)=>{
+              observeStage?.('NeedsOwner',invocation,candidate,review.base,waiting.reason);
+              return awaitFinalReviewEvidence(waiting,deadline);
+            },boundary,unpublished,review.boundedFinalReview,review.ownerResponseTimeoutMs);
+          }else{
+            let prepared:Awaited<ReturnType<typeof prepareAggregateReview>>;
+            try{prepared=await prepareAggregateReview(manifest,[...outcomes,own],uuid4(),unpublished);}
+            catch(error){
+              if(review.concurrentDelivery&&review.project&&await assessment.readDeliveryBase(review.project)!==aggregateBase)continue;
+              throw error;
+            }
+            if(boundary)await boundary();
+            const verifier=await executeVerifier(prepared.invocation);
+            if(verifier.state!=='completed'||verifier.exitCode!==0||verifier.failure||verifier.failureCode){
+              const failure=retainedAggregateLaunchFailure(verifier,prepared);
+              return {...integrated,...(failure?{aggregate:failure}:{}),delivery:{status:'unavailable',finding:'Aggregate verifier did not complete'}};
+            }
+            if(boundary)await boundary();
+            aggregate=await aggregateReviewActivities.readAggregateGoalReview(manifest,aggregateReviewBinding(prepared),verifier.directory);
+          }
+          if(aggregate.status==='blocked'){
+            return {...integrated,aggregate,delivery:{status:'unavailable',finding:aggregate.reason},
+              ...(aggregate.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
+          }
+          if(aggregate.status==='unavailable'){
             if(review.concurrentDelivery&&review.project&&await assessment.readDeliveryBase(review.project)!==aggregateBase)continue;
-            throw error;
+            return {...integrated,aggregate,delivery:{status:'unavailable',finding:finalReviewCouldNotRun(aggregate.reason)}};
           }
-          if(boundary)await boundary();
-          const verifier=await runAssignmentChild(`${workflowInfo().workflowId}/aggregate-verifier/${prepared.invocation.id}`,
-            [prepared.invocation],startNested);
-          if(verifier.state!=='completed'||verifier.exitCode!==0||verifier.failure||verifier.failureCode){
-            const failure=retainedAggregateLaunchFailure(verifier,prepared);
-            return {...integrated,...(failure?{aggregate:failure}:{}),delivery:{status:'unavailable',finding:'Aggregate verifier did not complete'}};
-          }
-          if(boundary)await boundary();
-          aggregate=await aggregateReviewActivities.readAggregateGoalReview(manifest,aggregateReviewBinding(prepared),verifier.directory);
           if(!aggregate.pass){
             if(review.concurrentDelivery&&review.project&&await assessment.readDeliveryBase(review.project)!==aggregateBase)continue;
             const repairable=aggregate.repairable;
             return {...integrated,aggregate,
               ...(repairable?{verification:{...verification,pass:false,status:'rejected' as const,
                 findings:aggregate.findings,evidence:aggregate.evidence,directory:aggregate.directory}}:{}),
-              delivery:{status:'unavailable',finding:'Aggregate goal verification did not pass'}};
+              delivery:{status:'unavailable',finding:awaitFinalReviewEvidence?specificFinding(aggregate.findings)??'Aggregate goal verification did not pass':'Aggregate goal verification did not pass'}};
           }
         }
         if(boundary)await boundary();
@@ -2317,6 +2358,8 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
   }
   catch(error){
     // Temporal can time out the publisher's heartbeat after requesting cancellation.
+    // The final review owner fences its child invocation after a timeout or failed activity.
+    if(executing.finalReviewAttempt)throw error;
     // Its outcome is still uncertain until the same owned publication is fenced.
     const scope=CancellationScope.current();
     const timedOutAfterCancel=publishing&&review&&scope.consideredCancelled&&error instanceof ActivityFailure&&
@@ -2351,6 +2394,14 @@ export const aggregateReviewActivities=proxyActivities<{
   prepareAggregateGoalReview:typeof prepareAggregateGoalReview;
   readAggregateGoalReview:typeof readAggregateGoalReview;
 }>({startToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+const finalReviewActivities=proxyActivities<{
+  prepareAggregateGoalReview:typeof prepareAggregateGoalReview;
+  readAggregateGoalReview:typeof readAggregateGoalReview;
+}>({startToCloseTimeout:'5 minutes',scheduleToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+const boundedFinalReviewActivities=proxyActivities<{
+  prepareAggregateGoalReview:typeof prepareAggregateGoalReview;
+  readAggregateGoalReview:typeof readAggregateGoalReview;
+}>({startToCloseTimeout:'5 minutes',scheduleToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED',retry:{maximumAttempts:1}});
 
 export function prepareAggregateReview(manifest: GoalManifest, outcomes: AggregateOutcomeEvidence[], identity: string,
   unpublished?: Parameters<typeof prepareAggregateGoalReview>[3]) {
@@ -2358,8 +2409,145 @@ export function prepareAggregateReview(manifest: GoalManifest, outcomes: Aggrega
 }
 
 export function aggregateReviewBinding(prepared: Awaited<ReturnType<typeof prepareAggregateGoalReview>>): AggregateReviewBinding {
-  const { invocation, candidate, target, fingerprint, repairOutcome } = prepared;
-  return { invocation: invocationLocation(invocation), candidate, target, fingerprint, repairOutcome };
+  const { invocation, candidate, target, fingerprint, repairOutcome, delivered } = prepared;
+  return { invocation: invocationLocation(invocation), candidate, target, fingerprint, repairOutcome, ...(delivered?{delivered}:{}) };
+}
+
+export type AwaitFinalReviewEvidence=(waiting:AssignmentWait,deadline:number)=>Promise<'recheck'|'expired'>;
+
+function finalReviewError(error:unknown):string{
+  let cause=error;
+  while(cause instanceof Error&&cause.cause instanceof Error)cause=cause.cause;
+  return cause instanceof Error?cause.message:String(cause);
+}
+
+export async function runFinalGoalReview(manifest:GoalManifest,outcomes:AggregateOutcomeEvidence[],
+  executeVerifier:(spec:Invocation)=>Promise<InvocationOutcome>,awaitEvidence:AwaitFinalReviewEvidence,
+  boundary?:()=>Promise<void>,unpublished?:Parameters<typeof prepareAggregateGoalReview>[3],bounded?:true|'required',
+  ownerTimeoutMs?:number):Promise<FinalReviewResult>{
+  if(bounded)return runBoundedFinalGoalReview(manifest,outcomes,executeVerifier,awaitEvidence,boundary,unpublished,bounded==='required',ownerTimeoutMs);
+  let deadline:number|undefined;
+  let prepared:Awaited<ReturnType<typeof prepareAggregateGoalReview>>|undefined;
+  const unavailable=(reason:string,failureCode?:FinalReviewUnavailable['failureCode']):FinalReviewUnavailable=>({
+    status:'unavailable',reason:reason.slice(0,2000),...(failureCode?{failureCode}:{}),
+    ...(prepared?{candidate:prepared.candidate,fingerprint:prepared.fingerprint,directory:prepared.invocation.directory}:{}),
+  });
+  try{
+    for(;;){
+      if(boundary)await boundary();
+      prepared=await finalReviewActivities.prepareAggregateGoalReview(manifest,outcomes,uuid4(),unpublished,true,uuid4(),
+        {expectedTarget:prepared?.target});
+      if(boundary)await boundary();
+      const observed=await executeVerifier(prepared.invocation);
+      if(boundary)await boundary();
+      if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode){
+        const detail=observed.failure??observed.failureCode??(observed.exitCode!==undefined?`exit code ${observed.exitCode}`:observed.state);
+        return unavailable(`The Verifier did not complete (${detail})`,retainedAggregateLaunchFailure(observed,prepared)?.failureCode);
+      }
+      const result=await finalReviewActivities.readAggregateGoalReview(manifest,aggregateReviewBinding(prepared),observed.directory,true);
+      if(!('waiting' in result))return result;
+      deadline??=Date.now()+(prepared.ownerResponseTimeoutMs??DEFAULT_OWNER_TIMEOUT_HOURS*MILLISECONDS_PER_HOUR);
+      if(await awaitEvidence(result.waiting,deadline)==='expired'){
+        return unavailable(`The owner response window expired while waiting for evidence. ${result.waiting.reason}`);
+      }
+    }
+  }catch(error){
+    if(CancellationScope.current().consideredCancelled||isCancellation(error))throw error;
+    return unavailable(finalReviewError(error));
+  }
+}
+
+async function runBoundedFinalGoalReview(manifest:GoalManifest,outcomes:AggregateOutcomeEvidence[],
+  executeVerifier:(spec:Invocation)=>Promise<InvocationOutcome>,awaitEvidence:AwaitFinalReviewEvidence,
+  boundary:(()=>Promise<void>)|undefined,unpublished:Parameters<typeof prepareAggregateGoalReview>[3],required:boolean,
+  ownerTimeoutMs:number|undefined):Promise<FinalReviewResult>{
+  const noVerdict='The final review returned no usable verdict.';
+  let failureReason=noVerdict;
+  let deadline:number|undefined,reviewerRan=false,stopPending:Invocation|undefined,unconfirmedStop=false;
+  let prepared:Awaited<ReturnType<typeof prepareAggregateGoalReview>>|undefined;
+  let failureCode:FinalReviewUnavailable['failureCode'];
+  const location=()=>prepared?{candidate:prepared.candidate,fingerprint:prepared.fingerprint,directory:prepared.invocation.directory}:{};
+  const stop=async()=>{
+    if(!stopPending)return true;
+    const invocation=stopPending;
+    const result=await CancellationScope.nonCancellable(()=>finalReviewStop.stopInvocation(invocation)).catch(()=>undefined);
+    if(result==='unstarted'||result==='stopped'){
+      stopPending=undefined;
+      if(unconfirmedStop)upsertMemo({unconfirmedVerifierStop:null});
+      unconfirmedStop=false;
+      return true;
+    }
+    unconfirmedStop=true;
+    upsertMemo({unconfirmedVerifierStop:invocationLocation(invocation)});
+    return false;
+  };
+  const attempt=async ():Promise<FinalReviewResult|{waiting:AssignmentWait}|undefined>=>{
+    for(let n=0;n<2;n++){
+      if(boundary)await boundary();
+      if(required)failureCode=undefined;
+      try{
+        prepared=await boundedFinalReviewActivities.prepareAggregateGoalReview(manifest,outcomes,uuid4(),unpublished,true,uuid4(),
+          {expectedTarget:prepared?.target,...(required&&!unpublished?{delivered:true}:{})});
+      }catch(error){
+        if(CancellationScope.current().consideredCancelled||isCancellation(error))throw error;
+        failureReason=finalReviewError(error);
+        continue;
+      }
+      if(boundary)await boundary();
+      const invocation:Invocation=stopPending={...prepared.invocation,finalReviewAttempt:required?'single':true};
+      try{
+        const observed=await executeVerifier(invocation);
+        if(observed.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE){
+          stopPending=undefined;
+          failureCode=observed.failureCode;
+          failureReason=observed.failure??'The Verifier could not read the retained issue evidence.';
+          continue;
+        }
+        reviewerRan=true;
+        if(observed.state==='completed')stopPending=undefined;
+        if(stopPending||observed.exitCode!==0||observed.failure||observed.failureCode){
+          const detail=observed.failure??observed.failureCode??(observed.exitCode!==undefined?`exit code ${observed.exitCode}`:observed.state);
+          failureReason=`The Verifier did not complete (${detail}).`;
+          if(stopPending&&!await stop())return;
+          if(!required)return;
+          continue;
+        }
+        if(boundary)await boundary();
+        const result=await boundedFinalReviewActivities.readAggregateGoalReview(manifest,aggregateReviewBinding(prepared),observed.directory,'bounded');
+        if('waiting' in result||'pass' in result)return result;
+        failureReason=noVerdict;
+      }catch(error){
+        if(!required||CancellationScope.current().consideredCancelled||isCancellation(error))throw error;
+        failureReason=finalReviewError(error);
+        if(stopPending&&!await stop())return;
+      }
+    }
+    if(!required&&!reviewerRan)return {status:'unavailable',reason:'The Verifier could not start after two attempts.',...location(),
+      ...(failureCode?{failureCode}:{})};
+  };
+  for(;;){
+    if(boundary)await boundary();
+    let result:Awaited<ReturnType<typeof attempt>>;
+    try{
+      if(await stop())result=await CancellationScope.withTimeout(finalReviewWindow,attempt);
+    }catch(error){
+      reviewerRan||=!!stopPending;
+      await stop();
+      if(CancellationScope.current().consideredCancelled)throw error;
+      failureReason=isCancellation(error)?'The final review reached its 20-minute limit.':finalReviewError(error);
+    }
+    if(result&&!('waiting' in result))return result;
+    const wait:AssignmentWait=result?.waiting??{kind:'external',reason:required?failureReason:noVerdict,
+      resumeCondition:stopPending?'Confirm the previous Verifier stopped, then Re-check.':'Restore the reviewer or its evidence, then Re-check.',
+      conflicts:[],evidence:[]};
+    const waiting=required?{...wait,reason:finalReviewCouldNotRun(wait.reason.slice(0,2000))}:wait;
+    deadline??=Date.now()+(prepared?.ownerResponseTimeoutMs??(required?ownerTimeoutMs:undefined)??DEFAULT_OWNER_TIMEOUT_HOURS*MILLISECONDS_PER_HOUR);
+    if(await awaitEvidence(waiting,deadline)==='expired'){
+      return {status:'blocked',reason:`The owner response window expired. ${waiting.reason}`,...location(),
+        ...(required&&failureCode?{failureCode}:{}),
+        ...(stopPending?{unconfirmedVerifierStop:true}:{})};
+    }
+  }
 }
 
 const intakeReplies = proxyActivities<{

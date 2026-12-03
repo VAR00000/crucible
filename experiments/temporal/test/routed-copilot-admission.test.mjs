@@ -1,3 +1,4 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync } from 'node:fs';

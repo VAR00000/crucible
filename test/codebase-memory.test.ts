@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -14,8 +15,14 @@ import {codebaseMemoryProviderArgs} from '../src/codebase-memory.ts';
 import {isCodebaseMemoryCommitTool,refreshCodebaseMemoryForHead,upstreamCodebaseMemoryContext} from '../src/codebase-memory-hooks.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 
+function profileScratch(prefix:string){
+ const directory=join(homedir(),'AppData','Local','Temp');
+ mkdirSync(directory,{recursive:true});
+ return mkdtempSync(join(directory,prefix));
+}
+
 function workerGraphFixture(t:TestContext,mismatch:boolean){
- const root=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-cbm-worker-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const root=profileScratch('hf-cbm-worker-');t.after(()=>rmSync(root,{recursive:true,force:true}));
  const workspace=join(root,'work'),directory=join(root,'invocation'),local=join(root,'local'),home=join(root,'copilot');
  mkdirSync(workspace);mkdirSync(directory);
  const install=join(local,'Programs','codebase-memory-mcp');mkdirSync(install,{recursive:true});
@@ -42,14 +49,24 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
   const events=[{type:'session.start',data:{sessionId:session,copilotVersion:'1.0.105',context:{cwd:process.cwd()}}},
    {type:'user.message',data:{content:prompt}},{type:'assistant.message',data:{content:'{"message":"done"}'}},{type:'assistant.turn_end',data:{}}];
   writeFileSync(join(sessionDir,'events.jsonl'),events.map(event=>JSON.stringify(event)).join('\\n')+'\\n');
+  // Keep the simulated TUI alive for the worker's owned shutdown after it reads the journal.
+  setInterval(()=>{},1000);
  }
  finish().catch(error=>{console.error(error);process.exitCode=1;});`);
  writeFileSync(manifest,JSON.stringify({id,directory,cwd:workspace,executable:process.execPath,args:[provider],stdin:'Complete the assignment.',
   timeoutMs:mismatch?0:18000,nativeCopilot:true,backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
   agent:{role:'developer',name:'Fixture'},mvpMode:'change',instructions:captureInstructions(directory)}));
- const launch=()=>promisify(execFile)(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{cwd:workspace,timeout:40000,windowsHide:true,
-  env:{...process.env,LOCALAPPDATA:local,COPILOT_HOME:home,CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime'),
-   HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000'}});
+ const launch=async()=>{
+  try{
+   await promisify(execFile)(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{cwd:workspace,timeout:40000,windowsHide:true,
+    env:{...process.env,LOCALAPPDATA:local,COPILOT_HOME:home,CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime'),
+     HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000'}});
+  }catch(cause){
+   const receipt=join(directory,'result.json');
+   if(existsSync(receipt))throw new Error(readFileSync(receipt,'utf8'),{cause});
+   throw cause;
+  }
+ };
  return {directory,trace,argsFile,launch};
 }
 
@@ -196,7 +213,7 @@ test('the listing spends one refresh budget across pages',async()=>{
 });
 
 test('native context puts tool events in stdin and verifies the upstream resolver selects the exact project',async t=>{
- const root=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-cbm-context-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const root=profileScratch('hf-cbm-context-');t.after(()=>rmSync(root,{recursive:true,force:true}));
  const workspace=realpathSync.native(root),src=join(workspace,'src'),file=join(src,'example.ts');
  mkdirSync(src);writeFileSync(file,'class Example {}');
  const memory={workspace,project:codebaseMemoryProjectId(workspace),
@@ -247,7 +264,7 @@ test('native context puts tool events in stdin and verifies the upstream resolve
 });
 
 test('retiring a removed worktree deletes only its exact Factory graph',async t=>{
- const root=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-cbm-retire-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const root=profileScratch('hf-cbm-retire-');t.after(()=>rmSync(root,{recursive:true,force:true}));
  const workspace=join(root,'work'),project=codebaseMemoryProjectId(workspace),calls:string[]=[];
  const environment={CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime')};
  const listing=(root:string)=>({stdout:JSON.stringify({content:[{type:'text',text:JSON.stringify({projects:[{name:project,root_path:root.replaceAll('\\','/')}]})}]})});
@@ -272,7 +289,7 @@ test('retiring a removed worktree deletes only its exact Factory graph',async t=
 });
 
 test('graph retirement defers while the same workspace index lease is held',async t=>{
- const root=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-cbm-retire-lease-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const root=profileScratch('hf-cbm-retire-lease-');t.after(()=>rmSync(root,{recursive:true,force:true}));
  const directory=join(root,'invocation'),workspace=join(root,'work'),executable=join(root,'cbm.exe');
  mkdirSync(directory);writeFileSync(executable,'fixture');
  const environment={CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime')};

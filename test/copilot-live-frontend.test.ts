@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -10,7 +12,7 @@ import {FactoryStore} from '../src/store.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 
-test('foreground startup failure stops its real owned process without waiting for an unstarted Runner',async()=>{
+test('foreground startup failure stops its real owned process without waiting for an unstarted Runner',{skip: herdrCoreSkip},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-front-no-runner-')),state=join(root,'state'),home=join(root,'home');
  mkdirSync(state);mkdirSync(home);writeFileSync(join(home,'settings.json'),'{}');
  const store=new FactoryStore(join(state,'factory.sqlite')),project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);

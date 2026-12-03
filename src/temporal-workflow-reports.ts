@@ -1,5 +1,6 @@
 import type {FactoryStore} from './store.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
+import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
 import type {TriageAutoApplyDecision} from './orchestrator-triage.ts';
 import {readPendingNativeApprovals} from './native-command-approvals.ts';
 import {readScopedInvocationArtifact} from './invocation-input.ts';
@@ -15,7 +16,7 @@ export interface TemporalProgress {
  key:string;workflowId:string;runId:string;revision:number;controlRevision:number;paused:boolean;
  events:TemporalLifecycleEvent[];invocation?:{id:string;directory:string};
  /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
- needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];
+ needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;
   ask?:import('./dashboard-model.ts').OwnerAsk;autoApply?:TriageAutoApplyDecision};
  /** Decisions the Orchestrator applied to the ticket without the owner. */
  decided?:import('./dashboard-model.ts').Decided[];
@@ -23,16 +24,22 @@ export interface TemporalProgress {
  legacyCheck?:{id:string;directory:string;at:string};
  checkTimes?:{invocation:string;queuedAt:string;startedAt:string;queueMs:number;runMs?:number;
   result?:{status:'passed'|'failed'|'timed out'|'superseded';detail?:string}}[];
- stop?:{verification?:{status:string;findings?:string[];resumeCondition?:string;evidence?:string[]};aggregate?:{pass:boolean;directory?:string};failure?:string;
+ stop?:{verification?:{status:string;findings?:string[];resumeCondition?:string;evidence?:string[]};aggregate?:{pass:boolean;directory?:string;findings?:string[]};failure?:string;
   checkFailure?:string;deliveryFailure?:string};
 }
 export interface TemporalReportSnapshot {
- runId:string;status:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;aggregateFinding?:string;paused?:boolean;progress?:TemporalProgress[];
+ runId:string;status:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;paused?:boolean;progress?:TemporalProgress[];
+ aggregateFinding?:string;
+ aggregateUnavailable?:string;aggregateFindings?:string[];aggregateHold?:FinalReviewHold;
  progressUnavailable?:boolean;
  invocations?:{id:string;directory:string}[];
  startedAt?:string;closedAt?:string;pausedByUser?:boolean;controlPhase?:string;
  /** Outcomes ready to run that wait for the machine's ticket limit. */
  queued?:string[];
+}
+export function finalReviewSummary(snapshot:Pick<TemporalReportSnapshot,'aggregate'|'aggregateUnavailable'>):string{
+ if(snapshot.aggregateUnavailable)return ' '+finalReviewCouldNotRun(snapshot.aggregateUnavailable);
+ return snapshot.aggregate===undefined?'':snapshot.aggregate?' Independent aggregate review passed.':' Independent aggregate review did not pass.';
 }
 export type TemporalReportReader=(store:FactoryStore,intake:string,address:string)=>Promise<TemporalReportSnapshot>;
 export interface TemporalWorkflowReport {
@@ -222,7 +229,7 @@ export async function collectTemporalWorkflowReports(store:FactoryStore,id:strin
     receipt.status==='Blocked'?'actionable':'info');
   }
   if(snapshot.status!=='RUNNING'&&!snapshot.progressUnavailable){
-   const summary=snapshot.aggregate===undefined?'':snapshot.aggregate?' Independent aggregate review passed.':' Independent aggregate review did not pass.';
+   const summary=finalReviewSummary(snapshot);
    const failed=snapshot.status!=='COMPLETED'||snapshot.aggregate===false||snapshot.receipts.some(receipt=>receipt.status==='Blocked');
    add(prefix+':final',snapshot.status,snapshot.status,snapshot.status+'.'+summary,{},failed?'actionable':'info');
   }
