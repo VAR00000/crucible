@@ -7,6 +7,8 @@ import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {GitDelivery} from '../../src/git.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
+import {suppliedAssignment} from '../../src/invariant-verdict.ts';
+import {serializedCheckShell} from '../../src/serialized-check.ts';
 import {prepareAssignments} from '../../src/temporal/assignments.mjs';
 
 for(const configured of [false,true])test(`contribution preparation preserves full briefs, native names and ${configured?'configured':'default'} role deadlines`,async()=>{
@@ -106,6 +108,11 @@ test('nested assignment preparation retains the configured role bindings across 
     assert.equal(entry.invocation.mvpMode, 'change', 'Every contribution is a change assignment');
     assert.equal(entry.review.invocation.mvpMode, 'review');
     assert.equal(entry.review.invocation.mvpArtifactDirectory, undefined, 'Code-only reviewers cannot receive the author artifact write directory');
-    assert.equal(entry.invocation.mvpChecks[0], 'npm test');
+    const configuredChecks = [{ name: 'test', kind: 'test', executable: 'npm', args: ['test'] }];
+    assert.deepEqual(entry.review.project.checks, configuredChecks);
+    assert.deepEqual(entry.review.team.project.checks, configuredChecks);
+    const scheduler = serializedCheckShell(entry.invocation.cwd, configuredChecks[0], repo);
+    assert.deepEqual(entry.invocation.mvpChecks, [scheduler]);
+    assert.deepEqual(suppliedAssignment(entry.invocation.stdin)?.checkScheduler, [scheduler]);
   }
 });
