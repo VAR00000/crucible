@@ -1,13 +1,17 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,writeFileSync} from 'node:fs';
 import {availableParallelism,tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {machineLeasesEnabled} from '../src/machine-lease-settings.ts';
+import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {reapStoppedSuites} from './suite-scratch.ts';
+import {testLeaseAdmitted,testLeaseKind,type TestLeaseBinding} from './test-lease.ts';
 
 const pythonFile='test/test_preserved_tests.py';
 const isUnit=(file:string)=>file.startsWith('test/')&&!file.startsWith('test/temporal/');
 interface SuiteShard {index:number;count:number}
+export const shardTimingFile='test/ci-test-durations.json';
 
 export function suiteFiles(root:string,fast=false):string[]{
  const list=(directory:string,pattern:RegExp)=>readdirSync(join(root,directory)).filter(name=>pattern.test(name)).sort().map(name=>`${directory}/${name}`);
@@ -24,21 +28,32 @@ export function parseSuiteShard(value:string):SuiteShard{
 }
 
 export function shardFiles(files:string[],{index,count}:SuiteShard,previous:Record<string,number>):string[]{
+ if(!files.length)return [];
+ const recorded=Object.values(previous).filter(seconds=>Number.isFinite(seconds)&&seconds>=0).sort((a,b)=>a-b);
+ const fallback=recorded[Math.floor(recorded.length/2)]??1;
  const weighted=files.toSorted().map(file=>{
-  const seconds=previous[file];
-  return {file,seconds:seconds!==undefined&&Number.isFinite(seconds)&&seconds>=0?Math.max(1,seconds):undefined};
+  const measured=previous[file];
+  const seconds=measured!==undefined&&Number.isFinite(measured)&&measured>=0?Math.max(1,measured):
+   file.startsWith('test/')?defaultFileSeconds(file):fallback;
+  // Serial files occupy the whole runner. The heavy Temporal files also run one at a time.
+  return {file,seconds,weight:seconds*(SERIAL_FILES.has(file)||highSubprocessLoad(file)||file===pythonFile?4:
+   file.startsWith('test/temporal/')?4/3:1)};
  });
- const known=weighted.flatMap(({seconds})=>seconds===undefined?[]:[seconds]).sort((a,b)=>a-b);
- const estimate=known[Math.floor(known.length/2)]??1;
- // Stable ties keep the name order and favor the lowest shard index. With no timings this deals files round-robin.
- weighted.sort((a,b)=>(b.seconds??estimate)-(a.seconds??estimate));
- const shards=Array.from({length:Math.min(count,files.length)},()=>({files:[] as string[],seconds:0}));
- for(const {file,seconds} of weighted){
-  const lightest=shards.reduce((best,shard)=>shard.seconds<best.seconds?shard:best);
+ const dedicated=weighted.filter(({seconds})=>seconds>=180).sort((a,b)=>b.seconds-a.seconds).slice(0,count-1);
+ if(index<=dedicated.length)return [dedicated[index-1]!.file];
+ const shared=weighted.filter(file=>!dedicated.includes(file)).sort((a,b)=>b.weight-a.weight);
+ // Stable ties keep the name order and favor the lowest shard index.
+ const shards=Array.from({length:Math.min(count-dedicated.length,shared.length)},()=>({files:[] as string[],weight:0}));
+ for(const {file,weight} of shared){
+  const lightest=shards.reduce((best,shard)=>shard.weight<best.weight?shard:best);
   lightest.files.push(file);
-  lightest.seconds+=seconds??estimate;
+  lightest.weight+=weight;
  }
- return shards[index-1]?.files??[];
+ return shards[index-1-dedicated.length]?.files??[];
+}
+
+export function readShardTimings(root:string):Record<string,number>{
+ return JSON.parse(readFileSync(join(root,shardTimingFile),'utf8'));
 }
 
 /**
@@ -46,14 +61,18 @@ export function shardFiles(files:string[],{index,count}:SuiteShard,previous:Reco
  * herdr.test.ts also needs an uncontended native process exit for its large journal test.
  * The machine lease tests start nested Windows harnesses and need uncontended process startup.
  * The wake authority test temporarily makes a named Windows wake marker unreadable.
+ * The worker supervision test needs uncontended Windows CLI startup for its ownership checks.
+ * The activation goal test needs an uncontended Temporal startup before exercising retained workflows.
  * The Docker outage and full recreation tests need uncontended time on the Docker daemon.
  */
 export const SERIAL_FILES=new Set(['test/herdr.test.ts','test/machine-leases.test.ts','test/verification-slot.test.ts','test/test-scratch.test.ts',
- 'test/superagent-waking.test.ts',
+ 'test/superagent-waking.test.ts','test/worker-supervision.test.ts','test/temporal/activation-goals.test.mjs',
  'test/temporal/deploy/persistence.test.mjs','test/temporal/deploy/persistence-recreation.test.mjs']);
 const highSubprocessLoad=(file:string)=>file==='test/temporal/deploy/persistence-restart.test.mjs'||
  file==='test/temporal/parallel-source-competing-dependencies.test.mjs'||
  /^test\/temporal\/recovery-pause(?:-[^/]+)?\.test\.mjs$/.test(file);
+const defaultFileSeconds=(file:string)=>file===pythonFile?1:highSubprocessLoad(file)?90:
+ isUnit(file)&&!file.startsWith('test/dashboard-browser')?10:35;
 
 export function suitePools(files:string[],cores=availableParallelism()){
  const jobs=(name:string,fallback:number)=>{const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>0?value:fallback;};
@@ -66,14 +85,14 @@ export function suitePools(files:string[],cores=availableParallelism()){
 
 /** Runs every non-live test file, each through run-tests.ts containment, in bounded pools, and prints a per-file summary. */
 export async function runFullSuite(root:string,{fast=false,passThrough=[],selectedFiles,shard,suiteLease}: {
- fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;suiteLease?:string;
+ fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;suiteLease?:TestLeaseBinding;
 }={}):Promise<number>{
  const timeout=Number(process.env.HERDR_FACTORY_TEST_FILE_TIMEOUT_MS??15*60_000);
  const base=join(tmpdir(),'herdr-factory-tests'),reports=join(base,'reports');
  mkdirSync(reports,{recursive:true});
  const timings=join(reports,'file-seconds.json');
- let previous:Record<string,number>={};
- try{
+ let previous:Record<string,number>=shard?readShardTimings(root):{};
+ if(!shard)try{
   const recorded=JSON.parse(readFileSync(timings,'utf8'));
   if(recorded&&typeof recorded==='object'&&!Array.isArray(recorded)){
    // Carry forward pre-1.4.0 timings until a run has observed the new paths.
@@ -91,18 +110,20 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const selected=inventory.filter(file=>file===pythonFile?!selectedFiles:
   (!selectedFiles||selectedFiles.includes(file))&&(!filter||filter.test(file)));
  const files=shard?shardFiles(selected,shard,previous):selected;
- // The previous run's logs are replaced: one log per file, and the failing files' output in one place.
  const label=selectedFiles?'affected':fast?'fast':'full';
- const stem=`${label}-suite${shard?`-shard-${shard.index}-of-${shard.count}`:''}-latest`;
- const logs=join(reports,stem),report=logs+'.log';
- writeFileSync(report,'');rmSync(logs,{recursive:true,force:true});mkdirSync(logs);
+ const stem=`${label}-suite${shard?`-shard-${shard.index}-of-${shard.count}`:''}`;
+ const perRunReports=machineLeasesEnabled(),latest=join(reports,stem+'-latest');
+ const logs=perRunReports?mkdtempSync(join(reports,stem+'-')):latest;
+ const report=perRunReports?join(logs,'failures.log'):latest+'.log';
+ writeFileSync(report,'');
+ if(!perRunReports){rmSync(logs,{recursive:true,force:true});mkdirSync(logs);}
  const rows:{file:string;tests:number;pass:number;fail:number;skip:number;begin:number;ms:number;status:string}[]=[];
  const started=performance.now();
  const running=new Set<ReturnType<typeof spawn>>();let interrupted=false;
  const interrupt=()=>{interrupted=true;for(const child of running)child.kill();};
  const pools=suitePools(files.filter(file=>file!==pythonFile));
  // Longest files first, from the last run's times, so a slow file never starts last.
- const estimate=(file:string)=>previous[file]??(highSubprocessLoad(file)?120:
+ const estimate=(file:string)=>previous[file]??(shard?defaultFileSeconds(file):highSubprocessLoad(file)?120:
   isUnit(file)&&!file.startsWith('test/dashboard-browser')?5:60);
  for(const list of [pools.unit,pools.temporal,pools.serial])list.sort((a,b)=>estimate(b)-estimate(a));
  let workflowBundleDirectory:string|undefined,workflowBundle:string|undefined;
@@ -120,14 +141,20 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const runFile=async(file:string)=>{
   if(interrupted)return;
   const begin=performance.now();
+  const inheritsLease=suiteLease&&testLeaseKind(false,[file]);
   const child=spawn(process.execPath,['test/run-tests.ts',...passThrough,'--test-reporter=tap','--',file],
-   {cwd:root,env:{...process.env,HERDR_FACTORY_TEST_WORKFLOW_BUNDLE:workflowBundle,HERDR_FACTORY_TEST_SUITE_LEASE:suiteLease},windowsHide:true,stdio:['ignore','pipe','pipe']});
+   {cwd:root,env:{...process.env,HERDR_FACTORY_TEST_WORKFLOW_BUNDLE:workflowBundle,HERDR_FACTORY_TEST_SUITE_LEASE:suiteLease?.id,
+    ...(suiteLease?{CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:suiteLease.directory}:{})},windowsHide:true,
+    stdio:inheritsLease?['ignore','pipe','pipe','ipc']:['ignore','pipe','pipe']});
   running.add(child);
   let output='';
   child.stdout!.setEncoding('utf8').on('data',data=>{output+=data;});
   child.stderr!.setEncoding('utf8').on('data',data=>{output+=data;});
   let timedOut=false;
-  const timer=setTimeout(()=>{timedOut=true;child.kill();},timeout);
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const startTimeout=()=>{timer=setTimeout(()=>{timedOut=true;child.kill();},timeout);};
+  if(inheritsLease)child.once('message',message=>{if(message===testLeaseAdmitted)startTimeout();});
+  else startTimeout();
   const code=await new Promise<number>(resolve=>child.once('close',value=>resolve(value??1)));
   clearTimeout(timer);running.delete(child);
   if(timedOut||interrupted)await reapStoppedSuites(base).catch(error=>{output+=`\nScratch reap failed: ${error}`;});
@@ -187,7 +214,10 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  rows.sort((a,b)=>a.file<b.file?-1:a.file>b.file?1:0);
  const observed=Object.fromEntries(rows.map(row=>[row.file,Math.round(row.ms/1000)]));
  // Keep the assignment stable for other shards reading the same timing snapshot.
- writeFileSync(shard?join(reports,stem+'-file-seconds.json'):timings,JSON.stringify(shard?observed:{...previous,...observed}));
+ if(perRunReports){
+  writeFileSync(join(logs,'file-seconds.json'),JSON.stringify(observed));
+  if(!shard)writeSuiteAtomicFile(timings,JSON.stringify({...previous,...observed}));
+ }else writeFileSync(shard?latest+'-file-seconds.json':timings,JSON.stringify(shard?observed:{...previous,...observed}));
  process.removeListener('SIGINT',interrupt);
  process.removeListener('SIGTERM',interrupt);
  const sum=(key:'tests'|'pass'|'fail'|'skip')=>rows.reduce((total,row)=>total+row[key],0);
@@ -204,6 +234,10 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  }
  console.log(`\nTotal: ${rows.length}/${files.length} files, ${sum('tests')} tests, ${sum('pass')} pass, ${sum('fail')} fail, ${sum('skip')} skip, `
   +`${failed.length} failing files, ${((performance.now()-started)/60_000).toFixed(1)} min.`);
+ if(perRunReports){
+  writeSuiteAtomicFile(latest+'.json',JSON.stringify({directory:basename(logs)}));
+  console.log(`Test reports: ${logs}`);
+ }
  if(failed.length)console.log(`Failing file output: ${report}`);
  return failed.length||interrupted?1:0;
 }

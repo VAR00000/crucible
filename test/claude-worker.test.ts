@@ -41,6 +41,14 @@ async function run(f:ReturnType<typeof fixture>,scenario='complete',sleep?:(ms:n
  finally{closeSync(stdout);closeSync(stderr);}
 }
 
+test('a ticket probe stops the Claude process while it is still generating past the token budget',async()=>{
+ const f=fixture('verifier');
+ const invocation={...f.invocation,readOnlyTicketCheck:true as const,ticketCheckTokenLimit:32};
+ await assert.rejects(run({...f,invocation},'probe-budget'),/token budget/i);
+ assert.equal(existsSync(f.argsFile+'.continued'),false);
+ assert.equal(f.records.has('claude-completion'),false);
+});
+
 test('a Claude worker completes only on the final result after background tasks settle and keeps the role contract',async()=>{
  const f=fixture();
  await run(f);

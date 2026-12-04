@@ -1,55 +1,96 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {isDeepStrictEqual} from 'node:util';
+import {inspectWindowsProcesses} from '../../src/installation-processes.ts';
 import {latestPublishedRelease, releaseRepository} from '../../src/public-releases.ts';
 import {compareReleaseVersions, releaseVersion} from '../../src/release-version.ts';
-import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest} from '../../src/release.ts';
+import {readPackageVersion, releaseDatabaseManifest} from '../../src/release.ts';
 
 const script = fileURLToPath(import.meta.url);
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
 const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 const config = JSON.parse(readFileSync(new URL('./ci-install-config.json', import.meta.url), 'utf8'));
-const legacyTag = /^v1\.2\.(0|[1-9]\d*)$/;
-const lacksChannels = tag => compareReleaseVersions(tag, '1.3.0') < 0;
-const moduleAt = (checkout, name) => pathToFileURL(join(checkout, 'src', name+'.ts')).href;
+const dashboardPort = 18240;
 const skip = reason => console.log('SKIP | '+reason);
 
-function command(program, args, {cwd = workspace, env = process.env, capture = true} = {}) {
-  return execFileSync(program, args, {cwd, env, encoding:'utf8', windowsHide:true, timeout:360_000,
-    stdio:['ignore',capture?'pipe':'inherit','inherit']})?.trim();
+function timing(label, started) {
+  console.log('TIME | '+label+' | '+((performance.now() - started) / 1000).toFixed(1)+' s');
 }
 
-async function fromReleasedInstaller(action, checkout, answers) {
-  const {installer} = await import(moduleAt(checkout, 'installer'));
-  const {createInstallerSystem} = await import(moduleAt(checkout, 'installer-system'));
-  const native = createInstallerSystem({});
+export function command(program, args, {cwd = workspace, env = process.env, capture = true, label} = {}) {
+  const started = performance.now();
+  try {
+    const result = spawnSync(program, args, {cwd, env, encoding:'utf8', windowsHide:true, timeout:360_000,
+      maxBuffer:16 * 1024 * 1024, stdio:['ignore','pipe','pipe']});
+    const failed = result.error || result.status !== 0;
+    if ((!capture || failed) && result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
+    if (failed) throw Error(`Command failed (${result.error?.code ?? result.signal ?? result.status}): ${program} ${args.join(' ')}`,
+      {cause:result.error});
+    return result.stdout.trim();
+  } finally {
+    if (label) timing(label, started);
+  }
+}
+
+async function fromInstalled(action, checkout, args) {
+  const setup = action === 'setup';
+  assert.ok(setup || action === 'update');
+  const moduleAt = name => pathToFileURL(join(checkout, setup ? 'src' : 'dist/src', name+(setup ? '.ts' : '.js'))).href;
+  const {installer} = await import(moduleAt('installer'));
+  const {createInstallerSystem} = await import(moduleAt('installer-system'));
+  // The stable release can still have a 15-second inventory limit on busy hosted runners.
+  const inventory = {processes: checkout => inspectWindowsProcesses(undefined, checkout)};
+  const native = createInstallerSystem(inventory);
   const binding = config.default;
   const ready = {present:true,signedIn:true,models:[{id:binding.model,reasoning:[binding.reasoning]}]};
   const unavailable = {present:false,signedIn:false,models:[]};
-  skip('This runner lacks Herdr, a Temporal server and signed-in agents. Setup and legacy doctor use readiness fixtures.');
-  const args = action === 'setup' ? ['--use-existing', '--answers', answers] : [];
-  return installer([action, '--install', checkout, ...args], {
-    run: (program, argv, ...rest) => {
-      if (program === 'docker') return {ok:false,text:'CI uses an existing Temporal profile.'};
-      if (program === 'hc' && (argv[0] === '--version' || argv.join(' ') === 'ls --json'))
+  let reusedBootstrap = false;
+  if (setup) skip('This runner lacks Herdr, a Temporal server and signed-in agents. Setup uses readiness fixtures.');
+  const result = await installer([action, ...args, '--install', checkout], {
+    ...inventory,
+    run: (program, argv, cwd, extra) => {
+      if (setup && program === 'docker') return {ok:false,text:'CI uses an existing Temporal profile.'};
+      if (setup && program === 'hc' && (argv[0] === '--version' || argv.join(' ') === 'ls --json'))
         return {ok:true,text:'CI readiness fixture'};
-      return native.run(program, argv, ...rest);
+      if (setup && program === 'npm' && argv.length === 1 && argv[0] === 'ci' && cwd &&
+          realpathSync(cwd) === realpathSync(checkout)) {
+        assert.ok(!reusedBootstrap, 'Setup requested another dependency installation');
+        reusedBootstrap = true;
+        return {ok:true,text:'Reusing the npm ci that loaded the source installer'};
+      }
+      const started = performance.now();
+      try { return native.run(program, argv, cwd, extra); }
+      finally { if (program === 'npm') timing('npm '+argv.slice(0, 2).join(' '), started); }
     },
-    catalog: async cli => cli === binding.cli ? ready : unavailable,
-    temporal: async () => ({reachable:true,namespace:true}),
+    ...(setup ? {
+      catalog: async cli => cli === binding.cli ? ready : unavailable,
+      temporal: async () => ({reachable:true,namespace:true}),
+      startDashboard: async profile => {
+        const started = performance.now();
+        try { return await native.startDashboard(profile); }
+        finally { timing('dashboard listener readiness', started); }
+      },
+    } : {
+      ask: async prompt => {
+        assert.match(prompt, /Returning to stable requires restoring the upgrade backup/);
+        assert.deepEqual(args, ['--channel', 'stable']);
+        return 'yes';
+      },
+    }),
     print: line => {
-      // The released installer requires readiness for setup. Report those probes as skipped in CI.
-      const fixtureRow = /^PASS \| (Herdr(?: connection)?|codex (?:CLI|sign-in)|.+ model and effort|(?:Existing )?Temporal (?:server|namespace)|Worker) \| /.exec(line);
+      const fixtureRow = setup && /^PASS \| (Herdr(?: connection)?|codex (?:CLI|sign-in)|.+ model and effort|(?:Existing )?Temporal (?:server|namespace)|Worker) \| /.exec(line);
       if (fixtureRow) skip(fixtureRow[1]+' uses fixture readiness.');
       else console.log(line);
     },
   });
+  if (setup && result === 0) assert.ok(reusedBootstrap, 'Setup must consume the bootstrap dependency install');
+  return result;
 }
 
-function exercise(scratch, stableTag, candidate, commit, returnToStable) {
+function exercise(scratch, stableTag, candidate, commit) {
   const root = mkdtempSync(join(scratch, 'release-'));
   const remote = join(root, 'remote.git');
   const checkout = join(root, 'install');
@@ -58,7 +99,6 @@ function exercise(scratch, stableTag, candidate, commit, returnToStable) {
   const prefix = join(root, 'commands');
   const configPath = join(state, 'config.json');
   const baseRef = 'refs/tags/'+stableTag;
-  const legacy = lacksChannels(stableTag);
   const repo = releaseRepository(), mirror = pathToFileURL(remote).href;
   const gitAt = (cwd, ...args) => command('git', args, {cwd});
   gitAt(root, 'init', '--quiet', '--bare', '--initial-branch=main', remote);
@@ -67,105 +107,77 @@ function exercise(scratch, stableTag, candidate, commit, returnToStable) {
   assert.equal(gitAt(remote, 'rev-parse', '--verify', 'refs/heads/candidate'), commit);
   gitAt(remote, 'update-ref', 'refs/heads/main', base);
   gitAt(remote, 'tag', candidate.tag, commit);
-  gitAt(root, 'clone', '--quiet', '--branch', 'main', '--', mirror, checkout);
+  gitAt(root, 'clone', '--quiet', '--branch', 'main', '--', remote, checkout);
   mkdirSync(app);
+  const npmCache = command(process.execPath, [npm, 'config', 'get', 'cache']);
+  assert.ok(isAbsolute(npmCache), 'Expected the runner npm cache path');
   const env = {...process.env, LOCALAPPDATA:app, CRUCIBLE_INSTALL_STATE:state, CRUCIBLE_DEFAULT_STATE:state,
-    CRUCIBLE_INSTALL_PREFIX:prefix, CRUCIBLE_INSTALL_CONFIG:configPath,
+    CRUCIBLE_INSTALL_PREFIX:prefix, CRUCIBLE_INSTALL_CONFIG:configPath, npm_config_cache:npmCache,
+    CRUCIBLE_DASHBOARD_PORT:String(dashboardPort),
     GIT_CONFIG_COUNT:'1', GIT_CONFIG_KEY_0:'url.'+mirror+'.insteadOf', GIT_CONFIG_VALUE_0:repo,
     GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never'};
-  const installed = (args, capture = false) => command(process.execPath, args, {cwd:checkout, env, capture});
-  const fixture = (action, ...args) => installed([script, '--released-installer', action, checkout, ...args]);
+  const installed = (args, capture = false, label) => command(process.execPath, args, {cwd:checkout, env, capture, label});
+  const fixture = (action, label, ...args) => installed([script, '--installed', action, checkout, ...args], false, label);
   const cli = (args, capture = false) => installed([join(checkout, 'scripts', 'crucible.mjs'), ...args], capture);
-  const verify = (version, expected, channel, oldCli = false) => {
+  const verify = (version, expected, channel) => {
+    const started = performance.now();
     assert.equal(gitAt(checkout, 'rev-parse', 'HEAD'), expected);
     assert.ok(existsSync(join(state, 'factory.sqlite')), 'The installer must create SQLite state');
     const installedConfig = JSON.parse(readFileSync(configPath, 'utf8'));
     assert.deepEqual(installedConfig.default, config.default);
     assert.equal(installedConfig.permissions.yolo, config.permissions.yolo);
     for (const name of ['crucible.cmd','herdr-factory.cmd']) assert.ok(existsSync(join(prefix, name)), name);
-    if (oldCli) {
-      const text = cli(['version'], true);
-      assert.ok(text.startsWith('Crucible '+version+' (commit '+expected.slice(0,7)), text);
-      console.log(text);
-      fixture('doctor');
-    } else {
-      const text = cli(['version', '--json'], true);
-      const actual = JSON.parse(text);
-      assert.equal(actual.version, version);
-      assert.equal(actual.commit, expected);
-      if (channel) assert.equal(actual.channel, channel);
-      console.log(text);
-      const doctor = JSON.parse(cli(['doctor', '--offline', '--json', '--install', checkout], true));
-      assert.equal(doctor.ok, true);
-      assert.equal(realpathSync(doctor.state), realpathSync(state));
-      for (const {status,name,detail} of doctor.checks) console.log(status+' | '+name+' | '+detail);
-    }
+    const text = cli(['version', '--json'], true);
+    const actual = JSON.parse(text);
+    assert.equal(actual.version, version);
+    assert.equal(actual.commit, expected);
+    assert.equal(actual.channel, channel);
+    console.log(text);
+    const doctor = JSON.parse(cli(['doctor', '--offline', '--json', '--install', checkout], true));
+    assert.equal(doctor.ok, true);
+    assert.equal(realpathSync(doctor.state), realpathSync(state));
+    for (const {status,name,detail} of doctor.checks) console.log(status+' | '+name+' | '+detail);
+    timing('verify '+version, started);
   };
 
   console.log('Install '+stableTag+' at '+base);
   const answers = join(root, 'answers.json');
   writeFileSync(answers, JSON.stringify({
     Q3:{mode:'existing',address:'127.0.0.1:1',namespace:'default'}, Q4:config.default, Q5:{},
-    Q6:config.permissions.yolo, ...(!legacy?{Q15:false}:{}),
+    Q6:config.permissions.yolo, Q9:{port:dashboardPort,open:false,access:'local'}, Q15:false,
   }));
-  // Load the tag's source installer. Setup performs its own dependency install, build and linking.
-  installed([npm, 'ci', '--omit=dev']);
+  // The full install loads the source installer and supplies the dependencies for setup's build.
+  installed([npm, 'ci'], false, 'stable npm ci (setup bootstrap)');
   try {
-    fixture('setup', answers);
-    verify(stableTag.slice(1), base, 'stable', legacy);
+    fixture('setup', 'stable setup', '--use-existing', '--answers', answers);
+    verify(stableTag.slice(1), base, 'stable');
     const before = releaseDatabaseManifest([state]);
-    const recorded = readReleaseHistory(state).findLast(release => release.commit === base)?.databases;
-    if (legacy) {
-      try { gitAt(remote, 'merge-base', '--is-ancestor', base, commit); }
-      catch (error) {
-        if (error.status !== 1) throw error;
-        skip(stableTag+' only supports fast-forward updates and is outside the tested commit’s ancestry.');
-        return;
-      }
-    }
     console.log('Update to '+candidate.tag+' at '+commit);
-    cli(['update', candidate.tag, ...(!legacy?['--channel','canary']:[]), '--install', checkout]);
-    verify(legacy?candidate.packageVersion:candidate.version, commit, legacy?undefined:'canary');
-    if (!returnToStable) return;
-    const after = releaseDatabaseManifest([state]);
-    if (!isDeepStrictEqual(before, after)) {
-      skip('Returning to '+stableTag+' requires a restore because the SQLite schema fingerprints changed.');
-      return;
-    }
-    if (!legacy && !after.every(db => recorded?.some(saved => saved.path === db.path && saved.schema === db.schema))) {
-      skip(stableTag+' lacks a matching recorded fingerprint for each current SQLite database.');
-      return;
-    }
-    if (legacy) {
-      if (before.length > 1) {
-        skip(stableTag+' backs up factory.sqlite only. The downgrade requires a verified watcher database backup.');
-        return;
-      }
-      // The old updater installed the tree without recording its channel.
-      cli(['update', candidate.tag, '--channel', 'canary', '--install', checkout]);
-      verify(candidate.version, commit, 'canary');
-    }
+    fixture('update', 'candidate activation', candidate.tag, '--channel', 'canary');
+    verify(candidate.version, commit, 'canary');
     console.log('Return to '+stableTag);
     const selected = JSON.parse(cli(['update', '--channel', 'stable', '--check', '--json', '--install', checkout], true));
     assert.equal(selected.tag, stableTag, 'The public stable release changed during verification');
-    cli(['update', '--channel', 'stable', '--install', checkout]);
-    verify(stableTag.slice(1), base, 'stable', legacy);
+    fixture('update', 'stable activation', '--channel', 'stable');
+    verify(stableTag.slice(1), base, 'stable');
     assert.deepEqual(releaseDatabaseManifest([state]), before);
   } finally {
-    if (existsSync(join(prefix, 'crucible.cmd'))) cli(['uninstall', '--stop-only', '--install', checkout]);
+    if (existsSync(join(prefix, 'crucible.cmd')))
+      installed([join(checkout, 'scripts', 'crucible.mjs'), 'uninstall', '--stop-only', '--install', checkout], false, 'fixture shutdown');
   }
 }
 
-async function main() {
+export async function main() {
   if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || !isAbsolute(process.env.RUNNER_TEMP ?? ''))
     throw Error('Run release upgrade verification on a disposable Windows Actions runner.');
-  const [mode, action, checkout, answers] = process.argv.slice(2);
-  if (mode === '--released-installer') return fromReleasedInstaller(action, checkout, answers);
+  const [mode, action, checkout, ...args] = process.argv.slice(2);
+  if (mode === '--installed') return fromInstalled(action, checkout, args);
   // The new release verifies ownership of the helper cache ancestors, including the volume root.
   const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-upgrade-'));
   const commit = command('git', ['rev-parse','--verify','HEAD']);
   assert.equal(commit, process.env.GITHUB_SHA, 'Expected the exact CI candidate commit');
   const stable = await latestPublishedRelease('stable');
+  assert.ok(compareReleaseVersions(stable, '1.3.0') >= 0, 'Stable must support release channels');
   const packageVersion = readPackageVersion(workspace);
   assert.ok(packageVersion && releaseVersion(packageVersion)?.core === packageVersion, 'Expected a candidate package version');
   const day = new Date().toISOString().slice(0,10).replaceAll('-','');
@@ -175,15 +187,8 @@ async function main() {
     const [major, minor, patch] = stable.slice(1).split('.');
     version = [major, minor, BigInt(patch)+1n].join('.')+'-canary.'+day;
   }
-  const candidate = {version, tag:'v'+version, packageVersion};
-  exercise(scratch, stable, candidate, commit, true);
-  if (!legacyTag.test(stable)) {
-    const previous = command('git', ['tag','--list','--sort=-version:refname','v1.2.*'])
-      .split(/\r?\n/).find(tag => legacyTag.test(tag));
-    if (previous) exercise(scratch, previous, candidate, commit, false);
-    else skip('The public repository has no v1.2.x release tag to install.');
-  }
+  exercise(scratch, stable, {version, tag:'v'+version}, commit);
   return 0;
 }
 
-process.exitCode = await main();
+if (import.meta.main) process.exitCode = await main();

@@ -10,6 +10,9 @@ import {roleResult} from './role-result.ts';
 import {namesCandidate} from './source-verdict.ts';
 import type {Intake} from './store.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+import {GitDelivery} from './git.ts';
+import {ticketEvidencePath} from './mvp-read-shell.ts';
+import type {TicketCriterionEvidence} from './ticket-need.ts';
 
 export function ticketDecisions(state:string,identity:string,{strict=false}={}):DecisionRecord[]|undefined {
   try{
@@ -36,9 +39,33 @@ export function retainedTicketReports(state:string):Record<string,{value:Tempora
   }catch{return {};}
 }
 
-interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[]}
+interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[];criteria?:TicketCriterionEvidence[]}
 const candidateMarker='\n\nVerification candidate:\n';
 const amendmentMarker='\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n';
+
+export function ticketCriterionEvidence(value:unknown,count:number):TicketCriterionEvidence[]|undefined{
+  if(!Array.isArray(value)||!count||value.length!==count)return;
+  const criteria:TicketCriterionEvidence[]=[];
+  for(const item of value){
+    const {path,excerpt}=item?.evidence??{},note=item?.note;
+    if(item?.met!==true||!ticketEvidencePath(path)||typeof excerpt!=='string'||excerpt.length>400||!/[\p{L}\p{N}]/u.test(excerpt)||
+      excerpt.trim()===path||typeof note!=='string'||!note.trim()||note.length>400)return;
+    criteria.push({path,excerpt,note:note.trim()});
+  }
+  return criteria;
+}
+
+export async function ticketCriteriaMatchCommit(repo:string,commit:string,criteria:TicketCriterionEvidence[]):Promise<boolean>{
+  const git=new GitDelivery(),blobs=new Map<string,string>();
+  for(const {path,excerpt} of criteria){
+    if(!blobs.has(path)){
+      try{blobs.set(path,await git.command(repo,'--no-replace-objects','--no-lazy-fetch','cat-file','blob',`${commit}:${path}`));}
+      catch{return false;}
+    }
+    if(!blobs.get(path)?.includes(excerpt.trim()))return false;
+  }
+  return true;
+}
 
 function readVerdict(directory:string,commit:string|undefined,decisions:DecisionRecord[]):TicketVerdict|undefined{
   try{
@@ -50,9 +77,9 @@ function readVerdict(directory:string,commit:string|undefined,decisions:Decision
     if(completion.state!=='completed'||completion.exitCode!==0||completion.failure||completion.failureCode)return;
     const input=readInvocationInput(invocation),start=input?.lastIndexOf(candidateMarker)??-1;
     if(!input||start<0)return;
-    const {candidate}=JSON.parse(input.slice(start+candidateMarker.length));
+    const {candidate,narrowedAcceptance}=JSON.parse(input.slice(start+candidateMarker.length));
     if(typeof candidate!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(candidate)||commit&&commit!==candidate)return;
-    const assignment=suppliedAssignment(input),acceptance=assignment?.acceptance;
+    const assignment=suppliedAssignment(input),acceptance=narrowedAcceptance??assignment?.acceptance;
     if(assignment?.role!=='verifier'||!Array.isArray(acceptance)||!acceptance.every(item=>typeof item==='string'))return;
     if(!assignment.reviewBinding&&input.includes(amendmentMarker)){
       // Older prompts appended corrections outside the acceptance array. Require the exact retained decisions.
@@ -70,7 +97,8 @@ function readVerdict(directory:string,commit:string|undefined,decisions:Decision
       Array.isArray(verdict.findings)&&verdict.findings.some(item=>typeof item==='string'&&item.trim()))return;
     const met=Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')
       ?verdict.criteria.map(item=>item.met):undefined;
-    return {commit:candidate,met,acceptance};
+    const criteria=verdict.candidate===candidate?ticketCriterionEvidence(verdict.criteria,acceptance.length):undefined;
+    return {commit:candidate,met,acceptance,...(criteria?{criteria}:{})};
   }catch{return;}
 }
 
@@ -80,6 +108,12 @@ export function retainedTicketVerdict(stateFile:string,intake:Intake,outcome:str
   const admission=intake.temporalAdmission;
   if(typeof directory!=='string'||!directory||admission?.workflowType!=='goalWorkflow'||!admission.runId||!Number.isSafeInteger(admission.revision))return;
   const root=join(stateLocation(stateFile),'native',intake.id,'artifacts','temporal-'+admission.revision);
+  return ticketVerdictInGoal(root,outcome,decisions,{directory,commit});
+}
+
+export function ticketVerdictInGoal(root:string,outcome:string,decisions:DecisionRecord[],
+  {directory,commit}:{directory?:string;commit?:string}):TicketVerdict|undefined{
+  if(typeof directory!=='string'||!directory)return;
   const parent=dirname(directory),key=join(parent,'outcome-key.txt');
   try{
     if(insidePath(root,directory)&&samePath(dirname(parent),root)&&lstatSync(key).isFile()&&readFileSync(key,'utf8')===outcome)

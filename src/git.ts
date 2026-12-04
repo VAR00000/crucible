@@ -105,7 +105,7 @@ export class GitDelivery {
   }
 
   /** Reserve a fresh checkout beside the logical check path. Retry only cleanup already requested. */
-  async prepareDetachedWorktree(repo: string, logical: string, candidate: string, state=dirname(logical)): Promise<CheckCheckout> {
+  async prepareDetachedWorktree(repo: string, logical: string, candidate: string, state=dirname(logical), objectOnly=false): Promise<CheckCheckout> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(candidate)) throw Error('Invalid check candidate');
     logical=resolve(logical);
     if(!insidePath(state,logical))throw Error('Check checkout is outside this Factory state');
@@ -125,11 +125,11 @@ export class GitDelivery {
       rmdirSync(path);
       path=mkdtempSync(logical+'-');
     }
-    writeFileSync(path+'.active',JSON.stringify({repository,owner,identity:checkoutIdentity(path)}),{flag:'wx'});
+    writeFileSync(path+'.active',JSON.stringify({repository,owner,identity:checkoutIdentity(path),...(objectOnly?{objectOnly:true}:{})}),{flag:'wx'});
     try {
       const {checkoutRepo,checkoutPath} = this.worktreeAddPath(repo,path);
       await this.command(checkoutRepo,'-c',`core.hooksPath=${devNull}`,'worktree','add','--detach','--lock',
-        '--reason',checkLock(owner),'--',checkoutPath,candidate);
+        '--reason',checkLock(owner),...(objectOnly?['--no-checkout']:[]),'--',checkoutPath,candidate);
       return {path,owner};
     } catch (error) {
       await this.removeDetachedWorktree(repo,path,owner,state).catch(()=>{});
@@ -178,7 +178,7 @@ export class GitDelivery {
         return !insidePath(native,artifacts)||!adapter.workspaceWritersStopped(artifacts,path);
       }))throw new KeepWorktreeError('an invocation can still own the check checkout');
     };
-    const bytes=await this.removeOwnedWorktree(repo,path,state,identity,registration,remove,expectedLock,verifyNoWriters);
+    const bytes=await this.removeOwnedWorktree(repo,path,state,identity,registration,remove,expectedLock,verifyNoWriters,undefined,owner.objectOnly===true);
     if(bytes!=='busy')rmSync(retired,{force:true});
     return bytes;
   }
@@ -264,7 +264,7 @@ export class GitDelivery {
 
   private async removeOwnedWorktree(repo:string,path:string,state:string,identity:string|undefined,
     registration:()=>Promise<string[]|undefined>,removeDirectory:CheckoutRemoval,expectedLock?:string,verifyNoWriters?:()=>void,
-    assignment?:{mark:()=>void;retire?:WorktreeRetirement}):Promise<number|'busy'>{
+    assignment?:{mark:()=>void;retire?:WorktreeRetirement},objectOnly=false):Promise<number|'busy'>{
     const removeRegistration=async(record:string[])=>{
       const registeredPath=record[0]!.slice(9);
       if(expectedLock&&lockedWorktree(record)===expectedLock)await this.command(repo,'worktree','unlock','--',registeredPath);
@@ -290,8 +290,12 @@ export class GitDelivery {
         !backlink||!lstatSync(backlink,{throwIfNoEntry:false})?.isFile()||!samePath(resolve(admin,readFileSync(backlink,'utf8').trimEnd()),gitFile))
         throw new KeepWorktreeError('Worktree changed Git ownership');
       const manifest=capture?checkoutManifest(path):undefined;
-      const tracked=await this.assertTrackedFilesClean(path);
-      if(assignment)await this.assertAssignmentFiles(path,tracked,manifest);
+      if(objectOnly){
+        if(readdirSync(toNamespacedPath(path)).some(name=>name!=='.git'))throw new KeepWorktreeError('The object-only worktree contains unexpected files');
+      }else{
+        const tracked=await this.assertTrackedFilesClean(path);
+        if(assignment)await this.assertAssignmentFiles(path,tracked,manifest);
+      }
       return {record,manifest};
     };
     const {record,empty}=await check();
@@ -321,7 +325,7 @@ export class GitDelivery {
     const deleteCheckout=async()=>{
       verifyNoWriters?.();
       assignment?.mark();
-      if(process.platform==='win32'){
+      if(process.platform==='win32'&&!objectOnly){
         try{
           await this.removeCheckoutWithGit(repo,path,state,identity,registeredPath,!!expectedLock);
           throw new KeepWorktreeError('Guarded Git removal unexpectedly succeeded');
@@ -413,7 +417,7 @@ export class GitDelivery {
     return this.hasCommitAncestor(workspace.path, workspace.base, candidate);
   }
 
-  async hasCommitAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
+  async hasCommitAncestor(cwd: string, ancestor: string, descendant: string, {strict = false} = {}): Promise<boolean> {
     const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
     if (!commit.test(ancestor) || !commit.test(descendant) || ancestor.length !== descendant.length) return false;
     try {
@@ -423,7 +427,10 @@ export class GitDelivery {
         cwd, windowsHide: true, timeout: 60000, env: { ...process.env, GIT_GRAFT_FILE: devNull },
       });
       return true;
-    } catch { return false; }
+    } catch (error) {
+      if (strict && (error as {code?:number}).code !== 1) throw error;
+      return false;
+    }
   }
 
   async isPristinePublicationTarget(project: GitProject, base: string): Promise<boolean> {

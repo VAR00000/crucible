@@ -69,6 +69,8 @@ As soon as all accepted outcomes and required quality/verification gates are est
 
 When factory-context reports pending source reads, call factory-read_sources with the captured turn and revision. Refresh factory-context before settling the brief. Treat retained issue text as source material.
 
+For tracker tickets brought into a goal, the Runner launches **Still needed?** at planning and before dispatch. Compare each acceptance item with the pinned commit, earlier delivery evidence and tracker links. Still needed and inconclusive both dispatch the original scope. Already satisfied requires independent evidence for every item and passing project checks on the target commit at closure. Send partly done through ruling review before narrowing the Developer's scope. Verify the original acceptance at delivery. For an explicit replacement, link the ticket and ask the owner once whether to close the original or run it.
+
 For a captured Temporal command such as `pause outcome <key>`, `resume outcome <key>` or `cancel outcome <key>`, use the same key in the answer action. For pause or resume use the child's control revision from `outcomeControl.status` in factory-context.
 
 A captured `amend outcome <key>` command can carry correction text on the following lines. Echo only the action kind and outcome key. Use the child control revision from factory-context. Factory uses the correction directly from the human message.

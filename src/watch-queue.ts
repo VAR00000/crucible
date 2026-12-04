@@ -7,7 +7,7 @@ import {reportOutput} from './report-output.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {containsSuperagentToken,initializeSuperagentSchema,inspectSuperagents,superagentName,SuperagentQueue,
+import {containsSuperagentToken,hasRegisteredSuperagentToken,initializeSuperagentSchema,inspectSuperagents,superagentName,SuperagentQueue,
   type SuperagentActor,type SuperagentInstall,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
@@ -49,6 +49,13 @@ export function inspectWatchSuperagents(state:string,now=Date.now()){
     const active:unknown=row?JSON.parse(String(row.document)).active:undefined;
     return {superagents:inspectSuperagents(db,now),active:Array.isArray(active)&&active.length>0};
   }finally {db.close();}
+}
+
+export function containsRegisteredSuperagentToken(state:string,text:string):boolean{
+  if(!containsSuperagentToken(text))return false;
+  const db=openReadOnlyDatabase(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'));
+  try{return hasRegisteredSuperagentToken(db,text);}
+  finally{db.close();}
 }
 
 export function readSuperagentSnapshot(state:string,goals:string[],now=Date.now(),{copiedState=false}={}){

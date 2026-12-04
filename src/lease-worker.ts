@@ -1,10 +1,11 @@
 import {spawn} from 'node:child_process';
-import {MachineLeases} from './machine-leases.ts';
+import {MachineLeases,type MachineLease} from './machine-leases.ts';
 import {commandLaunch} from './windows-command.ts';
 import {readLiveProcessIdentity} from './windows-job.ts';
 
 // The lease runner hands off the process-bound lease and Job Object before sending the command.
-async function run([executable,...args]:[string,...string[]]):Promise<number>{
+interface RunRequest {args:[string,...string[]];lease:MachineLease}
+async function run({args:[executable,...args],lease}:RunRequest):Promise<number>{
   process.disconnect?.();
   const table=new MachineLeases(),owner=table.owner(),id=process.env.CRUCIBLE_LEASE_ID!;
   const launch=commandLaunch(executable,args,process.cwd());
@@ -16,6 +17,7 @@ async function run([executable,...args]:[string,...string[]]):Promise<number>{
   });
   const ignore=()=>{};
   process.on('SIGINT',ignore);
+  const stopHeartbeat=table.heartbeat({...lease,...owner},console.error);
   try{
     try{
       const pid=child.pid,identity=pid&&readLiveProcessIdentity(pid);
@@ -28,9 +30,9 @@ async function run([executable,...args]:[string,...string[]]):Promise<number>{
       }
     }
     return await closed;
-  }finally{process.off('SIGINT',ignore);}
+  }finally{stopHeartbeat();process.off('SIGINT',ignore);}
 }
 
-process.once('message',(args:[string,...string[]])=>{
-  void run(args).then(code=>{process.exitCode=code;},error=>{console.error(error);process.exitCode=1;});
+process.once('message',(request:RunRequest)=>{
+  void run(request).then(code=>{process.exitCode=code;},error=>{console.error(error);process.exitCode=1;});
 });

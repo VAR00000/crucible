@@ -24,6 +24,7 @@ export function superagentWarnings(h,snapshot){
 
 export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,actionAttrs,actionKey}){
   const {registrations=[],schedules=[],events=[],log=[],answers=[],permissions=[],detectorHeartbeat=null}=snapshot??{};
+  const editablePermissions=permissions.filter(permission=>permission!=='start');
   const key=JSON.stringify([registrations,schedules,events,log,answers,permissions,owner,selection]);
   const clockLine=()=>h('p',{class:'muted superagent-detector'},'Detector heartbeat ',date(h,detectorHeartbeat,'Unavailable'));
   if(page.dataset.key===key){
@@ -60,7 +61,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
         const grant=values.filter(value=>!current.includes(value)),revoke=current.filter(value=>!values.includes(value));
         form.dataset.draft='false';
         if(!await act(undefined,'superagent-permissions',{name,grant,revoke}))form.dataset.draft='true';
-      }},h('div',{class:'superagent-permission-options'},permissions.map(permission=>h('label',null,
+      }},h('div',{class:'superagent-permission-options'},editablePermissions.map(permission=>h('label',null,
         h('input',{type:'checkbox',name:'permission',value:permission,checked:selected.has(permission),
           'data-superagent-focus':name+' '+permission}),' ',permission))),h('button',{type:'submit',class:'secondary'},'Save permissions'));
     return kept('superagent-permissions:'+name,null,h('summary',null,'Change permissions'),form);
@@ -90,6 +91,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
         ['Last event',entry.lastEvent?h('a',{href:'/superagent?event='+encodeURIComponent(entry.lastEvent)},entry.lastEvent):'None'],
         ['Last wake',entry.lastWake?[date(h,entry.lastWake),' · '+entry.lastWakeResult]:'Never'],
         ...(superagent?[[ 'Last heartbeat',date(h,superagent.lastHeartbeat)],['Permissions',superagent.permissions.join(', ')||'None'],
+          ...(superagent.startGrants?.length?[['Start grants',superagent.startGrants.map(grant=>grant.project).join(', ')]]:[]),
           ['Deadlines',`Pick up ${superagent.pickupMs/1000}s · handle ${superagent.handlingMs/1000}s`],
           ['Lease and listening',`${superagent.leaseMs/1000}s lease · ${superagent.listeningMs/1000}s listening window`]]:[]),
         ...(waking?[
@@ -100,7 +102,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
         ]:[])]),
       paused&&superagent?h('p',{class:'muted'},'Paused by owner'):null,
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,
-      superagent?permissionEditor(name,superagent.permissions):null,
+      superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start')):null,
       waking?limitEditor(name,waking.limits):null,
       owner?h('div',{class:'superagent-controls'},command((resume?'Resume ':'Pause ')+name,'superagent-pause',{name,paused:!resume}),
         waking?command('Reset standing session','superagent-reset-session',{name}):null,
@@ -131,7 +133,6 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   const event=events.find(row=>row.event.id===selection.event);
   page.replaceChildren(...[
     h('header',{class:'superagent-heading'},h('h2',{id:'superagent-title',tabindex:'-1'},'Superagent'),clockLine()),
-    h('p',{class:'muted'},'Only the owner can start new work.'),
     selected?h('section',{class:'card superagent-selected','aria-label':'Superagent decision'},h('h3',null,'Superagent decision'),actionDetails(selected)):null,
     event?block('Selected event',[eventRow(event)],''):null,
     h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No watcher registrations.'),block('Schedules',scheduleRows,'No schedules.')),

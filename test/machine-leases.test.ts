@@ -2,30 +2,34 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,spawn,type ExecException,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
 import {once} from 'node:events';
-import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {MachineLeases, machineLeasePath} from '../src/machine-leases.ts';
+import {leaseAdmissionBlocker} from '../src/parallelism.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob,stopOwnedProcess} from '../src/windows-job.ts';
+import {inspectWorkerJob,readLiveProcessIdentity,stopOwnedProcess} from '../src/windows-job.ts';
+import {withTestLease} from './test-lease.ts';
 import {administrators,readWatchAcl,sandboxGroup,watchAcl,watchState} from './watch-fixtures.ts';
 
 process.env.CRUCIBLE_MACHINE_LEASES='1';
 
 const execute = promisify(execFile);
 const cli = (env:NodeJS.ProcessEnv,...args:string[]) => execute(process.execPath,['--no-warnings','src/cli.ts','lease',...args],{env,windowsHide:true,timeout:15_000});
+const sourceCli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 function reportHarnessFailure(t:TestContext,error:ExecException&{stdout?:string;stderr?:string}):never{
   const {code,killed,signal,stdout,stderr}=error;
   t.diagnostic(JSON.stringify({code,killed,signal,stdout,stderr}));
   throw error;
 }
-const until=async(condition:()=>boolean)=>{
-  const deadline=performance.now()+6_000;
+const until=async(condition:()=>boolean,timeout=6_000)=>{
+  const deadline=performance.now()+timeout;
   while(!condition()){
     if(performance.now()>=deadline)assert.fail('The lease fixture did not reach the expected state');
     await delay(30);
@@ -59,6 +63,75 @@ test('heartbeats extend a held lease only up to the acquire duration override', 
   assert.equal(table.renew(lease.id,lease),false);
 });
 
+test('a process-bound lease becomes stale one maximum age after its last renewal',async t=>{
+  const table=new MachineLeases(join(mkdtempSync(join(tmpdir(),'hf-lease-stale-')),'shared','leases.sqlite'));
+  const now=Date.now(),minute=60_000;
+  t.mock.timers.enable({apis:['Date'],now});
+  const lease=await table.acquire({kind:'browser',processBound:true,waitMs:0});
+  try{
+    t.mock.timers.setTime(now+25*minute);
+    assert.ok(table.renew(lease.id,lease));
+    t.mock.timers.setTime(now+30*minute);
+    assert.equal(table.list().held[0]?.staleSince,undefined);
+    t.mock.timers.setTime(now+55*minute);
+    assert.equal(table.list().held[0]?.staleSince,new Date(now+55*minute).toISOString());
+    assert.ok(table.renew(lease.id,lease),'the holder can resume before an override');
+    assert.equal(table.list().held[0]?.staleSince,undefined);
+  }finally{table.release(lease.id,lease);}
+});
+
+test('a plain suite explains which stale holder blocks it and times out',async t=>{
+  const previous=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY!;
+  process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=join(mkdtempSync(join(tmpdir(),'hf-lease-stale-suite-')),'shared');
+  t.after(()=>{process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=previous;});
+  const table=new MachineLeases(),now=Date.now(),maximumAge=4*60*60_000;
+  t.mock.timers.enable({apis:['Date'],now:now-maximumAge});
+  const holder=await table.acquire({kind:'suite',exclusive:true,processBound:true,waitMs:0});
+  t.mock.timers.setTime(now);
+  const messages:string[]=[];
+  t.mock.method(console,'error',(message:string)=>{
+    messages.push(message);
+    t.mock.timers.setTime(now+maximumAge);
+  });
+  const waiting=withTestLease('suite',async()=>assert.fail('The waiting suite must time out'));
+  void waiting.catch(()=>{});
+  const guard=new AbortController();
+  try{
+    assert.ok(messages.some(message=>message.includes(`Waiting for a machine lease (suite) since ${new Date(now).toISOString()}`)&&
+      message.includes(holder.id)&&message.includes('stale')));
+    const deadline=delay(3000,undefined,{signal:guard.signal}).then(()=>assert.fail('The suite exceeded its wait limit'));
+    await assert.rejects(Promise.race([waiting,deadline]),/Timed out waiting for a machine lease.*stale/);
+    assert.equal(table.list().held[0]?.id,holder.id);
+    assert.deepEqual(table.list().waiting,[]);
+  }finally{
+    guard.abort();
+    table.release(holder.id,holder);
+    await waiting.catch(()=>{});
+  }
+});
+
+function advanceLeaseClock(t:TestContext,table:MachineLeases,id:string,hours:number) {
+  const future=Date.now()+hours*60*60_000;
+  t.mock.timers.enable({apis:['Date'],now:future});
+  using db=new DatabaseSync(table.path);
+  // Keep the heartbeat current for older managed leases that have one.
+  db.prepare('UPDATE leases SET renewBy=? WHERE id=? AND renewBy IS NOT NULL').run(future+60_000,id);
+}
+
+test('a standalone suite with a current heartbeat still excludes other work after four hours',async t=>{
+  const previous=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY!;
+  process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=join(mkdtempSync(join(tmpdir(),'hf-lease-long-suite-')),'shared');
+  t.after(()=>{process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=previous;});
+  const table=new MachineLeases();
+  await withTestLease('suite',async()=>{
+    const suite=table.list().held.find(lease=>lease.pid===process.pid&&lease.kind==='suite');
+    assert.ok(suite?.exclusive);
+    advanceLeaseClock(t,table,suite.id,5);
+    assert.equal(table.list().held[0]?.id,suite.id);
+  });
+  assert.deepEqual(table.list().held,[]);
+});
+
 test('first use creates an owner-only lease directory and table', async()=>{
   const directory=join(mkdtempSync(join(tmpdir(),'hf-lease-acl-')),'shared');
   const table=new MachineLeases(join(directory,'leases.sqlite'));
@@ -83,6 +156,26 @@ for(const target of ['directory','table'] as const)test(`the lease store refuses
   await assert.rejects(table.acquire({kind:'build',waitMs:0}),/access/i);
 });
 
+test('an existing private lease store uses the native ACL reader',async t=>{
+  if(process.platform!=='win32')return t.skip('Requires Windows ACLs');
+  const table=new MachineLeases(join(watchState(t),'shared','leases.sqlite'),String,1);
+  const lease=await table.acquire({kind:'build',waitMs:0});
+  const run=childProcess.execFileSync;
+  let timedOut=false;
+  const seam=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    assert.notEqual(options.env?.CRUCIBLE_LEASE_ACCESS_PATH,table.path,'The existing store should not invoke PowerShell');
+    if(args[0]==='lease-acl'&&timedOut)throw Object.assign(Error('Timed out'),{code:'ETIMEDOUT'});
+    return run(command,args,options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(table.list().held[0]?.id,lease.id);
+    assert.ok(table.release(lease.id,lease));
+    timedOut=true;
+    assert.throws(()=>table.list(),/native ACL reader timed out after 15 seconds/);
+  } finally {seam.mock.restore();syncBuiltinESMExports();}
+});
+
 test('an Administrators-owned lease table requires an elevated Windows caller',async t=>{
   if(process.platform!=='win32')return t.skip('Requires Windows ACLs');
   const table=new MachineLeases(join(watchState(t),'shared','leases.sqlite'),String,1);
@@ -90,6 +183,7 @@ test('an Administrators-owned lease table requires an elevated Windows caller',a
   const run=childProcess.execFileSync;
   let elevated=true,owner=administrators;
   const seam=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    if(args[0]==='lease-acl')throw Error('Use the PowerShell reference');
     if(options.env?.CRUCIBLE_LEASE_ACCESS_PATH!==table.path)return run(command,args,options);
     const script=Buffer.from(args.at(-1)!,'base64').toString('utf16le');
     const entry='\n$db = $env:CRUCIBLE_LEASE_ACCESS_PATH';
@@ -202,7 +296,7 @@ test('admission retries a busy SQLite table and keeps the original wait time',as
 test('a running Crucible command drains before an exclusive lease and ordinary leases share the local-job bound', async () => {
   const directory = mkdtempSync(join(tmpdir(),'hf-lease-bound-'));
   const table = new MachineLeases(join(directory,'shared','leases.sqlite'),String,2);
-  const job = await table.acquire({kind:'build',work:'local',pid:1,waitMs:0});
+  const job = await table.acquire({kind:'build',work:'local',pid:1,processBound:true,waitMs:0});
   const browser = await table.acquire({kind:'browser',pid:2,waitMs:0});
   await assert.rejects(table.acquire({kind:'scenario',pid:3,waitMs:0}), /Timed out/);
   const abort = new AbortController();
@@ -236,23 +330,193 @@ test('an exclusive suite drains running work before any already queued ordinary 
   }
 });
 
+test('urgent requests run before a normal exclusive drain and keep FIFO order',async()=>{
+  const table=new MachineLeases(join(mkdtempSync(join(tmpdir(),'hf-lease-priority-')),'shared','leases.sqlite'),String,1);
+  const running=await table.acquire({kind:'suite',exclusive:true,pid:10,waitMs:0});
+  const controller=new AbortController();
+  const normal=table.acquire({kind:'suite',exclusive:true,pid:20,signal:controller.signal});
+  const first=table.acquire({kind:'browser',priority:'urgent',pid:30,signal:controller.signal});
+  const second=table.acquire({kind:'build',priority:'urgent',pid:40,signal:controller.signal});
+  const pending=[normal,first,second];
+  for(const request of pending)void request.catch(()=>{});
+  try{
+    assert.deepEqual(table.list().waiting.map(({kind,priority})=>[kind,priority]),
+      [['browser','urgent'],['build','urgent'],['suite','normal']]);
+    assert.ok(table.release(running.id,running));
+    const competing=[...pending];
+    for(const pid of [30,40,20]){
+      const {granted,request}=await Promise.race(competing.map(async request=>({granted:await request,request})));
+      assert.equal(granted.pid,pid);
+      assert.ok(table.release(granted.id,granted));
+      competing.splice(competing.indexOf(request),1);
+    }
+  }finally{
+    controller.abort();
+    table.release(running.id,running);
+    for(const result of await Promise.allSettled(pending))if(result.status==='fulfilled')table.release(result.value.id,result.value);
+  }
+});
+
 test('the CLI acquires for the caller, lists across states, and releases on command failure', async () => {
   const directory = mkdtempSync(join(tmpdir(),'hf-lease-cli-'));
   const env = {...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared')};
-  const got = JSON.parse((await cli(env,'acquire','--kind','suite','--exclusive','--json','--state',join(directory,'first'))).stdout);
+  const got = JSON.parse((await cli(env,'acquire','--kind','suite','--exclusive','--urgent','--json','--state',join(directory,'first'))).stdout);
   assert.equal(got.kind,'suite');
   assert.equal(got.pid,process.pid);
+  assert.equal(got.priority,'urgent');
   const listed = JSON.parse((await cli(env,'list','--json','--state',join(directory,'second'))).stdout);
   assert.deepEqual(listed.held,[got]);
   await assert.rejects(cli(env,'run','--kind','build','--max-wait','0','--',process.execPath,'-e','process.exit(0)'),
     error=> (error as {code:number;stderr:string}).code===1 && /Timed out/.test((error as {stderr:string}).stderr));
   assert.deepEqual(JSON.parse((await cli(env,'release',got.id,'--json')).stdout),{id:got.id,released:true});
-  await assert.rejects(cli(env,'run','--kind','build','--',process.execPath,'-e','console.log("child output");process.exit(7)'),
-    error=> (error as {code:number;stdout:string}).code===7 && /child output/.test((error as {stdout:string}).stdout));
+  await assert.rejects(cli(env,'run','--kind','build','--urgent','--',process.execPath,'--input-type=module','-e',`
+    import {DatabaseSync} from 'node:sqlite';
+    using db=new DatabaseSync(${JSON.stringify(machineLeasePath(env))},{readOnly:true});
+    console.log(db.prepare('SELECT priority FROM leases WHERE id=?').get(process.env.CRUCIBLE_LEASE_ID).priority);
+    process.exitCode=7;`),
+    error=> (error as {code:number;stdout:string}).code===7 && /urgent/.test((error as {stdout:string}).stdout));
   await assert.rejects(cli(env,'run','--kind','agent','--',join(directory,'missing.exe')),/ENOENT/);
   assert.deepEqual(JSON.parse((await cli(env,'list','--json')).stdout),{held:[],waiting:[],expired:[]});
   assert.equal(existsSync(join(directory,'first')),false);
   assert.equal(existsSync(join(directory,'second')),false);
+});
+
+test('the account owner can override a stale process-bound lease by ID',async()=>{
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(mkdtempSync(join(tmpdir(),'hf-lease-override-')),'shared')};
+  const table=new MachineLeases(machineLeasePath(env));
+  const holder=await table.acquire({kind:'build',processBound:true,waitMs:0,jobId:`${crypto.randomUUID()}-check-1`});
+  try{
+    await assert.rejects(cli(env,'release',holder.id,'--stale','--json'),error=>{
+      assert.deepEqual(JSON.parse((error as {stdout:string}).stdout),{id:holder.id,released:false});
+      return true;
+    });
+    const staleSince=Date.now()-1_000;
+    // A row from a previous release can have no renewal deadline.
+    using db=new DatabaseSync(table.path);
+    db.prepare('UPDATE leases SET acquiredAt=?,maxExpiresAt=NULL,renewBy=NULL WHERE id=?')
+      .run(new Date(staleSince-2*60*60_000).toISOString(),holder.id);
+    const listed=JSON.parse((await cli(env,'list','--json')).stdout);
+    assert.equal(listed.held[0]?.staleSince,new Date(staleSince).toISOString());
+    assert.match((await cli(env,'list')).stdout,new RegExp(`Stale.*PID ${holder.pid}.*${holder.id}`));
+    assert.deepEqual(JSON.parse((await cli(env,'release',holder.id,'--stale','--json')).stdout),{id:holder.id,released:true});
+    assert.equal(readLiveProcessIdentity(holder.pid),holder.identity);
+    const next=await table.acquire({kind:'suite',exclusive:true,waitMs:0});
+    table.release(next.id,next);
+    assert.equal(table.renew(holder.id,holder),false);
+  }finally{table.release(holder.id,holder);}
+});
+
+test('cmd /c call crucible.cmd binds a reservation to the invoking process',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-cmd-call-'));
+  const env={...process.env,PATH:directory,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared')};
+  const table=new MachineLeases(machineLeasePath(env));
+  mkdirSync(join(directory,'shim with spaces'));
+  for(const path of ['crucible.cmd','shim with spaces/crucible.cmd']){
+    writeFileSync(join(directory,path),`@echo off\r\n"${process.execPath}" --no-warnings "${sourceCli}" %*\r\n`);
+  }
+  const args='lease acquire --kind suite --exclusive --json';
+  for(const command of [`call crucible.cmd ${args}`,`CALL .\\crucible.cmd ${args}`,
+    `call ".\\shim with spaces\\crucible.cmd" ${args}`,`"call ".\\shim with spaces\\crucible.cmd" ${args}"`]){
+    const got=JSON.parse((await execute(process.env.ComSpec??'cmd.exe',['/d','/s','/c',command],
+      {cwd:directory,env,windowsHide:true,windowsVerbatimArguments:true,timeout:15_000})).stdout);
+    try{
+      assert.equal(got.pid,process.pid,command);
+      assert.equal(table.list().held[0]?.id,got.id);
+    }finally{table.release(got.id,got);}
+  }
+});
+
+test('PowerShell owns a reservation acquired and released through the crucible.cmd shim',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-shim-'));
+  const shim=join(directory,'crucible.cmd'),script=join(directory,'caller.ps1');
+  const receipt=join(directory,'receipt.json'),finish=join(directory,'finish');
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared'),
+    LEASE_FIXTURE_SHIM:shim,LEASE_FIXTURE_RECEIPT:receipt,LEASE_FIXTURE_FINISH:finish};
+  writeFileSync(shim,`@echo off\r\n"${process.execPath}" --no-warnings "${sourceCli}" %*\r\n`);
+  writeFileSync(script,`
+$ErrorActionPreference = 'Stop'
+$lease = & $env:LEASE_FIXTURE_SHIM lease acquire --kind suite --exclusive --json
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+[IO.File]::WriteAllText($env:LEASE_FIXTURE_RECEIPT, $lease)
+while (!(Test-Path -LiteralPath $env:LEASE_FIXTURE_FINISH)) { Start-Sleep -Milliseconds 20 }
+& $env:LEASE_FIXTURE_SHIM lease release ($lease | ConvertFrom-Json).id --json
+exit $LASTEXITCODE
+`);
+  const shell=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script],
+    {env,windowsHide:true,stdio:['ignore','ignore','inherit']});
+  const closed=once(shell,'close');
+  try{
+    await until(()=>existsSync(receipt)&&readFileSync(receipt,'utf8').endsWith('}'));
+    const lease=JSON.parse(readFileSync(receipt,'utf8'));
+    assert.equal(lease.pid,shell.pid);
+    const table=new MachineLeases(machineLeasePath(env));
+    assert.deepEqual(table.list().held,[lease]);
+    await assert.rejects(cli(env,'run','--kind','suite','--exclusive','--max-wait','0','--',process.execPath,'-e',''),/exclusive suite lease held/);
+    writeFileSync(finish,'');
+    assert.deepEqual(await closed,[0,null]);
+    assert.deepEqual(table.list().held,[]);
+  }finally{
+    writeFileSync(finish,'');
+    await closed;
+  }
+});
+
+test('a batch build owns its reservation after its launcher exits',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-batch-'));
+  const shim=join(directory,'crucible.cmd'),batch=join(directory,'build with spaces.cmd'),waiter=join(directory,'wait.mjs');
+  const script=join(directory,'launcher.ps1'),pidFile=join(directory,'pid');
+  const leave=join(directory,'leave'),finish=join(directory,'finish'),running=join(directory,'running');
+  const log=join(directory,'batch.log'),errors=join(directory,'batch-errors.log');
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared'),LEASE_FIXTURE_SHIM:shim,
+    LEASE_FIXTURE_BUILD:batch,LEASE_FIXTURE_PID:pidFile,LEASE_FIXTURE_LEAVE:leave,LEASE_FIXTURE_LOG:log,LEASE_FIXTURE_ERRORS:errors};
+  writeFileSync(shim,`@echo off\r\n"${process.execPath}" --no-warnings "${sourceCli}" %*\r\n`);
+  writeFileSync(waiter,`import {existsSync,writeFileSync} from 'node:fs';import {setTimeout as delay} from 'node:timers/promises';
+    writeFileSync(${JSON.stringify(running)},'');
+    const deadline=Date.now()+25_000;
+    while(!existsSync(process.argv[2])&&Date.now()<deadline)await delay(20);`);
+  writeFileSync(batch,[
+    '@echo off',
+    'call "%LEASE_FIXTURE_SHIM%" lease acquire --kind suite --exclusive --json',
+    'if errorlevel 1 exit /b 1',
+    `"${process.execPath}" "${waiter}" "${finish}"`,
+  ].join('\r\n')+'\r\n');
+  writeFileSync(script,`
+$ErrorActionPreference = 'Stop'
+$batchArguments = '/d /s /c ""' + $env:LEASE_FIXTURE_BUILD + '" crucible.cmd"'
+$batch = Start-Process -FilePath $env:ComSpec -ArgumentList $batchArguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $env:LEASE_FIXTURE_LOG -RedirectStandardError $env:LEASE_FIXTURE_ERRORS
+[IO.File]::WriteAllText($env:LEASE_FIXTURE_PID, [string]$batch.Id)
+$deadline = [DateTime]::UtcNow.AddSeconds(25)
+while (!(Test-Path -LiteralPath $env:LEASE_FIXTURE_LEAVE) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 20 }
+`);
+  const launcher=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script],
+    {env,windowsHide:true,stdio:['ignore','ignore','inherit']});
+  const closed=once(launcher,'close');
+  const table=new MachineLeases(machineLeasePath(env));
+  let batchPid:number|undefined,batchIdentity:string|undefined;
+  try{
+    await until(()=>existsSync(pidFile)&&/^\d+$/.test(readFileSync(pidFile,'utf8')));
+    batchPid=Number(readFileSync(pidFile,'utf8'));
+    batchIdentity=readLiveProcessIdentity(batchPid);
+    assert.ok(batchIdentity);
+    await until(()=>existsSync(running),12_000);
+    const [lease]=table.list().held;
+    assert.ok(lease);
+    writeFileSync(leave,'');
+    assert.deepEqual(await closed,[0,null]);
+    assert.equal(readLiveProcessIdentity(batchPid),batchIdentity,'the build is still running');
+    assert.deepEqual(table.list().held,[lease],'the reservation survives the launcher');
+    assert.equal(lease.pid,batchPid);
+    await assert.rejects(cli(env,'run','--kind','suite','--exclusive','--max-wait','0','--',process.execPath,'-e',''),/exclusive suite lease held/);
+  }finally{
+    writeFileSync(leave,'');
+    writeFileSync(finish,'');
+    await closed;
+    if(batchPid&&batchIdentity){
+      const pid=batchPid;
+      await until(()=>readLiveProcessIdentity(pid)!==batchIdentity);
+    }
+    if(existsSync(errors)&&readFileSync(errors,'utf8').trim())t.diagnostic(readFileSync(errors,'utf8'));
+  }
 });
 
 test('explicit CLI ownership accepts a caller descendant and rejects an inspectable process outside the callers tree',async()=>{
@@ -382,22 +646,26 @@ test('a stopped waiting CLI expires while its potential owner shell is still ali
   }finally{if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;table.release(held.id,held);}
 });
 
-test('a contained check waits at the process boundary and its live reservation blocks a suite', async () => {
+test('a contained check waits at the process boundary and blocks a suite past two hours with a current heartbeat', async t => {
   const directory=mkdtempSync(join(tmpdir(),'hf-lease-check-'));
-  const table=new MachineLeases();
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared')};
+  const table=new MachineLeases(machineLeasePath(env));
   const lease=await table.acquire({kind:'suite',exclusive:true,waitMs:0});
   const id=crypto.randomUUID(),manifest=join(directory,'invocation.json'),marker=join(directory,'ran'),finish=join(directory,'finish');
   writeFileSync(manifest,JSON.stringify({id,directory,cwd:directory,checkName:'fixture',executable:process.execPath,timeoutMs:0,
     args:['-e',`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(marker)},'started');
       const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(finish)}))clearInterval(timer);},20);`]}));
-  const worker=spawn(process.execPath,['src/invocation-worker.ts',manifest],{windowsHide:true,stdio:'ignore'});
+  const worker=spawn(process.execPath,['src/invocation-worker.ts',manifest],{env,windowsHide:true,stdio:'ignore'});
   const closed=once(worker,'close');
   try {
     await until(()=>table.list().waiting.some(row=>row.pid===worker.pid&&row.work==='local'));
     assert.equal(existsSync(marker),false);
     table.release(lease.id,lease);
     await until(()=>existsSync(marker));
-    await assert.rejects(table.acquire({kind:'suite',exclusive:true,waitMs:0}),/Timed out/);
+    const running=table.list().held.find(row=>row.pid===worker.pid&&row.work==='local');
+    assert.ok(running);
+    advanceLeaseClock(t,table,running.id,3);
+    await assert.rejects(table.acquire({kind:'suite',exclusive:true,waitMs:0}),/build lease held/);
     writeFileSync(finish,'');
     assert.deepEqual(await closed,[0,null]);
     assert.deepEqual(table.list(),{held:[],waiting:[],expired:[]});
@@ -405,6 +673,99 @@ test('a contained check waits at the process boundary and its live reservation b
     if(worker.exitCode===null&&worker.signalCode===null){if(inspectWorkerJob(id)>0)inspectWorkerJob(id,true);else worker.kill();}
     await closed;
     table.release(lease.id,lease);
+  }
+});
+
+test('a leased agent cannot enqueue a nested exclusive acquire or run',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-agent-'));
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared')};
+  const table=new MachineLeases(machineLeasePath(env));
+  const id=crypto.randomUUID(),manifest=join(directory,'invocation.json'),results=join(directory,'results.json'),finish=join(directory,'finish');
+  writeFileSync(manifest,JSON.stringify({id,directory,cwd:directory,agent:{role:'developer',name:'Fixture',task:'Lease test'},
+    executable:process.execPath,timeoutMs:0,args:['-e',`
+      const {spawnSync}=require('node:child_process'),fs=require('node:fs');
+      const results=['acquire','run'].map(command=>{
+        const args=[${JSON.stringify(sourceCli)},'lease',command,'--kind','suite','--exclusive','--max-wait','2'];
+        if(command==='run')args.push('--',process.execPath,'-e','');
+        const {status,stderr}=spawnSync(process.execPath,args,{encoding:'utf8',windowsHide:true,timeout:10_000});
+        return {status,stderr};
+      });
+      fs.writeFileSync(${JSON.stringify(results)},JSON.stringify(results));
+      const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(finish)}))clearInterval(timer);},20);`]}));
+  const worker=spawn(process.execPath,['src/invocation-worker.ts',manifest],{env,windowsHide:true,stdio:'ignore'});
+  const closed=once(worker,'close');
+  try{
+    await until(()=>existsSync(results)&&readFileSync(results,'utf8').endsWith(']'),15_000);
+    const attempts=JSON.parse(readFileSync(results,'utf8')) as {status:number;stderr:string}[];
+    assert.equal(table.list().held.find(row=>row.work==='agent')?.pid,worker.pid);
+    for(const result of attempts){
+      assert.equal(result.status,1);
+      assert.match(result.stderr,/exclusive machine lease.*inside.*lease/i);
+      assert.doesNotMatch(result.stderr,/Waiting for a machine lease|Timed out/);
+    }
+    assert.deepEqual(table.list().waiting,[]);
+    assert.equal(leaseAdmissionBlocker(table.load()),undefined);
+  }finally{
+    writeFileSync(finish,'');
+    if(worker.exitCode===null&&worker.signalCode===null&&!existsSync(results)){
+      if(inspectWorkerJob(id)>0)inspectWorkerJob(id,true);else worker.kill();
+    }
+    await closed;
+    const stderr=join(directory,'stderr.log');
+    if(existsSync(stderr)&&readFileSync(stderr,'utf8').trim())t.diagnostic(readFileSync(stderr,'utf8'));
+  }
+});
+
+test('a 1.4.0 agent lease refuses nested exclusive acquire and run before queuing',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-legacy-agent-'));
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared')};
+  const requester=`
+    const {spawnSync}=require('node:child_process');
+    const attempts=['acquire','run'].map(command=>{
+      const args=[${JSON.stringify(sourceCli)},'lease',command,'--kind','suite','--exclusive','--max-wait','1'];
+      if(command==='run')args.push('--',process.execPath,'-e','');
+      const {status,stderr}=spawnSync(process.execPath,args,{encoding:'utf8',windowsHide:true,timeout:8000});
+      return {status,stderr};
+    });
+    console.log(JSON.stringify(attempts));`;
+  const {stdout}=await execute(process.execPath,['--no-warnings','--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import {spawnSync} from 'node:child_process';
+    import {DatabaseSync} from 'node:sqlite';
+    import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    const table=new MachineLeases(),lease=await table.acquire({kind:'agent',work:'agent',waitMs:0});
+    try{
+      using db=new DatabaseSync(table.path,{readOnly:true});
+      assert.equal(db.prepare('SELECT processBound FROM leases WHERE id=?').get(lease.id).processBound,0);
+      const request=spawnSync(process.execPath,['-e',${JSON.stringify(requester)}],{stdio:'inherit',windowsHide:true,timeout:17_000});
+      process.exitCode=request.status??1;
+      assert.deepEqual(table.list().waiting,[]);
+    }finally{table.release(lease.id,lease);}
+  `],{env,windowsHide:true,timeout:20_000});
+  for(const {status,stderr} of JSON.parse(stdout) as {status:number;stderr:string}[]){
+    assert.equal(status,1);
+    assert.match(stderr,/exclusive machine lease.*inside.*lease/i);
+    assert.doesNotMatch(stderr,/Waiting for a machine lease|Timed out/);
+  }
+});
+
+test('unverified ancestry for a legacy worker lease refuses an exclusive request before queuing',async t=>{
+  const table=new MachineLeases(join(mkdtempSync(join(tmpdir(),'hf-lease-unverified-')),'shared','leases.sqlite'));
+  const agent=await table.acquire({kind:'agent',work:'agent',waitMs:0});
+  const run=childProcess.execFileSync;
+  const seam=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    if(args[0]==='lease-ancestry')throw Error('Fixture ancestry probe unavailable');
+    return run(command,args,options);
+  });
+  syncBuiltinESMExports();
+  try{
+    await assert.rejects(table.acquire({kind:'suite',exclusive:true,waitMs:1000}),
+      /could not verify ancestry for the held legacy agent lease.*Retry after that lease ends/i);
+    assert.deepEqual(table.list().waiting,[]);
+  }finally{
+    seam.mock.restore();
+    syncBuiltinESMExports();
+    table.release(agent.id,agent);
   }
 });
 
@@ -459,7 +820,7 @@ for(const [kind,nested] of [['browser',false],['browser',true],['suite',true]] a
       import {withTestLease} from ${JSON.stringify(new URL('./test-lease.ts',import.meta.url).href)};
       process.exitCode=await withTestLease(${JSON.stringify(kind)},async lease=>{
         const child=spawn(process.execPath,['test/run-tests.ts',process.argv[2]],{
-          env:{...process.env,HERDR_FACTORY_TEST_SUITE_LEASE:lease},stdio:'inherit',windowsHide:true});
+          env:{...process.env,HERDR_FACTORY_TEST_SUITE_LEASE:lease.id},stdio:'inherit',windowsHide:true});
         return (await once(child,'close'))[0]??1;
       });`);
   }
@@ -483,4 +844,115 @@ for(const enabled of [false,true])test(`a fast suite leaves the account default 
   assert.equal(existsSync(env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY!),enabled);
   assert.equal(existsSync(join(directory,'Crucible-Leases')),false);
   assert.equal(existsSync(env.ProgramData!),false);
+});
+
+test('plain fast suites with leases enabled serialize and preserve their reports',async t=>{
+  const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const env:NodeJS.ProcessEnv={...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'false',
+    LOCALAPPDATA:join(directory,'account'),ProgramData:join(directory,'ProgramData')};
+  delete env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;
+  const fixture=join(directory,'test'),driver=join(directory,'suite.mjs');
+  mkdirSync(fixture);
+  for(const name of ['first','second'])writeFileSync(join(fixture,`${name}.test.ts`),'');
+  writeFileSync(join(fixture,'run-tests.ts'),`
+    import {existsSync,writeFileSync} from 'node:fs';import {setTimeout as delay} from 'node:timers/promises';
+    const gate=process.env.FIXTURE_GATE;
+    writeFileSync(gate+'.ready','');
+    const deadline=Date.now()+15_000;
+    while(!existsSync(gate+'.release')){
+      if(Date.now()>deadline)throw Error('Report fixture was not released');
+      await delay(20);
+    }
+    console.log('ok 1 - '+process.argv.at(-1));
+  `);
+  writeFileSync(driver,`
+    import {withTestLease} from ${JSON.stringify(new URL('./test-lease.ts',import.meta.url).href)};
+    import {runFullSuite} from ${JSON.stringify(new URL('./full-suite.ts',import.meta.url).href)};
+    process.exitCode=await withTestLease('suite',suiteLease=>runFullSuite(process.cwd(),{fast:true,suiteLease}));
+  `);
+  const reports=join(directory,'herdr-factory-tests','reports'),latest=join(reports,'fast-suite-latest.json');
+  const latestDirectory=()=>existsSync(latest)?(JSON.parse(readFileSync(latest,'utf8')) as {directory:string}).directory:undefined;
+  const start=(file:string)=>{
+    const gate=join(directory,file);
+    const run=execute(process.execPath,[driver],{cwd:directory,
+      env:{...env,HERDR_FACTORY_TEST_FILES:`^test/${file}\\.test\\.ts$`,FIXTURE_GATE:gate},windowsHide:true,timeout:30_000});
+    let stderr='';
+    run.child.stderr!.on('data',data=>{stderr+=data;});
+    void run.catch(()=>{});
+    return {run,ready:()=>existsSync(gate+'.ready'),waiting:()=>/Waiting for a machine lease \(suite\)/.test(stderr),
+      release:()=>writeFileSync(gate+'.release','')};
+  };
+  const first=start('first');
+  let second:ReturnType<typeof start>|undefined;
+  try{
+    await until(first.ready);
+    assert.equal(latestDirectory(),undefined,'a running suite has not published a report');
+    second=start('second');
+    await until(()=>second!.waiting()||second!.ready());
+    const serialized=second.waiting()&&!second.ready();
+    first.release();
+    assert.match((await first.run).stdout,/ok\s+test\/first\.test\.ts/);
+    const firstReport=latestDirectory();
+    await until(second.ready);
+    const whileSecondRuns=latestDirectory();
+    second.release();
+    assert.match((await second.run).stdout,/ok\s+test\/second\.test\.ts/);
+    const secondReport=latestDirectory();
+    await t.test('both plain suites share one lease table outside the Factory store',()=>{
+      assert.ok(serialized,'the second suite waits for the first suite lease');
+      assert.equal(existsSync(join(env.LOCALAPPDATA!,'Temp','Crucible-Test-Leases','machine-leases.sqlite')),true);
+      assert.equal(existsSync(join(env.LOCALAPPDATA!,'Crucible-Leases')),false);
+    });
+    await t.test('the latest pointer changes only when each suite has finished its report',()=>{
+      assert.ok(firstReport);
+      assert.equal(whileSecondRuns,firstReport);
+      assert.ok(secondReport);
+      assert.notEqual(firstReport,secondReport);
+      assert.deepEqual(readdirSync(join(reports,firstReport)).filter(file=>file.startsWith('test_')),['test_first.test.ts.log']);
+      assert.deepEqual(readdirSync(join(reports,secondReport)).filter(file=>file.startsWith('test_')),['test_second.test.ts.log']);
+    });
+  }finally{
+    first.release();
+    second?.release();
+    await Promise.allSettled([first.run,second?.run]);
+  }
+});
+
+test('a suite file has its full timeout after a contended inheritance check',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-inheritance-')),fixtureDir=join(directory,'test');
+  mkdirSync(fixtureDir);
+  writeFileSync(join(fixtureDir,'dashboard-browser-fixture.test.ts'),`import {test} from 'node:test';test('admitted',()=>{});`);
+  writeFileSync(join(fixtureDir,'run-tests.ts'),`
+    import {writeFileSync} from 'node:fs';
+    const report=console.error;
+    console.error=(message,...args)=>{
+      if(String(message).includes('machine lease table is busy'))writeFileSync('contended','');
+      report(message,...args);
+    };
+    await import(${JSON.stringify(new URL('./run-tests.ts',import.meta.url).href)});`);
+  const driver=join(directory,'suite.mjs'),fileBudget=3_000;
+  writeFileSync(driver,`
+    import {existsSync} from 'node:fs';import {DatabaseSync} from 'node:sqlite';
+    import {setTimeout as delay} from 'node:timers/promises';
+    import {machineLeasePath} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    import {withTestLease} from ${JSON.stringify(new URL('./test-lease.ts',import.meta.url).href)};
+    import {runFullSuite} from ${JSON.stringify(new URL('./full-suite.ts',import.meta.url).href)};
+    process.exitCode=await withTestLease('suite',async suiteLease=>{
+      const db=new DatabaseSync(machineLeasePath());
+      db.exec('BEGIN EXCLUSIVE');
+      const suite=runFullSuite(process.cwd(),{fast:true,suiteLease});
+      try{
+        const deadline=Date.now()+10_000;
+        while(!existsSync('contended')&&Date.now()<deadline)await delay(20);
+        if(!existsSync('contended'))throw Error('The child never reported SQLite contention');
+        await delay(${fileBudget+150});
+      }finally{db.exec('ROLLBACK');db.close();}
+      return await suite;
+    });`);
+  const env={...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,
+    CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared'),HERDR_FACTORY_TEST_FILE_TIMEOUT_MS:String(fileBudget)};
+  const {stdout}=await execute(process.execPath,[driver],{cwd:directory,env,windowsHide:true,timeout:25_000})
+    .catch(error=>reportHarnessFailure(t,error));
+  assert.match(stdout,/ok\s+test\/dashboard-browser-fixture\.test\.ts/);
 });

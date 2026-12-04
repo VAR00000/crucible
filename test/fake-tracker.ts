@@ -27,6 +27,7 @@ function retainCreated(item){
 }
 if(tool==='gh'){
   const action=args[1];
+  if(action==='close'&&args[2]===process.env.FAKE_TRACKER_REJECT_CLOSE){process.stderr.write('HTTP 422: close rejected');process.exit(1);}
   const bodyFile=process.env.FAKE_TRACKER_LOG+'.body';
   if(action==='create')writeFileSync(bodyFile,stdin);
   if(action==='edit')writeFileSync(bodyFile,stdin);

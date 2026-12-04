@@ -4,7 +4,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { Client } from '@temporalio/client';
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker';
@@ -12,11 +11,10 @@ import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import { CHECK_FIXTURE_PREREQUISITE } from '../../src/temporal-evidence-signatures.ts';
 import { readInvocationInput, retainInvocationInput } from '../../src/invocation-input.ts';
 import { suffixedArtifactDirectory } from '../../src/temporal-planning-artifact.ts';
-import { service } from './service.mjs';
-import { acquireDispatchSlot, releaseDispatchSlot } from '../../src/temporal/activities.mjs';
+import { acquireFixtureDispatchSlot, factoryWorkflows, service } from './service.mjs';
+import { releaseDispatchSlot } from '../../src/temporal/activities.mjs';
 
 Runtime.install({ logger: new DefaultLogger('ERROR') });
-const workflowsPath = fileURLToPath(new URL('../../src/temporal/workflows.ts', import.meta.url));
 
 test('overflowed artifact siblings retain input binding and distinct deterministic names', () => {
   const root = mkdtempSync(join(tmpdir(), 'hf-retained-path-'));
@@ -47,7 +45,7 @@ for (const fixtureRetry of [false, true]) test(
     const check = retainInvocationInput({ ...owner, id: randomUUID(), directory: join(root, 'c'.repeat(250)),
       stdin: 'Retained required-check input', ...(fixtureRetry ? { checkAdmission: {} } : {}) });
     const attempts = [];
-    const server = await service(root);
+    const server = await service(root, { persistent: false });
     let connection;
     t.after(async () => {
       try { await connection?.close(); }
@@ -55,8 +53,9 @@ for (const fixtureRetry of [false, true]) test(
     }, { timeout: 30_000 });
     connection = await NativeConnection.connect({ address: server.address });
     const client = new Client({ connection: server.connection });
-    const worker = await createFactoryWorker({ connection, taskQueue: queue, workflowsPath, activities: {
-      acquireDispatchSlot, releaseDispatchSlot,
+    const workflows = await factoryWorkflows();
+    const worker = await createFactoryWorker({ connection, taskQueue: queue, ...workflows, activities: {
+      acquireDispatchSlot: acquireFixtureDispatchSlot, releaseDispatchSlot,
       async executeInvocation(spec) {
         attempts.push(spec);
         if (spec.stdinArtifact) assert.equal(readInvocationInput(spec), 'Retained required-check input');
@@ -76,12 +75,10 @@ for (const fixtureRetry of [false, true]) test(
         findings: [], evidence: ['Reviewed the retained candidate'], directory: spec.directory }),
       deliverCandidate: async () => ({ status: 'delivered', commit: candidate, base }),
     } });
-    await worker.runUntil(async () => {
-      const deadline = Date.now() + 30_000;
-      const workflow = await server.connection.withDeadline(deadline, () =>
-        client.workflow.start('invocationProof', { workflowId: queue, taskQueue: queue,
-          args: [owner, [], { invocation: verifier, base, checks: [check], deliver: true }] }));
-      const result = await server.connection.withDeadline(deadline, () => workflow.result());
+    await worker.runUntil(() => server.connection.withAbortSignal(t.signal, async () => {
+      const workflow = await client.workflow.start('invocationProof', { workflowId: queue, taskQueue: queue,
+        args: [owner, [], { invocation: verifier, base, checks: [check], deliver: true }] });
+      const result = await workflow.result();
       assert.equal(result.delivery?.status, 'delivered', JSON.stringify(result));
       assert.equal(result.checks[0].invocation, check.id);
       assert.equal(result.integrationChecks[0].invocation, check.id + '-integration');
@@ -95,9 +92,9 @@ for (const fixtureRetry of [false, true]) test(
         assert.equal(dirname(result.checks[0].directory), dirname(check.directory));
       } else assert.equal(result.checks[0].directory, check.directory);
       assert.ok(attempts.every(spec => basename(spec.directory).length <= 255));
-      const history = await server.connection.withDeadline(deadline, () => workflow.fetchHistory());
-      await Worker.runReplayHistory({ workflowsPath }, history, queue);
+      const history = await workflow.fetchHistory();
+      await Worker.runReplayHistory(workflows, history, queue);
       t.diagnostic('Long original component retained; derived checks complete with distinct bound artifacts');
-    });
+    }));
   },
 );

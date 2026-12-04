@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 export const RUNNER_PROTOCOL=81;
-export const TEMPORAL_WORKER_PROTOCOL=104;
+export const TEMPORAL_WORKER_PROTOCOL=105;
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'node:path';
 import type { Workspace } from './git.ts';
@@ -26,6 +26,7 @@ import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts
 import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import {activeRelease} from './release.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
+import type {CiBranchCleanup} from './ci-check.ts';
 
 export interface Brief {
   effect?:'change'|'result';
@@ -139,6 +140,7 @@ export interface Intake {
   temporalAdmission?: TemporalAdmission;
   temporalGoalManifest?: {revision:number;path:string;sha256:string;routeAttempt:string};
   temporalProject?: Project;
+  planningArchitectureRules?: import('./architecture.ts').ArchitectureRuleSnapshot;
   projectConfigFile?: string;
   temporalForeground?: string;
   /** The owner discarded this draft or dismissed this finished goal. */
@@ -331,6 +333,7 @@ export class FactoryStore {
       CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tickets (intake TEXT NOT NULL, outcome TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (intake, outcome));
       CREATE TABLE IF NOT EXISTS ticket_backfill_comments (identity TEXT PRIMARY KEY NOT NULL);
+      CREATE TABLE IF NOT EXISTS ci_branch_cleanup (identity TEXT PRIMARY KEY NOT NULL, repo TEXT NOT NULL, document TEXT NOT NULL);
       INSERT OR IGNORE INTO selection VALUES (1, '{"revision":0}');
       CREATE TABLE IF NOT EXISTS events (
         sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -485,7 +488,8 @@ export class FactoryStore {
   }
 
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
-    project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom'];
+    project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
+    planningArchitectureRules?: Intake['planningArchitectureRules'];
     continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> }): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
@@ -499,6 +503,8 @@ export class FactoryStore {
     const intake: Intake = { id: randomUUID(), project, revision: 0, messages: [{ role: 'user', content: message }],
       notes: '', pending: !temporal?.brief, ready: !!temporal?.brief,
       ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
+      ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
+      ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
       ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
@@ -525,7 +531,7 @@ export class FactoryStore {
         continuation:{continuedDependantsOf:source,plan,notes,sources},
       });
       for(const binding of tickets){
-        const {settlement:_settlement,answerableNotice:_notice,...ticket}=binding;
+        const {settlement:_settlement,answerableNotice:_notice,ciEvidence:_ci,...ticket}=binding;
         this.claimTicket({...ticket,intake:intake.id});
       }
       this.database.exec('COMMIT');
@@ -786,10 +792,62 @@ export class FactoryStore {
       AND json_extract(document,'$.answerableNotice') IS NOT ?`).run(notice,intake,outcome,notice).changes===1;
   }
 
+  recordTicketCi(intake:string,outcome:string,identity:string,evidence:NonNullable<import('./tickets.ts').TicketBinding['ciEvidence']>[string]):boolean{
+    if(!/^[a-f0-9-]{36}$/.test(identity))throw Error('Invalid CI evidence identity');
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.ciEvidence',
+      json_set(coalesce(json_extract(document,'$.ciEvidence'),'{}'),?,json(?)))
+      WHERE intake=? AND outcome=? AND json_extract(document,?) IS NULL`).run('$.'+identity,JSON.stringify(evidence),
+      intake,outcome,'$.ciEvidence.'+identity).changes===1;
+  }
+
+  markTicketCiCommented(intake:string,outcome:string,identity:string):void{
+    if(!/^[a-f0-9-]{36}$/.test(identity))throw Error('Invalid CI evidence identity');
+    const path='$.ciEvidence.'+identity;
+    this.database.prepare(`UPDATE tickets SET document=json_set(document,?,json('true'))
+      WHERE intake=? AND outcome=? AND json_type(document,?)='object'`)
+      .run(path+'.commented',intake,outcome,path);
+  }
+
+  rememberCiBranch(cleanup:CiBranchCleanup):void{
+    const {identity,repo}=cleanup.request;
+    this.database.prepare('INSERT OR IGNORE INTO ci_branch_cleanup VALUES (?,?,?)').run(identity,repo,JSON.stringify(cleanup));
+  }
+
+  pendingCiBranches(repo?:string):CiBranchCleanup[]{
+    try{
+      return this.database.prepare('SELECT document FROM ci_branch_cleanup WHERE (? IS NULL OR repo=?) ORDER BY rowid')
+        .all(repo??null,repo??null).map(row=>JSON.parse(String(row.document)) as CiBranchCleanup);
+    }catch(error){if(/no such table/.test(String(error)))return [];throw error;}
+  }
+
+  forgetCiBranch(identity:string):void{
+    this.database.prepare('DELETE FROM ci_branch_cleanup WHERE identity=?').run(identity);
+  }
+
   /** Give a failed post back to the next caller without clearing a newer claim. */
   releaseTicketNotice(intake:string,outcome:string,notice:string):void{
     this.database.prepare(`UPDATE tickets SET document=json_remove(document,'$.answerableNotice')
       WHERE intake=? AND outcome=? AND json_extract(document,'$.answerableNotice')=?`).run(intake,outcome,notice);
+  }
+
+  /** Publish the latest observations without overwriting notices or a concurrent settlement. */
+  recordTicketNeedChecks(intake:string,outcome:string,checks:import('./ticket-need.ts').TicketNeedCheck[]):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.needChecks',json(?))
+      WHERE intake=? AND outcome=? AND (json_extract(document,'$.settlement') IS NULL OR
+        (json_extract(document,'$.settlement.closeRetry') IS NOT NULL AND json_extract(document,'$.settlement.pending') IS NULL))`)
+      .run(JSON.stringify(checks),intake,outcome).changes===1;
+  }
+
+  claimTicketSettlement(intake:string,outcome:string,settlement:import('./tickets.ts').TicketSettlement,previous?:import('./tickets.ts').TicketSettlement):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.settlement',json(?))
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement') IS json(?)`)
+      .run(JSON.stringify({...settlement,pending:true}),intake,outcome,previous?JSON.stringify(previous):null).changes===1;
+  }
+
+  finishTicketSettlement(intake:string,outcome:string,at:string,settlement?:import('./tickets.ts').TicketSettlement):void{
+    this.database.prepare(`UPDATE tickets SET document=${settlement?"json_set(document,'$.settlement',json(?))":"json_remove(document,'$.settlement')"}
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement.pending')=1 AND json_extract(document,'$.settlement.at')=?`)
+      .run(...(settlement?[JSON.stringify(settlement)]:[]),intake,outcome,at);
   }
 
   /** Record an external comment attempt before sending it. A timeout can leave the comment posted. */
@@ -805,8 +863,12 @@ export class FactoryStore {
 
   /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */
   saveTicket(binding: import('./tickets.ts').TicketBinding, { unsettled = false } = {}): boolean {
-    return Number(this.database.prepare(`UPDATE tickets SET document = ? WHERE intake = ? AND outcome = ?${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
-      .run(JSON.stringify(binding), binding.intake, binding.outcome).changes) === 1;
+    const document=JSON.stringify(binding);
+    // An asynchronous settlement can hold a snapshot from before the CI comment posted.
+    return Number(this.database.prepare(`UPDATE tickets SET document=CASE WHEN json_type(document,'$.ciEvidence')='object'
+      THEN json_set(json(?),'$.ciEvidence',json_extract(document,'$.ciEvidence')) ELSE ? END
+      WHERE intake = ? AND outcome = ?${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
+      .run(document,document,binding.intake,binding.outcome).changes) === 1;
   }
 
   intake(id: string): Intake {

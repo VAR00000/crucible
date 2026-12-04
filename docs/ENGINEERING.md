@@ -66,27 +66,46 @@ Each file reports its workflow type, event count and replay result. Any failure 
 
 ## Continuous integration
 
-GitHub Actions runs on public pull requests and pushes to `main` and `canary`. On Windows with Node 24, it runs the public scan, both type checks, the fast suite, six full-suite shards, setup and upgrade checks. The shards use the checksum-verified Temporal CLI 1.10.0. The aggregate `ci` check passes only when every required job succeeds. Failed tests produce uploaded reports.
+GitHub Actions runs on public pull requests and pushes to `main`, `canary` and `next`. On Windows with Node 24, it runs the public scan, both type checks, 16 full-suite shards, setup and upgrade checks. The full suite includes every fast test and uses the checksum-verified Temporal CLI 1.10.0. Manual dispatch also runs the fast suite with one to five repetitions. The aggregate `ci` check requires check, suite, install and upgrade to succeed. Failed tests and upgrades upload their logs.
+
+The last six-shard run took about 18 minutes. The fast job took 1,111 seconds, the shards took 236 to 543 seconds, and upgrade took 700 seconds. The new targets are about five minutes overall, four minutes for the slowest shard and three minutes for upgrade. Confirm them from hosted job and run durations after the change.
+
+`test/ci-test-durations.json` records per-file seconds from hosted CI. The publisher and goal-history tests were split after a 485-second shard, so their weights divide the observed totals until the next run measures the new files. The harness assigns files timed at 180 seconds or longer their own shard while slots are available. When a green run finishes, download its `suite-timings-*` artifacts into one directory and refresh the table. The script requires exactly one timing for each full-suite file.
+
+```powershell
+gh run download <run-id> --repo VAR00000/crucible --pattern 'suite-timings-*' --dir <report-directory>
+node scripts/refresh-ci-test-durations.mjs <report-directory>
+```
 
 Configure the public `main` and `canary` rulesets to require the GitHub Actions check named `ci`. Keep the owner's approval required on `main`. Require passing public CI before promotion and local verification before activation.
 
-The `upgrade` job runs the latest stable tag's installer with temporary state, temporary command links and the same agent configuration as the install job. It reports skipped live Herdr, Temporal and signed-in agent probes and uses fixture readiness for setup. It tags the exact CI commit in a runner-local Git repository, then runs the installed updater and checks `version` and `doctor` at each stage. The job also tests naming a canary tag from 1.2.x. It returns to the latest stable release when the database fingerprints and backup records permit it. The job logs the reason when a step must be skipped.
+The `upgrade` job installs the latest stable tag with temporary state and command links. The stable setup reuses its bootstrap dependency install, and both transitions use the runner npm cache and run their own build. Setup uses fixture readiness for Herdr, Temporal and signed-in agents. The real dashboard is started and checked for listener readiness by setup and activation. The installed updater switches to a runner-local canary tag at the exact CI commit and back to the public stable tag, approving a verified SQLite backup restore if needed. The job checks `version` and `doctor` at each stage and compares the final database fingerprints with those from the initial installation. Its log includes timings for npm, setup, dashboard readiness and both activations.
 
 ## Publishing releases
 
 Publish snapshots from private `main` to a separate public repository. Keep private terms in `CRUCIBLE_PUBLIC_DENYLIST` or `~/.crucible/public-denylist.txt`. Both channels apply `.publish-exclude` and scan their trees, history fixtures and release notes. Keep reports from canary machines redacted when filing public issues.
 
-1. Select the authorized revision from private `main` and apply the channel gates below. Use a clean clone of the public repository named in `package.json` with a local Git name and email. Switch the clone to current `canary` for a canary or current `main` for stable. Start the first canary on current public `main` and pass `--first-publication` to start a branch's `PUBLISHED` history.
+Use a clean clone of the public repository named in `package.json` with a local Git name and email. Every stable and canary release includes the version's `CHANGELOG.md` section under `## Changelog`.
+
+### Pull request publication
+
+Use this flow for stable and for canaries whose revision has not been staged.
+
+1. Select the authorized revision from private `main` and apply the channel gates below. Switch the public clone to current `canary` for a canary or current `main` for stable. Start the first canary on current public `main` and pass `--first-publication` to start a branch's `PUBLISHED` history.
 2. Run `npm run publish-public -- <revision> --public <clone> --channel <stable-or-canary> --dry-run` from the working repository. Review the export, then run the same command without `--dry-run` to open the public pull request. `PUBLISHED` records the source revision and the assigned UTC date.
 3. Wait for the PR's `ci` check, obtain the owner's approval on `main`, and squash-merge the PR. Then wait for the `CI` push run on the merged commit on `canary` or `main` to succeed.
 4. Run the publication command for the same revision and channel with `--tag` to create the tag and release. `--tag --json` reports the public commit, tag and CI run. A missing or non-green push run blocks tagging. The publisher identifies the commit and any matching run so you can resolve it and retry `--tag`.
 
 `--merge` can submit the merge once the PR gates pass. If the push run still needs to finish, resume with `--tag` once it succeeds.
-Every stable and canary GitHub release requires the version's `CHANGELOG.md` section from the merged commit and includes it under `## Changelog` in the release notes.
 
 ### Daily canary
 
-On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state. Publish to public `canary`. The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the release is a prerelease excluded from Latest. Run canary on development machines and retain observations required for promotion.
+On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state.
+
+1. Right after activating an authorized candidate, preview the export with `npm run publish-public -- <revision> --public <clone> --stage --dry-run`. Review it for private information, then rerun without `--dry-run` to push to public `next` and print the public commit. Add `--first-publication` if the base has no `PUBLISHED` history. Staging records the source revision and staging date in `PUBLISHED`. Staging the same revision again returns the existing commit.
+2. When hosted CI is green for that public commit and the real test delivery has passed, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI for that commit, fast-forwards `canary`, and creates the prerelease using that same commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
+
+The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the release is excluded from Latest. Run canary on development machines and retain observations required for promotion.
 
 After today's canary is tagged on origin, add `--urgent-canary "<one-line reason>"` with `--channel canary` to publish an urgent fix in tomorrow's UTC slot. This takes tomorrow's ordinary slot. Repeat the flag when running `--tag` that day so the reason appears in the release notes. If CI passes after midnight UTC, use `--tag --message "Urgent canary, published a day early: <reason>"` to use the recorded date and include the reason.
 

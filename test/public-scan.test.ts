@@ -59,6 +59,19 @@ test('reports generic hits in tracked text, binary and file names', t => {
   assert.match(result.stdout, /private deny-list was not found/i);
 });
 
+test('reports a blank deny-list and still runs generic rules for local scans', t => {
+  const f = fixture(t);
+  writeFileSync(f.denylist, ' \r\n\t\n');
+  f.write('public.txt', 'Public notes\n');
+  const clean = f.scan();
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /private deny-list is empty.*generic rules only/i);
+  f.write('private.txt', 'someone@'+'example.biz');
+  const hit = f.scan();
+  assert.equal(hit.status, 1, hit.stderr);
+  assert.match(hit.stderr, /private\.txt:1: email/);
+});
+
 test('applies a case-insensitive external deny-list and path-specific exceptions', t => {
   const f = fixture(t);
   const phrase = 'mock-internal-label';

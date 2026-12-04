@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { classRepairInstruction, emptyLedger, ledgerNotes, ledgerText, recordRejection, recordRulings, replanReason } from '../src/findings-ledger.ts';
+import { classRepairInstruction, emptyLedger, ledgerNotes, ledgerText, recordRejection, recordRulings, replanReason, upsertDecision } from '../src/findings-ledger.ts';
 import { sourceVerdict } from '../src/source-verdict.ts';
 import { type LedgerView } from '../src/findings-ledger.ts';
 // @ts-expect-error The activities are plain JavaScript.
@@ -43,6 +43,35 @@ test('recurrence counts across reruns of the same ticket', () => {
     return recorded.view.recurring?.count;
   });
   assert.deepEqual(counts, [1, 2, 3]);
+});
+
+test('a narrowing from an earlier run does not settle a finding class on the new brief', () => {
+  const cls = 'routing: publication destination';
+  const reject = {run:'old',round:1,briefRevision:1,candidate:'a',findings:['Publication routes to the wrong destination'],
+    notes:[{finding:1,class:cls,readingPoint:'publish'}]};
+  const first = recordRejection(emptyLedger(),reject,3).ledger;
+  const decision = {id:'D-old',kind:'narrow',status:'active',by:'owner',at:'2026-12-01T10:00:00Z',title:'Capture only',
+    text:'Publication is deferred.',approvedFor:{run:'old',briefRevision:1}} as const;
+  const narrowed = upsertDecision(recordRulings(first,[decision.text],2,'old',{settles:cls,decision:decision.id}),decision);
+  const rerun = recordRejection(narrowed,{...reject,run:'new',candidate:'b'},3,'new');
+  assert.equal(rerun.view.triage?.kind,'recurring');
+  assert.equal(rerun.view.rulings,false);
+  assert.doesNotMatch(rerun.view.text,/Publication is deferred/);
+  assert.ok(rerun.ledger.decisions?.includes(decision));
+});
+
+test('narrowing counts distinct acceptance-bound review rounds and retains only open findings',()=>{
+  const criterion='Publish each captured release';
+  const reject=(round:number,cls:string,acceptance=criterion)=>({run:'ticket',round,briefRevision:1,candidate:String(round),
+    acceptance:[criterion],findings:['Publication defect '+round],notes:[{finding:1,class:cls,readingPoint:'path_'+round,acceptance}]});
+  const first=recordRejection(emptyLedger(),reject(1,'state: retry'),3);
+  const second=recordRejection(first.ledger,reject(2,'routing: destination'),3);
+  assert.deepEqual(second.view.narrowing,{rounds:2,findings:[{id:'F2',summary:'Publication defect 2',acceptance:criterion}]});
+  assert.deepEqual(recordRejection(second.ledger,reject(2,'routing: destination'),3).view.narrowing,second.view.narrowing);
+  assert.equal(recordRejection(first.ledger,reject(2,'state: retry'),3).view.narrowing,undefined,'a new example of one mechanism is insufficient');
+  const outside=recordRejection(second.ledger,reject(3,'format: filename','An uncaptured preference'),3);
+  assert.equal(outside.view.narrowing,undefined);
+  assert.equal(recordRejection(outside.ledger,reject(4,'state: reset'),3).view.narrowing?.rounds,1);
 });
 
 test('historical evidence as the sole blocker, owner rulings, and a bounded view that keeps every ruling', () => {

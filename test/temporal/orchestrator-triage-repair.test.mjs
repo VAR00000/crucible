@@ -33,10 +33,8 @@ test('orchestrator triage: Override revokes the decision by id, restores the bri
 });
 
 test('orchestrator triage: the first rejection after a rule returns its history for a scope decision',{skip:herdrCoreSkip,timeout:300_000},async t=>{
-  const scopeAnswer={decision:'ask-owner',question:'Which date formats should we support?',suggestions:[
-    {label:'Keep the current formats',consequence:'The supported formats stay the same.',recommended:true,why:'It keeps the limits explicit.',amendment:'Owner: keep the existing date formats.'},
-    {label:'Separate the other dates',consequence:'Review the other formats separately.',amendment:'Owner: separate the other date formats.'}]};
-  const {result,triages,seen,verifier}=await triageScenario(t,{passWhen:'Owner: keep the existing date formats',contradict:true,
+  const scopeAnswer={decision:'ask-owner',question:'Which date formats should we support?',why:'The supported date formats remain ambiguous.'};
+  const {result,triages,seen,verifier}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',contradict:true,
     decision:context=>context.afterRuling?scopeAnswer:ruling,drive:answerOnce(suggestions=>suggestions.find(item=>item.recommended))});
   assert.ok(verifier.some(input=>/Settled by Orchestrator/.test(input)),'the Verifier reviewed under the ruling');
   assert.equal(triages.length,2);

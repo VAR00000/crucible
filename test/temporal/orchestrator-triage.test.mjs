@@ -68,7 +68,7 @@ test('the owner can replace a superagent answer while the workflow records its r
   assert.equal(result.reports.decided.find(decision=>decision.title===ruling.title)?.status,'revoked');
 });
 
-const split={decision:'split',title:'Keep the capture separate',acceptance:[acceptance[0]],
+const split={decision:'split',title:'Keep the capture separate',acceptance,
   remainder:{outcome:'Document availability',acceptance:[acceptance[1]]},separable:'The documentation can be delivered separately.'};
 
 test('off triage recommends the split without binding a remainder',{skip: herdrCoreSkip, timeout:120_000},async t=>{

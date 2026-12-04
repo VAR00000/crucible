@@ -64,6 +64,15 @@ if(mode==='authority'){
     {...dropped,HF_DASHBOARD_PREVIEW:'1'});
   assert.equal(preview.status,1);
   assert.match(preview.stderr,/Use --as.*ask the owner/i);
+  for(const [command,...args] of [
+    ['superagent','permissions',name,'--grant','start','--project','sample'],
+    ['submit',join(state,'crucible.json'),join(state,'brief.json')],
+    ['intake',join(state,'crucible.json'),join(state,'request.txt')],
+  ]){
+    const denied=call(command+' without credentials',[command,...args,'--state',state],dropped);
+    assert.equal(denied.status,1,denied.stdout||denied.stderr);
+    assert.match(denied.stderr,/Use --as.*ask the owner/i);
+  }
   log({kind:'authority',refused:refused.status,refusal:redact(refused.stderr),retried:retry.status,retryError:redact(retry.stderr)});
 }
 if(mode==='fail'||mode==='session'&&resumed&&readFileSync(join(state,'resume.txt'),'utf8')==='fail'){
@@ -161,6 +170,10 @@ function fixture(t:TestContext){
     '  fence(); writeFileSync('+JSON.stringify(receipt)+',JSON.stringify({goal,outcome,hold,key,decision,actor}),{flag:"wx"});\n}'+
     'export async function requestTemporalControl(_store, goal) { return {goal,cancelled:true}; }';
   writeFileSync(preload,aclTraceSource+'import {registerHooks} from "node:module";\nregisterHooks({resolve(specifier,context,next){\n'+
+    '  if(specifier==="./temporal-delegation.ts"&&context.parentURL.endsWith("/src/cli.ts"))\n'+
+    '    return {url:'+JSON.stringify('data:text/javascript,'+encodeURIComponent(`
+      export function processTemporalConsoleTurn(){throw Error('Unexpected planning dispatch');}
+      export function delegateSelectedTemporalIntake(){throw Error('Unexpected goal dispatch');}`))+',shortCircuit:true};\n'+
     '  if(specifier==="./temporal-assignment-status.ts"&&/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL))\n'+
     '    return {url:'+JSON.stringify('data:text/javascript,'+encodeURIComponent(workflow))+',shortCircuit:true};\n'+
     '  return next(specifier,context);\n}});');
@@ -251,6 +264,15 @@ for(const access of ['readable','unreadable','wrong identity'] as const)test(
   f.install('lookout','authority');
   const event=f.hold(),goal=f.queue.superagents.event(event).event.goal!;
   writeFileSync(join(f.state,'goal.txt'),goal);
+  const config=join(f.state,'crucible.json'),brief=join(f.state,'brief.json'),request=join(f.state,'request.txt');
+  const store=new FactoryStore(join(f.state,'factory.sqlite'));
+  try{
+    const project={...store.project('sample'),configFile:config,checks:[{name:'check',kind:'test' as const,executable:process.execPath,args:['-v']}]};
+    store.registerProject(project);
+    writeFileSync(config,JSON.stringify(project));
+  }finally{store.close();}
+  writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
+  writeFileSync(request,'Use JSON.');
   const ownerCommand=['cancel','--intake',goal];
   const active=f.delivery.pump();
   try{
@@ -272,6 +294,8 @@ for(const access of ['readable','unreadable','wrong identity'] as const)test(
   assert.equal(receipt.retried,1,JSON.stringify(f.entries()));
   assert.equal(receipt.retryError?.trim(),'Use --as <name> in a superagent session or ask the owner to run this command.');
   assert.equal(existsSync(join(f.state,'other','factory.sqlite')),false);
+  assert.equal(f.queue.superagents.get('lookout').startGrants,undefined);
+  assert.equal(f.queue.superagents.log().some(row=>row.superagent==='owner'&&['grant start','submit','intake'].includes(row.action)),false);
   const markerOnly=f.run(ownerCommand,[],{CRUCIBLE_SUPERAGENT_NAME:'lookout'});
   assert.equal(markerOnly.status,1);
   assert.match(markerOnly.stderr,/--as.*ask the owner/i);

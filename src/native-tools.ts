@@ -531,7 +531,8 @@ async function call(name:string,args:any){
       const status=await temporalStatus(intake.id);
       finished=status?.status==='CANCELLED'||(status?.status==='COMPLETED'&&'outcomeReceipts' in status&&
         !!status.outcomeReceipts?.length&&status.outcomeReceipts.every(outcome=>outcome.status!=='Blocked')&&
-        (status.outcomeReceipts.length===1||('aggregate' in status&&!!status.aggregate&&finalReviewReport(status.aggregate).aggregate!==false)));
+        (status.outcomeReceipts.length===1||status.outcomeReceipts.every(outcome=>outcome.status==='Superseded')||
+          ('aggregate' in status&&!!status.aggregate&&finalReviewReport(status.aggregate).aggregate!==false)));
     }
     if(!separate&&!finished)
       throw Error('Active assignments need an explicit separate-goal request. If this captured message requests separate work, read factory-context and supply its intake, turn and revision; otherwise answer or amend the existing work.');

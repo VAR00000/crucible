@@ -217,7 +217,8 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
   const project = loadProject(result.file);
   const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
   const summary={project: {file: result.file, id: project.id, target: project.target,
-    checks: project.bootstrap ? 'bootstrap: declared by the first goal' : project.checks.map(check => [check.executable, ...check.args].join(' '))},
+    checks: project.bootstrap ? 'bootstrap: declared by the first goal' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
+      ...(project.ciChecks??[]).map(check=>`${check.name} (GitHub Actions ${check.workflow} on ${check.remote})`)]},
     backend};
   const steering = projectSteeringNotice(project.repo);
   const next=`cd "${result.repo}" and run crucible to describe a goal to the Orchestrator `+

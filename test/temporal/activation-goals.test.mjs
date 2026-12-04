@@ -15,7 +15,7 @@ test('activation sees retained running workflows without a worker and ignores un
   const root = mkdtempSync(join(tmpdir(), 'hf-activation-goals-'));
   let server;
   try {
-    server = await service(root);
+    server = await service(root, { persistent: false });
     const client = new Client({ connection: server.connection }).workflow;
     const taskQueue = randomUUID();
     const ownId = 'factory-intake-' + randomUUID();

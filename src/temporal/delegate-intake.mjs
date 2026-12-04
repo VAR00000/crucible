@@ -38,7 +38,8 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
     throw Error('Provided Temporal client differs from the retained Worker binding');
   }
   let approved = assertCurrent(approvedRevision);
-  if (!approved.temporalAdmission) {
+  // Superagent starts already checked and captured the same policy the manifest will use.
+  if (!approved.temporalAdmission && (!approved.temporalBackend?.frozenPermissions || yolo !== undefined)) {
     const project = approved.temporalProject ?? store.project(approved.project);
     const recorded = approved.projectConfigFile === undefined ? recordedProjectFile(state, project.id) : undefined;
     const projectConfigFile = approved.projectConfigFile ?? recorded ?? repositoryProjectFile(project.repo);

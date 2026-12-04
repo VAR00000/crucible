@@ -2,19 +2,19 @@
 // their answers, and the ticket's decision records (kept with its findings ledger across reruns).
 import {existsSync,readFileSync,readdirSync,statSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve} from 'node:path';
+import {ApplicationFailure} from '@temporalio/activity';
 import {architectureRules} from '../architecture.ts';
-import {backendIntakeCommand} from '../backend-command.ts';
 import {CLI_BACKENDS,modelFamily,readTriageAutoApply,triageBindings} from '../backend-config.ts';
 import {applyBackendRebind} from '../backend-rebind.ts';
-import {isRuling,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../findings-ledger.ts';
+import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../findings-ledger.ts';
 import {GitDelivery} from '../git.ts';
 import {machineLeasesEnabled} from '../machine-lease-settings.ts';
 import {judgeRulingReview,parseTriageDecision,rulingReviewPrompt,settleTriage,triagePrompt} from '../orchestrator-triage.ts';
 import {finalReviewVerdict,RoleFormatError,roleResult} from '../role-result.ts';
 import {FactoryStore} from '../store.ts';
 import {commentTicketDecision,createRemainderTicket} from '../tickets.ts';
-import {invocationTimeouts} from '../timeouts.ts';
 import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
+import {roleTurn} from './decision-role-turn.ts';
 
 const read=(path,limit)=>{try{return readFileSync(path,'utf8').slice(0,limit);}catch{return '';}};
 const requirementLimit=8*1024*1024;
@@ -71,33 +71,12 @@ async function projectRequirements(cwd,project,base){
     ...decisions.flatMap(source=>diskRequirement(source,join(cwd,source))),...(inProject?[]:diskRequirement(rules,contract))];
 }
 
-/** A read-only turn on the triage or ruling-review backend (falling back to the orchestrator and verifier), built like a planning turn. */
-function roleTurn(team,owner,role,prompt,request,bounded){
-  const configuration=team.backend?.configuration;
-  if(!configuration)return {finding:`No configured ${role} backend`};
-  const bound={...configuration,roles:{...configuration.roles,orchestrator:triageBindings(configuration)[role]}};
-  let command;
-  try{command=backendIntakeCommand(bound,team.backend.commands??{})({id:'triage',messages:[],notes:'',sources:[],instructions:owner.instructions},team.project);}
-  catch(error){return {finding:String(error?.message??error)};}
-  const evidence=owner.directory&&existsSync(owner.directory)?[owner.directory]:[];
-  const mvpSources=command.mvpReadSources?{
-    mvpReadSources:{directories:[team.project.repo,...evidence],files:command.mvpReadSources.files},
-    mvpGit:owner.mvpGit??(owner.routineApproval?.workspace&&{
-      branch:owner.routineApproval.workspace.branch,base:owner.routineApproval.workspace.base}),
-  }:{};
-  if(evidence.length&&command.backend.cli!=='codex')command.args.push('--add-dir',...evidence);
-  return {invocation:{...command,stdin:prompt,id:request.id,directory:request.directory,cwd:owner.cwd,
-    ...mvpSources,
-    ...(bounded?{decisionRole:role}:{}),
-    modelObservation:1,timeoutMs:invocationTimeouts(team.project).verifier||30*60_000}};
-}
-
 // Only decisions with recorded text count toward the Orchestrator's limit.
 const orchestratorDecisions=ledger=>(ledger.decisions??[]).filter(record=>record.by==='orchestrator'&&record.text).length;
 
 /** The triage turn with the Orchestrator's configured backend, and the context it decides on (ledger and decision count from the ticket). */
 export async function prepareOrchestratorTriage(request){
-  const {team,owner,location}=request,project=team.project,ledger=readFindingsLedger(location);
+  const {team,owner,location}=request,project=team.project,history=readFindingsLedger(location),ledger=ledgerForRun(history,location?.decisionRun);
   const previous=request.bounded?request.context:undefined;
   const priorRules=()=>ledger.entries.filter(entry=>isRuling(entry)&&entry.class.toLowerCase()===request.recurringClass?.toLowerCase()).map(entry=>
       ledger.decisions?.find(record=>record.id===entry.decision&&record.status==='active')?.text??entry.summary);
@@ -106,11 +85,13 @@ export async function prepareOrchestratorTriage(request){
     ledger:request.ledger??ledgerText(ledger,request.bounded?request.recurringClass:undefined),verdicts:request.verdicts,
     ...(request.checkTail?{checkTail:request.checkTail}:{}),...(request.recurringClass?{recurringClass:request.recurringClass}:{}),
     ...(request.checkSetup?{checkSetup:true}:{}),
+    ...(request.narrowing?{narrowing:request.narrowing}:{}),
+    ...(request.canNarrow!==undefined?{canNarrow:request.canNarrow}:{}),
     ...(request.bounded?{bounded:true,
       ...(request.afterRuling?{afterRuling:true,priorRules:priorRules()}:{}),
       ...(request.contradiction?{contradiction:request.contradiction}:{})}
       :{architecture:architectureText(owner.cwd,project)}),
-    autonomy:request.autonomy??project.autonomy??'conservative',rulings:orchestratorDecisions(ledger)};
+    autonomy:request.autonomy??project.autonomy??'conservative',rulings:orchestratorDecisions(history)};
   if(request.bounded&&!previous){
     try{
       context.autoApply=readTriageAutoApply(process.env.LOCALAPPDATA,project.triage);
@@ -233,7 +214,7 @@ export async function readOrchestratorTriage(directory,context){
     if(error instanceof RoleFormatError)return {kind:'invalid',finding:error.message,...(error.reply?{previousAnswer:error.reply.slice(0,10_000)}:{})};
   }
   if(!raw)return {kind:'invalid',finding:'The Orchestrator returned no decision'};
-  const decision=settleTriage(parseTriageDecision(raw,context.bounded===true),context);
+  const decision=settleTriage(parseTriageDecision(raw,context.bounded===true,context.narrowing,context.canNarrow),context);
   return decision.kind==='invalid'&&context.bounded?{...decision,previousAnswer:JSON.stringify(raw).slice(0,10_000)}:decision;
 }
 
@@ -249,7 +230,7 @@ export async function readRulingReview(directory,context,independent=true,execut
 
 /** The ticket's decision records. */
 export async function readTicketDecisions(location){
-  return readFindingsLedger(location).decisions??[];
+  return ledgerForRun(readFindingsLedger(location),location.decisionRun).decisions??[];
 }
 
 /** Records one decision by id (a retry adds nothing) and comments it on the ticket once. */
@@ -268,7 +249,7 @@ export async function recordTicketDecision(location,record){
 }
 
 /** Keeps the decision's lookup start time across attempts and retains a confirmed binding. */
-export async function bindSplitRemainder(location,{decision,remainder}){
+export async function bindSplitRemainder(location,{decision,remainder,requireBoundTicket,retryUnconfirmed}){
   const record=await updateFindingsLedger(location,ledger=>{
     const known=ledger.decisions?.find(item=>item.id===decision);
     if(known)return {ledger,view:known};
@@ -276,12 +257,15 @@ export async function bindSplitRemainder(location,{decision,remainder}){
     return {ledger:upsertDecision(ledger,started),view:started};
   });
   if(record.remainder?.url)return {url:record.remainder.url};
-  if(record.remainder?.local)return {local:true};
+  if(record.remainder?.local&&!requireBoundTicket)return {local:true};
   const store=new FactoryStore(location.state);
   let filed;
-  try{filed=await createRemainderTicket(store,location.intake,location.key,decision,remainder,record.at);}
+  try{filed=await createRemainderTicket(store,location.intake,location.key,decision,remainder,record.at,{requireBoundTicket});}
   finally{store.close();}
-  if('failed' in filed)return {unconfirmed:filed.failed};
+  if('failed' in filed){
+    if(retryUnconfirmed)throw ApplicationFailure.retryable(filed.failed,'NarrowingFollowUpUnconfirmed');
+    return {unconfirmed:filed.failed};
+  }
   const bound='url' in filed?{url:filed.url}:{local:true};
   await updateFindingsLedger(location,ledger=>{
     const known=ledger.decisions?.find(item=>item.id===decision)??record;
@@ -292,7 +276,8 @@ export async function bindSplitRemainder(location,{decision,remainder}){
 
 /** Withdraws a decision: its rulings settle nothing, its class counts again. */
 export async function revokeTicketDecision(location,decision){
-  const view=await updateFindingsLedger(location,ledger=>{const next=revokeRuling(ledger,decision,new Date().toISOString());return {ledger:next,view:rulingsView(next)};});
+  const view=await updateFindingsLedger(location,ledger=>{const next=revokeRuling(ledger,decision,new Date().toISOString());
+    return {ledger:next,view:rulingsView(ledgerForRun(next,location.decisionRun))};});
   return {view,decisions:await readTicketDecisions(location)};
 }
 

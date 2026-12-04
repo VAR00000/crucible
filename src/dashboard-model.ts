@@ -3,7 +3,7 @@ import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
 import type {Invariant} from './invariant-verdict.ts';
 import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from './codebase-memory-usage.ts';
-import type {OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
+import type {NarrowedTicket,OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
 import type {Release} from './release.ts';
 import type {ReleaseChannel} from './release-version.ts';
 import type {WhatsNew} from './changelog.ts';
@@ -12,6 +12,8 @@ import type {MachineLease} from './machine-leases.ts';
 import type {SuperagentAction,SuperagentSnapshot} from './superagent-queue.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
+import type {TicketNeedCheck} from './ticket-need.ts';
+import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
 
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean}
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
@@ -24,6 +26,7 @@ export interface TimedEvent {
   verdict?:Verdict;
   /** A completed Verifying invocation's own pass, before the workflow reports the round verdict. */
   reviewPassed?:true;
+  ci?:import('./temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   check?:{phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
@@ -50,16 +53,20 @@ export interface OutcomeFacts {
   /** The worker's recent activities, kept by the data layer across refreshes. */
   activity?:Tail[];
   key:string; title:string; ticket?:TicketLink; dependencies:string[];
+  dependencyReasons?:Record<string,string>;
+  integration?:TicketIntegrationStep;
   events:TimedEvent[]; started?:boolean;
   /** Invocation steps retained alongside the ticket's own lifecycle events. */
   relatedSteps?:StepView[];
+  needChecks?:TicketNeedCheck[];
+  trackerCloseFailure?:{reason:string;at:string;satisfied:boolean};
   /** Whether the live report has a worker for this ticket. */
   workerActive?:boolean;
   workerOutput?:WorkerOutput[];
-  receipt?:{status:string; failureCode?:GoalOutcomeReceipt['failureCode']; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;
+  receipt?:{status:string; narrowed?:NarrowedTicket; failureCode?:GoalOutcomeReceipt['failureCode']; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;replacement?:string;
     /** Prerequisites that stopped, so this ticket never started. */
     blockedBy?:string[]};
-  paused?:boolean; activityWait?:string;
+  paused?:boolean; pausing?:boolean; activityWait?:string;
   /** The workflow's owner request. Null means the workflow reports no open hold. */
   needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string}|null;
   /** Ready to start but held by the machine's parallelism limit. */
@@ -150,6 +157,7 @@ export interface StepView {name:string; state:StepState; at?:string; end?:string
   /** Anchor for links to this step, its verdict, and what a failure handed to the Developer. */
   id?:string; verdict?:Verdict; findings?:string[];
   checkRuns?:CheckRunView[];
+  runUrl?:string;
   /** The recorded rule a rejection cites, by number and short title. */
   rule?:string;
   /** The ticket waited for the owner here (a Re-check, re-planning or a decision). */
@@ -168,7 +176,9 @@ export interface OutcomeView {
   superagentAnswer?:SuperagentAction;
   /** Its checks passed: from here it waits for its siblings, the final review and the merge. */
   checked?:true;
+  ciFailed?:true;
   key:string; title:string; ticket?:TicketLink; state:OutcomeState; step:string; since?:string; rounds:number;
+  replacement?:string;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryUsageByRole?:Record<string,CodebaseMemoryUsage>;
   observedGuardDenials?:number;
@@ -177,6 +187,8 @@ export interface OutcomeView {
   rulingSteps?:StepView[];
   recurringRepairCount?:number;
   repairKinds?:RepairKinds;
+  reviewRounds?:number;
+  narrowed?:NarrowedTicket;
   /** What the owner is asked for while the ticket waits in its goal. */
   needsOwner?:'recheck'|'decision'|'replan';
   finalReviewResumeCondition?:string;
@@ -202,7 +214,7 @@ export interface OutcomeView {
   /** Tickets this one waits for, by label, and its place in the order (1 runs first). */
   after?:string[]; order?:number;
   /** Acceptance criteria with the last verdict's result: met, not met, or not yet judged. */
-  checklist?:{text:string;met?:boolean;byFactory?:true}[];
+  checklist?:{text:string;met?:boolean;byFactory?:true;deferred?:true}[];
   /** The recorded architecture invariants with the last verdict's result. */
   invariants?:InvariantResult[];
   checkTime?:CheckTime;
@@ -227,7 +239,7 @@ export interface OutcomeView {
   phase?:OutcomePhase;
 }
 export type GoalState = 'planning'|'question'|'running'|'waiting'|'blocked'|'delivered'|'finished'|'stopped'|'unknown';
-export type GoalResult = 'delivered'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
+export type GoalResult = 'delivered'|'superseded'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
 export interface GoalView {
   superagentAnswer?:SuperagentAction;
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
@@ -438,12 +450,14 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], finished:'deliver
   (all as Round[]).forEach((round,index)=>{
     const last = index===all.length-1;
     const [developer,verifier,checks,merged] = deliverySteps(round,last?finished:undefined);
+    const ci=remoteCiSteps(round,index);
+    if(ci.length&&checks.state==='current')Object.assign(checks,{state:'done',end:ci[0]?.at,note:'local checks passed'});
     if (round.continued) {
       // Only what ran after the hold: its checks (and a review, should one run), then the merge.
       for (const step of [verifier,checks,merged]) step.id = 'a'+index+'-'+step.name.toLowerCase();
       const ran = (step:StepView,stages:string[]) => round.some(event=>stages.includes(event.stage)||(stages.includes('check')&&!!event.check));
       steps.push(...[ran(verifier,['Verifying','Verified','Rejected'])?verifier:undefined,ran(checks,['check'])?checks:undefined,
-        last||merged.state!=='todo'?merged:undefined].filter((step):step is StepView=>!!step));
+        ...ci,last||merged.state!=='todo'?merged:undefined].filter((step):step is StepView=>!!step));
       pushHold(round,index);
       return;
     }
@@ -453,7 +467,7 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], finished:'deliver
     const held = steps.at(-1)?.owner;
     if (held) {decided++;developer.note = (decided===1?'':ordinal(decided)+' ')+'after your decision';}
     for (const step of [developer,verifier,checks,merged]) step.id = 'a'+index+'-'+step.name.split(' ')[0]!.toLowerCase();
-    const failing = [checks,verifier].find(step=>step.state==='failed');
+    const failing = [checks,...ci,verifier].find(step=>step.state==='failed');
     const handed = repairs.find(repair=>repair.round===attempt+1)?.findings ?? (last ? stopFindings : undefined);
     if (failing && handed?.length) {
       // A rule is named by number and short title; what differs per round, the evidence, labels the step.
@@ -467,8 +481,8 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], finished:'deliver
       const own = failing.verdict && !/^Rejected:/.test(failing.verdict.summary) ? failing.verdict.summary : undefined;
       failing.note = (failing===verifier ? 'rejected: ' : failing.note+': ')+clip(own ?? (read.evidence || readableFinding(lead)),90);
     }
-    if (last) steps.push(developer,verifier,checks,merged);
-    else steps.push(developer,...[verifier,checks].filter(step=>step.state!=='todo'));
+    if (last) steps.push(developer,verifier,checks,...ci,merged);
+    else steps.push(developer,...[verifier,checks,...ci].filter(step=>step.state!=='todo'));
     pushHold(round,index);
   });
   /** The ticket waited for the owner: its own step, in sequence, from the hold to the first event the workflow resumed with. */
@@ -483,6 +497,23 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], finished:'deliver
   return [...steps.filter(step=>step.state!=='todo'),...steps.filter(step=>step.state==='todo')];
 }
 const ordinal = (value:number) => value+(['th','st','nd','rd'][value%100>10&&value%100<14?0:value%10]??'th');
+
+function remoteCiSteps(round:TimedEvent[],index:number):StepView[] {
+  const first=new Map<string,TimedEvent>(), latest=new Map<string,TimedEvent>();
+  for(const event of round){
+    if(!event.ci)continue;
+    if(!first.has(event.directory))first.set(event.directory,event);
+    latest.set(event.directory,event);
+  }
+  return [...latest.values()].map((event,position)=>{
+    const state=event.stage==='CI passed'?'done':event.stage==='CI failed'?'failed':
+      event.stage==='CI unavailable'?'done':'waiting';
+    return {name:state==='waiting'?'Waiting for CI':`CI · ${event.ci!.name}`,state,
+      id:`a${index}-ci-${position}`,at:first.get(event.directory)?.at,end:state==='waiting'?undefined:event.at,
+      note:event.detail??event.ci!.conclusion,runUrl:event.ci!.url,
+      ...(event.stage==='CI unavailable'?{neutral:true}:{})};
+  });
+}
 
 const checkResult:Partial<Record<string,CheckRunView['result']>> = {
   CheckPassed:'passed',CheckFailed:'failed',CheckSuperseded:'superseded',Waiting:'waiting',
@@ -597,9 +628,11 @@ function afterChecks(facts:OutcomeFacts, goal:Partial<Pick<GoalFacts,'outcomes'|
   const siblings = (goal.outcomes ?? []).filter(item=>item.key!==facts.key);
   if (!siblings.length) return;
   const mergedAt = pipeline.findLastIndex(step=>step.name==='Merged'), checks = pipeline[mergedAt-1];
-  if (mergedAt<0 || checks?.name!=='Checks' || checks.state!=='done') return;
+  if (mergedAt<0 || !checks || checks.state!=='done' ||
+    !(checks.name==='Checks'||checks.name.startsWith('CI · ')&&!checks.neutral)) return;
   const passedAll = (events:TimedEvent[]) => events.some(event=>event.stage==='CheckPassed'&&!!event.check&&event.check.position===event.check.total&&(!event.check.tier||event.check.phase==='integration'));
-  const settled = (item:OutcomeFacts) => !!item.receipt || item.events.some(event=>['Integrating','Delivered','Completed','Contributed'].includes(event.stage)) || passedAll(item.events);
+  const settled = (item:OutcomeFacts) => !!item.receipt || item.events.some(event=>['Integrating','Delivered','Completed','Contributed'].includes(event.stage)) ||
+    (item.events.findLast(event=>event.ci)?.stage??(passedAll(item.events)?'CI passed':undefined))==='CI passed';
   const named = (item?:OutcomeFacts) => item ? item.ticket?.label ?? item.title : 'a ticket';
   const pending = siblings.filter(item=>!settled(item));
   const review = goal.aggregateReview && Date.parse(goal.aggregateReview.at)>=Date.parse(checks.end??checks.at??'')-60_000 ? goal.aggregateReview : undefined;
@@ -664,15 +697,16 @@ function reviewRounds(steps:StepView[]):ReviewRound[] {
   let work:StepView|undefined;
   for (const step of steps) {
     if (step.name==='Developer' || /^Repair \d+$/.test(step.name)) {work = step;continue;}
+    const isCheck=step.name==='Checks'||step.name.startsWith('CI · ');
     const judged = (step.name==='Verifier'&&(step.verdict||step.note==='passed'||step.note?.startsWith('rejected'))||step.contribution&&step.verdict)
-      && (step.state==='done'||step.state==='failed') || step.name==='Checks' && step.state==='failed';
+      && (step.state==='done'||step.state==='failed') || isCheck && step.state==='failed';
     if (!judged) continue;
     const pass = step.state==='done';
     const lead = step.findings?.find(item=>!/^Stopped after/.test(item)) ?? step.verdict?.points[0];
     const evidence = lead ? (/^Invariant \d+ \([^)]*\) [^:]+: /.exec(lead) ? lead.replace(/^Invariant \d+ \([^)]*\) [^:]+: /,'') : lead) : undefined;
     const own = step.verdict && !/^Rejected:/.test(step.verdict.summary) ? step.verdict.summary : undefined;
-    const summary = own ?? (step.name==='Checks' ? (step.note??'Checks failed') : pass ? 'Passed' : evidence ? clip(evidence,160) : 'Rejected without findings');
-    reviews.push({review:reviews.filter(item=>item.by===(step.name==='Checks'?'Checks':'Verifier')).length+1,pass,by:step.name==='Checks'?'Checks':'Verifier',at:step.at,end:step.end,summary,
+    const summary = own ?? (isCheck ? (step.note??'Checks failed') : pass ? 'Passed' : evidence ? clip(evidence,160) : 'Rejected without findings');
+    reviews.push({review:reviews.filter(item=>item.by===(isCheck?'Checks':'Verifier')).length+1,pass,by:isCheck?'Checks':'Verifier',at:step.at,end:step.end,summary,
       ...(evidence&&!pass?{evidence}:{}),...(step.rule?{rule:step.rule}:{}),...(step.findings?.length?{findings:step.findings}:{}),
       ...(step.verdict?{verdict:step.verdict}:{}),...(step.contribution?{contribution:step.contribution}:work?{work:{name:work.name,at:work.at,end:work.end}}:{}),
       ...(step.id?{anchor:step.id}:{})});
@@ -687,11 +721,39 @@ function memoryByRole(records:(readonly [string,CodebaseMemoryUsage])[]):Record<
     [role,sumCodebaseMemoryUsage(entries.map(([,usage])=>usage))!]));
 }
 
+function ticketCheckStep(facts:OutcomeFacts):StepView|undefined{
+  const check=facts.needChecks?.at(-1);
+  if(!check)return;
+  const label={'still-needed':'Still needed','already-done':'Already done','partly-done':'Partly done',superseded:'Superseded',unchecked:'Could not confirm'}[check.outcome];
+  const evidence=check.covered.map(({index,path,reason})=>`${facts.acceptance?.[index]??`Criterion ${index+1}`} (${path}) — ${reason}`);
+  const planning=facts.needChecks?.[0];
+  const note=[`${label}${check.commit?` at ${check.commit.slice(0,12)}`:''}`,
+    ...evidence,check.detail,check.replacement&&`${check.replacement.url} — ${check.replacement.quote}`,
+    check.outcome==='partly-done'&&check.applied?`Acceptance at dispatch: ${check.remaining.join(' · ')}`:undefined,
+    check.phase==='dispatch'&&planning?.phase==='planning'?`At planning: ${planning.detail??planning.outcome.replaceAll('-',' ')}`:undefined,
+  ].filter(Boolean).join('\n');
+  return {id:'ticket-need',name:'Still needed?',state:'done',at:check.at,note,...(check.outcome==='unchecked'?{neutral:true}:{})};
+}
+
 export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'target'|'pausedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'>>,
   titles:Map<string,string>, settled:Set<string>):OutcomeView {
   const contention = [...new Map(facts.events.flatMap(event=>event.stage==='CheckContention'&&event.detail?
     [[event.detail,event] as const]:[])).values()];
   const related:StepView[] = [...facts.relatedSteps??[],...contention.map(event=>({name:'Shared check resource',state:'done' as const,at:event.at,note:event.detail}))];
+  const integration=facts.integration;
+  const integrationName=integration&&(integration.state==='collecting'?'Waiting for overlapping tickets':
+    integration.state==='withdrawing'?'Leaving joint integration':integration.keys.length===1?'Joint integration':
+      'Integrating '+integration.keys.map(key=>goal.outcomes?.find(item=>item.key===key)?.ticket?.label??key).join(', '));
+  if(integration&&integrationName){
+    const files=integration.conflicts?.length?['Conflicts in '+integration.conflicts.join(', ')]:
+      integration.files.length?['Overlapping files '+integration.files.join(', ')]:[];
+    const stopped=facts.receipt?.status==='Blocked'&&integration.state!=='delivered'&&integration.state!=='fallback';
+    const deadline=!stopped&&!integration.finishedAt&&clock(integration.deadlineAt);
+    const reason=integration.reason??(stopped?facts.receipt?.reason:undefined);
+    related.push({name:integrationName,id:'ticket-integration',state:integration.state==='delivered'?'done':
+      integration.state==='fallback'||stopped?'failed':'current',
+      at:integration.startedAt,end:integration.finishedAt,note:[...files,reason,deadline&&'Until '+deadline].filter(Boolean).join(' · ')});
+  }
   const hasContributionVerdict = related.some(step=>step.contribution&&step.verdict);
   const events = hasContributionVerdict ? facts.events.filter(event=>event.stage!=='Unavailable'||!/^developer/.test(leaf(event.directory))||
     facts.events.some(other=>other.stage==='Verifying'&&other.directory===event.directory)) : facts.events;
@@ -736,7 +798,10 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
         : review ? 'The reviewer cleared the proposal.' : !current ? 'Review completed.' : undefined}];
   });
   const recurring = /rejected (\d+) rounds for one class of finding/.exec(facts.events.findLast(event=>event.stage==='Triage')?.detail??'');
+  const check=facts.needChecks?.at(-1);
+  const replacement=facts.receipt?.replacement??(check?.outcome==='superseded'?check.replacement?.url:undefined);
   const base = {key:facts.key,title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
+    ...(replacement?{replacement}:{}),
     ...(rulingSteps.length?{rulingSteps}:{}),...(recurring?{recurringRepairCount:Number(recurring[1])}:{}),
     ...(facts.workerOutput?.length?{workerOutput:facts.workerOutput}:{}),
     ...(facts.activity?.length?{activity:facts.activity}:{}),...(facts.decided?.length?{decisions:facts.decided}:{}),...(facts.decided?.some(item=>item.status==='active')?{decided:facts.decided.filter(item=>item.status==='active').at(-1)!}:{}),...(facts.team?.length?{team:facts.team}:{}),
@@ -745,7 +810,14 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
     ...(observedGuardDenials?{observedGuardDenials}:{})};
   const rules:Rule[] = [];
-  const pipeline = attemptTimeline(all,facts.repairs,delivered?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules);
+  const verifiedTarget=check?.outcome==='already-done'&&check.applied;
+  const pipeline = (receipt==='Superseded'?[]:attemptTimeline(all,facts.repairs,delivered?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules))
+    .filter(step=>!verifiedTarget||step.name!=='Developer'&&step.name!=='Merged');
+  const scope=ticketCheckStep(facts);
+  if(scope)pipeline.unshift(scope);
+  const closeFailure=facts.trackerCloseFailure;
+  const closeLabel=closeFailure?.satisfied?'Satisfied, tracker close failed':'Tracker close failed';
+  if(closeFailure)pipeline.push({name:closeLabel,state:'failed',at:closeFailure.at,note:closeFailure.reason});
   for (const step of related) {
     const before = pipeline.findIndex(other=>other.state==='todo'||!!(step.at&&other.at&&other.at>step.at));
     pipeline.splice(before<0?pipeline.length:before,0,{...step});
@@ -759,27 +831,39 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     Object.assign(step,{state:'done',neutral:true});
   }
   const reviews = reviewRounds(pipeline);
+  const reviewCount = reviews.filter(review=>review.by==='Verifier'&&!review.contribution).length;
   // The same rule rejected in every review up to the last one is the sign the ticket needs re-planning.
   const lastRule = reviews.at(-1)?.pass===false ? reviews.at(-1)!.rule : undefined;
   let times = 0;
   for (const review of [...reviews].reverse()) {if (!review.pass && review.rule===lastRule) times++; else break;}
   const repeated = lastRule && times>=2 ? {rule:lastRule,times} : undefined;
   const reviewedAt = [...reviews].reverse().find(review=>review.by==='Verifier')?.end;
-  Object.assign(base,reviews.length?{reviews}:{},repeated?{repeated}:{},rules.length?{rules}:{},reviewedAt?{reviewedAt}:{});
+  Object.assign(base,reviews.length?{reviews}:{},reviewCount?{reviewRounds:reviewCount}:{},repeated?{repeated}:{},rules.length?{rules}:{},reviewedAt?{reviewedAt}:{});
   // Repairs per cause count the reviews that rejected, not the number in a directory name: a resume after an amendment reuses it.
   if (repairCount || hasContributionVerdict) Object.assign(base,{repairKinds:{verifier:Math.max(repairKinds.verifier,reviews.filter(review=>!review.pass&&review.by==='Verifier'&&!review.contribution).length)
     + related.filter(step=>step.contribution&&step.verdict?.pass===false).length,
     check:Math.max(repairKinds.check,reviews.filter(review=>!review.pass&&review.by==='Checks').length),merge:repairKinds.merge}});
   // The ticket's acceptance with the last verdict's result; a pass without per-criterion detail met every criterion.
   const lastVerdict = pipeline.findLast(step=>step.verdict&&!step.contribution)?.verdict;
+  const narrowed = facts.receipt?.narrowed;
   // Delivery, merge, closing and ordering happen after the review; once delivered the factory has done them.
-  const checklist = facts.acceptance?.map((text,index)=>(delivered&&facts.factoryObligations?.includes(index)?{text,met:true,byFactory:true as const}:{text,
-    ...(lastVerdict?.met ? {met:lastVerdict.met[index]===true} : lastVerdict?.pass || delivered ? {met:true} : {})}));
+  const original = facts.acceptance??[];
+  const criteria = narrowed ? [...new Set([...original,...narrowed.acceptance])] : original;
+  const checklist = criteria.map((text,index)=>{
+    const reviewedIndex=narrowed?narrowed.acceptance.indexOf(text):index;
+    if(reviewedIndex<0)return {text,deferred:true as const};
+    if(delivered&&facts.factoryObligations?.includes(index))return {text,met:true,byFactory:true as const};
+    return {text,...(lastVerdict?.met?{met:lastVerdict.met[reviewedIndex]===true}:lastVerdict?.pass||delivered?{met:true}:{})};
+  });
   Object.assign(base,checklist?.length?{checklist}:{},lastVerdict?.invariants?{invariants:lastVerdict.invariants}:{},facts.checkTime?{checkTime:facts.checkTime}:{});
+  if(receipt==='Superseded')return {...base,state:'delivered',step:'Superseded',since:check?.at,pipeline,
+    headline:`Superseded by ${replacement??'a linked ticket'}.`};
   if (delivered) {
     const at = latest(...facts.events.map(event=>event.at));
-    const headline = (receipt==='Completed'?'Report ready':'Delivered to '+goal.target)+(repairCount?' after '+plural(repairCount,'repair round'):'')+'.';
-    return {...base,state:'delivered',step:receipt==='Completed'?'Report ready':'Delivered',since:at,pipeline,headline};
+    if(closeFailure)return {...base,state:'delivered',step:closeLabel,since:at??closeFailure.at,pipeline,headline:`${closeLabel}. ${closeFailure.reason}`};
+    const headline = (verifiedTarget?'Already satisfied on '+goal.target:receipt==='Completed'?'Report ready':'Delivered to '+goal.target)
+      +(repairCount?' after '+plural(repairCount,'repair round'):'')+'.';
+    return {...base,state:'delivered',step:verifiedTarget?'Already satisfied':receipt==='Completed'?'Report ready':'Delivered',since:at,pipeline,headline,...(narrowed?{narrowed}:{})};
   }
   // A ticket that never ran because a prerequisite stopped is not blocked itself; goalView names what it waits for.
   if (blocked && facts.receipt?.blockedBy?.length && !facts.events.length)
@@ -808,14 +892,18 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       : repairCount && last && !last.pass ? 'Blocked after '+plural(Math.max(repairCount,stated),'repair round')+': the last review rejected it: '+clip(last.summary,200)+(last.summary===last.evidence?'':lastFinding)
       : 'Blocked: '+clip(readableText(reason),240);
     const cause = [capped?'repair cap':undefined,repeated?.rule.replace(/:.*/,'')].filter(Boolean).join(', ') || clip(readableText(reason),60);
+    const ci=facts.events.findLast(event=>event.ci);
+    const ciFailed=ci?.stage==='CI failed'&&!facts.events.slice(facts.events.lastIndexOf(ci)+1).some(event=>
+      event.stage==='Verified'||event.stage==='CheckFailed');
     return {...base,state:'blocked',step:'Blocked',since:latest(...facts.events.map(event=>event.at)),pipeline,reason:readableText(reason),next,
+      ...(ciFailed?{ciFailed:true as const}:{}),
       findings:findings?.map(readableFinding),headline,cause};
   }
   if (!running) {
     return {...base,state:'stopped',step:goal.status==='RUNNING'?'Run ended; refreshing':'Not delivered',pipeline};
   }
   const hold = () => {for (const step of pipeline) if (step.state==='current') step.state = 'waiting';};
-  if (facts.paused || goal.paused) return hold(), {...base,state:'waiting',step:goal.paused==='pausing'?'Pausing':'Paused',pipeline,
+  if (facts.paused || goal.paused) return hold(), {...base,state:'waiting',step:facts.pausing||goal.paused==='pausing'?'Pausing':'Paused',pipeline,
     ...(goal.pausedAt?{since:goal.pausedAt}:{}),
     next:'Resume through the Orchestrator.'};
   if (facts.approval) {
@@ -842,21 +930,29 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     return {...base,state:'waiting',step:'Waiting for provider limit'+(resumes?`, resumes ~${resumes}`:''),since:last?.at,pipeline,
       reason:limit?.reason ?? last?.detail,next:'Nothing to do; Factory resumes it automatically.'};
   }
-  if (!facts.events.length && !facts.started) {
+  if (!facts.events.length && !facts.started && !needs) {
     const waits = facts.dependencies.filter(key=>!settled.has(key));
+    const overlap = waits.flatMap(key=>/^edits the same files:\s*(.+)/i.exec(facts.dependencyReasons?.[key]??'')?.[1]??[]);
     const steppedDown=facts.queued==='machine pressure';
     const step=waits.length?'Waiting for '+waits.map(key=>titles.get(key)??key).join(', '):
       steppedDown?'Paused by the scheduler under sustained machine pressure':facts.queued?'Queued: machine limit':'Waiting to start';
-    return {...base,state:'queued',step,...(steppedDown?{since:facts.machinePausedAt}:{}),pipeline};
+    return {...base,state:'queued',step:overlap.length?step+' · shared files '+overlap.join(', '):step,...(steppedDown?{since:facts.machinePausedAt}:{}),pipeline};
   }
   const now = currentStep(last,attempts(all)-1,goal.target);
   if (needs) {
-    return {...base,state:'waiting',step:'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
+    const ci=needs.kind==='recheck'?all.at(-1)?.findLast(event=>event.ci):undefined;
+    const waitingForRunner=ci?.stage==='CI unavailable'&&ci.ci?.conclusion==='queued';
+    if(waitingForRunner){
+      const step=pipeline.findLast(step=>step.id?.startsWith(activeDelivery+'ci-'));
+      if(step)Object.assign(step,{name:'Waiting for CI',state:'waiting'});
+    }
+    return {...base,state:'waiting',step:waitingForRunner?'Waiting for CI':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
       reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
       ...(needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
       ...(needs.autoApply?{autoApply:needs.autoApply}:{}),
       ...(needs.class?{holdClass:needs.class}:{}),...(needs.findings?.length?{holdFindings:needs.findings}:{}),
-      next:needs.resumeCondition?'Re-check runs the final review again on the same candidate.':needs.kind==='recheck'?'Re-check runs its checks again on the same candidate; the tickets waiting for it continue in this goal.'
+      next:replacement?'Choose whether to close this ticket or run its original acceptance.':waitingForRunner?'Choose Re-check when a CI runner is available.':
+        needs.resumeCondition?'Re-check runs the final review again on the same candidate.':needs.kind==='recheck'?'Re-check runs its checks again on the same candidate; the tickets waiting for it continue in this goal.'
         :'Amend the ticket (the Orchestrator can split or narrow it); it then continues in this goal.'};
   }
   if (holdCleared && holdEvent && last && (last.stage==='NeedsOwner'||last.stage==='Waiting'||last.stage==='Checking'&&!last.check?.startedAt) &&
@@ -866,6 +962,13 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     if (ownerStep?.state==='waiting') Object.assign(ownerStep,{state:'done',note:answer?.title??'Hold cleared',end:answer?.at});
     const progress = last===holdEvent ? {step:'Waiting to resume',since:answer?.at??holdEvent.at} : now;
     return {...base,...progress,state:'waiting',resumingAfterHold:true,pipeline,next:'Factory resumes it automatically.',tail:facts.tail};
+  }
+  if (last?.stage==='Waiting for CI') return {...base,state:'waiting',step:'Waiting for CI',since:last.at,pipeline,reason:last.detail,
+    next:'Factory retries automatically until the CI wait deadline.'};
+  if(integration&&integrationName){
+    if(integration.state==='integrating')return {...base,state:'running',step:integrationName,since:integration.startedAt,pipeline};
+    if(integration.state==='collecting'||integration.state==='withdrawing')
+      return {...base,state:'waiting',step:integrationName,since:integration.startedAt,pipeline};
   }
   if (facts.activityWait) return {...base,state:'running',step:now.step+' · waiting for the Temporal worker',since:facts.activityWait,pipeline,tail:facts.tail};
   if (last?.stage==='Waiting') return {...base,state:'waiting',...now,pipeline,reason:last.detail,
@@ -985,11 +1088,14 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     return {...base,state:'unknown',step:'Not started',rounds:0,pipeline:front,active:false,needsYou:false,actions:[],hidden:true};
   }
   const single = outcomes.length===1 ? outcomes[0] : undefined;
-  const delivered = outcomes.filter(outcome=>outcome.state==='delivered').length;
+  const superseded = outcomes.filter(outcome=>outcome.step==='Superseded').length;
+  const delivered = outcomes.filter(outcome=>outcome.state==='delivered').length-superseded;
+  const completed = delivered+superseded;
+  const tally = superseded?`${delivered} delivered, ${superseded} superseded`:`${delivered} of ${outcomes.length} delivered`;
   const summaryStep:StepView = single ? undefined as never : {name:'Tickets',
     // Red is for a goal that failed; while it runs, one stopped ticket is progress, not a failure.
-    state:delivered===outcomes.length&&outcomes.length?'done':outcomes.some(outcome=>outcome.state==='blocked')&&!(goal.status==='RUNNING'&&!goal.ended)?'failed':'current',
-    at:goal.startedAt,end:goal.closedAt,note:`${delivered} of ${outcomes.length} delivered`};
+    state:completed===outcomes.length&&outcomes.length?'done':outcomes.some(outcome=>outcome.state==='blocked')&&!(goal.status==='RUNNING'&&!goal.ended)?'failed':'current',
+    at:goal.startedAt,end:goal.closedAt,note:tally};
   const review = goal.outcomes.map(item=>item.finalReview).find(Boolean);
   const live = !review && goal.aggregateReview ? goal.aggregateReview : undefined;
   const unavailableReview = goal.aggregateUnavailable ? finalReviewCouldNotRun(goal.aggregateUnavailable) : undefined;
@@ -1025,13 +1131,13 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const named = (outcome:OutcomeView) => (outcome.ticket?.label ?? outcome.title)+': '+outcome.step[0]!.toLowerCase()+outcome.step.slice(1);
     const owed = waiting.find(outcome=>outcome.phase==='needs-owner');
     const step = goal.aggregateHold?'Final review waiting for Re-check':single ? single.step : owed ? owed.step : live.length ? live.map(named).join(' · ')
-      : waiting[0]?.step ?? lead?.step ?? (outcomes.length>1&&delivered===outcomes.length?'Final review of the whole goal':'Starting');
+      : waiting[0]?.step ?? lead?.step ?? (outcomes.length>1&&completed===outcomes.length?'Final review of the whole goal':'Starting');
     const since = single?.since ?? latest(...live.map(outcome=>outcome.since)) ?? finalReview?.at ?? goal.startedAt;
     const state:GoalState = goal.aggregateHold||!live.length && waiting.length ? 'waiting' : 'running';
     // A worker waiting on the owner needs them even while other tickets keep running.
     const asking = owed ?? waiting.find(outcome=>outcome.approval||/terminal prompt/.test(outcome.step));
     const attention = blocked[0] ?? asking ?? (state==='waiting' ? waiting.find(outcome=>outcome.phase!=='paused'&&
-      !outcome.resumingAfterHold&&!/provider limit/.test(outcome.step)) : undefined);
+      !outcome.resumingAfterHold&&outcome.step!=='Waiting for CI'&&!/provider limit/.test(outcome.step)) : undefined);
     const explain = attention ?? (state==='waiting' ? waiting[0] : undefined);
     const approval = outcomes.find(outcome=>outcome.approval)?.approval;
     const worker = [...live,...waiting].some(outcome=>/^(Developer|Verifier)/.test(outcome.step)) || !!approval?.declineOnly;
@@ -1047,6 +1153,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   }
   if (goal.status==='RUNNING') return {...base,state:'unknown',step:'Run ended; refreshing',rounds,pipeline,active:false,needsYou:false,actions:[]};
   if (goal.status==='COMPLETED') {
+    if(superseded&&superseded===outcomes.length)return {...base,state:'finished',result:'superseded',step:'Superseded',since:ended,endedAt:ended,
+      rounds,pipeline:single?pipeline:[...front,summaryStep],active:false,needsYou:false,actions:[],headline:single?.headline??'The owner confirmed replacements for all tickets.'};
     const blocked = outcomes.filter(outcome=>outcome.state==='blocked');
     if (blocked.length) {
       const fresh = !goal.superseded && !goal.dismissed && (!valid(ended) || now-Date.parse(ended)<BLOCKED_WINDOW);
@@ -1075,7 +1183,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     return {...base,state:'delivered',result:'delivered',step:report?'Report ready':'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,
       needsYou:!!continuation,actions:continuation?['continue-dependants']:[],...(continuation?{dependentContinuation:continuation}:{}),
       ...(deliveryNote?{reason:deliveryNote}:{}),
-      ...(single?.headline?{headline:single.headline}:outcomes.length>1?{headline:(report?'Report ready':'Delivered')+': all '+outcomes.length+' tickets'+(rounds?' after '+plural(rounds,'repair round'):'')+'.'}:{})};
+      ...(single?.headline?{headline:single.headline}:outcomes.length>1?{headline:superseded?tally+'.':(report?'Report ready':'Delivered')+': all '+outcomes.length+' tickets'+(rounds?' after '+plural(rounds,'repair round'):'')+'.'}:{})};
   }
   if (goal.status) {
     const stopped:Record<string,[GoalResult,string]> = {CANCELLED:['cancelled','Cancelled'],TERMINATED:['terminated','Terminated'],
@@ -1165,11 +1273,12 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     // The Orchestrator already looked: one question, and its answers as buttons; the chosen one is applied as the amendment.
     // Each button names the question and its answer; the line under it is the exact amendment it applies.
     const failure=owed.ask.failedAnswer;
-    const failedRuling=failure&&owed.ask.suggestions.some(item=>item.id===failure.id&&item.decision?.kind==='rule');
+    const failedDecision=failure&&owed.ask.suggestions.find(item=>item.id===failure.id)?.decision?.kind;
+    const failedRuling=failedDecision==='rule',failedNarrowing=failedDecision==='narrow';
     const answers = owed.ask.suggestions.map(item=>{
       const retry=item.id===failure?.id;
       const primary=failure?retry:item.recommended;
-      const label=retry?(failedRuling?'Retry ruling':'Retry split'):item.label;
+      const label=retry?(failedRuling?'Retry ruling':failedNarrowing?'Retry filing follow-up':'Retry split'):item.label;
       const why=retry?(failedRuling?'Tries to record the ruling again.':'Tries to file the remainder ticket again.')
         :item.consequence+(primary&&item.why?' '+item.why:'');
       return {label,action:'amend' as const,outcome:owed.key,hold:owed.hold,answer:item.id,
@@ -1183,7 +1292,8 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const checkReason=recheck&&owed.reason?{recheckReason:owed.reason}:{};
     if(failure){
       const reason=plain(failure.reason),detail=/[.!?]$/.test(reason)?reason:reason+'.';
-      const summary=failedRuling?`The ruling could not be recorded. ${detail}`:`The split could not be filed: ${detail} Nothing was changed.`;
+      const summary=failedRuling?`The ruling could not be recorded. ${detail}`:failedNarrowing
+        ?`The follow-up filing is unconfirmed. ${detail}`:`The split could not be filed: ${detail} Nothing was changed.`;
       return {kind,ticket:label(owed),...autoApply,...checkReason,summary,
         suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${summary}`)])};
     }
@@ -1204,7 +1314,9 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
         summary:ruleCard.summary.join('\n'),ruleCard:{...ruleCard,blocked},
         suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${ruleCard.summary.join(' ')}`)])};
     }
-    const objection = owed.ask.review && owed.ask.review.verdict!=='no-conflict' ? ` The reviewer: ${owed.ask.review.objection ?? owed.ask.review.verdict}.` : '';
+    const review=owed.ask.review;
+    const reviewProblem=review?.objection??(review?.verdict==='no-conflict'?undefined:review?.verdict);
+    const objection=reviewProblem?` The reviewer: ${reviewProblem.replace(/[.!?]$/,'')}.`:'';
     return {kind,ticket:label(owed),...autoApply,...checkReason,
       summary:(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
       ...(holdFindings?{findings:holdFindings}:{}),

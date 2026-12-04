@@ -155,7 +155,7 @@ test('read-only commands and foreign checkout or state cannot replace a live wor
   const state=join(root,'state'), other=join(root,'other'), foreign=join(root,'foreign');
   for(const path of [state,other,foreign])mkdirSync(path);
   const file=join(state,'factory.sqlite'),store=new FactoryStore(file);
-  const environment={...process.env,LOCALAPPDATA:root,HERDR_FACTORY_DASHBOARD:'off',CRUCIBLE_STATE:other};
+  const environment={...process.env,LOCALAPPDATA:root,HERDR_FACTORY_DASHBOARD:'off',CRUCIBLE_STATE:other,CRUCIBLE_DASHBOARD_PORT:'18241'};
   const child=spawn(process.execPath,['--input-type=module','-e',`
     import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
     const store=new FactoryStore(${JSON.stringify(file)});
@@ -176,7 +176,7 @@ test('read-only commands and foreign checkout or state cannot replace a live wor
     workerLogger(state)('exit',{reason:'previous worker disappeared'});
     assert.equal((await run('status','--state',state)).stderr,'');
     await run('conversation','--state',state);
-    await assert.rejects(run('dashboard','--no-open','--state',state),/owned by another checkout/);
+    await assert.rejects(run('dashboard','--no-open','--state',state),{code:1,stderr:/owned by another checkout/});
     assert.equal((await run('status','--state',other)).stderr,'');
     assert.deepEqual(store.runnerOwner(),owner);
     assert.ok(store.runnerIsAlive());

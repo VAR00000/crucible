@@ -24,6 +24,7 @@ import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
 import {FactoryStore} from './store.ts';
+import {ciBranch} from './ci-check.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
@@ -509,12 +510,27 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   rows.push(row('Configuration', configValid, configValid ? profile.config : `Run setup or repair ${profile.config}.`));
   rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
   const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
+  let knownStates=[profile.state];
   try{
-    const known=[profile.state,...knownInstallationStates(profile.root)];
-    for(const note of inspectDashboardRuntimes(system.env.LOCALAPPDATA!,known))
+    knownStates=[...new Set([...knownStates,...knownInstallationStates(profile.root)])];
+    for(const note of inspectDashboardRuntimes(system.env.LOCALAPPDATA!,knownStates))
       rows.push({...row('Dashboard runtime',false,note,false),warning:true});
   }catch(error){
     rows.push({...row('Dashboard runtime',false,`Could not inspect runtime folders. ${(error as Error).message}`,false),warning:true});
+  }
+  for(const state of knownStates){
+    const database=join(state,'factory.sqlite');
+    if(!existsSync(database))continue;
+    try{
+      const store=new FactoryStore(database,{readOnly:true});
+      try{
+        for(const {request,destination} of store.pendingCiBranches())
+          rows.push({...row('Remote CI cleanup',false,`Temporary branch ${ciBranch(request.check,request.identity)} on ${destination.repository} `+
+            `(saved Git remote ${request.check.remote}) is awaiting removal. The repository owner can remove it.`,false),warning:true});
+      }finally{store.close();}
+    }catch(error){
+      rows.push({...row('Remote CI cleanup',false,`Could not inspect pending removals in ${state}. ${(error as Error).message}`,false),warning:true});
+    }
   }
   try{
     const notes:string[]=[];

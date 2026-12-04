@@ -159,33 +159,35 @@ function checkStateCompatibility(defaultState, next, states, channel) {
   const history = readReleaseHistory(defaultState);
   const target = history.findLast(release=>release.commit===next);
   const current = new Map(releaseDatabaseManifest(states).map(({path,schema})=>[path,schema]));
-  if (target?.databases || channel !== 'stable') {
-    const expected = new Map(target?.databases?.map(({path,schema})=>[path,schema]));
-    for (const [path,schema] of current) {
-      if (expected.get(path) !== schema)
-        throw Error('A state migration or missing schema record prevents this downgrade for '+path+'.');
-    }
-    return [];
-  }
+  const paths = states.flatMap(releaseDatabasePaths);
+  const expected = new Map(target?.databases?.map(({path,schema})=>[path,schema]));
+  const mismatch = paths.map(pathKey).find(path=>expected.get(path)!==current.get(path));
+  if ((target?.databases || channel !== 'stable') && !mismatch) return [];
+  const incompatible = () => Error('A state migration or missing schema record prevents this downgrade for '+mismatch+'.');
+  if (channel !== 'stable') throw incompatible();
 
   const index = history.findLastIndex((release,index)=>release.commit!==next &&
     (release.databaseBackup?.from===next || history[index-1]?.commit===next));
   const departure = history[index], prior = history[index-1];
   const snapshot = departure?.databaseBackup ?? (departure && prior?.commit===next ? legacyReleaseBackup(prior,departure,states) : undefined);
-  if (snapshot?.from !== next || !snapshot.files.some(file=>file.present))
+  if (snapshot?.from !== next || !snapshot.files.some(file=>file.present)) {
+    if (target?.databases) throw incompatible();
     throw Error('Cannot downgrade to this stable release. It has no recorded schemas and no verified upgrade backup.');
+  }
   const backedUp = new Map(snapshot.files.map(({path,present})=>[path,present]));
   const restore = [];
   let changed = false;
-  for (const path of states.flatMap(releaseDatabasePaths)) {
+  for (const path of paths) {
     const id = pathKey(path), schema = current.get(id);
     const present = backedUp.get(id);
-    if (present === undefined && schema === undefined) continue;
+    if (present === undefined && schema === undefined && !expected.has(id)) continue;
     const saved = releaseBackupPath(path,snapshot.stamp);
     const backup = present ? saved : undefined;
     if (present === undefined || (backup && !lstatSync(backup,{throwIfNoEntry:false})?.isFile()))
       throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
     const savedSchema = backup ? releaseDatabaseSchema(backup) : undefined;
+    if (expected.has(id) && savedSchema !== expected.get(id))
+      throw Error('Cannot downgrade. There is no upgrade backup matching the recorded schema for '+path+'.');
     changed ||= savedSchema !== schema;
     if (backup || schema !== undefined) restore.push({path,backup,savedSchema,backupDirectory:dirname(saved)});
   }

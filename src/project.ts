@@ -13,6 +13,7 @@ import {parseCheckBudget,type CheckBudget,type CheckTier} from './check-budget.t
 import {parsePermissions,type Permissions} from './permissions.ts';
 import {parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings,type HoldSettings} from './owner-hold.ts';
+import {parseCiCheck,type CiCheck} from './ci-check.ts';
 
 export interface CheckCommand {
   name: string;
@@ -45,6 +46,7 @@ export interface Project extends GitProject {
   checkSource?: 'configured';
   upstream?: { remote: string; branch: string };
   checks: CheckCommand[];
+  ciChecks?: CiCheck[];
   /** Binds automatically detected commands so later explicit edits remain authoritative. */
   inferredChecks?: {source:'npm-scripts';fingerprint:string};
   concurrency?: number;
@@ -160,9 +162,11 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   if (value.bootstrap !== undefined && value.bootstrap !== true) throw new Error('bootstrap must be true or absent');
   if (!Array.isArray(value.checks) || !value.checks.length && !value.bootstrap) throw new Error(missingChecks);
   if (value.bootstrap && value.checks.length) throw new Error(bootstrapWithChecks);
-  const checks=value.checks.map((declared:CheckDeclaration):CheckCommand=>{
+  const ciChecks:CiCheck[]=[];
+  const checks:CheckCommand[]=value.checks.flatMap((declared:CheckDeclaration|CiCheck):CheckCommand[]=>{
     // An ordinary command is the default kind.
     const check=declared&&typeof declared==='object'&&!('kind' in declared)?{...(declared as object),kind:'test'} as CheckDeclaration:declared;
+    if(check?.kind==='ci'){ciChecks.push(parseCiCheck(check));return [];}
     if (!check || typeof check.name !== 'string'
       || (check.runOnIntegration !== undefined && typeof check.runOnIntegration !== 'boolean')
       || (check.runOnContribution !== undefined && typeof check.runOnContribution !== 'boolean')
@@ -174,14 +178,15 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     }
     if(check.kind==='affected'){
       const {name,timeoutMs,runOnIntegration,runOnContribution,tier,exclusive}=check;
-      return {name,kind:'affected',executable:process.execPath,args:[affectedCheckCli,JSON.stringify(parseAffectedCheck(check))],...(tier?{tier}:{}),...(exclusive?{exclusive}:{}),
+      return [{name,kind:'affected',executable:process.execPath,args:[affectedCheckCli,JSON.stringify(parseAffectedCheck(check))],...(tier?{tier}:{}),...(exclusive?{exclusive}:{}),
         ...(timeoutMs===undefined?{}:{timeoutMs}),...(runOnIntegration===undefined?{}:{runOnIntegration}),
-        ...(runOnContribution===undefined?{}:{runOnContribution})};
+        ...(runOnContribution===undefined?{}:{runOnContribution})}];
     }
     if(check.kind!=='test'||typeof check.executable!=='string'||!Array.isArray(check.args)||
       check.args.some((arg:unknown)=>typeof arg!=='string'))throw Error('Invalid project check command');
-    return Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand;
+    return [Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand];
   });
+  if(ciChecks.length&&!checks.length)throw Error('A CI check requires at least one local check');
   if (value.concurrency !== undefined && (!Number.isSafeInteger(value.concurrency) || value.concurrency < 1)) {
     throw new Error('Concurrency must be a positive integer');
   }
@@ -208,6 +213,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
     concurrency: value.concurrency, timeouts: value.timeouts, ...(value.bootstrap ? { bootstrap: true as const } : {}),
+    ...(ciChecks.length?{ciChecks}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),
     ...(value.review?.firstPassVerifiers!==undefined?{review:{firstPassVerifiers:value.review.firstPassVerifiers as number}}:{}),

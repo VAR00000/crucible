@@ -9,9 +9,15 @@ export interface Invocation {
   stdinArtifact?: { sha256: string };
   /** Approved Temporal issue receipts checked by the native worker before provider launch. */
   temporalIssueSources?: readonly import('./issues.ts').RetainedIssue[];
+  /** Approved architecture rules checked before a planning launch. */
+  planningArchitectureRules?: { files:import('./architecture.ts').ArchitectureRuleSnapshot; settings?:import('./architecture.ts').ArchitectureSettings };
   timeoutMs?: number;
   /** Bounds Temporal recovery for a final goal reviewer. */
   finalReviewAttempt?:true|'single';
+  /** A ticket scope or existing-target verification turn with scoped read tools. */
+  readOnlyTicketCheck?:true;
+  /** Stop this read-only turn when the provider reports this much token usage. */
+  ticketCheckTokenLimit?:number;
   /** Queue a required command on the Windows host before starting its deadline. */
   verificationSlot?: true;
   verificationClass?: 'short';

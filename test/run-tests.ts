@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {closeSync,existsSync,linkSync,openSync,realpathSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
+import {closeSync,existsSync,linkSync,openSync,readFileSync,realpathSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
@@ -13,7 +13,7 @@ import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
 import {parseSuiteShard,runFullSuite} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
-import {testLeaseKind,withTestLease} from './test-lease.ts';
+import {testLeaseAdmitted,testLeaseKind,withTestLease} from './test-lease.ts';
 
 if(process.platform!=='win32')throw Error('Test scratch containment requires native Windows');
 const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
@@ -45,14 +45,24 @@ if(options[0]==='--reap'){
  if(options.length!==1)throw Error('Use --reap without test arguments');
  await reap();
 }else{
- // Borrowed dependencies make executable receipts resolve into another checkout.
- await checkLocalDependencies(root);
- if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
- process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
-  await reap();
-  if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard,suiteLease});
-  return runFocused();
- });
+ const manifests=['package.json','package-lock.json'].map(name=>join(root,name));
+ const before=manifests.map(file=>readFileSync(file));
+ try{
+  // Borrowed dependencies make executable receipts resolve into another checkout.
+  await checkLocalDependencies(root);
+  if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
+  process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
+   if(suiteLease&&process.env.HERDR_FACTORY_TEST_SUITE_LEASE&&process.connected)process.send?.(testLeaseAdmitted);
+   await reap();
+   if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard,suiteLease});
+   return runFocused();
+  });
+ }finally{
+  for(const [index,file] of manifests.entries())if(!existsSync(file)||!readFileSync(file).equals(before[index]!)){
+   console.error(`Tests changed the repository manifest ${file}. Keep npm installs inside their fixtures.`);
+   process.exitCode=1;
+  }
+ }
 }
 
 async function runFocused():Promise<number>{

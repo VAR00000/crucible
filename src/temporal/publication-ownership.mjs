@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { processIdentity } from '../process-identity.ts';
+import { isPublicationReservationOwner } from '../repository-ownership.ts';
 
 export function publicationOwnership(document, expectedRoute) {
   const selected = document?.admission === 'temporal';
@@ -24,4 +26,10 @@ export function clearPublication(database, reservation) {
   } else {
     database.prepare('DELETE FROM ownership WHERE id=1').run();
   }
+}
+
+export function jointPublicationExpired(reservation) {
+  if (reservation?.effect?.kind !== 'temporal-delivery' || !Number.isFinite(reservation.integration?.expiresAt)) return false;
+  return reservation.integration.expiresAt <= Date.now() || isPublicationReservationOwner(reservation.owner) &&
+    processIdentity(reservation.owner.pid) !== reservation.owner.identity;
 }

@@ -5,14 +5,19 @@ import {ActivityFailure,ApplicationFailure,CancellationScope,TimeoutFailure,cond
 import type {Invocation,VerificationTiming} from '../herdr.ts';
 import type {Project} from '../project.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,type CheckCheckout} from '../check-stages.ts';
+import {ticketCheckExecutionOptions,type TicketCriterionEvidence} from '../ticket-need.ts';
 import type {ChangeImpact} from '../change-impact.ts';
 import {contributionInput,recoveryInput,sourceVerificationInput} from './contribution-context.ts';
 import {contributionIdentities,identified} from './contribution-identity.ts';
+import {withAssignmentAcceptance} from '../invariant-verdict.ts';
 import {specificFinding} from './outcome-reason.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,expiredOwnerResponse,MILLISECONDS_PER_HOUR,type RecheckRequest,type RecheckResult} from '../owner-hold.ts';
 import {finalReviewCouldNotRun,type FinalReviewResult,type FinalReviewUnavailable,type FinalReviewVerdict} from '../final-review.ts';
 import {bindsSourceMvpReview} from './source-mvp-binding.ts';
 import {renewedInvocationId} from './session-identity.ts';
+import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
+  ticketIntegrationAdmission,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationUpdate,
+  type TicketIntegrationGroup,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
 import type {SourceRejection} from '../source-repair-review.ts';
 import type {SourceVerdictReference} from '../source-verdict.ts';
 import {nativeModelArgs,type ModelChoice} from '../native-model.ts';
@@ -22,16 +27,19 @@ import type {Assignment} from '../assignments.ts';
 import type {RecoveryReaderBinding} from '../recovery-evidence.ts';
 import type {MvpReviewBinding} from '../mvp-verdict.ts';
 import type {TemporalLifecycleEvent} from '../temporal-workflow-reports.ts';
+import type {CiCheck,CiReceipt} from '../ci-check.ts';
+import {retainRemoteCheck,runRemoteCheck} from './ci-workflow.ts';
 import type {CheckContention,SharedCheckOwner} from '../shared-check.ts';
 import {DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../repository-ownership.ts';
-import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
+import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
 import {RepairBudget,type RepairKinds} from '../repair-budget.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
 import {classRepairInstruction,emptyLedger,ledgerText,lessonInstruction,recordRejection,recordRulings,replanReason,rulingsView,
   type LedgerNote,type LedgerRejection,type LedgerView} from '../findings-ledger.ts';
-import {answers,askAbout,reviewedRuling,rulingAmendment,splitAmendment,triageAmendment,type AskOwner,type DecisionRecord,type RulingReview,type Ruling,type Split,type Suggestion as TriageSuggestion,
+import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedRuling,rulingAmendment,splitAmendment,triageAmendment,triageOwnerReason,
+  type AskOwner,type DecisionRecord,type NarrowedTicket,type NarrowingEvidence,type Remainder,type RulingReview,type Ruling,type Split,type Suggestion as TriageSuggestion,
   type OwnerRuleCard,type TriageAutoApplyDecision,type TriageContext,type TriageDecision,type TriageStop} from '../orchestrator-triage.ts';
 
 interface InvocationActivities {
@@ -50,6 +58,7 @@ const finalReviewExecutionOptions={...replacementOptions,startToCloseTimeout:fin
 const finalReviewExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>(finalReviewExecutionOptions);
 const finalReviewExecutionOnce=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>({...finalReviewExecutionOptions,
   retry:{maximumAttempts:1}});
+const ticketCheckExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>(ticketCheckExecutionOptions);
 const finalReviewCleanupOptions={...replacementOptions,startToCloseTimeout:'30 seconds',scheduleToCloseTimeout:'30 seconds'} as const;
 const finalReviewStop=proxyActivities<Pick<InvocationActivities,'stopInvocation'>>(finalReviewCleanupOptions);
 const dispatchWaiting=(decisionTurn=false)=>proxyActivities<{
@@ -57,7 +66,7 @@ const dispatchWaiting=(decisionTurn=false)=>proxyActivities<{
 }>(decisionTurn?{...admissionActivityOptions(),retry:{maximumAttempts:1}}:admissionActivityOptions());
 
 type InvocationLocation = Pick<Invocation, 'id' | 'cwd' | 'directory'>;
-type ObserveStage=(stage:string,invocation:Invocation,candidate?:string,base?:string,detail?:string,check?:TemporalLifecycleEvent['check'],at?:string)=>void;
+type ObserveStage=(stage:string,invocation:Invocation,candidate?:string,base?:string,detail?:string,check?:TemporalLifecycleEvent['check'],at?:string,ci?:TemporalLifecycleEvent['ci'])=>void;
 type SourceMvpReview = {binding:MvpReviewBinding;acceptance:string[]};
 
 function invocationLocation({id,cwd,directory}:Invocation):InvocationLocation { return {id,cwd,directory}; }
@@ -90,8 +99,8 @@ const assessment=proxyActivities<{
   assessVerifierTransport(verifier:Invocation,cause:TransportCause,scope:{owner:InvocationLocation;candidate:string;base:string;
     project?:Project;policyHash?:string;deliver?:boolean;admission:'target'|'workspace'|'contribution'}):
     Promise<{failure:VerifierTransportFailure;reason?:string}>;
-  readVerification(invocation:InvocationLocation,candidate:string,base:string,sourceMvp?:SourceMvpReview,compactLargeEvidence?:boolean,contribution?:true):Promise<Verification>;
-  preparePolicy(invocation:Invocation,candidate:string,base:string,project:Project,verificationSlot?:true,admitChecks?:'target'|'workspace'|'contribution'):Promise<Policy>;
+  readVerification(invocation:InvocationLocation,candidate:string,base:string,sourceMvp?:SourceMvpReview,compactLargeEvidence?:boolean,contribution?:true,criteriaRequirement?:number|string[]):Promise<Verification>;
+  preparePolicy(invocation:Invocation,candidate:string,base:string,project:Project,verificationSlot?:true,admitChecks?:'target'|'workspace'|'contribution',capturedChecks?:true):Promise<Policy>;
   prepareCheckWorkspace(project:Pick<Project,'repo'>,path:string,candidate:string):Promise<CheckCheckout|string|undefined>;
   removeCheckWorkspace(project:Pick<Project,'repo'>,path:string,owner?:string):Promise<string|undefined>;
   sharedChecksRunning(owners:SharedCheckOwner[]):Promise<boolean>;
@@ -104,6 +113,7 @@ const assessment=proxyActivities<{
   prepareAssignments(owner:Invocation,team:Team,request:AssignmentRequest,identities:{job:string;author:string;verifier:string}[],retainedKeys:string[]):Promise<Contribution[]>;
   prepareResume(invocation:Invocation,workflowId?:string,bindNativeSession?:boolean):Promise<{observation?:InvocationOutcome;paused?:boolean;cancelled?:boolean;completedWorkflow?:boolean;checkpoint?:Contribution;model?:ModelChoice;nativeResume?:Invocation['nativeResume']}>;
   prepareSourceReconciliation(owner:Invocation,project:Project,base:string,identity:string,contribution?:true):Promise<Invocation>;
+  validateIntegrationCandidate(verifier:InvocationLocation,base:string,candidate:string,tree:string,members:TicketIntegrationMember[]):Promise<string|undefined>;
   readContributionLead(cwd:string):Promise<{head:string}|{finding:string}>;
   contributionHasMerge(cwd:string,base:string):Promise<boolean>;
   contributionHasEmptyDiff(cwd:string,base:string,candidate:string):Promise<boolean>;
@@ -120,7 +130,7 @@ const assessment=proxyActivities<{
   prepareRulingReview(request:{id:string;directory:string;owner:Invocation;team:Team;ruling:Ruling|Split;context:TriageContext}):Promise<{invocation?:Invocation;finding?:string;independent?:boolean}>;
   readRulingReview(directory:string|undefined,context:TriageContext,independent?:boolean,execution?:{proposed:Invocation;reviewed?:Invocation;ruling:Ruling|Split}):Promise<RulingReview>;
   recordTicketDecision(location:LedgerLocation,record:DecisionRecord):Promise<DecisionRecord[]>;
-  bindSplitRemainder(location:LedgerLocation,request:{decision:string;remainder:{outcome:string;acceptance:string[]}}):Promise<{url:string}|{local:true}|{unconfirmed:string}>;
+  bindSplitRemainder(location:LedgerLocation,request:{decision:string;remainder:Remainder;requireBoundTicket?:true;retryUnconfirmed?:true}):Promise<{url:string}|{local:true}|{unconfirmed:string}>;
   revokeTicketDecision(location:LedgerLocation,decision:string):Promise<{view:LedgerView;decisions:DecisionRecord[]}>;
   readTicketDecisions(location:LedgerLocation):Promise<DecisionRecord[]>;
   announceBlockedTicket(location:LedgerLocation,notice:string,reason:string):Promise<void>;
@@ -139,6 +149,9 @@ const resumeAssessment=proxyActivities<Pick<typeof assessment,'prepareResume'>>(
 const decisionActivities=proxyActivities<Pick<typeof assessment,
   'prepareOrchestratorTriage'|'readOrchestratorTriage'|'prepareRulingReview'|'readRulingReview'|'bindSplitRemainder'|'recordTicketDecision'|
   'readTicketDecisions'|'readAssignments'|'acquireDispatchSlot'|'releaseDispatchSlot'>>({...assessmentOptions,retry:{maximumAttempts:1}});
+const narrowingFiling=proxyActivities<Pick<typeof assessment,'bindSplitRemainder'>>({
+  ...assessmentOptions,retry:{...assessmentOptions.retry,maximumAttempts:3},
+});
 const finalReviewDispatch=proxyActivities<Pick<typeof assessment,'acquireDispatchSlot'|'releaseDispatchSlot'>>(finalReviewCleanupOptions);
 
 const publication=proxyActivities<{
@@ -149,11 +162,12 @@ const publication=proxyActivities<{
   retry:{initialInterval:'1 second',maximumInterval:'10 seconds'}});
 
 interface Amendments {instructions:string[];applied:number}
-interface LedgerLocation {state:string;intake:string;key:string}
+interface LedgerLocation {state:string;intake:string;key:string;decisionRun?:string}
 interface Contribution {invocation:Invocation;children?:Contribution[];observation?:InvocationOutcome;paused?:boolean;amendments?:Amendments;review?:Review;key?:string;dependencies?:string[]}
 type TransportCause='Codex connection failed'|'Codex connection closed';
 interface VerifierTransportFailure {cause:TransportCause;invocation:string;directory:string;session?:string}
 interface Verification {candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
+  ticketCriteria?:TicketCriterionEvidence[];
   /** Compact rejecting verdicts in the order their findings and evidence appear. */
   verdictReferences?:SourceVerdictReference[];
   /** A required check, not the Verifier, rejected the candidate; afterReview: it failed after a passed review and again on a re-run. */
@@ -166,7 +180,7 @@ interface Verification {candidate?:string;base:string;transportPolicyHash?:strin
   ownerHold?:OwnerHold;
   /** The Verifier's class and repeat notes on its findings. */
   ledger?:LedgerNote[]}
-export interface CheckFailure {name?:string;tier?:'fast'|'full';stage:'candidate'|'integration';afterReview?:true}
+export interface CheckFailure {name?:string;tier?:'fast'|'full';stage:'candidate'|'integration';afterReview?:true;kind?:'ci'}
 export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
   resumeCondition?:string;
   checkSetup?:true;
@@ -179,20 +193,26 @@ export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
   class?:string;
   afterRuling?:true;
   ledger?:string;
+  narrowing?:NarrowingEvidence;
   contradiction?:LedgerView['contradicted'];
   findings?:string[]}
 type TriageSettlement='applied'|{finding:string}|{ask:NonNullable<OwnerHold['ask']>;autoApply?:TriageAutoApplyDecision};
 interface TriageRequest {id:string;directory:string;owner:Invocation;team:Team;location:LedgerLocation;stop:TriageStop;reason:string;verdicts:string[];checkTail?:string;
   recurringClass?:string;autonomy?:'ask';bounded?:true;afterRuling?:true;ledger?:string;base?:string;checkSetup?:true;
-  contradiction?:LedgerView['contradicted'];context?:TriageContext;previousError?:string;previousAnswer?:string}
-interface Policy {checks?:Invocation[];reuseOnIntegration?:boolean[];impact?:ChangeImpact;policyHash?:string;finding?:string;repairRequired?:boolean;resumeCondition?:string;verificationSlot?:true}
+  contradiction?:LedgerView['contradicted'];narrowing?:NarrowingEvidence;canNarrow?:boolean;context?:TriageContext;previousError?:string;previousAnswer?:string}
+interface Policy {checks?:Invocation[];ciChecks?:CiCheck[];reuseOnIntegration?:boolean[];impact?:ChangeImpact;policyHash?:string;finding?:string;repairRequired?:boolean;resumeCondition?:string;verificationSlot?:true}
 interface SourceVerificationContext {candidate:string;base:string;author:string;checks?:CheckObservation[];plannedChecks?:Invocation[];rejectedReview?:SourceRejection;reconciledReview?:ReconciledReview;
-  impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[]}
+  impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[];narrowedAcceptance?:string[]}
 interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevision?:number;feedback?:string[]}
 interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;finalReview?:true;boundedFinalReview?:true|'required';goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team}
+interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;finalReview?:true;boundedFinalReview?:true|'required';goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
+  targetSatisfaction?:true;strictSatisfaction?:true;preflightDecision?:DecisionRecord;
+  /** Null represents a current ticket with no applied narrowing. Earlier histories omit the field. */
+  narrowingDecision?:string|null;
+  integrationTicket?:string;integrationOfferV2?:true;reconcileIntegration?:true;integrationGroup?:TicketIntegrationGroup;
+  integrationMembers?:TicketIntegrationMember[];integrationTree?:string}
 interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;policyHash?:string;finding?:string;reconciliation?:string;index?:number}
 interface CheckObservation {flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
@@ -208,6 +228,8 @@ interface RepairAttempt {
   verifierTransportFailures?:VerifierTransportFailure[];
   aggregate?:{pass:boolean;directory:string};
   checks?:RepairCheck[];
+  ciChecks?:CiReceipt[];
+  ciReview?:{status:'passed';directory:string};
   remainingChecks?:number;
   changedFiles?:{files:ChangedFile[];omitted:number};
   errorSignatures?:string[];
@@ -220,6 +242,11 @@ function contributionFinding(child:InvocationOutcome):string{
   return specificFinding(child.verification?.findings)??child.failure??child.delivery?.finding??`observed ${child.state}, exit code ${child.exitCode??'unavailable'}`;
 }
 export interface InvocationOutcome {
+  ciChecks?:CiReceipt[];
+  ciReview?:RepairAttempt['ciReview'];
+  targetSatisfaction?:true;
+  narrowed?:NarrowedTicket;
+  ticketIntegration?:TicketIntegrationStep;
   checkContention?:CheckContention;
   contributionClosedAt?:string;
   /** An extra first-review pass that failed twice, reported beside the signed verdict, never inside it. */
@@ -275,6 +302,9 @@ type HoldAnswer={answer:string;superagent?:true;recording?:Promise<OwnerHold|und
 export async function invocationProof(invocation:Invocation,children:Contribution[]=[],review?:Review,observation?:InvocationOutcome,initiallyPaused=false,amendments:Amendments={instructions:[],applied:0},preserveRecoveryInput=false,goalManaged=false):Promise<InvocationOutcome>{
   // A replayed invocation keeps the version selected before its first workflow command.
   const boundedTriage=!!review?.repair&&patched('bounded-ticket-rulings');
+  const narrowingRounds=boundedTriage&&review?.narrowingRounds&&patched('ticket-narrowing')?review.narrowingRounds:undefined;
+  const scopedNarrowing=boundedTriage&&!!review?.ticket&&patched('narrowing-approval-and-delivery');
+  if(scopedNarrowing&&review)review={...review,narrowingDecision:null};
   const ownerCanReplaceAnswer=patched('owner-replaces-superagent-answer');
   const control:{phase:'Running'|'Pausing'|'Paused'}={phase:initiallyPaused?'Paused':'Running'};
   let execution=new CancellationScope(),resumeRequested=false,resumes=0,prepare=false;
@@ -288,7 +318,9 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   let finalReviewHold=false;
   // First-line handling of stops by the Orchestrator: the ticket's decision records, the provenance of the amendments
   // that carry them, the owner's pending answer and revocations, and the brief they apply to.
-  let decisions:DecisionRecord[]=[];
+  let decisions:DecisionRecord[]=review?.preflightDecision?[review.preflightDecision]:[];
+  let appliedNarrowing:DecisionRecord|undefined;
+  const briefScope=()=>({run:workflowInfo().runId,briefRevision:currentReview?.team?.briefRevision??1+amendments.applied});
   const rulingMeta=new Map<string,{settles?:string;by:'owner'|'orchestrator';decision?:string}>();
   let triageTurns=0,holdSequence=0,heldClass:string|undefined,lastTriageRecheck=false;
   let pendingAnswer:HoldAnswer|undefined,revokedAsk:DecisionRecord|undefined;
@@ -301,12 +333,29 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     return id;
   };
   const revokes:string[]=[],revokedTexts=new Set<string>();
-  let effectiveMode:boolean|undefined,effectiveBase:{from:number;invocation:string;review?:string;acceptance?:string[];briefRevision?:number;steps:number}|undefined;
+  let effectiveMode:boolean|undefined,effectiveBase:{from:number;invocation:string;review?:string;outcome?:string;acceptance?:string[];briefRevision?:number;steps:number}|undefined;
+  let consideredNarrowing=false,narrowingRequested=false;
+  setHandler(defineUpdate<{status:'narrowing-requested'},[]>('requestNarrowing'),()=>{
+    narrowingRequested=true;
+    return {status:'narrowing-requested' as const};
+  },{validator:()=>{
+    if(!narrowingRounds||currentReview?.narrowed)throw Error('This ticket is not eligible for narrowing.');
+    if(ownerNeed)throw Error('Resolve the open owner question before requesting narrowing.');
+  }});
   // The ticket's findings ledger lives in the Factory state, shared with reruns of the same ticket URL. The workflow
   // sends one rejection at a time and receives a bounded view; without a ticket binding it keeps the ledger itself.
   let ledgerMemory=emptyLedger(),ledgerView:LedgerView|undefined;
   const ledgerLocation:LedgerLocation|undefined=review?.ticket&&review.temporalRoute?.state
-    ?{state:review.temporalRoute.state,intake:review.ticket.intake,key:review.ticket.key}:undefined;
+    ?{state:review.temporalRoute.state,intake:review.ticket.intake,key:review.ticket.key,
+      ...(scopedNarrowing?{decisionRun:workflowInfo().runId}:{})}:undefined;
+  const bindRemainder=(location:LedgerLocation,id:string,split:Split,assess:Pick<typeof assessment,'bindSplitRemainder'>)=>{
+    const request={decision:id,remainder:split.remainder,...(split.narrowing?{requireBoundTicket:true as const}:{})};
+    if(!scopedNarrowing||!split.narrowing)return assess.bindSplitRemainder(location,request);
+    return narrowingFiling.bindSplitRemainder(location,{...request,retryUnconfirmed:true}).catch(error=>{
+      if(!(error instanceof ActivityFailure)||isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
+      return {unconfirmed:error.cause?.message??error.message};
+    });
+  };
   const completedRepairKinds=()=>budget?.used?{repairKinds:{...budget.kinds}}:{};
   const recheckUnavailable=(hold?:string)=>{
     if((hold!==undefined||finalReviewHold&&currentReview?.boundedFinalReview)&&hold!==ownerNeed?.id)
@@ -361,6 +410,8 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       aggregate:aggregate&&'pass' in aggregate?{pass:aggregate.pass,directory:aggregate.directory}:undefined,
       ...(outcome.checks?.length||outcome.integrationChecks?.length?{checks,
         remainingChecks:(outcome.checks?.length??0)+(outcome.integrationChecks?.length??0)-checks.length}:{}),
+      ...(outcome.ciChecks?.length?{ciChecks:outcome.ciChecks}:{}),
+      ...(outcome.ciReview?{ciReview:outcome.ciReview}:{}),
       ...(changedFiles?{changedFiles}:{}),
       ...(retainRepairHistory?{errorSignatures:temporalErrorSignatures(outcome)}:{})});
     if(repairHistory.length>repairHistoryLimit)repairHistory.shift();
@@ -376,13 +427,15 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     ?condition(()=>!recoveredVerifierPauseFence)
     :recoveredVerifierPauseStop;
   const lifecycle:TemporalLifecycleEvent[]=[];
+  let ticketIntegration:TicketIntegrationStep|undefined,integrationPending=false,integrationPaused=false;
+  let activeIntegrationOffer:string|undefined;
   let lifecycleSequence=0;
-  const observeStage:ObserveStage=(stage,spec,candidate,base,detail,check,at)=>{
+  const observeStage:ObserveStage=(stage,spec,candidate,base,detail,check,at,ci)=>{
     activeRecoveredVerifier=stage==='Verifying'&&spec.agent?.role==='verifier'&&
       spec.directory.length-artifactComponentStart(spec.directory)>255?spec:undefined;
     lifecycle.push({sequence:++lifecycleSequence,revision:amendments.applied,stage,
       invocation:spec.id,directory:spec.directory,...(candidate?{candidate}:{}),...(base?{base}:{}),...(detail?{detail}:{}),
-      ...(check?{check}:{}),...(at?{at}:check?{at:new Date().toISOString()}:{})});
+      ...(check?{check}:{}),...(ci?{ci}:{}),...(at?{at}:check||ci?{at:new Date().toISOString()}:{})});
     if(lifecycle.length>20)lifecycle.shift();
   };
   let inherited={paused:false,revision:0}, acknowledgedRevision=0, inheritedAtBoundary=false;
@@ -418,7 +471,8 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   // command, scheduler or second lifecycle authority to replayed workflows.
   setHandler(defineQuery('workflowReports'),()=>({revision:amendments.applied,controlRevision,
     paused:explicitPause||inherited.paused||control.phase!=='Running',events:lifecycle,invocation:activeView,
-    ...(ownerNeed?{needs:ownerNeed}:{}),...(decisions.length?{decided:decisions}:{})}));
+    ...(control.phase==='Pausing'?{pausing:true as const}:{}),
+    ...(ownerNeed?{needs:ownerNeed}:{}),...(decisions.length?{decided:decisions}:{}),...(ticketIntegration?{ticketIntegration}:{})}));
   const acknowledgeNested=async()=>{
     if(!unconfirmedNestedStop&&inherited.paused&&nestedChildren.size>0&&nestedHeld.size===nestedChildren.size)await acknowledgeInherited();
   };
@@ -430,9 +484,10 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   if(goalManaged)setHandler(inheritGoalPause,async request=>{
     if(request.revision<=inherited.revision)return;
     inherited=request;
+    if(inherited.paused&&review?.integrationOfferV2&&integrationPending)integrationPaused=true;
     if(inherited.paused)transportRecovery?.replacement?.cancel();
     nestedHeld.clear();
-    if(control.phase==='Paused'||currentReview?.goalPublication&&inheritedAtBoundary)await acknowledgeInherited();
+    if(control.phase==='Paused'||(currentReview?.goalPublication||integrationPending)&&inheritedAtBoundary)await acknowledgeInherited();
     await Promise.allSettled([...nestedChildren.values()].map(async child=>(await child).signal(inheritGoalPause,request)));
   });
   const startNested=async(workflowId:string,args:Parameters<typeof invocationProof>):Promise<InvocationOutcome>=>{
@@ -463,9 +518,10 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   const pause=(atBoundary=false)=>{
     resumeRequested=false;
     explicitPause=true;
+    if(review?.integrationOfferV2&&integrationPending)integrationPaused=true;
     if(control.phase==='Running'){
       control.phase='Pausing';
-      pauseAfterOperation=atBoundary||transportRecovery?.active===true;
+      pauseAfterOperation=atBoundary||transportRecovery?.active===true||integrationPaused;
       transportRecovery?.replacement?.cancel();
       if(!pauseAfterOperation)execution.cancel();
     }
@@ -543,8 +599,10 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     if(!ownerNeed?.id||ownerNeed.id!==request?.hold)throw new Error('That question is no longer open');
     const offered=ownerNeed.ask?.suggestions.find(item=>item.id===request.answer);
     if(!offered)throw new Error('That answer is not offered for this question');
+    if(scopedNarrowing&&offered.decision?.kind==='narrow'&&!clearsNarrowing(ownerNeed.ask?.review))
+      throw new Error('An independent reviewer must clear this narrowing before approval.');
     if(request.superagentDecision!==undefined&&(offered.amendment!==request.superagentDecision||offered.revoke||offered.decision&&offered.decision.kind!=='rule'))
-      throw new Error('The answer changed or requires the owner to approve a split or revoke a decision.');
+      throw new Error('The answer changed or requires the owner to approve a scope change or revoke a decision.');
     if(request.superagentDecision!==undefined&&amendments.instructions.length>amendments.applied)
       throw new Error('An amendment is already being applied to the hold.');
     if(pendingAnswer&&(request.superagentDecision!==undefined||!pendingAnswer.superagent&&!pendingAnswer.recording))
@@ -557,6 +615,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     revoke(request.decision);
     return {controlRevision,pausedByUser:explicitPause,phase:control.phase};
   },{validator:request=>{
+    if(integrationPending)throw new Error('The ticket is settling its integration. Retry the override after delivery or fallback.');
     if(typeof request?.decision!=='string'||!/^D-[0-9a-f-]{8,}$/.test(request.decision))throw new Error('No decision was named');
     if(decisions.length&&!decisions.some(item=>item.id===request.decision&&item.status==='active'))throw new Error('That decision is not active on this ticket');
     if(revokes.includes(request.decision))throw new Error('That decision is already being revoked');
@@ -573,14 +632,16 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       const id=decisionId(decided.kind==='rule'?undefined:decided);
       let remainder:DecisionRecord['remainder'];
       if(decided.kind!=='rule'){
-        const bound=await assess.bindSplitRemainder(ledgerLocation,{decision:id,remainder:decided.remainder});
-        if('unconfirmed' in bound)return {reason:bound.unconfirmed};
+        const bound=await bindRemainder(ledgerLocation,id,decided,assess);
+        if('unconfirmed' in bound||decided.narrowing&&'local' in bound)
+          return {reason:'unconfirmed' in bound?bound.unconfirmed:'The tracker did not confirm a follow-up ticket.'};
         remainder={...decided.remainder,...bound};
         text=splitAmendment(decided,'owner','url' in bound?`filed as ${bound.url}`:'kept locally');
       }
       const record:DecisionRecord={id,kind:decided.kind,title:decided.title,text,by:'owner',at:new Date().toISOString(),
         status:'active',...(hold.class?{settles:hold.class}:{}),...(decided.kind==='rule'?ruleRecordFields(decided):{}),
-        ...(hold.ask?.review?{review:hold.ask.review}:{}),...(remainder?{remainder}:{})};
+        ...(hold.ask?.review?{review:hold.ask.review}:{}),...(remainder?{remainder}:{}),
+        ...narrowingRecordFields(decided,scopedNarrowing?briefScope():undefined)};
       try{decisions=await assess.recordTicketDecision(ledgerLocation,record);}
       catch(error){
         if(!confirmRecord||!(error instanceof ActivityFailure)||!(error.cause instanceof ApplicationFailure)||
@@ -694,7 +755,11 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     } finally {finalReviewHold=false;}
   };
   setHandler(defineSignal<[string]>('amend'),instruction=>{
-    if(typeof instruction==='string'&&instruction.trim())amend(instruction);
+    if(typeof instruction!=='string'||!instruction.trim())return;
+    if(integrationPending)return condition(()=>!integrationPending).then(()=>{
+      if(ticketIntegration?.state!=='delivered')amend(instruction);
+    });
+    amend(instruction);
   });
   setHandler(amendAssignment,request=>{
     const submit=()=>{
@@ -708,9 +773,11 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     };
     return request.hold===undefined?submit():submitAfterOwnerRecording(request.expectedRevision,submit);
   },{validator:request=>{
+    if(integrationPending)throw new Error('The ticket is settling its integration. Retry the amendment after delivery or fallback.');
     if(typeof request?.instruction!=='string'||!request.instruction.trim()||!Number.isSafeInteger(request.expectedRevision)){
       throw new Error('Assignment amendment needs a nonempty instruction and revision');
     }
+    if(scopedNarrowing&&request.superagent)throw new Error('Choose an offered answer for this ticket.');
     const blockedByAnswer=pendingAnswer&&(request.superagent||!pendingAnswer.superagent&&!pendingAnswer.recording);
     if(request.hold!==undefined&&(ownerNeed?.id!==request.hold||blockedByAnswer||recheckRequests>recheckHandled||amendments.instructions.length>amendments.applied))
       throw new Error('That hold is no longer waiting for an amendment.');
@@ -808,10 +875,15 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       ledgerView=revoked.view;decisions=revoked.decisions;
       const record=decisions.find(item=>item.id===id);
       if(record){revokedTexts.add(record.text);revokedAsk=record;}
+      if(review?.preflightDecision?.id===id&&review.team){
+        const restored=withAssignmentAcceptance(effectiveBase?.invocation??invocation.stdin??'',effectiveBase?.acceptance??review.team.acceptance);
+        invocation={...invocation,stdin:restored};
+        if(effectiveBase)effectiveBase.invocation=restored;
+      }
       budget?.amend();
     }
     if(effectiveMode)effectiveBase??={from:amendments.applied,invocation:invocation.stdin??'',review:review?.invocation.stdin,
-      acceptance:review?.team?.acceptance,briefRevision:review?.team?.briefRevision,steps:0};
+      outcome:review?.team?.outcome,acceptance:review?.team?.acceptance,briefRevision:review?.team?.briefRevision,steps:0};
     const active=effectiveBase?amendments.instructions.slice(effectiveBase.from).filter(instruction=>!revokedTexts.has(instruction)):pending;
     const correction=(effectiveBase?active:pending).length?'\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n'
       +(effectiveBase?active:pending).join('\n'):'';
@@ -840,10 +912,24 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     if(review&&currentReview){
       const steps=pending.length+revoking.length;
       if(effectiveBase)effectiveBase.steps+=steps;
+      if(scopedNarrowing){
+        const {run,briefRevision}=briefScope();
+        const first=pending[0],id=first&&rulingMeta.get(first)?.decision;
+        // Only a decision applied to this brief can replace it. A later amendment carries the already applied scope forward.
+        const approved=id&&active.includes(first)&&decisions.find(item=>item.id===id&&item.approvedFor?.run===run&&
+          item.approvedFor.briefRevision===briefRevision&&!!narrowedTicket(item));
+        if(appliedNarrowing&&!active.includes(appliedNarrowing.text))appliedNarrowing=undefined;
+        if(approved)appliedNarrowing=approved;
+      }
+      const decision=scopedNarrowing?appliedNarrowing:narrowingRounds?decisions.findLast(item=>!!narrowedTicket(item)):undefined;
+      const narrowed=narrowedTicket(decision);
       const amendBrief=<T extends ResultBrief>(brief:T)=>effectiveBase
-        ?{...brief,briefRevision:(effectiveBase.briefRevision??1)+effectiveBase.steps,acceptance:[...effectiveBase.acceptance??brief.acceptance,...active]}
+        ?{...brief,briefRevision:(effectiveBase.briefRevision??1)+effectiveBase.steps,
+          ...(narrowingRounds?{outcome:narrowed?.title??effectiveBase.outcome??brief.outcome}:{}),
+          acceptance:narrowed?[...narrowed.acceptance,...active.slice(active.lastIndexOf(decision!.text)+1)]:[...effectiveBase.acceptance??brief.acceptance,...active]}
         :{...brief,briefRevision:(brief.briefRevision??1)+pending.length,acceptance:[...brief.acceptance,...pending]};
-      const amended=review.team?{team:amendBrief(review.team)}:{};
+      const amended={...(review.team?{team:amendBrief(review.team)}:{}),...(narrowingRounds?{narrowed}:{}),
+        ...(scopedNarrowing?{narrowingDecision:appliedNarrowing?.id??null}:{})};
       review={...review,...amended,invocation:{...review.invocation,stdin:effectiveBase?(effectiveBase.review??'')+correction:(review.invocation.stdin??'')+correction}};
       const ledgerAfterAmendment=boundedTriage&&ledgerView?`\n\nFindings ledger of this ticket:\n${ledgerView.text}\n`:'';
       currentReview={...currentReview,...amended,invocation:{...currentReview.invocation,stdin:(review.invocation.stdin??'')+ledgerAfterAmendment}};
@@ -894,6 +980,95 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     }
     await waitAtPauseBoundary();
   };
+  const integrationKey=goalOutcome?review?.integrationTicket:undefined;
+  let offeredIntegration=false,integrationUpdate:IntegrationUpdate|undefined;
+  let withdrawingOffer:string|undefined;
+  if(integrationKey)setHandler(ticketIntegrationUpdate,update=>{
+    if(!integrationPending)return;
+    if(review?.integrationOfferV2){
+      if(!update.offerId||(update.offerId!==activeIntegrationOffer&&update.offerId!==withdrawingOffer))return;
+      if(withdrawingOffer&&!update.finished)return;
+      if(update.step)ticketIntegration=withdrawingOffer&&update.step.state==='fallback'?
+        {...update.step,keys:[integrationKey],reason:ticketIntegration?.reason??update.step.reason}:update.step;
+    }else ticketIntegration=update.step;
+    integrationUpdate=update;
+  });
+  if(integrationKey&&review?.integrationOfferV2)setHandler(ticketIntegrationAdmission,()=>
+    integrationPaused||explicitPause||inherited.paused||control.phase!=='Running'||execution.consideredCancelled?null:activeIntegrationOffer??null);
+  const offerLegacyIntegration=async (member:Omit<TicketIntegrationMember,'key'|'workflowId'>)=>{
+    if(offeredIntegration||amendments.applied)return;
+    offeredIntegration=true;
+    const parent=getExternalWorkflowHandle(goalParent!.workflowId,goalParent!.runId);
+    const key=integrationKey!,workflowId=workflowInfo().workflowId;
+    integrationPending=true;
+    try{
+      await parent.signal(offerTicketIntegration,{...member,key,workflowId});
+      while(!integrationUpdate?.finished){
+        if(inherited.paused)await waitForInheritedResume();
+        inheritedAtBoundary=true;
+        try{await condition(()=>!!integrationUpdate?.finished||inherited.paused);}
+        finally{inheritedAtBoundary=false;}
+      }
+      return integrationUpdate.delivery;
+    }finally{
+      integrationPending=false;
+      if(!integrationUpdate?.finished)await CancellationScope.nonCancellable(()=>
+        parent.signal(withdrawTicketIntegration,{key,workflowId}).catch(()=>{}));
+    }
+  };
+  const offerBoundedIntegration=async (member:Omit<TicketIntegrationMember,'key'|'workflowId'>)=>{
+    if(offeredIntegration||amendments.applied)return;
+    const parent=getExternalWorkflowHandle(goalParent!.workflowId,goalParent!.runId);
+    const key=integrationKey!,{workflowId,runId}=workflowInfo();
+    const finished=()=>integrationUpdate?.finished===true;
+    const response=()=>integrationUpdate;
+    for(;;){
+      const offerId=uuid4(),started=Date.now();
+      const deadline=started+integrationCollectionMs+integrationRunMs+integrationSettlementMs+2*integrationMessageMs;
+      integrationUpdate=undefined;
+      integrationPending=true;
+      integrationPaused=explicitPause||inherited.paused||pauseAfterOperation;
+      activeIntegrationOffer=offerId;
+      const collecting:TicketIntegrationStep={keys:[key],files:[],state:'collecting',directory:member.evidenceDirectory,
+        startedAt:new Date(started).toISOString(),deadlineAt:new Date(deadline).toISOString()};
+      ticketIntegration=collecting;
+      let reason='The joint integration reply timed out.';
+      try{
+        await CancellationScope.withTimeout(integrationMessageMs,()=>parent.signal(offerTicketIntegration,{...member,key,workflowId,runId,offerId}));
+        const remaining=deadline-Date.now();
+        if(remaining>0)await condition(()=>finished()||integrationPaused,remaining);
+      }catch(error){
+        if(CancellationScope.current().consideredCancelled)throw error;
+        reason='The goal could not acknowledge the joint integration offer.';
+      }finally{
+        activeIntegrationOffer=undefined;
+        try{
+          if(!finished()){
+            const cancelled=CancellationScope.current().consideredCancelled;
+            reason=cancelled?'Ticket cancelled before joint publication.':integrationPaused?'Ticket paused before joint publication.':reason;
+            withdrawingOffer=offerId;
+            do{
+              const until=Date.now()+integrationSettlementMs;
+              ticketIntegration={...(ticketIntegration??collecting),state:'withdrawing',reason,deadlineAt:new Date(until).toISOString()};
+              await CancellationScope.nonCancellable(()=>CancellationScope.withTimeout(integrationMessageMs,()=>(
+                parent.signal(withdrawTicketIntegration,{key,workflowId,offerId,reason,...(review?.reconcileIntegration?{candidate:member.candidate}:{})}))).catch(()=>{}));
+              const remaining=until-Date.now();
+              if(!cancelled&&remaining>0)await condition(finished,remaining);
+            }while(review?.reconcileIntegration&&!cancelled&&!finished());
+            if(!response()?.step)ticketIntegration={...(ticketIntegration??collecting),state:'fallback',reason,finishedAt:new Date().toISOString()};
+          }else if(!response()?.step)ticketIntegration=undefined;
+        }finally{
+          withdrawingOffer=undefined;
+          integrationPending=false;
+        }
+      }
+      const delivery=response()?.delivery;
+      if(delivery||!integrationPaused){offeredIntegration=true;return delivery;}
+      await waitAtPauseBoundary();
+      if(amendments.applied)return;
+    }
+  };
+  const offerIntegration=integrationKey&&goalParent?(review?.integrationOfferV2?offerBoundedIntegration:offerLegacyIntegration):undefined;
   const transportControlRevision=()=>`${controlRevision}:${inherited.revision}`;
   if(review)setHandler(defineQuery<string|null>('verifierTransportAdmission'),()=>
     explicitPause||inherited.paused||control.phase!=='Running'?null:transportControlRevision());
@@ -931,9 +1106,10 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       },transportRecovery,(prior,policy)=>{
         recordedSupersededAttempt=true;
         recordAttempt(prior,policy);
-      },currentReview?.finalReview?awaitFinalReviewEvidence:undefined);}
+      },currentReview?.finalReview?awaitFinalReviewEvidence:undefined,offerIntegration);}
     finally{awaitingInvocation=false;transportRecovery=undefined;}
-    if(!result.unconfirmedVerifierStop&&(goalManaged||pauseAfterOperation))await waitAtPauseBoundary();
+    const jointlyDelivered=review?.integrationOfferV2&&ticketIntegration?.state==='delivered'&&result.delivery?.status==='delivered';
+    if(!jointlyDelivered&&!result.unconfirmedVerifierStop&&(goalManaged||pauseAfterOperation))await waitAtPauseBoundary();
     // The scheduled Verifier was fenced or stopped. Reconcile and renew through
     // the normal resume path once the owning outcome can run again.
     if(!invocation.finalReviewAttempt&&(result.failureCode===PROVIDER_WAIT_PAUSED||result.verification?.failureCode===RECOVERED_VERIFIER_PAUSED))
@@ -964,7 +1140,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       throw new NativeInvocationInterrupted();
     }
     if(repairs===0)contributions=result.contributions;
-    const outcome={...result,...(contributions?{contributions}:{}),...(amendments.applied?{
+    const outcome={...result,...(contributions?{contributions}:{}),...(ticketIntegration?{ticketIntegration}:{}),...(amendments.applied?{
       amendment:{source:'accepted-human-control',revision:amendments.applied,instructions:amendments.instructions.slice(0,amendments.applied)}}:{})};
     const needsRepair=review?.repair&&outcome.verification?.status==='rejected'&&!outcome.verification.outsideContribution;
     if(outcome.delivery?.status==='delivered')observeStage('Delivered',owner,outcome.delivery.commit,outcome.verification?.base);
@@ -977,16 +1153,18 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       observeStage(outcome.verification.status==='rejected'?'Rejected':'Unavailable',owner,outcome.verification.candidate,outcome.verification.base);
     const {delivery,verification}=outcome;
     const verifiedDelivery=goalManaged&&delivery?.status==='delivered'&&verification?.pass===true&&verification.status==='passed'&&
-      !!delivery.commit&&delivery.commit===verification.candidate&&delivery.base===verification.base&&
+      !!delivery.commit&&(delivery.commit===verification.candidate||ticketIntegration?.state==='delivered')&&delivery.base===verification.base&&
       !!delivery.policyHash&&delivery.policyHash===attemptPolicy?.policyHash;
     if(recordedSupersededAttempt||(retainRepairHistory&&(needsRepair||repairHistory.length))||verifiedDelivery){
       recordAttempt(outcome,attemptPolicy);
     }
+    if(currentReview?.strictSatisfaction)return outcome;
     const holdForOwner=async(hold:OwnerHold):Promise<InvocationOutcome|undefined>=>{
       const deadline=ownerResponseDeadline();
       const checkHold=hold.kind==='recheck'&&(rejectedAttempt?.ownerRecheck||verification?.checkFailure);
+      const ciQueued=outcome.ciChecks?.some(receipt=>receipt.directory===verification?.directory&&receipt.conclusion==='queued');
       const guidance='Wrong command? Fix crucible.json in the project, commit it, then cancel and start the request again.';
-      if(checkHold)hold={...hold,reason:`${hold.reason}\n${guidance}`};
+      if(checkHold&&!ciQueued)hold={...hold,reason:`${hold.reason}\n${guidance}`};
       // The outcome waits for the owner in its workflow, so its dependents stay queued in the same goal.
       for(;;){
         observeStage('NeedsOwner',owner,outcome.verification?.candidate,outcome.verification?.base,hold.reason);
@@ -1078,6 +1256,8 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       const request:TriageRequest={id:uuid4(),directory:derivedArtifactDirectory(owner.directory,`-triage-${turn}`),owner,team,
         location:ledgerLocation,stop,reason,verdicts:findings.slice(0,8),...(outcome.verification?.checkFailure?{checkTail:findings.join(' ').slice(-2000)}:{}),
         ...(hold?.checkSetup?{checkSetup:true}:{}),
+        ...(hold?.narrowing?{narrowing:hold.narrowing}:{}),
+        ...(scopedNarrowing?{canNarrow:!!narrowingRounds}:{}),
         ...(recurringClass?{recurringClass}:{}),...(boundedTriage?{bounded:true,base:outcome.verification?.base,
           ...(hold?.afterRuling?{afterRuling:true}:{}),...(hold?.ledger?{ledger:hold.ledger}:{}),
           ...(hold?.contradiction?{contradiction:hold.contradiction}:{})}:{})};
@@ -1117,32 +1297,40 @@ export async function invocationProof(invocation:Invocation,children:Contributio
           :await assess.readRulingReview(reviewed?.directory,context,reviewer.independent===true);
         decision=reviewedRuling(decision,checked,context);
       }
-      const ask=(decision:AskOwner,autoApply?:TriageAutoApplyDecision):TriageSettlement=>({
+      const ask=(decision:AskOwner,autoApply?:TriageAutoApplyDecision):Extract<TriageSettlement,{ask:unknown}>=>({
         ask:{question:decision.question,suggestions:decision.suggestions,why:decision.why,
           ...(decision.ruleCard?{ruleCard:decision.ruleCard}:{}),...(checked?{review:checked}:{})},
         ...(autoApply?{autoApply}:{}),
       });
       // Preparations recorded before the switch omit autoApply and retain their original path on replay.
-      const dryRun=boundedTriage&&context.autoApply===false;
+      const dryRun=boundedTriage&&(context.canNarrow!==undefined?context.autoApply!==true:context.autoApply===false);
       if(decision.kind==='ask-owner')return ask(decision,dryRun?{wouldApply:false,reason:decision.why}:undefined);
       if(decision.kind!=='rule'&&decision.kind!=='split'&&decision.kind!=='narrow')return;
-      if(dryRun)return ask(askAbout(decision,context,'automatic application is off'),
-        {wouldApply:true,reason:'The runtime and independent reviewer cleared the proposal.'});
+      const ownerReason=context.canNarrow!==undefined?triageOwnerReason(context,decision):context.narrowing?triageOwnerReason(context):undefined;
+      if(dryRun||ownerReason)return ask(askAbout(decision,context,ownerReason??'automatic application is off'),
+        dryRun?{wouldApply:!ownerReason,reason:ownerReason??'The runtime and independent reviewer cleared the proposal.'}:undefined);
       const id=decisionId(decision.kind==='rule'?undefined:decision),at=new Date().toISOString();
       let text=triageAmendment(decision,context),remainder:DecisionRecord['remainder'];
       if(decision.kind!=='rule'){
         // The remainder is bound to its own ticket before this ticket is narrowed.
-        const bound=await assess.bindSplitRemainder(ledgerLocation,{decision:id,remainder:decision.remainder});
-        if('unconfirmed' in bound){
-          const asked=askAbout(decision,context,`the remainder could not be filed: ${bound.unconfirmed}`);
+        const bound=await bindRemainder(ledgerLocation,id,decision,assess);
+        if('unconfirmed' in bound||decision.narrowing&&'local' in bound){
+          const reason='unconfirmed' in bound?bound.unconfirmed:'The tracker did not confirm a follow-up ticket.';
+          const asked=askAbout(decision,context,`the remainder could not be filed: ${reason}`);
+          if(scopedNarrowing&&decision.narrowing){
+            const retry=ask(asked);
+            retry.ask.failedAnswer={id:asked.suggestions[0]!.id,reason};
+            return retry;
+          }
           return {ask:{question:asked.question,suggestions:asked.suggestions,why:asked.why}};
         }
         remainder={...decision.remainder,...bound};
-        if(!boundedTriage)text=splitAmendment(decision,'orchestrator','url' in bound?`filed as ${bound.url}`:'kept locally');
+        if(!boundedTriage||decision.narrowing)text=splitAmendment(decision,'orchestrator','url' in bound?`filed as ${bound.url}`:'kept locally');
       }
       const settles=decision.kind==='rule'?recurringClass??decision.mechanism:recurringClass;
       decisions=await assess.recordTicketDecision(ledgerLocation,{id,kind:decision.kind,title:decision.title,text,by:'orchestrator',at,status:'active',
-        ...(settles?{settles}:{}),...(decision.kind==='rule'?ruleRecordFields(decision):{}),...(checked?{review:checked}:{}),...(remainder?{remainder}:{})});
+        ...(settles?{settles}:{}),...(decision.kind==='rule'?ruleRecordFields(decision):{}),...(checked?{review:checked}:{}),...(remainder?{remainder}:{}),
+        ...narrowingRecordFields(decision,scopedNarrowing?briefScope():undefined)});
       rulingMeta.set(text,{by:'orchestrator',decision:id,...(settles?{settles}:{})});
       observeStage('Decided',owner,outcome.verification?.candidate,outcome.verification?.base,`Orchestrator decided: ${decision.title}`);
       amend(text);
@@ -1193,6 +1381,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     }
     if(verifiedDelivery||triageReopened)reopenedRound=false;
     if(!needsRepair||!review||!outcome.verification)return {...outcome,...(review?.repair?{repairs,...completedRepairKinds()}:{}),
+      ...(delivery?.status==='delivered'&&currentReview?.narrowed?{narrowed:currentReview.narrowed}:{}),
       ...completedRepairHistory()};
     const next=review.team?teamRepairSequence+1:repairs+1;
     const maxRepairs=review.project?.maxRepairRounds??DEFAULT_MAX_REPAIR_ROUNDS;
@@ -1206,7 +1395,9 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     let classNote='';
     if(kind==='verifier'&&outcome.verification.status==='rejected'&&patched('findings-ledger')){
       const rejection:LedgerRejection={run:workflowInfo().workflowId,round:next,briefRevision,findings:outcome.verification.findings,
-        notes:outcome.verification.ledger??[],...(outcome.verification.candidate?{candidate:outcome.verification.candidate}:{})};
+        notes:outcome.verification.ledger??[],...(outcome.verification.candidate?{candidate:outcome.verification.candidate}:{}),
+        ...(narrowingRounds&&!outcome.verification.verdictSha256&&!outcome.verification.verdictReferences
+          ?{acceptance:currentReview?.team?.acceptance}:{})};
       let recorded:LedgerView;
       if(ledgerLocation)recorded=boundedTriage?await assessment.recordFindingsRejection(ledgerLocation,rejection,3)
         :await assessment.recordFindingsRejection(ledgerLocation,rejection);
@@ -1238,6 +1429,20 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         if(held==='applied')return await CancellationScope.current().cancelRequested;
         if(held)return held;
         continue;
+      }
+      const narrowing=recorded.narrowing;
+      if(narrowingRounds&&narrowing&&!currentReview?.narrowed&&(narrowingRequested||!consideredNarrowing&&narrowing.rounds>=narrowingRounds)){
+        consideredNarrowing=true;
+        narrowingRequested=false;
+        const reason=`The Verifier found new defects within acceptance in ${narrowing.rounds} ${narrowing.rounds===1?'review':'successive reviews'}.`;
+        const hold:OwnerHold={kind:'decision',reason,narrowing,findings:narrowing.findings.map(finding=>finding.summary)};
+        const settled=await triage('narrowing',reason,undefined,hold);
+        if(settled==='applied')return await CancellationScope.current().cancelRequested;
+        if(settled&&'ask' in settled){
+          const expired=await holdForOwner(withTriage(hold,settled));
+          if(expired)return expired;
+          continue;
+        }
       }
       if(recorded.recurring?.count===2)classNote=classRepairInstruction(recorded.recurring)+lessonInstruction;
       else if(recorded.rulings)classNote=lessonInstruction;
@@ -1293,7 +1498,9 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         ...(outcome.rebuttal?{rebuttalReviewed:true as const}:{}),
         ...(outcome.environmentalRecheck?{environmentalRechecks:(rejectedAttempt?.environmentalRechecks??0)+1}:{})};
     }
-    const checkNote=outcome.verification.checkFailure?.afterReview
+    const checkNote=outcome.verification.checkFailure?.kind==='ci'
+      ?'The independent review and local checks passed. Use the retained CI run, failed jobs and log tails as diagnostic evidence. '
+      :outcome.verification.checkFailure?.afterReview
       ?'The independent review passed; a required check then failed, also on a re-run of the same candidate and base. If the failure is environmental and needs no source change, return the same candidate with that diagnosis and the Runner checks it again. '
       :'';
     // Repairs begun before the mechanism-named classes keep their byte-identical ledger wording.
@@ -1342,6 +1549,11 @@ function ruleRecordFields(ruling:Ruling){
   const {nowRejected,nowAccepted,acceptanceLinesTouched,invariantsTouched,verifierScope,changesPublicBehavior,scope}=ruling;
   return {impact:{nowRejected,nowAccepted,acceptanceLinesTouched,invariantsTouched,verifierScope,
     ...(changesPublicBehavior===undefined?{}:{changesPublicBehavior})},...(scope?{scope}:{})};
+}
+
+function narrowingRecordFields(decision:Ruling|Split,approvedFor?:DecisionRecord['approvedFor']):Pick<DecisionRecord,'narrowing'|'approvedFor'>{
+  return decision.kind==='narrow'&&decision.narrowing?{narrowing:{loss:decision.narrowing.loss,acceptance:keptAcceptance(decision)},
+    ...(approvedFor?{approvedFor}:{})}:{};
 }
 
 function mergeRejections(first:Verification,second:Verification,retainCompact:()=>boolean):Verification{
@@ -1496,8 +1708,9 @@ function unchangedCheckHold(failed:CheckObservation,rejected:Verification):Owner
 function failedAfterReview(outcome:InvocationOutcome,review:PassedCheckReview|undefined):boolean{
   const failed=outcome.verification;
   return !!review&&!!failed?.candidate&&failed.candidate===review.verification.candidate&&failed.base===review.verification.base&&
-    [...outcome.checks??[],...outcome.integrationChecks??[]].some(check=>check.directory===failed.directory&&
-      (check.state!=='completed'||check.exitCode!==0||check.failure||check.failureCode));
+    (outcome.ciChecks?.some(check=>check.directory===failed.directory&&check.status!=='passed')||
+      [...outcome.checks??[],...outcome.integrationChecks??[]].some(check=>check.directory===failed.directory&&
+        (check.state!=='completed'||check.exitCode!==0||check.failure||check.failureCode)));
 }
 
 async function runChecks(owner:Invocation,candidate:string,base:string,required:Invocation[],integration=false,boundary?:()=>Promise<void>,
@@ -1710,7 +1923,8 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
   startNested?:StartAssignmentChild,view?:(invocation?:Invocation)=>void,observePolicy?:(policy:Policy|undefined,checks:Invocation[])=>void,waitForGoalPublication?:()=>Promise<void>,
   rejectedAttempt?:RejectedAttempt,observeStage?:ObserveStage,observeReview?:(review:PassedCheckReview,retainForChecks:boolean)=>void,
   transportRecovery?:TransportRecoveryControl,recordSupersededAttempt?:(outcome:InvocationOutcome,policy?:Policy)=>void,
-  awaitFinalReviewEvidence?:AwaitFinalReviewEvidence):Promise<InvocationOutcome>{
+  awaitFinalReviewEvidence?:AwaitFinalReviewEvidence,
+  offerIntegration?:(member:Omit<TicketIntegrationMember,'key'|'workflowId'>)=>Promise<IntegratedDelivery|undefined>):Promise<InvocationOutcome>{
   let invoked=false;
   let publishing:string|undefined;
   let openCheckWorkspace:{repo:Pick<Project,'repo'>;path:string;owner?:string}|undefined;
@@ -1794,13 +2008,14 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
     }
     if(children.length)executing={...invocation,stdin:contributionInput(invocation.stdin,contributions)};
     if(boundary)await boundary();
-    invoked=!observation;
+    invoked=!observation&&!review?.targetSatisfaction;
     if(review?.contributionLead&&observation?.unconfirmedVerifierStop)return observation;
     let result=review?.contributionLead&&observation?contributionExecution(observation):observation;
+    if(review?.targetSatisfaction)result={state:'completed',exitCode:0,directory:invocation.directory,targetSatisfaction:true};
     if(!result){
       // The machine admits this invocation as it starts: agents per ticket, all agents and local jobs.
       const slot=`${workflowInfo().workflowId}/${executing.id}`;
-      const gated=patched('dispatch-slots');
+      const gated=!executing.readOnlyTicketCheck&&patched('dispatch-slots');
       // A queued invocation asks again with growing delays (2 s to 30 s), so a long queue keeps the history small.
       if(gated)for(let waited=false,delayMs=2000;;waited=true,delayMs=Math.min(delayMs*2,30_000)){
         const admission=await dispatch.acquireDispatchSlot(executing,slot,workflowInfo().workflowId);
@@ -1820,7 +2035,8 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       observeStage?.('Working',executing);
       view?.(executing);
       try{
-        const execution=executing.finalReviewAttempt==='single'?finalReviewExecutionOnce:executing.finalReviewAttempt?finalReviewExecution:
+        const execution=executing.ticketCheckTokenLimit!==undefined?ticketCheckExecution:
+          executing.finalReviewAttempt==='single'?finalReviewExecutionOnce:executing.finalReviewAttempt?finalReviewExecution:
           executing.decisionRole?replacementExecution:activities;
         result=await execution.executeInvocation(executing);
         const retainExecution=executing.nativeCopilot||
@@ -1835,7 +2051,7 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
     if(review&&result.state==='completed'&&result.exitCode===0&&!(result.failure||result.failureCode)){
       if(boundary)await boundary();
       const author=result.execution??(review.contributionLead&&observation?{...executing,directory:result.directory}:executing);
-      if(review.team&&!rejectedAttempt?.ownerRecheck){
+      if(review.team&&!review.targetSatisfaction&&!rejectedAttempt?.ownerRecheck){
         const brief=review.team;
         const decision=rejectedAttempt&&boundedTriage
           ?await decisionActivities.readAssignments(author,review.base,'change',retainedKeys,{outcome:brief.outcome,acceptance:brief.acceptance},true)
@@ -1857,6 +2073,8 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
             verification:{candidate,base:review.base,pass:false,status:'unavailable',findings:[waiting.reason,...waiting.conflicts],
               evidence:waiting.evidence,directory:executing.directory,resumeCondition:waiting.resumeCondition}};
         }
+        if(decision.assignments&&review.integrationMembers)return {...result,contributions,
+          delivery:{status:'unavailable',finding:'The integration Developer returned a delegation request instead of a resolved merge.'}};
         if(decision.assignments&&decision.base)return {...result,contributions,
           assignmentRequests:{base:decision.base,assignments:decision.assignments}};
       }
@@ -1920,6 +2138,7 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       let priorRevision:{outcome:InvocationOutcome;policy?:Policy}|undefined;
       let priorBaseReview:ReconciliationReviewOrigin|undefined;
       const checkOrigins:Array<CheckReceiptOrigin|undefined>=[];
+      const ciPasses:CiReceipt[]=[];
       const reusableChecks=(policy?:Policy)=>policy?.reuseOnIntegration??review.project?.checks.map(check=>!check.runOnIntegration);
       const captureCandidate=()=>assessment.reviewCandidate(invocation,review.base);
       let candidateChecksBase:string|undefined;
@@ -1955,6 +2174,9 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       }
       if(review.concurrentDelivery&&review.project){
         const target=await assessment.readDeliveryBase(review.project);
+        if(review.targetSatisfaction&&target!==review.base)return {...result,failure:'The target changed before verifying the already-satisfied ticket'};
+        if(review.integrationMembers&&target!==review.base)
+          return {...result,delivery:{status:'moved',finding:'The target advanced before the joint merge could be delivered.'}};
         // Directly published candidates still owe their original checks. Keeping
         // that base also preserves required selection after an explicit recovery.
         const alreadyPublished=target!==review.base
@@ -1987,7 +2209,12 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       if('finding' in captured)return {...result,contributions,verification:{base:review.base,pass:false,status:captured.repairable&&patched('repairable-candidate-capture')?'rejected':'unavailable',
         findings:[captured.finding],evidence:[],directory:invocation.directory}};
       const candidate=captured.candidate;
-      observeStage?.('Submitted',author,candidate,review.base);
+      if(review.targetSatisfaction&&candidate!==review.base)return {...result,failure:'The verification checkout differs from the checked target'};
+      if(review.integrationMembers){
+        const finding=await assessment.validateIntegrationCandidate(invocationLocation(review.invocation),review.base,candidate,review.integrationTree!,review.integrationMembers);
+        if(finding)return {...result,verification:{base:review.base,candidate,status:'unavailable',pass:false,findings:[finding],evidence:[],directory:invocation.directory}};
+      }
+      if(!review.targetSatisfaction)observeStage?.('Submitted',author,candidate,review.base);
       const emptyContribution=!!review.contributionLead&&(candidate===review.base||await assessment.contributionHasEmptyDiff(invocation.cwd,review.base,candidate));
       if(emptyContribution&&!patched('verify-empty-contributions'))
         return {...result,contributions,contributionClosedAt:new Date().toISOString(),
@@ -1995,11 +2222,13 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       // An empty diff changes nothing: the Verifier's report is the outcome and no check or merge applies.
       const unchanged=candidate===review.base||emptyContribution;
       if(boundary)await boundary();
-      const policy=review.project
-        ?await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,
-          review.sourceContribution?'contribution':review.concurrentDelivery?'target':'workspace')
-        :undefined;
-      const required=unchanged?[]:[...(policy?.checks??[]),...(review.checks??[])];
+      const admission=review.sourceContribution?'contribution':review.concurrentDelivery?'target':'workspace';
+      const policy=review.project?(review.strictSatisfaction
+        ?await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,admission,true)
+        :await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,admission)):undefined;
+      if(review.integrationMembers&&policy?.policyHash!==review.integrationMembers[0]?.policyHash)
+        return {...result,delivery:{status:'unavailable',finding:policy?.finding??'The merged candidate changed the captured check policy.'}};
+      const required=unchanged&&!review.targetSatisfaction?[]:[...(policy?.checks??[]),...(review.checks??[])];
       observePolicy?.(policy,required);
       const checkWorkspace=!policy?.finding&&required.find(check=>check.checkWorkspace==='clean')?.cwd;
       const checkRepo=review.project&&{repo:review.project.repo};
@@ -2021,6 +2250,11 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       let priorReview:PassedCheckReview|undefined;
       const sameRejectedCandidate=rejectedAttempt&&rejected&&rejected.candidate===candidate&&rejected.base===review.base&&rejectedAttempt.policyHash===policy?.policyHash;
       if(sameRejectedCandidate&&rejectedAttempt.ownerRecheck)priorReview=rejectedAttempt.passedReview;
+      if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck&&rejected.checkFailure?.kind==='ci'){
+        const reason='The remote CI finding still applies to the unchanged candidate. Choose Re-check to try the same commit again.';
+        return {...result,contributions,ciChecks:rejectedAttempt.outcome.ciChecks,ciReview:rejectedAttempt.outcome.ciReview,verification:{...rejected,status:'unavailable',
+          ownerHold:{kind:'recheck',reason,findings:rejected.findings},resumeCondition:reason}};
+      }
       if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck){
         const failed=rejectedAttempt.checks?failedCheckForRetry(rejectedAttempt.outcome,rejected,rejectedAttempt.checks):undefined;
         const next=failed&&required[failed.index];
@@ -2073,7 +2307,7 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
         if(rebuttal)result={...result,rebuttal:true};
         priorReview=rejectedAttempt.passedReview;
         if(changed&&failed&&rejectedAttempt.checks){
-          const eligible=policy?.reuseOnIntegration??review.project?.checks.map(check=>!check.runOnIntegration);
+          const eligible=reusableChecks(policy);
           for(const receipt of rejectedAttempt.outcome.checks??[]){
             const index=rejectedAttempt.checks.findIndex(spec=>spec.id===receipt.invocation);
             if(eligible?.[index]&&receipt.state==='completed'&&receipt.exitCode===0){
@@ -2107,12 +2341,17 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
         ?priorSourceRejection:undefined;
       const reconciledReview=priorBaseReview&&priorBaseReview.verification.base!==review.base&&policy?.policyHash
         ?await assessment.prepareReconciledReview(priorBaseReview,{candidate,base:review.base,policyHash:policy.policyHash}):undefined;
-      const context={candidate,base:review.base,author:result.directory,checks,
+      const narrowedAcceptance=review.narrowingDecision?review.team?.acceptance:undefined;
+      const ciPlan=review.deliver&&policy?.ciChecks?.length?policy.ciChecks:undefined;
+      const ciGuidance=ciPlan&&patched('remote-ci-verifier-guidance');
+      const context={candidate,base:review.base,author:result.directory,checks,...(narrowedAcceptance?{narrowedAcceptance}:{}),
         ...(result.rebuttal&&rejected?{rebuttal:{previousFindings:rejected.findings,
           instruction:'The Developer returned the same candidate in response to these findings. Read its report under author and reassess; uphold a finding only with evidence.'}}:{}),
         ...(rejectedReview?{rejectedReview}:{}),
         ...(reconciledReview?{reconciledReview}:{}),
         ...(reviewBeforeChecks?{plannedChecks:required}:{}),
+        ...(ciPlan&&(!ciGuidance||!unchanged)?{plannedCiChecks:ciPlan}:{}),
+        ...(ciGuidance&&!unchanged?{ciEvidenceAfterVerdict:true}:{}),
         impact:policy?.impact,policyHash:policy?.policyHash};
       const bindMvp=bindsSourceMvpReview(review.invocation);
       const sourceMvp:SourceMvpReview|undefined=bindMvp&&policy?.policyHash?{
@@ -2134,7 +2373,7 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
         :bindMvp
         ?sourceMvp?await assessment.prepareSourceVerification(review.invocation,{...context,contributions},sourceMvp)
           :{finding:'Source MVP review needs the captured verification policy'}
-        :rejectedReview||reconciledReview
+        :rejectedReview||reconciledReview||narrowedAcceptance
         ?await assessment.prepareSourceVerification(review.invocation,{...context,contributions})
         :{...review.invocation,stdin:sourceVerificationInput(review.invocation.stdin,contributions,{...context,contributions})});
       if('finding' in prepared)return {...result,contributions,checks,verification:{candidate,base:review.base,pass:false,status:'unavailable',
@@ -2196,9 +2435,13 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       }
       // review.firstPassVerifiers: the extra first-review passes run at the same time as the first, each retried once.
       const passCount=review.project?.review?.firstPassVerifiers??1;
-      const readVerdict=(spec:Invocation)=>review.contributionLead
+      const readVerdict=(spec:Invocation)=>narrowedAcceptance
+        ?assessment.readVerification(invocationLocation(spec),candidate,review.base,sourceMvp,true,undefined,narrowedAcceptance)
+        :review.contributionLead
         ?assessment.readVerification(invocationLocation(spec),candidate,review.base,sourceMvp,true,true)
-        :assessment.readVerification(invocationLocation(spec),candidate,review.base,sourceMvp,true);
+        :review.strictSatisfaction
+          ?assessment.readVerification(invocationLocation(spec),candidate,review.base,sourceMvp,true,undefined,review.team?.acceptance.length??0)
+          :assessment.readVerification(invocationLocation(spec),candidate,review.base,sourceMvp,true);
       const secondOpinion=async(pass:number):Promise<Verification|undefined>=>{
         for(let attempt=1;attempt<=2;attempt++){
           const other={...verifier,id:uuid4(),directory:derivedArtifactDirectory(verifier.directory,`-pass-${pass}${attempt>1?'-retry':''}`)};
@@ -2363,8 +2606,15 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
           candidate:emptyContribution?review.base:candidate,base:review.base,...(emptyContribution?{integrated:true as const}:{})},
           ...(emptyContribution?{contributionClosedAt:new Date().toISOString()}:{})}:{}),
         ...(model?{verificationModel:model}:{})};
-      if(review.deliver&&verification.pass&&unchanged)return {...outcome,delivery:unchangedDelivery(candidate,policy?.policyHash)};
+      if(review.deliver&&verification.pass&&unchanged&&!review.targetSatisfaction)return {...outcome,delivery:unchangedDelivery(candidate,policy?.policyHash)};
       if(review.deliver&&verification.pass){
+        if(offerIntegration&&policy?.impact?.files.length&&policy.policyHash&&review.team){
+          if(boundary)await boundary();
+          const delivery=await offerIntegration({candidate,base:review.base,policyHash:policy.policyHash,
+            files:[...new Set(policy.impact.files.flatMap(file=>file.previousPath?[file.path,file.previousPath]:[file.path]))],
+            outcome:review.team.outcome,acceptance:review.team.acceptance,authorDirectory:outcome.directory,evidenceDirectory:verification.directory});
+          if(delivery)return {...outcome,delivery};
+        }
         // Once fast checks pass, a moving target starts a new integration scope.
         if(review.concurrentDelivery&&review.project&&patched('check-tiers-integration-scope')){
           candidateChecksBase??=review.base;
@@ -2378,18 +2628,66 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
         if(transportFailures.length)
           priorRevision={outcome:{...outcome,integrationChecks:integration.checks},policy};
         if(await movedWhileQueued(integration.checks))continue;
-        const integrated={...outcome,integrationChecks:integration.checks};
+        const integrated:InvocationOutcome & {integrationChecks:CheckObservation[]}={...outcome,integrationChecks:integration.checks};
         const integrationFailure=(verification:Verification):InvocationOutcome=>({...integrated,verification,
           ...(review.repair&&verification.status==='rejected'?{}:{delivery:{status:'unavailable',finding:'Required integration checks did not pass'}})});
         if(integration.verification)return integrationFailure(integration.verification);
         if(boundary)await boundary();
+        if(policy?.ciChecks?.length&&review.project&&policy.policyHash&&patched('remote-ci-checks')){
+          const {repo,target}=review.project, policyHash=policy.policyHash;
+          const deadline=review.ownerResponseTimeoutMs??(review.project.holds?.ownerTimeoutHours??DEFAULT_OWNER_TIMEOUT_HOURS)*MILLISECONDS_PER_HOUR;
+          const ticket=review.ticket&&review.temporalRoute?{...review.ticket,state:review.temporalRoute.state}:undefined;
+          const state=review.temporalRoute?.state&&patched('remote-ci-branch-cleanup')?review.temporalRoute.state:undefined;
+          const ciChecks=integrated.ciChecks=[] as CiReceipt[];
+          for(const [index,check] of policy.ciChecks.entries()){
+            if(boundary)await boundary();
+            if(review.concurrentDelivery){
+              const actual=await assessment.readDeliveryBase(review.project);
+              if(actual!==review.base&&actual!==candidate)continue reconcileCandidate;
+            }
+            const prior=ciPasses[index];
+            const reusable=prior&&prior.candidate===candidate&&prior.base===review.base&&prior.policyHash===policyHash?prior:undefined;
+            const identity=reusable?.identity??uuid4();
+            const directory=reusable?.directory??derivedArtifactDirectory(invocation.directory,`-ci-${identity}`);
+            const location={...invocation,id:identity,directory};
+            const receipt=reusable?await retainRemoteCheck(reusable,verifier.directory,ticket):
+              await runRemoteCheck({check,repo,target,cwd:invocation.cwd,candidate,base:review.base,policyHash,identity,directory,...(state?{state}:{})},
+              verifier.directory,ticket,deadline,(reason,run)=>observeStage?.('Waiting for CI',location,candidate,review.base,reason,
+                undefined,undefined,{name:check.name,url:run?.url}),boundary);
+            ciChecks.push(receipt);
+            if(receipt.status==='passed')ciPasses[index]=receipt;
+            observeStage?.(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',location,candidate,
+              review.base,receipt.reason,undefined,receipt.completedAt,{name:check.name,url:receipt.run?.url,conclusion:receipt.conclusion});
+            if(review.concurrentDelivery){
+              const actual=await assessment.readDeliveryBase(review.project);
+              if(actual!==review.base&&actual!==candidate)continue reconcileCandidate;
+            }
+            if(receipt.status!=='passed'){
+              const finding=`Required CI check ${check.name}: ${receipt.conclusion}.${receipt.run?' '+receipt.run.url:''}${receipt.reason?' '+receipt.reason:''}`;
+              return {...integrated,ciReview:{status:'passed',directory:verification.directory},
+                verification:{candidate,base:review.base,pass:false,status:receipt.status==='failed'?'rejected':'unavailable',
+                directory,findings:[finding,...(receipt.jobs??[]).map(job=>job.name+(job.tail?'\n'+job.tail:''))],evidence:[directory],
+                checkFailure:{kind:'ci',name:check.name,stage:'integration'},
+                ...(receipt.status==='unavailable'?{resumeCondition:receipt.conclusion==='queued'?
+                  'Choose Re-check when a CI runner is available.':'Restore access to the configured CI service and choose Re-check.'}:{})}};
+            }
+          }
+        }
+        if(review.targetSatisfaction&&review.project){
+          if(await assessment.readDeliveryBase(review.project)!==candidate)
+            return {...integrated,delivery:{status:'unavailable',finding:'The target changed during verification of the already-satisfied ticket'}};
+          return {...integrated,delivery:unchangedDelivery(candidate,policy?.policyHash)};
+        }
         let aggregate:InvocationOutcome['aggregate'];
         if(review.aggregate){
           const aggregateBase=review.concurrentDelivery&&review.project?await assessment.readDeliveryBase(review.project):review.base;
           if(aggregateBase!==review.base&&aggregateBase!==candidate)continue;
           const {manifest,key,outcomes}=review.aggregate;
           const own:AggregateOutcomeEvidence={key,status:'Verified',workflowId:workflowInfo().workflowId,
-            evidenceDirectory:verification.directory,candidate,briefRevision:review.team?.briefRevision??1};
+            evidenceDirectory:verification.directory,candidate,briefRevision:review.team?.briefRevision??1,
+            ...(integrated.ciChecks?.length?{ciChecks:integrated.ciChecks}:{}),
+            ...(review.narrowed?{narrowed:review.narrowed}:{})};
+
           const unpublished={key,base:aggregateBase,candidate};
           const executeVerifier=(spec:Invocation)=>runAssignmentChild(`${workflowInfo().workflowId}/aggregate-verifier/${spec.id}`,[spec],startNested);
           if(awaitFinalReviewEvidence){
@@ -2461,6 +2759,9 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
             publishing=candidate;
           }
         }while(delivery.status==='busy'||delivery.status==='recheck'&&checkPolicy);
+        if(review.integrationMembers&&(delivery.status==='refresh'||delivery.status==='moved'))
+          return {...integrated,delivery:{status:delivery.status,finding:delivery.status==='moved'?
+            'The target advanced before the joint merge could be delivered.':'The joint check or review evidence changed before publication.'}};
         if(delivery.status==='refresh'){
           publishing=undefined;
           checkOrigins.length=0;
@@ -2499,6 +2800,8 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
   catch(error){
     // Temporal can time out the publisher's heartbeat after requesting cancellation.
     // The final review owner fences its child invocation after a timeout or failed activity.
+    if(invoked&&executing.ticketCheckTokenLimit!==undefined)
+      await CancellationScope.nonCancellable(()=>finalReviewStop.stopInvocation(executing)).catch(()=>{});
     if(executing.finalReviewAttempt)throw error;
     // Its outcome is still uncertain until the same owned publication is fenced.
     const scope=CancellationScope.current();
@@ -2506,7 +2809,10 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       error.activityType==='deliverCandidate'&&error.cause instanceof TimeoutFailure&&patched('fence-timed-out-publication-cancellation');
     const cancelled=isCancellation(error)||timedOutAfterCancel;
     if((invoked||publishing)&&cancelled)await CancellationScope.nonCancellable(async()=>{
-      if(publishing&&review)await publication.stopPublication(invocation,review,publishing);
+      if(publishing&&review){
+        const stopped=await publication.stopPublication(invocation,review,publishing);
+        if(stopped?.status==='stopped'&&review.integrationMembers&&!review.integrationGroup)await publication.reconcileAmendedPublication(invocation,review);
+      }
       if(invoked)await (executing.decisionRole?replacementStop:activities).stopInvocation(executing);
     });
     if(openCheckWorkspace&&cancelled){
@@ -2527,6 +2833,7 @@ export interface GoalOutcome {
   key: string;
   effect: 'change';
   dependencies: string[];
+  trackerTicket?:true;
 }
 
 
@@ -2695,11 +3002,19 @@ const intakeReplies = proxyActivities<{
   retainIntakeReply(directory: string, correctable?: true): Promise<PlanningReply>;
 }>({ startToCloseTimeout: '30 seconds' });
 
+function planningFailure(observed: InvocationOutcome, finding: string) {
+  return {
+    finding: observed.failureCode === PLANNING_ARCHITECTURE_CHANGED && observed.failure && patched('planning-architecture-rule-refusal')
+      ? observed.failure : finding,
+    directory: observed.directory,
+  };
+}
+
 export async function intakeTurnWorkflow(invocation: Invocation, issue?: IssueRequest) {
   const observed = await invocationProof(invocation);
   if (issue) return { source: await intakeReplies.retainIntakeIssue(issue, invocation.id, observed.directory, observed) };
   if (observed.state !== 'completed' || observed.exitCode !== 0 || observed.failure || observed.failureCode) {
-    return { finding: 'The intake role did not complete successfully', directory: observed.directory };
+    return planningFailure(observed, 'The intake role did not complete successfully');
   }
   if (patched('planning-validation-corrections')) {
     return correctPlanningReply(await intakeReplies.retainIntakeReply(observed.directory, true),async instruction=>{
@@ -2708,7 +3023,7 @@ export async function intakeTurnWorkflow(invocation: Invocation, issue?: IssueRe
       const retry = await invocationProof({ ...invocation, id, directory: boundedPlanningResumeDirectory(invocation.directory,id),
         stdin: (invocation.stdin ?? '') + '\n\n' + instruction });
       if (retry.state !== 'completed' || retry.exitCode !== 0 || retry.failure || retry.failureCode) {
-        return { finding: 'The intake role did not complete successfully during plan correction', directory: retry.directory };
+        return planningFailure(retry, 'The intake role did not complete successfully during plan correction');
       }
       return intakeReplies.retainIntakeReply(retry.directory, true);
     });

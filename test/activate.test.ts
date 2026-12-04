@@ -21,7 +21,7 @@ import {checkoutProcesses,inspectWindowsProcesses,workerRestartCommand} from '..
 import {samePath} from '../src/installation-profile.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {captureWorkerRuntime} from '../src/activation-worker.ts';
-import {readReleaseHistory,recordStartedRelease} from '../src/release.ts';
+import {readReleaseHistory,recordStartedRelease,releaseDatabaseManifest} from '../src/release.ts';
 import {dashboardCredentials} from '../src/dashboard-auth.ts';
 import {readDashboardRecord} from '../src/dashboard-launch.ts';
 import {installSuperagent} from '../src/superagent-install.ts';
@@ -373,8 +373,9 @@ test('a downgrade checks the recorded schemas of factory and watcher databases b
   assert.equal(f.must('rev-parse','HEAD'),f.previous);
 });
 
-for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous', 'restore', 'missing', 'failed build'] as const) {
-  test(`legacy stable downgrade uses the upgrade backup (${scenario})`, async t => {
+for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous', 'restore', 'recorded restore',
+  'recorded wrong backup', 'missing', 'failed build'] as const) {
+  test(`stable downgrade uses the upgrade backup (${scenario})`, async t => {
     const {activate} = await script();
     const f = releaseFixture(t, (root, phase) => {
       if (phase === 'previous') {
@@ -398,7 +399,8 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
       'PRAGMA journal_mode = WAL; CREATE TABLE work (id INTEGER PRIMARY KEY); INSERT INTO work VALUES (1);');
     if (scenario !== 'match') {
       writeFileSync(join(f.active, 'releases.json'), JSON.stringify([{
-        id: 'legacy', commit: f.previous, version: '1.0.0', activatedAt: '2024-01-01T00:00:00.000Z', previous: null, changes: [],
+        id: 'stable', commit: f.previous, version: '1.0.0', activatedAt: '2024-01-01T00:00:00.000Z', previous: null, changes: [],
+        ...(scenario.startsWith('recorded ') ? {databases: releaseDatabaseManifest([f.active])} : {}),
       }]));
     }
     const output: string[] = [], prompts: string[] = [];
@@ -448,8 +450,10 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
         join(backups, 'queue-before-2024-01-02T00-00-00.000Z-12345678.sqlite'));
     }
     for (const file of [factory, queue]) change(file, 'INSERT INTO work VALUES (2);');
-    if (scenario === 'restore' || scenario === 'adjacent backup' || scenario === 'failed build')
+    if (scenario === 'restore' || scenario === 'adjacent backup' || scenario === 'failed build' || scenario.startsWith('recorded '))
       change(queue, 'CREATE INDEX newer ON work (id);');
+    if (scenario === 'recorded wrong backup')
+      change(join(backups, backup), 'CREATE INDEX wrong ON work (id);');
     if (scenario === 'missing') {
       rmSync(join(backups, backup));
       copyFileSync(queue, join(backups, 'queue-before-unrelated.sqlite'));
@@ -457,9 +461,9 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
     remote = f.previous;
     f.calls.length = 0;
     output.length = 0;
-    if (scenario === 'missing' || scenario === 'ambiguous') {
+    if (scenario === 'missing' || scenario === 'ambiguous' || scenario === 'recorded wrong backup') {
       assert.equal(await run('stable'), 1);
-      assert.match(output.join('\n'), scenario === 'missing' ? /no .*upgrade backup.*queue\.sqlite/is : /no verified upgrade backup/i);
+      assert.match(output.join('\n'), scenario === 'ambiguous' ? /no verified upgrade backup/i : /no .*upgrade backup.*queue\.sqlite/is);
       assert.deepEqual(prompts, []);
       assert.equal(f.must('rev-parse', 'HEAD'), f.next);
     } else if (scenario === 'match' || scenario === 'older backup') {

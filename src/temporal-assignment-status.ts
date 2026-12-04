@@ -16,7 +16,7 @@ import { liveWorkerModel } from './native-worker-model.ts';
 
 import { readbackUnavailable, TemporalConnectionError, TemporalRpcError, temporalConnectTimeout, temporalReadbackRpc,
   temporalRpc, temporalWorkflowTimeout } from './temporal-rpc.ts';
-import { settleObservedTickets, settleTicket, ticketView } from './tickets.ts';
+import { settleObservedTickets, settleTicket, ticketCloseFailure, ticketView } from './tickets.ts';
 import { blockedRoots } from './outcome-text.ts';
 import { workerLogger } from './worker-log.ts';
 import {SuperagentDecisionRefused} from './superagent-actions.ts';
@@ -546,7 +546,8 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
         type TimedCheck = {invocation:string;reusedFrom?:string;failure?:string;failureCode?:string;exitCode?:number;state?:string;
           verificationTiming?:Omit<CheckTime,'invocation'|'result'>};
         const terminal = await child.handle.result() as {checks?:TimedCheck[];integrationChecks?:TimedCheck[];failure?:string;
-          verification?:NonNullable<TemporalProgress['stop']>['verification'];delivery?:{finding?:string;reason?:string};aggregate?:FinalReviewResult}&Parameters<typeof terminalEvents>[0];
+          verification?:NonNullable<TemporalProgress['stop']>['verification'];delivery?:{finding?:string;reason?:string};aggregate?:FinalReviewResult;
+          ticketIntegration?:TemporalProgress['ticketIntegration']}&Parameters<typeof terminalEvents>[0];
         const checks=[...(terminal.checks??[]),...(terminal.integrationChecks??[])];
         const checkTimes=checks.flatMap((item):CheckTime[]=>{
           if(item.reusedFrom||!item.verificationTiming)return [];
@@ -565,7 +566,8 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
           deliveryFailure:terminal.delivery?.finding??terminal.delivery?.reason,
           verification:verification&&{status:verification.status,findings:verification.findings,resumeCondition:verification.resumeCondition,
             evidence:(verification as {evidence?:string[]}).evidence?.filter(item=>typeof item==='string').slice(0,8).map(item=>item.slice(0,600))}};
-        return [{key,workflowId,runId:child.execution.runId,...observation,events:finished?terminalEvents(terminal):observation.events,checkTimes,stop}];
+        return [{key,workflowId,runId:child.execution.runId,...observation,events:finished?terminalEvents(terminal):observation.events,checkTimes,stop,
+          ...(terminal.ticketIntegration?{ticketIntegration:terminal.ticketIntegration}:{})}];
       }catch(error){
         if(error instanceof Error&&error.name==='QueryNotRegisteredError')return [];
         throw error;
@@ -587,11 +589,13 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
     const [receipts,outcomes,control,invocations]=await Promise.all([
       goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'),
       goal.handle.query<{key:string;workflowId:string}[]>('outcomeExecutions'),
-      goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[];aggregateHold?:FinalReviewHold}>('controlState'),
+      goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[];aggregateHold?:FinalReviewHold}&
+        Pick<TemporalReportSnapshot,'ticketChecks'|'ticketHolds'>>('controlState'),
       routedTemporalWorkerViews(client,store,intake),
     ]);
     return {runId,status:status.name,receipts,paused:control.pausedByUser||control.phase!=='Running',...await observeProgress(outcomes),invocations,...timing,
       ...(control.aggregateHold?{aggregateHold:control.aggregateHold}:{}),
+      ...(control.ticketChecks?{ticketChecks:control.ticketChecks}:{}),...(control.ticketHolds?{ticketHolds:control.ticketHolds}:{}),
       ...(mode==='dashboard'?{pausedByUser:control.pausedByUser,controlPhase:control.phase,...(control.queued?.length?{queued:control.queued}:{})}:{})};
   }, 'temporalAdmission', undefined, mode==='dashboard'?address:undefined);
 }
@@ -758,7 +762,7 @@ export async function requestTemporalControl(store: FactoryStore, intake: string
   try {
     const result = await withTemporalIntake(store, intake, address, client => controlRoutedAssignment(client, store, intake, command, assertCurrent));
     if (command.kind === 'cancel') {
-      for (const ticket of store.tickets(intake).filter(item => !item.settlement && (!command.outcome || item.outcome === command.outcome)))
+      for (const ticket of store.tickets(intake).filter(item => (!item.settlement || ticketCloseFailure(item)) && (!command.outcome || item.outcome === command.outcome)))
         await settleTicket(store, intake, ticket.outcome, { outcome: 'Cancelled', reason: 'the human cancelled it' });
     }
     return result;
@@ -812,6 +816,12 @@ export async function requestTemporalAnswer(store:FactoryStore,intake:string,add
   request:{hold:string;answer:string}|{decision:string},record?:(action:string,decision:string)=>void):Promise<'answer'|'override'>{
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
+    if('hold' in request&&/^(supersession|satisfaction)-/.test(request.hold)){
+      await goal.handle.executeUpdate('answerTicketSupersession',{args:[{key,hold:request.hold,answer:request.answer}]})
+        .catch(error=>{throw error instanceof WorkflowUpdateFailedError?error.cause??error:error;});
+      record?.('answer',request.answer);
+      return 'answer';
+    }
     const child=await recordedGoalOutcome(client,goal,key);
     // The workflow update consumes the question's id, the answer's id and the control revision together: a second tab's answer is refused.
     const {controlRevision,needs}=await child.handle.query<{controlRevision:number;needs?:{ask?:{suggestions:{id:string;amendment:string}[]}}}>('workflowReports');
@@ -830,6 +840,8 @@ export async function requestTemporalAnswer(store:FactoryStore,intake:string,add
 /** Use the event and ruling key as the Temporal update ID on the exact retained run. */
 export async function requestTemporalSuperagentDecision(store:FactoryStore,intake:string,address:string,outcome:string|undefined,
   hold:string,updateId:string,decision:Decision,superagent:boolean,fence:()=>void){
+  if(hold.startsWith('supersession-'))throw new SuperagentDecisionRefused('Ticket supersession requires the owner’s answer.');
+  if(hold.startsWith('satisfaction-'))throw new SuperagentDecisionRefused('Closing an already-satisfied ticket requires the owner’s answer.');
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
     const target=outcome?await recordedGoalOutcome(client,goal,outcome):goal;
@@ -888,4 +900,16 @@ export async function requestTemporalRecheck(store:FactoryStore,intake:string,ad
     return result.status==='recheck-requested'||!key?result:{...result,
       reason:`${result.reason} If the outcome needs a ruling, use crucible amend --intake ${intake} <revision> <request-id> <message.txt> ${key}.`};
   }).catch(error=>{if(key&&missingHistory(error))throw closedOutcome(intake,key);throw error;});
+}
+
+export function requestTemporalNarrowing(store:FactoryStore,intake:string,address:string,key:string){
+  return withTemporalIntake(store,intake,address,async client=>{
+    const goal=await recordedTemporalAssignment(client,store,intake);
+    const {handle}=await openGoalOutcome(client,goal,intake,key);
+    return temporalReadbackRpc('Temporal UpdateWorkflowExecution (requestNarrowing)',
+      ()=>handle.executeUpdate<{status:'narrowing-requested'},[]>('requestNarrowing'));
+  }).catch(error=>{
+    if(missingHistory(error))throw closedOutcome(intake,key);
+    throw error instanceof WorkflowUpdateFailedError?error.cause??error:error;
+  });
 }

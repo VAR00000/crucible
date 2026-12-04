@@ -29,8 +29,10 @@ test('planning keeps acceptance light and diagnoses repeated rejections before d
     /Edge-case lists belong in design and tests/,
     /Many edge cases of one mechanism[\s\S]*model or a split/,
     /repeated rejections on the same rule or defect class/,
-    /narrow it, split it, or add a design step/,
-    /preserve every invariant[\s\S]*tell the owner once what changed/,
+    /diagnose before dispatching again/,
+    /Within delegated scope, revise the plan or add a design step/,
+    /Route any acceptance deferred from a running ticket through narrowing triage/,
+    /kept acceptance and tracker follow-up separate verifiable outcomes[\s\S]*preserve every invariant[\s\S]*tell the owner what ships later/,
   ])assert.match(planning,rule);
   for(const name of ['orchestrator','native-orchestrator'])
     assert.match(readFileSync(resolve(`prompts/roles/${name}.md`),'utf8'),/Stop Ladder diagnosis for repeated rejections/);

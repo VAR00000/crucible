@@ -32,11 +32,12 @@ export const CODE_REVIEW_CAPABILITY_UNAVAILABLE='CODE_REVIEW_CAPABILITY_UNAVAILA
 export function prepareMvpHooks(invocation:Invocation):PreparedMvpHooks|undefined{
  const nativeRole=!!invocation.agent&&(invocation.nativeCopilot===true||invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude');
  const answer=invocation.mvpMode==='answer';
- const codeOnlyReview=nativeRole&&invocation.agent?.role==='verifier';
+ const codeOnlyReview=invocation.readOnlyTicketCheck||nativeRole&&invocation.agent?.role==='verifier';
  if((nativeRole||answer)&&!invocation.instructions)throw Object.assign(Error('Native role guard requires captured instructions'),
   {code:CODE_REVIEW_CAPABILITY_UNAVAILABLE});
  if(!invocation.instructions||!answer&&(!invocation.agent||!nativeRole&&!hasMvpReviewPolicy(invocation.instructions)))return;
- const mode=codeOnlyReview?'review':invocation.mvpMode??(nativeRole&&invocation.agent?.role==='developer'?'change':undefined);
+ const mode=codeOnlyReview?(invocation.readOnlyTicketCheck&&answer?'answer':'review')
+  :invocation.mvpMode??(nativeRole&&invocation.agent?.role==='developer'?'change':undefined);
  if(!mode||!['change','review','answer'].includes(mode))
   throw Error('New MVP role invocation is missing its Runner-owned task mode');
  if(invocation.expectedCodebaseMemory){

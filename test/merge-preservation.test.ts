@@ -1,6 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFile} from 'node:child_process';
@@ -11,6 +12,11 @@ import {FactoryStore} from '../src/store.ts';
 import {HerdrAdapter,type Invocation,type Handle,type Observation} from '../src/herdr.ts';
 import {mergeReviewRequirement,validMergePreservation,type MergeReviewRequest} from '../src/merge-preservation.ts';
 import {verificationPolicyHash} from '../src/verification-policy.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
+import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {captureGoalManifest,prepareGoalIntegration} from '../src/temporal/goal-preparation.ts';
+import type {TicketIntegrationMember} from '../src/temporal/ticket-integration.ts';
+import {asyncLocalStorage,type Context} from '@temporalio/activity';
 
 const execute=promisify(execFile);
 class Commands extends HerdrAdapter{
@@ -66,4 +72,51 @@ test('merge enumeration treats the revision range as a revision in a deep Window
  assert.deepEqual(request?.merges[0]?.parents.map(parent=>parent.commit),[await git.command(deep,'rev-parse',`${candidate}^1`),incoming]);
  assert.ok(request?.merges[0]?.parents.every(parent=>parent.paths.length>0));
  assert.equal(await mergeReviewRequirement(git,deep,candidate,candidate,'policy'),undefined);
+});
+
+test('joint integration stages conflicts and binds its resolution to every source head',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-joint-merge-')),repo=join(root,'repo'),directory=join(root,'goal'),git=new GitDelivery();
+ mkdirSync(repo);await git.command(repo,'init','-b','main');
+ await git.command(repo,'config','user.name','Fixture');await git.command(repo,'config','user.email','fixture@example.invalid');
+ writeFileSync(join(repo,'shared.txt'),'baseline\n');await git.command(repo,'add','.');await git.command(repo,'commit','-m','base');
+ const project={id:'merge-fixture',repo,target:'main',checks:[{name:'fixture',kind:'test' as const,executable:process.execPath,args:['-e','']}]};
+ const base=await git.target(project),store=new FactoryStore(join(root,'factory.sqlite'));
+ t.after(()=>store.close());
+ ensureTemporalRoute(store,project);
+ const keys=['alpha','beta','gamma'];
+ const plan=keys.map((key,index)=>({key,outcome:'Keep '+key,acceptance:['Read '+key],covers:[index],dependencies:[]}));
+ const brief={outcome:'Keep every behavior',acceptance:plan.flatMap(item=>item.acceptance),dependencies:[]};
+ const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+ store.updateIntake(intake.id,intake.revision,{brief,plan,ready:true,pending:false,instructions:captureInstructions(root)});
+ const manifest=await captureGoalManifest(store,intake.id,store.intake(intake.id).revision,directory);
+ const members:TicketIntegrationMember[]=[];
+ for(const item of plan){
+  const {key}=item,cwd=(await git.create(project,randomUUID(),join(root,key),base)).path;
+  writeFileSync(join(cwd,'shared.txt'),'baseline\n'+key+'\n');
+  await git.command(cwd,'commit','-am',key);
+  const candidate=await git.candidate(cwd),evidenceDirectory=join(directory,key,'verifier');
+  mkdirSync(evidenceDirectory,{recursive:true});
+  writeFileSync(join(evidenceDirectory,'stdout.log'),JSON.stringify({candidate,pass:true,findings:[]}));
+  members.push({...item,workflowId:'goal/outcome/'+key,base,candidate,files:['shared.txt'],
+   policyHash:verificationPolicyHash(project),authorDirectory:join(directory,key,'developer'),evidenceDirectory});
+ }
+ const context={cancellationSignal:new AbortController().signal} as Context;
+ const prepared=await asyncLocalStorage.run(context,()=>prepareGoalIntegration(manifest,members,randomUUID(),{developer:randomUUID(),verifier:randomUUID()}));
+ if('finding' in prepared)assert.fail(prepared.finding);
+ assert.deepEqual(prepared.conflicts,['shared.txt']);
+ const [author,,review]=prepared.args;
+ assert.ok(review?.integrationTree);
+ assert.match(readFileSync(join(author.cwd,'shared.txt'),'utf8'),/^<<<<<<</m);
+ writeFileSync(join(author.cwd,'shared.txt'),['baseline',...keys,''].join('\n'));
+ await git.command(author.cwd,'add','--','shared.txt');await git.command(author.cwd,'commit','-m','Resolve the shared file');
+ const merged=await git.candidate(author.cwd);
+ const activityModule='../src/temporal/activities.mjs';
+ const {validateIntegrationCandidate}=await import(activityModule);
+ assert.equal(await validateIntegrationCandidate(review.invocation,base,merged,review.integrationTree,members),undefined);
+ const resolution=readFileSync(join(review.invocation.directory,'resolutions.diff'),'utf8');
+ assert.match(resolution,/^-<<<<<<</m);
+ assert.match(resolution,/^ gamma$/m);
+ assert.match(await validateIntegrationCandidate(review.invocation,base,members[0]!.candidate,review.integrationTree,members),/every approved ticket commit/);
+ assert.equal(await git.target(project),base);
+ for(const member of members)assert.equal(await git.candidate(join(root,member.key)),member.candidate);
 });

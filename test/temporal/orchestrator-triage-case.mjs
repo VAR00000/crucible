@@ -12,10 +12,14 @@ import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {GitDelivery} from '../../src/git.ts';
 import {exclusiveCheckKey} from '../../src/project.ts';
 import {FactoryStore} from '../../src/store.ts';
+import {settleObservedDelivery} from '../../src/tickets.ts';
 import {ensureTemporalRoute} from '../../src/temporal-route.ts';
+import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
 import {applyBackendRebind,recordBackendRebind} from '../../src/backend-rebind.ts';
+import {resolveNarrowingRounds} from '../../src/backend-config.ts';
 import * as activities from '../../src/temporal/activities.mjs';
-import {executeFixtureCommand,factoryWorkflows,privateCheckRuntime,sharedTemporalService} from './service.mjs';
+import {fakeTrackerTools} from '../fake-tracker.ts';
+import {acquireFixtureDispatchSlot,executeFixtureCommand,factoryWorkflows,privateCheckRuntime,sharedTemporalService} from './service.mjs';
 
 const startTemporal=sharedTemporalService();
 
@@ -36,13 +40,21 @@ export const invariant='External access has two host classes. The public reader 
 export const noConflict={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes',conflicts:[],
   citations:[invariant],cases:[{finding:'F1',decided:'The reader reports the observed date as undated.'},{finding:'F2',decided:'The reader reports the next unsupported format as undated.'}]};
 
+export const fixtureTriageCommands={executeCheck:executeFixtureCommand,prepareResume:invocation=>{
+  // The controlled Node role exited without leaving a Core terminal to reconcile.
+  assert.equal(invocation.executable,process.execPath);
+  assert.equal(invocation.args[0],'-e');
+  return {};
+}};
+
 /** Runs one ticket until it gets the expected rule or owner answer. */
 export async function triageScenario(t,{decision=ruling,review=noConflict,passWhen='Settled by Orchestrator (conservative)',
   triageScript,drive,contradict=false,undefinedTerm=false,developerAsks=false,boundRoles=false,
   ticketOutcome='Capture Feed releases inside the window',ticketAcceptance=acceptance,
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
-  autoApply=true,upgrade=false,exclusiveFull=false,bindRemainder=activities.bindSplitRemainder,
-  recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation}={}){
+  autoApply=true,upgrade=false,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
+  recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation,
+  seedTicket,passingCriteria}={}){
   const root=mkdtempSync(join(tmpdir(),'hf-triage-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
   const command=(...args)=>git.command(repo,...args);
@@ -56,7 +68,14 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   await command('add','.');await command('commit','-m','base');
   const project={id:'triage',repo,target:'main',checks:[{name:exclusiveFull?'full':'unit',kind:'test',executable:process.execPath,args:['-e',''],
     ...(exclusiveFull?{tier:'full',exclusive:true}:{})}],maxRepairRounds:5,
-    ...(autoApply===null?{}:{triage:{autoApply}}),...(missingRules?{architecture:{rules:missingRules}}:{})};
+    ...(autoApply===null?{}:{triage:{autoApply,...(narrowingRounds===undefined?{}:{narrowingRounds})}}),
+    ...(trackedGoal?{tracker:{type:'github',repo:'acme/widgets'}}:{}),...(missingRules?{architecture:{rules:missingRules}}:{})};
+  const tracker=trackedGoal?fakeTrackerTools(root):undefined;
+  if(tracker)for(const key of ['GH_EXECUTABLE','FAKE_TRACKER_LOG']){
+    const previous=process.env[key];
+    process.env[key]=tracker.env[key];
+    t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
+  }
   const base=await git.target(project),id=randomUUID(),workspace=await git.create(project,id,join(root,'owner'));
   const inputs=join(root,'developer-inputs.jsonl'),verifierInputs=join(root,'verifier-inputs.jsonl');
   const common="const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();";
@@ -66,7 +85,9 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       console.log(JSON.stringify({rulingRequest:{class:${JSON.stringify(className)},term:${JSON.stringify(term)},inputClass:'dates with uncertain zone or year format'}}));
       process.exit(0);
     }
-    fs.appendFileSync('feed.py','# corner\\n');git('add','feed.py');git('commit','-m','repair');
+    fs.appendFileSync('feed.py','# corner\\n');
+    ${trackedGoal?`fs.writeFileSync('publish_releases',input.includes('narrow this ticket')?'off\\n':'on\\n');git('add','publish_releases');`:''}
+    git('add','feed.py');git('commit','-m','repair');
     console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),summary:'done',evidence:['ran'],
       ...(${upgrade}&&input.includes('Repair attempt')?{rulingRequest:{class:'boundary: validation',term:'dated item',inputClass:'dates'}}:{})}));`);
   author.stdin='Capture Feed releases.';
@@ -77,9 +98,12 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     fs.appendFileSync(file,JSON.stringify(input)+'\\n');
     const rounds=${JSON.stringify(roundFindings)},current=rounds?.[round];
     const decision=${contradict}&&input.includes('Settled by Orchestrator (conservative)')?/"decision":"(D-[0-9a-f-]+)"/.exec(input)?.[1]:undefined;
-    console.log(JSON.stringify(input.includes(${JSON.stringify(passWhen)})||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule']}
+    const amended=input.includes(${JSON.stringify(passWhen)});
+    if(${trackedGoal}&&amended&&input.includes('narrow this ticket'))require('node:assert/strict').equal(fs.readFileSync('publish_releases','utf8').trim(),'off');
+    console.log(JSON.stringify(amended||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule'],criteria:${JSON.stringify(passingCriteria)}}
       :{candidate:head,pass:false,findings:[decision?'Z timestamps are refused':current?.finding??${JSON.stringify(finding)}],
-        ledger:[{finding:1,class:${JSON.stringify(className)},readingPoint:current?.readingPoint??'publication_instant',
+        ledger:[{finding:1,class:current?.class??${JSON.stringify(className)},readingPoint:current?.readingPoint??'publication_instant',
+          ...(current?.acceptance?{acceptance:current.acceptance}:{}),
           ...(current?.repeatOf?{repeatOf:current.repeatOf}:{}),...(${undefinedTerm}?{kind:'undefined-term',term:${JSON.stringify(term)},inputClass:${JSON.stringify(finding)}}:{}),
           ...(decision?{contradicts:{decision,cites:${JSON.stringify(acceptance[0])}}}:{})}],evidence:['read feed.py']}));`);
   const triages=[],reviews=[];
@@ -111,7 +135,10 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   const runDecisionFixture=async invocation=>{
     recordBackendRebind(invocation,selection);
     const effective=applyBackendRebind(invocation);
+    assert.equal(effective.executable,process.execPath);
+    assert.equal(effective.backend.reasoning,'low');
     const actual=JSON.parse(execFileSync(effective.executable,effective.args,{encoding:'utf8',timeout:5000,windowsHide:true}));
+    assert.equal(actual.model,effective.backend.model);
     launched.push(actual);
     mkdirSync(invocation.directory,{recursive:true});
     for (const [name,value] of Object.entries(receipts(invocation.id,invocation.directory,actual.cli,actual.model)))
@@ -139,8 +166,23 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       cwd:holdingWorkspace.path,checkName:'full',checkTier:'full',verificationSlot:true,exclusiveCheck:exclusiveCheckKey(repo,'full')};
   }
   let oldWorker,upgraded=false,prepareAttempts=0,remainderBindings=0;
-  const repairAdmissions=[];
+  const repairAdmissions=[],deliveryBriefs=[];
   const workerOptions={connection,taskQueue:id,shutdownForceTime:10_000,activities:{...activities,
+    ...(trackedGoal?{
+      readGoalPlan:async()=>[{key:'feed',effect:'change',dependencies:[]}],readGoalConcurrency:async()=>1,
+      acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},goalSlotYielded:async()=>{},
+      prepareGoalOutcome:async()=>[author,[],reviewSpec],acquireDispatchSlot:acquireFixtureDispatchSlot,
+      deliverCandidate:async(owner,review,outcome,policy)=>{
+        // The workflow and real assessment gate delivery. Publish the exact candidate without a Core terminal.
+        deliveryBriefs.push(review.team.acceptance);
+        const {candidate,base,pass}=outcome.verification;
+        assert.equal(pass,true);
+        assert.equal(await git.target(project),base);
+        assert.equal(await git.candidate(owner.cwd),candidate);
+        await command('merge','--ff-only',candidate);
+        return {status:'delivered',commit:candidate,base,policyHash:policy.policyHash};
+      },
+    }:{}),
     executeInvocation:async invocation=>{
       if(oldWorker&&!upgraded&&invocation.stdin?.includes('Repair attempt')){
         upgraded=true;
@@ -187,18 +229,33 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   const team={id:'feed',outcome:ticketOutcome,acceptance:ticketAcceptance,directory:join(root,'team'),project,
     ...(boundRoles?{backend:{configuration,commands:Object.fromEntries(Object.entries(commands).map(([cli,command])=>[cli,{...command,args:[]}]))}}:{})};
   let route={state:join(root,'factory.sqlite'),admission:'temporal',attempt:'fixture'},intake='intake';
-  if(exclusiveFull){
+  const manifest={path:'fixture',sha256:'fixture'};
+  let admission,goalId;
+  if(exclusiveFull||trackedGoal){
     const store=new FactoryStore(route.state);
     try{
       ensureTemporalRoute(store,project);
-      intake=store.createIntake(project.id,ticketOutcome,{project}).id;
+      const brief={outcome:ticketOutcome,acceptance:ticketAcceptance,dependencies:[]};
+      const draft=store.createIntake(project.id,ticketOutcome,{project,...(trackedGoal?{brief}:{})});
+      intake=draft.id;
+      if(trackedGoal){
+        const ready=store.updateIntake(intake,draft.revision,{ready:true,pending:false,plan:[{key:'feed',...brief}]});
+        const ticket={tracker:'github',id:'13',url:'https://github.com/acme/widgets/issues/13'};
+        store.claimTicket({intake,outcome:'feed',title:ticketOutcome,ticket});
+        await seedTicket?.(store,project,ticket);
+        admission={revision:ready.revision,address:server.address,namespace:'default',taskQueue:id,workflowType:'goalWorkflow',
+          fingerprint:assignmentFingerprint([manifest])};
+        goalId=store.recordTemporalAdmission(intake,admission).workflowId;
+        store.claimTemporalStart(intake,goalId);
+      }
       route=store.temporalRouteForIntake(intake);
     }finally{store.close();}
   }
   const reviewSpec={invocation:verifier,base,project,repair:true,team,temporalRoute:route,ticket:{intake,key:'feed'},
-    ...(exclusiveFull?{deliver:true}:{})};
+    ...(trackedGoal?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,project.triage)}:{}),
+    ...(exclusiveFull||trackedGoal?{deliver:true}:{})};
   const seen=[];
-  let handle;
+  let handle,goal;
   if(upgrade){
     const source=join(root,'pre-upgrade'),archive=join(root,'main.tar');
     const checkout=fileURLToPath(new URL('../../',import.meta.url));
@@ -231,14 +288,20 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
         for(let attempt=0;attempt<200&&!existsSync(holderReady);attempt++)await delay(100);
         assert.ok(existsSync(holderReady),'the sibling acquired the exclusive full-check lock');
       }
+      if(trackedGoal){
+        goal=await client.workflow.start('goalWorkflow',{workflowId:goalId,taskQueue:id,args:[manifest],memo:{assignmentFingerprint:admission.fingerprint}});
+        const store=new FactoryStore(route.state);
+        try{store.recordTemporalAdmission(intake,admission,goal.firstExecutionRunId);}finally{store.close();}
+        handle=client.workflow.getHandle(goalId+'/outcome/feed');
+      }
       handle??=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,[],reviewSpec]});
-      const ended=handle.result().then(value=>({value}),error=>({error}));
+      const ended=(goal??handle).result().then(value=>({value}),error=>({error}));
       for(let attempt=0;attempt<2000;attempt++){
         let reports;
         try{reports=await handle.query('workflowReports');}catch{/* Starting. */}
         if(reports)seen.push(reports);
         if(reports&&drive&&await server.connection.withAbortSignal(t.signal,
-          ()=>drive(handle,reports,root,{prepareAttempts,triages,repairAdmissions,ended})))continue;
+          ()=>drive(handle,reports,root,{prepareAttempts,triages,repairAdmissions,ended,intake,address:server.address})))continue;
         const done=await Promise.race([ended,delay(200).then(()=>undefined)]);
         if(done){
           if('error' in done)throw done.error;
@@ -246,20 +309,28 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
             writeFileSync(release,'continue');
             assert.equal((await sibling.result()).exitCode,0,'the sibling check finished and released the lock');
           }
-          return {...done.value,reports:await handle.query('workflowReports')};
+          return {...(goal?await handle.result():done.value),reports:await handle.query('workflowReports'),...(goal?{goal:done.value}:{})};
         }
       }
       assert.fail('the ticket did not finish');
     }catch(error){
       if(sibling)writeFileSync(release,'continue');
       await server.connection.withDeadline(Date.now()+5_000,()=>
-        Promise.allSettled([handle?.cancel(),sibling?.cancel()]));
+        Promise.allSettled([(goal??handle)?.cancel(),sibling?.cancel()]));
       throw error;
     }
   });
   const result=await polling;
+  if(tracker&&result.delivery?.status==='delivered'){
+    const store=new FactoryStore(route.state);
+    try{
+      const binding=await settleObservedDelivery(store,intake,result.goal[0],{env:tracker.env});
+      assert.equal(binding?.settlement?.closed,true);
+    }finally{store.close();}
+  }
   const lines=file=>existsSync(file)?readFileSync(file,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
-  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),root,launched,repairAdmissions,prepareAttempts,remainderBindings};
+  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),root,launched,repairAdmissions,prepareAttempts,remainderBindings,
+    trackerCalls:tracker?.calls(),deliveryBriefs};
 }
 
 /** Answers the current owner question once with the answer `pick` chooses, through the same update the dashboard uses. */

@@ -432,6 +432,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
             return h('li',{class:'desk-step'+(step.connected?' connected':''),'data-marker':step.marker,'aria-current':step.current?'step':undefined},
               h('span',{class:'desk-marker','aria-hidden':'true'},mark),
               h('div',{class:'desk-step-content'},h('div',{class:'desk-step-line'},h('strong',null,step.name),h('span',{class:'visually-hidden'},' ('+state+')'),
+                step.runUrl?external('CI run',step.runUrl,'desk-link'):null,
                 step.currentStatus?h('span',{class:'desk-step-current'},step.currentStatus):null,
                 time?h('span',{class:'desk-step-time'},step.marker==='running'?live(step.at):time):null),
               step.reason ? ui.kept(owner+':lane:'+step.id+':'+step.name,{class:'desk-rejection'},h('summary',null,step.reason),

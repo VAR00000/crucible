@@ -23,6 +23,7 @@ interface RootAssignment {
   backend?: BackendSelection;
   evidenceReader?: RecoveryReaderBinding;
   roleIds?: GoalRoleInvocationIds;
+  remainingAcceptance?:string[];
 }
 
 export {bootstrapAcceptance} from '../project.ts';
@@ -90,16 +91,17 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
     instructions, workspace, artifactDirectory, sources: intake.sources, context: [intake.notes, plannedContext(planned ?? brief)].filter(Boolean).join('\n\n'),
     ...(seeded ? { seededDocuments: seeded } : {}),
   };
-  const commandForRole = backendAgentCommand(root.backend?.configuration, root.backend?.commands ?? {}, root.backend?.admitted);
+  const commandForRole = backendAgentCommand(root.backend?.configuration, root.backend?.commands ?? {}, root.backend?.admitted, root.backend?.frozenPermissions);
   const deadlines = invocationTimeouts(project);
   const make = (role: 'developer'|'verifier'): Invocation => {
-    const command = commandForRole(role, job, project);
+    const assigned=role==='developer'&&root.remainingAcceptance?{...job,acceptance:root.remainingAcceptance}:job;
+    const command = commandForRole(role, assigned, project);
     return supplyTemporalEvidenceReader({
       ...command, id: root.roleIds?.[role] ?? root.id + '-' + role, directory: join(root.directory, role), cwd: workspace.path,
       timeoutMs: deadlines[role], instructions, codebaseMemory: project.codebaseMemory,
       ...(intake.sources?.length ? { temporalIssueSources: intake.sources } : {}),
       ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
-      ...roleInvocationPolicy(role, job, project, root.parent),
+      ...roleInvocationPolicy(role, assigned, project, root.parent),
     },root.evidenceReader);
   };
   const resultBrief = { id: job.id, outcome: job.outcome, acceptance: job.acceptance, briefRevision: job.briefRevision };

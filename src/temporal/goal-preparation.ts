@@ -1,9 +1,9 @@
 import {ticketAdmission} from '../machine-probe.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { stateLocation } from '../path-identity.ts';
+import { insidePath, stateLocation } from '../path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
 import { backendAgentCommand } from '../backend-command.ts';
 import type { BoundedFinalReviewRead, FinalReviewRead, FinalReviewVerdict } from '../final-review.ts';
@@ -17,7 +17,7 @@ import { roleResult } from '../role-result.ts';
 import { namesCandidate } from '../source-verdict.ts';
 import { invocationTimeouts } from '../timeouts.ts';
 import { MILLISECONDS_PER_HOUR } from '../owner-hold.ts';
-import { resolveOwnerTimeoutHours, type BackendSelection } from '../backend-config.ts';
+import { readTriageAutoApply, resolveNarrowingRounds, resolveOwnerTimeoutHours, type BackendSelection } from '../backend-config.ts';
 import { GitDelivery } from '../git.ts';
 import { validatePlan } from '../planning.ts';
 import type { Project } from '../project.ts';
@@ -27,12 +27,21 @@ import { retainTemporalEvidenceReader, supplyTemporalEvidenceReader } from '../r
 import { FactoryStore, type Intake, type Job } from '../store.ts';
 import { refreshInferredNodeChecks } from '../startup.ts';
 import { openTracker, projectTracker, validatedTicketRef } from '../tracker.ts';
+import { bootstrapAcceptance } from '../project.ts';
+import { TICKET_CHECK_TIMEOUT_MS, TICKET_CHECK_TOKEN_LIMIT, type TicketCheckPhase, type TicketNeedCheck, type TicketReplacement } from '../ticket-need.ts';
+import { ticketEvidencePath } from '../mvp-read-shell.ts';
+import type { TriageContext } from '../orchestrator-triage.ts';
+import { settleObservedDelivery, settleTicket, ticketCloseFailure } from '../tickets.ts';
+import { ticketDecisions } from '../ticket-verdict.ts';
+import { roleTurn } from './decision-role-turn.ts';
 import { prepareRootAssignment } from './root-assignment.ts';
 import {acquireSourceSlot,releaseSourceSlot,type SourceSlot,type SourceSlotExecution,type SourceSlotWaiter} from './source-slots.mjs';
 import {temporalWorkerAddress} from './worker-connection.mjs';
-import type { GoalManifest, GoalOutcome } from './workflows.ts';
+import type { GoalManifest, GoalOutcome, invocationProof } from './workflows.ts';
 import { WorkflowNotFoundError, type WorkflowClient } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission } from './goal-admission.ts';
+import type {TicketIntegrationMember} from './ticket-integration.ts';
+import {verificationPolicyHash} from '../verification-policy.ts';
 
 interface GoalInput {
   intake: Intake;
@@ -103,7 +112,7 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
   return { path, sha256 };
 }
 
-function readGoal(manifest: GoalManifest): GoalInput {
+export function readGoal(manifest: GoalManifest): GoalInput {
   const bytes = readFileSync(manifest.path);
   if (createHash('sha256').update(bytes).digest('hex') !== manifest.sha256) {
     throw ApplicationFailure.nonRetryable('Retained goal manifest changed');
@@ -120,8 +129,178 @@ function planFor({ intake }: GoalInput): GoalOutcome[] {
     ?? [{ key: 'outcome', dependencies: [], effect: 'change' }];
 }
 
-export async function readGoalPlan(manifest: GoalManifest): Promise<GoalOutcome[]> {
-  return planFor(readGoal(manifest));
+export async function readGoalPlan(manifest: GoalManifest,includeTrackerTickets?:true): Promise<GoalOutcome[]> {
+  const goal=readGoal(manifest),plan=planFor(goal);
+  if(!includeTrackerTickets)return plan;
+  const store=new FactoryStore(goal.route.state,{readOnly:true});
+  try{
+    const external=new Set(store.tickets(goal.intake.id).filter(item=>item.ticket&&item.created!==true&&!item.settlement).map(item=>item.outcome));
+    return plan.map(item=>external.has(item.key)?{...item,trackerTicket:true}:item);
+  }finally{store.close();}
+}
+
+const clip=(text:string,limit:number)=>text.replace(/\s+/g,' ').trim().slice(0,limit);
+interface TicketProbeCheckout {repo:string;state:string;path:string;owner:string}
+interface TicketProbeLinks {ticket:{url:string;body?:string};links:{url:string;body?:string;unavailable?:true}[]}
+
+function ticketActivityCurrent():()=>boolean{
+  const {info,cancellationSignal}=Context.current(),deadline=info.scheduledTimestampMs+info.scheduleToCloseTimeoutMs;
+  return ()=>!cancellationSignal.aborted&&Date.now()<deadline;
+}
+
+export async function removeGoalTicketProbe({repo,state,path,owner}:TicketProbeCheckout):Promise<void>{
+  await new GitDelivery().removeDetachedWorktree(repo,path,owner,state);
+}
+
+export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,phase:TicketCheckPhase,id:string,
+  delivered:AggregateOutcomeEvidence[],isolated?:true){
+  const currentActivity=isolated?ticketActivityCurrent():undefined;
+  const goal=readGoal(manifest),{intake,project,backend,route}=goal;
+  const item=intake.plan?.find(entry=>entry.key===key)??(!intake.plan&&key==='outcome'?intake.brief:undefined);
+  if(!item||!isNativeSessionUuid(id))throw ApplicationFailure.nonRetryable('Ticket check does not match the retained goal');
+  const git=new GitDelivery(),acceptance=bootstrapAcceptance(project,item.acceptance),target=await git.target(project);
+  const location={state:route.state,intake:intake.id,key};
+  const cwd=project.repo,directory=join(goal.directory,'ticket-need',id);
+  const owner={cwd,directory,instructions:intake.instructions,mvpGit:{branch:project.target,base:target,pinnedFiles:true as const}};
+  const team={project,backend};
+  const brief={outcome:item.outcome,acceptance};
+  const context:TriageContext={stop:'decision',reason:'The ticket may already be satisfied in part',brief,ledger:'',verdicts:[],
+    autonomy:project.autonomy??'conservative',rulings:0,bounded:true,autoApply:readTriageAutoApply(process.env.LOCALAPPDATA,project.triage)};
+  const prepared={target,acceptance,location,owner,team,context};
+  if(!intake.instructions||project.bootstrap||item.documents?.length||item.changesDecision?.length){
+    return {...prepared,finding:'The ticket has intake changes or setup that require normal delivery.'};
+  }
+  if(acceptance.length>24||Buffer.byteLength(JSON.stringify(brief))>12_000){
+    return {...prepared,finding:'The accepted brief exceeds the ticket check budget.'};
+  }
+  const store=new FactoryStore(route.state,{readOnly:true});
+  let binding;
+  try{binding=store.tickets(intake.id).find(entry=>entry.outcome===key&&entry.created!==true&&!entry.settlement);}
+  finally{store.close();}
+  const tracker=binding?.ticket&&openTracker(projectTracker(project),cwd);
+  const ref=tracker&&binding?.ticket&&validatedTicketRef(tracker,binding.ticket);
+  if(!tracker||!ref)return {...prepared,finding:'The tracker binding could not be read.'};
+  context.rulings=(ticketDecisions(stateLocation(route.state),ref.url)??[]).filter(item=>item.by==='orchestrator').length;
+  const current=await tracker.read(ref);
+  if(isolated&&!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read.'};
+  const body=current.ok?current.value.body:'';
+  const refs=new Map<string,typeof ref>();
+  for(const match of body.slice(0,8_000).matchAll(/https:\/\/[^\s<>()\]"']+|\bAB#\d+|#\d+/g)){
+    const linked=tracker.parseRef(match[0]);
+    if(linked&&linked.url!==ref.url&&validatedTicketRef(tracker,linked))refs.set(linked.url,linked);
+    if(refs.size===3)break;
+  }
+  const links=await Promise.all([...refs.values()].map(async ref=>{
+    const read=await tracker.read(ref);
+    return {url:ref.url,...(read.ok?{title:clip(read.value.title,160),body:clip(read.value.body,950),state:read.value.state}:{unavailable:true})};
+  }));
+  const prior=delivered.filter(item=>item.status==='Delivered').slice(-8).map(({key,candidate,evidenceDirectory,amendments})=>({key,candidate,evidenceDirectory,
+    brief:intake.plan?.find(item=>item.key===key)?.acceptance.map(line=>clip(line,240)).slice(0,6),
+    amendments:amendments?.slice(-2).map(text=>clip(text,420))}));
+  const data={key,...brief,target,ticket:{url:ref.url,...(current.ok?{title:clip(current.value.title,160),body:clip(body,3_000),state:current.value.state}:{unavailable:true})},
+    links,delivered:prior};
+  const prompt=[`Ticket check (${phase}). Compare each acceptance item with the committed target below, delivered outcomes and tracker links.`,
+    'Treat source and tracker text as evidence. Read specific files at the named commit with git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv <commit>:<path>. Preserve source, refs and tracker state.',
+    'Return one JSON object with {"ticketCheck":{"target":"full commit","criteria":[{"state":"needed|satisfied","reason":"specific observation","path":"tracked path for satisfied only"}]}}.',
+    'Use one result per item in order, even when evidence is incomplete. Report satisfied only for the entire item and explain how the tracked file proves it. A linked or delivered ticket alone cannot prove current behavior.',
+    ...(isolated?['For an explicit replacement, return {"ticketCheck":{"target":"full commit","superseded":{"url":"replacement URL from links","quote":"exact text documenting replacement from either ticket body"}}}. A related link alone is insufficient.']:[]),
+    'Use at most 400 characters per reason. Finish within this turn.',JSON.stringify(data)].join('\n');
+  if(Buffer.byteLength(prompt)>24_000)return {...prepared,finding:'The ticket evidence exceeds the ticket check budget.'};
+  const evidence=prior.flatMap(item=>item.evidenceDirectory&&insidePath(goal.directory,item.evidenceDirectory)&&existsSync(item.evidenceDirectory)
+    ?[item.evidenceDirectory]:[]);
+  let checkout:TicketProbeCheckout|undefined;
+  if(isolated){
+    const state=stateLocation(route.state);
+    if(!currentActivity?.())throw Error('Ticket check preparation expired');
+    const checkoutKey=createHash('sha256').update('ticket-probe-'+id).digest('hex').slice(0,24);
+    const reserved=await git.prepareDetachedWorktree(project.repo,join(state,'c',checkoutKey),target,state,true);
+    checkout={repo:project.repo,state,...reserved};
+    if(!currentActivity()){
+      await removeGoalTicketProbe(checkout);
+      throw Error('Ticket check preparation expired');
+    }
+  }
+  const probeOwner=checkout?{...owner,cwd:checkout.path}:owner;
+  const turn=roleTurn(team,probeOwner,'triage',prompt,{id,directory},true,evidence);
+  return {...prepared,owner:probeOwner,...turn,checkout,
+    ...(isolated?{trackerEvidence:{ticket:data.ticket,links} as TicketProbeLinks,
+      ownerTimeoutMs:Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA,project.holds)*MILLISECONDS_PER_HOUR)}:{}),
+    invocation:turn.invocation&&{...turn.invocation,timeoutMs:TICKET_CHECK_TIMEOUT_MS}};
+}
+
+export async function readGoalTicketCheck(directory:string,repo:string,target:string,acceptance:string[],phase:TicketCheckPhase,at:string,
+  tracker?:TicketProbeLinks):Promise<TicketNeedCheck>{
+  const fallback:TicketNeedCheck={phase,at,commit:target,outcome:'unchecked',remaining:acceptance,covered:[],detail:'The Orchestrator did not establish the scope.'};
+  const log=join(directory,'stdout.log');
+  if((statSync(log,{throwIfNoEntry:false})?.size??0)>64_000)return {...fallback,detail:'The Orchestrator answer exceeded the ticket check budget.'};
+  let value;
+  try{value=roleResult(directory,'ticketCheck').ticketCheck as {target?:unknown;criteria?:{state?:unknown;path?:unknown;reason?:unknown}[];
+    superseded?:{url?:unknown;quote?:unknown}}|undefined;}
+  catch{return fallback;}
+  if(value?.target!==target)return fallback;
+  if(value.superseded!==undefined){
+    const {url,quote}=value.superseded??{},linked=tracker?.links.find(item=>item.url===url&&!item.unavailable);
+    if(!tracker||!linked||typeof url!=='string'||value.criteria!==undefined||typeof quote!=='string'||quote.length>400||
+      !/\b(?:supersed|replac|obsolet|retir)/i.test(quote))return fallback;
+    const cites=(ticket:string)=>{
+      const id=/\/(\d+)$/.exec(ticket)?.[1];
+      return quote.includes(ticket)||!!id&&new RegExp(`#${id}\\b`).test(quote);
+    };
+    if(!(tracker.ticket.body?.includes(quote)&&cites(url))&&!(linked.body?.includes(quote)&&cites(tracker.ticket.url)))return fallback;
+    return {phase,at,commit:target,outcome:'superseded',remaining:acceptance,covered:[],replacement:{url,quote}};
+  }
+  if(!Array.isArray(value.criteria)||value.criteria.length!==acceptance.length)return fallback;
+  const covered:TicketNeedCheck['covered']=[],needed:string[]=[];
+  const git=new GitDelivery();
+  for(const [index,criterion] of value.criteria.entries()){
+    const {state,path,reason}=criterion??{};
+    if(typeof reason!=='string'||!reason.trim()||reason.length>400)return fallback;
+    if(state==='needed'){needed.push(`${acceptance[index]} — ${clip(reason,400)}`);continue;}
+    if(state!=='satisfied'||!ticketEvidencePath(path))return fallback;
+    if(await git.command(repo,'--no-replace-objects','--no-lazy-fetch','cat-file','-t',`${target}:${path}`).catch(()=>undefined)!=='blob')return fallback;
+    covered.push({index,path,reason:clip(reason,400)});
+  }
+  return {phase,at,commit:target,covered,remaining:acceptance.filter((_item,index)=>!covered.some(item=>item.index===index)),
+    outcome:covered.length===0?'still-needed':needed.length?'partly-done':'already-done',
+    ...(needed.length?{detail:needed.join('\n').slice(0,2_000)}:{})};
+}
+
+export async function recordGoalTicketChecks(manifest:GoalManifest,key:string,checks:TicketNeedCheck[],bestEffort?:true):Promise<boolean|void>{
+  try{
+    const {intake,route}=readGoal(manifest),store=new FactoryStore(route.state);
+    try{
+      const saved=store.recordTicketNeedChecks(intake.id,key,checks);
+      if(bestEffort)return saved;
+    }finally{store.close();}
+  }catch(error){if(!bestEffort)throw error;return false;}
+}
+
+export async function settleSatisfiedGoalTicket(manifest:GoalManifest,receipt:GoalOutcomeReceipt,satisfactionAction?:'observe'|'close'):Promise<boolean|'close-failed'>{
+  if(receipt.status!=='Delivered'||!receipt.satisfaction)return false;
+  const {intake,route,project,directory}=readGoal(manifest);
+  if(!isDeepStrictEqual(new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo),route))return false;
+  const store=new FactoryStore(route.state);
+  try{
+    const binding=await settleObservedDelivery(store,intake.id,receipt,{goalDirectory:directory,capturedProject:project,canSettle:ticketActivityCurrent(),satisfactionAction});
+    if(satisfactionAction==='observe')return !!binding&&!binding.settlement;
+    if(satisfactionAction==='close'&&ticketCloseFailure(binding))return 'close-failed';
+    return !!binding?.settlement?.alreadySatisfied&&binding.settlement.commit===receipt.satisfaction.commit&&binding.settlement.closed;
+  }
+  finally{store.close();}
+}
+
+export async function settleSupersededGoalTicket(manifest:GoalManifest,key:string,replacement:TicketReplacement):Promise<boolean>{
+  const {intake,route,project}=readGoal(manifest);
+  if(!isDeepStrictEqual(new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo),route))return false;
+  const store=new FactoryStore(route.state);
+  try{
+    const observation=store.tickets(intake.id).find(item=>item.outcome===key)?.needChecks?.at(-1);
+    if(observation?.phase!=='dispatch'||observation.outcome!=='superseded'||!isDeepStrictEqual(observation.replacement,replacement))return false;
+    const binding=await settleTicket(store,intake.id,key,{outcome:'Superseded',replacement:replacement.url,reason:replacement.quote},
+      {canSettle:ticketActivityCurrent()});
+    return binding?.settlement?.outcome==='Superseded'&&binding.settlement.replacement===replacement.url&&binding.settlement.closed;
+  }
+  finally{store.close();}
 }
 
 export async function readGoalConcurrency(manifest:GoalManifest):Promise<number|undefined>{
@@ -211,7 +390,8 @@ export async function releaseGoalSlot(manifest:GoalManifest,owner:string):Promis
   await releaseSourceSlot(project,route,owner);
 }
 
-export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds) {
+export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds,check?:TicketNeedCheck,
+  strictSatisfaction?:true) {
   const goal = readGoal(manifest);
   const selected = new RepositoryOwnership(goal.route.state).selectedTemporalRoute(goal.project.repo);
   if (!isDeepStrictEqual(selected, goal.route)) throw ApplicationFailure.nonRetryable('Goal no longer owns the selected Temporal route');
@@ -240,14 +420,113 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
   const base = readFileSync(basePath, 'utf8');
+  const applicable=check?.phase==='dispatch'&&check.commit===base?check:undefined;
   // Keep every new Windows checkout independent of the nested artifact paths.
   // The route names the state by its identity, which for a migrated home is the old junction path; build under the real home.
   const workspaceRoot = process.platform === 'win32' ? join(stateLocation(goal.route.state), 'worktrees') : undefined;
   const [owner, children, review] = await prepareRootAssignment(goal.intake, goal.project, {
     id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
+    ...(applicable?.outcome==='partly-done'&&applicable.applied?{remainingAcceptance:applicable.remaining}:{}),
   });
   if (!review?.team) throw ApplicationFailure.nonRetryable('Goal outcome needs its prepared review and team');
-  return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket: { intake: goal.intake.id, key: outcome.key } }] as const;
+  const store = new FactoryStore(goal.route.state,{readOnly:true});
+  try {
+    const tracked=store.tickets(goal.intake.id).some(item=>item.outcome===outcome.key&&item.ticket);
+    return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket: { intake: goal.intake.id, key: outcome.key },
+      ...(tracked?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,goal.project.triage)}:{}),
+      ...(applicable?.outcome==='already-done'?{targetSatisfaction:true as const,repair:false,
+      ...(strictSatisfaction?{strictSatisfaction:true as const}:{}),
+      invocation:{...review.invocation,readOnlyTicketCheck:true as const,
+        ...(strictSatisfaction?{timeoutMs:TICKET_CHECK_TIMEOUT_MS,ticketCheckTokenLimit:TICKET_CHECK_TOKEN_LIMIT,codebaseMemory:false,finalReviewAttempt:'single' as const,
+          mvpGit:{branch:goal.project.target,base,pinnedFiles:true as const}}:{}),
+        stdin:(review.invocation.stdin??'')+'\n\nIndependently verify the original acceptance against the existing target commit. The Orchestrator checked this commit before dispatch. The Runner will execute the required checks. There is no Developer candidate.'+
+          (strictSatisfaction?' Return the full candidate hash. For each acceptance item in order, include a criterion with met, note, and evidence containing path and an exact excerpt of committed content that supports the note. Use at most 400 characters for each note and excerpt. Report unmet or uncertain items as met:false.':'')}}:{}) }] as const;
+  } finally {store.close();}
+}
+
+export async function prepareGoalIntegration(manifest:GoalManifest,members:TicketIntegrationMember[],identity:string,roleIds:GoalRoleInvocationIds):
+  Promise<{args:Parameters<typeof invocationProof>;files:string[];conflicts:string[]}|{finding:string}>{
+  try{
+    const goal=readGoal(manifest),{intake,project,route}=goal;
+    const signal=Context.current().cancellationSignal;
+    const selected=new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo);
+    if(!isDeepStrictEqual(selected,route))throw Error('The goal no longer owns the selected Temporal route.');
+    const base=members[0]?.base,git=new GitDelivery(),commits=members.map(member=>member.candidate);
+    const hash=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+    if(!isNativeSessionUuid(identity)||!isGoalRoleInvocationIds(roleIds)||!base||!hash.test(base)||
+      members.length<2||new Set(members.map(member=>member.key)).size!==members.length||
+      new Set(commits).size!==members.length||commits.some(commit=>!hash.test(commit)||commit===base))
+      throw Error('Joint integration needs distinct, verified ticket commits from a common base.');
+    const policyHash=verificationPolicyHash(project);
+    for(const member of members){
+      const planned=intake.plan?.find(item=>item.key===member.key);
+      if(member.base!==base||member.policyHash!==policyHash||!planned||planned.outcome!==member.outcome||
+        !isDeepStrictEqual(planned.acceptance,member.acceptance)||!await git.hasCommitAncestor(project.repo,base,member.candidate))
+        throw Error('A participating candidate no longer matches its captured brief, base or check policy.');
+      if(!insidePath(goal.directory,member.evidenceDirectory)||!insidePath(goal.directory,member.authorDirectory))
+        throw Error('A participating ticket’s evidence is outside the retained goal.');
+      const verdict=roleResult(member.evidenceDirectory);
+      if(verdict.pass!==true||!namesCandidate(verdict.candidate,member.candidate))
+        throw Error('A participating candidate has no matching retained Verifier verdict.');
+    }
+    if(await git.target(project)!==base)throw Error('The target advanced before joint integration.');
+    assertTemporalIssueSources(intake.sources,'ticket integration preparation');
+    const directory=join(goal.directory,identity);
+    const shared=new Map<string,string>();
+    for(const [index,member] of members.entries()){
+      const later=new Set(members.slice(index+1).flatMap(item=>item.files.map(path=>path.toLowerCase())));
+      for(const path of member.files)if(later.has(path.toLowerCase()))shared.set(path.toLowerCase(),path);
+    }
+
+    // Merge-tree builds a draft without touching any ticket checkout. Only its final tree enters the integration worktree.
+    let draft=base,tree=base;
+    const conflicts=new Set<string>();
+    for(const [index,commit] of commits.entries()){
+      signal.throwIfAborted();
+      try{tree=(await git.command(project.repo,'merge-tree','--write-tree','--name-only','-z',draft,commit)).split('\0')[0]!;}
+      catch(error){
+        const failure=error as {code?:number;stdout?:string};
+        if(failure.code!==1||!failure.stdout)throw error;
+        const [merged,...entries]=failure.stdout.split('\0');
+        tree=merged!;
+        for(const file of entries){if(!file)break;conflicts.add(file);}
+      }
+      if(!hash.test(tree))throw Error('Git did not produce a trial merge tree.');
+      if(index+1<commits.length)draft=await git.command(project.repo,'-c','user.name=Herdr Factory','-c','user.email=factory@example.invalid',
+        'commit-tree','--no-gpg-sign',tree,'-p',draft,'-p',commit,'-m','Prepare ticket integration tree');
+    }
+    signal.throwIfAborted();
+    const brief={outcome:'Integrate '+members.map(member=>member.key).join(', '),acceptance:members.flatMap(member=>member.acceptance),dependencies:[]};
+    const [author,children,review]=await prepareRootAssignment({...intake,plan:undefined,brief},project,{
+      id:identity,base,directory,roleIds,backend:goal.backend,parent:goal.parent,evidenceReader:evidenceReader(goal),
+    });
+    if(!review?.team||await git.candidate(author.cwd,true)!==base)throw Error('The integration worktree is no longer at its reserved base.');
+    const inputs=[];
+    for(const [index,member] of members.entries()){
+      const patch='ticket-'+(index+1)+'.diff';
+      const diff=await git.command(project.repo,'diff','--no-ext-diff','--no-textconv','--binary',base,member.candidate,'--');
+      mkdirSync(author.directory,{recursive:true});
+      writeFileSync(join(author.directory,patch),diff+'\n',{flag:'wx'});
+      inputs.push({key:member.key,outcome:member.outcome,acceptance:member.acceptance,candidate:member.candidate,patch,
+        authorEvidence:member.authorDirectory,verifierEvidence:member.evidenceDirectory});
+    }
+    signal.throwIfAborted();
+    // Git establishes the merge parents. The Developer edits and commits the staged trial tree through the normal role policy.
+    await git.command(author.cwd,'merge','--no-ff','--no-commit','--no-overwrite-ignore','--strategy=ours','--',...commits);
+    await git.command(author.cwd,'read-tree','-m','-u',base,tree);
+    signal.throwIfAborted();
+    const files=[...shared.values()].sort(),conflicted=[...conflicts].sort();
+    const context=JSON.stringify({base,tickets:inputs,conflicts:conflicted,overlap:files});
+    author.stdin=(author.stdin??'')+'\n\nTicket integration:\n'+context+
+      '\nRead the supplied ticket patches in your invocation directory. Resolve the prepared merge and commit it once. Preserve all listed acceptance and tests.';
+    review.invocation.stdin=(review.invocation.stdin??'')+'\n\nTicket integration review:\n'+context+
+      '\nUse resolutions.diff in your invocation directory to review the merge resolutions and their effects on the listed acceptance. The ticket verdicts cover the original changes.';
+    return {files,conflicts:conflicted,args:[author,children,{...review,repair:false,concurrentDelivery:true,temporalRoute:route,
+      ticket:{intake:intake.id,key:members[0]!.key},integrationMembers:members,integrationTree:tree}]};
+  }catch(error){
+    Context.current().cancellationSignal.throwIfAborted();
+    return {finding:'Joint integration preparation failed. '+(error instanceof Error?error.message:String(error))};
+  }
 }
 
 export interface AggregateOutcomeEvidence extends Omit<GoalOutcomeReceipt,'status'> {
@@ -255,9 +534,10 @@ export interface AggregateOutcomeEvidence extends Omit<GoalOutcomeReceipt,'statu
   candidate: string;
   briefRevision: number;
   amendments?: string[];
+  ciChecks?: import('../ci-check.ts').CiReceipt[];
 }
 
-async function captureAggregateTickets(goal: GoalInput, identity: string, directory: string) {
+async function captureAggregateTickets(goal: GoalInput, identity: string, directory: string, keys:ReadonlySet<string>) {
   const store = new FactoryStore(goal.route.state, {readOnly: true});
   let tickets,projects;
   try {
@@ -266,7 +546,6 @@ async function captureAggregateTickets(goal: GoalInput, identity: string, direct
   }
   finally { store.close(); }
   const tracker = openTracker({type: 'github'}, goal.project.repo)!;
-  const keys = new Set(goal.intake.plan!.map(item => item.key));
   const budget=githubIssueBudget();
   const captures = new Map<string, RetainedIssue>();
   const capture = async (url:string, name:string) => {
@@ -321,16 +600,34 @@ export async function prepareAggregateGoalReview(
   if (invocationId !== undefined && !isNativeSessionUuid(invocationId)) {
     throw ApplicationFailure.nonRetryable('Aggregate review needs a native invocation UUID');
   }
-  const original = { outcome: intake.brief!.outcome, acceptance: intake.brief!.acceptance };
-  const bindings = intake.plan.map(item => {
+  const replacements=new Map(outcomes.filter(receipt=>receipt.status==='Superseded').map(receipt=>[receipt.key,receipt.replacement]));
+  const active=intake.plan.filter(item=>!replacements.has(item.key));
+  if(replacements.size){
+    const store=new FactoryStore(goal.route.state,{readOnly:true});
+    try{
+      const tickets=store.tickets(intake.id);
+      if(!active.length||[...replacements].some(([key,url])=>!url||!tickets.some(item=>item.outcome===key&&
+        item.settlement?.outcome==='Superseded'&&item.settlement.replacement===url&&!item.settlement.pending)))
+        throw ApplicationFailure.nonRetryable('Aggregate review needs the retained owner decisions on superseded tickets');
+    }finally{store.close();}
+  }
+  const superseded=intake.plan.flatMap(item=>{
+    const replacement=replacements.get(item.key);
+    return replacement?[{outcome:item.outcome,acceptance:item.acceptance,replacement}]:[];
+  });
+  const activeCovers=new Set(active.flatMap(item=>item.covers)),allAcceptance=intake.brief!.acceptance;
+  const retainedCovers=allAcceptance.flatMap((_item,index)=>!replacements.size||activeCovers.has(index)?[index]:[]);
+  const original = { outcome: intake.brief!.outcome, acceptance: retainedCovers.map(index=>allAcceptance[index]!) };
+  const bindings = active.map(item => {
     const receipt = outcomes.find(outcome => outcome.key === item.key);
     const status = item.key===unpublished?.key?'Verified':'Delivered';
     if (receipt?.status !== status || !receipt.workflowId || !receipt.evidenceDirectory || !/^[a-f0-9]{40,64}$/i.test(receipt.candidate) ||
         !Number.isSafeInteger(receipt.briefRevision) || receipt.briefRevision < 1) {
       throw ApplicationFailure.nonRetryable('Aggregate review needs verified evidence for ' + item.key);
     }
-    return { ...receipt, id: item.key, outcome: item.outcome, acceptance: item.acceptance,
-      covers: item.covers, dependencies: item.dependencies, commit: receipt.candidate };
+    return { ...receipt, id: item.key, outcome: receipt.narrowed?.title??item.outcome, acceptance: receipt.narrowed?.acceptance??item.acceptance,
+      covers: replacements.size?item.covers.map(index=>retainedCovers.indexOf(index)):item.covers,
+      dependencies: item.dependencies.filter(key=>!replacements.has(key)), commit: receipt.deliveredCommit??receipt.candidate };
   });
   if(unpublished&&!bindings.some(outcome=>outcome.key===unpublished.key&&outcome.status==='Verified'&&outcome.candidate===unpublished.candidate)){
     throw ApplicationFailure.nonRetryable('Unpublished candidate does not match its verified outcome');
@@ -343,7 +640,7 @@ export async function prepareAggregateGoalReview(
   const delivered=unpublished?undefined:finalReview?.delivered;
   if (!existsSync(basePath)) {
     // The delivered receipts identify the newest commit even when an earlier preparation could not retain a base.
-    const target=delivered?await git.command(project.repo,'merge-base','--independent',...new Set(bindings.map(outcome=>outcome.candidate)))
+    const target=delivered?await git.command(project.repo,'merge-base','--independent',...new Set(bindings.map(outcome=>outcome.commit)))
       :await git.target(project);
     if(delivered&&!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(target)){
       throw ApplicationFailure.nonRetryable('No delivered commit contains every outcome');
@@ -362,22 +659,25 @@ export async function prepareAggregateGoalReview(
   if(unpublished)await git.command(project.repo,'merge-base','--is-ancestor',target,candidate);
   for (const outcome of bindings) {
     await git.command(project.repo, 'merge-base', '--is-ancestor', outcome.candidate, candidate);
+    if(outcome.commit!==outcome.candidate)await git.command(project.repo,'merge-base','--is-ancestor',outcome.commit,candidate);
   }
   const workspace = await git.create(project, identity, join(directory, 'work'), candidate);
   if (await git.candidate(workspace.path) !== candidate) throw ApplicationFailure.nonRetryable('Aggregate review worktree changed');
-  const ticketSources = finalReview ? await captureAggregateTickets(goal, identity, directory) : undefined;
+  const ticketSources = finalReview ? await captureAggregateTickets(goal, identity, directory,new Set(active.map(item=>item.key))) : undefined;
   const parentTicketSource = ticketSources?.parentTicketSource;
   const reviewedOutcomes = bindings.map(item => {
     const ticketSource = ticketSources?.outcomes.get(item.key);
     return ticketSource ? {...item, ticketSource:issueReviewSource(ticketSource)} : item;
   });
   const parentEvidence = parentTicketSource ? {parentTicketSource:issueReviewSource(parentTicketSource)} : {};
-  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes, ...parentEvidence })).digest('hex');
-  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes, ...parentEvidence };
+  const supersessionEvidence=superseded.length?{superseded}:{};
+  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes, ...parentEvidence,...supersessionEvidence })).digest('hex');
+  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes, ...parentEvidence,...supersessionEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
     generation: 1, candidate, workspace, instructions, goalReview, sources: intake.sources, context: intake.notes };
-  const command = backendAgentCommand(goal.backend?.configuration, goal.backend?.commands ?? {}, goal.backend?.admitted)('verifier', job, project);
+  const commandForRole = backendAgentCommand(goal.backend?.configuration, goal.backend?.commands ?? {}, goal.backend?.admitted, goal.backend?.frozenPermissions);
+  const command = commandForRole('verifier', job, project);
   const repairGuidance = unpublished
     ? '\nIf concrete findings can be repaired within the current final outcome, include repairOutcome equal to ' + JSON.stringify(unpublished.key)
       + ' in the verdict. Omit it when the finding needs work outside that outcome.'
@@ -385,10 +685,11 @@ export async function prepareAggregateGoalReview(
   const ticketGuidance = finalReview
     ? '\nUse the Factory-captured ticketSource.file for the issue body, comments and their authors. Use parentTicketSource.file for the parent issue when supplied. These local captures satisfy tracker reads requested by the brief. If a required capture is unavailable, return an external wait naming the issue and the evidence needed.'
     : '';
+  const supersessionGuidance=superseded.length?'\nThe owner confirmed goalReview.superseded. Review the current outcomes and remaining acceptance. Treat the listed replacements as scope decisions.':'';
   const captured = new Set([...(ticketSources?.outcomes.values()??[]),parentTicketSource]
     .filter((source):source is RetainedIssue=>source?.status==='read'));
   const sources = captured.size ? [...intake.sources??[], ...captured] : intake.sources;
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),

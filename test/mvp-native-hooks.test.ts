@@ -16,6 +16,7 @@ import {GitDelivery} from '../src/git.ts';
 import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidence.ts';
 import {codebaseMemoryCacheRoot,codebaseMemoryProjectId,codebaseMemoryRuntimeRoot,CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
+import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -94,23 +95,46 @@ test('native verifier admits Codex hook names for source and retained evidence r
 test('generated Windows Codex hook permits a retained transcript read and denies a build', {skip:process.platform!=='win32'},()=>{
  const spec=invocation('codex-review-transport','review');
  spec.backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'};
- const {command}=prepareMvpHooks(spec)!;
- const invoke=(script:string,input?:string)=>spawnSync('powershell.exe',
-  ['-NoProfile','-NonInteractive','-Command',script],{input,encoding:'utf8',windowsHide:true,timeout:12000});
- const hook=(commandText:string)=>invoke(command,JSON.stringify({hook_event_name:'PreToolUse',cwd:home,
-  tool_name:'Bash',tool_input:{command:commandText}}));
+ const handler=prepareMvpHooks(spec)!.codexHooks.PreToolUse[0]!.hooks[0]!;
+ const observeEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>name.toUpperCase()!=='CRUCIBLE_READ_GUARD'));
+ const system=join(process.env.SystemRoot!,'System32');
+ const hook=(commandText:string,mode:'observe'|'enforce')=>{
+  const input=JSON.stringify({hook_event_name:'PreToolUse',cwd:home,tool_name:'Bash',tool_input:{command:commandText}});
+  const env=mode==='enforce'?{...observeEnv,CRUCIBLE_READ_GUARD:'enforce'}:observeEnv;
+  const run=spawnSync(join(system,'cmd.exe'),['/d','/s','/c',handler.commandWindows],
+   {env,input,encoding:'utf8',windowsHide:true,windowsVerbatimArguments:true,timeout:handler.timeout*1000});
+  assert.ifError(run.error);
+  assert.equal(run.status,0,run.stderr || String(run.signal));
+  return run.stdout.trim();
+ };
  const transcript=join(spec.directory,'stdout.log');
  writeFileSync(transcript,'retained author evidence');
  const read=`Get-Content -LiteralPath '${transcript}' -TotalCount 1`;
- const admitted=hook(read);
- assert.equal(admitted.status,0,admitted.stderr);
- assert.equal(admitted.stdout.trim(),'');
- const content=invoke(read);
+ assert.equal(hook(read,'enforce'),'');
+ const content=spawnSync(join(system,'WindowsPowerShell','v1.0','powershell.exe'),
+  ['-NoProfile','-NonInteractive','-Command',read],
+  {env:windowsPowerShellEnvironment(),encoding:'utf8',windowsHide:true,timeout:handler.timeout*1000});
+ assert.ifError(content.error);
  assert.equal(content.status,0,content.stderr);
  assert.equal(content.stdout.trim(),'retained author evidence');
- const denied=hook('npm run build');
- assert.equal(denied.status,0,denied.stderr);
- assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision,'deny');
+ const denied=(command:string,mode:'observe'|'enforce')=>{
+  const response=hook(command,mode);
+  assert.ok(response,`${mode} must deny ${command}`);
+  const decision=JSON.parse(response).hookSpecificOutput;
+  assert.equal(decision.permissionDecision,'deny');
+  return decision.permissionDecisionReason;
+ };
+ const ungrantedRead=`Get-Content -LiteralPath '${join(home,'.git','HEAD')}'`;
+ assert.match(denied(ungrantedRead,'enforce'),/names Git metadata/);
+ assert.equal(hook(ungrantedRead,'observe'),'');
+ assert.equal(hook(read,'observe'),'');
+ assert.match(denied('npm run build','enforce'),/no proven file targets/);
+ const builds=['npm run build','npm test','Get-Content AGENTS.md; npm.cmd run build'];
+ for(const command of builds)assert.match(denied(command,'observe'),/no proven file targets/);
+ const events=readFileSync(join(spec.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.ok(events.some(event=>event.command===ungrantedRead&&event.type==='tool.read_denied'&&event.observed===true));
+ assert.deepEqual(events.slice(-builds.length).map(({command,rule,observed})=>[command,rule,observed]),
+  builds.map(command=>[command,'WRITE_SCOPE',false]));
 });
 
 test('Copilot and Codex guard definitions bind to one retained invocation',()=>{
@@ -209,6 +233,7 @@ test('the exact generated Windows hook runs with literal paths and keeps its blo
  for(const shell of ['powershell.exe','cmd.exe']){
   const args=shell==='cmd.exe'?['/d','/s','/c',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows]:['-NoProfile','-NonInteractive','-Command',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows];
   const run=spawnSync(shell,args,{input,encoding:'utf8',windowsHide:true,windowsVerbatimArguments:shell==='cmd.exe',timeout:12000});
+  assert.ifError(run.error);
   assert.equal(run.status,0,`${shell}: ${run.stderr}`);assert.equal(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision,'deny');
  }
 });
@@ -240,7 +265,7 @@ for(const mode of ['inline','owned'])test(`${mode} Windows hook preserves UTF-8 
   writeFileSync(stub,content);const failed=execute(process.execPath,[stub]);
   assert.equal(failed.status,0,failed.stderr);assert.ok(failed.stderr.trim());assert.equal(JSON.parse(failed.stdout).hookSpecificOutput.permissionDecision,'deny');
  }
- const absent=execute(join(home,'missing-node.exe'),[stub]);assert.equal(absent.status,0,absent.stderr);assert.ok(absent.stderr.trim());
+ const absent=execute(join(home,'missing-node.exe'),[]);assert.equal(absent.status,0,absent.stderr);assert.ok(absent.stderr.trim());
  assert.equal(JSON.parse(absent.stdout).hookSpecificOutput.permissionDecision,'deny');
  writeFileSync(stub,'console.log(JSON.stringify({hookspecificoutput:{hookeventname:"pretooluse",permissiondecision:"deny",permissiondecisionreason:"blocked"}}));');
  const canonical=execute(process.execPath,[stub]);assert.equal(canonical.status,0,canonical.stderr);

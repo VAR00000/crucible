@@ -70,8 +70,8 @@ export interface Tracker {
   findByBodyMarker(marker:string,recordedAt:string):Promise<TrackerResult<TicketRef|undefined>>;
   /** Runs the optional write blocker after validating the destination, immediately before sending. */
   comment(ref:TicketRef,text:string,writeBlocker?:()=>string|undefined):Promise<TrackerResult<void>>;
-  /** Leaves `comment` on the ticket and closes (GitHub) or moves it to its closed state (Azure DevOps). */
-  close(ref:TicketRef,comment:string):Promise<TrackerResult<void>>;
+  /** Closes the ticket, optionally posting a comment. */
+  close(ref:TicketRef,comment:string|undefined,writeBlocker?:()=>Promise<string|undefined>):Promise<TrackerResult<void> & {commentWarning?:string}>;
   read(ref:TicketRef):Promise<TrackerResult<TicketDetails>>;
   /** Shows matched results where the tracker keeps acceptance, or previews the checkboxes with apply=false. */
   markAcceptance(ref:TicketRef,items:AcceptanceItem[],options?:AcceptanceOptions):Promise<TrackerResult<AcceptanceUpdate>>;
@@ -224,7 +224,13 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       const reason=writeBlocker?.();if(reason)return {ok:false,reason};
       const result=await gh(['issue','comment',ref.url,'--body-file','-'],message);return result.ok?{ok:true,value:undefined}:result;
     },
-    async close(ref,message){
+    async close(ref,message,writeBlocker){
+      if(writeBlocker||message===undefined){
+        const reason=await writeBlocker?.();if(reason)return {ok:false,reason};
+        const closed=await gh(['issue','close',ref.url]);if(!closed.ok||message===undefined)return closed.ok?{ok:true,value:undefined}:closed;
+        const commented=await this.comment(ref,message);
+        return {ok:true,value:undefined,...(commented.ok?{}:{commentWarning:commented.reason})};
+      }
       const commented=await this.comment(ref,message);if(!commented.ok)return commented;
       const closed=await gh(['issue','close',ref.url]);return closed.ok?{ok:true,value:undefined}:closed;
     },
@@ -334,11 +340,13 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const reason=writeBlocker?.();if(reason)return {ok:false,reason};
       const result=await update(ref,['--discussion',azureHtml(message)]);return result.ok?{ok:true,value:undefined}:result;
     },
-    async close(ref,message){
+    async close(ref,message,writeBlocker){
       const current=await readInScope(ref);if(!current.ok)return current;
+      const reason=await writeBlocker?.();if(reason)return {ok:false,reason};
       const state=config.closedState??defaultClosedState;
-      const closed=await update(ref,['--state',state,'--discussion',azureHtml(message)]);
+      const closed=await update(ref,['--state',state,...(message===undefined?[]:['--discussion',azureHtml(message)])]);
       if(closed.ok)return {ok:true,value:undefined};
+      if(message===undefined)return closed;
       const commented=await this.comment(ref,message);
       return commented.ok?{ok:false,reason:`Commented, but could not set state '${state}' (set tracker.closedState for this process): ${closed.reason}`}:closed;
     },
