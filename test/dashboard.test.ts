@@ -1,9 +1,11 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
-import {spawn} from 'node:child_process';
+import childProcess,{spawn} from 'node:child_process';
+import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {registerHooks} from 'node:module';
+import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -12,24 +14,31 @@ import {dirname,join} from 'node:path';
 import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WorkerSupervisor} from '../src/worker-supervision.ts';
+import {workerInstallation} from '../src/worker-ownership.ts';
 import {workerLogger} from '../src/worker-log.ts';
 import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard-data.ts';
+import {performAction} from '../src/dashboard-actions.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {codeIdentity,ensureDashboard} from '../src/dashboard-launch.ts';
+import {dashboardCredentials,dashboardRecordFile,ownerKey} from '../src/dashboard-auth.ts';
+import {codeIdentity,ensureDashboard,ensureServingDashboard} from '../src/dashboard-launch.ts';
+import {processIdentity} from '../src/process-identity.ts';
 import {attachWorkerViews,finishedWorkerMessage} from '../src/herdr-view.ts';
 import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
-import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,stepDuration} from '../tools/dashboard/view.js';
+import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,releaseFooter,stepDuration} from '../tools/dashboard/view.js';
 import {openTickets} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {nextIssue} from '../src/issues.ts';
+import {finalReviewReport} from '../src/final-review.ts';
+import {routedAssignmentStatus} from '../src/temporal-assignment-status.ts';
 import {watchObservation} from '../src/watch-events.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {inspectWatchQueue,WatchQueue} from '../src/watch-queue.ts';
 import {openIntakeQuestion} from '../src/intake-workflow.ts';
+import {watchAcl,watchHookState} from './watch-fixtures.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const at = (minutes:number) => new Date(NOW-minutes*60_000).toISOString();
@@ -163,6 +172,155 @@ test('a completed split goal with a rejected aggregate is blocked even when all 
   } finally {store.close();}
 });
 
+test('the watcher permission banner requires an existing hook registration',async t=>{
+  const state=watchHookState(t);
+  if(!state)return;
+  const watcher=join(state,'watcher'),file=join(watcher,'queue.sqlite');
+  watchAcl(state);
+  const queue=new WatchQueue(state);
+  const banners=()=>dashboardView([],{...context,health:{...context.health,watcherWarning:queue.hookWarning}}).banners;
+  const hook={name:'hook',wake:{method:'command' as const,cwd:state,command:{line:'echo fixture'}}};
+  try {
+    watchAcl(watcher,{reset:'private',grant:'Modify'});
+    assert.throws(()=>queue.register(hook),/Watcher hooks/i);
+    assert.deepEqual(banners(),[]);
+    queue.register({name:'reader'});
+    const db=new DatabaseSync(file);
+    try {db.exec("INSERT OR REPLACE INTO watch_meta VALUES ('hooks-disabled','yes')");}
+    finally {db.close();}
+    assert.deepEqual(banners(),[],'older queues may retain a stale disabled flag');
+
+    watchAcl(watcher);
+    queue.register(hook);
+    assert.deepEqual(banners(),[]);
+    watchAcl(watcher,{grant:'Modify'});
+    assert.equal(await queue.verifyHooks(),false);
+    assert.match(banners().join('\n'),/Watcher hooks are disabled/);
+    queue.unregister(hook.name);
+    assert.deepEqual(banners(),[]);
+  } finally {queue.close();}
+});
+
+test('a completed split goal without a passing final review is blocked in the dashboard and watcher',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-rejected-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    await new GitDelivery().command(state,'init','-b','main');
+    const project={id:'p',repo:state,target:'main',checks:[],configFile:join(state,'crucible.json')};
+    store.registerProject(project);
+    assert.deepEqual(store.fenceDrainedRepository(state,'fixture'),[]);
+    assert.deepEqual(store.selectTemporalRoute(state,'fixture'),[]);
+    const draft=store.createIntake('p','Split the work into two tickets.',{project});
+    const intake=store.updateIntake(draft.id,draft.revision,{pending:false,
+      temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0,
+        workflowType:'goalWorkflow'}});
+    for (const [outcome,id] of [['a','8'],['b','9']] as const)
+      assert.ok(store.claimTicket({intake:intake.id,outcome,title:`Ticket ${id}`,ticket:{tracker:'github',id,url:`https://github.com/acme/widgets/issues/${id}`}}));
+    const data=new DashboardData(state,'http://localhost:8233/');
+    const report={runId:'run',status:'COMPLETED',closedAt:at(1),
+      receipts:[{key:'a',status:'Delivered' as const},{key:'b',status:'Delivered' as const}]};
+    const read=async (aggregate:{aggregate?:boolean;aggregateUnavailable?:string;aggregateFindings?:string[]})=>{
+      data.reports.set('run',{value:{...report,...aggregate}});
+      const finished=goalView(await data.goalFacts(store,intake,'testbed'),NOW);
+      const view=dashboardView([finished],context);
+      const ended=watchObservation(view).candidates.find(item=>item.event.kind==='goal-ended')?.event;
+      assert.deepEqual(finished.outcomes.map(item=>item.state),['delivered','delivered']);
+      return {finished,view,ended};
+    };
+    const unavailable=await read({aggregateUnavailable:'The Verifier produced no structured result.'});
+    assert.deepEqual([unavailable.finished.state,unavailable.ended?.state],['blocked','blocked']);
+    assert.equal(unavailable.finished.pipeline.find(step=>step.id==='final-review')?.state,'failed');
+    assert.match(unavailable.view.needsYou[0]?.need?.findings?.[0]??'',
+      /^Final review could not run: The Verifier produced no structured result\.$/i);
+    assert.match(unavailable.finished.headline??'',/^All 2 tickets were delivered\. Final review could not run/i);
+
+    const missing=await read({});
+    assert.deepEqual([missing.finished.state,missing.ended?.state],['blocked','blocked']);
+    const passed=await read({aggregate:true});
+    assert.deepEqual([passed.finished.state,passed.ended?.state],['delivered','delivered']);
+
+    const legacyFinding='Aggregate review needs a matching candidate and independent goal evidence';
+    const legacyResult={outcomes:report.receipts,aggregate:{pass:false,repairable:false,directory:'review',
+      candidate:'candidate',fingerprint:'fixture',findings:[legacyFinding],evidence:[]}};
+    const client={options:{namespace:'default'},getHandle:()=>({
+      describe:async()=>({workflowId:'goal',runId:'run',type:'goalWorkflow',taskQueue:'fixture',
+        memo:{assignmentFingerprint:'fixture'},status:{name:'COMPLETED'}}),result:async()=>legacyResult,
+    })} as unknown as Parameters<typeof routedAssignmentStatus>[0];
+    const status=await routedAssignmentStatus(client,store,intake.id);
+    assert.ok('aggregate' in status && status.aggregate);
+    assert.equal(status.aggregate.status,'unavailable');
+    assert.ok(!('pass' in status.aggregate));
+    const projected=await read(finalReviewReport(status.aggregate));
+    assert.deepEqual([projected.finished.state,projected.ended?.state],['blocked','blocked']);
+    assert.match(projected.finished.headline??'',/Final review could not run/);
+
+    const findings=['The combined change drops the export header.','The merged archive omits its manifest.'];
+    const rejected=await read({aggregate:false,aggregateFindings:findings});
+    assert.deepEqual([rejected.finished.state,rejected.ended?.state],['blocked','blocked']);
+    assert.equal(rejected.ended?.reason,'Goal blocked.');
+    assert.deepEqual(rejected.view.needsYou[0]?.need?.findings,findings);
+    assert.equal(rejected.view.needsYou[0]?.need?.ticket,undefined);
+    assert.match(rejected.view.needsYou[0]?.need?.summary??'',/all 2 tickets.*delivered/i);
+    assert.match(rejected.view.needsYou[0]?.need?.suggestions[0]?.text??'',/^Split the work into two tickets/);
+
+    const expiredReason='The owner response window expired. Final review could not run: The Verifier returned no usable verdict.';
+    const expired=await read(finalReviewReport({status:'blocked',reason:expiredReason}));
+    assert.deepEqual([expired.finished.state,expired.ended?.state],['blocked','blocked']);
+    assert.equal(expired.view.needsYou[0]?.need?.findings?.[0],expiredReason);
+
+    const retained=join(data.artifactRoot(intake.id),'temporal-'+intake.temporalAdmission!.revision,'final');
+    const verifier=join(retained,'verifier');
+    mkdirSync(verifier,{recursive:true});
+    writeFileSync(join(retained,'aggregate-base.txt'),'candidate');
+    writeFileSync(join(verifier,'started.json'),JSON.stringify({startedAt:at(2)}));
+    writeFileSync(join(verifier,'result.json'),JSON.stringify({exitCode:0,completedAt:at(1)}));
+    writeFileSync(join(verifier,'stdout.log'),JSON.stringify({waiting:{kind:'external',reason:'Tracker evidence was unavailable.'}}));
+    const legacy=await read({aggregate:false});
+    assert.deepEqual([legacy.finished.state,legacy.ended?.state],['blocked','blocked']);
+    assert.match(legacy.finished.headline??'',/Final review could not run/);
+  } finally {store.close();}
+});
+
+test('a goal without a required final review can still be delivered with a note',()=>{
+  const finished=goalView(goal({status:'COMPLETED',closedAt:at(1),outcomes:[outcome({receipt:{status:'Delivered'}})],
+    aggregateUnavailable:'The Verifier was unavailable.'}),NOW);
+  assert.equal(finished.state,'delivered');
+  assert.equal(finished.reason,'Final review could not run: The Verifier was unavailable.');
+  assert.equal(finished.outcomes[0]?.headline,'Delivered to main. Final review could not run: The Verifier was unavailable.');
+});
+
+test('a standalone final review that could not run shows the goal owner a Re-check card',()=>{
+  const aggregateHold={id:'H1',kind:'recheck' as const,
+    reason:'Final review could not run: The staging service is down.',resumeCondition:'Staging responds again.'};
+  const facts={...goal({title:'Deliver the export and archive',tickets:[ticket('8'),ticket('9')],outcomes:[
+    outcome({key:'export',receipt:{status:'Delivered'}}),outcome({key:'archive',receipt:{status:'Delivered'}}),
+  ]}),aggregateHold};
+  const current=goalView(facts,NOW);
+  const view=dashboardView([current],context);
+  assert.equal(current.state,'waiting');
+  assert.equal(current.pipeline.find(step=>step.id==='final-review')?.note,aggregateHold.reason);
+  const card=view.needsYou[0]?.need;
+  assert.equal(card?.kind,'re-check');
+  assert.equal(card.ticket,undefined);
+  assert.match(card.summary,/Final review could not run: The staging service is down/i);
+  assert.match(card.summary,/staging responds again/i);
+  assert.equal(card.suggestions.find(suggestion=>suggestion.primary)?.action,'recheck');
+  assert.equal(card.suggestions.find(suggestion=>suggestion.primary)?.hold,'H1');
+  const notices=watchObservation(view).candidates;
+  assert.equal(notices.find(item=>item.hold==='H1')?.event.ticket,null);
+  assert.ok(notices.every(item=>item.event.kind!=='goal-ended'));
+
+  const pending=goalView({...facts,aggregateHold:undefined,outcomes:[facts.outcomes[0]!,
+    outcome({key:'archive',ticket:ticket('9'),events:[event('NeedsOwner',1)],needs:aggregateHold}),
+  ]},NOW);
+  const pendingCard=dashboardView([pending],context).needsYou[0]?.need;
+  assert.equal(pendingCard?.kind,card.kind);
+  assert.equal(pendingCard?.summary,card.summary);
+  assert.equal(pendingCard?.suggestions.find(suggestion=>suggestion.primary)?.outcome,'archive');
+  assert.equal(pendingCard?.suggestions.find(suggestion=>suggestion.primary)?.hold,'H1');
+});
+
 test('the watcher permission warning is visible on the dashboard even when no goals are active',()=>{
   const health={...context.health,watcherWarning:'Watcher hooks are disabled because the state and queue are not owner-writable only.'};
   assert.ok(dashboardView([],{...context,health}).banners.includes(health.watcherWarning));
@@ -185,7 +343,7 @@ test('the dashboard shows the active release and retains the release each goal s
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-release-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const release={id:'2026.12.01',commit:'3fcb2e4'+'0'.repeat(33),activatedAt:'2026-12-01T19:40:00.000Z',previous:null,changes:['Fix delivery']};
-  const next={...release,id:'2026.12.01.2',version:'3.4.0',previous:release.id};
+  const next={...release,id:'2026.12.01.2',version:'3.4.0-canary.20261202',channel:'canary',previous:release.id};
   const file=join(state,'releases.json');
   writeFileSync(file,JSON.stringify([release]));
   const store=new FactoryStore(join(state,'factory.sqlite'));
@@ -196,13 +354,43 @@ test('the dashboard shows the active release and retains the release each goal s
     const data=new DashboardData(state,'http://localhost:8233','build',()=>undefined);
     data.observeTemporal=async()=>{};
     const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
-    assert.equal((await data.refresh()).versionLabel,`Crucible ${version} (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)`);
+    const initial=await data.refresh();
+    assert.equal(initial.versionLabel,`Crucible ${version} (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)`);
+    assert.match(releaseFooter(initial.release,initial.versionLabel),/stable channel/);
     writeFileSync(file,JSON.stringify([release,next]));
     const view=await data.refresh();
     assert.deepEqual(view.release,next);
     assert.equal(view.running[0]?.release,release.id);
-    assert.equal(view.versionLabel,'Crucible 3.4.0 (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)');
+    assert.equal(view.versionLabel,'Crucible 3.4.0-canary.20261202 (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)');
+    assert.match(releaseFooter(view.release,view.versionLabel),/canary channel/);
+    assert.match(releaseFooter(view.release,view.versionLabel,'3.4.0-canary.20261203'),/Update available.*3\.4\.0-canary\.20261203/);
   }finally{store.close();}
+});
+
+test('release notes persist across dashboard refreshes until the owner dismisses that activation',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-whats-new-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const file=join(state,'releases.json');
+  const previous={id:'2026.12.01',version:'1.1.1',commit:'a'.repeat(40),activatedAt:'2026-12-01T12:00:00Z',previous:null,changes:[]};
+  const latest={...previous,id:'2026.12.02',previous:previous.id,version:'1.3.0',commit:'b'.repeat(40)};
+  const dashboard=()=>{
+    const data=new DashboardData(state,'http://localhost:8233','build',()=>undefined);
+    data.observeTemporal=async()=>{};
+    return data;
+  };
+  writeFileSync(file,JSON.stringify([previous]));
+  assert.equal((await dashboard().refresh()).whatsNew,undefined);
+  writeFileSync(file,JSON.stringify([previous,latest]));
+  const notes=(await dashboard().refresh()).whatsNew;
+  assert.deepEqual(notes?.sections.map(section=>section.version),['1.2.0','1.2.1','1.3.0']);
+  assert.deepEqual((await dashboard().refresh()).whatsNew,notes);
+  assert.equal((await performAction(state,{kind:'dismiss-whats-new',releaseId:previous.id})).ok,false);
+  assert.equal((await performAction(state,{kind:'dismiss-whats-new',releaseId:latest.id})).ok,true);
+  assert.equal((await dashboard().refresh()).whatsNew,undefined);
+  const next={...latest,id:'2026.12.03',version:'1.3.1-canary.20261203',channel:'canary',updatedFrom:'1.2.1'};
+  writeFileSync(file,JSON.stringify([previous,latest,next]));
+  assert.equal((await dashboard().refresh()).whatsNew?.releaseId,next.id);
 });
 
 test('an ambiguous Orchestrator reply stays under Needs you',()=>{
@@ -426,7 +614,7 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   const repair = outcome({key:'repair',ticket:ticket('34'),events:[event('Working',20),event('Working',10,'b/developer-repair-1')]});
   const delivered = (label:number) => outcome({key:'done'+label,ticket:ticket(String(label)),receipt:{status:'Delivered'}});
   const current = goalView(goal({outcomes:[owner,repair,...[29,30,31,32].map(delivered),outcome({key:'next',ticket:ticket('35'),dependencies:['owner','repair']})]}),now);
-  const older = goalView(goal({id:'older',status:'COMPLETED',outcomes:Array.from({length:28},(_,index)=>delivered(index+1))}),now);
+  const older = goalView(goal({id:'older',status:'COMPLETED',aggregatePassed:true,outcomes:Array.from({length:28},(_,index)=>delivered(index+1))}),now);
   const view = dashboardView([current,older],context);
   const held = current.outcomes.find(item=>item.key==='owner')!;
   assert.equal(held.phase,'needs-owner');
@@ -735,6 +923,16 @@ test('a deleted repository cannot prevent dashboard recovery of another running 
     };
     const view=await data.refresh(supervisor);
     assert.match(view.banners.join(),/Automatically restarting/);
+    const needsRecovery=view.needsYou.find(item=>item.id===broken.id);
+    assert.ok(needsRecovery, 'the running goal with an unavailable route remains visible');
+    assert.match(needsRecovery.reason??'', /route.*unavailable/i);
+    assert.ok(needsRecovery.next?.includes(`crucible run --intake ${broken.id} --state "${state}"`));
+    assert.equal(view.running.find(item=>item.id===broken.id)?.state, 'waiting');
+    const releaseWorker=store.claimRunner({address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture',identity:'test'},
+      workerInstallation,{state});
+    try {
+      assert.equal((await data.refresh(supervisor)).needsYou.find(item=>item.id===broken.id)?.next,needsRecovery.next);
+    } finally {releaseWorker();}
     const log=readFileSync(join(state,'worker.log'),'utf8');
     assert.match(log,new RegExp(broken.id));
     assert.doesNotMatch(log,new RegExp(finished.id));
@@ -953,6 +1151,31 @@ test('the dashboard shows the Windows long-path warning even with no goals',asyn
     command==='reg.exe'?'LongPathsEnabled    REG_DWORD    0x1':'system\tfalse'));
   data.observeTemporal=async()=>{};
   assert.match((await data.refresh()).banners.join('\n'),/git config --global core\.longpaths true/);
+});
+
+test('dashboard startup invokes absolute Windows helper executables',t=>{
+  const folder=mkdtempSync(join(tmpdir(),'hf-dashboard-helpers-'));
+  const git=join(folder,'Git','cmd','git.exe');
+  mkdirSync(dirname(git),{recursive:true});
+  writeFileSync(git,'');
+  const variables={ProgramW6432:folder,ProgramFiles:folder,'ProgramFiles(x86)':folder,Path:join(folder,'unused')};
+  const saved=Object.fromEntries(Object.keys(variables).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,variables);
+  const commands:string[]=[];
+  t.mock.method(childProcess,'spawnSync',(command:string)=>{
+    commands.push(command);
+    return {status:0,stdout:command.endsWith('reg.exe')?'LongPathsEnabled REG_DWORD 0x1':'system\ttrue'};
+  });
+  syncBuiltinESMExports();
+  try {
+    const data=new DashboardData(folder,'http://localhost:8233');
+    assert.equal(data.longPathWarning,undefined);
+    assert.deepEqual(commands,[join(process.env.SystemRoot!,'System32','reg.exe'),git]);
+  } finally {
+    t.mock.restoreAll();syncBuiltinESMExports();
+    for (const [name,value] of Object.entries(saved)) if(value===undefined)delete process.env[name];else process.env[name]=value;
+    rmSync(folder,{recursive:true,force:true});
+  }
 });
 
 test('the data layer binds tickets, times events from receipts and reads the findings the repairing Developer received',async()=>{
@@ -1212,6 +1435,53 @@ test('a state in the temporary directory never gets a dashboard started on its o
     if (saved.test!==undefined) process.env.NODE_TEST_CONTEXT = saved.test;
     rmSync(state,{recursive:true,force:true});
   }
+});
+
+test('scheduled dashboard checks wait for the namespace and leave the serving dashboard and watcher alone',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-ensure-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const state=join(root,'state'), checkout=join(root,'checkout');
+  mkdirSync(state);
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const queue=new WatchQueue(state);
+  queue.register({name:'operator'});
+  queue.reportDetector();
+  queue.close();
+  const temporal={mode:'existing' as const,address:'127.0.0.1:17233',namespace:'separate'};
+  let ready=false, instance:string|undefined, probes=0, starts=0;
+  const server=createServer((_request,response)=>response.end(JSON.stringify({state,root:checkout,pid:process.pid,instance})));
+  server.listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await once(server,'listening');
+  const {port}=server.address() as {port:number};
+  const credentials=dashboardCredentials(state,root);
+  const record=dashboardRecordFile(credentials);
+  const check=()=>ensureServingDashboard(state,temporal,{
+    env:{LOCALAPPDATA:root,CRUCIBLE_DASHBOARD_PORT:String(port),CRUCIBLE_DASHBOARD_STATE:state},
+    health:async candidate=>candidate===port&&instance?{state,root:checkout,pid:process.pid,instance}:undefined,
+    temporal:async settings=>{assert.deepEqual(settings,temporal);probes++;return {reachable:true,namespace:ready};},
+  },{root:checkout,start:async(selected,options)=>{
+    assert.equal(selected,state);
+    assert.deepEqual(options,{force:true,startOnly:true,expectedPort:port});
+    starts++;
+    instance='fixture';
+    ownerKey(credentials);
+    writeFileSync(record,JSON.stringify({port,pid:process.pid,processIdentity:processIdentity(process.pid),root:checkout,identity:'fixture-code',instance}));
+    return {started:true,port,instance,url:`http://127.0.0.1:${port}/`};
+  }});
+  instance='unrecorded';
+  const wait=await check();
+  assert.equal(wait.status,'waiting');
+  assert.ok(wait.status==='waiting'&&wait.reason==='temporal-unavailable');
+  assert.equal(starts,0);
+  assert.equal(existsSync(checkout),false);
+  ready=true;
+  assert.equal((await check()).status,'started');
+  const watcher=inspectWatchQueue(state);
+  assert.deepEqual((await Promise.all([check(),check()])).map(result=>result.status),['running','running']);
+  assert.equal(probes,2);
+  assert.equal(starts,1);
+  assert.deepEqual(inspectWatchQueue(state),watcher);
 });
 
 test('a Verifier pass the Factory rejected for an invariant reads as that rejection, with each invariant next to the acceptance',()=>{

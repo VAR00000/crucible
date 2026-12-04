@@ -1,10 +1,12 @@
-import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync} from 'node:fs';
+import {createHash, randomUUID} from 'node:crypto';
+import {existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {BackendBinding, BACKEND_ROLES} from './backend-config.ts';
+import type {DashboardTask} from './dashboard-task.ts';
 import type {Parallelism} from './project.ts';
 import type {TrackerConfig} from './tracker.ts';
+import type {ReleaseChannel} from './release-version.ts';
 
 export const distributionRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 export const installationFile = (root: string) => join(root, '.factory', 'installation.json');
@@ -42,6 +44,7 @@ export interface InstallAnswers {
   Q11: string | null;
   Q13: string | null;
   Q14: boolean;
+  Q15?: boolean;
 }
 
 export interface ProjectDefaults {
@@ -62,6 +65,9 @@ export interface Installation {
   temporalProject?: string;
   temporalStarted?: boolean;
   dashboardInstance?: string;
+  channel?: ReleaseChannel;
+  checkForUpdates?: boolean;
+  dashboardTask?: DashboardTask;
 }
 
 /** Resolve the nearest existing parent too, so junction aliases compare before a destination exists. */
@@ -85,8 +91,11 @@ export const inside = (parent: string, child: string) => {
   return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep));
 };
 
+const registeredFile = (directory: string, path: string) =>
+  join(directory, createHash('sha256').update(pathKey(path)).digest('hex') + '.json');
+
 function register(directory: string, path: string): void {
-  const file = join(directory, createHash('sha256').update(pathKey(path)).digest('hex') + '.json');
+  const file = registeredFile(directory, path);
   if (existsSync(file)) return;
   mkdirSync(directory, {recursive: true});
   try { writeFileSync(file, JSON.stringify(canonicalPath(path)) + '\n', {flag: 'wx', mode: 0o600}); }
@@ -109,10 +118,31 @@ export function registerInstallationState(profile: Installation, state: string):
   if (!samePath(profile.state, state)) register(registeredStates(profile.root), state);
 }
 
+const stateTaskFile = (profile: Installation, state: string) =>
+  registeredFile(registeredStates(profile.root), state) + '.dashboard-task';
+
+export function installationStateTask(profile: Installation, state: string): DashboardTask | undefined {
+  if (samePath(profile.state, state)) return profile.dashboardTask;
+  try { return JSON.parse(readFileSync(stateTaskFile(profile, state), 'utf8')); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+export function recordInstallationStateTask(profile: Installation, state: string, task?: DashboardTask): void {
+  const file = stateTaskFile(profile, state);
+  if (!task) { rmSync(file, {force: true}); return; }
+  const temp = file + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(temp, JSON.stringify(task) + '\n', {flag: 'wx', mode: 0o600});
+    renameSync(temp, file);
+  } finally { rmSync(temp, {force: true}); }
+}
+
 export const temporalAddressKey = (address: string) =>
   address.toLowerCase().replace(/^(?:localhost|\[::1\]):/, '127.0.0.1:');
 
-export function readInstallation(root: string): Installation | undefined {
+export function readInstallation(root: string, {acceptMoved = false} = {}): Installation | undefined {
   const file = installationFile(root);
   let value: Installation & {release?:string};
   try { value = JSON.parse(readFileSync(file, 'utf8')); }
@@ -120,10 +150,18 @@ export function readInstallation(root: string): Installation | undefined {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw Error(`Cannot read ${file}. Restore the installation record before continuing.`);
   }
-  if (value?.version !== 1 || typeof value.root !== 'string' || !samePath(root, value.root) ||
+  if (value?.version !== 1 || typeof value.root !== 'string' || !isAbsolute(value.root) ||
       ![value.state, value.config, value.prefix].every(path => typeof path === 'string' && isAbsolute(path)) ||
-      !value.answers?.Q3?.address || !value.answers?.Q9?.port)
+      !value.answers?.Q3?.address || !value.answers?.Q9?.port ||
+      (value.channel!==undefined && value.channel!=='stable' && value.channel!=='canary') ||
+      (value.checkForUpdates!==undefined && typeof value.checkForUpdates!=='boolean'))
     throw Error(`Invalid installation record at ${file}. Restore it before continuing.`);
+  if (!samePath(root, value.root)) {
+    if (!acceptMoved || lstatSync(value.root, {throwIfNoEntry: false}))
+      throw Error(`The installation record at ${file} belongs to ${value.root}. Select that checkout or update the moved installation.`);
+    value.root = canonicalPath(root);
+    value.answers.Q1 = value.root;
+  }
   // Profiles written by the previous installer can carry a redundant release commit.
   delete value.release;
   return value;

@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {mkdtempSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -13,7 +15,7 @@ import {HerdrAdapter} from '../../../src/herdr.ts';
 import * as activities from '../activities.mjs';
 import {service,factoryWorkflows} from './service.mjs';
 
-test('graceful Temporal worker replacement preserves the authorized native writer and reuses its result',async()=>{
+test('graceful Temporal worker replacement preserves the authorized native writer and reuses its result',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-worker-shutdown-')),server=await service(root);
   const connection=await NativeConnection.connect({address:server.address});
   const client=new Client({connection:server.connection}),adapter=new HerdrAdapter(),id=randomUUID();

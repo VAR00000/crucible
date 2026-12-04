@@ -11,26 +11,38 @@ import {processIdentity} from '../src/process-identity.ts';
 import {createSuiteScratch,finishSuiteScratch,reapStoppedSuites,reportBytes} from './suite-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
-import {runFullSuite} from './full-suite.ts';
+import {parseSuiteShard,runFullSuite} from './full-suite.ts';
+import {verificationSlotPreload} from './verification-slot-fixture.ts';
 
 if(process.platform!=='win32')throw Error('Test scratch containment requires native Windows');
-const fast=process.argv.includes('--fast'),args=process.argv.slice(2).filter(arg=>arg!=='--fast');
+const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
+const args=(affected?options.slice(1):options).filter(arg=>arg!=='--fast');
 const root=realpathSync.native(fileURLToPath(new URL('../',import.meta.url)));
 const valueOptions=new Set(['--test-name-pattern','--test-skip-pattern','--test-reporter','--test-reporter-destination','--test-concurrency','--test-timeout','--test-shard','--test-rerun-failures','--test-global-setup','--test-coverage-include','--test-coverage-exclude','--test-coverage-lines','--test-coverage-functions','--test-coverage-branches']);
 const files:string[]=[];
 let filtered=false;
+let shard:ReturnType<typeof parseSuiteShard>|undefined;
 for(let n=0;n<args.length;n++){
  const arg=args[n]!;
  if(arg==='--'){files.push(...args.slice(n+1));break;}
+ if(arg==='--shard'||arg.startsWith('--shard=')){
+  if(shard)throw Error('Use --shard once per suite run');
+  shard=parseSuiteShard(arg==='--shard'?args.splice(n,2)[1]??'':args.splice(n,1)[0]!.slice('--shard='.length));
+  n--;
+  continue;
+ }
  if(/^--test-name-pattern(?:=|$)/.test(arg))filtered=true;
  if(valueOptions.has(arg)){n++;continue;}
  if(!arg.startsWith('-'))files.push(arg);
 }
+const full=!files.length&&!filtered&&realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase();
+if(shard&&(!full||affected))throw Error('--shard requires a suite run from the repository root without file or test-name arguments');
 // Every run: borrowed dependencies make executable receipts resolve into another checkout.
 await checkLocalDependencies(root);
-// No file arguments: run every non-live test file one at a time (`--fast` leaves out the Temporal-server tests).
-if(!files.length&&!filtered&&realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase()){
- process.exitCode=await runFullSuite(root,{fast,passThrough:args});
+// Whole and affected suites keep one contained test process per file and share a bounded scheduler.
+if(affected||full){
+ if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
+ process.exitCode=await runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard});
  process.exit();
 }
 const base=join(tmpdir(),'herdr-factory-tests');
@@ -38,8 +50,21 @@ await reapStoppedSuites(base);
 const run=createSuiteScratch(base),gate=join(run.root,'start');
 // Factory commands under test never start a dashboard for their scratch state.
 const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,
- SWC_NATIVE_BINDING_CACHE:join(run.temporary,'swc-cache'),HERDR_FACTORY_DASHBOARD:'off'};
-delete env.NODE_TEST_CONTEXT;
+ SWC_NATIVE_BINDING_CACHE:join(run.temporary,'swc-cache'),HERDR_FACTORY_DASHBOARD:'off',
+ HC_SESSION:`factory-test-${run.id}`,HC_SETTLE_MS:'0',XDG_STATE_HOME:join(run.temporary,'core-state'),
+ XDG_CONFIG_HOME:join(run.temporary,'core-config')};
+for(const name of ['NODE_TEST_CONTEXT','HERDR_FACTORY_TEST_HARNESS','HC_SOCKET','HC_TERMINAL_ID','SSH_CONNECTION','SSH_CLIENT','SSH_TTY'])delete env[name];
+const inheritedPreload=env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;
+if(inheritedPreload&&env.NODE_OPTIONS)env.NODE_OPTIONS=env.NODE_OPTIONS.replace(inheritedPreload,'').trim();
+delete env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;
+const temporalFiles=files.map(file=>file.replaceAll('\\','/')).filter(file=>/(?:^|\/)experiments\/temporal\/test\//.test(file));
+// These npm scenarios bind their own native helper so check admission can inspect unmodified NODE_OPTIONS.
+const ownCheckHelper=/(?:^|\/)(?:check-fixture(?:-[^/]+)?|repair-rounds(?:-executable|-launcher-recovery)?)\.test\.mjs$/i;
+if(temporalFiles.length&&!temporalFiles.some(file=>ownCheckHelper.test(file))){
+ const preload=verificationSlotPreload(root,run.temporary,run.id);
+ env.NODE_OPTIONS=[env.NODE_OPTIONS,preload].filter(Boolean).join(' ');
+ env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD=preload;
+}
 const log=openSync(join(run.root,'output.log'),'wx');let bytes=0,code=1;
 const child=spawn(process.execPath,[fileURLToPath(new URL('./suite-worker.ts',import.meta.url)),gate,
  ...args,...(files.length?[]:['test/*.test.ts'])],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});

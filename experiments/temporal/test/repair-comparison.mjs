@@ -17,6 +17,7 @@ import { HerdrAdapter } from '../../../src/herdr.ts';
 import { FactoryStore } from '../../../src/store.ts';
 import { inspectTemporalIntake } from '../../../src/temporal-assignment-status.ts';
 import { FixtureRunner } from '../../../test/mvp-fixture.ts';
+import { herdrCoreSkip } from '../../../test/fixture-prerequisites.ts';
 import * as activities from '../activities.mjs';
 import { processConsoleTurn } from '../console-turn.mjs';
 import {service,factoryWorkflows} from './service.mjs';
@@ -35,7 +36,7 @@ function isolateCore(t) {
   });
 }
 
-test('Runner and Temporal each repair and deliver the same failed required check', async t => {
+test('Runner and Temporal each repair and deliver the same failed required check', {skip: herdrCoreSkip}, async t => {
   isolateCore(t);
   const counts = [];
   for (const engine of ['runner', 'temporal']) {
@@ -221,7 +222,7 @@ test('Runner and Temporal each repair and deliver the same failed required check
   t.diagnostic(JSON.stringify(counts));
 });
 
-test('Runner and Temporal each dispatch once per human planning input and stay quiet during status reads', async t => {
+test('Runner and Temporal each dispatch once per human planning input and stay quiet during status reads', {skip: herdrCoreSkip}, async t => {
   isolateCore(t);
   const counts = [];
   for (const engine of ['runner', 'temporal']) {

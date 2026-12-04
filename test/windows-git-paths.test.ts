@@ -1,11 +1,14 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
-import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';
+import childProcess,{execFileSync,spawnSync} from 'node:child_process';
+import {mkdirSync,mkdtempSync,readFileSync,realpathSync,symlinkSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join,toNamespacedPath} from 'node:path';
+import {join,parse,toNamespacedPath} from 'node:path';
 import {GitDelivery} from '../src/git.ts';
-import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
+import {findHelperExecutable} from '../src/helper-executable.ts';
+import {installedGit,windowsLongPathWarning} from '../src/windows-long-paths.ts';
 
 test('the Windows long-path probe reports the exact fixes for disabled settings',()=>{
  const key=String.raw`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`;
@@ -31,6 +34,58 @@ test('the Windows long-path probe reports the exact fixes for disabled settings'
  assert.match(both??'',/reg add.*git config --global core\.longpaths true/);
  assert.doesNotMatch(both??'',/[\r\n]/);
  assert.equal(windowsLongPathWarning('linux',()=>assert.fail('Windows settings must not be read')),undefined);
+});
+
+test('Git discovery uses a portable executable on PATH outside the project and working directory',
+ {skip:process.platform!=='win32'},t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-portable-git-'));
+ const project=join(root,'project'),cwd=join(root,'working'),local=join(project,'bin');
+ const portable=join(root,'Portable Git','cmd'),alias=join(root,'path-alias'),projectAlias=join(root,'project-alias');
+ for(const directory of [local,cwd,join(cwd,'relative'),portable]){
+  mkdirSync(directory,{recursive:true});
+  writeFileSync(join(directory,'git.exe'),'');
+ }
+ mkdirSync(join(cwd,'.git'));
+ for(const directory of [local,portable])writeFileSync(join(directory,'gh.exe'),'');
+ symlinkSync(portable,alias,'junction');
+ symlinkSync(local,projectAlias,'junction');
+ const unsafe=[cwd,'relative',local,projectAlias].join(';');
+ const empty=join(root,'missing');
+ const env={ProgramW6432:empty,ProgramFiles:empty,'ProgramFiles(x86)':empty,LOCALAPPDATA:empty,PATH:unsafe+';"'+alias+'"'};
+ const saved=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+ const previousCwd=process.cwd();
+ const registry=t.mock.method(childProcess,'spawnSync',(command:string)=>{
+  assert.match(command,/[\\/]System32[\\/]reg\.exe$/i);
+  return {status:1,stdout:''};
+ });
+ syncBuiltinESMExports();
+ try {
+  Object.assign(process.env,env);
+  process.chdir(cwd);
+  const executable=realpathSync.native(join(portable,'git.exe'));
+  assert.equal(installedGit(project),executable);
+  const projectInstall=join(project,'Git','cmd');
+  mkdirSync(projectInstall,{recursive:true});
+  writeFileSync(join(projectInstall,'git.exe'),'');
+  process.env.ProgramW6432=project;
+  assert.equal(installedGit(project),executable,'installation hints must exclude the project too');
+  process.env.PATH='..\\Portable Git\\cmd';
+  assert.equal(installedGit(project),executable);
+  process.env.PATH=unsafe;
+  assert.throws(()=>installedGit(project),/Could not find Git for Windows/);
+  for(const parent of [root,parse(root).root]){
+   process.chdir(parent);
+   process.env.PATH=unsafe+';"'+alias+'"';
+   assert.equal(installedGit(project),executable,parent);
+   assert.equal(findHelperExecutable([join(local,'gh.exe'),join(portable,'gh.exe')],{outside:[project],excludeCheckouts:true}),
+    realpathSync.native(join(portable,'gh.exe')),parent);
+  }
+ } finally {
+  process.chdir(previousCwd);
+  for(const [key,value] of Object.entries(saved))if(value===undefined)delete process.env[key];else process.env[key]=value;
+  registry.mock.restore();
+  syncBuiltinESMExports();
+ }
 });
 
 function fixture(t:TestContext){

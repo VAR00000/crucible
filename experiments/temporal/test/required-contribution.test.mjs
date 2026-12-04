@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -14,7 +16,7 @@ import {service,factoryWorkflows} from './service.mjs';
 
 // A required contribution that fails before its first commit did nothing; the one that depends on it is skipped.
 // Neither may become a note: the owner's outcome ends with a reason naming the contribution that failed first.
-test('a required contribution that failed before committing anything, and its dependent, keep the owner blocked',async()=>{
+test('a required contribution that failed before committing anything, and its dependent, keep the owner blocked',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-required-')),repo=join(root,'repo');mkdirSync(repo);
   const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','proof@example.invalid');
   writeFileSync(join(repo,'README.md'),'Baseline.\n');await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');

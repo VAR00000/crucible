@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -92,7 +94,7 @@ function removeNativeScratch(invocation) {
 }
 
 test('Temporal reopens an interrupted Developer on the pinned native Codex app-server',
-  { skip: process.platform !== 'win32' ? 'needs native Windows' : !executable && 'opt-in: set HERDR_TEMPORAL_NATIVE_CODEX to a native Codex executable', timeout: 180_000 }, async t => {
+  { skip: herdrCoreSkip || (process.platform !== 'win32' ? 'needs native Windows' : !executable && 'opt-in: set HERDR_TEMPORAL_NATIVE_CODEX to a native Codex executable'), timeout: 180_000 }, async t => {
     assert.ok(process.env.HERDR_CORE_PATH, 'Set HERDR_CORE_PATH to the pinned Core executable');
     if (live) assert.ok(!process.env.NODE_TEST_CONTEXT && !process.env.HERDR_FACTORY_CHECK_OWNER,
       'Run the guarded live continuation directly, outside the deterministic test runner');

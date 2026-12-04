@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [canary]
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: Fast suite repetitions
+        type: choice
+        default: '1'
+        options: ['1', '2', '3', '4', '5']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: windows-latest
+    steps:
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npx --no-install tsc -p experiments/temporal/tsconfig.json --noEmit
+
+  fast:
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5]}')[inputs.repeat || '1'] }}
+    steps:
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - run: npm run test:fast
+        env:
+          TEMP: ${{ runner.temp }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fast-suite-failures-${{ matrix.attempt }}
+          path: ${{ runner.temp }}/herdr-factory-tests/reports/fast-suite-latest.log
+          overwrite: true
+
+  suite:
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - name: Prepare the Temporal CLI
+        env:
+          # Match the native fixture version documented in experiments/temporal/README.md.
+          HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
+        run: npm run update -- temporal-cli
+      - name: Run full suite shard
+        env:
+          TEMP: ${{ runner.temp }}
+          SUITE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node test/run-tests.ts --shard $env:SUITE_SHARD
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: suite-failures-${{ matrix.shard }}
+          path: ${{ runner.temp }}/herdr-factory-tests/reports/full-suite-shard-*-latest.log
+          overwrite: true
+
+  install:
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: windows-latest
+    steps:
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - name: Preview setup and diagnose temporary state
+        run: |
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'crucible-install')
+          $env:LOCALAPPDATA = $fixture.FullName
+          $env:CRUCIBLE_INSTALL_STATE = Join-Path $fixture.FullName 'state'
+          $env:CRUCIBLE_INSTALL_PREFIX = Join-Path $fixture.FullName 'commands'
+          $env:CRUCIBLE_INSTALL_CONFIG = Join-Path $env:CRUCIBLE_INSTALL_STATE 'config.json'
+          node scripts/crucible.mjs setup --dry-run --yes --use-existing --install $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $env:CRUCIBLE_INSTALL_STATE) { throw 'Dry-run setup created state' }
+          New-Item -ItemType Directory -Path $env:CRUCIBLE_INSTALL_STATE | Out-Null
+          Copy-Item -LiteralPath test/fixtures/ci-install-config.json -Destination $env:CRUCIBLE_INSTALL_CONFIG
+          node scripts/crucible.mjs doctor --offline --install $env:GITHUB_WORKSPACE

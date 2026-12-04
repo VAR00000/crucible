@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -11,9 +13,11 @@ import {createFactoryWorker} from '../create-worker.mjs';
 import {GitDelivery} from '../../../src/git.ts';
 import {captureInstructions} from '../../../src/engineering-skills.ts';
 import * as activities from '../activities.mjs';
-import {service,factoryWorkflows} from './service.mjs';
+import {acquireFixtureDispatchSlot,executeFixtureCommand,sharedTemporalService,factoryWorkflows} from './service.mjs';
 
-for(const conflict of [false,true])test('dynamic source contributors share the unpublished draft and only the verified owner delivers'+(conflict?' after resolving a conflict':''),async()=>{
+const startTemporal=sharedTemporalService();
+
+for(const conflict of [false,true])test('dynamic source contributors share the unpublished draft and only the verified owner delivers'+(conflict?' after resolving a conflict':''),{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-source-team-')),repo=join(root,'repo');mkdirSync(repo);
   const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','proof@example.invalid');
   await git.command(repo,'config','core.autocrlf','false');
@@ -42,9 +46,12 @@ for(const conflict of [false,true])test('dynamic source contributors share the u
     ${conflict?`for(const path of ${JSON.stringify(files)})assert.ok(fs.readFileSync('README.md','utf8').includes(path.replace('.md','')+': Uses the shared contract.'),'Integrated README must retain every assigned contribution');`:''}
     console.log(JSON.stringify({candidate:input.candidate,pass:true,findings:[],evidence:['Inspected shared contract and documentation files at '+input.candidate]}));`;
   const verifier={id:randomUUID(),directory:join(root,'verifier'),cwd:workspace.path,instructions,executable:process.execPath,args:['-e',reviewScript(['overview.md','usage.md'])]};
-  const server=await service(root),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection}),prepared=[];
+  const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection}),prepared=[];
   try{
     const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+      acquireDispatchSlot:acquireFixtureDispatchSlot,
+      executeInvocation:spec=>spec.executable===process.execPath&&spec.args[0]==='-e'
+        ?executeFixtureCommand(spec):activities.executeInvocation(spec),
       prepareAssignments:async(...args)=>{
         const children=await activities.prepareAssignments(...args);prepared.push(...children);
         return children.map(child=>({...child,invocation:{...child.invocation,nativeCopilot:false,executable:process.execPath,args:['-e',setup+`
@@ -76,5 +83,5 @@ for(const conflict of [false,true])test('dynamic source contributors share the u
       assert.equal(result.verification.candidate,result.delivery.commit);
     }
     await Worker.runReplayHistory({...await factoryWorkflows()},history,id);
-  }finally{await connection.close();await server.close();}
+  }finally{await connection.close();}
 });

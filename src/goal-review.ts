@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import type { FactoryStore, Job } from './store.ts';
 import {verifiedResult,type AssignmentResult} from './assignment-result.ts';
+import type {IssueReviewSource} from './issues.ts';
 
 export interface GoalReview {
   intake: string;
   fingerprint: string;
   original: { outcome: string; acceptance: string[] };
+  parentTicketSource?: IssueReviewSource;
   outcomes: { id: string; outcome: string; acceptance: string[]; briefRevision: number; covers: number[];
-    dependencies: string[]; commit: string; context?: string;result?:AssignmentResult }[];
+    dependencies: string[]; commit: string; context?: string;result?:AssignmentResult; ticketSource?:IssueReviewSource }[];
 }
 
 export function goalReview(store: FactoryStore, job: Job): GoalReview | undefined {
