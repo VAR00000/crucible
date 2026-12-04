@@ -79,16 +79,16 @@ export interface Project extends GitProject {
   /** auto (default): the scheduler sizes itself from the machine; explicit caps bound it. */
   parallelism?:Parallelism;
 }
-export interface ParallelismCaps {maxParallelTickets?:number;maxAgentsPerTicket?:number;maxLocalJobs?:number}
+export interface ParallelismCaps {maxParallelTickets?:number;maxAgentsPerTicket?:number;maxLocalJobs?:number;stepDownAfterSeconds?:number}
 export type Parallelism='auto'|ParallelismCaps;
 
 export function parseParallelism(value:unknown):Parallelism{
   if(value==='auto')return value;
   const caps=value as Record<string,unknown>;
-  const keys=['maxParallelTickets','maxAgentsPerTicket','maxLocalJobs'];
+  const keys=['maxParallelTickets','maxAgentsPerTicket','maxLocalJobs','stepDownAfterSeconds'];
   if(!caps||typeof caps!=='object'||Array.isArray(caps)||Object.keys(caps).some(key=>!keys.includes(key))||
     Object.values(caps).some(cap=>!Number.isSafeInteger(cap)||(cap as number)<1))
-    throw new Error('parallelism must be "auto" or {"maxParallelTickets":N,"maxAgentsPerTicket":N,"maxLocalJobs":N} with positive integers');
+    throw new Error('parallelism must be "auto" or an object with positive integer maxParallelTickets, maxAgentsPerTicket, maxLocalJobs or stepDownAfterSeconds');
   return caps as ParallelismCaps;
 }
 export type IntakeWorkflow='suggest'|'skip'|'auto';
@@ -136,6 +136,14 @@ export const PROJECT_FILE='crucible.json',LEGACY_PROJECT_FILE='herdr-factory.jso
 export const projectFileCandidates=(repo:string)=>[join(repo,PROJECT_FILE),join(repo,LEGACY_PROJECT_FILE),join(repo,'.factory','project.json')];
 /** The name of the repository's root project file: herdr-factory.json while only that exists, else crucible.json. */
 export const projectFileName=(repo:string)=>!existsSync(join(repo,PROJECT_FILE))&&existsSync(join(repo,LEGACY_PROJECT_FILE))?LEGACY_PROJECT_FILE:PROJECT_FILE;
+
+/** In a bootstrap repository every assignment also declares the project's checks, which its delivery then runs. */
+export function bootstrapAcceptance(project:Pick<Project,'bootstrap'|'repo'>,acceptance:string[]):string[]{
+  return project.bootstrap?[...acceptance,projectFileName(project.repo)+' declares under `checks` the real commands that build and test '+
+    'this project, each as {"name": "...", "executable": "...", "args": ["..."]} run from the repository root without a shell; '+
+    "they pass on the candidate, they actually run the project's tests (not vacuous), and the `bootstrap` field is removed. "+
+    'Files the project generates when it builds or runs (caches, build output) are listed in .gitignore and not committed.']:acceptance;
+}
 
 /** Every project is defined by its check commands; a project without one cannot be delivered. */
 export const missingChecks='Declare at least one command under `checks` in the project config (crucible.json).';

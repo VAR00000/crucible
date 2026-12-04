@@ -178,7 +178,7 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
  const oldApp=process.env.LOCALAPPDATA;
  process.env.LOCALAPPDATA=app;
  t.after(()=>{if(oldApp===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=oldApp;f.close();});
- const {delegateTemporalIntake}=await import(new URL('../experiments/temporal/delegate-intake.mjs',import.meta.url).href);
+ const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
  const {loadProject}=await import('../src/project.ts');
  const config=join(f.project.repo,'.factory','project.json'),explicit=join(f.state,'custom.json');
  mkdirSync(join(f.project.repo,'.factory'));
@@ -264,7 +264,7 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
  assert.deepEqual(f.store.selection().backend,{...captured,configuration});
  if(scenario==='explicit'){
   await f.git.command(project.repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Base');
-  const {prepareGoalOutcome}=await import(new URL('../experiments/temporal/goal-preparation.ts',import.meta.url).href);
+  const {prepareGoalOutcome}=await import(new URL('../src/temporal/goal-preparation.ts',import.meta.url).href);
   const [developer]=await prepareGoalOutcome(manifest,{key:'outcome',effect:'change',dependencies:[]},'fixture-role');
   assert.deepEqual(developer.backend,updated);
   assert.deepEqual(developer.backendCommand,admitted.temporalBackend?.commands.codex);
@@ -281,7 +281,7 @@ test('two slow ticket bindings leave the first goal start a full RPC deadline',a
  const saved={LOCALAPPDATA:process.env.LOCALAPPDATA,GH_EXECUTABLE:process.env.GH_EXECUTABLE,FAKE_TRACKER_LOG:process.env.FAKE_TRACKER_LOG};
  Object.assign(process.env,{LOCALAPPDATA:join(f.state,'app'),GH_EXECUTABLE:env.GH_EXECUTABLE,FAKE_TRACKER_LOG:env.FAKE_TRACKER_LOG});
  t.after(()=>{for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}f.close();});
- const {delegateTemporalIntake}=await import(new URL('../experiments/temporal/delegate-intake.mjs',import.meta.url).href);
+ const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
  const config=join(f.state,'herdr-factory.json'),project={...f.project,configFile:config,tracker:{type:'github',repo:'acme/widgets'} as const};
  writeFileSync(config,'{}');
  f.store.registerProject(project);

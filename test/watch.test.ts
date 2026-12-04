@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import childProcess,{execFile,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
+import childProcess,{execFile,type ExecException,type ExecFileOptionsWithStringEncoding,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
 import {createHmac} from 'node:crypto';
 import fs,{existsSync,mkdirSync,readFileSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -14,7 +14,7 @@ import {promisify} from 'node:util';
 import {processIdentity} from '../src/process-identity.ts';
 import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.ts';
 import {copyLegacyWatchQueue,WatchQueue} from '../src/watch-queue.ts';
-import {prepareHookRegistration} from '../src/watch-security.ts';
+import {checkHookSecurity,inspectHookSecurity,prepareHookRegistration} from '../src/watch-security.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 import {administrators,assertProtectedWatcher,database,goal,hold,now,readWatchAcl,sandboxGroup,selectHookFixtureRoot,snapshot,up,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
@@ -61,6 +61,22 @@ test('Windows watcher hook registration and delivery accept private ACLs with a 
     assert.equal(await queue.verifyHooks(),true);
     assert.equal(process.env.PSModulePath,foreign);
   } finally {queue.close();}
+});
+
+test('Windows watcher permission failures include the process error',
+  {skip:process.platform!=='win32'&&'Requires Windows ACLs'},async t=>{
+  const directory=state(t),run=childProcess.execFile;
+  const sync=t.mock.method(childProcess,'execFileSync',()=>{
+    throw Object.assign(Error('spawnSync powershell.exe ETIMEDOUT'),{code:'ETIMEDOUT',stdout:'',stderr:''});
+  });
+  const asynchronous=t.mock.method(childProcess,'execFile',(_path:string,_args:string[],options:ExecFileOptionsWithStringEncoding,
+    callback:(error:ExecException|null,stdout:string,stderr:string)=>void)=>run(process.execPath,
+    ['-e',"process.stderr.write('Fixture PowerShell startup failed.');process.exitCode=1;"],options,callback));
+  syncBuiltinESMExports();
+  try {
+    assert.match(checkHookSecurity(directory)??'',/PowerShell timed out/i);
+    assert.match(await inspectHookSecurity(directory)??'',/Fixture PowerShell startup failed/);
+  } finally {sync.mock.restore();asynchronous.mock.restore();syncBuiltinESMExports();}
 });
 
 test('Windows hooks accept inherited single-owner ACLs through state and ancestor junctions',async t=>{

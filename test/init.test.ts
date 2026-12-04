@@ -86,12 +86,21 @@ test('init infers checks for an existing repository and adds one commit without 
   const {root,env,git}=scratch(t);
   const repo=join(root,'service');mkdirSync(repo);
   git(repo,'init','-q','-b','trunk');
-  writeFileSync(join(repo,'package.json'),JSON.stringify({name:'service',scripts:{build:'tsc',test:'node --test'}}));
+  writeFileSync(join(repo,'package.json'),JSON.stringify({name:'service',scripts:{build:'tsc',test:'node --test'},devDependencies:{typescript:'1.0.0'}}));
   writeFileSync(join(repo,'AGENTS.md'),'# Own instructions\n');
   git(repo,'add','-A');git(repo,'commit','-qm','existing work');
   const original=git(repo,'rev-parse','HEAD');
   const result=await initRepository({directory:repo,env,backend:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'}});
   assert.equal(result.bootstrap,false);
+  assert.match(result.messages.join('\n'),/checks do not install dependencies/i);
+  const configuration=join(repo,'crucible.json');
+  const configReport=()=>JSON.parse(execFileSync(process.execPath,[join(installation,'src','cli.ts'),'config',configuration,'--json'],
+    {cwd:repo,env:{...env,LOCALAPPDATA:root},encoding:'utf8',windowsHide:true}));
+  assert.match(configReport().warnings.join('\n'),/clean checkout/i);
+  const initialized=JSON.parse(execFileSync(process.execPath,[join(installation,'src','cli.ts'),'init',repo,'--json'],
+    {cwd:repo,env:{...env,LOCALAPPDATA:root},encoding:'utf8',windowsHide:true}));
+  assert.equal(initialized.changed,false);
+  assert.deepEqual(initialized.warnings,configReport().warnings);
   const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
   assert.equal(config.target,'trunk');
   assert.deepEqual(config.checks.map((check:{name:string;executable:string;args:string[]})=>[check.name,check.executable,check.args]),
@@ -100,6 +109,14 @@ test('init infers checks for an existing repository and adds one commit without 
   assert.equal(readFileSync(join(repo,'AGENTS.md'),'utf8'),'# Own instructions\n');
   assert.equal(git(repo,'rev-parse','HEAD~1'),original);
   assert.deepEqual(git(repo,'diff','--name-only','HEAD~1','HEAD').split('\n'),['crucible.json']);
+  writeFileSync(configuration,JSON.stringify({...config,cleanChecks:false}));
+  assert.deepEqual(configReport().warnings,[]);
+  writeFileSync(configuration,JSON.stringify({...config,checks:[{name:'build and test',executable:'cmd',args:['/c','npm ci && npm run build && npm test']}]}));
+  assert.deepEqual(configReport().warnings,[]);
+  writeFileSync(join(repo,'requirements.txt'),'pytest==8.0.0\n');
+  assert.match(configReport().warnings[0],/No Python install step/);
+  writeFileSync(configuration,JSON.stringify({...config,checks:[{name:'all',executable:'cmd',args:['/c','npm ci && uv run pytest']}]}));
+  assert.deepEqual(configReport().warnings,[]);
 });
 
 test('explicit checks win and accept quoted command lines',()=>{

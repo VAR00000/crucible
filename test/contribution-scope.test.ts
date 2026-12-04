@@ -12,7 +12,7 @@ import {backendAgentCommand} from '../src/backend-command.ts';
 import type {BackendConfiguration} from '../src/backend-config.ts';
 
 const execute=promisify(execFile);
-const activities:string='../experiments/temporal/activities.mjs';
+const activities:string='../src/temporal/activities.mjs';
 const {prepareSourceReconciliation,contributionHasMerge}=await import(activities) as {
   prepareSourceReconciliation:(owner:{cwd:string;directory:string},project:{repo:string;target:string},base:string,id:string,contribution:true)
     =>Promise<{executable:string;args:string[];cwd:string}>;

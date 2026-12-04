@@ -7,11 +7,14 @@ import {test,type TestContext} from 'node:test';
 import {applyBackendRebind,recordBackendRebind} from '../src/backend-rebind.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {GitDelivery} from '../src/git.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
 import {readBackendConfiguration,type BackendSelection} from '../src/backend-config.ts';
+import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
+import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
 import type {TriageContext} from '../src/orchestrator-triage.ts';
 import {loadProject} from '../src/project.ts';
 // @ts-expect-error The activities are plain JavaScript.
-import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../experiments/temporal/triage-activities.mjs';
+import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
 
 const ctx:TriageContext={stop:'replan',reason:'Define imported reports',brief:{outcome:'Import reports',acceptance:['Require approval.']},
   ledger:'{"entries":[]}',verdicts:[],autonomy:'conservative',rulings:0,bounded:true};
@@ -253,5 +256,31 @@ test('the proposer and reviewer keep their own project roles through launch rebi
     const launch=applyBackendRebind(spec);
     assert.deepEqual(launch.backend,backend);
     assert.equal(launch.executable,selection.commands[backend.cli]!.executable);
+  }
+});
+
+test('triage and ruling review inherit the ticket checkout and retained evidence as read-only grants',async t=>{
+  const root=scratch(t),instructions=captureInstructions(root);
+  const repo=join(root,'project'),cwd=join(root,'checkout'),author=join(root,'author'),unrelated=join(root,'sibling');
+  for(const path of [repo,cwd,author,unrelated])mkdirSync(path);
+  for(const path of [repo,cwd,author,unrelated])writeFileSync(join(path,'evidence.txt'),'fixture');
+  const commands={codex:{executable:process.execPath,args:[]},claude:{executable:process.execPath,args:[]}};
+  const configuration={version:1 as const,roles:{orchestrator:codex,developer:codex,verifier:codex,triage:codex,rulingReview:claude}};
+  const team={project:{id:'fixture',repo,target:'main',checks:[]},outcome:ctx.brief.outcome,acceptance:ctx.brief.acceptance,backend:{configuration,commands}};
+  const owner={cwd,directory:author,instructions,mvpGit:{branch:'factory/fixture',base:'a'.repeat(40)}};
+  const request={team,owner,context:ctx};
+  const {invocation:proposal}=await prepareOrchestratorTriage({...request,id:'p',directory:join(root,'p'),bounded:true,
+    location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'}});
+  const {invocation:reviewer}=await prepareRulingReview({...request,id:'r',directory:join(root,'r'),ruling});
+  for(const spec of [proposal,reviewer]){
+    const guard=prepareMvpHooks(spec);
+    assert.ok(guard);
+    const policy=readMvpHookPolicy(guard.policy);
+    const call=(tool_name:string,tool_input:object)=>evaluateMvpHook(policy,spec.backend.cli,{hook_event_name:'PreToolUse',cwd,tool_name,tool_input});
+    assert.equal(policy.mode,'answer');
+    for(const directory of [repo,cwd,author])assert.equal(call('Read',{file_path:join(directory,'evidence.txt')}).allowed,true,directory);
+    assert.equal(call('Read',{file_path:join(instructions.directory,'roles','orchestrator.md')}).allowed,true);
+    assert.equal(call('Read',{file_path:join(unrelated,'evidence.txt')}).allowed,false);
+    assert.equal(call('Write',{file_path:'evidence.txt',content:'changed'}).allowed,false);
   }
 });

@@ -43,7 +43,7 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
  async function finish(){
   if(${!mismatch}){
    require('node:child_process').execFileSync('git',['commit','-qm','candidate','--allow-empty']);
-   const {deadlineAt}=JSON.parse(readFileSync(${JSON.stringify(join(directory,'started.json'))},'utf8'));
+   const {deadlineAt}=JSON.parse(readFileSync(${JSON.stringify(join(directory,'machine-admitted.json'))},'utf8'));
    await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadlineAt-Date.now()-4000)));
   }
   const events=[{type:'session.start',data:{sessionId:session,copilotVersion:'1.0.105',context:{cwd:process.cwd()}}},
@@ -60,7 +60,7 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
   try{
    await promisify(execFile)(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{cwd:workspace,timeout:40000,windowsHide:true,
     env:{...process.env,LOCALAPPDATA:local,COPILOT_HOME:home,CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime'),
-     HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000'}});
+     HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000',CRUCIBLE_MACHINE_LEASES:'1'}});
   }catch(cause){
    const receipt=join(directory,'result.json');
    if(existsSync(receipt))throw new Error(readFileSync(receipt,'utf8'),{cause});

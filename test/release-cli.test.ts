@@ -7,11 +7,20 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {readChangelog,releaseNotes} from '../src/changelog.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const packageVersion=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
+
+test('the 1.4.0 release notes include phone notifications and check recovery',()=>{
+  const [notes]=releaseNotes(readChangelog()??[],'1.4.0').sections;
+  assert.ok(notes);
+  assert.ok(notes.changes.some(item=>item.includes('Web Push')));
+  assert.ok(notes.changes.some(item=>item.includes('Re-check')));
+  assert.ok(notes.actions.some(item=>item.text.includes('crucible notify test')));
+});
 
 test('version reads the active release without a project, SQLite or Temporal',t=>{
   const root=mkdtempSync(join(tmpdir(),'crucible-version-'));
@@ -45,7 +54,8 @@ test('version falls back to the installed package with legacy or missing history
   const run=()=>spawnSync(process.execPath,[cli,'--version','--state',state],{cwd:root,env,encoding:'utf8',timeout:10_000});
   const fresh=run();
   assert.equal(fresh.status,0,fresh.stderr);
-  assert.equal(fresh.stdout.trim().split(' (')[0],'Crucible '+packageVersion);
+  const description=/^(.+?)(?: \(commit [a-f0-9]{7}\))? · stable channel$/.exec(fresh.stdout.trim());
+  assert.equal(description?.[1],'Crucible '+packageVersion);
   assert.doesNotMatch(fresh.stdout,/activated/);
   assert.equal(existsSync(state),false);
 

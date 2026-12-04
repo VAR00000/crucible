@@ -80,11 +80,12 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   assert.equal(option(create,'--description'),'Line one<br>Line &lt;two&gt; &amp; 100&#37;','Text is HTML without newlines, so cmd.exe passes it intact');
   const ref=(created as {value:any}).value;
   assert.deepEqual(await tracker.comment(ref,'Blocked: check failed'),{ok:true,value:undefined});
-  assert.deepEqual(calls()[1]!.args.slice(0,3),['boards','work-item','update']);
-  assert.equal(option(calls()[1]!.args,'--id'),'7');assert.equal(option(calls()[1]!.args,'--discussion'),'Blocked: check failed');
+  assert.deepEqual(calls().slice(1).map(call=>call.args[2]),['show','update']);
+  assert.equal(option(calls().at(-1)!.args,'--id'),'7');assert.equal(option(calls().at(-1)!.args,'--discussion'),'Blocked: check failed');
   assert.deepEqual(await tracker.close(ref,'Delivered in abc123'),{ok:true,value:undefined});
-  assert.equal(option(calls()[2]!.args,'--state'),'Done','Basic process Issue items close as Done by default');
-  assert.equal(option(calls()[2]!.args,'--discussion'),'Delivered in abc123');
+  assert.deepEqual(calls().slice(3).map(call=>call.args[2]),['show','update']);
+  assert.equal(option(calls().at(-1)!.args,'--state'),'Done','Basic process Issue items close as Done by default');
+  assert.equal(option(calls().at(-1)!.args,'--discussion'),'Delivered in abc123');
   const read=await tracker.read(ref);assert.equal(read.ok&&read.value.title,'Fake');
   assert.deepEqual(tracker.parseRef('https://dev.azure.com/acme/Shop/_workitems/edit/3'),{tracker:'azure-devops',id:'3',url:'https://dev.azure.com/acme/Shop/_workitems/edit/3'});
   assert.deepEqual(tracker.parseRef('AB#15'),{tracker:'azure-devops',id:'15',url:'https://dev.azure.com/acme/Shop/_workitems/edit/15'});
@@ -93,6 +94,18 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   const refused=await closing.close(ref,'Delivered in abc123');
   assert.equal(refused.ok,false);assert.match(!refused.ok?refused.reason:'',/Commented, but could not set state 'Closed'/);
   assert.equal(option(calls().at(-1)!.args,'--discussion'),'Delivered in abc123','A refused state change still leaves the delivery comment');
+});
+
+test('Azure refuses work item writes when the live item belongs to a different organization',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-tracker-az-scope-')),{env,calls}=fakeTrackerTools(root);
+  const tracker=openTracker({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},root,
+    {...env,FAKE_AZ_ORGANIZATION:'https://dev.azure.com/other',FAKE_AZ_PROJECT:'Shop'})!;
+  const ref=tracker.parseRef('AB#7')!;
+  for(const result of [await tracker.comment(ref,'Blocked'),await tracker.close(ref,'Delivered')]){
+    assert.equal(result.ok,false);
+    assert.match(!result.ok?result.reason:'',/organization/i);
+  }
+  assert.deepEqual(calls().map(call=>call.args[2]),['show','show']);
 });
 
 test('a missing, signed-out or failing tracker CLI returns one clear sentence instead of throwing',async()=>{

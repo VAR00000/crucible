@@ -39,17 +39,28 @@ function checkHookFixtureRoot(root:string) {
 }
 
 let hookFixtureRoot:string|null|undefined;
-export function watchHookState(t:TestContext) {
-  if(process.platform!=='win32')return watchState(t);
+function findHookFixtureRoot() {
+  if(process.platform!=='win32')return tmpdir();
   if(hookFixtureRoot===undefined) {
     const checkout=fileURLToPath(new URL('../',import.meta.url));
     hookFixtureRoot=selectHookFixtureRoot(tmpdir(),process.env.LOCALAPPDATA,checkout,checkHookFixtureRoot)??null;
   }
-  if(hookFixtureRoot===null) {
+  return hookFixtureRoot;
+}
+
+export function requireHookFixtureRoot() {
+  const root=findHookFixtureRoot();
+  assert.ok(root,'No private ancestor chain for the watcher fixture');
+  return root;
+}
+
+export function watchHookState(t:TestContext) {
+  const root=findHookFixtureRoot();
+  if(!root) {
     t.skip('no private ancestor chain on this host');
     return;
   }
-  return watchState(t,hookFixtureRoot);
+  return watchState(t,root);
 }
 
 function powershell(path:string,script:string,env:NodeJS.ProcessEnv={}) {

@@ -75,6 +75,7 @@ test('the shell paints at once: header, the two tabs, skeleton rows and the load
       await page.locator('#boot .boot-mark').waitFor();
       assert.ok(await page.evaluate(()=>document.documentElement.classList.contains('booting')),'no data yet');
       assert.equal(await page.locator('header .brand img').isVisible(),true);
+      assert.equal(await page.getByRole('navigation',{name:'Pages'}).getByRole('link',{name:'Superagent'}).isVisible(),true);
       assert.deepEqual((await page.getByRole('tab').allInnerTexts()).map(text=>text.trim()),['Now','Needs you']);
       assert.ok(await page.locator('#panel-now .skeleton-row').count()>=3,'skeleton rows');
       const background = await page.evaluate(()=>getComputedStyle(document.documentElement).backgroundColor);

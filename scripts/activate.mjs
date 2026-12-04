@@ -14,6 +14,7 @@ import { applyInstallationEnvironment, knownInstallationStates, pathKey, readIns
 import { stopOwnedProcess } from '../src/windows-job.ts';
 import { installedGit } from '../src/windows-long-paths.ts';
 import { factoryHome, stateOverride } from '../src/state-home.ts';
+import { refreshInstalledSuperagentSkills } from '../src/superagent-install.ts';
 import { recordMissingWorkerExit, workerLogger } from '../src/worker-log.ts';
 import { workerStartCommand } from '../src/worker-supervision.ts';
 import { activationMarker, lockInstallationStartup } from '../src/worker-ownership.ts';
@@ -208,7 +209,7 @@ export async function activate(root, target, {
     const executable = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     checked(run(process.execPath, [executable, '--prefix', cwd, ...args], { cwd, stdio: 'inherit' }), 'npm ' + args.join(' '));
   },
-  smoke = () => smokeTest(root), dashboard = startDashboard, print = console.log, now = () => new Date(),
+  smoke = () => smokeTest(root), dashboard = startDashboard, print = console.log, now = () => new Date(), skillEnvironment = process.env,
 } = {}) {
   const selectedStates = [defaultState,...states];
   checkReleaseLocations(root,[...selectedStates,...legacyCheckoutStates(root)]);
@@ -433,6 +434,8 @@ export async function activate(root, target, {
         `Activation recovery files are retained at ${recoveryPaths()}.`].join('\n')), {recoveryRequired:true});
     }
     if (failure) throw Error(failure);
+    // Update refreshes copies itself so it also works with older activators.
+    if (!selection) refreshInstalledSuperagentSkills(root, skillEnvironment, print);
     print('Activated ' + installed);
     print('Dashboard ' + address);
   } finally {

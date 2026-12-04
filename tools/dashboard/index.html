@@ -55,10 +55,14 @@
   <header class="top">
     <div class="top-inner">
       <h1 class="brand"><a href="/"><img src="/logo-64.png" srcset="/logo-64.png 1x, /logo-128.png 2x" width="32" height="32" alt=""><span>Crucible</span></a></h1>
-      <nav class="top-nav" aria-label="Pages"><a id="nav-page" class="nav-link" href="/projects">Projects</a></nav>
+      <nav class="top-nav" aria-label="Pages">
+        <a id="nav-page" class="nav-link" href="/projects">Projects</a>
+        <a id="superagent-link" class="nav-link" href="/superagent">Superagent</a>
+      </nav>
       <div class="top-tools">
         <a id="whats-new-link" class="nav-link" href="/whats-new" hidden>What's new</a>
         <span id="updated" class="updated" role="status" aria-live="polite" data-state="connecting">Connecting…</span>
+        <button type="button" id="notification-settings" class="ghost" aria-haspopup="dialog" hidden>Notifications</button>
         <details class="help" id="help"><summary>How to read this</summary>
           <div class="help-panel" role="note">
             <p><strong>Now</strong> shows what runs, per project; <strong>Needs you</strong> what waits for you, with the suggested way out first. Tap a line for its detail.</p>
@@ -92,8 +96,10 @@
   <div id="banners" class="banners" role="alert"></div>
   <main id="main" tabindex="-1">
     <section id="signedout" class="card signed-out" role="alert" hidden></section>
+    <section id="machine-leases" aria-labelledby="machine-leases-title" hidden></section>
     <div id="desktop" hidden><aside class="desk-rail"></aside><div class="desk-content"></div></div>
     <section id="whats-new-page" class="whats-new" aria-labelledby="whats-new-title" hidden></section>
+    <section id="superagent-page" class="superagent-page" aria-labelledby="superagent-title" hidden></section>
     <div id="home">
       <section id="panel-now" class="panel" role="tabpanel" aria-labelledby="tab-now" tabindex="0"><div class="project-block skeleton-block" aria-hidden="true"><div class="project-head"><span class="project-mark skeleton"></span><span class="project-text"><span class="skeleton bar name"></span><span class="skeleton bar line"></span></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div></div><div class="project-block skeleton-block" aria-hidden="true"><div class="project-head"><span class="project-mark skeleton"></span><span class="project-text"><span class="skeleton bar name"></span><span class="skeleton bar line"></span></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div></div></section>
       <section id="panel-needs" class="panel" role="tabpanel" aria-labelledby="tab-needs" tabindex="0" hidden><div class="project-block skeleton-block" aria-hidden="true"><div class="project-head"><span class="project-mark skeleton"></span><span class="project-text"><span class="skeleton bar name"></span><span class="skeleton bar line"></span></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div><div class="row-line skeleton-row"><span class="skeleton bar state"></span><span class="skeleton bar number"></span><span class="skeleton bar title"></span><span class="skeleton bar figure"></span></div></div></section>
@@ -117,6 +123,16 @@
     <p id="boot-status" class="boot-status">Loading…</p>
     <button type="button" id="boot-retry" class="primary" hidden>Retry</button>
   </div>
+  <dialog id="notifications" class="notification-dialog" aria-labelledby="notification-title">
+    <div class="card-head"><h2 id="notification-title">Notifications</h2><button type="button" class="secondary" id="notification-close">Close</button></div>
+    <p class="muted small">On iPhone or iPad, add Crucible to the Home Screen, open it there, and sign in before enabling notifications.</p>
+    <div id="notification-enable" class="notification-enable" hidden>
+      <label>Device name <input id="notification-name" maxlength="60" placeholder="Phone"></label>
+      <button type="button" class="primary" disabled>Enable on this device</button>
+    </div>
+    <p id="notification-message" class="small" role="status"></p>
+    <div id="notification-devices"></div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <footer id="state" class="state"></footer>
 </body>

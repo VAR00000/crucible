@@ -1,7 +1,6 @@
 import {randomBytes, randomUUID} from 'node:crypto';
-import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {homedir} from 'node:os';
-import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {backup, DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual, parseArgs} from 'node:util';
@@ -22,6 +21,7 @@ import {parsePermissions} from './permissions.ts';
 import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
 import {parseParallelism} from './project.ts';
+import {projectCheckWarnings} from './project-check-warnings.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
 import {FactoryStore} from './store.ts';
 import {parseTrackerConfig} from './tracker.ts';
@@ -30,8 +30,14 @@ import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBacku
   recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,releaseDatabaseManifest,releaseDatabasePaths,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {releaseVersion,type ReleaseChannel} from './release-version.ts';
-import {inspectWatchQueue} from './watch-queue.ts';
+import {inspectOwnerNotifications} from './owner-notifications.ts';
+import {inspectWatchSuperagents,inspectWatchQueue,WatchQueue} from './watch-queue.ts';
+import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from './superagent-install.ts';
+import {reportOutput} from './report-output.ts';
+import {superagentDefaults} from './superagent-queue.ts';
 import {lastWorkerExit,workerEvents} from './worker-log.ts';
+import {MachineLeases,machineLeasePath} from './machine-leases.ts';
+import {machineLeasesEnabled} from './machine-lease-settings.ts';
 
 const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'), 'utf8'));
 const releaseRepository = publicRepository();
@@ -43,7 +49,6 @@ const temporalAlternative = ' You can also choose an existing Temporal server.';
 const confirm = (reply: string) => /^(y|yes)$/i.test(reply.trim());
 const backupStamp = () => `${new Date().toISOString().replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`;
 const ownerMarker = (state: string) => join(state, '.crucible-install-owner.json');
-const skill = 'crucible-superagent';
 const help = [
   'Usage: crucible setup [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
   '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
@@ -254,7 +259,7 @@ function applyCurrent(config: Record<string, unknown>, saved: InstallAnswers): I
 
 function configuration(previous: Record<string, unknown>, answers: InstallAnswers): Record<string, unknown> {
   const previousAccess = parseDashboardConfig(previous.dashboard);
-  // Keep additional origins and logins when the operator accepts the displayed existing defaults.
+  // Keep additional origins and logins when the owner accepts the displayed existing defaults.
   const sameAccess = answers.Q9.origin === previousAccess.origins[0] &&
     isDeepStrictEqual(answers.Q9.logins ?? [], previousAccess.tailscaleUsers);
   return {...previous, version: 1, default: answers.Q4, roles: answers.Q5,
@@ -426,21 +431,27 @@ async function startTemporal(system: InstallerSystem, profile: Installation): Pr
   return true;
 }
 
-function operatorSkillRow(system: InstallerSystem, profile: Installation): Row {
-  const source = join(profile.root,'skills',skill);
-  if (!existsSync(join(source,'SKILL.md'))) return row('Operator skill',false,'This release has no bundled operator skill.',false);
-  const user = system.env.USERPROFILE??homedir();
-  const copies = [join(system.env.CLAUDE_CONFIG_DIR??join(user,'.claude'),'skills',skill),
-    join(user,'.agents','skills',skill)].filter(path=>existsSync(join(path,'SKILL.md')));
-  const files = readdirSync(source,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile())
-    .map(entry=>relative(source,join(entry.parentPath,entry.name)));
-  const done = copies.length>0 && copies.every(copy=>files.every(file=>{
-    try { return readFileSync(join(source,file)).equals(readFileSync(join(copy,file))); }
-    catch { return false; }
-  }));
-  return {...row('Operator skill',done,done?'Done. Operator skill copies match this release.' :
-    copies.length?'Not done. Refresh the installed copies from skills/crucible-superagent.' :
-      'Not done. If an agent operates Crucible, give it the bundled crucible-superagent skill.',false),warning:!!copies.length||undefined};
+function superagentSkillRow(system: InstallerSystem, profile: Installation, fix: boolean): Row {
+  const name='Superagent skill';
+  let copies: ReturnType<typeof checkSuperagentSkills>;
+  try { copies=checkSuperagentSkills(profile.root,system.env,fix); }
+  catch(error) { return {...row(name,false,`Could not read the bundled superagent skill. ${(error as Error).message}`,false),warning:true}; }
+  if(!copies)return row(name,false,'This release has no bundled superagent skill.',false);
+  if(!copies.length)return row(name,false,'If an agent operates Crucible, give it the bundled crucible-superagent skill.',false);
+  const done=copies.every(copy=>copy.status==='current'||copy.status==='updated');
+  const notes=copies.flatMap(copy=>{
+    const {skill,status}=copy;
+    const replace=`Run crucible superagent refresh-skill --tool ${copy.tool} to replace it and keep a sibling backup.`;
+    switch(status){
+      case 'current': return [];
+      case 'updated': return [skillUpdateMessage(skill,copy.backup)];
+      case 'stale': return [`${skill} matches its recorded release and is stale. Run crucible doctor --fix to refresh it.`];
+      case 'modified': return [`${skill} has local edits. Kept the owner's copy. ${replace}`];
+      case 'unrecorded': return [`${skill} has no recorded installation hash. Kept the existing copy. ${replace}`];
+      case 'error': return [`Could not ${fix?'refresh':'inspect'} the superagent skill at ${skill}. ${copy.detail}`];
+    }
+  });
+  return {...row(name,done,notes.join(' ')||'Superagent skill copies match this release.',false),warning:!done||undefined};
 }
 
 async function doctor(system: InstallerSystem, profile: Installation, opts: Pick<Options,'fix'|'deep'|'json'|'offline'> = {}): Promise<number> {
@@ -450,7 +461,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const report = (details: Record<string,unknown> = {}) => {
     if (!opts.json) return table(system, 'Crucible doctor', rows) ? 0 : 1;
     const ok = rows.every(item => item.ok || !item.required);
-    system.print(JSON.stringify({ok, state: profile.state, ...details, rows,
+    system.print(reportOutput(profile.state).json({ok, state: profile.state, ...details, rows,
       checks: rows.map(entry => ({name: entry.name, status: rowStatus(entry), detail: entry.note, required: entry.required}))}));
     return ok ? 0 : 1;
   };
@@ -476,13 +487,44 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const writable = stateWritable(profile.state);
   rows.push(row('Configuration', configValid, configValid ? profile.config : `Run setup or repair ${profile.config}.`));
   rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
+  const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
+  let notifications:ReturnType<typeof inspectOwnerNotifications>|null=null;
+  try{notifications=inspectOwnerNotifications(credentials);}catch{/* Diagnostics leave an unreadable store untouched. */}
+  const delivery=notifications?.lastDelivery;
+  const devices=notifications?.devices??[];
+  const deviceNames=devices.length?` (${devices.map(device=>device.label).join(', ')})`:'';
+  const dropped=notifications?.dropped?` Dropped ${notifications.dropped} expired wakes.`:'';
+  const detail=notifications?`${devices.length} subscribed ${devices.length===1?'device':'devices'}${deviceNames}. Last delivery ${delivery?
+    `${delivery.status}${delivery.code?` (HTTP ${delivery.code})`:''} at ${delivery.at}`:'has not run yet'}.${dropped}`:'Notification settings are unreadable.';
+  rows.push({...row('Owner notifications',!!notifications&&(!delivery||delivery.status==='accepted'),detail,false),warning:delivery||!notifications?true:undefined});
+  if(machineLeasesEnabled(system.env))try{
+    const table=new MachineLeases(machineLeasePath({...process.env,...system.env}));
+    const {held,waiting}=table.list();
+    rows.push(row('Machine leases',true,`${held.length} held, ${waiting.length} waiting in ${table.path}. Run crucible lease list for owners.`));
+  }catch(error){rows.push(row('Machine leases',false,`Shared table unavailable. ${(error as Error).message}`));}
+  let superagentHealth: {configured:number;listening:number;activeGoals:boolean}|undefined;
+  try{
+    const {superagents,active}=inspectWatchSuperagents(profile.state);
+    const listening=superagents.filter(superagent=>superagent.listening).length;
+    let activeGoals=active;
+    if(superagents.length&&!listening&&!opts.offline){
+      try{activeGoals=(await system.active(profile,[profile.state])).length>0;}
+      catch{/* Use the last detector snapshot when Temporal is unavailable. */}
+    }
+    const required=superagents.length>0&&activeGoals,ok=!required||listening>0;
+    superagentHealth={configured:superagents.length,listening,activeGoals};
+    rows.push({...row('Superagent listeners',ok,!superagents.length?'No superagents configured.':listening
+      ?`${listening} of ${superagents.length} listening.`:activeGoals
+        ?'Goals are running. Resume a superagent listener or send a heartbeat. See the Superagent page.'
+        :'No superagents listening. No active goals were found.',required),check:'superagent-listeners',warning:superagents.length>0&&!listening||undefined});
+  }catch{rows.push({...row('Superagent listeners',false,'The superagent queue could not be read.',false),check:'superagent-listeners',warning:true});}
+  rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
   if (opts.offline) {
     rows.push(row('Runtime checks', false,
       'Temporal, agent sign-in and model support, workers, dashboards and command links require a provisioned installation.', false));
-    return report();
+    return report({notifications,superagents:superagentHealth});
   }
   const linked = system.linked(profile.prefix);
-  const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
   const configuredPort = profile.answers.Q9.port;
   let dashboardPort = readDashboardRecord(credentials)?.port ?? configuredPort;
   let [health, temporal, found] = await Promise.all([
@@ -562,7 +604,6 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     })[notice.status],false));
   const checks = new Set(releaseNotes(readChangelog(profile.root)??readChangelog()??[],version,'0.0.0',true).sections
     .flatMap(section=>section.actions.map(action=>action.check)));
-  if (checks.has('operator-skill')) rows.push({...operatorSkillRow(system,profile),check:'operator-skill'});
   let watchers:{names:string[];detector:boolean}|undefined;
   try{watchers=inspectWatchQueue(profile.state);}catch{/* Diagnostics leave an unreadable queue untouched. */}
   const names=watchers?.names;
@@ -577,12 +618,17 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     false), warning: true});
   rows.push(row('Both command links', link, link ? profile.prefix : 'Link this installation with setup. For separate installations use the printed full command path.'));
   const projectRoot = system.run('git', ['rev-parse', '--show-toplevel']);
-  if (projectRoot.ok && projectRoot.text && repositoryProjectFile(projectRoot.text)) {
+  const projectFile=projectRoot.ok&&projectRoot.text?repositoryProjectFile(projectRoot.text):undefined;
+  if (projectFile) {
     const missing = projectSteeringNotice(projectRoot.text);
     rows.push(checks.has('steering-documents') ?
       {...row('Project steering documents',!missing,missing?'Not done. '+missing:'Done. All steering documents are present.',false),
         warning:true,check:'steering-documents'} :
       {...row('Project steering documents',true,missing??'All steering documents are present.'),info:true});
+    try{
+      for(const warning of projectCheckWarnings(projectFile,readJson(projectFile)))
+        rows.push({...row('Project check dependencies',false,warning,false),warning:true});
+    }catch{/* The project configuration command reports malformed files. */}
   }
   if (opts.deep) {
     for (const [role, binding] of Object.entries(bindings)) {
@@ -594,6 +640,8 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   return report({
     dashboard: serving ? {status: 'serving', url, root: health?.root} : {status: 'offline', port: dashboardPort},
     autostart: autostartChecks[0],
+    notifications,
+    superagents:superagentHealth,
   });
 }
 
@@ -639,6 +687,7 @@ function checkBackupSpace(system: InstallerSystem, states: string[]): string[] {
 
 async function refreshUpdatedInstallation(system: InstallerSystem, profile: Installation, states: string[], repairLink: boolean, channel?: ReleaseChannel) {
   if (repairLink) repairMovedCommandLink(system, profile);
+  refreshInstalledSuperagentSkills(profile.root,system.env,system.print);
   const installed = readInstallation(profile.root, {acceptMoved: true});
   if (!installed) return;
   const health = await system.health(installed.answers.Q9.port);
@@ -660,7 +709,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
   const installationStates = (forUpdate = false) => namedStates(profile, system,
     [stateOverride(system.env) ?? profile.state, ...(opts.state ?? [])], forUpdate);
   const output = system.print;
-  const report = (data: object, text: string) => output(opts.json ? JSON.stringify(data, null, 2) : text);
+  const report = (data: object, text: string) => output(opts.json ? reportOutput().json(data,2) : text);
   if (opts['list-states']) {
     const states = await installationStates();
     report({states}, states.join('\n'));
@@ -971,7 +1020,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       : previous?.dashboardTask ? 'Would remove the dashboard autostart task.' : 'Dashboard autostart disabled.');
     if (answers.Q9.open) system.print('Would open the dashboard in the browser.');
     if (answers.Q13) system.print(`Would initialize ${answers.Q13} with detected checks.`);
-    if (answers.Q14) system.print('Would copy the operator skill to Claude Code.');
+    if (answers.Q14) system.print(`Would copy the superagent skill and register its identity for ${answers.Q4.cli}.`);
     system.print('Would run doctor and print the installation hand-over.');
     return 0;
   }
@@ -1031,6 +1080,18 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
         profile = configureDashboardTask(system, profile, !!answers.Q15, true, state).profile;
     } catch (error) { system.print((error as Error).message); }
   }
+  const source = superagentSkillSource(profile.root);
+  if (answers.Q14) {
+    try{
+      const queue=new WatchQueue(profile.state,{busyMs:750}),name='superagent';
+      try{
+        await queue.requirePrivateSuperagentQueue();
+        const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
+        system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
+          (installed.backup?`\nSkill backup ${installed.backup}`:''));
+      }finally{queue.close();}
+    }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
+  }
   const version=readPackageVersion(profile.root);
   const release=recordInstalledRelease(profile.state,{version,commit:releaseCommit,now:()=>new Date(),
     databases:releaseDatabaseManifest([profile.state,...knownInstallationStates(profile.root)]),print:system.print,changes:()=>[]});
@@ -1045,21 +1106,10 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
       `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
   }
-  const source = join(profile.root, 'skills', skill);
-  if (answers.Q14) {
-    const folder = system.env.CLAUDE_CONFIG_DIR ?? join(system.env.USERPROFILE ?? homedir(), '.claude');
-    const target = join(folder, 'skills', skill);
-    if (existsSync(target)) system.print(`Existing skill kept at ${target}. Review it before replacing it with ${source}.`);
-    else {
-      mkdirSync(dirname(target), {recursive: true});
-      cpSync(source, target, {recursive: true, errorOnExist: true, force: false});
-      system.print(`Copied the operator skill to ${target}.`);
-    }
-  }
   system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
     `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
     `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
-    `Operator skill: ${source}`);
+    `Superagent skill: ${source}`);
   if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
   if (answers.Q9.open && profile.dashboardInstance) system.openDashboard(profile);
   return 0;
@@ -1098,7 +1148,7 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
     const detail = code && ['EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'ENOSPC', 'EBUSY'].includes(code)
       ? `Could not access a required file (${code}). Check the selected paths, permissions and free space, then retry.`
       : code?.startsWith('ERR_PARSE_ARGS_') ? message + '\n' + help : message;
-    output(json ? JSON.stringify({ok:false, status:'error', error:detail}) : detail);
+    output(json ? reportOutput().json({ok:false, status:'error', error:detail}) : detail);
     return 1;
   } finally { input?.close(); }
 }

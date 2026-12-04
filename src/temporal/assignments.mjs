@@ -1,0 +1,82 @@
+import {mkdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {GitDelivery} from '../git.ts';
+import {roleResult} from '../role-result.ts';
+import {assignmentWait} from '../assignment-result.ts';
+import {validateAssignments} from '../assignments.ts';
+import {backendAgentCommand} from '../backend-command.ts';
+import {roleInvocationPolicy} from '../role-invocation-policy.ts';
+import {supplyTemporalEvidenceReader} from '../recovery-evidence.ts';
+import {invocationTimeouts} from '../timeouts.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../invariant-verdict.ts';
+
+export function bindContributionReview(input,base){
+  const task=suppliedAssignment(input);
+  if(!task?.assignment)return input;
+  const end=input.lastIndexOf(ROLE_EVIDENCE),start=input.lastIndexOf(ROLE_ASSIGNMENT,end)+ROLE_ASSIGNMENT.length;
+  return input.slice(0,start)+JSON.stringify({...task,base,assignment:{...task.assignment,base}},null,2)+input.slice(end);
+}
+
+export async function readAssignments(invocation,base,effect,retainedKeys=[],acceptedBrief,allowRulingRequest){
+  try{
+    const returned=roleResult(invocation.directory);
+    if(allowRulingRequest&&returned.rulingRequest!==undefined){
+      const {class:cls,term,inputClass}=returned.rulingRequest??{};
+      if(![cls,term,inputClass].every(value=>typeof value==='string'&&value.trim()))
+        return {finding:'A ruling request must name the mechanism, undefined term and covered inputs.'};
+      return {rulingRequest:{class:cls.trim().slice(0,200),reason:`The ticket does not define "${term.trim().slice(0,120)}" for ${inputClass.trim().slice(0,500)}.`}};
+    }
+    if((acceptedBrief&&returned.waiting!==undefined)||returned.waiting?.kind==='external'){
+      const candidate=await new GitDelivery().candidate(invocation.cwd).catch(()=>undefined);
+      return {candidate,waiting:assignmentWait(returned.waiting,acceptedBrief?[acceptedBrief.outcome,...acceptedBrief.acceptance]:[])};
+    }
+    if(returned.assignments===undefined)return {};
+    validateAssignments(returned.assignments,{effect},retainedKeys);
+    if(returned.assignments.some(item=>retainedKeys.includes(item.key)))
+      throw Error('Contribution key already assigned. Collect its retained result; use a new key for a distinct authorized contribution and preserve explicit cancellations.');
+    const candidate=await new GitDelivery().candidate(invocation.cwd);
+    if(returned.candidate!==candidate)throw Error('Delegation must identify the clean permitted source revision');
+    return {base:candidate,assignments:returned.assignments.map(item=>({key:item.key,outcome:item.outcome,acceptance:item.acceptance,
+      effect:'change',dependencies:item.dependencies??[]}))};
+  }catch(error){return {finding:`Assignment admission is unresolved: ${error.message}`};}
+}
+
+export async function prepareAssignments(owner,team,request,identities,retainedKeys=[]){
+  validateAssignments(request.assignments,{effect:team.effect},retainedKeys);
+  if(!owner.instructions)throw Error('Dynamic assignments require captured owner instructions');
+  if(identities.length!==request.assignments.length)throw Error('Assignment identities do not cover the admitted contributions');
+  if(await new GitDelivery().candidate(owner.cwd)!==request.base)throw Error('Owner source changed before assignment preparation');
+  const deadlines=invocationTimeouts(team.project);
+  const commandForRole=backendAgentCommand(team.backend?.configuration,team.backend?.commands??{},team.backend?.admitted);
+  const children=[];
+  for(const [index,assignment]of request.assignments.entries()){
+    const identity=identities[index],directory=join(team.directory,identity.job),artifactDirectory=join(directory,'artifacts');
+    const checkout=join(team.workspaceRoot?join(team.workspaceRoot,identity.job):directory,'work');
+    const workspace=await new GitDelivery().create(team.project,identity.job,checkout,request.base);
+    if(await new GitDelivery().candidate(workspace.path,true)!==request.base)throw Error('Contributor source no longer matches its reserved draft');
+    mkdirSync(artifactDirectory,{recursive:true});
+    const effect='change';
+    const job={id:identity.job,project:team.project.id,generation:1,briefRevision:1,phase:'Working',dependencies:[],effect,
+      outcome:assignment.outcome,acceptance:assignment.acceptance,instructions:owner.instructions,workspace,artifactDirectory,
+      assignment:{parent:team.id,owner:team.owner??team.id,key:assignment.key,invocation:owner.id,base:request.base},
+      context:'Shared parent acceptance: '+JSON.stringify({outcome:team.outcome,acceptance:team.acceptance})};
+    const task=assignment.outcome.replace(/[\x00-\x1f\x7f\s]+/g,' ').trim();
+    const shortTask=task.length>64?task.slice(0,63)+'…':task;
+    const make=(role,id)=>{
+      const command=commandForRole(role,job,team.project);
+      return supplyTemporalEvidenceReader({...command,id,directory:join(directory,role),cwd:workspace.path,timeoutMs:deadlines[role],
+        ...(command.backend?{modelObservation:1}:{}),
+      ...(team.rolePolicy===1?roleInvocationPolicy(role,job,team.project,owner.agent?.parent):{
+        mvpGit:{branch:workspace.branch,base:workspace.base},
+        agent:{role,name:`${role} · ${shortTask} · ${job.id.slice(0,8)}`,task:assignment.outcome,...(owner.agent?.parent?{parent:owner.agent.parent}:{})}})},team.evidenceReader);
+    };
+    const brief={id:job.id,outcome:job.outcome,acceptance:job.acceptance,briefRevision:1};
+    children.push({key:assignment.key,dependencies:assignment.dependencies??[],invocation:make('developer',identity.author),
+      review:{invocation:make('verifier',identity.verifier),base:request.base,project:team.project,repair:true,
+        sourceContribution:true,team:{...brief,project:team.project,directory:join(directory,'team'),owner:team.owner??team.id,effect,
+          ...(team.workspaceRoot?{workspaceRoot:team.workspaceRoot}:{}),
+          ...(team.backend?{backend:team.backend}:{}),...(team.rolePolicy===1?{rolePolicy:1}:{}),
+          ...(team.evidenceReader?{evidenceReader:team.evidenceReader}:{})}}});
+  }
+  return children;
+}

@@ -6,12 +6,13 @@ import {pathToFileURL} from 'node:url';
 import {reapStoppedSuites} from './suite-scratch.ts';
 
 const pythonFile='test/test_preserved_tests.py';
+const isUnit=(file:string)=>file.startsWith('test/')&&!file.startsWith('test/temporal/');
 interface SuiteShard {index:number;count:number}
 
 export function suiteFiles(root:string,fast=false):string[]{
  const list=(directory:string,pattern:RegExp)=>readdirSync(join(root,directory)).filter(name=>pattern.test(name)).sort().map(name=>`${directory}/${name}`);
  const unit=list('test',/\.test\.ts$/);
- return fast?unit:[...unit,...list('experiments/temporal/test',/\.test\.mjs$/),...list('deploy/temporal',/\.test\.mjs$/),pythonFile];
+ return fast?unit:[...unit,...list('test/temporal',/\.test\.mjs$/),...list('test/temporal/deploy',/\.test\.mjs$/),pythonFile];
 }
 
 export function parseSuiteShard(value:string):SuiteShard{
@@ -43,26 +44,29 @@ export function shardFiles(files:string[],{index,count}:SuiteShard,previous:Reco
 /**
  * The Windows verification slot and shared test-scratch reaper run alone.
  * herdr.test.ts also needs an uncontended native process exit for its large journal test.
+ * The machine lease tests start nested Windows harnesses and need uncontended process startup.
+ * The wake authority test temporarily makes a named Windows wake marker unreadable.
  * The Docker outage and full recreation tests need uncontended time on the Docker daemon.
  */
-export const SERIAL_FILES=new Set(['test/herdr.test.ts','test/verification-slot.test.ts','test/test-scratch.test.ts',
- 'deploy/temporal/persistence.test.mjs','deploy/temporal/persistence-recreation.test.mjs']);
-const highSubprocessLoad=(file:string)=>file==='deploy/temporal/persistence-restart.test.mjs'||
- file==='experiments/temporal/test/parallel-source-competing-dependencies.test.mjs'||
- /^experiments\/temporal\/test\/recovery-pause(?:-[^/]+)?\.test\.mjs$/.test(file);
+export const SERIAL_FILES=new Set(['test/herdr.test.ts','test/machine-leases.test.ts','test/verification-slot.test.ts','test/test-scratch.test.ts',
+ 'test/superagent-waking.test.ts',
+ 'test/temporal/deploy/persistence.test.mjs','test/temporal/deploy/persistence-recreation.test.mjs']);
+const highSubprocessLoad=(file:string)=>file==='test/temporal/deploy/persistence-restart.test.mjs'||
+ file==='test/temporal/parallel-source-competing-dependencies.test.mjs'||
+ /^test\/temporal\/recovery-pause(?:-[^/]+)?\.test\.mjs$/.test(file);
 
 export function suitePools(files:string[],cores=availableParallelism()){
  const jobs=(name:string,fallback:number)=>{const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>0?value:fallback;};
  const serial=files.filter(file=>SERIAL_FILES.has(file)),rest=files.filter(file=>!SERIAL_FILES.has(file));
  const totalJobs=Math.max(1,Math.min(4,cores));
- return {unit:rest.filter(file=>file.startsWith('test/')),temporal:rest.filter(file=>!file.startsWith('test/')),serial,
+ return {unit:rest.filter(isUnit),temporal:rest.filter(file=>!isUnit(file)),serial,
   totalJobs,unitJobs:Math.min(totalJobs,jobs('HERDR_FACTORY_TEST_JOBS',totalJobs)),
   temporalJobs:Math.min(totalJobs,jobs('HERDR_FACTORY_TEST_TEMPORAL_JOBS',Math.max(1,totalJobs-1)))};
 }
 
 /** Runs every non-live test file, each through run-tests.ts containment, in bounded pools, and prints a per-file summary. */
-export async function runFullSuite(root:string,{fast=false,passThrough=[],selectedFiles,shard}: {
- fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;
+export async function runFullSuite(root:string,{fast=false,passThrough=[],selectedFiles,shard,suiteLease}: {
+ fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;suiteLease?:string;
 }={}):Promise<number>{
  const timeout=Number(process.env.HERDR_FACTORY_TEST_FILE_TIMEOUT_MS??15*60_000);
  const base=join(tmpdir(),'herdr-factory-tests'),reports=join(base,'reports');
@@ -71,7 +75,14 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  let previous:Record<string,number>={};
  try{
   const recorded=JSON.parse(readFileSync(timings,'utf8'));
-  if(recorded&&typeof recorded==='object'&&!Array.isArray(recorded))previous=recorded;
+  if(recorded&&typeof recorded==='object'&&!Array.isArray(recorded)){
+   // Carry forward pre-1.4.0 timings until a run has observed the new paths.
+   previous=Object.fromEntries(Object.entries(recorded).map(([file,seconds])=>{
+    const path=file.replace(/^experiments\/temporal\/test\//,'test/temporal/')
+     .replace(/^deploy\/temporal\//,'test/temporal/deploy/');
+    return [path,recorded[path]??seconds];
+   }));
+  }
  }catch{/* No recorded timings. */}
  const inventory=suiteFiles(root,fast);
  if(selectedFiles?.some(file=>file===pythonFile||!inventory.includes(file)))throw Error('Affected selection contains a path outside the test inventory');
@@ -92,11 +103,11 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const pools=suitePools(files.filter(file=>file!==pythonFile));
  // Longest files first, from the last run's times, so a slow file never starts last.
  const estimate=(file:string)=>previous[file]??(highSubprocessLoad(file)?120:
-  file.startsWith('test/')&&!file.startsWith('test/dashboard-browser')?5:60);
+  isUnit(file)&&!file.startsWith('test/dashboard-browser')?5:60);
  for(const list of [pools.unit,pools.temporal,pools.serial])list.sort((a,b)=>estimate(b)-estimate(a));
  let workflowBundleDirectory:string|undefined,workflowBundle:string|undefined;
  if(pools.temporal.length>1){
-  const fixture=pathToFileURL(join(root,'experiments','temporal','test','service.mjs')).href;
+  const fixture=pathToFileURL(join(root,'test','temporal','service.mjs')).href;
   const {bundleFactoryWorkflows}=await import(fixture) as {bundleFactoryWorkflows():Promise<{code:string}>};
   const {code}=await bundleFactoryWorkflows();
   workflowBundleDirectory=mkdtempSync(join(base,'workflow-bundle-'));
@@ -104,12 +115,13 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
   writeFileSync(workflowBundle,code);
  }
  process.once('SIGINT',interrupt);
+ process.once('SIGTERM',interrupt);
  console.log(`${label} suite${shard?` shard ${shard.index}/${shard.count}`:''}: ${files.length} files, ${pools.totalJobs} concurrent files (up to ${pools.unitJobs} unit and ${pools.temporalJobs} Temporal), then ${pools.serial.length} alone (per-file limit ${Math.round(timeout/60_000)} min).`);
  const runFile=async(file:string)=>{
   if(interrupted)return;
   const begin=performance.now();
   const child=spawn(process.execPath,['test/run-tests.ts',...passThrough,'--test-reporter=tap','--',file],
-   {cwd:root,env:{...process.env,HERDR_FACTORY_TEST_WORKFLOW_BUNDLE:workflowBundle},windowsHide:true,stdio:['ignore','pipe','pipe']});
+   {cwd:root,env:{...process.env,HERDR_FACTORY_TEST_WORKFLOW_BUNDLE:workflowBundle,HERDR_FACTORY_TEST_SUITE_LEASE:suiteLease},windowsHide:true,stdio:['ignore','pipe','pipe']});
   running.add(child);
   let output='';
   child.stdout!.setEncoding('utf8').on('data',data=>{output+=data;});
@@ -177,6 +189,7 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  // Keep the assignment stable for other shards reading the same timing snapshot.
  writeFileSync(shard?join(reports,stem+'-file-seconds.json'):timings,JSON.stringify(shard?observed:{...previous,...observed}));
  process.removeListener('SIGINT',interrupt);
+ process.removeListener('SIGTERM',interrupt);
  const sum=(key:'tests'|'pass'|'fail'|'skip')=>rows.reduce((total,row)=>total+row[key],0);
  const failed=rows.filter(row=>row.status!=='ok'&&row.status!=='skip');
  console.log(`\n${'Status'.padEnd(11)}${'Tests'.padStart(6)}${'Pass'.padStart(6)}${'Fail'.padStart(6)}${'Skip'.padStart(6)}${'Seconds'.padStart(9)}  File`);
@@ -184,7 +197,7 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const minutes=(ms:number)=>(ms/60_000).toFixed(1);
  for(const pool of ['Unit','Temporal','Serial']){
   const members=rows.filter(({file})=>file!==pythonFile&&
-   (SERIAL_FILES.has(file)?'Serial':file.startsWith('test/')?'Unit':'Temporal')===pool);
+   (SERIAL_FILES.has(file)?'Serial':isUnit(file)?'Unit':'Temporal')===pool);
   if(!members.length)continue;
   const elapsed=Math.max(...members.map(row=>row.begin+row.ms))-Math.min(...members.map(row=>row.begin));
   console.log(`${pool} pool  ${members.length} files, ${minutes(elapsed)} min elapsed, ${minutes(members.reduce((ms,row)=>ms+row.ms,0))} file-min.`);

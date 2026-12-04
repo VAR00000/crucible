@@ -6,12 +6,29 @@ import {dirname,join,resolve,relative,isAbsolute,sep} from 'node:path';
 
 const factoryRoot=new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url);
 const adaptedSkills=['implement','tdd','code-review'];
-/** Every file under roles/skills/<name> is captured with the assigned method. */
+/** Every file under skills/worker/<name> is captured with the assigned method. */
 const factorySkills=['architecture','codebase-memory'];
 const skillFiles=(directory:string,prefix=''):string[]=>readdirSync(join(directory,prefix),{withFileTypes:true})
   .flatMap(entry=>entry.isDirectory()?skillFiles(directory,prefix+entry.name+'/'):[prefix+entry.name]).sort();
 const upstreamSkills='vendor/matt-pocock/.github/skills';
+const matt='vendor/matt-pocock',sts='vendor/stop-that-shit',stsSkillFile='skills/stop-that-shit/SKILL.md';
+export const pocockSkillsDirectory='skills/third-party/matt-pocock';
+export const rolePromptsDirectory='prompts/roles';
+// Keep the manifest paths stable for retained assignments and rollback.
+const instructionDirectories=[
+  [upstreamSkills,pocockSkillsDirectory],
+  [matt,pocockSkillsDirectory],
+  [`${sts}/${stsSkillFile}`,'skills/third-party/stop-that-shit/SKILL.md'],
+  [sts,'skills/third-party/stop-that-shit'],
+  ['roles/skills','skills/worker'],
+  ['roles',rolePromptsDirectory],
+] as const;
+function installationResource(path:string):string{
+  const directory=instructionDirectories.find(([recorded])=>path===recorded||path.startsWith(recorded+'/'));
+  return directory?directory[1]+path.slice(directory[0].length):path;
+}
 export interface InstructionSnapshot {directory:string;revision:string}
+export const capturedGuardSource=(snapshot:InstructionSnapshot)=>join(snapshot.directory,sts,'src');
 export const instructionResourceTool={name:'read_instructions',readOnly:true,
   description:'Read an exact file from the captured instruction bundle using its bundled path. Returns complete content, source path, revision and hash. A read supplies guidance; method execution still needs behavioral evidence.',
   inputSchema:{type:'object',properties:{path:{type:'string'}},required:['path'],additionalProperties:false}};
@@ -72,9 +89,10 @@ export function captureInstructions(state:string):InstructionSnapshot{
   const source=fileURLToPath(factoryRoot),files=new Map<string,string>();
   const retain=(path:string,revision?:string,blob?:string)=>{
     if(path.includes('\\')||path.split('/').some(part=>!part||part==='.'||part==='..')||path.includes(':'))throw Error('Invalid engineering resource path');
-    const content=blob?readPinned(join(source,path),revision!,blob):readText(join(source,path));files.set(path,content);return content;
+    const file=join(source,installationResource(path));
+    const content=blob?readPinned(file,revision!,blob):readText(file);files.set(path,content);return content;
   };
-  const matt='vendor/matt-pocock',bundle=JSON.parse(retain(`${matt}/bundle.json`)) as Bundle;
+  const bundle=JSON.parse(retain(`${matt}/bundle.json`)) as Bundle;
   for(const [name,entries] of Object.entries(bundle.skills))for(const entry of entries){
     const content=retain(`${upstreamSkills}/${name}/${entry.path}`,bundle.revision,entry.blob);
     files.set(`skills/${name}/${entry.path}`,content);
@@ -83,23 +101,22 @@ export function captureInstructions(state:string):InstructionSnapshot{
     if(!bundle.skills[name]?.some(file=>file.path==='SKILL.md'))throw Error(`Adapted engineering skill is missing upstream: ${name}`);
     files.set(`skills/${name}/SKILL.md`,retain(`roles/skills/${name}/SKILL.md`));
   }
-  for(const name of factorySkills)for(const path of skillFiles(join(source,'roles/skills',name))){
+  for(const name of factorySkills)for(const path of skillFiles(join(source,'skills/worker',name))){
     files.set(`skills/${name}/${path}`,retain(`roles/skills/${name}/${path}`));
   }
   retain(`${matt}/LICENSE`,bundle.revision,bundle.license);retain(`${matt}/README.md`,bundle.revision,bundle.readme);
   // The complete upstream English skill and its exact guard modules are retained with each job.
-  const sts='vendor/stop-that-shit',stsPin=JSON.parse(retain(`${sts}/pin.json`)) as {files:{path:string;blob:string}[]};
-  if(!Array.isArray(stsPin.files)||!stsPin.files.length||!stsPin.files.some(file=>file.path==='skills/stop-that-shit/SKILL.md'))
+  const stsPin=JSON.parse(retain(`${sts}/pin.json`)) as {files:{path:string;blob:string}[]};
+  if(!Array.isArray(stsPin.files)||!stsPin.files.length||!stsPin.files.some(file=>file.path===stsSkillFile))
     throw Error('Incomplete pinned Stop That Shit bundle');
   for(const file of stsPin.files){
     if(!file.path||file.path.includes('\\')||file.path.split('/').some(part=>!part||part==='.'||part==='..')||file.path.includes(':'))
       throw Error('Invalid pinned Stop That Shit resource path');
-    retain(`${sts}/${file.path}`,undefined,undefined);
-    const content=readText(join(source,sts,file.path)),bytes=Buffer.from(content);
+    const content=retain(`${sts}/${file.path}`),bytes=Buffer.from(content);
     const sha=createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
     if(sha!==file.blob)throw Error('Pinned Stop That Shit bundle differs from its original upstream bytes: '+file.path);
   }
-  for(const name of readdirSync(join(source,'roles')).filter(name=>name.endsWith('.md')))retain(`roles/${name}`);
+  for(const name of readdirSync(join(source,rolePromptsDirectory)).filter(name=>name.endsWith('.md')))retain(`roles/${name}`);
   if(!files.has('roles/execution-waits.md'))throw Error('Required shared execution guidance is unavailable');
   if(!files.has('roles/engineering-quality.md'))throw Error('Required shared quality guidance is unavailable');
   const delegation=JSON.parse(retain('roles/native-delegation-policy.json'));
@@ -134,7 +151,7 @@ export function nativeSkillRoot(snapshot:InstructionSnapshot):string{
 
 // Native skill discovery reads plugin skills/, independently of the prompt bundle.
 export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot):void{
-  const root=instructionRoot(snapshot),source=join(root,'vendor/matt-pocock'),active=capturedSkillRoot(root,snapshot);
+  const root=instructionRoot(snapshot),source=join(root,matt),active=capturedSkillRoot(root,snapshot);
   const bundle=JSON.parse(readFileSync(join(source,'bundle.json'),'utf8')) as Bundle;
   for(const [name,files] of Object.entries(bundle.skills))for(const file of files){
     const target=join(plugin,'skills',name,file.path);
@@ -149,7 +166,7 @@ export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot):
 }
 const intake=['grill-with-docs','grilling','domain-modeling'];
 const profiles={
-  // Every intake route in roles/engineering-intake.md is an exact bundled reference for both Orchestrator paths.
+  // Every intake route in prompts/roles/engineering-intake.md is an exact bundled reference for both Orchestrator paths.
   // architecture is embedded: as a reference the model skipped it and drafted from memory.
   intake:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','improve-codebase-architecture','writing-for-agents'],adaptations:'intake'},
   native:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','code-review','pr','improve-codebase-architecture','retro','writing-for-agents'],adaptations:'intake'},
@@ -169,24 +186,25 @@ function readPinned(path:string,revision:string,expected:string):string{
 // Read the installed bundle, never personal skill discovery or moving upstream.
 // The retained invocation receives the revision and explicit reference paths.
 export function engineeringMethods(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean}={}){
-  const root=instructionRoot(snapshot),directory=join(root,'vendor/matt-pocock');
-  const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8')) as Bundle;
+  const root=instructionRoot(snapshot);
+  const resolveResource=(path:string)=>join(root,snapshot?path:installationResource(path));
+  const bundle=JSON.parse(readFileSync(resolveResource(`${matt}/bundle.json`),'utf8')) as Bundle;
   const capturedProfiles=snapshot?JSON.parse(readFileSync(join(root,'profiles.json'),'utf8')) as typeof profiles:profiles;
   const profile=capturedProfiles[role],names=[...profile.embedded,...profile.references];
   const active=snapshot?capturedSkillRoot(root,snapshot):undefined;
   const contents=new Map<string,string>(),paths=new Map<string,string>();
   for(const name of names){
     if(factorySkills.includes(name)){
-      const effective=active?join(active,name,'SKILL.md'):join(root,'roles/skills',name,'SKILL.md');
+      const effective=active?join(active,name,'SKILL.md'):resolveResource(`roles/skills/${name}/SKILL.md`);
       contents.set(name,readText(effective));paths.set(name,effective.replaceAll('\\','/'));continue;
     }
     const files=bundle.skills[name];
     if(!files?.some(file=>file.path==='SKILL.md'))throw Error(`Engineering skill ${name} is missing from the pinned bundle`);
     for(const file of files){
-      const path=join(directory,'.github','skills',name,file.path);
+      const path=resolveResource(`${upstreamSkills}/${name}/${file.path}`);
       const content=readPinned(path,bundle.revision,file.blob);
       if(file.path==='SKILL.md'){
-        const effective=active?join(active,name,file.path):adaptedSkills.includes(name)?join(root,'roles/skills',name,file.path):path;
+        const effective=active?join(active,name,file.path):adaptedSkills.includes(name)?resolveResource(`roles/skills/${name}/${file.path}`):path;
         contents.set(name,effective===path?content:readText(effective));paths.set(name,effective.replaceAll('\\','/'));
       }
     }
@@ -198,21 +216,22 @@ export function engineeringMethods(role:keyof typeof profiles,snapshot?:Instruct
 
 export function engineeringGuidance(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean}={}):{directory:string;prompt:string}{
   const methods=engineeringMethods(role,snapshot,options),root=methods.directory,profile=methods.profile;
-  const roleResource=(path:string)=>{const content=readFileSync(join(root,path),'utf8');return options.referencesOnly?`Required complete factory contract: ${join(root,path)} (read in full before acting)` :content;};
+  const resolveResource=(path:string)=>join(root,snapshot?path:installationResource(path));
+  const roleResource=(resource:string)=>{const path=resolveResource(resource),content=readFileSync(path,'utf8');return options.referencesOnly?`Required complete factory contract: ${path} (read in full before acting)` :content;};
   const adaptations=roleResource(`roles/engineering-${profile.adaptations}.md`)
-    +(role==='native'?'\n\n'+readFileSync(join(root,'roles/engineering-operations.md'),'utf8'):'');
-  const stsDirectory=join(root,'vendor/stop-that-shit'),stsPin=JSON.parse(readFileSync(join(stsDirectory,'pin.json'),'utf8')) as {commit:string;files:{path:string;blob:string}[]};
-  const stsSkill=readText(join(stsDirectory,'skills/stop-that-shit/SKILL.md'));
-  const stsEntry=stsPin.files.find(file=>file.path==='skills/stop-that-shit/SKILL.md');
+    +(role==='native'?'\n\n'+readFileSync(resolveResource('roles/engineering-operations.md'),'utf8'):'');
+  const stsPin=JSON.parse(readFileSync(resolveResource(`${sts}/pin.json`),'utf8')) as {commit:string;files:{path:string;blob:string}[]};
+  const stsPath=resolveResource(`${sts}/${stsSkillFile}`),stsSkill=readText(stsPath);
+  const stsEntry=stsPin.files.find(file=>file.path===stsSkillFile);
   const skillBytes=Buffer.from(stsSkill),skillBlob=createHash('sha1').update(`blob ${skillBytes.length}\0`).update(skillBytes).digest('hex');
   if(!stsEntry||stsEntry.blob!==skillBlob)throw Error('Pinned English Stop That Shit skill is missing or changed');
-  const stsPrompt=`Pinned Stop That Shit skill: ${stsPin.commit}\nSource: ${join(stsDirectory,'skills/stop-that-shit/SKILL.md').replaceAll('\\','/')}\n\n${stsSkill}\n\n`;
+  const stsPrompt=`Pinned Stop That Shit skill: ${stsPin.commit}\nSource: ${stsPath.replaceAll('\\','/')}\n\n${stsSkill}\n\n`;
   // Apply the already-pinned Stop Ladder whenever a Pocock method is used to plan, not only during coding.
   const planningScope=roleResource('roles/planning-scope.md');
   const delegation='delegation' in profile&&profile.delegation?roleResource('roles/engineering-delegation.md'):'';
-  const memory=existsSync(join(root,'roles/project-memory.md'))?roleResource('roles/project-memory.md'):'';
+  const memory=existsSync(resolveResource('roles/project-memory.md'))?roleResource('roles/project-memory.md'):'';
   const waits=snapshot&&!readInstructionManifest(snapshot).files.some(file=>file.path==='roles/execution-waits.md')?'':roleResource('roles/execution-waits.md');
-  const stop=options.referencesOnly?`Required complete Stop That Shit skill: ${stsPin.commit}\nRead the entire pinned source before planning or editing: ${join(stsDirectory,'skills/stop-that-shit/SKILL.md')}\n`:stsPrompt;
+  const stop=options.referencesOnly?`Required complete Stop That Shit skill: ${stsPin.commit}\nRead the entire pinned source before planning or editing: ${stsPath}\n`:stsPrompt;
   // Retained assignments keep their original contract until a safe new capture.
   // Only a validated historical manifest can select the retired guidance.
   const legacy=snapshot&&!readInstructionManifest(snapshot).files.some(file=>file.path==='roles/engineering-quality.md');

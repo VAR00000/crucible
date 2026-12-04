@@ -12,14 +12,14 @@ const {Worker,bundleWorkflowCode}=await import(workerModule) as {Worker:{runRepl
   bundleWorkflowCode:(options:unknown)=>Promise<unknown>};
 const {historyFromJSON}=await import(protoModule) as {historyFromJSON:(value:unknown)=>unknown};
 
-const recorded = JSON.parse(gunzipSync(readFileSync(new URL('../experiments/temporal/test/fixtures/contribution-capture-legacy.history.json.gz',import.meta.url))).toString('utf8')) as
+const recorded = JSON.parse(gunzipSync(readFileSync(new URL('./fixtures/temporal/contribution-capture-legacy.history.json.gz',import.meta.url))).toString('utf8')) as
   {recordedAt:string;root:string;status:string;histories:Record<string,{events:Record<string,any>[]}>};
 const silent = {log(){},trace(){},debug(){},info(){},warn(){},error(){}};
 
 test('legacy contribution capture histories replay on the current workflows, whole and cut at an outstanding capture',async()=>{
   assert.equal(recorded.recordedAt,'legacy-contribution-capture');
   assert.equal(recorded.status,'unavailable','the old code ended the owner unavailable');
-  const workflowBundle = await bundleWorkflowCode({workflowsPath:fileURLToPath(new URL('../experiments/temporal/workflows.ts',import.meta.url)),logger:silent});
+  const workflowBundle = await bundleWorkflowCode({workflowsPath:fileURLToPath(new URL('../src/temporal/workflows.ts',import.meta.url)),logger:silent});
   let cut = 0;
   for (const [workflowId,history] of Object.entries(recorded.histories)) {
     await Worker.runReplayHistory({workflowBundle},historyFromJSON(history),workflowId);

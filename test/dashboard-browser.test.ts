@@ -4,6 +4,25 @@ import {test} from 'node:test';
 import {writeFileSync} from 'node:fs';
 import {base,browser,detail,fixture,fixtureLink,fromMore,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
+test('parallel review shows a running Verifier, elapsed time and pass count on phone and desktop',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const width of [390,1440]) {
+    const phone = width===390;
+    const page = await open('parallel-review',{width,height:900,mobile:phone,fixedTime:true});
+    try {
+      const body = phone ? await detail(page,'Keep the export header stable') : page.locator('#desk-detail');
+      if (!phone) await page.locator('#desktop').getByRole('button',{name:/#53 Keep the export header stable/}).click();
+      assert.match(await body.locator(phone?'.now-step':'.desk-current').innerText(),/Fast check \(clean checkout\) running/i);
+      const pipeline = body.getByLabel('Pipeline',{exact:true});
+      const verifier = pipeline.locator('[data-marker]',{hasText:'Verifier'});
+      assert.equal(await verifier.getAttribute('data-marker'),'running');
+      assert.equal(await verifier.locator('.elapsed').innerText(),'3 min 00 s');
+      assert.equal(await verifier.getByText('1 of 2 passed',{exact:true}).isVisible(),true);
+      assert.equal(await overflow(page),0);
+    } finally {await page.close();}
+  }
+});
+
 test('desktop screenshots and live ruling review',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('desktop-review',{width:1440,height:900});

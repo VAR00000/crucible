@@ -31,7 +31,9 @@ export function checkRuns(outcome:string,depth=3):CheckRun[]{
       const spec=json(join(path,'invocation.json')),result=json(join(path,'result.json'));
       if(!result||result.failureCode||result.checkContention?.peers?.length)continue;
       const timing=result.verificationTiming,started=json(join(path,'started.json'));
-      const runMs=Number.isFinite(timing?.runMs)?timing.runMs:Date.parse(result.completedAt)-Date.parse(started?.startedAt);
+      const admitted=json(join(path,'machine-admitted.json'));
+      const startedAt=started?.id&&admitted?.id===started.id?admitted.startedAt:started?.startedAt;
+      const runMs=Number.isFinite(timing?.runMs)?timing.runMs:Date.parse(result.completedAt)-Date.parse(startedAt);
       runs.push({index:Number(match[1]),integration:!!match[2],name:spec?.checkName,tier:spec?.checkTier,candidate:spec?.checkAdmission?.candidate,base:spec?.checkAdmission?.base,
         cwd:spec?.cwd,checkWorkspace:spec?.checkWorkspace,exitCode:result.exitCode,...(Number.isFinite(runMs)?{runMs}:{}),completedAt:result.completedAt});
     }else if(depth>0&&!existsSync(join(path,'.git')))runs.push(...checkRuns(path,depth-1));

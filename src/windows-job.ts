@@ -256,6 +256,30 @@ export function readProcessIdentity(pid:number,remainingMs?:()=>number):string|u
   return result;
 }
 
+export function readLiveProcessIdentity(pid:number):string|undefined {
+  if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid process identity');
+  const result=invoke(['live-identity',String(pid)]);
+  if(result==='absent')return;
+  if(!/^\d+$/.test(result))throw Error('Could not establish live process identity');
+  return result;
+}
+
+export function readLeaseCallerIdentity(pid:number):string|undefined {
+  const result=invoke(['lease-caller',String(process.pid),String(process.ppid),String(pid)],{timeout:5_000});
+  return /^\d+$/.test(result)?result:undefined;
+}
+
+export function bindSuperagentWake(id:string,pid:number,identity:string){
+  invoke(['bind-superagent-wake',id,String(pid),identity]);
+}
+
+export function inSuperagentWake(pid:number){
+  if(process.platform!=='win32')return false;
+  const result=invoke(['in-superagent-wake',String(pid)]);
+  if(result!=='yes'&&result!=='no')throw Error('Could not establish superagent wake membership.');
+  return result==='yes';
+}
+
 /** Stops only the creation-identity-matched process; never follows parent-PID trees. */
 export function stopOwnedProcess(pid:number,identity:string):'absent'|'foreign'|'stopped'{
   if(!Number.isSafeInteger(pid)||pid<=0||!/^\d+$/.test(identity))throw new Error('Invalid owned process identity');

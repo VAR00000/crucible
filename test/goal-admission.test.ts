@@ -8,9 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { asyncLocalStorage, type Context } from '@temporalio/activity';
 import { Connection, WorkflowNotFoundError } from '@temporalio/client';
-import { notifySlotChange, waitForActivityAdmission, waitForGoalAdmission, waitForSlotChange } from '../experiments/temporal/goal-admission.ts';
-import { acquireGoalSlot } from '../experiments/temporal/goal-preparation.ts';
-import { acquireSourceSlot, releaseSourceSlot } from '../experiments/temporal/source-slots.mjs';
+import { notifySlotChange, waitForActivityAdmission, waitForGoalAdmission, waitForSlotChange } from '../src/temporal/goal-admission.ts';
+import { acquireGoalSlot } from '../src/temporal/goal-preparation.ts';
+import { acquireSourceSlot, releaseSourceSlot } from '../src/temporal/source-slots.mjs';
 import { GitDelivery } from '../src/git.ts';
 
 test('six hours of machine pressure stays inside one activity with bounded retries', async () => {

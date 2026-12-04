@@ -151,7 +151,7 @@ test('interactive startup fences a Temporal Worker that runs with another native
  });
  await until(()=>{if(spawnError||closed)throw spawnError??Error('Worker fixture exited before claiming the state');return store.runnerIsAlive();});
  assert.equal(store.runnerOwner()!.nativeEnvironment,nativeLaunchFingerprint(other));
- const {replaceStaleTemporalWorker}=await import(new URL('../experiments/temporal/worker-startup.mjs',import.meta.url).href) as
+ const {replaceStaleTemporalWorker}=await import(new URL('../src/temporal/worker-startup.mjs',import.meta.url).href) as
   {replaceStaleTemporalWorker(store:FactoryStore,state:string):Promise<boolean>};
  const previous=temporalNativeEnvironment();
  t.after(()=>restoreTemporalNativeEnvironment(previous));
@@ -174,12 +174,21 @@ test('optional Temporal CLI preserves historical native fingerprints and binds e
  assert.equal(new Set(hashes).size,4);
 });
 
+test('only opted-in machine leases change the native environment fingerprint',()=>{
+ const disabled={CRUCIBLE_MACHINE_LEASES:'0'},enabled={CRUCIBLE_MACHINE_LEASES:'1'};
+ assert.equal(nativeLaunchFingerprint(disabled),nativeLaunchFingerprint({}));
+ assert.notEqual(nativeLaunchFingerprint(enabled),nativeLaunchFingerprint({}));
+ assert.equal(temporalNativeEnvironment(disabled).CRUCIBLE_MACHINE_LEASES,null);
+ assert.equal(temporalNativeEnvironment(enabled).CRUCIBLE_MACHINE_LEASES,'1');
+});
+
 test('a retained worker restart restores the installation state and filters captured environment keys',()=>{
  const state=resolve('fixture-state');
- const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin'});
+ const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin',CRUCIBLE_MACHINE_LEASES:'1'});
  const child=nativeChildEnvironment({NODE_OPTIONS:'--no-warnings',PATH:'caller-bin'},
   {...capture,NODE_OPTIONS:'--trace-warnings',FIXTURE_SECRET:'discard this field'});
  assert.equal(child.CRUCIBLE_DEFAULT_STATE,state);
+ assert.equal(child.CRUCIBLE_MACHINE_LEASES,'1');
  assert.equal(child.PATH,'fixture-bin');
  assert.equal(child.NODE_OPTIONS,'--no-warnings');
  assert.equal(child.FIXTURE_SECRET,undefined);
@@ -224,12 +233,14 @@ test('native launch clears stale selectors and retains its captured environment 
  const relative='relative-native-home',expected=resolve(relative);
  writeFileSync(entry,`import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(output)},JSON.stringify({
   cleared:process.env.COPILOT_HOME===undefined,resolved:process.env.CODEX_HOME===${JSON.stringify(expected)},
+  machineLeasesCleared:process.env.CRUCIBLE_MACHINE_LEASES===undefined,
   executableSelectorsCleared:process.env.COPILOT_EXECUTABLE===undefined&&process.env.GH_EXECUTABLE===undefined}));`);
  const environment={PATH:process.env.PATH,CODEX_HOME:relative,GH_TOKEN:'SYNTHETIC_CALLER_CREDENTIAL'};
  writeNativeLaunch(file,entry,[],environment);const original=readFileSync(file,'utf8');
  assert.equal(original.includes('SYNTHETIC_CALLER_CREDENTIAL'),false);
- await execute(process.execPath,[file],{windowsHide:true,timeout:10000,env:{...process.env,COPILOT_HOME:'stale-service-home',CODEX_HOME:'stale-service-home',COPILOT_EXECUTABLE:'stale-copilot',GH_EXECUTABLE:'stale-gh'}});
- assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),{cleared:true,resolved:true,executableSelectorsCleared:true});
+ await execute(process.execPath,[file],{windowsHide:true,timeout:10000,env:{...process.env,COPILOT_HOME:'stale-service-home',
+  CODEX_HOME:'stale-service-home',COPILOT_EXECUTABLE:'stale-copilot',GH_EXECUTABLE:'stale-gh',CRUCIBLE_MACHINE_LEASES:'1'}});
+ assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),{cleared:true,resolved:true,machineLeasesCleared:true,executableSelectorsCleared:true});
  writeNativeLaunch(file,entry,[],{...environment,GH_TOKEN:'DIFFERENT_CREDENTIAL'});
  assert.throws(()=>writeNativeLaunch(file,entry,[],{...environment,COPILOT_HOME:f.home}),/Retained native launch environment changed/);
  assert.equal(readFileSync(file,'utf8'),original);

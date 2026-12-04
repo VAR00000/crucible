@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.4.0
+
+### What changed
+
+- The Temporal runtime moved to `src/temporal/`, its scenarios to `test/temporal/`, and role prompts to `prompts/roles/`. Worker, superagent, and third-party skills now have their own directories under `skills/`.
+- The README describes using Crucible through a superagent, the recommended way.
+- The dashboard web app delivers owner notifications through the browser's Web Push service. Each device controls which events it receives.
+- `crucible notify test` sends a test to subscribed devices. `crucible doctor` reports subscriptions, the last delivery result, and expired wakes. Superagent escalation events wake subscribed phones. `crucible notify escalate` can also send an unhandled event directly.
+- A required check that keeps failing on the same candidate goes through triage. The owner sees the failed check, exit code, output, and a Re-check action. Project configuration reports missing clean-checkout dependency installation steps.
+- Machine leases are experimental and off by default. When enabled, Crucible installs, workers, and heavy commands under one Windows account share an owner-only table at `%LOCALAPPDATA%\Crucible-Leases\machine-leases.sqlite`.
+- `crucible lease run` holds the lease for the life of its command even if the CLI exits. Checks and suites wait through lease contention and report the blocker and wait start.
+- With the experiment enabled, a ticket paused by sustained pressure has first claim on a freed slot after CPU and memory recover.
+- With the experiment enabled, full and fast suites take exclusive leases, and focused scenarios and browser tests take ordinary leases.
+- Local superagents have their own permissions, protected credentials, an action log, scoped event briefs and handover notes. The owner starts new requests. A wake job with unreadable or unverifiable membership cannot use owner authority.
+- Owners can replace a claimant's ruling while the hold is open. Retried rulings use the same update ID after a crash.
+- The supervised dashboard runs cron and one-time reminders, detects missed superagent deadlines, and shows escalations, decisions and signed-in owner controls on the Superagent page in both layouts.
+- A protected launcher wakes one standing session per superagent. The dashboard keeps pending events during a cooldown or pause, stops overlong runs, and records deadline and limit escalations in the watcher queue.
+- Setup defaults to installing the selected tool's skill and a local superagent identity. Adopted watchers keep working without credentials and survive identity removal. The skill recognizes `cru` as a name for Crucible.
+
+### What to do after updating
+
+- Run `crucible superagent install <name> --tool <tool>` to install the identity and current skill. Choose the [automatic launcher](docs/REFERENCE.md#automatic-superagent-waking) or let the agent wait manually. Check the listener in `crucible doctor` and use **Superagent** to inspect and manage it. <!-- doctor: superagent-listeners -->
+- If an agent reads the superagent skill directly from the checkout, point it to `skills/superagent/crucible-superagent/SKILL.md`.
+- On the phone, install the HTTPS dashboard as a web app, sign in, and open **Notifications** to enable it. On iOS and iPadOS, open Crucible from the Home Screen, then enable notifications. Run `crucible notify test` to verify delivery.
+- Review any dependency warning from `crucible config` and add a setup step to the affected project's checks when needed.
+- To try machine leases, set `CRUCIBLE_MACHINE_LEASES=1` and refresh the bundled operator skill. Use `crucible lease run` for heavy commands outside Crucible and `crucible doctor` to check the shared table.
+
 ## 1.3.0
 
 ### What changed
@@ -25,7 +52,7 @@
 - Update checks dashboard credentials, the port, command links and backup space before stopping services. A verified rollback removes that attempt's backups.
 - Help and malformed flags print usage without starting work. Doctor flags a missing dashboard and inactive watcher detection.
 - Init, doctor and the Orchestrator identify missing steering documents. Dashboard details and graphs show clearer progress, checks and retained output.
-- The operator skill requires redacted reports about Crucible itself.
+- The superagent skill requires redacted reports about Crucible itself.
 
 ### What to do after updating
 
@@ -62,18 +89,18 @@ Nothing to do
 - Setup, doctor, update and uninstall manage installations. Setup can preview its actions with `--dry-run`.
 - Version information includes the commit and activation time. Dismiss and discard clear finished work and unanswered plans from Needs you. Delivered tickets record their acceptance checks.
 - Status reports unreachable Temporal endpoints first. One unreachable endpoint no longer hides healthy goals on the dashboard.
-- The distribution includes an operator skill. Versions distinguish fixes, features and releases that require owner action.
+- The distribution includes the superagent skill. Versions distinguish fixes, features and releases that require owner action.
 
 ### What to do after updating
 
-- If an agent operates Crucible, give it the `crucible-superagent` skill from the release's `skills/` directory. <!-- doctor: operator-skill -->
+- If an agent operates Crucible, give it the `crucible-superagent` skill from the release's `skills/` directory. <!-- doctor: superagent-skill -->
 
 ## 1.0.2
 
 ### What changed
 
 - The dashboard supervises missing workers with bounded restarts and records starts and exits in `worker.log`. It warns while a worker is needed and missing.
-- The durable watcher can wake an operator by waiting, running a command or calling a signed webhook.
+- The durable watcher can wake an owner by waiting, running a command or calling a signed webhook.
 - Codebase memory recovers from transport failures, bounds queries and records lifecycle and query usage. Status still reads recorded state when the worker is down.
 
 ### What to do after updating

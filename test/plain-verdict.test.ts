@@ -9,7 +9,7 @@ import {GitDelivery} from '../src/git.ts';
 type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];outsideContribution?:true};
 type ReadVerification=(invocation:{id:string;cwd:string;directory:string},candidate:string,base:string,
   sourceMvp?:{binding:{candidate:string;base:string;briefRevision:number;policyHash:string};acceptance:string[]},compact?:boolean,contribution?:true)=>Promise<Verdict>;
-const activities:string='../experiments/temporal/activities.mjs';
+const activities:string='../src/temporal/activities.mjs';
 const {readVerification}=await import(activities) as {readVerification:ReadVerification};
 
 // A Claude Verifier's final turn is normalized into stdout.log as an assistant message,

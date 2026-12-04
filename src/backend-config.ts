@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {projectFileCandidates,type Project} from './project.ts';
+import {projectCheckWarnings} from './project-check-warnings.ts';
 import {permissionsSection,resolvePermissionLayers,resolvePermissions} from './permissions.ts';
 import {parseDashboardOrigins} from './dashboard-auth.ts';
 import {globalConfigFile} from './state-home.ts';
@@ -120,7 +121,7 @@ export function projectBackendLayer(file:string):BackendLayer|undefined{
  return projectLayer(readProjectConfiguration(file),file);
 }
 
-function readProjectConfiguration(file:string,required=false):{backend?:unknown;permissions?:unknown;id?:unknown;repo?:unknown;target?:unknown}|undefined{
+function readProjectConfiguration(file:string,required=false):{backend?:unknown;permissions?:unknown;id?:unknown;repo?:unknown;target?:unknown;checks?:unknown;cleanChecks?:unknown}|undefined{
  try{return JSON.parse(readFileSync(file,'utf8'));}
  catch(error){if(!required&&(error as NodeJS.ErrnoException).code==='ENOENT')return;throw Error(`Cannot read project configuration ${file}: ${String(error)}`);}
 }
@@ -225,8 +226,8 @@ export function repositoryProjectFile(repo:string):string|undefined{
 
 /** Effective per-role backend and worker permissions with the level each value came from, for `config` and `init`. */
 export function describeBackendConfiguration(localAppData:string,projectFile?:string,yolo?:boolean){
- const global=readGlobalBackendLayer(localAppData),project=projectFile?projectBackendLayer(projectFile):undefined;
- const {configuration,sources}=resolveBackendConfiguration(global,project);
+ const global=readGlobalBackendLayer(localAppData),project=projectFile?readProjectConfiguration(projectFile):undefined;
+ const {configuration,sources}=resolveBackendConfiguration(global,projectFile?projectLayer(project,projectFile):undefined);
  const permissions=resolvePermissions(localAppData,projectFile,yolo);
  const roles=Object.fromEntries(BACKEND_ROLES.map(role=>{
   const binding=configuration?.roles[role];
@@ -234,7 +235,7 @@ export function describeBackendConfiguration(localAppData:string,projectFile?:st
   return [role,binding?{...binding,from:sources?.[role]}:fallback];
  }));
  return {global:globalConfigFile(localAppData),project:projectFile??null,
-  roles,
+  roles,warnings:projectFile&&project?projectCheckWarnings(projectFile,project):[],
   permissions:{yolo:{value:permissions.yolo,from:permissions.from.yolo},network:{value:permissions.network,from:permissions.from.network},
    approvalWaitMinutes:{value:permissions.approvalWaitMinutes,from:permissions.from.approvalWaitMinutes}}};
 }

@@ -10,7 +10,7 @@ import type { Project } from '../src/project.ts';
 import { fakeTrackerTools } from './fake-tracker.ts';
 import type { DecisionRecord } from '../src/orchestrator-triage.ts';
 // @ts-expect-error The activities are plain JavaScript.
-import { bindSplitRemainder, readTicketDecisions, recordTicketDecision } from '../experiments/temporal/triage-activities.mjs';
+import { bindSplitRemainder, readTicketDecisions, recordTicketDecision } from '../src/temporal/triage-activities.mjs';
 
 // A split's remainder is filed at most once, keyed by its decision, and the ticket is narrowed only once it is bound.
 test('a split remainder is claimed before filing, filed once, and an unconfirmed claim is never filed again', async t => {

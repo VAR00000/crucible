@@ -1,9 +1,12 @@
 import {createHash} from 'node:crypto';
 import type {DashboardView,GoalResult,GoalView} from './dashboard-model.ts';
 
-export const watchKinds=['needs-owner','banner','goal-ended','idle','progress'] as const;
+export const wakeKinds=['needs-owner','banner','goal-ended','idle','escalation'] as const;
+export type WakeKind=typeof wakeKinds[number];
+export const watchKinds=[...wakeKinds,'progress','scheduled'] as const;
 export type WatchKind=typeof watchKinds[number];
-type EventDetails={kind:WatchKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown'};
+type EventDetails={kind:WatchKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
+  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string};
 export type WatchEvent={id:string;time:string}&EventDetails;
 
 export interface WatchCandidate {
@@ -11,6 +14,9 @@ export interface WatchCandidate {
   event:EventDetails;
   stable?:true;
   hold?:string;
+  outcome?:string;
+  holdType?:'planning'|'final-review'|'ticket'|'worker';
+  recipient?:string;
   history?:true;
   occurredAt?:string;
 }
@@ -26,6 +32,7 @@ export interface WatchObservation {
 }
 
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+export const planningWatchHold=(goal:string,index:number,question:string)=>identity(goal,'planning',index,question.trim().slice(0,6000));
 const ticketLabel=(label?:string)=>label&&/^(?:AB)?#\d+$/.test(label)?label:null;
 const goalTicket=(goal:GoalView)=>goal.tickets.length===1?goal.tickets[0]?.label:undefined;
 
@@ -59,8 +66,8 @@ export function watchObservation(view?:DashboardView,problem?:string):WatchObser
   const needs=new Set(view.needsYou.map(goal=>goal.id));
   for(const goal of goals.values()) {
     const goalEvent=(kind:WatchKind,reason:string,ticket=goalTicket(goal)):EventDetails=>({kind,project:goal.project,goal:goal.id,ticket:ticketLabel(ticket),reason});
-    const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,hold?:string)=>candidates.push({key,
-      event:goalEvent('needs-owner',reason,ticket),...(stable?{stable:true}:{}),...(hold?{hold}:{})});
+    const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,holdType:WatchCandidate['holdType'],hold?:string,outcome?:string)=>candidates.push({key,
+      event:goalEvent('needs-owner',reason,ticket),...(stable?{stable:true}:{}),...(hold?{hold}:{}),holdType,outcome});
     const run=goal.temporal??goal.id;
     const planning=needs.has(goal.id)&&(goal.openPlanningQuestion||goal.state==='question');
     observation.goals[goal.id]={project:goal.project,ticket:ticketLabel(goalTicket(goal))};
@@ -71,20 +78,21 @@ export function watchObservation(view?:DashboardView,problem?:string):WatchObser
       const question=goal.openPlanningQuestion??goal.question;
       const index=goal.conversation?.findLastIndex(message=>message.role==='assistant'&&!!question&&message.text.startsWith(question));
       const turn=index!==undefined&&index>=0?index:goal.openPlanningQuestion?undefined:goal.since;
-      notice(identity(goal.id,'question',turn,question),'An Orchestrator planning reply is needed.',undefined,true);
+      notice(identity(goal.id,'question',turn,question),'An Orchestrator planning reply is needed.',undefined,true,'planning',
+        index!==undefined&&index>=0&&question?planningWatchHold(goal.id,index,question):undefined);
     }
     if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
-      notice(identity(run,'final-review',goal.aggregateHold.id),'The final review needs a re-check decision.',undefined,true,goal.aggregateHold.id);
+      notice(identity(run,'final-review',goal.aggregateHold.id),'The final review needs a re-check decision.',undefined,true,'final-review',goal.aggregateHold.id);
     if(!goal.stale&&needs.has(goal.id)&&goal.active)for(const outcome of goal.outcomes) {
       const ticket=outcome.ticket?.label;
       const approval=outcome.approval;
-      if(approval&&!approval.answered)notice(identity(run,'approval',approval.invocation,approval.thread,approval.requestId),'A worker needs approval.',ticket,true);
+      if(approval&&!approval.answered)notice(identity(run,'approval',approval.invocation,approval.thread,approval.requestId),'A worker needs approval.',ticket,true,'worker',undefined,outcome.key);
       if(outcome.step.endsWith(' waiting at a terminal prompt'))
-        notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since);
+        notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since,'worker',undefined,outcome.key);
       if(outcome.needsOwner) {
         const reason=outcome.needsOwner==='recheck'?'A ticket needs a re-check decision.':
           outcome.needsOwner==='replan'?'A ticket needs a re-planning decision.':'A ticket needs an owner decision.';
-        notice(identity(outcome.temporal??run,outcome.key,'hold',outcome.hold??outcome.since),reason,ticket,!!(outcome.hold??outcome.since),outcome.hold);
+        notice(identity(outcome.temporal??run,outcome.key,'hold',outcome.hold??outcome.since),reason,ticket,!!(outcome.hold??outcome.since),'ticket',outcome.hold,outcome.key);
       }
     }
     for(const outcome of goal.outcomes)if(outcome.state==='delivered'&&outcome.step==='Delivered'&&outcome.ticket) {

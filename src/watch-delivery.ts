@@ -2,12 +2,12 @@ import {spawn} from 'node:child_process';
 import {createHmac} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
+import {SuperagentWaking} from './superagent-waking.ts';
 import {watchBusy,type WatchQueue,type WatchResult,type WatchWake} from './watch-queue.ts';
+import {watchCommandEntry} from './watch-security.ts';
 
 type CommandHook=Extract<WatchWake,{method:'command'}>;
 type Webhook=Extract<WatchWake,{method:'webhook'}>;
-const commandEntry=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./watch-command.ts':'./watch-command.js',import.meta.url));
 
 function outputSample(line:string) {
   const text=line.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/[\x00-\x1f\x7f]/g,'').trim();
@@ -51,7 +51,7 @@ function runCommand(wake:CommandHook,json:string,signal:AbortSignal):Promise<Wat
   return new Promise(resolve=>{
     if(signal.aborted){resolve({failure:'Watcher command timed out or stopped.'});return;}
     const group=process.platform!=='win32';
-    const child=spawn(process.execPath,[commandEntry],{stdio:['pipe','pipe','pipe','ipc'],windowsHide:true,detached:group});
+    const child=spawn(process.execPath,[watchCommandEntry],{stdio:['pipe','pipe','pipe','ipc'],windowsHide:true,detached:group});
     const kill=()=>{
       if(group&&child.pid) {try {process.kill(-child.pid,'SIGKILL');}catch {/* Already exited. */}}
       else child.kill();
@@ -82,31 +82,39 @@ export class WatchDelivery {
   private readonly queue:WatchQueue;
   private readonly budgetMs:number;
   private readonly retryMs:number;
+  private readonly now:()=>number;
+  private readonly waking:SuperagentWaking;
   private readonly shutdown=new AbortController();
   private readonly running=new Map<string,Promise<void>>();
 
-  constructor(queue:WatchQueue,{budgetMs=15_000,retryMs=60_000}:{budgetMs?:number;retryMs?:number}={}) {
+  constructor(queue:WatchQueue,{budgetMs=15_000,retryMs=60_000,now=Date.now,env=process.env}:
+    {budgetMs?:number;retryMs?:number;now?:()=>number;env?:NodeJS.ProcessEnv}={}) {
     this.queue=queue;
     this.budgetMs=budgetMs;
     this.retryMs=retryMs;
+    this.now=now;
+    this.waking=new SuperagentWaking(queue,now,env);
   }
 
   async pump() {
     if(this.shutdown.signal.aborted)return;
     const started:Promise<void>[]=[];
     try {
+      this.waking.reconcile();
       for(const {name,method} of this.queue.list()) {
         if(method==='wait'||this.running.has(name))continue;
-        if(!this.queue.hookDue(name,Date.now()))continue;
-        const operation=this.deliver(name).finally(()=>this.running.delete(name));
+        const auto=method==='superagent';
+        if(auto?!this.queue.superagentWakeDue(name,this.now()):!this.queue.hookDue(name,Date.now()))continue;
+        const operation=this.deliver(name,auto).finally(()=>this.running.delete(name));
         this.running.set(name,operation);
         started.push(operation);
       }
     } finally {await Promise.all(started);}
   }
 
-  private async deliver(name:string) {
+  private async deliver(name:string,auto:boolean) {
     if(!await this.queue.verifyHooks()||this.shutdown.signal.aborted)return;
+    if(auto){await this.waking.deliver(name);return;}
     const claim=this.queue.claim(name,Date.now(),this.budgetMs+30_000);
     if(!claim)return;
     const signal=AbortSignal.any([this.shutdown.signal,AbortSignal.timeout(this.budgetMs)]);
@@ -125,5 +133,5 @@ export class WatchDelivery {
     }
   }
 
-  async stop() {this.shutdown.abort();await Promise.allSettled(this.running.values());}
+  async stop() {this.shutdown.abort();this.waking.stop();await Promise.allSettled(this.running.values());}
 }

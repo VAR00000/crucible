@@ -8,6 +8,7 @@ import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {inspectWorkerJob,readProcessIdentity} from '../src/windows-job.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
 
 for(const mode of ['acknowledged','early exit','rewritten journal'] as const)test(`the contained Copilot worker resumes with ${mode}`,async()=>{
  const acknowledged=mode!=='early exit',rewritten=mode==='rewritten journal',success=mode==='acknowledged';
@@ -19,7 +20,7 @@ for(const mode of ['acknowledged','early exit','rewritten journal'] as const)tes
  writeFileSync(journal,retained);
  const provider=join(root,'provider-double.mjs'),argumentsFile=join(root,'arguments.json');
  writeFileSync(provider,`import assert from 'node:assert/strict';import {appendFileSync,writeFileSync} from 'node:fs';
- const args=process.argv.slice(2),session=args[args.indexOf('--session-id')+1],prompt=args[args.indexOf('-i')+1],plugin=args[args.indexOf('--plugin-dir')+1];
+ const args=process.argv.slice(2),session=args[args.indexOf('--session-id')+1],prompt=args[args.indexOf('-i')+1],plugin=args[args.lastIndexOf('--plugin-dir')+1];
  assert.equal(session,${JSON.stringify(session)});assert.ok(!args.includes('--name'));assert.ok(prompt.includes('stdin.txt'));
  writeFileSync(${JSON.stringify(argumentsFile)},JSON.stringify({session,plugin,prompt,cwd:process.cwd()}));
  ${rewritten?`writeFileSync(${JSON.stringify(journal)},${JSON.stringify(retained.replace('Old result','New prefix'))});`:''}
@@ -29,6 +30,7 @@ for(const mode of ['acknowledged','early exit','rewritten journal'] as const)tes
  await new Promise(resolve=>setTimeout(resolve,200));
  `);
  const invocation={id,directory,cwd:root,executable:process.execPath,args:[provider],stdin:'Current complete assignment',timeoutMs:0,nativeCopilot:true,codebaseMemory:false,
+  instructions:captureInstructions(root),
   backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},agent:{role:'developer',name:'Owned role'},
   nativeResume:{provider:'copilot',session,path:journal,invocation:randomUUID(),directory:join(root,'previous')}};
  const manifest=join(directory,'invocation.json');writeFileSync(manifest,JSON.stringify(invocation));

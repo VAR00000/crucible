@@ -273,6 +273,13 @@ test('pipeline lanes preserve step results through pauses and select one current
   assert.equal(steps.find(step=>step.name==='Developer')?.marker,'neutral');
 });
 
+test('the pipeline adds current status only when it differs from the step name',()=>{
+  const planning = pipelineLanes({state:'planning',step:'Orchestrator planning',pipeline:[{name:'Planning',state:'current'}]});
+  assert.deepEqual(planning[0]?.steps.map(step=>[step.name,step.current,step.currentStatus]),[['Planning',true,undefined]]);
+  const running = pipelineLanes({state:'running',step:'Developer working',pipeline:[{name:'Developer',state:'current'}]});
+  assert.deepEqual(running[0]?.steps.map(step=>[step.name,step.current,step.currentStatus]),[['Developer',true,'Running']]);
+});
+
 test('approval chips and current steps use the same answer state',()=>{
   for (const answered of ['accept','decline',undefined] as const) {
     const item:OutcomeView = {key:'capture',title:'Capture',state:'waiting',step:'Developer waiting for your approval',rounds:0,repairs:[],

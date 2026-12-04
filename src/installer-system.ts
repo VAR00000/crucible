@@ -17,7 +17,7 @@ import {distributionRoot, inside, installationEnvironment, installationFile, kno
   type Installation, type TemporalSettings} from './installation-profile.ts';
 import {checkoutProcesses, inspectWindowsProcesses, installationProcesses, workerRestartCommand, workerRestartFailure,
   type InstallationProcess, type ProcessRow} from './installation-processes.ts';
-import {captureWorkerRuntime, restartInstallationWorker} from './activation-worker.ts';
+import {captureWorkerRuntime, installationWorkerEntry, restartInstallationWorker} from './activation-worker.ts';
 import type {Catalog} from './installer-questions.ts';
 import {processIdentity} from './process-identity.ts';
 import {dailyReleaseNotice,launchReleaseCheck,lookupRelease,type ReleaseNotice} from './public-releases.ts';
@@ -218,7 +218,7 @@ function inspectWorker(profile: Installation):WorkerInspection {
     if(owner?.installation&&owner.temporal&&!owned)
       return {running:false,canStart:false,detail:'The previous worker ownership could not be verified for this state.'};
     const intake = store.intakes().find(item => store.temporalRouteForIntake(item.id))?.id;
-    return {running: false, canStart: existsSync(join(profile.root, 'experiments', 'temporal', 'run-worker.mjs')) &&
+    return {running: false, canStart: existsSync(installationWorkerEntry(profile.root, 'run-worker.mjs')) &&
       existsSync(join(profile.root, 'node_modules', '@temporalio', 'worker', 'package.json')), intake};
   } finally { store.close(); }
 }
@@ -436,7 +436,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     async fixWorker(profile, diagnose = false) {
       const worker = inspectWorker(profile);
       if (worker.running || !worker.canStart || !worker.intake) return worker.running;
-      const {ensureTemporalWorker} = await import(fileModule(profile.root, 'experiments/temporal/worker-startup.mjs'));
+      const {ensureTemporalWorker} = await import(pathToFileURL(installationWorkerEntry(profile.root, 'worker-startup.mjs')).href);
       return inEnvironment(profile, env, async () => {
         const store = new FactoryStore(join(profile.state, 'factory.sqlite'), {readOnly: true});
         try { await ensureTemporalWorker(store, profile.state, worker.intake, {startOnly: true, diagnose}); return true; }

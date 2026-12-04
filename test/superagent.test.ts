@@ -1,0 +1,693 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {test,type TestContext} from 'node:test';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {WatchQueue} from '../src/watch-queue.ts';
+import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {FactoryStore} from '../src/store.ts';
+import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {fixtureStates} from './dashboard-fixtures.ts';
+import {readWatchAcl,requireHookFixtureRoot,sandboxGroup,watchAcl,watchState} from './watch-fixtures.ts';
+
+const start=Date.UTC(2026,0,15,12);
+const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
+function fixture(t:TestContext,root=tmpdir()){
+  const state=mkdtempSync(join(root,'crucible-superagent-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  return {state,queue,superagents:queue.superagents};
+}
+function hold(queue:WatchQueue,time=start,key='hold',goal='t1',project='sample') {
+  queue.observe({time:new Date(time).toISOString(),complete:true,active:[goal],uncertain:[],candidates:[{
+    key,stable:true,hold:'H2',outcome:'capture',holdType:'ticket',
+    event:{kind:'needs-owner',project,goal,ticket:'#42',reason:'A ticket needs an owner decision.'},
+  }]});
+  return queue.superagents.snapshot(time).events.find(item=>item.event.goal===goal)!.event.id;
+}
+function install(queue:WatchQueue,name:string,opts:{project?:string}={}) {
+  return queue.installSuperagent({name,tool:'codex',tokenHash:hashSuperagentToken(name),credential:randomUUID(),...limits,...opts},start);
+}
+
+function cliDouble(state:string,modules:Record<string,string>,token:string,checkedQueue?:string){
+  const preload=join(state,'cli-double.mjs'),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
+  const run=randomUUID();
+  // The report matrix reuses the already checked scratch ACL. Each command still authenticates and checks its grants.
+  const queueFixture=checkedQueue?`import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
+    WatchQueue.prototype.requirePrivateSuperagentQueue=async function(){
+      if(this.state!==${JSON.stringify(checkedQueue)})throw Error('The scratch watcher queue changed.');
+    };`:'';
+  writeFileSync(preload,`import {registerHooks} from 'node:module';
+    ${queueFixture}
+    const urls=${JSON.stringify(urls)};
+    registerHooks({resolve(specifier,context,next){
+      if(Object.hasOwn(urls,specifier)&&/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL))
+        return {url:urls[specifier],shortCircuit:true};
+      return next(specifier,context);
+    }});`);
+  return (args:string[],name?:string)=>spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,
+    '--state',state,...(name?['--as',name]:[])],{cwd:state,encoding:'utf8',windowsHide:true,timeout:15_000,
+    env:{...process.env,LOCALAPPDATA:state,USERPROFILE:state,CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:name?run:undefined,
+      HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'}});
+}
+
+function fixtureRepository(state:string){
+  const repo=join(state,'repo');
+  mkdirSync(repo);
+  const git=(...args:string[])=>{
+    const result=spawnSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd:repo,encoding:'utf8',windowsHide:true});
+    assert.equal(result.status,0,result.stderr);
+  };
+  git('init','-b','main');
+  git('commit','--allow-empty','-m','Initial');
+  return repo;
+}
+
+test('only the owner can start work, even with old start and configure grants saved',t=>{
+  const {state,queue}=fixture(t),repo=fixtureRepository(state),message="Starting work is the owner's; ask the owner.";
+  const config=join(repo,'crucible.json'),brief=join(state,'brief.json'),request=join(state,'request.txt');
+  const project={id:'sample',repo,target:'main',checks:[],permissions:{yolo:false}};
+  writeFileSync(config,JSON.stringify(project));
+  writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
+  writeFileSync(request,'Use JSON.');
+  const file=join(state,'factory.sqlite'),store=new FactoryStore(file);
+  store.registerProject(project);
+  store.close();
+  const token='sa_'+randomBytes(32).toString('base64url');
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,project:'sample'});
+  const legacy=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+  try{
+    legacy.prepare('UPDATE watch_superagents SET permissions=? WHERE name=?')
+      .run(JSON.stringify([...queue.superagents.get('lookout').permissions,'start','configure']),'lookout');
+  }finally{legacy.close();}
+  const run=cliDouble(state,{'./temporal-delegation.ts':`export async function delegateSelectedTemporalIntake(){ return {started:true}; }`},token);
+  for(const args of [['submit','sample',brief],['submit',config,brief,'--yolo'],['intake',config,request],['delegate','saved','0']]){
+    const refused=run(args,'lookout');
+    assert.equal(refused.status,1,refused.stdout);
+    assert.equal(refused.stderr.trim(),message);
+  }
+  const reader=new FactoryStore(file,{readOnly:true});
+  try {assert.deepEqual(reader.intakes(),[]);}
+  finally {reader.close();}
+});
+
+test('superagent credentials cannot dispatch owner lease commands',t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  const run=cliDouble(state,{
+    './machine-lease-settings.ts':'export const machineLeasesEnabled=()=>true;',
+    './lease-cli.ts':'export async function leaseCommand(){ return 0; }',
+  },token);
+  const refused=run(['lease','list','--json'],'lookout');
+  assert.equal(refused.status,1,refused.stdout);
+  assert.match(refused.stderr,/Missing permission 'owner'/);
+});
+
+test('superagent queue refusal names a foreign-owned ancestor and explains how to fix it',async t=>{
+  const parent=watchState(t,requireHookFixtureRoot()),state=join(parent,'state');
+  mkdirSync(state);
+  const queue=new WatchQueue(state);
+  try{
+    watchAcl(parent,{reset:'private',owner:sandboxGroup});
+    assert.equal(readWatchAcl(parent).owner,sandboxGroup);
+    await assert.rejects(queue.requirePrivateSuperagentQueue(),error=>{
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes(`'${parent}'`),error.message);
+      assert.ok(error.message.includes(sandboxGroup),error.message);
+      assert.match(error.message,/choose a state directory with trusted owners and permissions/i);
+      return true;
+    });
+  }finally{queue.close();}
+});
+
+test('retired start and configure grants are absent from permission listings and cannot be granted',t=>{
+  const {state,queue}=fixture(t);
+  install(queue,'lookout');
+  const legacy=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+  try{legacy.prepare('UPDATE watch_superagents SET permissions=?').run('["watch","start","configure"]');}
+  finally{legacy.close();}
+  const run=cliDouble(state,{},'');
+  assert.deepEqual(JSON.parse(run(['superagent','permissions','lookout','--json']).stdout),['watch']);
+  assert.match(run(['superagent','permissions','lookout']).stdout,/Only the owner can start new work\./);
+  const snapshot=queue.superagents.snapshot();
+  assert.deepEqual(snapshot.registrations[0]?.superagent?.permissions,['watch']);
+  for(const permission of ['start','configure']){
+    const refused=run(['superagent','permissions','lookout','--grant',permission]);
+    assert.equal(refused.status,1,refused.stdout);
+    assert.match(refused.stderr,/Choose permissions from/);
+    assert.ok(!snapshot.permissions?.some(name=>name===permission));
+  }
+});
+
+test('every superagent JSON report redacts planted credentials while keeping event and goal IDs',async t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot()),now=Date.now();
+  const token='sa_'+randomBytes(32).toString('base64url'),other='sa_'+randomBytes(32).toString('base64url');
+  const native=randomUUID(),bearer=randomBytes(32).toString('base64url');
+  const secrets=[token,other,native,bearer],message='Planted credentials '+secrets.join(' / ');
+  const pasted=randomUUID(),conversationText=message+'\nOwner pasted '+pasted+' from another state.';
+  const repo=fixtureRepository(state);
+  const store=new FactoryStore(join(state,'factory.sqlite')),project={id:'sample',repo,target:'main',checks:[]};
+  store.registerProject(project);
+  ensureTemporalRoute(store,project);
+  const goal=store.createIntake(project.id,conversationText,{project});
+  store.updateIntake(goal.id,goal.revision,{native:{session:randomUUID(),owner:{pid:process.pid,identity:'1234',token:native},
+    codexJournal:{intake:goal.id,session:randomUUID(),owner:native}}});
+  const followup=store.createIntake(project.id,'Check the response.',{project});
+  store.close();
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,leaseMs:120_000,
+    events:['needs-owner','scheduled','progress']});
+  queue.superagents.permissions('lookout',['schedule','cancel','pause','resume'],[]);
+  const event=hold(queue,now,'token-hold',goal.id);
+  const schedule='fixture';
+  queue.superagents.addSchedule({name:schedule,registration:'lookout',at:new Date(now+1000).toISOString(),note:message},now);
+  queue.tickSuperagent(now+1000);
+  const reminder=queue.superagents.snapshot(now+1000).events.find(item=>item.event.kind==='scheduled')!.event.id;
+  queue.observe({time:new Date(now+1000).toISOString(),complete:false,uncertain:[],active:[goal.id],
+    candidates:[{key:'progress',stable:true,event:{kind:'progress',project:project.id,goal:goal.id,ticket:'#42',reason:message}}]});
+  queue.superagents.record({superagent:'lookout',action:'ruling',reason:message,result:'ok'});
+  queue.superagents.note('lookout',message);
+  const reply=join(state,'decision.json');
+  writeFileSync(reply,JSON.stringify({decision:'Use JSON.',reason:'The API reads JSON.'}));
+  await queue.requirePrivateSuperagentQueue();
+  const run=cliDouble(state,{
+    './temporal-assignment-status.ts':`
+      const report={reason:${JSON.stringify(message)}};
+      export const activeWorkerIntake=async()=>undefined,inspectTemporalIntake=async()=>report,
+        requestTemporalControl=async()=>report;
+      export async function requestTemporalSuperagentDecision(_store,_goal,_address,_outcome,_hold,_key,_decision,_actor,fence){ fence(); }
+    `,
+    './temporal-delegation.ts':`export const restoreTemporalWorker=async()=>true;`,
+  },token,queue.state);
+  const scan=(label:string,output:string)=>{
+    for(const secret of secrets)assert.ok(!output.includes(secret),label+' exposed a planted credential');
+  };
+  const read=(...args:string[])=>{
+    const result=run(args,'lookout');
+    const label=args.slice(0,2).join(' ');
+    scan(label,result.stderr);
+    assert.equal(result.status,0,label+' '+result.stderr);
+    const output=result.stdout.trim();
+    assert.doesNotThrow(()=>JSON.parse(output),label);
+    scan(label,output);
+    return JSON.parse(output);
+  };
+  const conversation=read('conversation',goal.id);
+  assert.equal(conversation.id,goal.id);
+  assert.ok(JSON.stringify(conversation).includes('Owner pasted '+pasted+' from another state.'));
+  read('conversation');
+  read('status','--json');
+  read('status','--intake',goal.id,'--json');
+  read('cancel','--intake',goal.id);
+  read('pause','--intake',goal.id,'0',randomUUID());
+  read('resume','--intake',goal.id,'1',randomUUID());
+  read('run','--intake',goal.id);
+  read('watch','list');
+  assert.equal(read('watch','list','--name','lookout','--progress').kind,'progress');
+  assert.equal(read('watch','wait','--name','lookout','--timeout','0').id,event);
+  assert.equal(read('watch','wait','--name','lookout','--timeout','0').id,reminder);
+  read('schedule','list','--json');
+  read('schedule','add','another','--name','lookout','--cron','0 9 * * *','--note','Keep '+native,'--json');
+  read('schedule','remove','another','--json');
+  read('superagent','list','--json');
+  read('superagent','heartbeat','--json');
+  read('superagent','note','Keep '+native,'--json');
+  assert.equal(read('superagent','brief',event,'--json').event.id,event);
+  read('superagent','claim',reminder,'--json');
+  read('superagent','complete',reminder,'--reason','Done.','--json');
+  read('superagent','claim',event,'--json');
+  read('superagent','release',event,'--json');
+  read('superagent','claim',event,'--json');
+  read('superagent','answer',event,reply,'--json');
+  const requested=hold(queue,Date.now(),'recheck',followup.id);
+  read('superagent','claim',requested,'--json');
+  read('recheck','--intake',followup.id,'capture','--event',requested,'--reason','Recheck the file.');
+  read('superagent','recheck',requested,'--reason','Recheck the file.','--json');
+  read('superagent','log','--json');
+  scan('retained events and audit',JSON.stringify(queue.superagents.snapshot(now+1000)));
+  scan('watcher log',readFileSync(join(state,'watcher.log'),'utf8'));
+});
+
+test('superagent skill discovery includes the cru alias',()=>{
+  const read=(path:string)=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
+  const [description,body]=read('skills/superagent/crucible-superagent/SKILL.md').split(/^---\s*$/m).slice(1);
+  assert.match(description??'',/^description: .*\bcru\b/m);
+  assert.match(body??'',/^Crucible, .*\bcru\b/m);
+  assert.match(read('skills/README.md'),/\bcru\b/);
+});
+
+test('the conversation documentation explains pasted secrets',()=>{
+  const reference=readFileSync(new URL('../docs/REFERENCE.md',import.meta.url),'utf8');
+  assert.ok(reference.includes('Pasted secrets are not detected.'));
+});
+
+test('superagent CLI protects and revokes identity, denies missing grants, and never prints credentials',async t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot()),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const home=watchState(t);
+  const preload=join(state,'workflow-double.mjs'),receipt=join(state,'workflow-receipt.json');
+  const double=`import {writeFileSync} from 'node:fs';
+    export async function requestTemporalSuperagentDecision(_store, goal, _address, outcome, hold, key, decision, superagent, fence){
+      fence();
+      writeFileSync(${JSON.stringify(receipt)},JSON.stringify({goal,outcome,hold,key,decision,superagent}),{flag:'wx'});
+    }`;
+  writeFileSync(preload,`import {registerHooks} from 'node:module';
+    registerHooks({resolve(specifier,context,next){
+      if(specifier==='./temporal-assignment-status.ts'&&context.parentURL?.endsWith('/src/superagent-cli.ts'))
+        return {url:${JSON.stringify('data:text/javascript,'+encodeURIComponent(double))},shortCircuit:true};
+      return next(specifier,context);
+    }});`);
+  const run=(args:string[],superagent?:{token:string;run:string})=>spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,'--state',state],{
+    cwd:state,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CRUCIBLE_SUPERAGENT_TOKEN:superagent?.token,
+      CRUCIBLE_SUPERAGENT_RUN:superagent?.run,HF_DASHBOARD_PREVIEW:undefined,HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'},windowsHide:true,
+  });
+  const result=run(['superagent','install','lookout','--tool','codex','--daily-check','--json']);
+  assert.equal(result.status,0,result.stderr);
+  const installed=JSON.parse(result.stdout);
+  const token=readFileSync(installed.tokenFile,'utf8').trim(),superagent={token,run:randomUUID()};
+  assert.equal(typeof installed.skill,'string');
+  assert.ok(existsSync(join(installed.skill,'SKILL.md')));
+  const acl=readWatchAcl(installed.tokenFile);
+  assert.deepEqual([...new Set(acl.rules.map(rule=>rule.sid))],[acl.user]);
+  const refused=run(['cancel','--intake','goal','--as','lookout'],superagent);
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/permission.*cancel/i);
+  assert.match(refused.stderr,/superagent permissions/);
+  assert.equal(run(['cancel','--intake','goal'],superagent).status,1);
+  assert.equal(run(['status','--as','lookout'],{...superagent,token:'incorrect'}).status,1);
+  assert.equal(run(['watch','register','--name','lookout','--command','echo no','--as','lookout'],superagent).status,1);
+  assert.equal(run(['watch','unregister','--name','lookout']).status,1);
+  assert.match(run(['superagent','refresh-skill','--tool','codex','--as','lookout'],superagent).stderr,/Missing permission 'owner'/);
+  assert.equal(run(['superagent','note',`embedded ${token}`,'--as','lookout'],superagent).status,1);
+  assert.equal(run(['superagent','note','Waiting on verification.','--as','lookout','--json'],superagent).status,0);
+  assert.equal(JSON.parse(run(['schedule','list','--json']).stdout)[0].name,'lookout health check');
+  const listing=run(['superagent','list','--json']),log=run(['superagent','log','--json']);
+  assert.equal(JSON.parse(listing.stdout)[0].listening,true);
+  assert.ok(JSON.parse(log.stdout).some((entry:{superagent:string;action:string;result:string})=>
+    entry.superagent==='lookout'&&entry.action==='cancel'&&entry.result==='refused'));
+  assert.ok(!JSON.stringify([installed,refused.stderr,listing.stdout,log.stdout,queue.superagents.snapshot()]).includes(token));
+  assert.equal(run(['superagent','permissions','lookout','--grant','cancel']).status,0);
+  assert.ok(JSON.parse(run(['superagent','permissions','lookout','--json']).stdout).includes('cancel'));
+  const project={id:'sample',repo:home,target:'main',checks:[]};
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const goal=store.createIntake(project.id,'Make the response consistent.',{project}).id;
+  store.close();
+  const event=hold(queue,Date.now(),'routine-answer',goal),file=join(state,'decision.json');
+  const resolution={decision:'Use JSON.\nPreserve line breaks.',reason:'The API reads JSON.'};
+  writeFileSync(file,JSON.stringify(resolution));
+  assert.equal(run(['superagent','answer',event,file,'--as','lookout'],superagent).status,1);
+  const claim=run(['superagent','claim',event,'--as','lookout','--json'],superagent);
+  assert.equal(claim.status,0,claim.stderr);
+  const handled=run(['superagent','answer',event,file,'--as','lookout','--json'],superagent);
+  assert.equal(handled.status,0,handled.stderr);
+  const replay=run(['superagent','answer',event,file,'--as','lookout','--json'],superagent);
+  assert.equal(replay.status,0,replay.stderr);
+  assert.equal(JSON.parse(replay.stdout).status,'already-handled');
+  assert.deepEqual(JSON.parse(readFileSync(receipt,'utf8')),{goal,outcome:'capture',hold:'H2',key:JSON.parse(handled.stdout).key,
+    decision:{action:'answer',...resolution},superagent:true});
+  const answer=queue.superagents.snapshot(Date.now(),[goal]).answers?.[0];
+  assert.deepEqual([answer?.superagent,answer?.event,answer?.decision,answer?.reason],['lookout',event,resolution.decision,resolution.reason]);
+  assert.equal(run(['superagent','remove','lookout','--json']).status,0);
+  assert.ok(!existsSync(installed.tokenFile));
+  assert.ok(!existsSync(installed.skill));
+  assert.deepEqual(JSON.parse(run(['schedule','list','--json']).stdout),[]);
+  assert.equal(run(['superagent','heartbeat','--as','lookout'],superagent).status,1);
+});
+
+test('the owner can replace an unrecorded skill with a sibling backup before registering an identity',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-skill-refresh-')),claude=join(home,'.claude');
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url)),state=join(home,'state');
+  const skill=join(claude,'skills','crucible-superagent');
+  mkdirSync(skill,{recursive:true});
+  writeFileSync(join(skill,'SKILL.md'),'Owner copy');
+  const refresh=()=>{
+    const result=spawnSync(process.execPath,['--no-warnings',cli,'superagent','refresh-skill','--tool','claude','--state',state,'--json'],{
+      cwd:home,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CLAUDE_CONFIG_DIR:claude},windowsHide:true,
+    });
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const result=refresh();
+  assert.equal(result.skill,skill);
+  assert.ok(result.backup.startsWith(skill+'.backup-'));
+  assert.equal(readFileSync(join(result.backup,'SKILL.md'),'utf8'),'Owner copy');
+  assert.equal(readFileSync(join(skill,'SKILL.md'),'utf8'),readFileSync(new URL('../skills/superagent/crucible-superagent/SKILL.md',import.meta.url),'utf8'));
+  assert.equal(refresh().backup,undefined);
+  assert.ok(!existsSync(join(state,'watcher','queue.sqlite')));
+});
+
+test('a claim fences a second run and a second superagent, expires after a crash, and is overridden by the owner',t=>{
+  const {queue,superagents}=fixture(t);
+  const first=install(queue,'first'),second=install(queue,'second'),event=hold(queue);
+  const a={name:first.name,run:randomUUID()},b={name:second.name,run:randomUUID()};
+  superagents.claim(event,a,start);
+  assert.throws(()=>superagents.claim(event,{...a,run:randomUUID()},start+1),/being handled by first since/);
+  assert.throws(()=>superagents.claim(event,b,start+1),/being handled by first since/);
+  superagents.heartbeat(a,start+4_000);
+  assert.throws(()=>superagents.claim(event,b,start+5_001),/being handled by first/);
+  superagents.claim(event,b,start+9_001);
+  assert.throws(()=>superagents.assertClaim(event,a,start+9_002),/being handled by second/);
+  superagents.ownerAnswered(event,'answer','Use line breaks.','Owner choice.',start+9_002);
+  assert.equal(superagents.snapshot(start+9_002).events[0]?.status,'handled');
+  assert.deepEqual(superagents.log().slice(0,2).map(row=>[row.superagent,row.action,row.decision]),
+    [['owner','answer','Use line breaks.'],['owner','override claim',null]]);
+});
+
+test('a crashed claimant is offered the same event again after lease expiry',async t=>{
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout');
+  const event=hold(queue);
+  assert.equal((await queue.wait('lookout',{timeoutMs:0}))?.id,event);
+  superagents.claim(event,{name:'lookout',run:randomUUID()},start);
+  queue.tickSuperagent(start+limits.leaseMs+1);
+  assert.equal((await queue.wait('lookout',{timeoutMs:0}))?.id,event);
+  assert.equal(await queue.wait('lookout',{timeoutMs:0}),undefined);
+});
+
+test('a retry after claimant expiry reuses the accepted Temporal update',async t=>{
+  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {queue,superagents,state}=fixture(t);
+  install(queue,'first');install(queue,'second');
+  const event=hold(queue),first={name:'first',run:randomUUID()},second={name:'second',run:randomUUID()};
+  const decision={action:'answer' as const,answer:'json',decision:'Use JSON.',reason:'The API reads JSON.'};
+  const received=new Set<string>(),accepted=Promise.withResolvers<void>(),response=Promise.withResolvers<void>();
+  const receive=(key:string,fence:()=>void)=>{fence();received.add(key);};
+  superagents.claim(event,first,start);
+  const interrupted=runSuperagentDecision(superagents,event,first,decision,async(key,_decision,_target,fence)=>{
+    receive(key,fence);
+    accepted.resolve();
+    await response.promise;
+  },()=>start);
+  const superseded=assert.rejects(interrupted,/superseded/);
+  try{
+    await accepted.promise;
+    const now=start+limits.leaseMs+1;
+    const restarted=new WatchQueue(state);
+    try{
+      restarted.tickSuperagent(now);
+      restarted.superagents.claim(event,second,now);
+      const retry=await runSuperagentDecision(restarted.superagents,event,second,decision,async(key,_decision,_target,fence)=>{
+        receive(key,fence);
+      },()=>now);
+      assert.equal(received.size,1,'the workflow must recognise the retry while recording the original answer');
+      assert.equal(retry.key,[...received][0]);
+    }finally{restarted.close();}
+  }finally{response.resolve();await superseded;}
+  assert.equal(superagents.log().filter(row=>row.event===event&&row.action==='answer'&&row.result==='handled').length,1);
+});
+
+for(const submission of ['saved','failed','accepted'] as const)test(
+  'the owner can replace a claimant decision and the override is recorded ('+submission+')',async t=>{
+    const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+    const {queue,superagents}=fixture(t);
+    install(queue,'lookout');
+    const actor={name:'lookout',run:randomUUID()},event=hold(queue);
+    const original={action:'answer' as const,answer:'json',decision:'Use JSON.',reason:'The API reads JSON.'};
+    const owner={...original,answer:'xml',decision:'Use XML.',reason:'The owner confirmed the contract.'};
+    superagents.claim(event,actor,start);
+    let originalKey:string|undefined;
+    if(submission==='saved')superagents.beginDecision(event,actor,original,start);
+    else {
+      const sent=runSuperagentDecision(superagents,event,actor,original,async (key,_decision,_target,fence)=>{
+        fence();
+        originalKey=key;
+        if(submission==='failed')throw Error('Connection lost before sending.');
+      },()=>start);
+      if(submission==='failed')await assert.rejects(sent,/Connection lost/);
+      else await sent;
+    }
+    const result=await runSuperagentDecision(superagents,event,undefined,owner,async (key,decision,_target,fence)=>{
+      fence();
+      assert.deepEqual(decision,owner);
+      assert.notEqual(key,originalKey);
+    },()=>start+1);
+    assert.equal(result.status,'handled');
+    const actions=superagents.log().filter(row=>row.event===event&&row.superagent==='owner');
+    assert.deepEqual(actions.find(row=>row.action.startsWith('override '))?.reason,actor.name);
+    assert.deepEqual(actions.filter(row=>row.action==='answer'&&row.result==='handled').map(row=>row.decision),[owner.decision]);
+});
+
+test('an expired claimant’s saved intent is abandoned and fenced before the owner or a new claimant answers',async t=>{
+  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'first');install(queue,'second');
+  const first={name:'first',run:randomUUID()},second={name:'second',run:randomUUID()};
+  const old={action:'answer' as const,answer:'json',decision:'Use JSON.',reason:'The first claimant chose JSON.'};
+  const replacement={...old,answer:'xml',decision:'Use XML.',reason:'The contract calls for XML.'};
+  for(const [n,answerer] of [undefined,second].entries()){
+    const begun=start+n*60_000,expired=begun+limits.leaseMs+1;
+    const event=hold(queue,begun,'hold-'+n,'goal-'+n);
+    superagents.claim(event,first,begun);
+    const saved=superagents.beginDecision(event,first,old,begun)!;
+    if(n===0)queue.tickSuperagent(expired);
+    assert.equal(buildSuperagentBrief(superagents,event,answerer,fixtureStates(begun).idle!,[],expired).pendingDecision,null);
+    if(answerer)superagents.claim(event,answerer,expired);
+    let appliedKey:string|undefined;
+    const result=await runSuperagentDecision(superagents,event,answerer,replacement,async (key,decision,_target,fence)=>{
+      fence();
+      appliedKey=key;
+      assert.deepEqual(decision,replacement);
+      assert.throws(()=>superagents.assertAttempt(event,saved.attempt,first,'answer',expired),
+        new RegExp('being handled by '+(answerer?.name??'owner'),'i'));
+    },()=>expired);
+    assert.equal(result.status,'handled');
+    assert.notEqual(appliedKey,'superagent-event-'+event);
+    const audit=superagents.log().find(row=>row.event===event&&row.result==='abandoned');
+    assert.deepEqual([audit?.superagent,audit?.decision,audit?.reason],['first',old.decision,old.reason]);
+  }
+});
+
+test('a saved 1.4.0 needs-owner subscription receives the same escalation as an explicit subscription',async t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot());
+  queue.register({name:'legacy',project:'sample',events:['needs-owner'],
+    wake:{method:'command',cwd:state,command:{executable:process.execPath,args:[]}}});
+  queue.register({name:'outside',project:'other',events:['needs-owner']});
+  queue.register({name:'explicit',events:['escalation']});
+  const db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+  try {
+    db.prepare(`UPDATE watch_registrations SET document=json_set(document,'$.events',json('["needs-owner"]')) WHERE name='legacy'`).run();
+  }finally{db.close();}
+  install(queue,'lookout');
+  const upgraded=new WatchQueue(state);
+  try{
+    const event=hold(queue);
+    const request=upgraded.claim('legacy',start,5000);
+    assert.ok(request);
+    assert.equal(request.event.id,event);
+    upgraded.settle(request,{},start);
+    queue.tickSuperagent(start+limits.pickupMs);
+    const escalation=await queue.wait('explicit',{timeoutMs:0});
+    assert.equal(escalation?.relatedEvent,event);
+    assert.equal(upgraded.claim('legacy',start+limits.pickupMs,5000)?.event.id,escalation?.id);
+    assert.equal(await queue.wait('outside',{timeoutMs:0}),undefined);
+    assert.equal(queue.superagents.snapshot(start+limits.pickupMs).events.find(row=>row.event.id===event)?.status,'unhandled');
+  }finally{upgraded.close();}
+});
+
+test('a 1.4.0 wait registration keeps receiving events without credentials after adoption',t=>{
+  const {state,queue}=fixture(t),name='legacy',now=Date.now();
+  queue.register({name,project:'sample',events:['needs-owner']});
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(name),...limits},now,true);
+  const event=hold(queue,now);
+  const run=cliDouble(state,{},'');
+  const wait=run(['watch','wait','--name',name,'--timeout','0','--no-detector-check']);
+  assert.equal(wait.status,0,wait.stderr);
+  assert.equal(JSON.parse(wait.stdout).id,event);
+});
+
+test('an adopted 1.4.0 watcher can acknowledge holds and read progress without credentials',t=>{
+  const {state,queue}=fixture(t),name='legacy',now=Date.now();
+  const events=['needs-owner','progress'] as const;
+  queue.register({name,project:'sample',events:[...events]});
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(name),...limits},now,true);
+  queue.installSuperagent({name:'new',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('new'),...limits,events:[...events]},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:['t1'],uncertain:[],candidates:['sample','other'].map(project=>({
+    key:`progress:${project}`,stable:true,event:{kind:'progress' as const,project,goal:'t1',ticket:null,reason:'Review progress'},
+  }))});
+  const event=hold(queue,now);
+  const run=cliDouble(state,{},''),ack=['watch','ack',event,'--name'],progress=['watch','list','--progress','--name'];
+  const acknowledged=run([...ack,name]);
+  assert.equal(acknowledged.status,0,acknowledged.stderr);
+  const read=run([...progress,name]);
+  assert.equal(read.status,0,read.stderr);
+  assert.equal(JSON.parse(read.stdout).project,'sample');
+  assert.equal(run([...progress,name]).stdout,'');
+  const wait=run(['watch','wait','--name',name,'--timeout','0','--no-detector-check']);
+  assert.equal(wait.status,0,wait.stderr);
+  assert.equal(wait.stdout,'');
+  for(const args of [ack,progress])assert.match(run([...args,'new']).stderr,/credential/);
+});
+
+test('removing an adopted identity preserves the original 1.4.0 registration and delivery position',async t=>{
+  const {state,queue}=fixture(t),name='legacy',now=Date.now();
+  queue.register({name,project:'sample',goal:'t1',events:['needs-owner']});
+  const first=hold(queue,now,'acknowledged');
+  assert.equal((await queue.wait(name,{timeoutMs:0}))?.id,first);
+  assert.equal(queue.acknowledge(name,first),true);
+  queue.superagents.addSchedule({registration:name,name:'Existing reminder',cron:'0 9 * * *'},now);
+  const file=join(state,'watcher','queue.sqlite'),db=new DatabaseSync(file,{readOnly:true});
+  try{
+    const registration=()=>db.prepare('SELECT * FROM watch_registrations WHERE name=?').get(name);
+    const acknowledgements=()=>db.prepare('SELECT seq FROM watch_acknowledged WHERE name=?').all(name);
+    const before=registration(),delivered=acknowledgements(),scoped=queue.list(),schedules=queue.superagents.schedules(name);
+    queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(name),...limits},now+1,true);
+    queue.superagents.pause(name,true,now+2);
+    const run=cliDouble(state,{},'');
+    const removed=run(['superagent','remove',name]);
+    assert.equal(removed.status,0,removed.stderr);
+    assert.equal(queue.superagents.isSuperagent(name),false);
+    assert.deepEqual(registration(),before);
+    assert.deepEqual(acknowledgements(),delivered);
+    assert.deepEqual(queue.list(),scoped);
+    assert.deepEqual(queue.superagents.schedules(name),schedules);
+    assert.match(removed.stdout,/Removed the superagent identity for legacy\./);
+    assert.equal(queue.superagents.paused(name),false);
+    const next=hold(queue,now+3,'remaining');
+    assert.equal((await queue.wait(name,{timeoutMs:0}))?.id,next);
+  }finally{db.close();}
+});
+
+test('two wait registrations wake for the same hold and one answer reaches the workflow',async t=>{
+  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {queue,state}=fixture(t),second=new WatchQueue(state);
+  try{
+    install(queue,'first');install(queue,'second');
+    const event=hold(queue),applied:string[]=[];
+    const decision={action:'answer' as const,decision:'Use JSON.',reason:'The API reads JSON.'};
+    const watchers=[[queue,'first'],[second,'second']] as const;
+    const outcome=await Promise.allSettled(watchers.map(async([active,name])=>{
+      const actor={name,run:randomUUID()};
+      const wake=await active.wait(name,{timeoutMs:0});
+      assert.equal(wake?.id,event);
+      active.superagents.claim(event,actor,start);
+      await runSuperagentDecision(active.superagents,event,actor,decision,async key=>{
+        await Promise.resolve();
+        applied.push(key);
+      },()=>start);
+    }));
+    assert.equal(outcome.filter(item=>item.status==='fulfilled').length,1);
+    assert.match(String(outcome.find(item=>item.status==='rejected')?.reason),/being handled by|already handled/);
+    assert.equal(applied.length,1);
+    assert.ok(applied[0]?.startsWith('superagent-event-'+event));
+  }finally{second.close();}
+});
+
+test('a failed attempt releases its lease and a retry uses the same durable decision and key',async t=>{
+  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {queue,superagents}=fixture(t);
+  const identity=install(queue,'lookout'),event=hold(queue),actor={name:identity.name,run:randomUUID()};
+  const decision={action:'answer' as const,answer:'json',decision:'Use JSON. Preserve line breaks.',reason:'The API reads JSON.'};
+  const applied=new Set<string>();
+  const apply=async (key:string)=>{applied.add(key);throw Error('Connection lost after the server accepted the answer.');};
+  superagents.claim(event,actor,start);
+  await assert.rejects(runSuperagentDecision(superagents,event,actor,decision,apply,()=>start),/Connection lost/);
+  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  assert.deepEqual(buildSuperagentBrief(superagents,event,actor,fixtureStates(start).idle!,[],start).pendingDecision,decision);
+  const retry={...actor,run:randomUUID()};
+  superagents.claim(event,retry,start+1);
+  await assert.rejects(runSuperagentDecision(superagents,event,retry,{...decision,answer:'xml'},async()=>{},()=>start+1),/original decision/i);
+  await runSuperagentDecision(superagents,event,retry,decision,async key=>{applied.add(key);},()=>start+2);
+  await runSuperagentDecision(superagents,event,retry,decision,async key=>{applied.add(key);},()=>start+3);
+  assert.equal(applied.size,1);
+  const answers=superagents.log().filter(row=>row.action==='answer'&&row.result==='handled');
+  assert.deepEqual(answers.map(row=>[row.event,row.decision,row.reason]),[[event,decision.decision,decision.reason]]);
+});
+
+test('the supervised tick durably escalates missed pick-up and abandoned handling once and preserves healthy claims',async t=>{
+  const {queue,superagents}=fixture(t);
+  install(queue,'helper');install(queue,'lookout');
+  queue.register({name:'owner-watch',events:['escalation']});
+  const actor={name:'lookout',run:randomUUID()},event=hold(queue);
+  const escalation=()=>queue.wait('owner-watch',{timeoutMs:0});
+  const tick=(time:number)=>queue.tickSuperagent(time);
+  superagents.claim(event,actor,start+9_000);
+  for(let offset=13_000;offset<=69_000;offset+=4_000){
+    superagents.heartbeat(actor,start+offset);
+    tick(start+offset);
+  }
+  assert.equal(await escalation(),undefined);
+  assert.equal(superagents.get('lookout',start+69_000).listening,true);
+  tick(start+74_001);
+  tick(start+129_000);
+  tick(start+130_000);
+  const abandoned=await escalation();
+  assert.equal(abandoned?.relatedEvent,event);
+  assert.equal(abandoned.superagent,'lookout');
+  assert.equal(await escalation(),undefined);
+  assert.equal(superagents.snapshot(start+130_000).events.find(item=>item.event.id===event)?.status,'unhandled');
+  assert.equal(superagents.get('lookout',start+130_000).listening,false);
+  const next=hold(queue,start+131_000,'second','t2');
+  tick(start+141_000);
+  assert.equal((await escalation())?.relatedEvent,next);
+});
+
+test('cron and once schedules persist, pause, and target only their registration',async t=>{
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout'); install(queue,'other');
+  superagents.addSchedule({name:'health',registration:'lookout',cron:'*/5 * * * *',note:'Review health.'},start);
+  superagents.addSchedule({name:'once',registration:'lookout',at:new Date(start+60_000).toISOString()},start);
+  superagents.pauseSchedule('once',true);
+  queue.tickSuperagent(start+300_000);
+  assert.equal(await queue.wait('other',{timeoutMs:0}),undefined);
+  const scheduled=await queue.wait('lookout',{timeoutMs:0});
+  assert.deepEqual([scheduled?.kind,scheduled?.schedule,scheduled?.note],['scheduled','health','Review health.']);
+  queue.tickSuperagent(start+300_000);
+  assert.equal(await queue.wait('lookout',{timeoutMs:0}),undefined);
+  superagents.pauseSchedule('once',false);
+  queue.tickSuperagent(start+301_000);
+  assert.equal((await queue.wait('lookout',{timeoutMs:0}))?.schedule,'once');
+  assert.deepEqual(superagents.schedules().map(item=>[item.name,item.nextRun,item.lastRun]),[
+    ['health',new Date(start+600_000).toISOString(),new Date(start+300_000).toISOString()],
+    ['once',null,new Date(start+301_000).toISOString()],
+  ]);
+  assert.throws(()=>superagents.addSchedule({name:'invalid',registration:'lookout',cron:'echo broken'},start),/cron/i);
+});
+
+test('the brief is scoped to the event, includes the named hold and presents newest personal notes first',async t=>{
+  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout',{project:'sample'}); install(queue,'other');
+  const event=hold(queue),actor={name:'lookout',run:randomUUID()};
+  superagents.note('lookout','First note.',start);
+  superagents.note('lookout','Latest note.',start+1);
+  superagents.note('other','Private to the other superagent.',start+1);
+  const view=structuredClone(fixtureStates(start)['phone-hold-after-replan']!);
+  const goal=view.needsYou[0]!;
+  goal.project='sample';
+  goal.outcomes[0]!.hold='H2';
+  const brief=buildSuperagentBrief(superagents,event,actor,view,['CONTEXT.md'],start+1);
+  assert.equal(brief.ticket?.key,'capture');
+  assert.deepEqual(brief.notes.map(note=>note.text),['Latest note.','First note.']);
+  assert.ok(brief.commands.some(command=>command.includes('superagent recheck')));
+  assert.ok(!JSON.stringify(brief).includes('Private to the other superagent'));
+  const foreign=hold(queue,start+2,'foreign','t2','different');
+  assert.throws(()=>buildSuperagentBrief(superagents,foreign,actor,view,[],start+2),/scope/i);
+});
+
+test('bounded notes and audit retain complete decisions on the answered ticket',async t=>{
+  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {queue,superagents,state}=fixture(t);
+  install(queue,'lookout');
+  const event=hold(queue),actor={name:'lookout',run:randomUUID()};
+  superagents.claim(event,actor,start);
+  await runSuperagentDecision(superagents,event,actor,{action:'answer',decision:'Use JSON.\nKeep line breaks.',reason:'The API reads JSON.'},async()=>{},()=>start);
+  for(let n=0;n<270;n++)superagents.note(actor.name,`Note ${n}`,start+n+1);
+  const reader=new WatchQueue(state);
+  try{
+    assert.equal(reader.superagents.log().length,256);
+    assert.equal(reader.superagents.log().at(0)?.decision,'Note 269');
+    assert.equal(reader.superagents.notes(actor.name).length,32);
+    assert.equal(reader.superagents.notes(actor.name).at(-1)?.text,'Note 238');
+    assert.equal(reader.superagents.snapshot(start+271,['t1']).answers?.[0]?.decision,'Use JSON.\nKeep line breaks.');
+    queue.removeSuperagent(actor.name);
+    install(queue,actor.name,{project:'another-project'});
+    assert.deepEqual(reader.superagents.log(actor.name),[]);
+    assert.deepEqual(reader.superagents.notes(actor.name),[]);
+  }finally{reader.close();}
+});

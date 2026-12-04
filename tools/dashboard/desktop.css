@@ -45,8 +45,9 @@ a { color: var(--lilac); }
 .top-inner { height: var(--chrome); max-width: none; padding: 0 24px; flex-wrap: nowrap; }
 .brand { font-size: 15px; }
 .brand img { width: 30px; height: 30px; }
-.top-nav, #tabs-wrap, #home, #projects-page { display: none; }
-.top-tools { gap: 20px; }
+#nav-page, #tabs-wrap, #home, #projects-page { display: none; }
+.top-nav { margin-left: auto; }
+.top-tools { margin-left: 0; gap: 20px; }
 .top-tools summary, .updated { font-size: 12px; }
 main { max-width: none; padding: 0; }
 #signedout { max-width: 700px; margin: 28px auto; }
@@ -204,6 +205,7 @@ html.graph-full .desk-graph-section > header { display: none; }
 #sheet[data-desktop=true] .sheet-title { font-size: 13px; color: var(--soft); }
 #sheet[data-desktop=true] .sheet-body { padding: 0; }
 .desk-detail-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 24px 15px; }
+.desk-detail-heading > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .desk-detail-heading h2 { margin: 6px 0 6px; font-size: 24px; line-height: 1.2; letter-spacing: -.025em; }
 .desk-detail-meta { display: flex; gap: 9px; align-items: center; color: var(--muted); }
 .desk-current { margin: 0; color: var(--soft); max-width: 68ch; }

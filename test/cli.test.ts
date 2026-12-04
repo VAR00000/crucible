@@ -41,13 +41,45 @@ const operands: Record<string, string[]> = {
   cancel: ['--intake', 'goal', 'outcome'],
   amend: ['--intake', 'goal', '1', 'request', 'message.txt', 'outcome'],
   recheck: ['--intake', 'goal', 'outcome'],
+  'notify escalate': ['event-1'],
   watch: ['job'],
   'watch register': ['--name', 'fixture'],
   'watch unregister': ['--name', 'fixture'],
   'watch wait': ['--name', 'fixture'],
   'watch ack': ['--name', 'fixture', 'event'],
+  'lease release': ['00000000-0000-4000-8000-000000000001'],
+  'superagent install': ['fixture','--tool','codex','--daily-check'],
+  'superagent refresh-skill': ['--tool','codex'],
+  'superagent remove': ['fixture'],
+  'superagent permissions': ['fixture'],
+  'superagent heartbeat': ['--as','fixture'],
+  'superagent claim': ['event','--as','fixture'],
+  'superagent release': ['event'],
+  'superagent complete': ['event','--as','fixture','--reason','checked'],
+  'superagent brief': ['event'],
+  'superagent note': ['note','--as','fixture'],
+  'superagent answer': ['event','decision.json'],
+  'superagent recheck': ['event','--reason','checked'],
+  'superagent limits': ['fixture','--runs-per-day','4'],
+  'superagent reset-session': ['fixture'],
+  'schedule add': ['fixture','--name','watcher','--cron','0 9 * * *'],
+  'schedule remove': ['fixture'],
   update: ['v1.2.1'],
 };
+
+test('lease commands refuse by default with a one-line opt-in message', () => {
+  const env = {...process.env};
+  delete env.CRUCIBLE_MACHINE_LEASES;
+  for (const args of [['list', '--json'], ['acquire', '--kind', 'build'], ['release', operands['lease release']![0]!],
+    ['run', '--kind', 'build', '--', process.execPath, '--version']]) {
+    const result = childProcess.spawnSync(process.execPath, ['--no-warnings', fileURLToPath(cli), 'lease', ...args],
+      {env, encoding:'utf8', windowsHide:true, timeout:10_000});
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^[^\r\n]*CRUCIBLE_MACHINE_LEASES=1[^\r\n]*\r?\n$/);
+  }
+});
 
 test('dashboard --ensure --json rejects listeners without a matching process record', async t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'crucible-dashboard-ensure-'));
@@ -105,7 +137,7 @@ test('CLI preflights help and malformed arguments for every command in its usage
   process.chdir(root);
   process.env = {...current.env, LOCALAPPDATA: root, CRUCIBLE_STATE: state, CRUCIBLE_INSTALL_STATE: state,
     CRUCIBLE_INSTALL_ROOT: join(root, 'checkout'), CRUCIBLE_INSTALL_PREFIX: join(root, 'bin'),
-    CRUCIBLE_INSTALL_CONFIG: join(root, 'config.json'), HERDR_TEMPORAL_ADDRESS: '127.0.0.1:1'};
+    CRUCIBLE_INSTALL_CONFIG: join(root, 'config.json'), HERDR_TEMPORAL_ADDRESS: '127.0.0.1:1', CRUCIBLE_MACHINE_LEASES: '1'};
 
   const exited = new Error('CLI exited');
   let stdout = '', stderr = '', code: number | undefined, invocation = 0;
@@ -159,6 +191,8 @@ test('CLI preflights help and malformed arguments for every command in its usage
 
   const rootUsage = 'Usage: crucible [command]';
   const usage = await run(['--help'], 'help', rootUsage);
+  for (const command of ['install','refresh-skill','list','remove','permissions','log','brief','note','heartbeat','claim'])
+    assert.match(usage, new RegExp(`^crucible superagent ${command}\\b`, 'm'));
   const commands = [...new Set(usage.split('\n').filter(line => line.startsWith('crucible '))
     .flatMap(line => [...line.matchAll(/\bcrucible ([\w-]+)(?: ([a-z][a-z|-]*)(?= |$))?/g)])
     .flatMap(([, command, action]) => action ? action.split('|').map(word => command + ' ' + word) : [command!])
@@ -195,6 +229,9 @@ test('CLI preflights help and malformed arguments for every command in its usage
     await run(['status', 'outcome'], 'error', 'Usage: crucible status');
     await run(['watch', 'register', '--name'], 'error', 'Usage: crucible watch register');
     await run(['watch', 'register', '--name', 'fixture', '--', '--help'], 'error', 'Usage: crucible watch register');
+    await run(['lease', 'release', 'invalid'], 'error', 'Usage: crucible lease release');
+    await run(['lease', 'acquire', '--kind', 'invalid'], 'error', 'Usage: crucible lease acquire');
+    await run(['lease', 'run', '--kind', 'build', '--max-wait', 'forever', '--', 'fixture'], 'error', 'Usage: crucible lease run');
     await run(['intake', 'project.json'], 'error', 'Usage: crucible intake');
     await run(['--state'], 'error', rootUsage);
     await run(['--unknown-option'], 'error', rootUsage);

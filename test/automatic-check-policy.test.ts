@@ -11,10 +11,17 @@ import type {Project} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {prepareProject,delegateNativeIntake} from '../src/startup.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
-import {captureGoalManifest} from '../experiments/temporal/goal-preparation.ts';
-import {assignmentFingerprint} from '../experiments/temporal/assignment-client.ts';
+import {captureGoalManifest} from '../src/temporal/goal-preparation.ts';
+import {assignmentFingerprint} from '../src/temporal/assignment-client.ts';
 
 const execute=promisify(execFile);
+
+test('a worker exposes no activity for replacing recorded checks from project configuration during Re-check',async()=>{
+  const module='../src/temporal/activities.mjs';
+  const activities=await import(module);
+  assert.equal(Object.hasOwn(activities,'reloadProjectChecks'),false);
+});
+
 async function fixture(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'hf-inferred-checks-')),repo=join(root,'repo');mkdirSync(repo);
   const git=new GitDelivery();await git.command(repo,'init','-b','main');

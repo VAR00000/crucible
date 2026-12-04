@@ -14,6 +14,7 @@ import {readCodebaseMemoryUsage} from '../src/codebase-memory-usage.ts';
 const directory=mkdtempSync(join(tmpdir(),'hf-hook-cli-')),snapshot=captureInstructions(directory),policy=join(directory,'policy.json');
 const invocation:MvpHookPolicy={version:1,invocation:'cli-test',mode:'review',cwd:directory,snapshot,allowedPaths:null};
 writeFileSync(policy,JSON.stringify(invocation));
+writeFileSync(join(directory,'README.md'),'fixture');
 const cli=fileURLToPath(new URL('../src/mvp-hook-cli.ts',import.meta.url));
 const call=(provider:string,input:unknown)=>spawnSync(process.execPath,[cli,provider,policy],{
  input:JSON.stringify(input),encoding:'utf8',timeout:15000});
@@ -27,6 +28,7 @@ test('Codex entrypoint emits a native pre-tool denial for a forbidden patch',()=
 
 test('usage receipt counts admitted graph calls and shell reads across native hook payloads',()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-usage-')),hookPolicy=join(root,'policy.json'),project=codebaseMemoryProjectId(root);
+ mkdirSync(join(root,'src'));writeFileSync(join(root,'src','example.ts'),'fixture');
  writeFileSync(hookPolicy,JSON.stringify({...invocation,cwd:root,codebaseMemory:{server:CODEBASE_MEMORY_SERVER,project,workspace:root,
   executable:join(root,'cbm.exe'),cache:join(root,'cache'),runtime:join(root,'runtime'),providerArgs:['--bound']}}));
  const send=(provider:string,payload:unknown)=>{

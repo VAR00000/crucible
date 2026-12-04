@@ -7,11 +7,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 // @ts-expect-error The slot store is plain JavaScript.
-import { admitDispatch, releaseDispatch } from '../experiments/temporal/dispatch-slots.mjs';
+import { admitDispatch, releaseDispatch } from '../src/temporal/dispatch-slots.mjs';
 import { GB } from '../src/parallelism.ts';
 import { RepositoryOwnership } from '../src/repository-ownership.ts';
 import { rememberState, repositoryState } from '../src/startup.ts';
 import { FactoryStore } from '../src/store.ts';
+import { MachineLeases } from '../src/machine-leases.ts';
 
 // Agent and local-job caps hold at the moment an invocation starts, counting what really runs.
 test('dispatch admits agents per ticket and local jobs up to their caps, and a release admits the next', async () => {
@@ -57,4 +58,32 @@ test('dispatch upgrades a slot-only database without inventing an ownership reco
   }), { admitted: true });
   assert.equal(database.prepare('SELECT document FROM ownership').get(), undefined);
   assert.equal(database.prepare('SELECT at FROM dispatch_slots').get()?.at, 1);
+});
+
+test('dispatch in separate repositories sees the same exclusive lease and ordinary local load', async t => {
+  const previous=process.env;
+  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1'};
+  t.after(()=>{process.env=previous;});
+  const repos = ['first','second'].map(name=>{
+    const repo=mkdtempSync(join(tmpdir(),`hf-dispatch-${name}-`));
+    execFileSync('git',['init','-b','main',repo],{stdio:'ignore',windowsHide:true});
+    return repo;
+  });
+  const sample={cores:4,totalMemory:16*GB,freeMemory:10*GB,cpu:0.2,at:Date.now()};
+  const tryStart=(repo:string,kind:'agent'|'local')=>admitDispatch({repo,kind,owner:kind+'/work',ticket:'work',sample,parallelism:{maxLocalJobs:1}});
+  const table=new MachineLeases();
+  const suite=await table.acquire({kind:'suite',exclusive:true,waitMs:0});
+  try{
+    for(const repo of repos)for(const kind of ['agent','local'] as const){
+      const decision=await tryStart(repo,kind);
+      assert.equal(decision.admitted,false);
+      assert.match(decision.reason,/exclusive machine lease/);
+    }
+  }finally{table.release(suite.id,suite);}
+  const build=await table.acquire({kind:'build',waitMs:0});
+  try{
+    for(const repo of repos)assert.equal((await tryStart(repo,'local')).admitted,false);
+    assert.equal((await tryStart(repos[0]!,'agent')).admitted,true);
+  }finally{table.release(build.id,build);}
+  assert.equal((await tryStart(repos[1]!,'local')).admitted,true);
 });

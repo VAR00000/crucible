@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,readFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
@@ -11,6 +11,8 @@ import {backendIntakeCommand} from '../src/backend-command.ts';
 import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
 import {validateIntakeReply} from '../src/planning.ts';
 import {FactoryStore} from '../src/store.ts';
+import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
+import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
 
 const user=(content:string)=>({role:'user' as const,content}),assistant=(content:string)=>({role:'assistant' as const,content});
 
@@ -44,8 +46,56 @@ test('the route suggestion is due once, on the first message of an undelegated r
   assert.match(auto.line,/without asking/);
 });
 
+test('intake and coordination guard admit supplied sources without granting adjacent state',()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-intake-guard-'));
+  const repo=join(root,'repo'),issueDirectory=join(root,'issue'),coordinationDirectory=join(root,'coordination');
+  const rulesDirectory=join(root,'rules'),checkout=join(root,'assignment');
+  for(const path of [repo,issueDirectory,coordinationDirectory,rulesDirectory,checkout])mkdirSync(path);
+  const source=join(issueDirectory,'issue.json'),projectFile=join(repo,'project.txt'),rules=join(rulesDirectory,'house.md');
+  const evidence=join(coordinationDirectory,'stdout.log'),assignmentFile=join(checkout,'source.txt');
+  const privateFile=join(root,'private.txt'),neighbor=join(issueDirectory,'unrelated.log'),otherRule=join(rulesDirectory,'unrelated.md');
+  for(const path of [source,projectFile,rules,evidence,assignmentFile,privateFile,neighbor,otherRule])writeFileSync(path,'fixture');
+  const instructions=captureInstructions(root),instruction=join(instructions.directory,'roles','orchestrator.md');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo,target:'main',checks:[],architecture:{rules}};
+    store.registerProject(project);
+    const job=store.accept({project:project.id,outcome:'Update export',acceptance:['Read contract'],dependencies:[]});
+    const assigned={...job,instructions,workspace:{path:checkout,branch:'factory/fixture',base:'base'}};
+    const intake={...store.createIntake(project.id,'Inspect export'),instructions,sources:[{message:0,url:'https://example.com/issues/1',
+      invocation:'issue',status:'read' as const,observedAt:'fixture',directory:issueDirectory,file:source}]};
+    const coordination={job:job.id,reason:'Read the check output',evidence:['output'],invocation:'author',directory:coordinationDirectory};
+    for(const cli of ['copilot','codex','claude'] as const){
+      const binding={cli,model:cli==='claude'?'claude-haiku-5-5':'gpt-6-luna',reasoning:'low'} as const;
+      const commands={[cli]:{executable:process.execPath,args:[]}};
+      const command=backendIntakeCommand({version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},commands);
+      for(const active of [false,true]){
+        const id=`${cli}-${active}`;
+        const invocation={id,cwd:repo,directory:join(root,id),...command(active?{...intake,coordination}:intake,project,active?assigned:undefined)};
+        const guard=prepareMvpHooks(invocation);
+        assert.ok(guard,cli+' needs its intake hook');
+        const policy=readMvpHookPolicy(guard.policy);
+        const call=(tool:string,args:object)=>evaluateMvpHook(policy,cli,cli==='copilot'?{toolName:tool,toolArgs:args,cwd:repo}
+          :{hook_event_name:'PreToolUse',tool_name:tool,tool_input:args,cwd:repo});
+        const read=(file:string)=>call(cli==='copilot'?'view':'Read',{file_path:file}).allowed;
+        assert.equal(policy.mode,'answer');
+        assert.equal(read(projectFile),true);
+        assert.equal(read(source),true);
+        assert.equal(read(instruction),true);
+        assert.equal(read(evidence),active);
+        assert.equal(read(assignmentFile),active);
+        assert.equal(read(rules),!active);
+        for(const file of [privateFile,neighbor,otherRule])assert.equal(read(file),false,file);
+        assert.equal(call(cli==='copilot'?'powershell':'Bash',{command:'git add project.txt'}).allowed,false);
+        assert.equal(call('Write',{file_path:projectFile,content:'changed'}).allowed,false);
+      }
+    }
+  }finally{store.close();}
+});
+
 test('the shared intake guidance carries the route table once and reaches the native and file-based Orchestrator',async()=>{
-  const guidance=readFileSync(resolve('roles/engineering-intake.md'),'utf8');
+  const guidance=readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8');
+  assert.match(guidance,/latest message with `superagentDecision`.*`start:false`/);
   assert.match(guidance,/Suggested route: <route> - <reason in a few words>\. Reply proceed, skip, or name another route\./);
   for(const route of ['diagnosing-bugs','grill-with-docs','to-spec','to-tickets','prototype','codebase-design','improve-codebase-architecture','writing-for-agents','architecture','grilling','research'])
     assert.match(guidance,new RegExp(`\\| [^\\n]*${route}`),route);
@@ -55,7 +105,7 @@ test('the shared intake guidance carries the route table once and reaches the na
   assert.match(guidance,/A first message that only asks a question, or a trivial fix whose exact change it states .* gets neither a suggestion nor a scope line/);
   assert.match(guidance,/never blocks local work/);
   for(const role of ['orchestrator','native-orchestrator'])
-    assert.doesNotMatch(readFileSync(resolve(`roles/${role}.md`),'utf8'),/grill-with-docs/,`${role} defers to the shared intake guidance instead of repeating it`);
+    assert.doesNotMatch(readFileSync(resolve(`prompts/roles/${role}.md`),'utf8'),/grill-with-docs/,`${role} defers to the shared intake guidance instead of repeating it`);
 
   const root=mkdtempSync(join(tmpdir(),'hf-intake-workflow-')),repo=join(root,'repo');mkdirSync(repo);
   execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'ignore',windowsHide:true});
@@ -78,12 +128,12 @@ test('the shared intake guidance carries the route table once and reaches the na
     assert.match(prompt,/"ticket":\{"title"/);
     const skipped=copilotIntakeCommand({...intake,instructions:snapshot},{...project,intake:{workflow:'skip' as const}}).stdin!;
     assert.match(skipped,/intakeWorkflow: skip; no route suggestion/);
-    assert.match(readFileSync(resolve('roles/engineering-intake.md'),'utf8'),/Under `skip`, make neither a suggestion nor a scope line/);
+    assert.match(readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8'),/Under `skip`, make neither a suggestion nor a scope line/);
   }finally{store.close();}
 });
 
 test('intake designs state before tickets and binds architecture reconciliation to acceptance',()=>{
-  const guidance=readFileSync(resolve('roles/engineering-intake.md'),'utf8');
+  const guidance=readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8');
   assert.match(guidance,/state model before writing tickets, even when intake skips a route/);
   assert.match(guidance,/For every behaviour-changing ticket, include reconciling `ARCHITECTURE\.md` and the affected ADR in acceptance/);
   assert.match(guidance,/complete text, unchanged, in `documents:[^\n]+commits these files verbatim as the first commit/);

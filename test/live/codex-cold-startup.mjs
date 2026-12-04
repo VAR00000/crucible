@@ -47,7 +47,7 @@ await git('init','-b','main');await git('config','user.name','Factory Zero Turn'
 writeFileSync(join(repo,'package.json'),JSON.stringify({name:'cold-startup-fixture',private:true,scripts:{test:'node --test'}}));
 await git('add','.');await git('commit','-m','cold startup fixture');
 const baseline=await git('rev-parse','HEAD');
-const sourcePaths=['src','roles'].flatMap(directory=>readdirSync(directory,{recursive:true,withFileTypes:true})
+const sourcePaths=['src','prompts/roles'].flatMap(directory=>readdirSync(directory,{recursive:true,withFileTypes:true})
  .filter(entry=>entry.isFile()).map(entry=>join(entry.parentPath,entry.name)));
 sourcePaths.push('test/live/codex-cold-startup.mjs','test/live/codex-public-policy.ts','test/live/codex-public-policy.cs','test/live/codex-test-policy.ts');
 const sources=sourcePaths.sort().map(path=>({path:resolve(path),sha256:hash(resolve(path))}));

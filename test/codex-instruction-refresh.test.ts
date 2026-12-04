@@ -17,7 +17,7 @@ for(const mode of ['idle','loaded','unchanged','root-active','child-active','hum
 test(`Codex idle guidance supply preserves execution and uncertainty: ${mode}`,async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-refresh-')),install=join(root,'install'),state=join(root,'state');
  mkdirSync(install);mkdirSync(state);execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
- for(const folder of ['src','roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+ for(const folder of ['src','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
  const {captureInstructions}=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
  const {codexInstructionRefresh}=await import(pathToFileURL(join(install,'src/codex-instruction-refresh.ts')).href);
  const old=captureInstructions(state),store=new FactoryStore(join(state,'factory.sqlite'));let factory:ReturnType<typeof openNativeFactory>|undefined;
@@ -50,7 +50,7 @@ test(`Codex idle guidance supply preserves execution and uncertainty: ${mode}`,a
    assert.equal(reply.resultType,'success');
   }
   const humanBefore=store.intake(intake.id);
-  const role=join(install,'roles/native-orchestrator.md');
+  const role=join(install,'prompts/roles/native-orchestrator.md');
   if(mode!=='unchanged')writeFileSync(role,readFileSync(role,'utf8')+'\nUpdated isolated guidance.\n');
   if(mode==='tampered')writeFileSync(join(old.directory,'roles/native-orchestrator.md'),'Tampered captured instructions.');
   let eligible=true,appends=0,skillRoot='';const methods:string[]=[];

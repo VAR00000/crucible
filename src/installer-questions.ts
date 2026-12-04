@@ -262,7 +262,8 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
         return tracker.repo;
       }); break;
       case 'Q13': result.Q13 = await pick(q, q.default, value => value === null || value === 'skip' ? null : path(value)); break;
-      case 'Q14': result.Q14 = await pick(q, q.default, flag); break;
+      case 'Q14': result.Q14 = await pick(q, q.default, flag, supplied.Q14,
+        q.ask.replace('{tool}', result.Q4?.cli ?? 'the selected agent tool')); break;
       case 'Q15': result.Q15 = await pick(q, saved ?? q.default, flag); break;
     }
   }

@@ -18,7 +18,7 @@ import {receiptFixture} from './codex-receipt-fixture.ts';
 test('the native continuation fixture tool can only read its worktree README',async()=>{
  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'hf-codex-source-read-'))),source=join(root,'README.md');
  writeFileSync(source,'baseline\n');
- const child=spawn(process.execPath,[resolve('experiments/temporal/test/codex-source-tool.mjs'),root],{cwd:root,windowsHide:true,stdio:'pipe'}),protocol=client(child);
+ const child=spawn(process.execPath,[resolve('test/temporal/codex-source-tool.mjs'),root],{cwd:root,windowsHide:true,stdio:'pipe'}),protocol=client(child);
  try{
   await protocol.request('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'source-read-test',version:'1'}});
   protocol.notify('notifications/initialized');

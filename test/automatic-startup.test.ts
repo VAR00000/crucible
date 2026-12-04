@@ -20,7 +20,7 @@ const appData=mkdtempSync(join(tmpdir(),'hf-startup-appdata-'));
 mkdirSync(join(appData,'crucible'));
 writeFileSync(join(appData,'crucible','config.json'),JSON.stringify({version:1,default:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}}));
 const preload=join(appData,'console-worker.mjs');
-const consoleTurn=new URL('../experiments/temporal/console-turn.mjs',import.meta.url).href;
+const consoleTurn=new URL('../src/temporal/console-turn.mjs',import.meta.url).href;
 const noWorker='data:text/javascript,'+encodeURIComponent("export function ensureTemporalWorker() { throw Error('Startup discovery fixture has no Worker'); }");
 // Test project discovery and the retained input without dispatching a planning turn.
 writeFileSync(preload,`import {registerHooks} from 'node:module';

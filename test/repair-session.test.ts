@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {renewedInvocationId} from '../experiments/temporal/session-identity.ts';
+import {renewedInvocationId} from '../src/temporal/session-identity.ts';
 
 // A repair round starts a fresh worker session: Claude and native Copilot sessions are named by a UUID,
 // so a renewed Claude Developer or Verifier must get one too (a suffixed id is refused at launch).

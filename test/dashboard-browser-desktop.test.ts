@@ -4,8 +4,69 @@ import {test} from 'node:test';
 import {mkdtempSync} from 'node:fs';
 import {join} from 'node:path';
 import {dashboardView,goalView,type DashboardView} from '../src/dashboard-model.ts';
-import {deliveredDetailFacts} from './dashboard-fixtures.ts';
+import {deliveredDetailFacts,longRequestTitle} from './dashboard-fixtures.ts';
 import {base,browser,directory,fromMore,held,now,open,overflow,recorded,recordedAction,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+
+for(const width of [390,1440]) {
+  test(`machine leases share a readable row at ${width}px`,async t=>{
+    const unavailable=skip();
+    if(unavailable)return t.skip(unavailable);
+    const since=new Date(now-60_000).toISOString(),requestedAt=new Date(now-20_000).toISOString();
+    const snapshot:DashboardView={...states.idle!,machineLeases:{
+      held:[{kind:'suite',exclusive:true,pid:4100,requestedAt:since,acquiredAt:since}],
+      waiting:[{kind:'agent',exclusive:false,pid:8200,requestedAt,work:'agent',waitReason:'exclusive suite lease held'}],
+      expired:[{kind:'browser',exclusive:false,pid:6100,requestedAt:since,expiredAt:requestedAt,expiryReason:'heartbeat missed'}],
+    }};
+    const page=await open('idle',{snapshot,width,mobile:width===390});
+    try {
+      const row=page.getByRole('region',{name:'Machine leases'});
+      assert.match(await row.innerText(),/Held · suite \(exclusive\) · PID 4100/);
+      assert.match(await row.innerText(),/Waiting · agent · Crucible PID 8200 · exclusive suite lease held/);
+      assert.match(await row.innerText(),/Expired · browser · PID 6100 · heartbeat missed/);
+      assert.equal(await row.locator('time').nth(0).getAttribute('datetime'),since);
+      assert.equal(await row.locator('time').nth(1).getAttribute('datetime'),requestedAt);
+      assert.equal(await row.locator('time').nth(2).getAttribute('datetime'),requestedAt);
+      const bounds=await row.boundingBox();
+      assert.ok(bounds&&bounds.x>=0&&bounds.x+bounds.width<=width);
+      assert.ok(await overflow(page)<=1);
+    } finally {await page.close();}
+  });
+}
+
+for (const width of [390,1440]) {
+  test(`a 200-character planning title wraps in the request panel at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const desktop = width===1440;
+    const planning = states.busy!.running.find(request=>request.state==='planning')!;
+    const title = longRequestTitle;
+    const snapshot = dashboardView([{...planning,title}],{...states.idle!,health:{worker:'up',temporal:'up'}});
+    const page = await open('idle',{snapshot,width,mobile:!desktop});
+    try {
+      const row = page.getByRole('button',{name:new RegExp(title)});
+      const rowTitle = row.locator(desktop?'strong':'.row-title');
+      assert.equal(await (desktop?row:rowTitle).getAttribute('title'),title);
+      assert.ok(await rowTitle.evaluate(node=>getComputedStyle(node).whiteSpace==='nowrap'&&node.scrollWidth>node.clientWidth));
+      assert.equal(await overflow(page),0);
+      await row.click();
+      const body = page.locator('#sheet-body');
+      const heading = body.getByRole('heading',{name:title,exact:true});
+      await heading.waitFor();
+      assert.equal(await heading.innerText(),title);
+      const layout = await heading.evaluate(node=>({width:node.clientWidth,height:node.clientHeight,
+        scrollWidth:node.scrollWidth,lineHeight:parseFloat(getComputedStyle(node).lineHeight),overflowY:getComputedStyle(node).overflowY}));
+      assert.ok(layout.height>=2*layout.lineHeight-1,'heading wraps onto multiple lines: '+JSON.stringify(layout));
+      assert.equal(layout.overflowY,'visible','the heading does not clip the title');
+      assert.ok(layout.scrollWidth<=layout.width+1,'the title fits horizontally: '+JSON.stringify(layout));
+      assert.ok(await body.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+      assert.equal(await overflow(page),0);
+      assert.equal(await page.locator('#sheet-title').getAttribute('title'),title);
+      assert.ok(await page.getByRole('dialog',{name:title,exact:true}).isVisible());
+      const step = body.locator('[aria-label=Pipeline] [aria-current=step]');
+      assert.match(await step.locator(desktop?'.desk-step-line > strong':'.step-name').innerText(),/^Planning\b/);
+      assert.equal(await step.locator('.desk-step-current,.step-current').count(),0);
+    } finally {await page.close();}
+  });
+}
 
 for (const width of [1440,390]) {
   test(`What's new uses the shared release footer and sends the current activation at ${width}px`,async t=>{
@@ -239,7 +300,8 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       const current = pipeline.locator('[aria-current=step]');
       assert.equal(await current.count(),1);
       assert.equal(await current.getAttribute('data-marker'),'owner');
-      assert.equal(await current.locator('.desk-step-current').innerText(),'Waiting for you');
+      assert.equal(await current.locator('.desk-step-line > strong').innerText(),'Waiting for you');
+      assert.equal(await current.locator('.desk-step-current').count(),0);
       assert.equal(await detail.locator('.desk-detail-meta .desk-chip').innerText(),'Needs you');
       assert.equal(await pipeline.locator('[data-marker=unreached]').filter({hasText:'Merged'}).evaluate(node=>node.classList.contains('connected')),false);
       const connectors = await pipeline.locator('.desk-step:has(+ .connected)').evaluateAll(nodes=>[...new Set(nodes.map(node=>getComputedStyle(node,'::before').backgroundColor))]);

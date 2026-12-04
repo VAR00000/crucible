@@ -1,4 +1,4 @@
-import { Client, Connection, ServiceError, WorkflowNotFoundError, WorkflowUpdateStage,
+import { Client, Connection, ServiceError, WorkflowNotFoundError, WorkflowUpdateFailedError, WorkflowUpdateStage,
   type WorkflowClient, type WorkflowExecutionDescription } from '@temporalio/client';
 import type proto from '@temporalio/proto';
 import { dirname, join } from 'node:path';
@@ -19,6 +19,9 @@ import { readbackUnavailable, TemporalConnectionError, TemporalRpcError, tempora
 import { settleObservedTickets, settleTicket, ticketView } from './tickets.ts';
 import { blockedRoots } from './outcome-text.ts';
 import { workerLogger } from './worker-log.ts';
+import {SuperagentDecisionRefused} from './superagent-actions.ts';
+import type {Decision} from './superagent-queue.ts';
+import type {RecheckRequest,RecheckResult} from './owner-hold.ts';
 
 type AdmissionField = 'temporalAdmission' | 'temporalTurn';
 
@@ -144,7 +147,7 @@ interface EvidenceMatch {
 
 async function temporalEvidenceRuntime(){
   const root=new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url);
-  return await import(new URL('experiments/temporal/evidence-references.mjs',root).href) as {
+  return await import(new URL('src/temporal/evidence-references.mjs',root).href) as {
     evidenceReferences(identity:{workflowId:string;runId:string},outcome:unknown,options?:{artifactRoot?:string}):Record<string,unknown>;
     historicalEvidenceReferences(identity:{workflowId:string;runId:string},outcome:unknown,options:HistoricalEvidenceOptions):Promise<Record<string,unknown>>;
     matchingEvidenceReferences(identity:{workflowId:string;runId:string},outcome:unknown,options:HistoricalEvidenceOptions):Promise<{matches:EvidenceMatch[];incomplete:boolean}>;
@@ -806,18 +809,64 @@ export async function temporalConversationStatus(store: FactoryStore, intake: st
  * to that ticket as an amendment. Only a suggested answer of the current question or an override of a recorded decision is accepted.
  */
 export async function requestTemporalAnswer(store:FactoryStore,intake:string,address:string,key:string,
-  request:{hold:string;answer:string}|{decision:string}):Promise<'answer'|'override'>{
+  request:{hold:string;answer:string}|{decision:string},record?:(action:string,decision:string)=>void):Promise<'answer'|'override'>{
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
     const child=await recordedGoalOutcome(client,goal,key);
     // The workflow update consumes the question's id, the answer's id and the control revision together: a second tab's answer is refused.
-    const {controlRevision}=await child.handle.query<{controlRevision:number}>('workflowReports');
+    const {controlRevision,needs}=await child.handle.query<{controlRevision:number;needs?:{ask?:{suggestions:{id:string;amendment:string}[]}}}>('workflowReports');
     if('decision' in request){
       await child.handle.executeUpdate('revokeDecision',{args:[{decision:request.decision,expectedRevision:controlRevision}]});
+      record?.('revoke decision',request.decision);
       return 'override';
     }
-    await child.handle.executeUpdate('answerHold',{args:[{hold:request.hold,answer:request.answer,expectedRevision:controlRevision}]});
+    await child.handle.executeUpdate('answerHold',{args:[{hold:request.hold,answer:request.answer,expectedRevision:controlRevision}]})
+      .catch(error=>{throw error instanceof WorkflowUpdateFailedError?error.cause??error:error;});
+    record?.('answer',needs?.ask?.suggestions.find(answer=>answer.id===request.answer)?.amendment??request.answer);
     return 'answer';
+  });
+}
+
+/** Use the event and ruling key as the Temporal update ID on the exact retained run. */
+export async function requestTemporalSuperagentDecision(store:FactoryStore,intake:string,address:string,outcome:string|undefined,
+  hold:string,updateId:string,decision:Decision,superagent:boolean,fence:()=>void){
+  return withTemporalIntake(store,intake,address,async client=>{
+    const goal=await recordedTemporalAssignment(client,store,intake);
+    const target=outcome?await recordedGoalOutcome(client,goal,outcome):goal;
+    const {handle,execution}=target;
+    const running=execution.status.name==='RUNNING';
+    fence();
+    try{
+      if(decision.action==='recheck'){
+        const request=(id:string)=>running
+          ?handle.executeUpdate<RecheckResult,[RecheckRequest]>('recheck',{updateId:id,args:[{hold,rejectIfUnavailable:true}]})
+          :handle.getUpdateHandle<RecheckResult>(id).result();
+        let result=await request(updateId);
+        if(result.status==='not-applicable'){
+          // Earlier workflows completed refusals. Preserve their successful IDs and retry only a recorded refusal.
+          fence();
+          result=await request(updateId+':recheck');
+        }
+        if(result.status!=='recheck-requested')throw new SuperagentDecisionRefused(result.reason);
+        return;
+      }
+      if(!running){
+        await handle.getUpdateHandle(updateId).result();
+        return;
+      }
+      const {controlRevision}=await handle.query<{controlRevision:number}>('workflowReports');
+      fence();
+      if(decision.answer!==undefined){
+        await handle.executeUpdate('answerHold',{updateId,args:[{hold,answer:decision.answer,expectedRevision:controlRevision,
+          ...(superagent?{superagentDecision:decision.decision}:{})}]});
+      }else await handle.executeUpdate('amendAssignment',{updateId,args:[{hold,expectedRevision:controlRevision,instruction:decision.decision,
+        ...(superagent?{superagent:true}:{})}]});
+    }catch(error){
+      if(error instanceof WorkflowUpdateFailedError)throw new SuperagentDecisionRefused(error.cause?.message??error.message);
+      if(!running&&decision.action==='recheck'&&error instanceof WorkflowNotFoundError)
+        throw new SuperagentDecisionRefused('The hold is no longer waiting for Re-check.');
+      throw error;
+    }
   });
 }
 
@@ -834,8 +883,7 @@ export async function requestTemporalRecheck(store:FactoryStore,intake:string,ad
     }
     const {handle}=key?await openGoalOutcome(client,goal,intake,key):goal;
     if(key)hold??=(await handle.query<{needs?:{id?:string}}>('workflowReports')).needs?.id;
-    type RecheckResult={status:'recheck-requested'}|{status:'not-applicable';reason:string};
-    const result=hold?await handle.executeUpdate<RecheckResult,[{hold:string}]>('recheck',{args:[{hold}]})
+    const result=hold?await handle.executeUpdate<RecheckResult,[RecheckRequest]>('recheck',{args:[{hold}]})
       :await handle.executeUpdate<RecheckResult,[]>('recheck');
     return result.status==='recheck-requested'||!key?result:{...result,
       reason:`${result.reason} If the outcome needs a ruling, use crucible amend --intake ${intake} <revision> <request-id> <message.txt> ${key}.`};

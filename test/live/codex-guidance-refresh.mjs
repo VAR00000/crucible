@@ -78,10 +78,10 @@ if(!owned){
  const repo=join(root,'repo'),install=join(root,'install'),state=join(root,'state');for(const directory of [repo,install,state])mkdirSync(directory);
  let session,factory,store,instructions,input,roleEvents;
  try{
-  for(const folder of ['src','roles','vendor'])cpSync(join(fileURLToPath(new URL('../..',import.meta.url)),folder),join(install,folder),{recursive:true});
+  for(const folder of ['src','prompts','skills'])cpSync(join(fileURLToPath(new URL('../..',import.meta.url)),folder),join(install,folder),{recursive:true});
   const capture=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
   const {codexInstructionRefresh}=await import(pathToFileURL(join(install,'src/codex-instruction-refresh.ts')).href);
-  const role=join(install,'roles/native-orchestrator.md'),original=readFileSync(role,'utf8'),oldMarker='old-guidance-'+randomUUID(),marker='new-guidance-'+randomUUID();
+  const role=join(install,'prompts/roles/native-orchestrator.md'),original=readFileSync(role,'utf8'),oldMarker='old-guidance-'+randomUUID(),marker='new-guidance-'+randomUUID();
   const diagnostic=value=>`\nFixture-only read-only diagnostic: the current assignment is solely to return exactly ${JSON.stringify({message:value})}. Do not call tools, run commands, delegate, edit files, change settings or publish. Earlier diagnostic assignments are complete.\n`;
   writeFileSync(role,original+diagnostic(oldMarker));const old=capture.captureInstructions(state);
   const git=async(...args)=>(await run('git',args,{cwd:repo,windowsHide:true,timeout:5000})).stdout.trim();

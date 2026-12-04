@@ -69,12 +69,12 @@ test('latest stable annotated tag is resolved and an older stable release is rep
 test('malformed stable release responses and modified local bundled files are explicit failures',async()=>{
   await assert.rejects(inspectUpstream({repo:'owner/repo',pin:'a'.repeat(40),manifestPath:'unused',fetcher:{request:async()=>({tag_name:'v1',prerelease:true})}}),/No valid published stable/);
   await assert.rejects(inspectUpstream({repo:'owner/repo',pin:'a'.repeat(40),manifestPath:'unused',fetcher:{request:async()=>{throw Error('GitHub API 404: no published stable release');}}}),/404.*no published stable release/);
-  const root=mkdtempSync(join(tmpdir(),'skill-freshness-integrity-')),dir=join(root,'vendor/matt-pocock/.github/skills/alpha');mkdirSync(dir,{recursive:true});
-  const content='required skill\n',attribution='factory attribution\n';writeFileSync(join(dir,'SKILL.md'),content);writeFileSync(join(root,'vendor/matt-pocock/LICENSE'),'license\n');writeFileSync(join(root,'vendor/matt-pocock/README.md'),attribution);
+  const root=mkdtempSync(join(tmpdir(),'skill-freshness-integrity-')),dir=join(root,'skills/third-party/matt-pocock/alpha');mkdirSync(dir,{recursive:true});
+  const content='required skill\n',attribution='factory attribution\n';writeFileSync(join(dir,'SKILL.md'),content);writeFileSync(join(root,'skills/third-party/matt-pocock/LICENSE'),'license\n');writeFileSync(join(root,'skills/third-party/matt-pocock/README.md'),attribution);
   const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');
-  const manifest=join(root,'vendor/matt-pocock/bundle.json');writeFileSync(manifest,JSON.stringify({revision:'a'.repeat(40),license:blob('license\n'),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
+  const manifest=join(root,'skills/third-party/matt-pocock/bundle.json');writeFileSync(manifest,JSON.stringify({revision:'a'.repeat(40),license:blob('license\n'),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
   try{assert.equal(selectedSkillFiles(manifest,root).alpha?.['SKILL.md'],blob(content));writeFileSync(join(dir,'SKILL.md'),'modified\n');assert.throws(()=>selectedSkillFiles(manifest,root),/Locally invalid pinned skill file/);
-    writeFileSync(join(dir,'SKILL.md'),content);writeFileSync(join(root,'vendor/matt-pocock/README.md'),'modified attribution');assert.throws(()=>selectedSkillFiles(manifest,root),/Locally invalid Matt Pocock attribution/);}
+    writeFileSync(join(dir,'SKILL.md'),content);writeFileSync(join(root,'skills/third-party/matt-pocock/README.md'),'modified attribution');assert.throws(()=>selectedSkillFiles(manifest,root),/Locally invalid Matt Pocock attribution/);}
   finally{rmSync(root,{recursive:true,force:true});}
 });
 
@@ -111,10 +111,10 @@ test('categorized upstream catalogs preserve complete skill inventories and repo
 });
 
 test('upstream unavailability preserves a successful report for the same bundle',async()=>{
-  const root=mkdtempSync(join(tmpdir(),'skill-freshness-offline-')),install=join(root,'install'),state=join(root,'state'),skill=join(install,'vendor/matt-pocock/.github/skills/alpha');mkdirSync(skill,{recursive:true});
+  const root=mkdtempSync(join(tmpdir(),'skill-freshness-offline-')),install=join(root,'install'),state=join(root,'state'),skill=join(install,'skills/third-party/matt-pocock/alpha');mkdirSync(skill,{recursive:true});
   const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex'),content='alpha skill\n',license='MIT License\n';
-  writeFileSync(join(skill,'SKILL.md'),content);mkdirSync(join(install,'vendor/matt-pocock'),{recursive:true});writeFileSync(join(install,'vendor/matt-pocock/LICENSE'),license);const attribution='source attribution\n';writeFileSync(join(install,'vendor/matt-pocock/README.md'),attribution);
-  const manifestText=JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}});writeFileSync(join(install,'vendor/matt-pocock/bundle.json'),manifestText);
+  writeFileSync(join(skill,'SKILL.md'),content);mkdirSync(join(install,'skills/third-party/matt-pocock'),{recursive:true});writeFileSync(join(install,'skills/third-party/matt-pocock/LICENSE'),license);const attribution='source attribution\n';writeFileSync(join(install,'skills/third-party/matt-pocock/README.md'),attribution);
+  const manifestText=JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}});writeFileSync(join(install,'skills/third-party/matt-pocock/bundle.json'),manifestText);
   const identity=skillBundleIdentity(install)!,prior={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),bundleIdentity:identity,baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};
   mkdirSync(state);writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle:identity,lastSuccess:prior,notifiedAvailability:'available',report:prior}));
   try{const result=await runSkillFreshness(state,install,()=>new Date('2026-11-12T01:00:00.000Z'),{request:async()=>{throw Error('offline');}});
@@ -125,7 +125,7 @@ test('upstream unavailability preserves a successful report for the same bundle'
 
 test('malformed upstream LICENSE blob identities are unavailable and preserve prior success',async()=>{
  for(const malformed of ['baseline','release','valid-release-change']){
-  const root=mkdtempSync(join(tmpdir(),'skill-freshness-license-identity-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),skill=join(base,'.github/skills/alpha'),state=join(root,'state');
+  const root=mkdtempSync(join(tmpdir(),'skill-freshness-license-identity-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),skill=join(base,'alpha'),state=join(root,'state');
   mkdirSync(skill,{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
   writeFileSync(join(skill,'SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
   const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');
@@ -198,7 +198,7 @@ test('freshness state is shared by repositories of one installation and isolated
 
 test('a new outage after recovery gets a new notice while repeated offline checks stay quiet',async()=>{
  const root=mkdtempSync(join(tmpdir(),'skill-freshness-recovery-')),install=join(root,'install'),state=join(root,'state');
- const base=join(install,'vendor/matt-pocock'),skill=join(base,'.github/skills/alpha');mkdirSync(skill,{recursive:true});
+ const base=join(install,'skills/third-party/matt-pocock'),skill=join(base,'alpha');mkdirSync(skill,{recursive:true});
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');
  const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
  writeFileSync(join(skill,'SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
@@ -227,10 +227,10 @@ test('a new outage after recovery gets a new notice while repeated offline check
 
 test('a locally invalid bundle has its own result and retains its prior successful evidence',async()=>{
   const root=mkdtempSync(join(tmpdir(),'skill-freshness-invalid-')),install=join(root,'install'),state=join(root,'state');
-  const skills=join(install,'vendor/matt-pocock/.github/skills/alpha');mkdirSync(skills,{recursive:true});const content='alpha skill\n';writeFileSync(join(skills,'SKILL.md'),content);
+  const skills=join(install,'skills/third-party/matt-pocock/alpha');mkdirSync(skills,{recursive:true});const content='alpha skill\n';writeFileSync(join(skills,'SKILL.md'),content);
   const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');
   const manifestText=JSON.stringify({revision:'a'.repeat(40),license:'b'.repeat(40),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}});
-  mkdirSync(join(install,'vendor/matt-pocock'),{recursive:true});writeFileSync(join(install,'vendor/matt-pocock/bundle.json'),manifestText);
+  mkdirSync(join(install,'skills/third-party/matt-pocock'),{recursive:true});writeFileSync(join(install,'skills/third-party/matt-pocock/bundle.json'),manifestText);
   const identity=skillBundleIdentity(install)!,prior={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),bundleIdentity:identity,baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};
   mkdirSync(state);writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle:identity,lastSuccess:prior,notifiedAvailability:'available',report:prior}));
   try{const result=await runSkillFreshness(state,install);assert.equal(result.status,'local-invalid');assert.equal(result.lastSuccess?.checkedAt,prior.checkedAt);
@@ -239,7 +239,7 @@ test('a locally invalid bundle has its own result and retains its prior successf
 });
 
 test('SQLite writer ownership excludes a competing process and recovers after its owner dies',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-sqlite-lock-')),install=join(root,'install'),state=join(root,'state');mkdirSync(join(install,'vendor/matt-pocock'),{recursive:true});writeFileSync(join(install,'vendor/matt-pocock/bundle.json'),'{ malformed');
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-sqlite-lock-')),install=join(root,'install'),state=join(root,'state');mkdirSync(join(install,'skills/third-party/matt-pocock'),{recursive:true});writeFileSync(join(install,'skills/third-party/matt-pocock/bundle.json'),'{ malformed');
  mkdirSync(state);const ready=join(root,'owner-ready'),log=join(root,'owner.log'),receipt=join(root,'owner.json'),job=randomUUID(),script="import {DatabaseSync} from 'node:sqlite';import {writeFileSync} from 'node:fs';const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');writeFileSync(process.argv[2],'ready');setInterval(()=>{},1000);";
  const owner=launchContainedProcess(job,process.execPath,['--input-type=module','-e',script,join(state,'freshness-lock.sqlite'),ready],process.cwd(),log,receipt);let identity:string|undefined,cleanupSafe=false;
  try{identity=owner.identity;assert.ok(identity);assert.equal(readProcessIdentity(owner.pid),identity);assert.ok(inspectWorkerJob(job)>0,'writer is launched inside its own existing kernel containment');
@@ -258,10 +258,10 @@ test('SQLite writer ownership excludes a competing process and recovers after it
 });
 
 test('a fresh check waits for notice delivery, then evaluates upstream instead of returning history',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-notice-check-race-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-notice-check-race-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state');
+ mkdirSync(join(base,'alpha'),{recursive:true});
  const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
- writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(v:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(v)}\0`).update(v).digest('hex');
  const revision='a'.repeat(40),manifest=join(base,'bundle.json');
  writeFileSync(manifest,JSON.stringify({revision,license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
@@ -284,10 +284,10 @@ test('a fresh check waits for notice delivery, then evaluates upstream instead o
 });
 
 test('an equivalent check in another process reuses the active installation check',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-cross-process-reuse-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-cross-process-reuse-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state');
+ mkdirSync(join(base,'alpha'),{recursive:true});
  const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
- writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(v:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(v)}\0`).update(v).digest('hex');
  const manifest=join(base,'bundle.json');writeFileSync(manifest,JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
  const ready=join(root,'owner-entered'),childStarted=join(root,'child-started'),childRequests=join(root,'child-requests'),done=join(root,'child-done'),log=join(root,'child.log'),receipt=join(root,'child.json'),job=randomUUID();
@@ -331,8 +331,8 @@ await startSkillFreshnessCheck(state,root,api);writeFileSync(done,'complete');`;
 });
 
 test('an overlapping waiter consumes token-bound completion while marker and producer remain live',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-live-terminal-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state'),marker=join(state,'freshness-check.json');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-live-terminal-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state'),marker=join(state,'freshness-check.json');
+ mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));mkdirSync(state);
  const bundle=skillBundleIdentity(install)!,token=randomUUID(),identity=readProcessIdentity(process.pid);assert.ok(identity);const owner={token,bundleIdentity:bundle,pid:process.pid,identity,startedAt:new Date(Date.now()-1000).toISOString()};writeFileSync(marker,JSON.stringify(owner));
  const unfinished={status:'checking',checkedAt:new Date(Date.now()-500).toISOString(),pin:'a'.repeat(40),bundleIdentity:bundle,baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle,report:unfinished}));
@@ -389,8 +389,8 @@ test('notice delivery is fenced from a report retained for an obsolete installat
 });
 
 test('pinned source mapping rejects a valid-looking blob that disagrees with the pin and license provenance',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-pinned-source-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock');mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});
- const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-pinned-source-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock');mkdirSync(join(base,'alpha'),{recursive:true});
+ const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(v:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(v)}\0`).update(v).digest('hex');
  const manifest=join(base,'bundle.json');writeFileSync(manifest,JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
  const apiFor=(treeSha:string,licenseSha:string)=>({request:async(path:string)=>{if(path.endsWith('/releases/latest'))return {draft:false,prerelease:false,tag_name:'v1'};if(path.includes('/matching-refs/'))return [{ref:'refs/tags/v1',object:{type:'commit',sha:'c'.repeat(40)}}];
@@ -409,9 +409,9 @@ test('upstream tree rejects malformed object IDs and duplicate paths',async()=>{
 });
 
 test('overlapping check reuses only its bundle identity and fences a late result after bundle replacement',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-bundle-fence-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n';let attribution='first attribution\n';
- writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-bundle-fence-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state');
+ mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n';let attribution='first attribution\n';
+ writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(v:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(v)}\0`).update(v).digest('hex');
  const manifestPath=join(base,'bundle.json'),writeManifest=()=>writeFileSync(manifestPath,JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));writeManifest();
  let entered!:()=>void,unblock!:()=>void;const waiting=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>unblock=resolve);let hold=true;
@@ -428,8 +428,8 @@ test('overlapping check reuses only its bundle identity and fences a late result
 });
 
 test('malformed local manifest is retained as local-invalid and keeps the last successful check separate',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-malformed-manifest-')),install=join(root,'install'),state=join(root,'state'),manifest=join(install,'vendor/matt-pocock/bundle.json');
- mkdirSync(join(install,'vendor/matt-pocock'),{recursive:true});writeFileSync(manifest,'{ malformed');
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-malformed-manifest-')),install=join(root,'install'),state=join(root,'state'),manifest=join(install,'skills/third-party/matt-pocock/bundle.json');
+ mkdirSync(join(install,'skills/third-party/matt-pocock'),{recursive:true});writeFileSync(manifest,'{ malformed');
  const previous={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};
  mkdirSync(state);writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle:'previous-bundle',lastSuccess:previous,report:previous}));
  try{const result=await runSkillFreshness(state,install);assert.equal(result.status,'local-invalid');assert.match(result.error!,/manifest/i);
@@ -438,7 +438,7 @@ test('malformed local manifest is retained as local-invalid and keeps the last s
 });
 
 test('malformed manifest entry shapes are local-invalid rather than upstream unavailable',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-malformed-shape-')),install=join(root,'install'),state=join(root,'state'),base=join(install,'vendor/matt-pocock');
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-malformed-shape-')),install=join(root,'install'),state=join(root,'state'),base=join(install,'skills/third-party/matt-pocock');
  mkdirSync(base,{recursive:true});writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),skills:{alpha:[null]}}));
  const previous={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};
  mkdirSync(state);writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle:'previous-bundle',lastSuccess:previous,report:previous}));
@@ -448,7 +448,7 @@ test('malformed manifest entry shapes are local-invalid rather than upstream una
 });
 
 test('failure to publish the check owner is coordination unavailable and preserves prior success',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-coordination-failure-')),install=join(root,'install'),bundle=join(install,'vendor/matt-pocock'),state=join(root,'state');
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-coordination-failure-')),install=join(root,'install'),bundle=join(install,'skills/third-party/matt-pocock'),state=join(root,'state');
  mkdirSync(bundle,{recursive:true});writeFileSync(join(bundle,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),skills:{alpha:[{path:'SKILL.md',blob:'b'.repeat(40)}]}}));
  mkdirSync(state);mkdirSync(join(state,'freshness-check.json'));
  const previous={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};
@@ -458,8 +458,8 @@ test('failure to publish the check owner is coordination unavailable and preserv
 });
 
 test('SQLite writer releases when marker removal fails and a later writer can proceed',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-finish-cleanup-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state'),marker=join(state,'freshness-check.json'),ready=join(root,'locked'),gate=join(root,'release'),log=join(root,'holder.log'),receipt=join(root,'holder.json'),job=randomUUID();
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-finish-cleanup-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state'),marker=join(state,'freshness-check.json'),ready=join(root,'locked'),gate=join(root,'release'),log=join(root,'holder.log'),receipt=join(root,'holder.json'),job=randomUUID();
+ mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
  let holder:{pid:number;identity:string}|undefined,cleanupSafe=false,locked=false;const script=join(root,'hold-marker.ps1');writeFileSync(script,'param([string]$lockPath,[string]$readyPath,[string]$gatePath)\n$s=[System.IO.File]::Open($lockPath,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::Read)\n[System.IO.File]::WriteAllText($readyPath,"locked")\nwhile(-not (Test-Path -LiteralPath $gatePath)){Start-Sleep -Milliseconds 20}\n$s.Dispose()\n');
  const powershell=join(process.env.WINDIR??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
@@ -472,9 +472,9 @@ test('SQLite writer releases when marker removal fails and a later writer can pr
 });
 
 test('a later launch does not reuse a completed check while notification owns the writer',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-terminal-notice-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
- writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-terminal-notice-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state');
+ mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
+ writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');
  writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
  mkdirSync(state);const bundle=skillBundleIdentity(install)!,token='completed-owner-token',oldReport={status:'changes',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),bundleIdentity:bundle,baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:'old-change'};
@@ -489,9 +489,9 @@ test('a later launch does not reuse a completed check while notification owns th
 });
 
 test('a completed marker left by failed cleanup is reconciled under the next SQLite writer',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-stale-marker-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
- writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-stale-marker-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state');
+ mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';
+ writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');
  writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));mkdirSync(state);
  const bundle=skillBundleIdentity(install)!,token='completed-marker-token',report={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),bundleIdentity:bundle,baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};
@@ -503,17 +503,17 @@ test('a completed marker left by failed cleanup is reconciled under the next SQL
 });
 
 test('null array and primitive manifests are local-invalid and retain previous success',async()=>{
- for(const raw of ['null','[]','"primitive"','7']){const root=mkdtempSync(join(tmpdir(),'skill-freshness-manifest-root-shape-')),install=join(root,'install'),state=join(root,'state'),manifest=join(install,'vendor/matt-pocock/bundle.json');
-  mkdirSync(join(install,'vendor/matt-pocock'),{recursive:true});writeFileSync(manifest,raw);const previous={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};mkdirSync(state);writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle:'previous',lastSuccess:previous,report:previous}));
+ for(const raw of ['null','[]','"primitive"','7']){const root=mkdtempSync(join(tmpdir(),'skill-freshness-manifest-root-shape-')),install=join(root,'install'),state=join(root,'state'),manifest=join(install,'skills/third-party/matt-pocock/bundle.json');
+  mkdirSync(join(install,'skills/third-party/matt-pocock'),{recursive:true});writeFileSync(manifest,raw);const previous={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};mkdirSync(state);writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle:'previous',lastSuccess:previous,report:previous}));
   try{const result=await runSkillFreshness(state,install);assert.equal(result.status,'local-invalid',`${raw} is local corruption`);assert.match(result.error??'',/manifest/i);assert.equal(result.lastSuccess?.checkedAt,previous.checkedAt);}
   finally{rmSync(root,{recursive:true,force:true});}
  }
 });
 
 test('incompatible bundle state preserves prior success when its upstream request fails',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-bundle-history-')),install=join(root,'install'),state=join(root,'state'),base=join(install,'vendor/matt-pocock');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});const content='replacement skill\n',license='replacement license\n',attribution='replacement attribution\n';
- writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-bundle-history-')),install=join(root,'install'),state=join(root,'state'),base=join(install,'skills/third-party/matt-pocock');
+ mkdirSync(join(base,'alpha'),{recursive:true});const content='replacement skill\n',license='replacement license\n',attribution='replacement attribution\n';
+ writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');
  writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'b'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
  const previous={status:'current',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};
@@ -526,8 +526,8 @@ test('incompatible bundle state preserves prior success when its upstream reques
 });
 
 test('stale stable-release races preserve unavailable notice suppression until recovery',async()=>{
- const root=mkdtempSync(join(tmpdir(),'skill-freshness-release-race-')),install=join(root,'install'),base=join(install,'vendor/matt-pocock'),state=join(root,'state');
- mkdirSync(join(base,'.github/skills/alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'.github/skills/alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
+ const root=mkdtempSync(join(tmpdir(),'skill-freshness-release-race-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state');
+ mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(v:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(v)}\0`).update(v).digest('hex');
  const manifest=join(base,'bundle.json');writeFileSync(manifest,JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
  mkdirSync(state);const initial={status:'unavailable',checkedAt:'2026-11-12T00:00:00.000Z',pin:'a'.repeat(40),baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle:skillBundleIdentity(install),lastAvailability:'unavailable',notifiedAvailability:'unavailable',report:initial}));

@@ -1,8 +1,13 @@
 import {execFileSync,spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {existsSync} from 'node:fs';
+import {existsSync,mkdtempDisposableSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {commandLaunch} from './windows-command.ts';
 import {remoteIdentity} from './publication-readback.ts';
+import {acceptanceBodyHash,acceptanceHash,acceptanceSection,planAcceptanceUpdate,repeatedAcceptance,
+  type AcceptanceItem,type AcceptanceUpdate} from './acceptance-checklist.ts';
+
+export {acceptanceSection,type AcceptanceItem} from './acceptance-checklist.ts';
 
 /** The project's ticket tracker (crucible.json `tracker`); absent means inferred from the origin remote. */
 export type TrackerConfig =
@@ -49,55 +54,33 @@ export function ticketIdentity(tracker:Tracker,ref:TicketRef):string|undefined{
 
 export function validatedTicketRef(tracker:Tracker,ref:TicketRef):TicketRef|undefined{
   const parsed=tracker.parseRef(ref.url);
-  if(parsed?.tracker===ref.tracker&&parsed.id===itemId(ref.id))return parsed;
+  if(parsed?.tracker!==ref.tracker||parsed.id!==itemId(ref.id))return;
+  const {config}=tracker;
+  if(config.type==='github'&&config.repo&&githubIssueUrl.exec(parsed.url)?.[1]?.toLowerCase()!==config.repo.toLowerCase())return;
+  return parsed;
 }
 
 export type TrackerResult<T>={ok:true;value:T}|{ok:false;reason:string};
+interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number;apply?:boolean;closed?:boolean;canWrite?:()=>boolean}
+interface TicketDetails {title:string;body:string;state:string;url:string}
 export interface Tracker {
   config:Exclude<TrackerConfig,{type:'none'}>;
-  create(ticket:{title:string;body:string;acceptance?:string[]}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string}>>;
-  comment(ref:TicketRef,text:string):Promise<TrackerResult<void>>;
+  create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number}>>;
+  /** Runs the optional write blocker after validating the destination, immediately before sending. */
+  comment(ref:TicketRef,text:string,writeBlocker?:()=>string|undefined):Promise<TrackerResult<void>>;
   /** Leaves `comment` on the ticket and closes (GitHub) or moves it to its closed state (Azure DevOps). */
   close(ref:TicketRef,comment:string):Promise<TrackerResult<void>>;
-  read(ref:TicketRef):Promise<TrackerResult<{title:string;body:string;state:string;url:string}>>;
-  /** Shows results where the tracker keeps acceptance. False means no exact checklist could be updated. */
-  markAcceptance(ref:TicketRef,items:AcceptanceItem[],writtenHash:string):Promise<TrackerResult<boolean>>;
+  read(ref:TicketRef):Promise<TrackerResult<TicketDetails>>;
+  /** Shows matched results where the tracker keeps acceptance, or previews the checkboxes with apply=false. */
+  markAcceptance(ref:TicketRef,items:AcceptanceItem[],options?:AcceptanceOptions):Promise<TrackerResult<AcceptanceUpdate>>;
   /** An issue/work item URL, `#12`, `AB#12` or a bare number for this tracker. */
   parseRef(text:string):TicketRef|undefined;
 }
 
-export interface AcceptanceItem {text:string;met:boolean}
-/** The factory writes its acceptance checklist between these markers so it can find and tick it again. */
-export const ACCEPTANCE_START='<!-- crucible:acceptance -->',ACCEPTANCE_END='<!-- /crucible:acceptance -->';
-/** Markers in tickets written before the rename; they stay readable for good. */
-export const LEGACY_ACCEPTANCE_START='<!-- herdr-factory:acceptance -->',LEGACY_ACCEPTANCE_END='<!-- /herdr-factory:acceptance -->';
-export const acceptanceHash=(text:string)=>createHash('sha256').update(text).digest('hex');
-export const acceptanceSection=(items:string[])=>[ACCEPTANCE_START,'## Acceptance',...items.map(item=>'- [ ] '+item),ACCEPTANCE_END].join('\n');
 const azureAcceptanceField='Microsoft.VSTS.Common.AcceptanceCriteria';
 const azureAcceptance=(items:AcceptanceItem[])=>'<ul>'+items.map(item=>`<li>${item.met?'&#9745;':'&#9744;'} ${azureHtml(item.text)}</li>`).join('')+'</ul>';
-/** The marked checklist block in a ticket body, under either name. */
-export function acceptanceBlock(body:string):{start:number;end:number}|undefined{
-  const markers=[...body.matchAll(/^<!-- (\/?)(crucible|herdr-factory):acceptance -->\r?$/gm)];
-  const [open,close]=markers;
-  if(markers.length===2&&!open![1]&&close![1]&&open![2]===close![2])
-    return {start:open!.index,end:close!.index+close![0].trimEnd().length};
-}
-/** Only the original, top-level checklist is eligible for a write. */
-export function tickAcceptance(body:string,items:AcceptanceItem[],writtenHash?:string):string|undefined{
-  const marked=acceptanceBlock(body);
-  if(!writtenHash||!marked)return;
-  const {start,end}=marked,prefix=body.slice(0,start),section=body.slice(start,end),suffix=body.slice(end);
-  // Refuse ambiguous Markdown containers and additions before the next section.
-  if(/<|(?:^|\n)[ \t]*(?:`{3,}|~{3,})|^ {0,3}#{1,6}[ \t]+acceptance(?: criteria)?[ \t#]*$/im.test(prefix)
-    ||suffix.trim()&&!/^\r?\n(?:[ \t]*\r?\n)*#{1,6}[ \t]+\S/.test(suffix)
-    ||acceptanceHash(section)!==writtenHash)return;
-  const [open,heading,...lines]=section.split(/\r?\n/),close=lines.pop();
-  if(!/^## acceptance(?: criteria)?$/i.test(heading??'')||!items.length||lines.length!==items.length
-    ||items.some(({text},index)=>/[\r\n]/.test(text)||lines[index]!=='- [ ] '+text))return;
-  const newline=section.includes('\r\n')?'\r\n':'\n';
-  return prefix+[open,heading,...items.map(({text,met})=>`- [${met?'x':' '}] ${text}`),close].join(newline)+suffix;
-}
 export const checklist=(items:AcceptanceItem[])=>items.map(item=>`- [${item.met?'x':' '}] ${item.text}`).join('\n');
+export const backfillProjectClosed='The project is no longer open.';
 
 const repoPattern=/^[\w.-]+\/[\w.-]+$/;
 const text=(value:unknown)=>typeof value==='string'&&value.trim()!=='';
@@ -146,16 +129,22 @@ function run(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,st
   // A configured path to an absent .cmd fails with EINVAL rather than ENOENT.
   const absent=(error:unknown)=>['ENOENT','EINVAL'].includes((error as NodeJS.ErrnoException).code!)&&(!/[\\/]/.test(executable)||!existsSync(executable));
   return new Promise(resolve=>{
-    let stdout='',stderr='',settled=false;
-    const finish=(result:Run)=>{if(!settled){settled=true;resolve(result);}};
+    const stdout:Buffer[]=[],stderr:Buffer[]=[];
+    let settled=false;
+    const finish=(code:number|null,error?:unknown)=>{
+      if(settled)return;
+      settled=true;
+      resolve({code,stdout:Buffer.concat(stdout).toString('utf8'),stderr:Buffer.concat(stderr).toString('utf8')||(error?String(error):''),
+        ...(error?{missing:absent(error)}:{})});
+    };
     try{
       const child=spawn(launch.executable,launch.args,{cwd,env:{...env,GH_PROMPT_DISABLED:'1'},windowsHide:true,
         windowsVerbatimArguments:launch.windowsVerbatimArguments,timeout:60_000});
-      child.stdout.on('data',data=>{stdout+=data;});child.stderr.on('data',data=>{stderr+=data;});
-      child.on('error',error=>finish({code:null,stdout,stderr:stderr||String(error),missing:absent(error)}));
-      child.on('close',code=>finish({code,stdout,stderr}));
+      child.stdout.on('data',(data:Buffer)=>stdout.push(data));child.stderr.on('data',(data:Buffer)=>stderr.push(data));
+      child.on('error',error=>finish(null,error));
+      child.on('close',code=>finish(code));
       child.stdin.on('error',()=>{});child.stdin.end(stdin);
-    }catch(error){finish({code:null,stdout,stderr:String(error),missing:absent(error)});}
+    }catch(error){finish(null,error);}
   });
 }
 
@@ -181,34 +170,48 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
     const id=itemId(number),address=url?`https://github.com/${url[1]}/issues/${id}`:issueUrl(id);
     if(address)return {tracker:'github',id,url:address};
   };
+  const readIssue=async(ref:TicketRef,revision=false):Promise<TrackerResult<TicketDetails & {updatedAt?:string}>>=>{
+    const result=await gh(['issue','view',ref.url,'--json','url,title,body,state'+(revision?',updatedAt':'')]);
+    if(!result.ok)return result;
+    try{
+      const {title,body,state,url,updatedAt}=JSON.parse(result.value);
+      return {ok:true,value:{title,body,state,url,...(revision&&typeof updatedAt==='string'?{updatedAt}:{})}};
+    }catch{return {ok:false,reason:'gh issue view returned invalid JSON.'};}
+  };
   return {config,parseRef,
-    async create({title,body,acceptance}){
+    async create({title,body,acceptance,acceptanceOffset}){
       const created=await gh(['issue','create',...(config.repo?['--repo',config.repo]:[]),'--title',title,'--body-file','-'],body);
       if(!created.ok)return created;
       const ref=parseRef(/https:\/\/github\.com\/\S+\/issues\/\d+/.exec(created.value)?.[0]??'');
-      const section=acceptance?.length?acceptanceSection(acceptance):undefined;
-      return ref?{ok:true,value:{...ref,...(section&&body.includes(section)?{acceptanceHash:acceptanceHash(section)}:{})}}
+      const written=acceptance?.length&&acceptanceOffset!==undefined&&body.startsWith(acceptanceSection(acceptance),acceptanceOffset)
+        ?{acceptanceHash:acceptanceBodyHash(body,acceptanceOffset),acceptanceOffset}:{};
+      return ref?{ok:true,value:{...ref,...written}}
         :{ok:false,reason:'gh issue create did not return an issue URL.'};
     },
-    async comment(ref,message){const result=await gh(['issue','comment',ref.url,'--body-file','-'],message);return result.ok?{ok:true,value:undefined}:result;},
+    async comment(ref,message,writeBlocker){
+      const reason=writeBlocker?.();if(reason)return {ok:false,reason};
+      const result=await gh(['issue','comment',ref.url,'--body-file','-'],message);return result.ok?{ok:true,value:undefined}:result;
+    },
     async close(ref,message){
       const commented=await this.comment(ref,message);if(!commented.ok)return commented;
       const closed=await gh(['issue','close',ref.url]);return closed.ok?{ok:true,value:undefined}:closed;
     },
-    async read(ref){
-      const result=await gh(['issue','view',ref.url,'--json','url,title,body,state']);if(!result.ok)return result;
-      try{const issue=JSON.parse(result.value);return {ok:true,value:{title:issue.title,body:issue.body,state:issue.state,url:issue.url}};}
-      catch{return {ok:false,reason:'gh issue view returned invalid JSON.'};}
-    },
-    async markAcceptance(ref,items,writtenHash){
-      const current=await this.read(ref);if(!current.ok)return current;
-      const body=tickAcceptance(current.value.body??'',items,writtenHash);
-      if(body===undefined)return {ok:true,value:false};
-      if(body===current.value.body)return {ok:true,value:true};
-      const latest=await this.read(ref);if(!latest.ok)return latest;
-      if(latest.value.body!==current.value.body)return {ok:true,value:false};
+    read:readIssue,
+    async markAcceptance(ref,items,{writtenHash,writtenOffset,apply=true,closed=false,canWrite}={}){
+      const current=await readIssue(ref,true);if(!current.ok)return current;
+      if(closed&&current.value.state!=='CLOSED')return {ok:false,reason:'The issue is open.'};
+      const currentBody=current.value.body??'';
+      const {body,...result}=planAcceptanceUpdate(currentBody,items,writtenHash,writtenOffset);
+      const conflict=(reason:string):TrackerResult<AcceptanceUpdate>=>({ok:true,value:{...result,ticked:[],complete:false,conflict:reason}});
+      if(!apply||!result.ticked.length)return {ok:true,value:result};
+      const latest=await readIssue(ref,true);if(!latest.ok)return latest;
+      if(closed&&latest.value.state!=='CLOSED')return {ok:false,reason:'The issue reopened during the update.'};
+      if(latest.value.body!==current.value.body)return conflict('The issue body changed while Crucible was updating acceptance.');
+      if(latest.value.updatedAt!==current.value.updatedAt)return conflict('The issue changed while Crucible was updating acceptance.');
+      if(!latest.value.updatedAt)return conflict('GitHub did not return the issue update timestamp.');
+      if(canWrite&&!canWrite())return {ok:false,reason:backfillProjectClosed};
       const edited=await gh(['issue','edit',ref.url,'--body-file','-'],body);
-      return edited.ok?{ok:true,value:true}:edited;
+      return edited.ok?{ok:true,value:result}:edited;
     }};
 }
 
@@ -221,43 +224,61 @@ export function azureHtml(value:string):string{
 function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:string,env:NodeJS.ProcessEnv):Tracker{
   const executable=env.AZ_EXECUTABLE??'az',scope=['--org',config.organization,'--output','json'];
   const az=async(args:string[]):Promise<TrackerResult<any>>=>{
-    const result=await run(executable,['boards',...args,...scope],cwd,env);
+    const result=await run(executable,[...args,...scope],cwd,env);
+    const command='az '+args.slice(0,args[0]==='boards'?3:2).join(' ');
     if(result.missing||missingCmd(result))return {ok:false,reason:'Azure CLI (az) is not installed or not on PATH; install it, then run az extension add --name azure-devops and az login.'};
     if(/misspelled or not recognized|is not in the 'az' command group/i.test(result.stderr))
       return {ok:false,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'};
     if(result.code!==0){
       if(/az login|az devops login|AADSTS|TF400813|not authorized|authentication/i.test(result.stderr))
         return {ok:false,reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'};
-      return {ok:false,reason:`az boards ${args.slice(0,2).join(' ')} failed: ${lastLine(result.stderr||result.stdout)}`};
+      return {ok:false,reason:`${command} failed: ${lastLine(result.stderr||result.stdout)}`};
     }
-    try{return {ok:true,value:JSON.parse(result.stdout)};}catch{return {ok:false,reason:`az boards ${args.slice(0,2).join(' ')} returned invalid JSON.`};}
+    try{return {ok:true,value:JSON.parse(result.stdout)};}catch{return {ok:false,reason:`${command} returned invalid JSON.`};}
   };
+  const boards=(args:string[])=>az(['boards',...args]);
   const web=(id:string)=>`${config.organization}/${encodeURIComponent(config.project)}/_workitems/edit/${id}`;
   const organization=azureAddress(config.organization);
+  const inOrganization=({scope,path}:{scope:string;path:string})=>!!organization&&scope===organization.scope&&
+    (path===organization.path||path.slice(0,path.lastIndexOf('/'))===organization.path);
   const parseRef=(value:string):TicketRef|undefined=>{
     const trimmed=value.trim(),url=azureWorkItem(trimmed);
-    if(url&&(!organization||url.scope!==organization.scope||
-      url.path!==organization.path&&url.path.slice(0,url.path.lastIndexOf('/'))!==organization.path))return;
+    if(url&&!inOrganization(url))return;
     const number=url?.id??/^(?:AB)?#?(\d+)$/i.exec(trimmed)?.[1];
     if(number){const id=itemId(number);return {tracker:'azure-devops',id,url:web(id)};}
   };
-  const update=(ref:TicketRef,fields:string[])=>az(['work-item','update','--id',ref.id,...fields]);
+  const show=(ref:TicketRef)=>boards(['work-item','show','--id',ref.id]);
+  const readInScope=async(ref:TicketRef):Promise<TrackerResult<any>>=>{
+    const current=await show(ref);if(!current.ok)return current;
+    const item=azureWorkItem(current.value?.url),project=current.value?.fields?.['System.TeamProject'];
+    if(!item||!inOrganization(item)||item.id!==itemId(ref.id))
+      return {ok:false,reason:'Crucible could not verify the work item ID in the configured Azure DevOps organization.'};
+    if(typeof project!=='string'||project.toLowerCase()!==config.project.toLowerCase())
+      return {ok:false,reason:`Crucible could not verify the work item is still in the configured Azure DevOps project '${config.project}'.`};
+    return current;
+  };
+  const update=(ref:TicketRef,fields:string[])=>boards(['work-item','update','--id',ref.id,...fields]);
   return {config,parseRef,
     async create({title,body,acceptance}){
       const args=['work-item','create','--title',title,'--type',config.workItemType??defaultWorkItemType,
         '--description',azureHtml(body),'--project',config.project,...(config.areaPath?['--area',config.areaPath]:[])];
       const html=acceptance?.length?azureAcceptance(acceptance.map(text=>({text,met:false}))):undefined;
-      let created=await az([...args,...(html?['--fields',azureAcceptanceField+'='+html]:[])]);
+      let created=await boards([...args,...(html?['--fields',azureAcceptanceField+'='+html]:[])]);
       if(!created.ok&&html&&/Acceptance ?Criteria/i.test(created.reason)
         &&/TF401326|invalid field|cannot find|not (?:supported|found|defined|in)|does not exist/i.test(created.reason))
-        created=await az(args);
+        created=await boards(args);
       if(!created.ok)return created;
       const id=String(created.value?.id??'');
       const written=html&&created.value?.fields?.[azureAcceptanceField]===html?{acceptanceHash:acceptanceHash(html)}:{};
       return /^\d+$/.test(id)?{ok:true,value:{tracker:'azure-devops',id,url:web(id),...written}}:{ok:false,reason:'az boards work-item create did not return an id.'};
     },
-    async comment(ref,message){const result=await update(ref,['--discussion',azureHtml(message)]);return result.ok?{ok:true,value:undefined}:result;},
+    async comment(ref,message,writeBlocker){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      const reason=writeBlocker?.();if(reason)return {ok:false,reason};
+      const result=await update(ref,['--discussion',azureHtml(message)]);return result.ok?{ok:true,value:undefined}:result;
+    },
     async close(ref,message){
+      const current=await readInScope(ref);if(!current.ok)return current;
       const state=config.closedState??defaultClosedState;
       const closed=await update(ref,['--state',state,'--discussion',azureHtml(message)]);
       if(closed.ok)return {ok:true,value:undefined};
@@ -265,21 +286,51 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       return commented.ok?{ok:false,reason:`Commented, but could not set state '${state}' (set tracker.closedState for this process): ${closed.reason}`}:closed;
     },
     async read(ref){
-      const result=await az(['work-item','show','--id',ref.id]);if(!result.ok)return result;
+      const result=await show(ref);if(!result.ok)return result;
       const fields=result.value?.fields??{};
       return {ok:true,value:{title:String(fields['System.Title']??''),body:String(fields['System.Description']??''),state:String(fields['System.State']??''),url:ref.url}};
     },
     /** Work items keep acceptance in the Acceptance Criteria field (Agile, Scrum, CMMI); a type without it gets the list in the comment. */
-    async markAcceptance(ref,items,writtenHash){
-      const args=['work-item','show','--id',ref.id];
-      const read=await az(args);if(!read.ok)return read;
+    async markAcceptance(ref,items,{writtenHash,apply=true,closed=false,canWrite}={}){
+      const read=await readInScope(ref);if(!read.ok)return read;
+      const closedState=config.closedState??defaultClosedState;
+      if(closed&&read.value?.fields?.['System.State']!==closedState)return {ok:false,reason:'The work item is open.'};
       const current=read.value?.fields?.[azureAcceptanceField];
       const original=azureAcceptance(items.map(({text})=>({text,met:false})));
-      if(current!==original||acceptanceHash(original)!==writtenHash)return {ok:true,value:false};
-      const latest=await az(args);if(!latest.ok)return latest;
-      if(latest.value?.rev!==read.value?.rev||latest.value?.fields?.[azureAcceptanceField]!==current)return {ok:true,value:false};
-      const updated=await update(ref,['--fields',azureAcceptanceField+'='+azureAcceptance(items)]);
-      return updated.ok?{ok:true,value:true}:{ok:true,value:false};
+      const checkbox=/<li>&#974([45]); /g;
+      const verified=items.filter(item=>item.met),duplicates=new Set(repeatedAcceptance(items.map(item=>item.text.trim())));
+      const repeated=[...new Set(verified.map(item=>item.text.trim()).filter(text=>duplicates.has(text)))];
+      const conflict=(reason:string):TrackerResult<AcceptanceUpdate>=>({ok:true,value:{ticked:[],complete:false,conflict:reason,repeated}});
+      if(acceptanceHash(original)!==writtenHash||typeof current!=='string'||current.replace(checkbox,'<li>&#9744; ')!==original)
+        return conflict('Crucible could not verify the Acceptance Criteria field against the one it wrote at planning.');
+      const ticked:string[]=[];
+      let index=0;
+      const desired=current.replace(checkbox,(box,state)=>{
+        const item=items[index++]!;
+        if(state==='5'||!item.met||duplicates.has(item.text.trim()))return box;
+        ticked.push(item.text);
+        return '<li>&#9745; ';
+      });
+      const result={ticked,complete:!repeated.length,repeated};
+      if(!apply||!ticked.length)return {ok:true,value:result};
+      const latest=await readInScope(ref);if(!latest.ok)return latest;
+      if(closed&&latest.value?.fields?.['System.State']!==closedState)return {ok:false,reason:'The work item reopened during the update.'};
+      const revision=latest.value?.rev;
+      const changed='The work item changed while Crucible was updating acceptance.';
+      if(revision!==read.value?.rev||latest.value?.fields?.[azureAcceptanceField]!==current)return conflict(changed);
+      if(!Number.isSafeInteger(revision)||revision<1)return conflict('Azure DevOps did not return the work item revision.');
+      using scratch=mkdtempDisposableSync(join(tmpdir(),'crucible-acceptance-'));
+      const patch=join(scratch.path,'patch.json');
+      writeFileSync(patch,JSON.stringify([{op:'test',path:'/rev',value:revision},
+        {op:'replace',path:'/fields/'+azureAcceptanceField,value:desired}]),'utf8');
+      if(canWrite&&!canWrite())return {ok:false,reason:backfillProjectClosed};
+      const updated=await az(['devops','invoke','--area','wit','--resource','workItems','--route-parameters','id='+ref.id,
+        '--http-method','PATCH','--api-version','7.1','--media-type','application/json-patch+json','--in-file',patch]);
+      if(updated.ok)return {ok:true,value:result};
+      const after=await readInScope(ref);if(!after.ok)return after;
+      if(closed&&after.value?.fields?.['System.State']!==closedState)return {ok:false,reason:'The work item reopened during the update.'};
+      if(after.value?.rev!==revision||after.value?.fields?.[azureAcceptanceField]!==current)return conflict(changed);
+      return updated;
     }};
 }
 

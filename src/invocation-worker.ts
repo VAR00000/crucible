@@ -28,6 +28,8 @@ import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuida
  codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
 import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory} from './codebase-memory-hooks.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
+import {holdMachineWork} from './machine-leases.ts';
+import {machineLeasesEnabled} from './machine-lease-settings.ts';
 
 // A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
 const invocation = applyBackendRebind(JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Invocation);
@@ -55,8 +57,10 @@ const stdout = openSync(join(invocation.directory, 'stdout.log'), 'wx');
 const stderr = openSync(join(invocation.directory, 'stderr.log'), 'wx');
 const timeoutMs = invocation.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
 const startedAt = new Date().toISOString();
-const deadlineAt = timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt) + timeoutMs;
-const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs, deadlineAt,
+const leasesEnabled=machineLeasesEnabled();
+let deadlineAt=leasesEnabled||timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt)+timeoutMs;
+const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs,
+  deadlineAt,...(leasesEnabled?{machineLeasePending:true}:{}),
   checkEnvironment:checkEnvironment() };
 record('started', started);
 let finishSharedCheck:ReturnType<typeof observeSharedCheck>|undefined;
@@ -118,7 +122,21 @@ async function verifyCheckAdmission():Promise<void>{
  if(head!==binding.candidate||status||target!==binding.base&&target!==binding.candidate)
   throw Object.assign(Error('Required check inputs changed before command admission'),{code:OBSOLETE_CHECK_INPUT});
 }
-let deadline = commandDeadline(deadlineAt);
+let deadline=commandDeadline(deadlineAt);
+async function admitMachineWork(work:'agent'|'local'):Promise<void>{
+  const release=await holdMachineWork(work,timeoutMs,message=>{
+    try{record('machine-lease-error',{id:invocation.id,message});}catch{/* Preserve the invocation result. */}
+  },message=>{
+    try{writeSync(stderr,message+'\n');}catch{/* Preserve the invocation result. */}
+  });
+  process.once('exit',release);
+  if(invocation.verificationSlot)return;
+  const at=Date.now();
+  deadlineAt=timeoutMs===0?null:at+timeoutMs;
+  // Observers may hold the initial process receipt open while the command waits for admission.
+  record('machine-admitted',{id:invocation.id,startedAt:new Date(at).toISOString(),deadlineAt});
+  deadline=commandDeadline(deadlineAt);
+}
 let verificationTiming: VerificationTiming | undefined;
 let checkInputs:string|undefined;
 let retryCheckInputs:string|undefined;
@@ -148,6 +166,7 @@ if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
   let failure:string|undefined,failureCode:string|undefined;
   try{
     await admitInvocationStartup();
+    if(leasesEnabled)await admitMachineWork('agent');
     const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
     invocation.stdin=roleInput();
     await prepareMemory();
@@ -228,6 +247,7 @@ const observeCheck=()=>{
 };
 try{
   await admitInvocationStartup();
+  if(leasesEnabled&&(invocation.agent||invocation.nativeCopilot)&&!invocation.verificationSlot)await admitMachineWork('agent');
   const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
   invocation.stdin=roleInput();
   if(invocation.stdin!==undefined){
@@ -252,6 +272,9 @@ try{
       ...(invocation.agent?.role==='verifier'?['--excluded-tools','task','write_agent']:[]),
       ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions),'--experimental','--session-id',session,
       ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];
+  }else if(invocation.mvpMode==='answer'&&!invocation.backend){
+    const mvp=prepareMvpHooks(invocation)!;
+    args=[...args,'--plugin-dir',mvp.plugin,'--add-dir',invocation.directory];
   }
   assertTemporalIssueSources(invocation.temporalIssueSources, 'role launch');
   if (invocation.verificationSlot) {
@@ -260,6 +283,7 @@ try{
     // Take the exclusive check first, so waiting for it never holds a machine slot.
     if (invocation.exclusiveCheck) await acquireExclusiveCheck(invocation.exclusiveCheck, invocation.id, invocation.waitForExclusiveCheck?0:timeoutMs);
     const slot = await acquireVerificationSlot(watcher?.owner, invocation.verificationClass);
+    if(leasesEnabled)await admitMachineWork('local');
     await captureCheckInputs();
     verificationRunStart = performance.now();
     const startedAt = new Date().toISOString();
@@ -267,8 +291,10 @@ try{
     record('verification-started', { id: invocation.id, ...verificationTiming,
       ...(checkInputs?{checkInputs}:{}), ...(retryCheckInputs?{retryCheckInputs}:{}) });
     deadline = commandDeadline(timeoutMs===0?null:Date.parse(startedAt) + timeoutMs);
-  }else if(invocation.checkAdmission){
-    await captureCheckInputs();
+  }else{
+    const localCommand=!invocation.agent&&!invocation.nativeCopilot;
+    if(leasesEnabled&&localCommand)await admitMachineWork('local');
+    if(invocation.checkAdmission&&(!leasesEnabled||localCommand))await captureCheckInputs();
   }
   observeCheck();
   // Agents and native sessions name executables; configured checks may name a Windows batch shim such as npm.

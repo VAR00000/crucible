@@ -1,15 +1,19 @@
-import {execFile,execFileSync} from 'node:child_process';
+import {execFile,execFileSync,type ExecException} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lstatSync,mkdirSync,readdirSync,realpathSync,renameSync,rmdirSync,unlinkSync} from 'node:fs';
 import {join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {moveLegacyReleaseBackups} from './release.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 export const hookSecurityWarning='Watcher hooks are disabled. Check ownership and access on the watcher queue and its parent directories.';
+export const watchCommandEntry=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./watch-command.ts':'./watch-command.js',import.meta.url));
 
 export const windowsPathAccess=String.raw`
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$private = @($sid, 'S-1-5-18', 'S-1-5-32-544')
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User.Value
+$administrators = 'S-1-5-32-544'
+$private = @($sid, 'S-1-5-18', $administrators)
 $privileged = $private + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 $inherited = [int][Security.AccessControl.AceFlags]::Inherited
 $inheritOnly = [int][Security.AccessControl.AceFlags]::InheritOnly
@@ -79,13 +83,23 @@ function Read-PathAcl($path, $directory, $optional, $rejectHardLinks = $false, [
   } catch [System.Management.Automation.ItemNotFoundException] { if ($optional) { return }; throw }
 }
 
-function Assert-Owner($raw) {
-  if ($null -eq $raw.Owner) { throw 'The path has no owner.' }
-  if ($privileged -notcontains $raw.Owner.Value) { throw "The owner is $(Describe-Principal $raw.Owner), which is outside the trusted accounts." }
+function Test-ElevatedAdministrator {
+  $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Assert-Acl($raw, $mask, [switch]$ReplacingInheritance, [switch]$ChildTemplates) {
-  Assert-Owner $raw
+function Assert-Owner($raw, [switch]$OwnerOnly) {
+  if ($null -eq $raw.Owner) { throw 'The path has no owner.' }
+  $owner = $raw.Owner.Value
+  # Windows can assign Administrators as the default owner for an elevated caller.
+  if ($OwnerOnly -and $owner -ne $sid -and ($owner -ne $administrators -or !(Test-ElevatedAdministrator))) {
+    throw 'The path must be owned by the current account.'
+  }
+  if ($privileged -notcontains $owner) { throw "The owner is $(Describe-Principal $raw.Owner), which is outside the trusted accounts." }
+}
+
+function Assert-Acl($raw, $mask, [switch]$ReplacingInheritance, [switch]$ChildTemplates, [switch]$OwnerOnly) {
+  Assert-Owner $raw -OwnerOnly:$OwnerOnly
   if ($null -eq $raw.DiscretionaryAcl) { throw 'The path has no discretionary ACL.' }
   foreach ($ace in $raw.DiscretionaryAcl) {
     $flags = [int]$ace.AceFlags
@@ -94,11 +108,27 @@ function Assert-Acl($raw, $mask, [switch]$ReplacingInheritance, [switch]$ChildTe
     if ($ace -isnot [Security.AccessControl.QualifiedAce]) { throw 'The ACL contains an unsupported access rule.' }
     if ($ace.AceQualifier -ne 'AccessAllowed' -or ($ace.AccessMask -band $mask) -eq 0) { continue }
     $principal = $ace.SecurityIdentifier
+    if ($OwnerOnly) {
+      if ($principal.Value -ne $sid) { throw "A grant to $(Describe-Principal $principal) allows access outside the current account." }
+      continue
+    }
     if ($privileged -contains $principal.Value) { continue }
     if ($principal.Value -eq 'S-1-3-0' -and ($flags -band ($inherited -bor $inheritOnly))) { continue }
     $access = if ($mask -eq $replaceMask) { 'replacement access through control over a child path or the directory permissions' } else { 'write access' }
     throw ("A grant to {0} allows {1} (access mask 0x{2:X8})." -f (Describe-Principal $principal), $access, $ace.AccessMask)
   }
+}
+
+function New-ProtectedDirectoryAcl([switch]$OwnerOnly) {
+  $acl = [Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetAccessRuleProtection($true, $false)
+  if ($OwnerOnly) { $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($sid)) }
+  $principals = if ($OwnerOnly) { $sid } else { $private }
+  foreach ($value in $principals) {
+    $account = [Security.Principal.SecurityIdentifier]::new($value)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+  }
+  return $acl
 }
 `;
 
@@ -130,20 +160,10 @@ function Assert-WatcherFiles($optionalDb, $legacy) {
   }
 }
 
-function New-WatcherAcl {
-  $acl = [Security.AccessControl.DirectorySecurity]::new()
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($value in $private) {
-    $account = [Security.Principal.SecurityIdentifier]::new($value)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-  }
-  return $acl
-}
-
 try {
   $script:aclPath = $dir
   if ($operation -eq 'create') {
-    [void][IO.Directory]::CreateDirectory($dir, (New-WatcherAcl))
+    [void][IO.Directory]::CreateDirectory($dir, (New-ProtectedDirectoryAcl))
     $raw = Read-PathAcl $dir $true $false
     if (!(Test-Protected $raw)) { throw 'The directory still inherits its ACL.' }
     Assert-Acl $raw $writeMask -ChildTemplates
@@ -155,7 +175,7 @@ try {
     $raw = Read-PathAcl $dir $true $true
     if ($null -eq $raw) {
       if ($operation -eq 'inspect') { return }
-      [void][IO.Directory]::CreateDirectory($dir, (New-WatcherAcl))
+      [void][IO.Directory]::CreateDirectory($dir, (New-ProtectedDirectoryAcl))
       $raw = Read-PathAcl $dir $true $false
     }
     Assert-Owner $raw
@@ -168,7 +188,10 @@ try {
 
   # Apply the child-replacement check to the state directory and every ancestor.
   for ($path = $state; $path; $path = Split-Path -LiteralPath $path) {
-    Assert-Acl (Read-PathAcl $path $true $false -AllowPlaceholders) $replaceMask
+    try { Assert-Acl (Read-PathAcl $path $true $false -AllowPlaceholders) $replaceMask }
+    catch {
+      throw "$($_.Exception.Message) Choose a state directory with trusted owners and permissions on its parent directories, or ask your administrator to secure this directory."
+    }
   }
 
   $raw = Read-PathAcl $dir $true ($operation -eq 'prepare')
@@ -184,23 +207,32 @@ try {
   exit 1
 }
 `;
-const argumentsForCheck=['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')];
+const argumentsForCheck=['-NoProfile','-NonInteractive','-OutputFormat','Text','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')];
 const powershell=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+// Cold Windows PowerShell startup can take several seconds before the ACL check runs.
+const aclTimeoutMs=60_000;
 type Operation='create'|'open'|'inspect'|'prepare'|'register'|'check';
 const options=(state:string,operation:Operation,directory='watcher')=>({
   env:windowsPowerShellEnvironment({...process.env,CRUCIBLE_WATCH_ACL_STATE:state,CRUCIBLE_WATCH_ACL_OPERATION:operation,
     CRUCIBLE_WATCH_ACL_DIRECTORY:directory}),
-  windowsHide:true,timeout:5000,encoding:'utf8' as const,
+  windowsHide:true,timeout:aclTimeoutMs,encoding:'utf8' as const,
 });
 
-function windowsError(state:string,operation:Operation,output?:string,directory='watcher') {
+function windowsError(path:string,operation:Operation,error:ExecException&{status?:number|null},
+  stdout=error.stdout?.toString(),stderr=error.stderr?.toString()) {
+  const refusal=stdout?.trim();
+  if(refusal?.startsWith('Watcher hooks are disabled at '))return refusal;
   const action=operation==='create'?'create a protected directory':'check watcher permissions';
-  return output?.trim()||`Could not ${action} at '${join(state,directory)}'.`;
+  const detail=error.code==='ETIMEDOUT'||error.killed&&error.code==null
+    ?`Windows PowerShell timed out after ${aclTimeoutMs/1000} seconds.`
+    :stderr?.trim()||refusal||(typeof error.code==='string'?error.message:
+      `Windows PowerShell exited (${error.status??error.code??error.signal??'unknown status'}).`);
+  return `Could not ${action} at '${path}'. ${detail}`;
 }
 
 function runWindowsAcl(state:string,operation:Operation,directory='watcher') {
   try {return execFileSync(powershell,argumentsForCheck,{...options(state,operation,directory),stdio:'pipe'}).trim();}
-  catch(error) {throw Error(windowsError(state,operation,(error as {stdout?:string}).stdout,directory));}
+  catch(error) {throw Error(windowsError(join(state,directory),operation,error as ExecException),{cause:error});}
 }
 
 function statePath(state:string) {
@@ -385,5 +417,5 @@ export function checkHookSecurity(state:string):string|undefined {
 export async function inspectHookSecurity(state:string):Promise<string|undefined> {
   if(process.platform!=='win32')return checkHookSecurity(state);
   return new Promise(resolve=>execFile(powershell,argumentsForCheck,options(state,'check'),
-    (error,stdout)=>resolve(error?windowsError(state,'check',stdout):undefined)));
+    (error,stdout,stderr)=>resolve(error?windowsError(join(state,'watcher'),'check',error,stdout,stderr):undefined)));
 }

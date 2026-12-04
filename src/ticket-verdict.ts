@@ -1,0 +1,85 @@
+import {createHash} from 'node:crypto';
+import {lstatSync,readFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {readInvocationResult,type Invocation} from './herdr.ts';
+import {suppliedAssignment} from './invariant-verdict.ts';
+import {readInvocationInput,readScopedInvocationArtifact} from './invocation-input.ts';
+import type {DecisionRecord} from './orchestrator-triage.ts';
+import {insidePath,samePath,stateLocation} from './path-identity.ts';
+import {roleResult} from './role-result.ts';
+import {namesCandidate} from './source-verdict.ts';
+import type {Intake} from './store.ts';
+import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+
+export function ticketDecisions(state:string,identity:string):DecisionRecord[]|undefined {
+  try{
+    const name=createHash('sha256').update(identity).digest('hex').slice(0,32)+'.json';
+    const ledger=JSON.parse(readFileSync(join(state,'ledgers',name),'utf8')) as {decisions?:DecisionRecord[]};
+    return ledger.decisions?.filter(item=>item.text);
+  }catch{return;}
+}
+
+export function decisionsAt(state:string,identity:string,at:string):DecisionRecord[]{
+  const time=Date.parse(at);
+  return (ticketDecisions(state,identity)??[]).flatMap(decision=>
+    Date.parse(decision.at)<=time&&(decision.status==='active'||Date.parse(decision.revokedAt??'')>time)
+      ?[{...decision,status:'active'}]:[]);
+}
+
+export function retainedTicketReports(state:string):Record<string,{value:TemporalReportSnapshot}>{
+  try{
+    const saved=JSON.parse(readFileSync(join(state,'dashboard','retained-reports.json'),'utf8'));
+    return saved?.reports??(saved&&!saved.turns?saved:{});
+  }catch{return {};}
+}
+
+interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[]}
+const candidateMarker='\n\nVerification candidate:\n';
+const amendmentMarker='\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n';
+
+function readVerdict(directory:string,commit:string|undefined,decisions:DecisionRecord[]):TicketVerdict|undefined{
+  try{
+    const read=(name:string)=>readScopedInvocationArtifact(directory,join(directory,name),name,'Ticket verdict').toString('utf8');
+    const invocation=JSON.parse(read('invocation.json')) as Invocation;
+    if(!invocation.id||invocation.agent?.role!=='verifier'||!samePath(invocation.directory,directory)
+      ||!lstatSync(join(directory,'stdout.log')).isFile()||!lstatSync(join(directory,'result.json')).isFile())return;
+    const completion=readInvocationResult(invocation);
+    if(completion.state!=='completed'||completion.exitCode!==0||completion.failure||completion.failureCode)return;
+    const input=readInvocationInput(invocation),start=input?.lastIndexOf(candidateMarker)??-1;
+    if(!input||start<0)return;
+    const {candidate}=JSON.parse(input.slice(start+candidateMarker.length));
+    if(typeof candidate!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(candidate)||commit&&commit!==candidate)return;
+    const assignment=suppliedAssignment(input),acceptance=assignment?.acceptance;
+    if(assignment?.role!=='verifier'||!Array.isArray(acceptance)||!acceptance.every(item=>typeof item==='string'))return;
+    if(!assignment.reviewBinding&&input.includes(amendmentMarker)){
+      // Older prompts appended corrections outside the acceptance array. Require the exact retained decisions.
+      let amendments=input.slice(input.lastIndexOf(amendmentMarker)+amendmentMarker.length,start)
+        .split(/\n\nFindings ledger of this ticket[ (:]/,1)[0]!.trim();
+      const recorded=decisions.map(decision=>decision.text.trim()).sort((a,b)=>b.length-a.length);
+      while(amendments){
+        const match=recorded.find(text=>text&&(amendments===text||amendments.startsWith(text+'\n')));
+        if(!match)return;
+        amendments=amendments.slice(match.length).trimStart();
+      }
+    }
+    const verdict=roleResult(directory);
+    if(verdict.pass!==true||!namesCandidate(verdict.candidate,candidate)||
+      Array.isArray(verdict.findings)&&verdict.findings.some(item=>typeof item==='string'&&item.trim()))return;
+    const met=Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')
+      ?verdict.criteria.map(item=>item.met):undefined;
+    return {commit:candidate,met,acceptance};
+  }catch{return;}
+}
+
+/** Recover the exact verdict named by delivery. Multiple review rounds can approve the same commit. */
+export function retainedTicketVerdict(stateFile:string,intake:Intake,outcome:string,decisions:DecisionRecord[],
+  {directory,commit}:{directory?:string;commit?:string}):TicketVerdict|undefined{
+  const admission=intake.temporalAdmission;
+  if(typeof directory!=='string'||!directory||admission?.workflowType!=='goalWorkflow'||!admission.runId||!Number.isSafeInteger(admission.revision))return;
+  const root=join(stateLocation(stateFile),'native',intake.id,'artifacts','temporal-'+admission.revision);
+  const parent=dirname(directory),key=join(parent,'outcome-key.txt');
+  try{
+    if(insidePath(root,directory)&&samePath(dirname(parent),root)&&lstatSync(key).isFile()&&readFileSync(key,'utf8')===outcome)
+      return readVerdict(directory,commit,decisions);
+  }catch{return;}
+}

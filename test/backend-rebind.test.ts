@@ -70,7 +70,7 @@ test('a launched invocation keeps the binding it started with and Claude resume 
 test('the active launch rebinds only invocations of its own repository',async()=>{
  const {execFileSync}=await import('node:child_process');
  const {FactoryStore}=await import('../src/store.ts');
- const activities:string='../experiments/temporal/activities.mjs';
+ const activities:string='../src/temporal/activities.mjs';
  const {currentBackendSelection}=await import(activities) as {currentBackendSelection:(invocation:{cwd:string})=>Promise<BackendSelection|undefined>};
  const root=mkdtempSync(join(tmpdir(),'hf-rebind-scope-')),repos=['active','other'].map(name=>join(root,name));
  for(const repo of repos){execFileSync('git',['init','-q','-b','main',repo],{windowsHide:true});}

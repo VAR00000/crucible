@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -12,13 +12,25 @@ import type {Invocation} from '../src/herdr.ts';
 import {spawnSync} from 'node:child_process';
 import {windowsMvpCommand} from '../src/mvp-command.ts';
 import {processIdentity} from '../src/process-identity.ts';
+import {GitDelivery} from '../src/git.ts';
 import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidence.ts';
 import {codebaseMemoryCacheRoot,codebaseMemoryProjectId,codebaseMemoryRuntimeRoot,CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
 const home=mkdtempSync(join(tmpdir(),'hf-native-mvp-')),instructions=captureInstructions(home);
+for(const directory of ['src/temporal','retained/author-run'])mkdirSync(join(home,directory),{recursive:true});
+for(const file of ['src/app.ts','src/check-receipt.ts','src/mvp-hook.ts','src/role-result.ts','AGENTS.md','CONTEXT.md'])
+ writeFileSync(join(home,file),'fixture');
+const git=new GitDelivery();
+await git.command(home,'init','-b','main');
+const checkpoint=async(message:string)=>{
+ await git.command(home,'-c','user.name=Fixture','-c','user.email=test@example.com','commit','--allow-empty','-m',message);
+ return git.command(home,'rev-parse','HEAD');
+};
+const base=await checkpoint('base'),candidate=await checkpoint('candidate');
+const shortBase=base.slice(0,12),shortCandidate=candidate.slice(0,12);
 function invocation(id:string,mode:'review'|'change'):Invocation{
- return {id,directory:join(home,'invocations',id),cwd:home,executable:process.execPath,args:[],instructions,
+ return {id,directory:join(home,'invocations',id),cwd:home,executable:process.execPath,args:[],instructions,mvpGit:{branch:'main',base},
   mvpMode:mode,mvpChecks:['npm test'],agent:{role:mode==='review'?'verifier':'developer',name:'Agent'}};
 }
 
@@ -46,12 +58,12 @@ test('native verifier admits Codex hook names for source and retained evidence r
  const call=(tool_name:string,tool_input:object={})=>evaluateMvpHook(retained,'codex',
   {hook_event_name:'PreToolUse',cwd:home,tool_name,tool_input}).allowed;
  for(const command of [
-  'git --no-pager diff --no-ext-diff --no-textconv c9b7690071313b4689f2330e7c15d807391a2ba6 ee26c873000ac53af74c58bfc2410dc595c28f66 -- src/check-receipt.ts',
-  'git --no-pager diff --no-ext-diff --no-textconv c9b7690 ee26c87 --stat',
-  'git --no-pager --no-replace-objects diff --no-ext-diff --no-textconv --ignore-submodules=none c9b7690 ee26c87 --',
-  'git log --oneline c9b7690..ee26c87',
-  'git --no-pager log --oneline c9b7690..ee26c87 -- src/check-receipt.ts',
-  "rg -n 'readVerification' src experiments/temporal",
+  `git --no-pager diff --no-ext-diff --no-textconv ${base} ${candidate} -- src/check-receipt.ts`,
+  `git --no-pager diff --no-ext-diff --no-textconv ${shortBase} ${shortCandidate} --stat`,
+  `git --no-pager --no-replace-objects diff --no-ext-diff --no-textconv --ignore-submodules=none ${shortBase} ${shortCandidate} --`,
+  `git log --oneline ${shortBase}..${shortCandidate}`,
+  `git --no-pager log --oneline ${shortBase}..${shortCandidate} -- src/check-receipt.ts`,
+  "rg -n 'readVerification' src src/temporal",
   "rg --files -g '*.ts' src",
   'git rev-parse HEAD','git status --short',
   'Get-Content AGENTS.md',

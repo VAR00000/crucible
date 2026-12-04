@@ -1,0 +1,300 @@
+import {existsSync,realpathSync,statSync} from 'node:fs';
+import {isAbsolute,join} from 'node:path';
+import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused} from './superagent-actions.ts';
+import {superagentBrief} from './superagent-brief.ts';
+import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from './superagent-install.ts';
+import {findCliExecutable} from './cli-runtime.ts';
+import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
+import {reportOutput} from './report-output.ts';
+import {containsSuperagentToken,superagentDefaults,superagentPermissions,type Decision,type SuperagentActor,
+  type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
+import {FactoryStore,type Intake} from './store.ts';
+import {planningWatchHold,type WatchKind} from './watch-events.ts';
+import {WatchQueue} from './watch-queue.ts';
+
+type Fields=ReadonlyMap<string,string>;
+export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string}};
+
+const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
+  status:'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
+  cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume',
+  'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
+  'superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
+  'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
+};
+
+export async function authorizeSuperagent(state:string,command:string,name:string,token:string|undefined,run:string|undefined,fields:Fields,
+  operands:string[],input:string[]){
+  if(!existsSync(join(state,'watcher','queue.sqlite')))
+    throw Error('Superagent authentication failed. Select the state where the superagent is installed.');
+  const queue=new WatchQueue(state,{busyMs:750});
+  try{
+    const actor=queue.superagents.authenticate(name,token,run),grant=Object.hasOwn(grants,command)?grants[command]:undefined;
+    await queue.requirePrivateSuperagentQueue();
+    queue.superagents.heartbeat(actor);
+    if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
+    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent recheck','watch ack'].includes(command)
+      ?operands[0]:fields.get('event');
+    if(!grant)queue.superagents.refuse(name,command,'Missing permission \'owner\'. Ask the owner to run this command.',event);
+    if(grant!=='identity')queue.superagents.require(name,grant!,command,event);
+    const watcher=queue.list().find(item=>item.name===name)!;
+    if(command.startsWith('watch ')&&fields.get('name')!==undefined&&fields.get('name')!==name)
+      queue.superagents.refuse(name,command,'Missing permission \'owner\'. Use the registration matching your superagent name.',event);
+    if(!command.startsWith('superagent ')&&!command.startsWith('schedule '))
+      queue.superagents.record({superagent:name,event,action:command,reason:fields.get('reason')?superagentText(fields.get('reason'),'The reason',token):undefined,result:'requested'});
+    return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal}} satisfies SuperagentInvocation;
+  }finally{queue.close();}
+}
+
+export function superagentSees(context:SuperagentInvocation|undefined,intake:Pick<Intake,'project'|'id'>){
+  const scope=context?.scope;
+  return !scope||(!scope.project||intake.project===scope.project)&&(!scope.goal||intake.id===scope.goal);
+}
+
+export const auditError=(error:unknown,token?:string)=>{
+  const message=error instanceof Error?error.message:String(error);
+  return token?message.replaceAll(token,'[superagent credential]'):message;
+};
+
+function seconds(fields:Fields,name:string,value:number){
+  if(!fields.has(name))return value;
+  const input=fields.get(name)!,count=Number(input);
+  if(!/^\d+$/.test(input)||!Number.isSafeInteger(count)||count<1||count>7*24*3600)
+    throw Error(`--${name} needs a whole number of seconds from 1 to 604800.`);
+  return count*1000;
+}
+
+function skillTool(fields:Fields):SuperagentTool{
+  const tool=fields.get('tool');
+  if(tool!=='codex'&&tool!=='claude'&&tool!=='copilot')throw Error('Choose --tool codex, claude or copilot.');
+  return tool;
+}
+
+function wakeLimitOptions(fields:Fields):Partial<WakeLimits>{
+  const options=[['minIntervalMs','min-interval-seconds',86_400,1000],['runsPerHour','runs-per-hour',3600,1],
+    ['runsPerDay','runs-per-day',86_400,1],['maxRunMs','max-run-seconds',86_400,1000]] as const;
+  const limits:Partial<WakeLimits>={};
+  for(const [key,flag,max,scale] of options){
+    const value=fields.get(flag);
+    if(value===undefined)continue;
+    const count=Number(value);
+    if(!/^\d+$/.test(value)||count<1||count>max)throw Error('--'+flag+' needs a whole number from 1 to '+max+'.');
+    limits[key]=count*scale;
+  }
+  return limits;
+}
+
+function launcherOptions(fields:Fields,tool:SuperagentTool,args:string[]):SuperagentLauncher|undefined {
+  const selected=fields.get('launcher');
+  if(selected===undefined)return;
+  const cwd=fields.get('launcher-cwd')??process.cwd(),protocol=fields.has('launcher-protocol');
+  if(process.platform!=='win32')throw Error('Automatic superagent waking requires native Windows.');
+  if(tool==='copilot'&&!protocol)throw Error('Use --launcher-protocol for a session-aware Copilot launcher.');
+  if(selected==='auto'&&protocol)throw Error('Pass the absolute executable for a session-aware launcher.');
+  const executable=selected==='auto'?findCliExecutable(tool):selected;
+  const local=(path:string)=>isAbsolute(path)&&!path.startsWith('\\\\')&&!path.startsWith('//');
+  if(![executable,cwd].every(local)||[executable,cwd,...args].some(value=>value.includes('\0')||containsSuperagentToken(value)))
+    throw Error('Use an absolute local executable and working directory, with arguments free of credentials.');
+  const binary=realpathSync.native(executable),directory=realpathSync.native(cwd);
+  if(![binary,directory].every(local)||!/\.exe$/i.test(binary)||!statSync(binary).isFile()||!statSync(directory).isDirectory())
+    throw Error('Choose a local .exe launcher and an existing working directory.');
+  return {executable:binary,cwd:directory,args,protocol};
+}
+
+function permissionList(value:string|undefined){
+  const names=value?.split(',').map(name=>name.trim())??[];
+  if(names.some(name=>!superagentPermissions.includes(name as SuperagentPermission)))
+    throw Error('Choose permissions from '+superagentPermissions.join(', ')+'.');
+  return names as SuperagentPermission[];
+}
+
+async function applyPlanningDecision(state:string,store:FactoryStore,id:string,hold:string|undefined,key:string,decision:Decision,fence:()=>void){
+  const {assertIntakeTarget,processTemporalConsoleTurn}=await import('./temporal-delegation.ts');
+  assertIntakeTarget(store,id);
+  const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>message.superagentDecision===key);
+  let intake=containsDecision(parent)?parent:store.intakes(parent.project).find(item=>item.continuationOf===id&&containsDecision(item));
+  if(!intake){
+    const continuing=!!openIntakeQuestion(parent),question=parent.messages.at(-1);
+    if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
+      throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
+    if(decision.answer!==undefined||!continuing&&(parent.ready||parent.pending)||parent.dashboardDismissedAt||question?.role!=='assistant'||
+      question.ownerPending===false||!hold||planningWatchHold(id,parent.messages.length-1,question.content)!==hold)
+      throw new SuperagentDecisionRefused('The planning question changed or needs the owner’s approval.');
+    fence();
+    intake=continuing?store.continueIntakePlanning(id,parent.revision,decision.decision,intakeProject(store,parent),parent.temporalBackend??null,key):
+      store.requestIntakeMessage(id,decision.decision,{revision:parent.revision,backend:parent.temporalBackend,superagentDecision:key});
+    if(!containsDecision(intake))throw new SuperagentDecisionRefused('The owner already replied to this question.');
+  }
+  if(intake.pending){
+    // The usual console turn processes the retained reply. It cannot admit work from a superagent decision.
+    await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
+  }
+}
+
+export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:string,context:SuperagentInvocation|undefined,decision:Decision){
+  const actor=context?.actor;
+  return runSuperagentDecision(queue.superagents,id,actor,decision,async(key,input,target,fence)=>{
+    const {event,outcome,hold,holdType}=target;
+    if(event.kind!=='needs-owner'||holdType==='worker')throw new SuperagentDecisionRefused('Only the owner can answer worker prompts. Use an Orchestrator ticket or planning event.');
+    if(!event.goal||!existsSync(join(state,'factory.sqlite')))throw new SuperagentDecisionRefused('No Factory goal was found for this event.');
+    const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:holdType!=='planning'});
+    try{
+      if(store.intake(event.goal).project!==event.project)throw new SuperagentDecisionRefused('The recorded event no longer matches the goal’s project.');
+      if(holdType==='planning'&&input.action==='answer'){
+        await applyPlanningDecision(state,store,event.goal,hold,key,input,fence);
+        return;
+      }
+      if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'||
+        input.action==='recheck'&&holdType!=='ticket'&&holdType!=='final-review')
+        throw new SuperagentDecisionRefused('This event has no matching ticket or final review hold for that action.');
+      const {requestTemporalSuperagentDecision}=await import('./temporal-assignment-status.ts');
+      await requestTemporalSuperagentDecision(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,hold,key,input,!!actor,fence);
+    }finally{store.close();}
+  });
+}
+
+export async function superagentRecheck(queue:WatchQueue,state:string,id:string,context:SuperagentInvocation|undefined,reason:string|undefined){
+  return respondToSuperagentEvent(queue,state,id,context,{action:'recheck',decision:'Re-check the same candidate.',
+    reason:superagentText(reason,'The reason',context?.token)});
+}
+
+export async function superagentCommand(command:string,state:string,root:string,fields:Fields,args:string[],context?:SuperagentInvocation,launcherArgs:string[]=[]){
+  const output=reportOutput(state);
+  const print=(value:unknown,text:string)=>console.log(fields.has('json')?output.json(value):output.text(text));
+  if(command==='refresh-skill'){
+    const {skill,backup}=replaceSuperagentSkill(root,skillTool(fields));
+    print({skill,backup},`Superagent skill ${skill}`+(backup?`\nSkill backup ${backup}`:''));
+    return;
+  }
+  const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue,actor=context?.actor,name=args[0]!;
+  const event=['brief','claim','release','complete','answer','recheck'].includes(command)?name:undefined;
+  try{
+    if(actor)superagents.assertActor(actor);
+    switch(command){
+      case 'install': {
+        const tool=skillTool(fields);
+        const launcher=launcherOptions(fields,tool,launcherArgs);
+        await queue.requirePrivateSuperagentQueue();
+        const result=installSuperagent(queue,state,root,{name,tool,project:fields.get('project'),goal:fields.get('goal'),
+          events:fields.get('events')?.split(',') as WatchKind[]|undefined,
+          pickupMs:seconds(fields,'pickup-seconds',superagentDefaults.pickupMs),handlingMs:seconds(fields,'handling-seconds',superagentDefaults.handlingMs),
+          listeningMs:seconds(fields,'listening-seconds',superagentDefaults.listeningMs),leaseMs:seconds(fields,'lease-seconds',superagentDefaults.leaseMs),
+          dailyCheck:fields.has('daily-check'),launcher,wakeLimits:wakeLimitOptions(fields)});
+        print(result,`Installed ${name} (${tool}) with watcher ${name}.\nSkill ${result.skill}\nToken file ${result.tokenFile}\n`+
+          (launcher?'Automatic waking is enabled. See the Superagent page for its session and limits.':
+            `Load CRUCIBLE_SUPERAGENT_TOKEN from that file and use --as ${name}.`)+
+          (fields.has('daily-check')?'\nAdded a daily check at 09:00 UTC.':'')+(result.backup?`\nSkill backup ${result.backup}`:''));
+        break;
+      }
+      case 'list': {
+        if(actor)superagents.record({superagent:actor.name,action:'list',result:'ok'});
+        const list=superagents.registrations().flatMap(({superagent})=>superagent&&(!actor||superagent.name===actor.name)?[superagent]:[]);
+        print(list,list.map(item=>`${item.name} (${item.tool}) ${item.listening?'listening':'not listening'}`+
+          (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')).join('\n')||'No superagents installed.');
+        break;
+      }
+      case 'permissions': {
+        const list=superagents.permissions(name,permissionList(fields.get('grant')),permissionList(fields.get('revoke')));
+        print(list,`${name} permissions: ${list.join(', ')||'none'}\nOnly the owner can start new work.`);
+        break;
+      }
+      case 'limits': {
+        const limits=superagents.setWakeLimits(name,wakeLimitOptions(fields));
+        print(limits,'Wake limits for '+name+' '+JSON.stringify(limits));
+        break;
+      }
+      case 'reset-session':
+        superagents.resetSession(name);
+        print({name,session:null},'Reset the standing session for '+name+'.');
+        break;
+      case 'remove':
+        print(removeSuperagent(queue,state,name),`Removed the superagent identity for ${name}.`);
+        break;
+      case 'heartbeat': {
+        const result=superagents.get(actor!.name);
+        superagents.record({superagent:actor!.name,action:'heartbeat',result:'ok'});
+        print({name:result.name,lastHeartbeat:result.lastHeartbeat,listening:result.listening},`${result.name} heartbeat ${result.lastHeartbeat}`);
+        break;
+      }
+      case 'log': {
+        if(actor)superagents.record({superagent:actor.name,action:'log',result:'ok'});
+        const log=superagents.log(actor?.name);
+        print(log,log.map(row=>`${row.time} ${row.superagent} ${row.action} (${row.result})${row.event?' '+row.event:''}`+
+          (row.decision?`\n${row.decision}`:'')+(row.reason?`\nReason ${row.reason}`:'')).join('\n')||'No superagent actions recorded.');
+        break;
+      }
+      case 'claim': {
+        const claim=superagents.claim(name,actor!);
+        print({event:name,...claim},`Claimed ${name} until ${claim.until}.`);
+        break;
+      }
+      case 'release':
+        superagents.release(name,actor);
+        print({event:name,status:'released'},`Released ${name}.`);
+        break;
+      case 'complete':
+        superagents.complete(name,actor!,superagentText(fields.get('reason'),'The reason',context?.token));
+        print({event:name,status:'handled'},`Handled ${name}.`);
+        break;
+      case 'note': {
+        const note=superagents.note(actor!.name,superagentText(name,'The note',context?.token));
+        print(note,`Saved note at ${note.time}.`);
+        break;
+      }
+      case 'brief': {
+        const brief=await superagentBrief(state,superagents,name,actor);
+        if(actor)superagents.record({superagent:actor.name,action:'brief',event:name,result:'ok'});
+        print(brief,`${brief.event.reason} (${name})\n${output.json(brief,2)}`);
+        break;
+      }
+      case 'answer': {
+        const input=readSuperagentDecision(args[1]!,context?.token);
+        const target=superagents.event(name,actor);
+        if(actor&&target.work?.applied==null)superagents.assertClaim(name,actor);
+        const prior=actor||target.work?.intent_by==='owner'?
+          target.work?.applied!=null&&target.work.intent?JSON.parse(target.work.intent) as Decision:superagents.pendingDecision(target.work):null;
+        const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:
+          (await superagentBrief(state,superagents,name,actor)).proposal?.suggestions.find(answer=>answer.id===input.answer)?.amendment;
+        if(chosen===undefined)throw Error('That answer is not offered. Read a fresh brief before choosing.');
+        const decision=superagentText(chosen,'The decision',context?.token,64*1024);
+        const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason});
+        print(result,`${name} ${result.status}.`);
+        break;
+      }
+      case 'recheck': {
+        const result=await superagentRecheck(queue,state,name,context,fields.get('reason'));
+        print(result,`${name} ${result.status}.`);
+        break;
+      }
+    }
+  }catch(error){
+    if(actor)superagents.record({superagent:actor.name,event,action:command,reason:auditError(error,context?.token),result:'failed'});
+    throw error;
+  }finally{queue.close();}
+}
+
+export function scheduleCommand(command:string,state:string,fields:Fields,name:string|undefined,context?:SuperagentInvocation){
+  const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue,actor=context?.actor.name;
+  const output=reportOutput(state);
+  const print=(value:unknown,text:string)=>console.log(fields.has('json')?output.json(value):output.text(text));
+  try{
+    if(command==='add'){
+      const registration=fields.get('name')!;
+      if(actor&&registration!==actor)superagents.refuse(actor,'add schedule','Missing permission \'owner\'. Use your own registration.');
+      const result=superagents.addSchedule({name:superagentText(name,'Schedule name',context?.token,320),registration,
+        cron:fields.get('cron'),at:fields.get('at'),note:fields.has('note')?superagentText(fields.get('note'),'The schedule note',context?.token):undefined},Date.now(),actor);
+      print(result,`Scheduled ${result.name} for ${result.registration}. Next run ${result.nextRun}.`);
+    }else if(command==='remove'){
+      superagents.removeSchedule(name!,Date.now(),actor);
+      print({name,removed:true},`Removed schedule ${name}.`);
+    }else{
+      if(actor)superagents.record({superagent:actor,action:'list schedules',result:'ok'});
+      const schedules=superagents.schedules(actor);
+      print(schedules,schedules.map(item=>`${item.name} for ${item.registration} | ${item.paused?'paused | ':''}next ${item.nextRun??'done'} | last ${item.lastRun??'never'}`)
+        .join('\n')||'No schedules.');
+    }
+  }catch(error){
+    if(actor)superagents.record({superagent:actor,action:command+' schedule',reason:auditError(error,context?.token),result:'failed'});
+    throw error;
+  }finally{queue.close();}
+}

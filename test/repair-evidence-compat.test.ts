@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { legacyRepairEvidence, type InvocationOutcome } from '../experiments/temporal/invocation-workflow.ts';
+import { legacyRepairEvidence, type InvocationOutcome } from '../src/temporal/invocation-workflow.ts';
 // @ts-expect-error Plain JavaScript activity helper.
-import { assertRetainedContributionInvocation } from '../experiments/temporal/contribution-input.mjs';
+import { assertRetainedContributionInvocation } from '../src/temporal/contribution-input.mjs';
 
 test('a repair begun under the previous worker protocol keeps its exact serialized evidence', () => {
   // The bytes the previous worker wrote into a Developer repair prompt for a failed check and a failed merge.

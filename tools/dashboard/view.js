@@ -379,7 +379,9 @@ export function pipelineLanes(item={}, card) {
       : step===current&&waitingForOwner?'owner':step.state==='current'?'running'
       : step.state==='done'&&!step.neutral&&!proposal?'passed':'neutral';
     const previous = lane.steps.at(-1);
-    lane.steps.push({...step,name:step===current&&(currentLabel||waitingForOwner)?currentLabel??value.label:step.name,marker,current:step===current,currentStatus:step===current?value.stepBadge:undefined,
+    const isCurrent = step===current;
+    const name = isCurrent&&(currentLabel||waitingForOwner)?currentLabel??value.label:step.name;
+    lane.steps.push({...step,name,marker,current:isCurrent,currentStatus:isCurrent&&name!==value.stepBadge?value.stepBadge:undefined,
       connected:!!previous&&!previous.gap&&!step.gap&&previous.marker!=='unreached'&&marker!=='unreached',
       reason:marker==='failed'?failureReason(step,item):undefined});
   }
@@ -625,11 +627,13 @@ export function projectTickets(view, project) {
     const done = entry.deps.filter(label=>delivered.has(label)), open = entry.deps.filter(label=>!delivered.has(label));
     entry.waitsFor = open;
     if (!done.length) continue;
+    const start=`Start work to ask the Orchestrator to deliver ${ticketLabel(entry.outcome)||entry.outcome.title}.`;
     entry.outcome = open.length
       ? {...entry.outcome,step:'Not started: waits for '+and(open),waitsFor:open,reason:undefined,
-        headline:'Not started: waits for '+and(open)+' ('+and(done)+were(done)+' delivered later).',next:'It starts when '+and(open)+(open.length===1?' is':' are')+' delivered.'}
+        headline:'Not started: waits for '+and(open)+' ('+and(done)+were(done)+' delivered later).',
+        next:entry.outcome.state==='held'?`After ${and(open)} ${open.length===1?'is':'are'} delivered, use ${start}`:entry.outcome.next}
       : {...entry.outcome,step:'Not run since '+and(done)+were(done)+' delivered',waitsFor:[],reason:undefined,
-        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests; this ticket has not run since.',next:'Run it again, or close it if it is done.'};
+        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests. This ticket has not run since.',next:`Use ${start}`};
   }
   const requests = [...new Set(tickets.map(entry=>entry.goal))].sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
     .map((goal,index)=>({goal,tag:'R'+(index+1),tickets:tickets.filter(entry=>entry.goal===goal)}));
@@ -712,6 +716,18 @@ export function projectTicketReason(entry, holds, names) {
     return entry.goal.active ? 'queued' : 'never scheduled: its request ended';
   }
   return holds.get(entry.key)?.length ? 'holds up '+named(holds.get(entry.key)) : '';
+}
+
+export function machineLeaseRow(view) {
+  const leases=view?.machineLeases;
+  if(!leases)return [];
+  const item=(state,lease,date,reason)=>({
+    label:`${state} · ${lease.kind}${lease.exclusive?' (exclusive)':''} · ${lease.work?'Crucible ':''}PID ${lease.pid}${reason?' · '+reason:''}`,
+    since:date,
+  });
+  return [...leases.held.map(lease=>item('Held',lease,lease.acquiredAt)),
+    ...leases.waiting.map(lease=>item('Waiting',lease,lease.requestedAt,lease.waitReason)),
+    ...(leases.expired??[]).map(lease=>item('Expired',lease,lease.expiredAt,lease.expiryReason))];
 }
 
 export function dashboardSnapshot(snapshot) {

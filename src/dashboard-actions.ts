@@ -40,6 +40,8 @@ export function pendingRequestDirectory(state:string,intake:string,invocation:st
 /** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
 export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
   releaseId?:string;
+  name?:string; event?:string; paused?:boolean; grant?:import('./superagent-queue.ts').SuperagentPermission[]; revoke?:import('./superagent-queue.ts').SuperagentPermission[];
+  limits?:Partial<import('./superagent-queue.ts').WakeLimits>;
   /** The goal outcome a Re-check addresses. */
   outcome?:string;
   /** The worker request an approve or decline answers. */
@@ -167,15 +169,22 @@ export async function performAction(state:string,request:ActionRequest,options:{
         const project = intake.temporalProject ?? store.project(intake.project);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
         if (!file) return {ok:false,message:`No project file is known for ${project.id}; reply with crucible intake.`};
+        const {recordOwnerHold}=await import('./superagent-actions.ts');
+        const record=recordOwnerHold(state,intake.id,undefined,undefined,'planning');
         await launch(['intake',file,message(state,text),intake.id]);
+        record('reply',text);
         return {ok:true,message:'Reply sent. The Orchestrator is answering.'};
       }
       case 'retry': {
         const project = intake.temporalProject ?? store.project(intake.project);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
         if (!admitted) return {ok:false,message:'Only stopped work with a ticket can be run again.'};
-        const chosen = retryBinding(store.tickets(intake.id),request.outcome);
+        const bindings=store.tickets(intake.id);
+        const chosen = retryBinding(bindings,request.outcome);
         if (!chosen.binding) return {ok:false,message:chosen.error!};
+        const key=chosen.binding.outcome;
+        const remaining=bindings.filter(binding=>binding.outcome!==key&&binding.settlement?.outcome!=='Delivered');
+        const dependants=remaining.some(binding=>!intake.plan||intake.plan.some(item=>item.key===binding.outcome&&item.dependencies.includes(key)));
         const ticket = chosen.binding.ticket!;
         if (!file) return {ok:false,message:`No project file is known for ${project.id}.`};
         const reason = text ? ` Its previous run stopped: ${text}` : '';
@@ -183,7 +192,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
         // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
         try {if(!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
         catch (error) {options.onError?.(error);}
-        return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.`};
+        const next=dependants?' After it is delivered, use Start work to request the dependent tickets by their tracker links.':'';
+        return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.${next}`};
       }
       case 'start': {
         if (admitted || !intake.ready || intake.pending) return {ok:false,message:'This plan is not waiting to start.'};
@@ -212,7 +222,10 @@ export async function performAction(state:string,request:ActionRequest,options:{
           return {ok:false,message:'Refresh the dashboard to Re-check the current final review hold.'};
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
         const status = await import('./temporal-assignment-status.ts');
+        const {recordOwnerHold}=await import('./superagent-actions.ts');
+        const record=recordOwnerHold(state,intake.id,request.outcome,request.hold,request.outcome?'ticket':'final-review');
         const result=await status.requestTemporalRecheck(store,intake.id,address,request.outcome,request.hold);
+        if(result.status==='recheck-requested')record('recheck','Re-check the same candidate.');
         return result.status==='recheck-requested'?{ok:true,message:'Re-check requested on the same candidate.'}
           :{ok:false,message:result.reason};
       }
@@ -225,7 +238,11 @@ export async function performAction(state:string,request:ActionRequest,options:{
         if (!named) return {ok:false,message:'No answer or decision was named.'};
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
         const status = await import('./temporal-assignment-status.ts');
-        const applied = await status.requestTemporalAnswer(store,intake.id,address,request.outcome,named);
+        const {auditSuperagentCommand,recordOwnerHold}=await import('./superagent-actions.ts');
+        const record='hold' in named?recordOwnerHold(state,intake.id,request.outcome,named.hold,'ticket'):
+          (action:string,decision:string)=>auditSuperagentCommand(state,'owner',action,undefined,decision,'ok');
+        const applied = await status.requestTemporalAnswer(store,intake.id,address,request.outcome,named,
+          (action,decision)=>record(action,decision));
         return {ok:true,message:applied==='override'?'Override sent: the decision is revoked and the ticket asks you how to continue.':'Answer applied; the ticket continues with it.'};
       }
       case 'approve': case 'decline': {

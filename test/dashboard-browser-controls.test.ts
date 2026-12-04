@@ -80,6 +80,30 @@ test('phone offers Open terminal on the split ticket card and sheet',async t=>{
 });
 
 for (const width of [390,1440]) {
+  test(`a triaged check hold shows the failure and Re-check at ${width}px`,async t=>{
+    if(skip())return t.skip(skip() as string);
+    const snapshot=structuredClone(states['phone-hold']!);
+    const hold=snapshot.needsYou[0]!.need!;
+    hold.summary='The Orchestrator asks: Can you restore the lint tool?';
+    hold.recheckReason='Required check lint failed in a clean checkout (exit code 1). Last output: fixture-lint: command not found. Install the tool or correct the check command, then choose Re-check.';
+    const page=await open('phone-hold',{width,snapshot});
+    try{
+      if(width===1440)await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+      else await tab(page,'Needs you');
+      const reason=page.getByText(hold.recheckReason,{exact:true}).first();
+      await reason.waitFor({timeout:5000});
+      const excess=await overflow(page);
+      if(excess){
+        const detail=await page.evaluate(()=>({scrollX,innerWidth,clientWidth:document.documentElement.clientWidth,
+          wide:[...document.querySelectorAll('body *')].map(node=>({node,rect:node.getBoundingClientRect()})).filter(({node,rect})=>
+            rect.right+scrollX>document.documentElement.clientWidth+.5||rect.left+scrollX+node.scrollWidth>document.documentElement.clientWidth+.5)
+            .slice(0,16).map(({node,rect})=>[node.tagName,node.id,node.getAttribute('class'),rect.right,node.clientWidth,node.scrollWidth,getComputedStyle(node).overflowX])}));
+        assert.fail(JSON.stringify({excess,detail}));
+      }
+      assert.ok(await page.getByRole('button',{name:'Re-check',exact:true}).first().isVisible());
+    } finally {await page.close();}
+  });
+
   test(`Re-check and a question on one ticket keep their own controls at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const snapshot = structuredClone(states['phone-hold-after-replan']!);

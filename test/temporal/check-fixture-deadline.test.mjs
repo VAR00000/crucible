@@ -1,0 +1,4 @@
+import '../require-harness.ts';
+import {checkFixtureCase} from './check-fixture-case.mjs';
+
+for(const scenario of ['deadline'])checkFixtureCase(scenario);

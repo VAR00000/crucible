@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {closeSync,existsSync,linkSync,openSync,realpathSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -13,6 +13,7 @@ import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
 import {parseSuiteShard,runFullSuite} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
+import {testLeaseKind,withTestLease} from './test-lease.ts';
 
 if(process.platform!=='win32')throw Error('Test scratch containment requires native Windows');
 const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
@@ -35,29 +36,34 @@ for(let n=0;n<args.length;n++){
  if(valueOptions.has(arg)){n++;continue;}
  if(!arg.startsWith('-'))files.push(arg);
 }
-const full=!files.length&&!filtered&&realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase();
+const atRoot=realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase();
+const full=!files.length&&!filtered&&atRoot;
 if(shard&&(!full||affected))throw Error('--shard requires a suite run from the repository root without file or test-name arguments');
 // Every run: borrowed dependencies make executable receipts resolve into another checkout.
 await checkLocalDependencies(root);
 // Whole and affected suites keep one contained test process per file and share a bounded scheduler.
-if(affected||full){
- if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
- process.exitCode=await runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard});
- process.exit();
-}
+if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
+process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
+ if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard,suiteLease});
+ return runFocused();
+});
+
+async function runFocused():Promise<number>{
 const base=join(tmpdir(),'herdr-factory-tests');
 await reapStoppedSuites(base);
 const run=createSuiteScratch(base),gate=join(run.root,'start');
 // Factory commands under test never start a dashboard for their scratch state.
 const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,
  SWC_NATIVE_BINDING_CACHE:join(run.temporary,'swc-cache'),HERDR_FACTORY_DASHBOARD:'off',
+ CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(run.temporary,'machine-leases'),
  HC_SESSION:`factory-test-${run.id}`,HC_SETTLE_MS:'0',XDG_STATE_HOME:join(run.temporary,'core-state'),
  XDG_CONFIG_HOME:join(run.temporary,'core-config')};
-for(const name of ['NODE_TEST_CONTEXT','HERDR_FACTORY_TEST_HARNESS','HC_SOCKET','HC_TERMINAL_ID','SSH_CONNECTION','SSH_CLIENT','SSH_TTY'])delete env[name];
+for(const name of ['NODE_TEST_CONTEXT','HERDR_FACTORY_TEST_HARNESS','HC_SOCKET','HC_TERMINAL_ID','SSH_CONNECTION','SSH_CLIENT','SSH_TTY',
+ 'CRUCIBLE_LEASE_ID','HERDR_FACTORY_TEST_SUITE_LEASE'])delete env[name];
 const inheritedPreload=env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;
 if(inheritedPreload&&env.NODE_OPTIONS)env.NODE_OPTIONS=env.NODE_OPTIONS.replace(inheritedPreload,'').trim();
 delete env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;
-const temporalFiles=files.map(file=>file.replaceAll('\\','/')).filter(file=>/(?:^|\/)experiments\/temporal\/test\//.test(file));
+const temporalFiles=files.map(file=>file.replaceAll('\\','/')).filter(file=>/(?:^|\/)test\/temporal\/(?!deploy\/)/.test(file));
 // These npm scenarios bind their own native helper so check admission can inspect unmodified NODE_OPTIONS.
 const ownCheckHelper=/(?:^|\/)(?:check-fixture(?:-[^/]+)?|repair-rounds(?:-executable|-launcher-recovery)?)\.test\.mjs$/i;
 if(temporalFiles.length&&!temporalFiles.some(file=>ownCheckHelper.test(file))){
@@ -112,4 +118,5 @@ try{
  closeSync(log);
  await finishSuiteScratch(base,run.id,code!==0);
 }
-process.exitCode=code;
+return code;
+}

@@ -2,6 +2,7 @@
   "name": "Crucible",
   "short_name": "Crucible",
   "description": "What Crucible is working on and what needs you.",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

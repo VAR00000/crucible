@@ -7,8 +7,15 @@ export function fakeTrackerTools(root:string){
   writeFileSync(script,`import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 const [tool,...args]=process.argv.slice(2);let stdin='';
 try{stdin=readFileSync(0,'utf8');}catch{}
-appendFileSync(process.env.FAKE_TRACKER_LOG,JSON.stringify({tool,args,stdin})+'\\n');
-if(process.env.FAKE_TRACKER_FAIL){process.stderr.write(process.env.FAKE_TRACKER_FAIL);process.exit(1);}
+const option=name=>args[args.indexOf(name)+1];
+const patch=tool==='az'&&args[0]==='devops'&&args[1]==='invoke'?JSON.parse(readFileSync(option('--in-file'),'utf8')):undefined;
+appendFileSync(process.env.FAKE_TRACKER_LOG,JSON.stringify({tool,args,stdin,patch})+'\\n');
+async function output(stream,value){
+  const bytes=Buffer.from(value),split=process.env.FAKE_TRACKER_SPLIT_UTF8&&bytes.findIndex(byte=>byte>=0xc2)+1;
+  if(split){stream.write(bytes.subarray(0,split));await new Promise(resolve=>setTimeout(resolve,150));}
+  stream.write(bytes.subarray(split||0));
+}
+if(process.env.FAKE_TRACKER_FAIL){await output(process.stderr,process.env.FAKE_TRACKER_FAIL);process.exit(1);}
 if(tool==='gh'){
   const action=args[1];
   const bodyFile=process.env.FAKE_TRACKER_LOG+'.body';
@@ -19,27 +26,54 @@ if(tool==='gh'){
     const body=existsSync(bodyFile)?readFileSync(bodyFile,'utf8'):'Body';
     const ownerEdit=process.env.FAKE_TRACKER_OWNER_EDIT;
     if(ownerEdit&&!body.startsWith(ownerEdit))writeFileSync(bodyFile,ownerEdit+'\\n\\n'+body);
-    process.stdout.write(JSON.stringify({url:args[2],number:41,title:'Existing',body,state:'OPEN',comments:[]}));
+    const views=readFileSync(process.env.FAKE_TRACKER_LOG,'utf8').trim().split('\\n')
+      .filter(line=>JSON.parse(line).args[1]==='view').length;
+    if(process.env.FAKE_TRACKER_ARCHIVE_ON_VIEW===String(views))
+      writeFileSync(process.env.FAKE_TRACKER_ARCHIVE_FILE,JSON.stringify({version:1,archived:['p']}));
+    const updatedAt=process.env.FAKE_TRACKER_CHANGE_UPDATED_AT&&views%2===0?'2026-12-01T10:01:00Z':'2026-12-01T10:00:00Z';
+    await output(process.stdout,JSON.stringify({url:args[2],number:41,title:'Existing',body,updatedAt,state:process.env.FAKE_TRACKER_STATE??'OPEN',comments:[]}));
   }
   else process.stdout.write('ok\\n');
 }else{
-  const id=Number(args[args.indexOf('--id')+1])||7;
+  const id=Number(patch?option('--route-parameters').split('=')[1]:option('--id'))||7;
   if(process.env.FAKE_AZ_STATE_FAIL&&args.includes('--state')){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
   const field='Microsoft.VSTS.Common.AcceptanceCriteria';
-  const acceptanceFile=process.env.FAKE_TRACKER_LOG+'.acceptance';
+  const acceptanceFile=process.env.FAKE_TRACKER_LOG+'.acceptance',projectFile=process.env.FAKE_TRACKER_LOG+'.project';
   const value=args.find(arg=>arg.startsWith(field+'='))?.slice(field.length+1);
   if(args[2]==='create'&&value&&process.env.FAKE_AZ_NO_ACCEPTANCE){
     process.stderr.write("TF401326: Invalid field status 'InvalidNotEmpty' for field 'Acceptance Criteria'.");process.exit(1);
   }
-  if(args[2]==='create')writeFileSync(acceptanceFile,value??'');
+  if(args[2]==='create'){
+    writeFileSync(acceptanceFile,value??'');
+    writeFileSync(projectFile,option('--project'));
+  }
+  const ownerEdit=process.env.FAKE_AZ_CONCURRENT_EDIT;
+  if(ownerEdit&&(patch||args[2]==='update'&&value!==undefined))writeFileSync(acceptanceFile,ownerEdit);
+  const rev=ownerEdit&&existsSync(acceptanceFile)&&readFileSync(acceptanceFile,'utf8')===ownerEdit?2:1;
   if(args[2]==='update'&&value!==undefined)writeFileSync(acceptanceFile,value);
+  if(patch){
+    if(patch[0]?.op!=='test'||patch[0]?.path!=='/rev'||patch[0]?.value!==rev){
+      process.stderr.write('TF401028: The work item has already been updated.');process.exit(1);
+    }
+    if(patch[1]?.op!=='replace'||patch[1]?.path!=='/fields/'+field){process.stderr.write('Invalid acceptance patch');process.exit(1);}
+    writeFileSync(acceptanceFile,patch[1].value);
+  }
   const acceptance=existsSync(acceptanceFile)?readFileSync(acceptanceFile,'utf8'):undefined;
-  process.stdout.write(JSON.stringify({id,rev:1,url:'https://dev.azure.com/acme/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake','System.Description':'<div>Body</div>','System.State':'To Do',[field]:acceptance}}));
+  const organization=process.env.FAKE_AZ_ORGANIZATION??option('--org');
+  let project=existsSync(projectFile)?readFileSync(projectFile,'utf8'):process.env.FAKE_AZ_PROJECT;
+  if(process.env.FAKE_AZ_MOVE_ON_SHOW&&args[2]==='show'){
+    const shows=readFileSync(process.env.FAKE_TRACKER_LOG,'utf8').trim().split('\\n')
+      .filter(line=>{const call=JSON.parse(line);return call.tool==='az'&&call.args[2]==='show';}).length;
+    if(shows>=Number(process.env.FAKE_AZ_MOVE_ON_SHOW))project='Other Project';
+  }
+  process.stdout.write(JSON.stringify({id,rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
+    'System.Description':'<div>Body</div>','System.TeamProject':project,'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance}}));
 }
 `);
   const shim=(name:string)=>{const path=join(root,name+'.cmd');writeFileSync(path,`@"${process.execPath}" "${script}" ${name} %*\r\n`);return path;};
   const env={...process.env,GH_EXECUTABLE:shim('gh'),AZ_EXECUTABLE:shim('az'),FAKE_TRACKER_LOG:log};
-  const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as {tool:string;args:string[];stdin:string}):[];
+  const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as
+    {tool:string;args:string[];stdin:string;patch?:{op:string;path:string;value:unknown}[]}):[];
   return {env,calls};
 }
 

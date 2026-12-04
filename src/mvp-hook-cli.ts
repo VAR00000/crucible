@@ -1,4 +1,4 @@
-import {readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {appendFileSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
@@ -46,8 +46,15 @@ try{
    });
   }else if(memory&&(provider==='copilot'||provider==='claude'))response=await upstreamCodebaseMemoryContext(memory,provider,event,payload);
  }else{
-  const decision=evaluateMvpHook(policy,provider,payload);
+  const decision=evaluateMvpHook(policy,provider,payload,path);
   response=mvpHookResponse(provider,decision);
+  if(decision.readDenial)try{
+   appendFileSync(join(directory,'events.jsonl'),JSON.stringify({
+    type:'tool.read_denied',at:new Date().toISOString(),invocation:policy.invocation,provider,
+    tool:payload.tool_name??payload.toolName,toolUseId:payload.tool_use_id??payload.toolCallId,
+    path:decision.readDenial.path,reason:decision.reason,
+   })+'\n');
+  }catch(error){process.stderr.write('Could not record the read refusal: '+String(error)+'\n');}
   if(decision.allowed){
    try{recordCodebaseMemoryUsage(directory,payload);}catch(error){process.stderr.write(String(error)+'\n');}
    if(memory&&provider!=='copilot')response=await upstreamCodebaseMemoryContext(memory,provider,'PreToolUse',payload);

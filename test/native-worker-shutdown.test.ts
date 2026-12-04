@@ -9,6 +9,7 @@ import {spawn} from 'node:child_process';
 import {setTimeout} from 'node:timers/promises';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {processIdentity} from '../src/process-identity.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
 
 test('completed native worker stops its owned child without terminal input',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-native-shutdown-')),id=crypto.randomUUID();
@@ -26,7 +27,8 @@ test('completed native worker stops its owned child without terminal input',asyn
  fs.writeFileSync(path.join(dir,'events.jsonl'),events.map(([type,data])=>JSON.stringify({type,data})).join('\\n')+'\\n');
  setInterval(()=>{},1000);`);
  const manifest=join(directory,'invocation.json');
- writeFileSync(manifest,JSON.stringify({id,directory,cwd:root,executable:process.execPath,args:[cli],stdin:'fixture assignment',agent:{role:'developer',name:'Developer: Repair "README.md"'},nativeCopilot:true,codebaseMemory:false,timeoutMs:0}));
+ writeFileSync(manifest,JSON.stringify({id,directory,cwd:root,executable:process.execPath,args:[cli],stdin:'fixture assignment',agent:{role:'developer',name:'Developer: Repair "README.md"'},nativeCopilot:true,codebaseMemory:false,timeoutMs:0,
+  instructions:captureInstructions(root)}));
  const wrapper=spawn(process.execPath,[fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url)),manifest],{
   env:{...process.env,COPILOT_HOME:join(root,'copilot'),HERDR_CORE_PATH:process.execPath,HC_TERMINAL_ID:'test-no-input'},windowsHide:true,stdio:'ignore'});
  const identity=processIdentity(wrapper.pid!);

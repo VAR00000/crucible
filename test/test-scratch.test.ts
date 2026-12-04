@@ -41,7 +41,8 @@ async function cleanupNestedTestScratch(root:string,controllers:Array<{pid:numbe
 }
 // Keep the outer harness short enough for the legacy Windows C# compiler used
 // by the native containment helper; every harness root has explicit teardown.
-const harnessTemp=process.platform==='win32'?join(homedir(),'AppData','Local','Temp'):tmpdir();
+const harnessTemp=process.env.HERDR_FACTORY_TEST_NESTED_TEMP??
+ (process.platform==='win32'?join(homedir(),'AppData','Local','Temp'):tmpdir());
 mkdirSync(harnessTemp,{recursive:true});
 for(const fail of [false,true])test(`standard test command removes bulky scratch after ${fail?'failure':'success'}`,async t=>{
  const root=mkdtempSync(join(harnessTemp,'hf-scr-'));

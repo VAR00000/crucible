@@ -100,20 +100,25 @@ test('decodes gzip and Temporal payloads, including base64 metadata', t => {
 test('accepts generic identities and preserves vendor attribution while checking vendor secrets', t => {
   const f = fixture(t);
   f.mkdir('vendor');
+  f.mkdir('skills');
+  f.mkdir('skills/third-party');
   f.write('examples.txt', [
     'C:'+String.raw`\Users\dev\fixture`, '/home/dev/fixture', '/Users/user/fixture',
     ...['example.com','example.org','foo.invalid','foo.test','localhost','users.noreply.github.com']
       .map(domain => 'person@'+domain),
   ].join('\n'));
   f.write('vendor/LICENSE', 'Attribution: upstream@'+'example.biz');
+  f.write('skills/third-party/LICENSE', 'Attribution: upstream@'+'example.biz');
   const started = performance.now();
   const clean = f.scan();
   assert.equal(clean.status, 0, clean.stderr);
   assert.ok(performance.now()-started < 5000);
   f.write('vendor/secret.txt', 'gh'+'o_'+ 'a'.repeat(36));
+  f.write('skills/third-party/secret.txt', 'gh'+'o_'+ 'a'.repeat(36));
   const hit = f.scan();
   assert.equal(hit.status, 1);
   assert.match(hit.stderr, /vendor\/secret\.txt:1: github-token/);
+  assert.match(hit.stderr, /skills\/third-party\/secret\.txt:1: github-token/);
 });
 
 test('skips private files and reports references in published files', t => {

@@ -8,8 +8,8 @@ import {test,type TestContext} from 'node:test';
 import {loadProject,missingChecks} from '../src/project.ts';
 import {checksForStage} from '../src/check-stages.ts';
 import type {Invocation} from '../src/herdr.ts';
-import {bootstrapAcceptance} from '../experiments/temporal/root-assignment.ts';
-const policyModule:string='../experiments/temporal/policy.mjs';
+import {bootstrapAcceptance} from '../src/temporal/root-assignment.ts';
+const policyModule:string='../src/temporal/policy.mjs';
 const {preparePolicy}=await import(policyModule) as {preparePolicy:(...args:unknown[])=>Promise<{checks?:Invocation[];reuseOnIntegration?:boolean[];finding?:string;repairRequired?:boolean}>};
 
 function bootstrapRepository(t:TestContext){

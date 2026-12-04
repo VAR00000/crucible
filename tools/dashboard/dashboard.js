@@ -1,9 +1,12 @@
 import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,figure,goalActionState,goalStatus,goalWideActions,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,pipelineLanes,pipelineMarkers,projectBlocks,projectTicketReason,projectTickets,releaseFooter,repairLabel,richText,since,splitProgress,staleness,stepDuration,ticketFindings,ticketLabel,ticketRuns,ticketStatusItem,trackerLinks,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
+import {notificationSettings} from '/notifications.js';
+import {machineLeaseRow} from '/view.js';
+import {superagentDecisionLink,superagentWarnings,renderSuperagentPage} from '/superagent-view.js';
 
 // Keep references to the static shells so only the active layout is attached to the document.
 const layoutNodes = new Map();
-const layoutSlots = new Map(['desktop','home','tabs-wrap','projects-page','whats-new-page'].map(id=>{
+const layoutSlots = new Map(['desktop','home','tabs-wrap','projects-page','whats-new-page','superagent-page'].map(id=>{
   const node = document.getElementById(id), anchor = document.createComment(id);
   node.before(anchor);
   for (const element of [node,...node.querySelectorAll('[id]')]) layoutNodes.set(element.id,element);
@@ -124,7 +127,7 @@ function stepper(item, owner, compact=false, talk, card) {
         title:[helpFor(step.name),step.at?clock(step.at)+(step.end&&step.end!==step.at?' – '+clock(step.end):''):''].filter(Boolean).join('\n')},
         h('span',{class:'dot','aria-hidden':'true'},glyph),
         anchor?h('a',{href:'#'+anchor,class:'step-link',onclick:()=>reveal(anchor)},name):name,
-        step.current&&step.name!==step.currentStatus?h('span',{class:'step-current'},step.currentStatus):null,
+        step.currentStatus?h('span',{class:'step-current'},step.currentStatus):null,
         h('span',{class:'step-meta'},elapsed?live(step.at):time),
         rejection ?? (step.note?h('span',{class:'step-note'},step.note):null));
     })
@@ -305,7 +308,7 @@ const pending = new Map();
 const inFlight = new Set();
 const actionKey = (goal, kind, extra) => JSON.stringify([goal?.id ?? (kind==='new'?'':extra.project) ?? '',
   goalWideActions.has(kind)?'':extra.outcome ?? goal?.outcomeKey ??
-    (['approve','decline'].includes(kind)?approvalRequester(goal)?.key:undefined) ?? '',kind]);
+    (['approve','decline'].includes(kind)?approvalRequester(goal)?.key:undefined) ?? extra.name ?? extra.event ?? '',kind]);
 const actionAttrs = key => key ? {'data-action-key':key,disabled:inFlight.has(key)} : {};
 function setActionPending(key, active) {
   if (active) inFlight.add(key);
@@ -486,6 +489,7 @@ function needBlock(entry, inSheet=false) {
   }
   return h('div',{class:'need need-'+content.kind,'data-need':content.kind},
     h('p',{class:'need-summary'},content.summary),
+    content.recheckReason?h('p',{class:'rule-note'},content.recheckReason):null,
     content.findings?.length?h('ul',{class:'need-findings'},content.findings.map(line=>h('li',null,line))):null,
     actionBar(items,entry.label),questionBlock,answerBox,inSheet?approvalBlock(goal,entry.approvalControls):null,measurement);
 }
@@ -842,11 +846,12 @@ function reconcile(container, items, keyOf, render, extra='') {
 const empty = (text, ...extra) => h('div',{class:'empty'},h('p',null,text),...extra);
 
 let view, lastBody = '', problem = '', offline = '';
+let superagentOwner = false;
 let lastUpdate, failedSince;
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
 const query = () => new URLSearchParams(location.search);
-const pageOfUrl = () => ({'/projects':'projects','/whats-new':'whats-new'})[location.pathname.replace(/\/$/,'')]??'home';
+const pageOfUrl = () => ({'/projects':'projects','/whats-new':'whats-new','/superagent':'superagent'})[location.pathname.replace(/\/$/,'')]??'home';
 let PAGE = pageOfUrl(), desktopHome;
 const wideScreen = matchMedia('(min-width:1024px)');
 const outgoing = [];
@@ -947,6 +952,7 @@ function projectMenu(block, openGraph) {
 const ACCENTS = 6;
 /** Each project keeps its colour: its place among the registered projects. */
 const accentOf = id => {const index = view?.projects.findIndex(project=>project.id===id) ?? -1;return 'var(--accent-'+((index<0?view.projects.length:index)%ACCENTS)+')';};
+const rowTitle = title => h('span',{class:'row-title',title},title);
 /** One line per request: state, number, title and one figure. */
 function requestRow(goal, extra='', outcome, card=outcomeCase(goal,outcome)) {
   const value = outcome ? outcomeStatus(outcome,card) : goalStatus(goal,card);
@@ -954,7 +960,7 @@ function requestRow(goal, extra='', outcome, card=outcomeCase(goal,outcome)) {
   return h('button',{type:'button',class:'row-line '+value.tone+(extra?' '+extra:''),'data-goal':goal.id,'data-outcome':outcome?.key,
     onclick:()=>openSheet(card&&extra!=='request-row'?ownerTarget(card):{detail:goal.id,ticket:outcome?.key})},
     h('span',{class:'row-state '+value.tone},h('span',{class:'row-icon','aria-hidden':'true'},value.icon),value.rowStatus),
-    h('span',{class:'row-number'},ticket||'–'),h('span',{class:'row-title'},outcome ? outcome.title||ticket : goal.title),
+    h('span',{class:'row-number'},ticket||'–'),rowTitle(outcome ? outcome.title||ticket : goal.title),
     h('span',{class:'row-figure'},card?.attention||outcome ? value.stepStatus : figure(goal)));
 }
 /** A live ticket or contributor with reserved space for the worker's latest activity. */
@@ -965,7 +971,7 @@ function liveRow(row) {
   return h('button',{type:'button',class:'row-line live-row phase-'+row.phase+(row.sub?' sub-row':''),'data-goal':row.goal.id,'data-outcome':target.ticket,
     onclick:()=>openSheet(target)},
     h('span',{class:'row-state phase-'+row.phase},h('span',{class:'row-icon','aria-hidden':'true'},value.graphIcon),value.liveRowStatus),
-    h('span',{class:'row-number'},row.ticket||'–'),h('span',{class:'row-title'},row.title),
+    h('span',{class:'row-number'},row.ticket||'–'),rowTitle(row.title),
     h('span',{class:'row-figure'},[row.role,row.doing].filter(Boolean).join(' · ')+(row.since?' · ':''),live(row.since,'','',row.phase==='needs-owner')),
     h('span',{class:'row-tail'+(activity?'':' quiet')},activity ? tailParts(activity)
       : row.phase==='external-wait'||row.phase==='needs-owner' ? 'No worker is active while it waits.' : 'Waiting for the worker’s first activity…'));
@@ -977,7 +983,8 @@ function decisionDetail(decision) {
     impact ? h('p',{class:'hint'},'Now refused: '+(impact.nowRejected.join('; ')||'nothing')+'. The Verifier now judges: '+impact.verifierScope) : null,
     decision.review ? h('p',{class:'hint'},'Independent review: '+decision.review.verdict+(decision.review.objection?' — '+decision.review.objection:'')) : null,
     decision.review?.overrules?.length ? h('p',{class:'hint'},'Overrules earlier findings: '+decision.review.overrules.map(item=>item.finding+(item.why?' ('+item.why+')':'')).join('; ')) : null,
-    h('p',{class:'hint'},(decision.by==='owner'?'Decided by you':'Decided by the Orchestrator')+' · '+decision.id+(decision.status==='revoked'?' · revoked':'')));
+    h('p',{class:'hint'},(decision.superagent?'Decided by '+decision.superagent:decision.by==='owner'?'Decided by you':'Decided by the Orchestrator')+
+      ' · '+decision.id+(decision.status==='revoked'?' · revoked':'')));
 }
 /** What was decided on this ticket: the latest active decision in one line with Override, the whole history on demand. */
 function decidedLine(row) {
@@ -985,7 +992,8 @@ function decidedLine(row) {
   const overruled = decision.review?.overrules?.length ? ' · overrules '+decision.review.overrules.map(item=>item.finding).join(', ') : '';
   const extra = {outcome:row.outcome.key,decision:decision.id};
   return h('div',{class:'decided-line'},kept('live-decisions:'+row.goal.id+':'+row.outcome.key,null,
-      h('summary',null,(decision.by==='owner'?'You decided: ':'Orchestrator decided: ')+decision.title+overruled+(all.length>1?' ('+all.length+' decisions)':'')),
+      h('summary',null,(decision.superagent?decision.superagent+' decided: ':decision.by==='owner'?'You decided: ':'Orchestrator decided: ')+
+        decision.title+overruled+(all.length>1?' ('+all.length+' decisions)':'')),
       ...all.map(decisionDetail)),
     h('button',{type:'button',class:'secondary',title:'Revokes this decision; the ticket follows its acceptance and asks you how to continue.',
       ...actionAttrs(actionKey(row.goal,'revoke',extra)),onclick:()=>act(row.goal,'revoke',extra)},'Override'));
@@ -1024,6 +1032,7 @@ function folding(key, title, count, ...children) {
 }
 function historyRows(goals) {
   return h('ul',{class:'rows'},goals.map(goal=>h('li',null,requestRow(goal),
+    superagentDecisionLink(h,goal.superagentAnswer),
     goal.earlier?.length?kept('earlier:'+goal.id,{class:'earlier'},h('summary',null,goal.earlier.length===1?'1 earlier attempt':goal.earlier.length+' earlier attempts'),
       h('ul',{class:'rows attempts'},goal.earlier.map(item=>h('li',null,requestRow(item))))):null)));
 }
@@ -1039,10 +1048,11 @@ function nowBlock(block) {
   return h('section',{class:'project-block','aria-label':block.name,style:'--accent:'+accentOf(block.id)},projectHeader(block),
     rows.length||sending.length ? h('ul',{class:'rows'},
       sending.map(sent=>h('li',null,h('div',{class:'row-line live-row sending'},h('span',{class:'row-state live'},h('span',{class:'spinner','aria-hidden':'true'}),'Sending'),
-        h('span',{class:'row-number'},'–'),h('span',{class:'row-title'},sent.text),h('span',{class:'row-figure'},'Handing the goal to the Orchestrator…')))),
+        h('span',{class:'row-number'},'–'),rowTitle(sent.text),h('span',{class:'row-figure'},'Handing the goal to the Orchestrator…')))),
       // A split request has its own line with its phase, above its live tickets.
       block.running.flatMap(goal=>[...(goal.outcomes.length>1?[h('li',{class:'request-item'},requestRow(goal,'request-row',undefined,primaryOwnerCase(ownerCases(goal))))]:[]),
-        ...liveRows(goal).map(row=>h('li',null,liveRow(row),row.decided?decidedLine(row):null))]))
+        ...liveRows(goal).map(row=>h('li',null,liveRow(row),row.decided?decidedLine(row):null,
+          row.sub?null:superagentDecisionLink(h,row.outcome?.superagentAnswer??(!row.outcome?goal.superagentAnswer:undefined))))]))
       : h('p',{class:'block-quiet'},'Nothing running.'),
     folding('drafts:'+block.id,'Drafts',block.drafts.length,h('p',{class:'hint'},'Planning conversations nobody answered; they disappear after 24 hours.'),historyRows(block.drafts)),
     folding('history:'+block.id,'History',block.history.length,historyRows(block.history.slice(0,more.has(block.id)?500:20)),
@@ -1064,7 +1074,7 @@ function needsBlock(block) {
   return h('section',{class:'project-block','aria-label':block.name,style:'--accent:'+accentOf(block.id)},projectHeader(block),
     h('ul',{class:'rows needs'},block.attention.map(card=>
       h('li',{class:'need-item','data-goal':card.goal.id,'data-outcome':card.outcome?.key,'data-need-key':card.key},
-        requestRow(card.goal,'',card.outcome,card),needBlock(card)))));
+        requestRow(card.goal,'',card.outcome,card),superagentDecisionLink(h,card.outcome?card.outcome.superagentAnswer:card.goal.superagentAnswer),needBlock(card)))));
 }
 function renderHome() {
   const chosen = query().get('project') ?? '';
@@ -1101,7 +1111,7 @@ function detailFor(goal, outcome, scoped, cases, card) {
     const ruling = outcomeStatus(outcome,card).ruling;
     return h('div',{class:'sheet-detail'},
       h('p',{class:'in-request'},'In request: ',h('strong',null,goal.title),' ',h('button',{type:'button',class:'text-button',onclick:()=>openSheet({detail:goal.id})},'Open the whole request')),
-      ruling?null:activity,needs,controls(scoped,false,cases),
+      ruling?null:activity,superagentDecisionLink(h,outcome.superagentAnswer),needs,controls(scoped,false,cases),
       h('article',{class:'card goal ticket-detail','aria-label':outcome.title},
         h('ol',{class:'outcomes','aria-label':'Ticket detail'},outcomeRow(outcome,goal,ruling?activity:null,card))));
   }
@@ -1109,7 +1119,7 @@ function detailFor(goal, outcome, scoped, cases, card) {
   const ruling = goal.outcomes.length===1 && outcomeStatus(goal.outcomes[0],card).ruling;
   const article = goal.draft||cases.some(entry=>entry.attention) ? needsCard(scoped,cases,card)
     : goal.active ? runningCard(scoped,ruling?activity:null,cases,card) : finishedCard(withEarlier(scoped,view.history),cases,card);
-  return h('div',{class:'sheet-detail'},ruling?null:activity,needs,article);
+  return h('div',{class:'sheet-detail'},ruling?null:activity,superagentDecisionLink(h,goal.superagentAnswer),needs,article);
 }
 function startForm(project, text) {
   const projects = view.projects;
@@ -1144,6 +1154,12 @@ function startForm(project, text) {
   select.addEventListener('change',()=>{composed.chosen = select.value;});
   return form;
 }
+function setSheetTitle(text, title=text) {
+  const heading = $('sheet-title');
+  heading.textContent = text;
+  heading.title = title;
+  heading.setAttribute('aria-label',title);
+}
 function renderSheet() {
   const params = hashParams(), sheet = $('sheet');
   const detail = params.get('detail'), start = params.get('start');
@@ -1169,21 +1185,21 @@ function renderSheet() {
   sheet.dataset.desktop = String(wideDetail);
   sheet.hidden = false;document.documentElement.classList.add('sheet-open');
   if ((staleTicket || goal?.detailsUnavailable) && cases.length) {
-    $('sheet-title').textContent = goal.title;
+    setSheetTitle(goal.title);
     reconcile($('sheet-body'),[{goal,ticketKey,needKey}],()=>JSON.stringify([detail,ticketKey,needKey]),
       ()=>h('div',{class:'sheet-detail'},cases.map(entry=>needBlock(entry,true))));
   } else if (staleTicket || goal?.detailsUnavailable) {
-    $('sheet-title').textContent = staleTicket ? 'Ticket '+ticketKey : goal.projectName;
+    setSheetTitle(staleTicket ? 'Ticket '+ticketKey : goal.projectName);
     reconcile($('sheet-body'),[{detail,ticketKey,staleTicket}],()=>JSON.stringify([detail,ticketKey,'unavailable']),
       ()=>empty(staleTicket?'This ticket is no longer active.':detailsUnavailable));
   } else if (goal) {
     const scoped = ticketActionScope(goal,outcome);
-    $('sheet-title').textContent = goal.projectName+' · '+(outcome ? ticketLabel(outcome) : goal.title);
+    setSheetTitle(goal.projectName+' · '+(outcome ? ticketLabel(outcome) : goal.title),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>wideDetail ? desktop.detail(goal,outcome,{scoped,cases,card}) : detailFor(goal,outcome,scoped,cases,card),
       '|'+[...more].join()+(wideDetail?'|desktop:'+desktop.detailTab:''));
   } else {
-    $('sheet-title').textContent = 'Start work';
+    setSheetTitle('Start work');
     const project = start==='-' ? (view.projects[0]?.id ?? '') : start;
     reconcile($('sheet-body'),[{id:'start:'+project}],item=>item.id,()=>(composed.project||'-')===start ? startForm(composed.chosen||project,composed.text) : startForm(project,''));
   }
@@ -1583,7 +1599,7 @@ function mountLayout(layout) {
   if (mountedLayout===layout) return;
   mountedLayout = layout;
   const active = {desktop:['desktop'],home:['tabs-wrap','home'],projects:['projects-page'],
-    'whats-new':['whats-new-page'],signedOut:[]}[layout];
+    'whats-new':['whats-new-page'],superagent:['superagent-page'],signedOut:[]}[layout];
   if (!active.includes('desktop')) desktop.unmount(layout==='signedOut');
   for (const id of ['panel-now','panel-needs','project-picker','project-view']) {
     const node = $(id);
@@ -1633,22 +1649,37 @@ function render() {
   }
   if (!$('signedout').hidden) return;
   const wide = wideScreen.matches;
-  mountLayout(wide&&PAGE!=='whats-new'?'desktop':PAGE);
+  mountLayout(wide&&PAGE!=='whats-new'&&PAGE!=='superagent'?'desktop':PAGE);
   if (PAGE==='whats-new') renderWhatsNew();
+  else if(PAGE==='superagent')renderSuperagentPage($('superagent-page'),view.superagent,superagentOwner,
+    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey});
   else if (wide) desktop.render(view,PAGE==='projects'?'projects':desktopHome??(tab||'now'),projectBlocks(view,Date.now(),showArchived));
   else if (PAGE==='home') renderHome();
   else renderProjects();
   renderSheet();
   $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel,view.updateAvailable,view.releaseChannel);
   $('whats-new-link').hidden = !view.whatsNew || PAGE==='whats-new';
+  renderMachineLeases();
   banners();
+}
+function renderMachineLeases() {
+  const box=$('machine-leases'), rows=machineLeaseRow(view), key=JSON.stringify(rows);
+  box.hidden=!rows.length;
+  if(box.dataset.key===key)return;
+  box.dataset.key=key;
+  if(!rows.length){box.replaceChildren();return;}
+  const items=rows.map(({label,since:at})=>{
+    const time=h('time',{datetime:at,title:new Date(at).toLocaleString()},clock(at));
+    return h('li',null,label,' since ',time);
+  });
+  box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
 function banners() {
   const list = [...(view?.banners??[]),problem,offline,view?staleness(view.at):''].filter(Boolean);
-  const key = list.join('\n');
+  const key = JSON.stringify([list,(view?.superagent?.events??[]).filter(row=>row.status==='unhandled'||row.event.kind==='escalation').map(row=>row.event.id)]);
   if ($('banners').dataset.key===key) return;
   $('banners').dataset.key = key;
-  $('banners').replaceChildren(...list.map(text=>h('p',{class:'banner'},h('span',{'aria-hidden':'true'},'⚠ '),text)));
+  $('banners').replaceChildren(...superagentWarnings(h,view?.superagent),...list.map(text=>h('p',{class:'banner'},h('span',{'aria-hidden':'true'},'⚠ '),text)));
 }
 function tick() {
   for (const element of document.querySelectorAll('[data-since]')) {
@@ -1673,18 +1704,21 @@ function signedOut(result) {
   box.hidden = !out;
   $('tabs-wrap').hidden = out;
   if (out) {
+    notifications.setOwner(false);
     if (view) ownerEpoch++;
     view = undefined;
+    superagentOwner = false;
+    $('superagent-page').replaceChildren();delete $('superagent-page').dataset.key;
     mountLayout('signedOut');
     pending.clear();replies.clear();outgoing.length = 0;
     opened.clear();expanded.clear();wide.clear();picked.clear();views.clear();more.clear();
     composed = {project:'',chosen:'',text:''};focusAfter = '';
-    $('state').textContent = '';$('updated').removeAttribute('title');
+    $('state').textContent = '';$('updated').removeAttribute('title');renderMachineLeases();
     $('count-now').textContent = '';$('count-needs').textContent = '';
     $('toast').classList.remove('show','actionable');$('toast').replaceChildren();
     const sheet = $('sheet');
     if (sheet.contains(document.activeElement)) document.activeElement.blur();
-    sheet.hidden = true;$('sheet-body').replaceChildren();$('sheet-title').textContent = '';opener = undefined;
+    sheet.hidden = true;$('sheet-body').replaceChildren();setSheetTitle('');opener = undefined;
     document.documentElement.classList.remove('sheet-open','graph-full');
     if (fullscreen()) document.exitFullscreen?.().catch(()=>{});
     const params = hashParams();
@@ -1729,6 +1763,7 @@ async function signOut() {
 }
 $('signout').dataset.actionKey = signOutKey;
 $('signout').addEventListener('click',()=>void withAction(signOutKey,signOut));
+const notifications=notificationSettings(ownerHeaders);
 let pollSequence = 0, appliedPoll = 0;
 async function poll(once=false) {
   const sequence = ++pollSequence;
@@ -1742,6 +1777,8 @@ async function poll(once=false) {
       if (result.signedOut || response.ok) {
         signedOut(result.signedOut ? result : undefined);
         $('signout').hidden = result.signedIn!=='session';
+        superagentOwner = ['session','tailscale','owner'].includes(result.signedIn);
+        notifications.setOwner(result.notificationSettings!==false&&superagentOwner);
       }
       problem = result.signedOut ? '' : result.problem ?? '';
       if (result.signedOut) booted(true);
@@ -1781,6 +1818,8 @@ function syncPageLink() {
     link.href = '/projects'+(query().get('project')?'?project='+encodeURIComponent(query().get('project')):'');
     link.textContent = 'Projects';link.removeAttribute('aria-label');
   }
+  if(PAGE==='superagent')$('superagent-link').setAttribute('aria-current','page');
+  else $('superagent-link').removeAttribute('aria-current');
   document.documentElement.dataset.page = PAGE;
 }
 function navigateDesktop(name, project) {

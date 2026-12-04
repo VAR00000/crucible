@@ -15,7 +15,7 @@ import {loadProject} from '../src/project.ts';
 test('the factory-owned architecture skill and its profiles are in the catalogue of every backend',()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-architecture-catalogue-')),snapshot=captureInstructions(root);
   const skills=nativeSkillRoot(snapshot);
-  assert.equal(readFileSync(join(skills,'architecture/SKILL.md'),'utf8'),readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8').replaceAll('\r\n','\n'),
+  assert.equal(readFileSync(join(skills,'architecture/SKILL.md'),'utf8'),readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8').replaceAll('\r\n','\n'),
     'Codex discovers the captured skills root, so the skill is there with its exact bytes');
   const plugin=join(root,'plugin');installNativeSkills(plugin,snapshot);
   assert.ok(existsSync(join(plugin,'skills/architecture/SKILL.md')),'Copilot and Claude plugin staging carries the skill');
@@ -24,12 +24,12 @@ test('the factory-owned architecture skill and its profiles are in the catalogue
   for(const prompt of [nativeAgentPrompt(snapshot),engineeringGuidance('intake',snapshot).prompt])
     assert.ok(prompt.includes('## 2. Choose the stack and its idiom'),'The method is embedded in full, not left to an optional read');
   assert.doesNotMatch(engineeringGuidance('developer',snapshot).prompt,/\[architecture\]/,'Workers get the recorded result, not the intake method');
-  assert.ok(!existsSync(resolve('roles/skills/architecture/profiles')),'One generic method, no built-in profile catalogue');
-  assert.ok(!existsSync(resolve('vendor/matt-pocock/.github/skills/architecture')),'The skill is not a vendor skill');
+  assert.ok(!existsSync(resolve('skills/worker/architecture/profiles')),'One generic method, no built-in profile catalogue');
+  assert.ok(!existsSync(resolve('skills/third-party/matt-pocock/architecture')),'The skill is not a vendor skill');
 });
 
 test('the generic method understands first, answers the stack questions from primary sources and drafts in full',()=>{
-  const skill=readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8');
+  const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   for(const rule of [/## 1\. Understand first/,/durable orchestration/,/Runtime and version/,/Hosting and deployment/,/State and long-running work/,
     /established library per needed capability/,/Observability/,/check commands/,/Security basics/,/primary sources/,/`unverified`/,/Use before build/,
     /Invariants/,/`check: /,/`review: /,/RED evidence that each invariant check fails/,/`fast` checks/,/`full` checks/,/time budget/,/Mermaid/,/validation scenarios/,/docs\/adr/,/foundation/,/herdr-factory\.json/,/Existing code/,/House rules/,/never a summary first/])
@@ -42,13 +42,13 @@ test('the generic method understands first, answers the stack questions from pri
     [/only what its dependents need/,'a lean foundation'],[/provable independently is its own ticket/,'independent proofs split off']] as const)
     assert.match(skill,rule,lesson);
   assert.doesNotMatch(skill,/profile/i);
-  const intake=readFileSync(resolve('roles/engineering-intake.md'),'utf8');
+  const intake=readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8');
   assert.match(intake,/keep the invariant and adjust the request, or change the decision/);
   assert.match(intake,/`changesDecision:\[<invariant number>\]`/);assert.match(intake,/a bare proceed on a scope line does not/);
 });
 
 test('architecture models cross-run state before tickets and designs the simplest stage first',()=>{
-  const skill=readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8');
+  const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   for(const rule of [
     /carries state across runs or attempts/,
     /before tickets[\s\S]*states, allowed transitions, what each transition may rely on/,
@@ -60,7 +60,7 @@ test('architecture models cross-run state before tickets and designs the simples
 });
 
 test('architecture drafts a one-page entry point and reviews the design before showing it',()=>{
-  const skill=readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8');
+  const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   for(const rule of [
     /Before showing the draft[\s\S]*check it once/,
     /authoritative versus derived values, clean-checkout checks, minimal foundation, stateful behaviour without a model, rules used but unstated, and measured versus assumed/,

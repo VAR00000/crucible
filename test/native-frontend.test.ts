@@ -1,6 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
+import {once} from 'node:events';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -18,6 +19,7 @@ import {prepareProject} from '../src/startup.ts';
 import type {BackendSelection} from '../src/backend-config.ts';
 import {claimTestRunner as claimRunnerFor} from './runner-fixture.ts';
 import {currentSkillBundleIdentity,skillFreshnessDirectory} from '../src/skill-freshness.ts';
+import {MachineLeases} from '../src/machine-leases.ts';
 
 const execute=promisify(execFile),bridge=resolve('src/native-bridge.ts');
 
@@ -52,6 +54,68 @@ for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground
   assert.equal(f.store.nativeFrontends(f.project.id).length,0,'The dedicated process exited and closed containment');
   assert.equal(f.store.project(f.project.id).modelPreferences!.orchestrator!.modelId,'project-model-must-not-win');
  }finally{release();f.store.close();}
+});
+
+test('an open Orchestrator can await delivery while an exclusive suite runs before the next check',async()=>{
+ const f=await fixture(false),home=join(f.root,'copilot');
+ const environment={COPILOT_HOME:home,HC_TERMINAL_ID:'owned-test-terminal',HERDR_APP_PATH:join(f.root,'no-desktop.exe'),CRUCIBLE_MACHINE_LEASES:'1'};
+ const release=claimRunnerFor(f.store,environment),table=new MachineLeases();
+ const ready=join(f.root,'orchestrator-open'),delivery=join(f.root,'delivered'),check=join(f.root,'check');
+ mkdirSync(check);
+ const initial=f.store.intake(f.intake.id);
+ f.store.updateIntake(initial.id,initial.revision,{native:{...initial.native!,owner:undefined}});
+ const binding={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const,startup:BackendSelection={configuration:{version:1,
+  roles:{orchestrator:binding,developer:binding,verifier:binding}},commands:{copilot:{executable:'mock-copilot.exe',args:[]}}};
+ const selected=f.store.requestSelection(f.project,startup);f.store.completeSelection(selected.revision,f.project.id);
+ const foreground=`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},'open');
+   const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(delivery)}))clearInterval(timer);},20);`;
+ const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
+   import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
+   Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
+   const spawn=cp.spawn;cp.spawn=(exe,args,options)=>exe==='mock-copilot.exe'?spawn(process.execPath,['-e',${JSON.stringify(foreground)}],options):spawn(exe,args,options);
+   syncBuiltinESMExports();
+   const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});
+   try{await nativeChat(store,${JSON.stringify(f.project)},${JSON.stringify(f.root)},'unused',${JSON.stringify(f.intake.id)},${JSON.stringify(startup)});}finally{store.close();}`;
+ const session=spawn(process.execPath,['--input-type=module','-e',script],{windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,...environment}});
+ const sessionClosed=once(session,'close');
+ let sessionError='';session.stderr.setEncoding('utf8').on('data',data=>{sessionError+=data;});
+ const checkManifest=join(check,'manifest.json'),ran=join(check,'ran');
+ writeFileSync(checkManifest,JSON.stringify({id:randomUUID(),directory:check,cwd:check,checkName:'delivery',executable:process.execPath,timeoutMs:8_000,
+  args:['-e',`require('node:fs').writeFileSync(${JSON.stringify(ran)},'passed')`]}));
+ const until=async(condition:()=>boolean)=>{
+  const deadline=Date.now()+6_000;
+  while(!condition()&&Date.now()<deadline)await setTimeout(30);
+  assert.ok(condition());
+ };
+ let worker:ReturnType<typeof spawn>|undefined,workerClosed:Promise<unknown[]>|undefined;
+ const controller=new AbortController();
+ let suite:ReturnType<MachineLeases['acquire']>|undefined;
+ try{
+  await Promise.race([until(()=>existsSync(ready)),sessionClosed.then(()=>{throw Error('Orchestrator exited before delivery: '+sessionError);})]);
+  suite=table.acquire({kind:'suite',exclusive:true,waitMs:3_000,signal:controller.signal});
+  void suite.catch(()=>{});
+  worker=spawn(process.execPath,['src/invocation-worker.ts',checkManifest],{env:{...process.env,...environment},stdio:'ignore',windowsHide:true});
+  workerClosed=once(worker,'close');
+  const granted=await suite;
+  await until(()=>table.list().waiting.some(row=>row.pid===worker!.pid&&row.work==='local'));
+  assert.equal(session.exitCode,null,'the Orchestrator is still waiting for delivery');
+  assert.equal(existsSync(ran),false,'the next check is waiting for the running suite');
+  assert.ok(table.release(granted.id,granted));
+  assert.deepEqual(await workerClosed,[0,null]);
+  assert.ok(existsSync(ran));
+  assert.equal(session.exitCode,null);
+  writeFileSync(delivery,'');
+  assert.deepEqual(await sessionClosed,[0,null]);
+ }finally{
+  controller.abort();
+  const granted=await suite?.catch(()=>undefined);if(granted)table.release(granted.id,granted);
+  writeFileSync(delivery,'');
+  if(worker&&worker.exitCode===null&&worker.signalCode===null)worker.kill();
+  await workerClosed;
+  await sessionClosed;
+  release();f.store.close();
+ }
 });
 
 for(const cli of ['copilot','codex'] as const)test(`a delayed ${cli} producer cannot redirect selection or overwrite project settings`,async()=>{

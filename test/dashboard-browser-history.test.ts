@@ -252,7 +252,8 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   assert.equal(await page.locator('#count-needs').innerText(),'1','one root cause, not three');
   assert.equal(await page.locator('#panel-needs .need-item').count(),1);
   const item = page.locator('#panel-needs .need-item');
-  assert.match(await item.locator('.more-menu .more-why').first().evaluate(node=>node.textContent??''),/^Runs #31 again unchanged;/,'Run again names exactly the ticket that runs');
+  assert.equal(await item.locator('.more-menu .more-why').first().textContent(),
+    'Runs #31 again unchanged. The same rule failed 6 times in a row. After #31 is delivered, use Start work to request the dependent tickets by their tracker links.');
   const body = await detail(page,/./,'Needs you');
   await body.getByRole('button',{name:'Open the whole request'}).click();
   const card = body.locator('article');
@@ -284,9 +285,9 @@ test('waiting on a running prerequisite, on something outside the Factory and on
   assert.match(await rows.nth(3).locator('.chip').first().innerText(),/○\s*Queued/);
   assert.match(await rows.nth(3).locator('.outcome-step').innerText(),/^Waiting for #31 Registry adapter/);
   await page.keyboard.press('Escape');
-  const external = page.locator('#panel-now .live-row',{hasText:'Validated dataset from the operator capture'});
+  const external = page.locator('#panel-now .live-row',{hasText:'Validated dataset from the owner capture'});
   assert.match(await external.locator('.row-state').innerText(),/Needs you/);
-  assert.match(await external.locator('.row-figure').innerText(),/^waits for the operator's capture/i);
+  assert.match(await external.locator('.row-figure').innerText(),/^waits for the owner's capture/i);
   assert.doesNotMatch(await external.locator('.row-state').innerText(),/Queued|Not started|Blocked/);
   await shot(page,'split-partly');
   await page.close();

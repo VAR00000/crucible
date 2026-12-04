@@ -141,14 +141,15 @@ test('a snapshot serialization error leaves the poll loop and listener running',
   const store = new DatabaseSync(join(state,'factory.sqlite'));store.close();
   writeFileSync(preload,`
     import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    const snapshot = ${JSON.stringify(fixtureStates().approval)};
     let tick = 0;
     DashboardData.prototype.refresh = async () => {
-      if (++tick === 2) return {bad:1n};
+      if (++tick === 2) return {...snapshot,tick,bad:1n};
       if (tick === 3) {
         void Promise.reject(Error('fixture rejection'));
         setImmediate(() => {throw Error('fixture exception');});
       }
-      return {tick};
+      return {...snapshot,tick};
     };
   `);
   const child = spawn(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,join(root,'src','dashboard.ts'),'--state',state,'--port','0'],
@@ -157,20 +158,23 @@ test('a snapshot serialization error leaves the poll loop and listener running',
   try {
     const at = await dashboardFixturePort(child);
     const url = 'http://127.0.0.1:'+at;
+    const logPath = join(state,'dashboard','dashboard.log');
+    const faults = [/"event":"poll-error".*"stack":"TypeError: .*BigInt/,
+      /"event":"unhandledRejection".*"stack":"Error: fixture rejection/,
+      /"event":"uncaughtException".*"stack":"Error: fixture exception/];
     const deadline = Date.now()+10_000;
+    let tick = 0, log = '';
     while (Date.now()<deadline) {
       const snapshot = await (await fetch(url+'/api/dashboard')).json() as {snapshot?:{tick?:number}};
-      if ((snapshot.snapshot?.tick??0)>=3) {
-        const log = readFileSync(join(state,'dashboard','dashboard.log'),'utf8');
-        assert.match(log,/"event":"poll-error".*"stack":"TypeError: .*BigInt/);
-        assert.match(log,/"event":"unhandledRejection".*"stack":"Error: fixture rejection/);
-        assert.match(log,/"event":"uncaughtException".*"stack":"Error: fixture exception/);
-        assert.equal((await fetch(url+'/api/health')).status,200);
-        return;
-      }
+      tick = snapshot.snapshot?.tick??0;
+      log = readFileSync(logPath,'utf8');
+      // The recovered snapshot can be served before the exception's setImmediate runs.
+      if (tick>=3 && faults.every(fault=>fault.test(log))) break;
       await delay(200);
     }
-    assert.fail('poll did not recover');
+    assert.ok(tick>=3,'poll did not recover');
+    for (const fault of faults) assert.match(log,fault);
+    assert.equal((await fetch(url+'/api/health')).status,200);
   } finally {
     if (child.exitCode===null&&child.signalCode===null) child.kill();
     await exited;

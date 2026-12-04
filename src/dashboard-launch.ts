@@ -33,6 +33,7 @@ export function codeIdentity(root=factoryRoot):string {
       }
     }
   };
+  // An installed 1.2.x or 1.3.0 launcher still hashes the compatibility shims after switching releases.
   for (const directory of ['src','tools/dashboard','experiments/temporal']) visit(join(root,directory));
   return hash.digest('hex').slice(0,16);
 }

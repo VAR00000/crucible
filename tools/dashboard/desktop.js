@@ -1,4 +1,5 @@
 import {ago,clock,goalStatus,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,stepDuration,ticketLabel,ticketStatusItem,trackerLinks,working} from './view.js';
+import {superagentDecisionLink} from './superagent-view.js';
 
 const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
 const columns = [['ticket','Ticket'],['status','Status'],['role','Current role'],['activity','Latest activity'],['updated','Updated']];
@@ -117,6 +118,12 @@ export function desktopDashboard(root, ui) {
     setText(link.firstElementChild,row.ticket||'—');
     setText(link.lastElementChild,row.title);
     if (link.title!==row.title) link.title = row.title;
+    const answer=row.sub?undefined:(row.outcome??row.goal).superagentAnswer;
+    if(ticket.dataset.superagentAnswer!==String(answer?.id??'')){
+      ticket.querySelector('.superagent-attribution')?.remove();
+      ticket.dataset.superagentAnswer=String(answer?.id??'');
+      if(answer)ticket.append(superagentDecisionLink(h,answer));
+    }
     const statusKey = row.chip.tone+'|'+row.chip.label;
     if (status.dataset.chip!==statusKey) {
       status.dataset.chip = statusKey;
@@ -238,7 +245,7 @@ export function desktopDashboard(root, ui) {
           !value.wholeGoalHold?h('span',{class:'desk-ticket-number'},card.trackerLabel):null,chip(value)),
         h('div',{class:'desk-case-title'},h('h3',null,card.title),
           button(value.wholeGoalHold?'View goal':'View ticket',()=>openSheet(ownerTarget(card)),{className:'desk-link',glyph:'next',focus:'need:'+card.key})),
-        needBlock(card));
+        superagentDecisionLink(h,(outcome??goal).superagentAnswer),needBlock(card));
     });
     const decisions = applied.map(({block,goal,outcome})=>
       h('article',{class:'desk-case'},mark(block),button([...new Set([ticketLabel(outcome),outcome.title])].join(' '),
@@ -401,11 +408,11 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
       h('div',{class:'desk-detail-meta'},h('span',{class:'desk-ticket-number'},label),
         h('span',{class:'desk-chip '+value.tone},h('i',{'aria-hidden':'true'}),value.label),
         current?.at&&current.marker==='running'?live(current.at):null),
-      h('h2',null,outcome ? outcome.title||label : goal.title),
+      h('h2',null,scoped.title),
       h('p',{class:'desk-current'},currentText),
       outcome&&goal.outcomes.length>1 ? button('Open the whole request',()=>open(goal)) : null),
     control||temporal?h('div',{class:'desk-run-controls'},control,temporal):null),
-    note(scoped),
+    superagentDecisionLink(h,(outcome??goal).superagentAnswer),note(scoped),
     h('div',{class:'desk-detail-body'},
       h('div',{class:'desk-detail-main'},h('div',{class:'desk-detail-tabs',role:'tablist','aria-label':'Ticket detail',
         onkeydown:event=>{
@@ -424,7 +431,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
             return h('li',{class:'desk-step'+(step.connected?' connected':''),'data-marker':step.marker,'aria-current':step.current?'step':undefined},
               h('span',{class:'desk-marker','aria-hidden':'true'},mark),
               h('div',{class:'desk-step-content'},h('div',{class:'desk-step-line'},h('strong',null,step.name),h('span',{class:'visually-hidden'},' ('+state+')'),
-                step.current?h('span',{class:'desk-step-current'},step.currentStatus):null,
+                step.currentStatus?h('span',{class:'desk-step-current'},step.currentStatus):null,
                 time?h('span',{class:'desk-step-time'},step.marker==='running'?live(step.at):time):null),
               step.reason ? ui.kept(owner+':lane:'+step.id+':'+step.name,{class:'desk-rejection'},h('summary',null,step.reason),
                 h('div',null,[...new Set(details)].map(text=>h('p',null,text)))) : step.note?h('p',{class:'muted'},step.note):null));

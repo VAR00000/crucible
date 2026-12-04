@@ -6,7 +6,7 @@ import { join } from 'node:path';
 function tapInventory(directory) {
   const files = {}, incomplete = [];
   for (const log of readdirSync(directory).sort()) {
-    const path = /^(test|experiments_temporal_test|deploy_temporal)_(.+\.test\.(?:ts|mjs))\.log$/.exec(log);
+    const path = /^(test_temporal_deploy|test_temporal|experiments_temporal_test|deploy_temporal|test)_(.+\.test\.(?:ts|mjs))\.log$/.exec(log);
     if (!path) continue;
     const file = path[1].replaceAll('_', '/') + '/' + path[2];
     const output = readFileSync(join(directory, log), 'utf8');

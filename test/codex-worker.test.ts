@@ -11,6 +11,7 @@ import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {readCodexFamily} from '../src/codex-family.ts';
 import {receiptFixture} from './codex-receipt-fixture.ts';
 import {codexInstructionBoundary,readCodexResumeRollout} from '../src/codex-instructions.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
 
 test('required Codex resume refuses a missing or changed rollout before starting the provider',async()=>{
  const cwd=mkdtempSync(join(tmpdir(),'hf-required-codex-resume-')),id=randomUUID();
@@ -127,6 +128,7 @@ test('a Codex role cannot silently execute a noninteractive substitute when the 
  const root=mkdtempSync(join(tmpdir(),'hf-codex-worker-')),manifest=join(root,'invocation.json'),id=randomUUID();
  execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
  writeFileSync(manifest,JSON.stringify({id,cwd:root,directory:root,timeoutMs:0,
+  instructions:captureInstructions(root),
   executable:process.execPath,args:['-e','process.stdout.write("unexpected-provider-launch")'],
   backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},codebaseMemory:false,stdin:'Read-only result fixture.',
   agent:{role:'developer',name:'Fixture'}}));

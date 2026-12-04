@@ -27,6 +27,7 @@ export const dashboardCredentials=(state:string,base=process.platform==='win32'?
 const keyFile=(directory:string)=>join(directory,'owner-key');
 const sessionFile=(directory:string)=>join(directory,'sessions.json');
 export const dashboardRecordFile=(directory:string)=>join(directory,'server.json');
+export const dashboardNotificationsFile=(directory:string)=>join(directory,'notifications.sqlite');
 const ACL_ERROR='The dashboard credential directory and files must be accessible only to your Windows account.';
 const ACL_REJECTED=10;
 type CredentialPathMode='file'|'check-directory'|'create-directory';
@@ -97,6 +98,8 @@ export function checkCredentialPath(path:string,createDirectory=false):void{
  verifyCredentialPath(path,createDirectory?'create-directory':'file');
 }
 
+export const checkCredentialDirectory=(path:string)=>verifyCredentialPath(path,'check-directory');
+
 const VALID_KEY=/^[A-Za-z0-9_-]{43}$/;
 function readOwnerKey(file:string):string{
  const key=readFileSync(file,'utf8').trim();
@@ -106,9 +109,9 @@ function readOwnerKey(file:string):string{
 
 /** Exercise the dashboard's permission check and verify any existing credentials without creating files. */
 export function checkDashboardCredentials(directory:string):void{
- verifyCredentialPath(directory,'check-directory');
+ checkCredentialDirectory(directory);
  const key=keyFile(directory),sessions=sessionFile(directory);
- for(const path of [key,dashboardRecordFile(directory),sessions,sessions+'.lock']){
+ for(const path of [key,dashboardRecordFile(directory),sessions,sessions+'.lock',dashboardNotificationsFile(directory)]){
   if(!lstatSync(path,{throwIfNoEntry:false}))continue;
   checkCredentialPath(path);
   if(path===key)readOwnerKey(key);

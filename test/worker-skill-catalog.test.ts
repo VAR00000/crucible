@@ -35,10 +35,10 @@ test('adapted methods retain their assigned bytes across installation updates an
    cpSync(resolve('src',module),join(install,'src',module));
   mkdirSync(join(install,'scripts'));
   cpSync(resolve('scripts/windows-job.cs'),join(install,'scripts/windows-job.cs'));
-  for(const directory of ['roles','vendor'])cpSync(resolve(directory),join(install,directory),{recursive:true});
+  for(const directory of ['prompts','skills'])cpSync(resolve(directory),join(install,directory),{recursive:true});
   const methods=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
   const assigned=methods.captureInstructions(root),before=methods.engineeringMethods('developer',assigned).prompt;
-  const path=join(install,'roles/skills/implement/SKILL.md'),original=readFileSync(path,'utf8');
+  const path=join(install,'skills/worker/implement/SKILL.md'),original=readFileSync(path,'utf8');
   writeFileSync(path,original+'\nUpdated implementation method.\n');
   const next=methods.captureInstructions(root);
   assert.notEqual(next.revision,assigned.revision);
@@ -46,7 +46,7 @@ test('adapted methods retain their assigned bytes across installation updates an
   assert.match(methods.engineeringMethods('developer',next).prompt,/Updated implementation method/);
   const plugin=join(root,'plugin');methods.installNativeSkills(plugin,assigned);
   assert.equal(readFileSync(join(plugin,'skills/implement/SKILL.md'),'utf8'),original);
-  unlinkSync(join(install,'roles/skills/code-review/SKILL.md'));
+  unlinkSync(join(install,'skills/worker/code-review/SKILL.md'));
   assert.throws(()=>methods.captureInstructions(root),/ENOENT/,'A new capture cannot silently substitute the raw upstream review');
   writeFileSync(join(assigned.directory,'skills/implement/SKILL.md'),'Changed assigned method');
   assert.throws(()=>methods.installNativeSkills(plugin,assigned),/differs from its assigned revision/);

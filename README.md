@@ -2,6 +2,19 @@
 
 Crucible is a local software factory. Give it a written request or links to existing GitHub issues for a project. Its Orchestrator turns the request into a plan of tickets with acceptance criteria. Coding agents implement each ticket in an isolated Git worktree, and independent agents review the result. The runtime runs the project's own checks on a clean checkout by default and merges verified work into the target branch. The owner answers decisions the agents cannot settle.
 
+## Use it through your agent (recommended)
+
+A **superagent** is your own AI coding agent, such as Claude Code or Codex, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You start new requests and can override a hold answer.
+
+Use Crucible through a superagent (recommended), through the dashboard on a phone or desktop, or directly through the CLI.
+
+### Set up a superagent
+
+1. Install Crucible using [Quick start](#quick-start).
+2. Accept setup's default to install the skill for the selected agent tool and register its identity.
+3. Give your agent the skill. Follow its setup steps for automatic waking or a manual listener. [Superagent skill](skills/superagent/crucible-superagent/SKILL.md)
+4. Open **Superagent** in the dashboard to see listeners, schedules, claims and decisions. [Dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in)
+
 ## How a ticket flows
 
 ```mermaid
@@ -82,7 +95,7 @@ Crucible applies a fixed method at intake, development and review, built from Ma
 | Findings ledger | Developer, Verifier, Orchestrator during triage | The runtime records findings and rulings. A repeated class can require a class-wide repair or stop repairs for replanning. |
 | `.factory/lessons.md` | Orchestrator in controlled intake, Developer, Verifier | The Verifier reviews new lessons. The runtime enforces a 40-line cap when the candidate changes the file. |
 
-See [intake routes and an invariant example](docs/SKILL-WORKFLOW.md), the [bundled skill catalogue](docs/SKILLS.md) and [engineering and verification](docs/ENGINEERING.md).
+See [intake routes and an invariant example](docs/SKILL-WORKFLOW.md), [worker, superagent and third-party skills](docs/SKILLS.md) and [engineering and verification](docs/ENGINEERING.md).
 
 ## What it is built on
 
@@ -103,6 +116,8 @@ See [intake routes and an invariant example](docs/SKILL-WORKFLOW.md), the [bundl
 ```powershell
 npx "github:VAR00000/crucible#v1.1.0" setup
 ```
+
+Then hand over to your agent: see [Use it through your agent](#use-it-through-your-agent-recommended).
 
 Find the latest version tag on the repository's Tags page and substitute it in the command. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
 
@@ -235,12 +250,12 @@ Crucible refuses its own repository, its worktrees and other clones as targets. 
 | Command | What it runs |
 | --- | --- |
 | `npm run check` | TypeScript checking for the main project. |
-| `npx tsc -p experiments/temporal/tsconfig.json --noEmit` | TypeScript checking for the Temporal runtime. |
+| `npx tsc -p src/temporal/tsconfig.json --noEmit` | TypeScript checking for the Temporal runtime. |
 | `npm run test:fast` | Tests that need no Temporal server. |
 | `npm test` | The full harness, including Temporal scenarios and the Python helper test. |
 | `npm test -- test/dashboard.test.ts` | A focused file through the Windows containment harness. |
 
-The harness runs bounded pools and runs files that hold shared machine resources alone. Run one harness command at a time. The [Temporal scenarios](experiments/temporal/test), watcher and browser tests, and tests that use Herdr or private temporary directories require the harness. See the [cleanup guide](docs/CLEANUP.md) and [live fixture rules](test/live/README.md).
+The harness runs bounded pools and runs files that hold shared machine resources alone. Run one harness command at a time. The [Temporal scenarios](test/temporal), watcher and browser tests, and tests that use Herdr or private temporary directories require the harness. See the [cleanup guide](docs/CLEANUP.md) and [live fixture rules](test/live/README.md).
 
 ### Documentation
 
@@ -250,7 +265,7 @@ The harness runs bounded pools and runs files that hold shared machine resources
 | [Engineering methods](docs/ENGINEERING.md) | Developer, Verifier and runtime responsibilities. |
 | [Skills and intake routes](docs/SKILL-WORKFLOW.md) | Choose a method for a request. |
 | [Installation runbook for agents](docs/INSTALL.md) | Hand this to an agent to install Crucible and walk you through the choices. |
-| [Operator skill](skills/README.md) | Let an agent run Crucible for you: write requests, answer holds, watch runs, file defects. |
+| [Superagent skill](skills/superagent/README.md) | Let an agent run Crucible for you by writing requests, answering holds, watching runs and filing defects. |
 | [Integrations](docs/INTEGRATIONS.md) | Trackers, Herdr, Glassbox and Codebase Memory. |
 
 ## Known limits

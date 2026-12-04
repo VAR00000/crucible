@@ -1,0 +1,33 @@
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+
+const hidden='[credential redacted]';
+const tokenShape=/sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|xox[baprs]-)[A-Za-z0-9_-]{20,}|\beyJ[\w-]+(?:\.[\w-]+){1,2}|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+const secretFields=new Set(['token','ownerToken','tokenHash','token_hash','credential','bootstrap']);
+export const redactCredentials=(text:string)=>text.replace(tokenShape,hidden);
+
+function nativeOwnerTokens(state:string){
+  const file=join(state,'factory.sqlite');
+  if(!existsSync(file))return [];
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='intakes' AND type='table'").get())return [];
+    // Legacy owner tokens are UUIDs, as are public goal, session and event IDs. Redact the recorded values.
+    return db.prepare(`SELECT DISTINCT j.value AS token FROM intakes, json_each(json_array(
+      json_extract(document,'$.native.owner.token'),json_extract(document,'$.native.codexJournal.owner'),
+      json_extract(document,'$.native.loadedInstructions.owner'),json_extract(document,'$.native.codexReports.pending.owner'),
+      json_extract(document,'$.native.workflowReports.pending.owner'))) j WHERE j.type='text' AND j.value<>''`)
+      .all().map(row=>String(row.token));
+  }finally{db.close();}
+}
+
+/** Output shared with a person, agent or notification hook. Keep execution and credential receipts intact. */
+export function reportOutput(state?:string){
+  const text=(value:string)=>{
+    for(const token of state?nativeOwnerTokens(state):[])value=value.replaceAll(token,hidden);
+    return redactCredentials(value);
+  };
+  return {text,json:(value:unknown,indent?:number)=>
+    text(JSON.stringify(value,(key,field)=>typeof field==='string'&&secretFields.has(key)?undefined:field,indent)??'undefined')};
+}

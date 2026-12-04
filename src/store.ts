@@ -151,7 +151,7 @@ export interface Intake {
   id: string;
   project: string;
   revision: number;
-  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean }[];
+  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean; superagentDecision?:string }[];
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[] };
@@ -326,6 +326,7 @@ export class FactoryStore {
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tickets (intake TEXT NOT NULL, outcome TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (intake, outcome));
+      CREATE TABLE IF NOT EXISTS ticket_backfill_comments (identity TEXT PRIMARY KEY NOT NULL);
       INSERT OR IGNORE INTO selection VALUES (1, '{"revision":0}');
       CREATE TABLE IF NOT EXISTS events (
         sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -504,7 +505,7 @@ export class FactoryStore {
     return record;
   }
 
-  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend']):Intake {
+  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagentDecision?:string):Intake {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const parent=this.intake(id);
@@ -522,7 +523,7 @@ export class FactoryStore {
       const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
       const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
         continuationMessageIndex:parent.messages.length,
-        messages:[...parent.messages,{role:'user',content:message}],pending:true,ready:false,
+        messages:[...parent.messages,{role:'user',content:message,...(superagentDecision?{superagentDecision}:{})}],pending:true,ready:false,
         notes:[parent.notes,`Planning continuation of ${id}. Work already assigned there: ${assigned.map(item=>item.outcome).concat(tickets).join(', ')}. Plan only the unanswered part of the request. Use the existing goal's controls for any change to assigned work.`].filter(Boolean).join('\n\n'),
         instructions:parent.instructions,temporalBackend:backend,temporalProject:project,
         projectConfigFile:parent.projectConfigFile??project.configFile};
@@ -763,6 +764,17 @@ export class FactoryStore {
       WHERE intake=? AND outcome=? AND json_extract(document,'$.answerableNotice')=?`).run(intake,outcome,notice);
   }
 
+  /** Record an external comment attempt before sending it. A timeout can leave the comment posted. */
+  claimBackfillComment(identity:string,canWrite:()=>boolean):'claimed'|'recorded'|'closed'{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      if(!canWrite()){this.database.exec('ROLLBACK');return 'closed';}
+      const claim=this.database.prepare('INSERT OR IGNORE INTO ticket_backfill_comments VALUES (?)').run(identity);
+      this.database.exec('COMMIT');
+      return claim.changes===1?'claimed':'recorded';
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
   /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */
   saveTicket(binding: import('./tickets.ts').TicketBinding, { unsettled = false } = {}): boolean {
     return Number(this.database.prepare(`UPDATE tickets SET document = ? WHERE intake = ? AND outcome = ?${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
@@ -839,13 +851,14 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project }): Intake {
+  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagentDecision?:string }): Intake {
     const current = this.intake(id);
     if (temporal && current.revision !== temporal.revision) throw new Error('Stale intake revision');
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
-    return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message }],
+    return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
+      ...(temporal?.superagentDecision?{superagentDecision:temporal.superagentDecision}:{}) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,

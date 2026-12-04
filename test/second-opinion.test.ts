@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { combineFirstPasses } from '../experiments/temporal/invocation-workflow.ts';
+import { combineFirstPasses } from '../src/temporal/invocation-workflow.ts';
 
 // The signed verdict stays byte-identical to what the Verifier wrote; a missing second opinion is reported beside it.
 test('an unavailable extra pass leaves the passing verdict untouched and is reported beside it', () => {

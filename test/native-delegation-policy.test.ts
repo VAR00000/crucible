@@ -31,8 +31,8 @@ test('native delegation customization preserves tool and security rules while re
 
 test('replacement processes retain captured delegation guidance after an installation update',()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-policy-retention-')),install=join(root,'install');
-  for(const folder of ['src','scripts','roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
-  const policy=join(install,'roles/native-delegation-policy.json');
+  for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+  const policy=join(install,'prompts/roles/native-delegation-policy.json');
   const first={exclusions:['Old workload restriction.'],content:'Required independent contexts: policy A.'};
   writeFileSync(policy,JSON.stringify(first));
   const module=pathToFileURL(join(install,'src/engineering-skills.ts')).href;

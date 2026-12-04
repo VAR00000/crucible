@@ -48,10 +48,12 @@ export interface Invocation {
   /** Optional caller-bound startup expectation, checked before any native model launch. */
   expectedCodebaseMemory?:import('./codebase-memory.ts').CodebaseMemoryExpectation;
   /** Bound at Runner reservation, never derived from model text. */
-  mvpMode?: 'change'|'review';
+  mvpMode?: 'change'|'review'|'answer';
   mvpAllowedPaths?: string[];
   mvpChecks?: string[];
   mvpArtifactDirectory?:string;
+  mvpGit?:import('./mvp-read-shell.ts').GitReadBinding;
+  mvpReadSources?:import('./mvp-read-scope.ts').ReadSources;
   mvpEvidenceReader?:import('./recovery-evidence.ts').RecoveryReaderBinding;
   verifierTransportPredecessor?:{id:string;directory:string;
     revision?:{candidate:string;base:string;target?:import('./git.ts').GitProject};
@@ -91,15 +93,19 @@ function lastInvocationOutput(directory:string) {
   }).sort((left,right)=>right.modifiedAt.localeCompare(left.modifiedAt))[0];
 }
 
+function commandAdmission(directory:string,verification:boolean) {
+  const path=join(directory,verification?'verification-started.json':'machine-admitted.json');
+  return existsSync(path)?JSON.parse(readFileSync(path,'utf8')):undefined;
+}
+
 export function invocationProgress(handle:Pick<Handle,'id'|'directory'>) {
   try{
     const started=JSON.parse(readFileSync(join(handle.directory,'started.json'),'utf8'));
-    const admittedPath=join(handle.directory,'verification-started.json');
-    const admitted=existsSync(admittedPath)?JSON.parse(readFileSync(admittedPath,'utf8')):undefined;
+    const admitted=commandAdmission(handle.directory,true)??commandAdmission(handle.directory,false);
     const elapsedMs=Date.now()-Date.parse(admitted?.startedAt??started.startedAt);
     if(started.id===handle.id&&Number.isFinite(elapsedMs)&&Number.isSafeInteger(started.timeoutMs)){
       if(admitted&&admitted.id!==handle.id)return;
-      if(!admitted&&started.timeoutMs>0&&started.deadlineAt===null)return;
+      if(!admitted&&(started.machineLeasePending||started.timeoutMs>0&&started.deadlineAt===null))return;
       return {elapsedMs,timeoutMs:started.timeoutMs,lastOutput:lastInvocationOutput(handle.directory)};
     }
   }catch{/* Invocation startup may still be pending. */}
@@ -502,11 +508,9 @@ export class HerdrAdapter {
         const started = JSON.parse(readFileSync(startedPath, 'utf8'));
         if (started.id !== handle.id || manifest.id !== handle.id) throw new Error('Invocation identity mismatch');
         const timeout=manifest.timeoutMs??DEFAULT_COMMAND_TIMEOUT_MS;
-        const admitted = join(handle.directory, 'verification-started.json');
-        const commandStart = manifest.verificationSlot
-          ? (existsSync(admitted) ? JSON.parse(readFileSync(admitted, 'utf8')) : undefined)
-          : started;
-        if(commandStart && commandStart.id!==handle.id) throw Error('Verification start identity mismatch');
+        const commandStart=commandAdmission(handle.directory,!!manifest.verificationSlot)??
+          (manifest.verificationSlot||started.machineLeasePending?undefined:started);
+        if(commandStart && commandStart.id!==handle.id) throw Error('Command admission identity mismatch');
         if (timeout>0&&commandStart&&Date.now() - Date.parse(commandStart.startedAt) >= timeout) {
           const timedOutAt=new Date().toISOString();
           const elapsed=Date.parse(timedOutAt)-Date.parse(commandStart.startedAt);

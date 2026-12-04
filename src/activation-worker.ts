@@ -33,6 +33,11 @@ interface WorkerRestart {
   diagnose?:boolean;
 }
 
+export function installationWorkerEntry(root:string,entry:'run-worker.mjs'|'worker-startup.mjs'):string{
+  const current=join(root,'src','temporal',entry);
+  return existsSync(current)?current:join(root,'experiments','temporal',entry);
+}
+
 /** Reuse the state queue while keeping the observed runtime and any retained run's admission checks. */
 export async function restartStateWorker(store:FactoryStore,state:string,{
   root=workerInstallation,binding,environment:capture,intake,legacyIntake,startupLocked,diagnose,
@@ -51,7 +56,8 @@ export async function restartStateWorker(store:FactoryStore,state:string,{
     environment.HERDR_TEMPORAL_ADDRESS=binding.address;
     environment.HERDR_TEMPORAL_NAMESPACE=binding.namespace;
   }
-  const runtime=await import(pathToFileURL(join(root,'experiments','temporal','worker-startup.mjs')).href);
+  // Rollback runs this activator against the restored release's file layout.
+  const runtime=await import(pathToFileURL(installationWorkerEntry(root,'worker-startup.mjs')).href);
   if(runtime.ensureStateWorker){
     await runtime.ensureStateWorker(store,state,{intake,binding,environment,startupLocked,diagnose});
     return;

@@ -71,7 +71,7 @@ async function recoverWorkerPath(store:FactoryStore,project:Project,state:string
  if(!Number.isSafeInteger(owner.pid)||owner.pid<=0)return;
  const powershell=join(process.env.SystemRoot!,'System32/WindowsPowerShell/v1.0/powershell.exe');
  try{
-  const {factoryTaskQueue}=await import(new URL('experiments/temporal/worker-queue.mjs',factoryRoot).href) as {
+  const {factoryTaskQueue}=await import(new URL('src/temporal/worker-queue.mjs',factoryRoot).href) as {
    factoryTaskQueue(state:string):string;
   };
   if(owner.temporal.taskQueue!==factoryTaskQueue(route.state))return;

@@ -1,12 +1,20 @@
-# Engineering skills
+# Crucible skills
 
 [Back to README](../README.md#the-engineering-method) · [Intake routes and invariant example](SKILL-WORKFLOW.md)
 
+## The three kinds of skills
+
+| Kind | Who uses it |
+| --- | --- |
+| [Worker skills](../skills/worker/) | Crucible's Orchestrator, Developer and Verifier use these adaptations and Crucible-authored methods with their [role prompts](../prompts/roles/). |
+| [Superagent skill](../skills/superagent/README.md) | Install a listener, handle scoped watcher events, and verify delivery for the owner. |
+| [Third-party skills](../skills/third-party/) | Crucible bundles pinned upstream methods for its workers. The upstream files, licences and pins live beside the skills. |
+
 ## Source and pin
 
-Crucible bundles 16 skills from Matt Pocock under `vendor/matt-pocock/.github/skills/`. The local catalogue records the upstream commit `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`. `bundle.json` names the selected files and their Git blob hashes, including supporting references and the MIT license. The loader checks the hashes after normalizing line endings. [Pinned upstream](https://github.com/mattpocock/skills/tree/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d) · [Vendor attribution](../vendor/matt-pocock/README.md) · [Bundle manifest](../vendor/matt-pocock/bundle.json)
+Crucible bundles 16 skills from Matt Pocock under `skills/third-party/matt-pocock/`. The local catalogue records the upstream commit `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`. `bundle.json` names the selected files and their Git blob hashes, including supporting references and the MIT license. The loader checks the hashes after normalizing line endings. [Pinned upstream](https://github.com/mattpocock/skills/tree/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d) · [Vendor attribution](../skills/third-party/matt-pocock/README.md) · [Bundle manifest](../skills/third-party/matt-pocock/bundle.json)
 
-Crucible keeps its adaptations of `implement`, `tdd` and `code-review` under `roles/skills/`, beside its `architecture` and `codebase-memory` skills. The runtime captures the upstream files, effective skills, role guidance and role profiles under `instructions/<revision>/` in Factory state. The revision is a hash of the manifest, which contains each file's SHA-256. Resumed work uses its assigned capture. Required methods resolve to exact captured paths or prompt text. There is no upstream fetch at launch. [Capture implementation](../src/engineering-skills.ts)
+Crucible keeps its adaptations of `implement`, `tdd` and `code-review` under `skills/worker/`, beside its `architecture` and `codebase-memory` skills. The runtime captures the upstream files, effective skills, role guidance and role profiles under `instructions/<revision>/` in Factory state. The revision is a hash of the manifest, which contains each file's SHA-256. Resumed work uses its assigned capture. Required methods resolve to exact captured paths or prompt text. There is no upstream fetch at launch. [Capture implementation](../src/engineering-skills.ts)
 
 ## Skill catalogue
 
@@ -45,8 +53,8 @@ The worker prompt builder assembles these role-specific methods and includes the
 
 ## Stop That Shit
 
-Crucible separately bundles the English `stop-that-shit` skill and guard modules from `lennney/stop-that-shit`, tag `0.2.5`, commit `8bc1ac558167121e7f28d9fb0bec05c039952206`. The capture checks the file blobs in its pin. [Stop That Shit pin](../vendor/stop-that-shit/pin.json)
+Crucible separately bundles the English `stop-that-shit` skill and guard modules from `lennney/stop-that-shit`, tag `0.2.5`, commit `8bc1ac558167121e7f28d9fb0bec05c039952206`. The capture checks the file blobs in its pin. [Stop That Shit pin](../skills/third-party/stop-that-shit/pin.json)
 
-The Orchestrator applies the Stop Ladder alongside any Pocock skill used for planning, in the same conversation. Keep work grounded in the request, existing guarantees, an observed problem or a material risk. Prefer a direct design and one accountable owner. Split only when independent outcomes need it, preserve required behavior and checks, and finish once the plan covers the settled requirements. The Developer gets the same skill for implementation scope. This planning guidance adds no approval round. [Pinned skill](../vendor/stop-that-shit/skills/stop-that-shit/SKILL.md) · [Crucible planning scope](../roles/planning-scope.md)
+The Orchestrator applies the Stop Ladder alongside any Pocock skill used for planning, in the same conversation. Keep work grounded in the request, existing guarantees, an observed problem or a material risk. Prefer a direct design and one accountable owner. Split only when independent outcomes need it, preserve required behavior and checks, and finish once the plan covers the settled requirements. The Developer gets the same skill for implementation scope. This planning guidance adds no approval round. [Pinned skill](../skills/third-party/stop-that-shit/SKILL.md) · [Crucible planning scope](../prompts/roles/planning-scope.md)
 
-The Stop Ladder is prompt guidance. Separately, the worker guard uses pinned modules to screen supported tool calls against the invocation's mode and path scope. Native Verifier hooks restrict calls to source and evidence reads. Candidate review can return evidence-backed blockers and record optional findings as `FOLLOW-UP` or `SPECULATIVE`. [Worker hooks](../src/mvp-native-hooks.ts) · [Guard](../src/mvp-hook.ts) · [Verifier contract](../roles/verifier.md)
+The Stop Ladder is prompt guidance. Separately, the worker guard uses pinned modules to screen supported tool calls against the invocation's mode and path scope. Native Verifier hooks restrict calls to source and evidence reads. Candidate review can return evidence-backed blockers and record optional findings as `FOLLOW-UP` or `SPECULATIVE`. [Worker hooks](../src/mvp-native-hooks.ts) · [Guard](../src/mvp-hook.ts) · [Verifier contract](../prompts/roles/verifier.md)

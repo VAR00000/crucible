@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
@@ -34,6 +35,14 @@ public static class FactoryProcessJob {
             if (args.Length == 7 && args[0] == "watch-check") { WatchCheck(args[1], int.Parse(args[2]), long.Parse(args[3]), args[4], int.Parse(args[5]), long.Parse(args[6])); return 0; }
             if (args.Length == 3 && args[0] == "stop-owned") { Console.WriteLine(StopOwnedProcess(int.Parse(args[1]), long.Parse(args[2]))); return 0; }
             if (args.Length == 5 && args[0] == "member") { Console.WriteLine(Member(args[1], int.Parse(args[2]), long.Parse(args[3]), args[4])); return 0; }
+            if (args.Length == 4 && args[0] == "lease-caller") { Console.WriteLine(LeaseCaller(int.Parse(args[1]), int.Parse(args[2]), int.Parse(args[3]))); return 0; }
+            if (args.Length == 2 && args[0] == "live-identity") {
+                var created = LiveCreationTime(int.Parse(args[1]));
+                Console.WriteLine(created == 0 ? "absent" : created.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                return 0;
+            }
+            if (args.Length == 4 && args[0] == "bind-superagent-wake") { BindSuperagentWake(args[1], int.Parse(args[2]), long.Parse(args[3])); return 0; }
+            if (args.Length == 2 && args[0] == "in-superagent-wake") { Console.WriteLine(SuperagentWakeMembership(int.Parse(args[1]))); return 0; }
             if (args.Length == 1 && args[0] == "scope") { Console.WriteLine(LocalJobScope()); return 0; }
             if (args.Length == 4 && args[0] == "attach") Attach(int.Parse(args[1]), long.Parse(args[2]), args[3]);
             else if (args.Length == 3 && args[0] == "inspect") Console.WriteLine(Inspect(args[1], bool.Parse(args[2])));
@@ -47,6 +56,57 @@ public static class FactoryProcessJob {
             return 0;
         } catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ProcessEntry {
+        public uint Size, Usage;
+        public int Pid;
+        public IntPtr DefaultHeap;
+        public uint Module, Threads;
+        public int ParentPid, Priority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool Process32First(IntPtr snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry entry);
+
+    static long LiveCreationTime(int pid) {
+        IntPtr process = OpenProcess(0x101000, false, pid); // Query limited information and synchronize.
+        if (process == IntPtr.Zero) return 0;
+        try {
+            long created, exited, kernel, user;
+            return WaitForSingleObject(process, 0) == 258 && GetProcessTimes(process, out created, out exited, out kernel, out user)
+                ? DateTime.FromFileTimeUtc(created).Ticks : 0;
+        } finally { CloseHandle(process); }
+    }
+
+    static string LeaseCaller(int command, int caller, int target) {
+        var parents = new Dictionary<int, int>();
+        IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf(typeof(ProcessEntry)) };
+            Check(Process32First(snapshot, ref entry));
+            do { parents[entry.Pid] = entry.ParentPid; } while (Process32Next(snapshot, ref entry));
+        } finally { CloseHandle(snapshot); }
+
+        int parent;
+        long callerCreated = LiveCreationTime(caller), targetCreated = LiveCreationTime(target);
+        if (!parents.TryGetValue(command, out parent) || parent != caller || callerCreated == 0 || callerCreated > LiveCreationTime(command) || targetCreated == 0)
+            return "unrelated";
+        var seen = new HashSet<int>();
+        long childCreated = targetCreated;
+        for (int child = target; child != caller; child = parent) {
+            if (!seen.Add(child) || !parents.TryGetValue(child, out parent) || parent <= 0) return "unrelated";
+            long parentCreated = parent == caller ? callerCreated : LiveCreationTime(parent);
+            // Windows retains the original parent PID, even after it has been reused.
+            if (parentCreated == 0 || parentCreated > childCreated) return "unrelated";
+            childCreated = parentCreated;
+        }
+        return targetCreated.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     static void HoldCheckoutLock(string key) {
         using (var mutex = new Mutex(false, @"Local\herdr-factory-checkout-" + key)) {
             bool owned;
@@ -684,6 +744,63 @@ public static class FactoryProcessJob {
     static string Member(string id, int pid, long identity, string memberJob) {
         if (!Regex.IsMatch(id, "^[a-zA-Z0-9-]+$") || memberJob != "Local\\herdr-factory-" + id) throw new ArgumentException("Invalid invocation job");
         return ReadMembership(pid, identity, memberJob);
+    }
+
+    static string WakeBinding(int pid) { return @"Local\crucible-superagent-wake-" + pid; }
+    static string WakeJob(Guid run) { return @"Local\herdr-factory-" + run.ToString("D"); }
+
+    // The wake root owns this kernel record. It vanishes on exit and works across state directories.
+    static void BindSuperagentWake(string id, int pid, long identity) {
+        Guid run = Guid.ParseExact(id, "D");
+        IntPtr process = OpenProcess(0x1040, false, pid); // query, duplicate handle
+        if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            long created, exited, kernel, user;
+            Check(GetProcessTimes(process, out created, out exited, out kernel, out user));
+            if (DateTime.FromFileTimeUtc(created).Ticks != identity || ReadMembership(pid, identity, WakeJob(run)) != "owned")
+                throw new InvalidOperationException("The superagent wake root changed");
+            using (var binding = MemoryMappedFile.CreateNew(WakeBinding(pid), 24))
+            using (var writer = new BinaryWriter(binding.CreateViewStream())) {
+                writer.Write(identity);
+                writer.Write(run.ToByteArray());
+                writer.Flush();
+                IntPtr owned;
+                Check(DuplicateHandle(GetCurrentProcess(), binding.SafeMemoryMappedFileHandle.DangerousGetHandle(), process, out owned, 0, false, 2));
+            }
+        } finally { CloseHandle(process); }
+    }
+
+    static string SuperagentWakeMembership(int pid) {
+        IntPtr process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) return "unknown";
+        try {
+            bool contained;
+            Check(IsProcessInJob(process, IntPtr.Zero, out contained));
+            if (!contained) return "no";
+            foreach (var root in Process.GetProcesses()) using (root) {
+                long identity;
+                Guid run;
+                try {
+                    using (var binding = MemoryMappedFile.OpenExisting(WakeBinding(root.Id), MemoryMappedFileRights.Read))
+                    using (var reader = new BinaryReader(binding.CreateViewStream(0, 24, MemoryMappedFileAccess.Read))) {
+                        identity = reader.ReadInt64();
+                        run = new Guid(reader.ReadBytes(16));
+                    }
+                } catch (FileNotFoundException) { continue; }
+                string jobName = WakeJob(run);
+                if (ReadMembership(root.Id, identity, jobName) != "owned") return "unknown";
+                IntPtr job = OpenJobObject(4, false, jobName);
+                if (job == IntPtr.Zero) return "unknown";
+                try {
+                    Check(IsProcessInJob(process, job, out contained));
+                    if (contained) return "yes";
+                } finally { CloseHandle(job); }
+            }
+            return "no";
+        } catch (Exception) {
+            // An unreadable marker or job cannot establish owner authority.
+            return "unknown";
+        } finally { CloseHandle(process); }
     }
     static string ReadMembership(int pid, long identity, string memberJob) {
         IntPtr process = OpenProcess(0x101000, false, pid);

@@ -2,16 +2,20 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
-import {mkdtempSync,readFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {captureInstructions,engineeringGuidance} from '../src/engineering-skills.ts';
+import {GitDelivery} from '../src/git.ts';
 import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
 import {CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
 
 const state=mkdtempSync(join(tmpdir(),'hf-mvp-guard-'));
 const codebaseMemoryProjectId=(workspace:string)=>`factory-worktree-${createHash('sha256').update(workspace.toLowerCase()).digest('hex').slice(0,16)}`;
 const snapshot=captureInstructions(state);
+mkdirSync(join(state,'src'));
+mkdirSync(join(state,'reports'));
+writeFileSync(join(state,'src','app.ts'),'fixture');
 const policy=(mode:'review'|'change',allowedPaths:string[]|null=null):MvpHookPolicy=>({
  version:1,mode,cwd:state,invocation:'invocation-1',snapshot,allowedPaths
 });
@@ -66,12 +70,12 @@ test('explicit allowed file boundaries apply to developer edits',()=>{
   toolName:'edit',toolArgs:{path:'src/other.ts'}}).allowed,false);
 });
 
-test('unknown mutability is denied for reviews and only exact configured checks are permitted',()=>{
+test('raw scripts are denied even when the project configures them as checks',()=>{
  const review=policy('review');
  assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'Remove-Item src/app.ts'}}).allowed,false);
  assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'npm test'}}).allowed,false);
  review.checks=['npm test'];
- assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'npm test'}}).allowed,true);
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'npm test'}}).allowed,false);
  assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'npm test; Remove-Item src/app.ts'}}).allowed,false);
 });
 
@@ -137,11 +141,14 @@ test('a worker cannot index even its own worktree',()=>{
   {toolName:CODEBASE_MEMORY_SERVER+'-index_repository',toolArgs:{repo_path:root,name:project,...option}}).allowed,false);
 });
 
-test('PowerShell guard accepts exact read-only Git HEAD inspection but keeps compound commands denied',()=>{
- const review=policy('review');
+test('PowerShell guard accepts Git inspection when each command is a scoped read',async()=>{
+ const git=new GitDelivery();
+ await git.command(state,'init','-b','main');
+ await git.command(state,'-c','user.name=Fixture','-c','user.email=test@example.com','commit','--allow-empty','-m','base');
+ const review={...policy('review'),git:{branch:'main'}};
  assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git rev-parse HEAD'}}).allowed,true);
  assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git status --short'}}).allowed,true);
- assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git rev-parse HEAD; git status --short'}}).allowed,false);
+ assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git rev-parse HEAD; git status --short'}}).allowed,true);
  assert.equal(evaluateMvpHook(review,'copilot',{toolName:'powershell',toolArgs:{command:'git rev-parse HEAD & Set-Content marker.txt x'}}).allowed,false);
 });
 
@@ -192,4 +199,15 @@ test('authorized editing tools share the owned workspace boundary',()=>{
  const locked=policy('change',['inside.ts']);
  assert.equal(evaluateMvpHook(locked,'copilot',{toolName:'powershell',toolArgs:{command:"[IO.File]::WriteAllText('../outside.ts','data')"}}).allowed,false);
  assert.equal(evaluateMvpHook(change,'copilot',{cwd:join(state,'..'),toolName:'edit',toolArgs:{path:'../outside.ts'}}).allowed,false);
+ assert.equal(evaluateMvpHook(change,'copilot',{toolName:'write',toolArgs:{path:'.git'}}).allowed,false);
+});
+
+test('developer session tools can collect their agents without granting a generic file reader',()=>{
+ for(const [provider,tool] of [['copilot','read_agent'],['codex','collaborationlist_agents'],['claude','TaskOutput']] as const){
+  const event=(name:string)=>provider==='copilot'?{toolName:name,toolArgs:{}}:
+   {hook_event_name:'PreToolUse',tool_name:name,tool_input:{}};
+  assert.equal(evaluateMvpHook(policy('change'),provider,event(tool)).allowed,true);
+  assert.equal(evaluateMvpHook({...policy('review'),codeOnlyReview:true},provider,event(tool)).allowed,false);
+  assert.equal(evaluateMvpHook(policy('change'),provider,event('mcp__other__read_file')).allowed,false);
+ }
 });

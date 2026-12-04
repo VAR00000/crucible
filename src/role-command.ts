@@ -10,4 +10,4 @@ export type AgentCommand = (role: 'developer' | 'verifier', job: Job, project: P
 };
 /** Builds a background intake or coordination turn. */
 export type IntakeCommand = (intake: Intake, project: Project, job?: Job, jobs?: Job[], store?: Pick<FactoryStore,'intakes'>) =>
-  Pick<import('./herdr.ts').Invocation,'executable'|'args'|'stdin'|'nativeCopilot'|'backend'|'backendCommand'|'instructions'>;
+  Pick<import('./herdr.ts').Invocation,'executable'|'args'|'stdin'|'nativeCopilot'|'backend'|'backendCommand'|'instructions'|'mvpMode'|'mvpGit'|'mvpReadSources'>;

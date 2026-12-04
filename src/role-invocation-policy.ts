@@ -10,7 +10,7 @@ export function roleInvocationPolicy(
   role: 'developer'|'verifier', job: Pick<Job,'id'|'outcome'|'effect'|'instructions'|'workspace'|'artifactDirectory'>
     & Partial<Pick<Job,'generation'|'phase'|'control'|'pausedBy'|'candidate'|'development'>>,
   project: Project, parent?: string,
-): Pick<Invocation,'agent'|'mvpMode'|'mvpChecks'|'mvpArtifactDirectory'|'routineApproval'> {
+): Pick<Invocation,'agent'|'mvpMode'|'mvpChecks'|'mvpArtifactDirectory'|'mvpGit'|'routineApproval'> {
   const routineApproval=role==='developer'&&job.workspace&&job.generation
     &&['Queued','Working'].includes(job.phase??'')&&!job.control&&!job.pausedBy
     &&job.workspace.branch===factoryWorkspaceBranch(job.id)&&job.workspace.branch!==project.target
@@ -20,6 +20,7 @@ export function roleInvocationPolicy(
         .filter((id):id is string=>typeof id==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)))]}:undefined;
   return {
     ...(routineApproval?{routineApproval}:{}),
+    ...(job.workspace?{mvpGit:{branch:job.workspace.branch,base:job.workspace.base}}:{}),
     ...(hasMvpReviewPolicy(job.instructions) ? {
       mvpMode: role === 'verifier' ? 'review' : 'change',
       mvpChecks: role==='verifier'?[]:project.checks.flatMap(check => [

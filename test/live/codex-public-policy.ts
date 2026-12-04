@@ -48,7 +48,8 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
  const selected=nativeLaunchEnvironment(environment),bridgePaths=Object.fromEntries(['HERDR_CORE_PATH','HERDR_APP_PATH'].flatMap(name=>{
   const path=selected[name];return path===null?[]:[[name,{path,sha256:hash(path!)}]];
  }));
- const sourcePaths=['codebase-memory.ts','native-launch-environment.ts','invocation-worker.ts','herdr.ts','codex-worker.ts','mvp-hook.ts','mvp-native-hooks.ts',
+ const sourcePaths=['codebase-memory.ts','native-launch-environment.ts','invocation-worker.ts','herdr.ts','codex-worker.ts',
+  'mvp-hook.ts','mvp-hook-cli.ts','mvp-native-hooks.ts','mvp-read-scope.ts','mvp-read-shell.ts','serialized-check.ts',
   ...(metadataOnly?['codex-session.ts','codex-ui.ts']:[])]
   .map(name=>fileURLToPath(new URL('../../src/'+name,import.meta.url)));
  if(remoteGrant?.sourceTool)sourcePaths.push(realpathSync.native(remoteGrant.sourceTool));

@@ -5,6 +5,40 @@ import { GB, admit, nextState, parallelismLine, schedulerLimits, type Load, type
 const machine = (extra: Partial<MachineSample> = {}): MachineSample => ({ cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.3, at: 0, ...extra });
 const idle: Load = { tickets: 0, agents: 0, local: 0 };
 
+test('ordinary leases share the local bound and an exclusive lease stops every new start', t => {
+  const previous=process.env;
+  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1'};
+  t.after(()=>{process.env=previous;});
+  const load = {...idle, local: 1, leases:{local:1,exclusive:false,draining:false}};
+  const limits = schedulerLimits({maxLocalJobs:2}, machine(), load, undefined);
+  assert.equal(admit('local', limits, load).admitted, false);
+  assert.equal(admit('agent', limits, load).admitted, true);
+  const exclusive = {...idle, leases:{local:0,exclusive:true,draining:false}};
+  const stopped = schedulerLimits('auto', machine(), exclusive, undefined);
+  for (const kind of ['ticket','agent','local'] as const) {
+    assert.equal(stopped[kind==='ticket'?'tickets':kind==='agent'?'agents':'local'],0);
+    assert.match(admit(kind, stopped, exclusive).reason!, /exclusive machine lease/);
+  }
+});
+
+test('step-down is optional and begins only after the additional continuous pressure window', t => {
+  const previous=process.env;
+  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1'};
+  t.after(()=>{process.env=previous;});
+  const sample = machine({cpu:0.99, at:180_000});
+  const held:SchedulerState = {mode:'hold',changedAt:60_000,pressureSince:0};
+  const occupied={tickets:1,agents:1,local:0};
+  assert.equal(schedulerLimits('auto', sample, idle, held).stepDown, 'resume');
+  assert.equal(schedulerLimits({stepDownAfterSeconds:120}, {...sample,at:179_999}, occupied, held).stepDown, 'keep');
+  assert.equal(schedulerLimits({stepDownAfterSeconds:120}, sample, occupied, held).stepDown, 'pause');
+  assert.equal(schedulerLimits({stepDownAfterSeconds:120}, sample, idle, held).stepDown, 'keep');
+  const calm=machine({at:300_000,cpu:0.6,freeMemory:2.5*GB});
+  const recovering=nextState(held,calm,idle);
+  assert.equal(schedulerLimits({stepDownAfterSeconds:120},calm,idle,recovering).stepDown,'keep');
+  const recovered={...calm,at:360_000};
+  assert.equal(schedulerLimits({stepDownAfterSeconds:120},recovered,idle,nextState(recovering,recovered,idle)).stepDown,'resume');
+});
+
 test('auto sizes itself from the machine: on 4 cores and 16 GB it starts from 2 tickets, 3 agents each and 2 local jobs', () => {
   const limits = schedulerLimits('auto', machine(), idle, undefined);
   assert.deepEqual([limits.tickets, limits.agentsPerTicket, limits.local, limits.mode], [2, 3, 2, 'grow']);

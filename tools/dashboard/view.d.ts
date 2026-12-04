@@ -77,3 +77,4 @@ export const GRAPH:{width:number;height:number;layerGap:number;gap:number;dummy:
 export interface GraphItem {key:string;deps?:string[];order?:number;busy?:boolean}
 export function graphLayout<T extends GraphItem>(items:T[],size?:typeof GRAPH,direction?:'across'|'down'):{nodes:{key:string;x:number;y:number;w:number;h:number;item:T}[];
   edges:{from:string;to:string;points:[number,number][];d:string;head:string}[];width:number;height:number};
+export function machineLeaseRow(view:DashboardView|undefined):{label:string;since:string|undefined}[];

@@ -101,7 +101,7 @@ export function createPublicScan(root, info = console.log, exclusions = [], read
     const allowed = exceptions.get(path) ?? [];
     const references = source === 'filename' ? [] : rulesFor(posix.dirname(path));
     for (const {id, secret, pattern, applies, reference} of [...active, ...references]) {
-      if (path.startsWith('vendor/') && !secret && !reference) continue;
+      if ((path.startsWith('skills/third-party/') || path.startsWith('vendor/')) && !secret && !reference) continue;
       let line = firstLine;
       let newline = content.indexOf('\n');
       for (const match of content.matchAll(pattern)) {

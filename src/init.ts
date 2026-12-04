@@ -5,6 +5,7 @@ import {projectSteeringNotice} from './architecture.ts';
 import {describeBackendConfiguration,parseBackendLayer} from './backend-config.ts';
 import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project.ts';
 import type {CheckCommand} from './project.ts';
+import {projectCheckWarnings} from './project-check-warnings.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
 import {inferChecks} from './startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
@@ -156,6 +157,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     messages.push(`Committed ${written.join(' and ')} on ${target.out}.`);
   }
   if (bootstrap) messages.push('Bootstrap: no checks yet. The first goal scaffolds the project and declares its real checks in crucible.json.');
+  messages.push(...projectCheckWarnings(file,config));
 
   if (options.github) {
     const gh = spawnSync('gh', githubCreateArgs(config.id, options.github), {cwd: repo, env, encoding: 'utf8', windowsHide: true});
@@ -197,7 +199,7 @@ export function parseInitArguments(args: string[]): InitOptions {
 }
 
 /** `yolo` is the --yolo/--no-yolo flag; without one the project records the configured default (built-in on). */
-export async function initCommand(args: string[], localAppData: string, yolo?: boolean): Promise<void> {
+export async function initCommand(args: string[], localAppData: string, yolo?: boolean, json=false): Promise<void> {
   const file = globalConfigFile(localAppData);
   let defaults: ProjectDefaults | undefined;
   if (existsSync(file)) {
@@ -212,13 +214,21 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
     } catch { throw Error(`Invalid global project defaults in ${file}. Repair the configuration or run crucible setup.`); }
   }
   const result = await initRepository({...parseInitArguments(args), defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo});
-  for (const message of result.messages) console.log(message);
   const project = loadProject(result.file);
-  console.log(JSON.stringify({project: {file: result.file, id: project.id, target: project.target,
+  const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
+  const summary={project: {file: result.file, id: project.id, target: project.target,
     checks: project.bootstrap ? 'bootstrap: declared by the first goal' : project.checks.map(check => [check.executable, ...check.args].join(' '))},
-    backend: describeBackendConfiguration(localAppData, result.file)}, null, 2));
+    backend};
   const steering = projectSteeringNotice(project.repo);
+  const next=`cd "${result.repo}" and run crucible to describe a goal to the Orchestrator `+
+    `(or: crucible intake "${result.file}" <message.txt>).`;
+  if(json){
+    console.log(JSON.stringify({...summary,changed:result.changed,messages:result.messages.filter(message=>!warnings.includes(message)),warnings,steering,next},null,2));
+    return;
+  }
+  for(const message of result.messages)console.log(message);
+  for(const warning of warnings)if(!result.messages.includes(warning))console.log(warning);
+  console.log(JSON.stringify(summary,null,2));
   if (steering) console.log(steering);
-  console.log(`Next: cd "${result.repo}" and run crucible to describe a goal to the Orchestrator ` +
-    `(or: crucible intake "${result.file}" <message.txt>).`);
+  console.log('Next: '+next);
 }

@@ -1,9 +1,10 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {createECDH,randomBytes,randomUUID} from 'node:crypto';
+import {test,type TestContext} from 'node:test';
 import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
 import childProcess,{spawn} from 'node:child_process';
-import {createServer} from 'node:http';
+import {createServer,request as httpRequest} from 'node:http';
 import {once} from 'node:events';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
@@ -20,7 +21,8 @@ import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type Go
 import {DashboardData,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard-data.ts';
 import {performAction} from '../src/dashboard-actions.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {dashboardCredentials,dashboardRecordFile,ownerKey} from '../src/dashboard-auth.ts';
+import {dashboardCredentials,dashboardNotificationsFile,dashboardRecordFile,ownerKey,ownerLink} from '../src/dashboard-auth.ts';
+import {OwnerNotifications} from '../src/owner-notifications.ts';
 import {codeIdentity,ensureDashboard,ensureServingDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {attachWorkerViews,finishedWorkerMessage} from '../src/herdr-view.ts';
@@ -28,17 +30,161 @@ import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
-import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,releaseFooter,stepDuration} from '../tools/dashboard/view.js';
-import {openTickets} from '../src/tickets.ts';
+import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectTickets,releaseFooter,stepDuration} from '../tools/dashboard/view.js';
+import {openTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
-import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
+import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle} from './dashboard-fixtures.ts';
 import {nextIssue} from '../src/issues.ts';
 import {finalReviewReport} from '../src/final-review.ts';
 import {routedAssignmentStatus} from '../src/temporal-assignment-status.ts';
 import {watchObservation} from '../src/watch-events.ts';
 import {inspectWatchQueue,WatchQueue} from '../src/watch-queue.ts';
+
+test('superagent dashboard shows the escalation and the exact answer on the affected ticket only',async()=>{
+  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {superagentDashboardSnapshot}=await import('./superagent-dashboard-fixture.ts');
+  const {fixtureStates}=await import('./dashboard-fixtures.ts');
+  const now=Date.UTC(2026,0,15,12);
+  const view=structuredClone(fixtureStates(now)['phone-hold-after-replan']!);
+  const seeded=superagentDashboardSnapshot(structuredClone(view),now),goal=view.needsYou[0]!;
+  goal.outcomes[0]!.decided={id:'D-fixture',kind:'rule',title:'Use JSON',text:'Use JSON for the response.',at:new Date(now).toISOString(),by:'owner',status:'active'};
+  goal.outcomes.push({...goal.outcomes[0]!,key:'another-ticket'});
+  const dashboard=withSuperagentDashboard(view,seeded.superagent!);
+  assert.equal(dashboard.superagent?.events[0]?.status,'unhandled');
+  assert.equal(dashboard.needsYou[0]?.outcomes[0]?.superagentAnswer?.decision,'Use JSON for the response.');
+  assert.equal(dashboard.needsYou[0]?.outcomes[0]?.decided?.superagent,'lookout');
+  assert.equal(dashboard.needsYou[0]?.outcomes[1]?.superagentAnswer,undefined);
+});
+
+test('the dashboard records an owner override and clears the superseded superagent answer',async t=>{
+  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {recordOwnerHold,runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-owner-override-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),view=structuredClone(fixtureStates(now)['phone-hold-after-replan']!);
+  const goal=view.needsYou[0]!,outcome=goal.outcomes[0]!,actor={name:'lookout',run:randomUUID()};
+  queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),...superagentDefaults},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{
+    key:'hold',stable:true,hold:'H2',outcome:outcome.key,holdType:'ticket',
+    event:{kind:'needs-owner',goal:goal.id,project:goal.project,ticket:'#42',reason:'A ticket needs an owner decision.'},
+  }]});
+  const snapshot=()=>queue.superagents.snapshot(Date.now(),[goal.id]);
+  const event=snapshot().events[0]!.event.id;
+  queue.superagents.claim(event,actor,now);
+  await runSuperagentDecision(queue.superagents,event,actor,{action:'answer',decision:'Use JSON.',reason:'The API reads JSON.'},
+    async(_key,_decision,_target,fence)=>fence(),()=>now);
+  assert.equal(withSuperagentDashboard(view,snapshot()).needsYou[0]?.outcomes[0]?.superagentAnswer?.decision,'Use JSON.');
+  recordOwnerHold(state,goal.id,outcome.key,'H2','ticket')('answer','Use XML.','The owner confirmed the contract.');
+  const dashboard=withSuperagentDashboard(view,snapshot());
+  assert.equal(dashboard.needsYou[0]?.outcomes[0]?.superagentAnswer,undefined);
+  assert.equal(dashboard.superagent?.events[0]?.status,'handled');
+  const audit=dashboard.superagent?.log.filter(row=>row.superagent==='owner'&&row.event===event);
+  assert.equal(audit?.find(row=>row.action.startsWith('override '))?.reason,actor.name);
+  assert.equal(audit?.find(row=>row.action==='answer'&&row.result==='handled')?.decision,'Use XML.');
+});
+
+test('the dashboard shows why a second owner answer was refused',async t=>{
+  const {Connection,WorkflowClient,WorkflowUpdateFailedError}=await import('@temporalio/client');
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-owner-answer-'));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  await new GitDelivery().command(state,'init','-b','main');
+  const project={id:'p',repo:state,target:'main',checks:[]};
+  store.registerProject(project);
+  store.fenceDrainedRepository(state,'fixture');
+  store.selectTemporalRoute(state,'fixture');
+  const intake=store.createIntake(project.id,'Deliver a ticket',{project});
+  const admission={workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0,workflowType:'goalWorkflow' as const};
+  store.updateIntake(intake.id,intake.revision,{temporalAdmission:admission});
+  const child='goal/outcome/a',refusal='This question was already answered';
+  const goalExecution={workflowId:admission.workflowId,runId:admission.runId,taskQueue:admission.taskQueue,type:'goalWorkflow',
+    memo:{assignmentFingerprint:admission.fingerprint},status:{name:'RUNNING'}};
+  const childExecution={...goalExecution,workflowId:child,runId:'child-run',type:'invocationProof',
+    parentExecution:{workflowId:goalExecution.workflowId,runId:goalExecution.runId}};
+  t.mock.method(Connection.prototype,'ensureConnected',async()=>{});
+  const getHandle=(id:string)=>({
+    describe:async()=>id===child?childExecution:goalExecution,
+    query:async()=>id===child?{controlRevision:2}:[{key:'a',workflowId:child}],
+    executeUpdate:async()=>{throw new WorkflowUpdateFailedError('Workflow Update failed',new Error(refusal));},
+  });
+  t.mock.method(WorkflowClient.prototype,'getHandle',getHandle as unknown as typeof WorkflowClient.prototype.getHandle);
+  const response=await performAction(state,{kind:'amend',intake:intake.id,outcome:'a',hold:'H2',answer:'A1'});
+  assert.deepEqual(response,{ok:false,message:refusal});
+});
+
+test('the dashboard API redacts credentials pasted into goal and superagent report text',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-redaction-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const fixture=join(state,'fixture.json'),view=structuredClone(fixtureStates(NOW)['phone-hold-after-replan']!);
+  const native=randomUUID(),superagent='sa_'+randomBytes(32).toString('base64url'),bearer=randomBytes(32).toString('base64url');
+  const reason='Copied '+[native,superagent,bearer].join(' / ');
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.registerProject({id:'sample',repo:state,target:'main',checks:[]});
+  store.createNativeIntake('sample',{session:randomUUID(),owner:{pid:process.pid,identity:'1234',token:native}});
+  store.close();
+  view.needsYou[0]!.title=reason;
+  const {superagentDashboardSnapshot}=await import('./superagent-dashboard-fixture.ts');
+  const seeded=superagentDashboardSnapshot(view,NOW);
+  seeded.superagent!.log[0]!.reason=reason;
+  writeFileSync(fixture,JSON.stringify(seeded));
+  const child=spawn(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/dashboard.ts',import.meta.url)),
+    '--state',state,'--fixture',fixture,'--port','0'],{
+    env:{...process.env,LOCALAPPDATA:state,USERPROFILE:state},windowsHide:true,stdio:['ignore','pipe','inherit'],
+  });
+  const exited=once(child,'close');
+  try{
+    const address=await Promise.race([
+      once(child.stdout,'data').then(([chunk])=>/http:\/\/127\.0\.0\.1:\d+/.exec(String(chunk))?.[0]),
+      exited.then(()=>undefined),
+    ]);
+    assert.ok(address);
+    const response=await fetch(address+'/api/dashboard',{signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status,200);
+    const output=await response.text();
+    assert.ok([native,superagent,bearer].every(token=>!output.includes(token)),'dashboard exposed a planted credential');
+    assert.equal(JSON.parse(output).snapshot.needsYou[0].id,view.needsYou[0]!.id);
+  }finally{child.kill();await exited;}
+});
+
+test('superagent dashboard controls share watcher state with the CLI',async t=>{
+  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
+  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-superagent-dashboard-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now();
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:'11111111-1111-4111-8111-111111111111',
+    tokenHash:hashSuperagentToken('test credential'),...superagentDefaults,
+    launcher:{executable:process.execPath,args:[],cwd:state,protocol:true}},now);
+  queue.superagents.addSchedule({name:'Check',registration:'lookout',at:new Date(now+1000).toISOString()},now);
+  queue.tickSuperagent(now+1000);
+  const event=queue.superagents.snapshot(now+1000).events[0]!.event.id;
+  queue.superagents.claim(event,{name:'lookout',run:'22222222-2222-4222-8222-222222222222'},now+1001);
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-release',event}).ok,true);
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-pause',name:'lookout',paused:true}).ok,true);
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'lookout',grant:['cancel'],revoke:['answer']}).ok,true);
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-limits',name:'lookout',limits:{runsPerDay:4}}).ok,true);
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-reset-session',name:'lookout'}).ok,true);
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-schedule-pause',name:'Check',paused:true}).ok,true);
+  const snapshot=queue.superagents.snapshot(now+2000);
+  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
+  assert.deepEqual(readSuperagentSnapshot(state,[],now+2000),snapshot);
+  assert.equal(snapshot.events[0]?.status,'pending');
+  assert.equal(snapshot.registrations[0]?.paused,true);
+  assert.equal(snapshot.registrations[0]?.method,'superagent');
+  assert.equal(snapshot.registrations[0]?.superagent?.waking?.limits.runsPerDay,4);
+  assert.equal(snapshot.registrations[0]?.superagent?.permissions.includes('answer'),false);
+  assert.equal(snapshot.registrations[0]?.superagent?.permissions.includes('cancel'),true);
+  assert.equal(snapshot.schedules[0]?.paused,true);
+});
 import {openIntakeQuestion} from '../src/intake-workflow.ts';
 import {watchAcl,watchHookState} from './watch-fixtures.ts';
+import {MachineLeases} from '../src/machine-leases.ts';
+import {machineLeaseRow} from '../tools/dashboard/view.js';
+import {acquireSourceSlot,releaseSourceSlot} from '../src/temporal/source-slots.mjs';
+import {ticketAdmission} from '../src/machine-probe.ts';
+import {GB} from '../src/parallelism.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const at = (minutes:number) => new Date(NOW-minutes*60_000).toISOString();
@@ -49,6 +195,25 @@ const event = (stage:string,minutes:number,directory='a/developer',extra:Partial
 const outcome = (extra:Partial<OutcomeFacts>={}):OutcomeFacts =>
   ({key:'outcome',title:'Add --version option to the CLI',dependencies:[],events:[],repairs:[],...extra});
 
+for(const change of [{FAKE_TRACKER_OWNER_EDIT:'Keep this note.'},{FAKE_TRACKER_CHANGE_UPDATED_AT:'1'}])
+test('a concurrent GitHub '+(change.FAKE_TRACKER_OWNER_EDIT?'body edit':'timestamp change')+' leaves a delivered ticket closed on the dashboard',async()=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-ticket-')),{env,calls}=fakeTrackerTools(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    store.registerProject({id:'reports',repo:state,target:'main',checks:[],tracker:{type:'github',repo:'acme/widgets'}});
+    const intake=store.createIntake('reports','Export reports',{brief:{outcome:'Export reports',
+      acceptance:['CSV includes a header'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true]},{env:{...env,...change}});
+    const binding=store.tickets(intake.id)[0];
+    assert.equal(binding?.settlement?.outcome,'Delivered');
+    assert.equal(ticketLink(binding)?.closed,true);
+    assert.ok(!calls().some(call=>call.args[1]==='edit'));
+    assert.deepEqual(calls().slice(-2).map(call=>call.args[1]),['comment','close']);
+    assert.match(calls().at(-2)!.stdin,/issue (?:body )?changed/i);
+  }finally{store.close();}
+});
+
 test('a parallel check does not pass a Verifier that has no verdict yet',()=>{
   const events = [event('Working',30),event('Submitted',20),event('Verifying',15,'a/verifier'),
     event('Checking',10,'a/check',{check:{phase:'candidate',position:1,total:1,startedAt:at(10)}})];
@@ -56,6 +221,64 @@ test('a parallel check does not pass a Verifier that has no verdict yet',()=>{
   const steps = pipelineLanes(live).flatMap(lane=>lane.steps);
   assert.deepEqual(steps.filter(step=>['Verifier','Checks'].includes(step.name)).map(step=>[step.name,step.marker,step.current]),
     [['Verifier','running',false],['Checks','running',true]]);
+});
+
+test('a first-pass verdict leaves the Verifier step running while another review and a check run',()=>{
+  const check = {phase:'candidate',tier:'fast',checkWorkspace:'clean',position:1,total:1,startedAt:at(2)} as const;
+  const events = [event('Working',7),event('Submitted',5),event('Verifying',4,'a/verifier'),
+    event('Verifying',3.5,'a/verifier-pass-2'),event('Verified',3,'a/verifier'),event('Checking',2,'a/check',{check})];
+  const view = (events:TimedEvent[]) => outcomeView(outcome({events,tail:{role:'Verifier',text:'Running git diff',at:at(1)}}),
+    {status:'RUNNING',target:'main'},new Map(),new Set());
+  const live = view(events);
+  const steps = pipelineLanes(live).flatMap(lane=>lane.steps);
+  const verifier = steps.find(step=>step.name==='Verifier')!;
+  assert.deepEqual([verifier.marker,verifier.note,verifier.end,stepDuration(verifier,NOW)],['running','1 of 2 passed',undefined,'4 min 00 s']);
+  assert.equal(steps.find(step=>step.name==='Developer')?.marker,'passed');
+  assert.equal(steps.find(step=>step.name==='Checks')?.marker,'running');
+  assert.equal(live.step,'Fast check (clean checkout) running');
+  assert.equal(live.tail?.role,'Verifier');
+
+  for (const [result,state] of [['Verified','done'],['Rejected','failed']] as const) {
+    const finished = view([...events,event(result,1,'a/verifier-pass-2')]).pipeline.find(step=>step.name==='Verifier');
+    assert.deepEqual([finished?.state,finished?.end],[state,at(1)]);
+  }
+  const rejectedFirst = [...events.slice(0,4),event('Rejected',3,'a/verifier'),events[5]!];
+  assert.equal(view(rejectedFirst).pipeline.find(step=>step.name==='Verifier')?.state,'current');
+  assert.equal(view([...rejectedFirst,event('Verified',1,'a/verifier-pass-2')]).pipeline.find(step=>step.name==='Verifier')?.state,'failed');
+});
+
+test('one finished Verifier receipt counts toward first-pass progress before the round verdict',t=>{
+  const root = mkdtempSync(join(tmpdir(),'hf-dashboard-parallel-review-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const candidate = 'a'.repeat(40);
+  const first = join(root,'verifier'), second = join(root,'verifier-pass-2');
+  for (const [directory,id,start] of [[first,'v1',at(4)],[second,'v2',at(3)]] as const) {
+    mkdirSync(directory);
+    writeFileSync(join(directory,'started.json'),JSON.stringify({id,startedAt:start}));
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',data:{content:JSON.stringify({candidate,pass:true})}})+'\n');
+  }
+  writeFileSync(join(first,'result.json'),JSON.stringify({id:'v1',completedAt:at(2),exitCode:0}));
+  const reviews = [{directory:first,invocation:'v1'},{directory:second,invocation:'v2'}]
+    .map((invocation,sequence)=>({...invocation,sequence,revision:0,stage:'Verifying',candidate}));
+  const view = (reported:typeof reviews) => outcomeView(outcome({events:[event('Working',6),event('Submitted',5),...timedEvents(root,reported)]}),
+    {status:'RUNNING',target:'main'},new Map(),new Set()).pipeline.find(step=>step.name==='Verifier');
+  const verifier = view(reviews);
+  assert.deepEqual([verifier?.state,verifier?.note],['current','1 of 2 passed']);
+
+  writeFileSync(join(second,'result.json'),JSON.stringify({id:'v2',completedAt:at(1),exitCode:0}));
+  // The workflow records one verdict for the round against the first Verifier's directory.
+  const finished = view([...reviews,{...reviews[0]!,sequence:2,stage:'Verified'}]);
+  assert.deepEqual([finished?.state,finished?.end],['done',at(1)]);
+});
+
+test('a passed check cannot finish the Checks step while another check is running',()=>{
+  const check = {phase:'integration',tier:'fast',position:1,total:2,startedAt:at(2)} as const;
+  const events = [event('Working',7),event('Submitted',5),event('Verifying',4,'a/verifier'),event('Verified',3,'a/verifier'),
+    event('Checking',2,'a/check-1',{check}),event('CheckPassed',1,'a/check-2',{check:{...check,position:2}})];
+  const view = (events:TimedEvent[]) => outcomeView(outcome({events}),{status:'RUNNING',target:'main'},new Map(),new Set())
+    .pipeline.find(step=>step.name==='Checks');
+  assert.deepEqual([view(events)?.state,view(events)?.note],['current','Fast check running']);
+  assert.equal(view([...events,event('CheckPassed',0.5,'a/check-1',{check})])?.state,'done');
 });
 
 test('unlabelled sibling needs carry the requesting outcome key',()=>{
@@ -85,6 +308,64 @@ const goal = (extra:Partial<GoalFacts>={}):GoalFacts => ({id:'g1',project:'p',pr
   admitted:true,status:'RUNNING',startedAt:at(28),outcomes:[outcome()],...extra});
 const context = {at:new Date(NOW).toISOString(),state:'S',build:'b',temporalUi:'http://localhost:8233/',projects:[{id:'p',name:'testbed',canStart:true}],
   health:{temporal:'up' as const,worker:'up' as const}};
+
+function dashboardLeaseTable(t:TestContext):MachineLeases {
+  const previous=process.env;
+  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1',
+    CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(mkdtempSync(join(tmpdir(),'hf-dashboard-machine-')),'shared')};
+  t.after(()=>{process.env=previous;});
+  return new MachineLeases();
+}
+
+test('the dashboard reads held and waiting machine leases from outside its state', async t => {
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-leases-'));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const table=dashboardLeaseTable(t);
+  const build=await table.acquire({kind:'build',work:'local',waitMs:0});
+  const controller=new AbortController();
+  const waiting=table.acquire({kind:'suite',exclusive:true,signal:controller.signal});
+  void waiting.catch(()=>{});
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  try {
+    const snapshot=await data.refresh();
+    assert.deepEqual(machineLeaseRow(snapshot),[
+      {label:`Held · build · Crucible PID ${process.pid}`,since:build.acquiredAt},
+      {label:`Waiting · suite (exclusive) · PID ${process.pid} · build lease held`,since:table.list().waiting[0]?.requestedAt},
+    ]);
+    assert.equal(JSON.stringify(snapshot.machineLeases).includes(build.identity),false);
+    delete process.env.CRUCIBLE_MACHINE_LEASES;
+    const disabled=await data.refresh();
+    assert.deepEqual(machineLeaseRow(disabled),[]);
+    assert.equal(disabled.machineLeases,undefined);
+    assert.ok(disabled.banners.every(banner=>!banner.includes('Machine leases')));
+    process.env.CRUCIBLE_MACHINE_LEASES='1';
+  }finally{controller.abort();await assert.rejects(waiting,{name:'AbortError'});table.release(build.id,build);}
+  assert.deepEqual(machineLeaseRow(await data.refresh()),[]);
+});
+
+test('the dashboard identifies a Crucible check waiting on an exclusive suite and shows an expired holder',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-lease-expiry-'));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const table=dashboardLeaseTable(t),now=Date.now();
+  t.mock.timers.enable({apis:['Date'],now});
+  await table.acquire({kind:'browser',waitMs:0,maxDurationMs:1_000});
+  t.mock.timers.setTime(now+300);
+  const suite=await table.acquire({kind:'suite',exclusive:true,waitMs:0});
+  const controller=new AbortController();
+  const waiting=table.acquire({kind:'build',work:'local',signal:controller.signal});
+  void waiting.catch(()=>{});
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  try{
+    const snapshot=await data.refresh();
+    assert.deepEqual(machineLeaseRow(snapshot),[
+      {label:`Held · suite (exclusive) · PID ${process.pid}`,since:suite.acquiredAt},
+      {label:`Waiting · build · Crucible PID ${process.pid} · exclusive suite lease held`,since:new Date(now+300).toISOString()},
+      {label:`Expired · browser · PID ${process.pid} · heartbeat missed`,since:new Date(now+250).toISOString()},
+    ]);
+  }finally{controller.abort();await assert.rejects(waiting,{name:'AbortError'});table.release(suite.id,suite);}
+});
 
 test('a rejected final review is a goal-level need and leaves every delivered ticket delivered',()=>{
   const request = fixtureStates(NOW)['final-review-rejected']!.needsYou[0]!;
@@ -746,11 +1027,14 @@ test('a multi-outcome goal shows each outcome with its own ticket, step and depe
 test('the dashboard shows the outcome at repository admission and the sibling waiting its turn',()=>{
   const view = goalView(goal({outcomes:[
     outcome({key:'first',queued:'machine limit'}),
-    outcome({key:'second'}),
+    outcome({key:'second',queued:'machine pressure',machinePausedAt:at(2)}),
+    outcome({key:'third'}),
   ]}),NOW);
-  assert.deepEqual(view.outcomes.map(({key,state,step})=>[key,state,step]),[
-    ['first','queued','Queued: machine limit'],['second','queued','Waiting to start'],
+  assert.deepEqual(view.outcomes.map(({key,state,step,since})=>[key,state,step,since]),[
+    ['first','queued','Queued: machine limit',undefined],['second','queued','Paused by the scheduler under sustained machine pressure',at(2)],
+    ['third','queued','Waiting to start',undefined],
   ]);
+  assert.equal(view.needsYou,false);
 });
 
 test('a repair round counts, keeps what the Developer received and shows the repairing Developer',()=>{
@@ -1143,6 +1427,20 @@ test('short titles keep the first sentence and cut long ones at a word',()=>{
   assert.ok(long.length<=72 && long.endsWith('…') && !long.includes('  '),long);
 });
 
+test('a planning request retains the full title derived from its first sentence',async t=>{
+  const state = mkdtempSync(join(tmpdir(),'hf-dashboard-title-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const store = new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    const project = {id:'p',repo:state,target:'main',checks:[],configFile:join(state,'crucible.json')};
+    const intake = store.createIntake(project.id,longRequestTitle+'. Keep the import format.',{project});
+    const data = new DashboardData(state,'http://localhost:8233/');
+    const view = goalView(await data.goalFacts(store,intake,'Example project'),NOW);
+    assert.equal(view.state,'planning');
+    assert.equal(view.title,longRequestTitle);
+  } finally {store.close();}
+});
+
 test('the dashboard shows the Windows long-path warning even with no goals',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-paths-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -1444,7 +1742,7 @@ test('scheduled dashboard checks wait for the namespace and leave the serving da
   mkdirSync(state);
   new FactoryStore(join(state,'factory.sqlite')).close();
   const queue=new WatchQueue(state);
-  queue.register({name:'operator'});
+  queue.register({name:'owner'});
   queue.reportDetector();
   queue.close();
   const temporal={mode:'existing' as const,address:'127.0.0.1:17233',namespace:'separate'};
@@ -1571,10 +1869,67 @@ test('a delivered outcome carries its check time per tier, budget warnings and f
   } finally {rmSync(state,{recursive:true,force:true});}
 });
 
+test('check timing starts at machine admission when the process receipt predates the command',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-machine-admission-')),directory=join(root,'check-0');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(directory);
+  const id='check',admittedAt=at(2);
+  writeFileSync(join(directory,'started.json'),JSON.stringify({id,startedAt:at(12),machineLeasePending:true}));
+  writeFileSync(join(directory,'machine-admitted.json'),JSON.stringify({id,startedAt:admittedAt}));
+  writeFileSync(join(directory,'result.json'),JSON.stringify({id,exitCode:0,completedAt:at(1)}));
+  assert.equal(checkRuns(root)[0]?.runMs,60_000);
+  const [check]=timedEvents(root,[{stage:'Checking',directory,invocation:id,sequence:1,revision:0,
+    check:{phase:'candidate',tier:'fast',name:'test',position:1,total:1}}]);
+  assert.equal(check?.check?.startedAt,admittedAt);
+});
+
 test('a paused goal counts its time from the pause, not from the step it was in',()=>{
   const view = goalView(goal({paused:'user',pausedAt:at(2),outcomes:[outcome({events:[event('Working',40)]})]}),NOW);
   assert.equal(view.step,'Paused');
   assert.equal(view.since,at(2));
+});
+
+test('the dashboard keeps a pressure pause visible until its ticket claims the freed slot',async t=>{
+  dashboardLeaseTable(t);
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-pressure-')),repo=join(state,'repo');
+  childProcess.execFileSync('git',['init','-b','main',repo],{stdio:'ignore',windowsHide:true});
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const project={id:'p',repo,target:'main',checks:[],concurrency:1};
+  store.registerProject(project);
+  const created=store.createIntake('p','Two tickets',{brief:{outcome:'Two tickets',acceptance:['done'],dependencies:[]},backend:null});
+  const execution={workflowId:'goal',runId:'01a21c6f-d98d-7eb4-bd66-084d9404f44d',address:'127.0.0.1:7233',namespace:'default'};
+  const intake={...created,plan:['older','newest'].map(key=>({key,outcome:key,acceptance:['done'],covers:[0],dependencies:[]})),
+    temporalAdmission:{...execution,revision:0,taskQueue:'q',fingerprint:'f'}};
+  const data=new DashboardData(state,context.temporalUi);
+  data.reports.set(execution.runId,{value:{status:'RUNNING',runId:execution.runId,receipts:[],queued:['older','newest'],
+    progress:[]}});
+  const owner=(key:string)=>`${execution.workflowId}/${execution.runId}/${key}`;
+  const sample={cores:4,totalMemory:16*GB,freeMemory:3*GB,cpu:0.3,at:0};
+  t.mock.timers.enable({apis:['Date'],now:0});
+  const clock=(at:number,cpu:number)=>{sample.at=at;sample.cpu=cpu;t.mock.timers.setTime(at);};
+  const acquire=(key:string)=>acquireSourceSlot(project,undefined,owner(key),(granted,queued)=>({held:0,
+    ...ticketAdmission({maxParallelTickets:1,stepDownAfterSeconds:1},{tickets:granted.length,agents:granted.length,local:0},
+      queued,{state,project:'p'},sample)}),{execution,isLive:async()=>true});
+  const pause=async()=> (await data.goalFacts(store,intake,'testbed')).outcomes.find(item=>item.key==='newest')?.machinePausedAt;
+  assert.equal(await acquire('running'),true);
+  assert.equal(await acquire('older'),false);
+  clock(1_000,0.99);
+  assert.equal(await acquire('newest'),false);
+  clock(62_000,0.99);
+  assert.equal(await acquire('newest'),false);
+  assert.equal(await pause(),new Date(62_000).toISOString());
+  delete process.env.CRUCIBLE_MACHINE_LEASES;
+  assert.equal(await pause(),undefined);
+  process.env.CRUCIBLE_MACHINE_LEASES='1';
+  await releaseSourceSlot(project,undefined,owner('running'));
+  clock(63_000,0.6);
+  assert.equal(await acquire('newest'),false);
+  clock(123_000,0.6);
+  assert.equal(await acquire('older'),false);
+  assert.equal(await pause(),new Date(62_000).toISOString());
+  assert.equal(await acquire('newest'),true);
+  assert.equal(await pause(),undefined);
 });
 
 test('the dashboard distinguishes a pending user pause from a confirmed pause',async()=>{
@@ -2214,8 +2569,8 @@ test('Run again names and runs exactly the ticket that stopped, never the first 
   const blocked = fixtureStates(NOW)['split-blocked']!.needsYou[0]!.need!;
   const retry = blocked.suggestions.find(item=>item.action==='retry')!;
   assert.equal(retry.outcome,'registry');
-  assert.match(retry.why!,/^Runs #31 again unchanged;/,'it says exactly which ticket runs');
-  assert.equal(fixtureStates(NOW).blocked!.needsYou[0]!.need!.suggestions[0]!.why,'Runs #18 again; nothing else runs with it.');
+  assert.match(retry.why!,/^Runs #31 again unchanged\./,'it says exactly which ticket runs');
+  assert.equal(fixtureStates(NOW).blocked!.needsYou[0]!.need!.suggestions[0]!.why,'Starts a new request for #18.');
 });
 
 test('Run again awaits the launch of the one blocked ticket in an eleven-ticket goal',async()=>{
@@ -2227,6 +2582,8 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
     const initial = store.createIntake('p','Deliver eleven tickets');
     const project = join(state,'project.json');
     const intake = store.updateIntake(initial.id,initial.revision,{projectConfigFile:project,
+      plan:[{key:'issue-1',outcome:'Ticket 1',acceptance:['First change'],dependencies:[],covers:[]},
+        {key:'issue-2',outcome:'Ticket 2',acceptance:['Second change'],dependencies:['issue-1'],covers:[]}],
       pending:false,messages:[...initial.messages,{role:'assistant',content:'The previous attempt is blocked.'}],
       temporalAdmission:{workflowType:'goalWorkflow',workflowId:'goal',runId:'run',namespace:'default',taskQueue:'factory',revision:initial.revision,fingerprint:'fixture'}});
     for (let number=1;number<=11;number++) {
@@ -2252,7 +2609,25 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
     assert.match(readFileSync(message!,'utf8'),/^Deliver the existing ticket https:\/\/github\.com\/o\/r\/issues\/1 again \(ticket ref https:\/\/github\.com\/o\/r\/issues\/1\)\.$/);
     assert.ok(store.intake(intake.id).dashboardDismissedAt);
     assert.equal(store.tickets(intake.id).length,11);
+    assert.equal(retried.message,'Sent to the Orchestrator to run https://github.com/o/r/issues/1 again. After it is delivered, use Start work to request the dependent tickets by their tracker links.');
   } finally {store.close();rmSync(state,{recursive:true,force:true});}
+});
+
+test('a ticket blocked before the upgrade tells the owner how to start its dependants after a rerun',()=>{
+  const first=ticket('31'),dependent=ticket('33');
+  const original=goalView(goal({status:'COMPLETED',closedAt:at(5),tickets:[first,dependent],outcomes:[
+    outcome({key:'source',ticket:first,receipt:{status:'Blocked',reason:'The check failed.'}}),
+    outcome({key:'dependent',ticket:dependent,dependencies:['source'],receipt:{status:'Blocked',blockedBy:['source']}}),
+  ]}),NOW);
+  assert.equal(original.outcomes[1]!.next,'After #31 is delivered, use Start work to ask the Orchestrator to deliver #33.');
+  assert.equal(needOf(original)?.suggestions.find(item=>item.action==='retry')?.why,
+    'Starts a new request for #31. After #31 is delivered, use Start work to request the dependent tickets by their tracker links.');
+  const retried=goalView(goal({id:'rerun',status:'COMPLETED',startedAt:at(4),closedAt:at(1),tickets:[first],
+    outcomes:[outcome({key:'source',ticket:first,receipt:{status:'Delivered'}})]}),NOW);
+  const view=dashboardView([original,retried],context);
+  const remaining=projectTickets(view,'p').tickets.find(entry=>entry.key==='#33');
+  assert.equal(remaining?.outcome.state,'held');
+  assert.equal(remaining?.outcome.next,'Use Start work to ask the Orchestrator to deliver #33.');
 });
 
 test('the dashboard log retains the current and previous files within the size limit',async()=>{
@@ -2437,6 +2812,21 @@ test('a failed owner split leads with the filing error and recommends retrying t
   assert.equal(need?.suggestions[0]?.text,amendment);
 });
 
+test('a failed owner ruling shows the recording error with the answer on the reopened hold',()=>{
+  const reason='Could not write the findings ledger',amendment='Use one date format.';
+  const ask={question:'Which date format should we use?',failedAnswer:{id:'A1',reason},suggestions:[
+    {id:'A1',label:'Apply the ruling',consequence:amendment,amendment,decision:{kind:'rule' as const}},
+    {id:'A2',label:'Keep the acceptance',consequence:'Repair continues.',amendment:'Keep the acceptance as written.'},
+  ]};
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'replan',id:'H4',reason:'The ticket needs a ruling.',ask},
+    events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.need;
+  assert.equal(need?.summary,`The ruling could not be recorded. ${reason}.`);
+  assert.deepEqual(need?.suggestions.slice(0,2).map(({label,hold,answer,primary})=>[label,hold,answer,primary]),[
+    ['Retry ruling','H4','A1',true],['Keep the acceptance','H4','A2',undefined],
+  ]);
+});
+
 test('a failed triage preparation shows the unreadable requirement on the owner hold',async()=>{
   const {needOf}=await import('../src/dashboard-model.ts');
   const finding='Cannot read requirement source "docs/adr/oversized.md": exceeds the 8 MiB output limit';
@@ -2506,6 +2896,135 @@ test('a Re-check rule card shows the check stop alongside the proposed ruling',(
   assert.equal(need?.recheckReason,reason);
   assert.deepEqual(need?.ruleCard?.summary,ask.ruleCard.summary);
   assert.deepEqual(need?.suggestions.slice(0,2).map(item=>[item.action,item.outcome]),[['amend','source'],['recheck','source']]);
+});
+
+test('a Re-check question keeps the actual failed command and owner action visible',()=>{
+  const reason='Required check lint failed in a clean checkout (exit code 1). Last output: fixture-lint: command not found.\nRestore the missing tool or dependencies, then choose Re-check.\nWrong command? Fix crucible.json in the project, commit it, then cancel and start the request again.';
+  const ask={question:'Can you restore the lint tool?',suggestions:[]};
+  const held=goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('NeedsOwner',1)],
+    needs:{kind:'recheck',id:'H1',reason,ask}})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.outcomes[0]?.need;
+  assert.equal(need?.recheckReason,reason);
+  assert.match(need!.summary,/restore the lint tool/);
+  assert.deepEqual(need?.suggestions.filter(item=>item.action==='recheck').map(item=>[item.outcome,item.hold]),[['source','H1']]);
+});
+
+test('dashboard push settings and the VAPID public key require an owner session on the addressed origin',async()=>{
+  const scratch=mkdtempSync(join(tmpdir(),'hf-dashboard-notifications-'));
+  const fixture=join(scratch,'fixture.json'),origin='https://desk.example.invalid',host=new URL(origin).host;
+  mkdirSync(join(scratch,'crucible'));
+  writeFileSync(join(scratch,'crucible','config.json'),JSON.stringify({dashboard:{origins:[origin]}}));
+  writeFileSync(fixture,JSON.stringify(fixtureStates().idle));
+  const entry=fileURLToPath(new URL('../src/dashboard.ts',import.meta.url));
+  const child=spawn(process.execPath,['--no-warnings',entry,'--fixture',fixture,'--port','0'],
+    {env:{...process.env,LOCALAPPDATA:scratch,CRUCIBLE_CONFIG:join(scratch,'crucible','config.json')},stdio:['ignore','pipe','inherit'],windowsHide:true});
+  const exited=once(child,'close');
+  try{
+    const port=await Promise.race([dashboardFixturePort(child),exited.then(()=>{throw Error('Dashboard fixture exited.');})]);
+    const call=(path:string,headers:Record<string,string>={},body?:unknown)=>new Promise<{
+      status:number;cookie?:string;location?:string;type?:string;text:string;
+    }>((resolve,reject)=>{
+      const request=httpRequest({host:'127.0.0.1',port,path,method:body===undefined?'GET':'POST',
+        headers:{host,...(body===undefined?{}:{origin,'content-type':'application/json'}),...headers}},response=>{
+        let text='';response.on('data',chunk=>{text+=chunk;});response.on('end',()=>resolve({status:response.statusCode!,
+          cookie:response.headers['set-cookie']?.[0]?.split(';')[0],location:response.headers.location,type:response.headers['content-type'],text}));
+      });
+      request.on('error',reject);request.end(body===undefined?undefined:JSON.stringify(body));
+    });
+    assert.equal((await call('/api/notifications')).status,401);
+    assert.equal((await call('/api/notifications',{host:`127.0.0.1:${port}`})).status,401);
+    const health=JSON.parse((await call('/api/health',{host:`127.0.0.1:${port}`})).text);
+    const directory=dashboardCredentials(fixture,scratch);
+    const opened=await call('/'+new URL(ownerLink(origin,readFileSync(join(directory,'owner-key'),'utf8'),health.instance)).search);
+    assert.equal(opened.status,303);
+    const owner={cookie:opened.cookie!,'x-hf-owner-origin':opened.location!.split('#owner=')[1]!};
+    assert.equal((await call('/api/notifications',{cookie:owner.cookie})).status,401);
+    const settings=await call('/api/notifications',owner);
+    assert.equal(settings.status,200);
+    const {publicKey,devices}=JSON.parse(settings.text);
+    assert.match(publicKey,/^[A-Za-z0-9_-]{87}$/);
+    assert.deepEqual(devices,[]);
+    assert.equal(JSON.parse((await call('/api/notifications',owner)).text).publicKey,publicKey);
+    assert.equal((await call('/api/notifications',{...owner,origin:'https://other.example.invalid','sec-fetch-site':'cross-site'},{kind:'remove',id:'x'})).status,403);
+    assert.equal((await call('/api/notifications',owner,{kind:'subscribe',subscription:{endpoint:'https://other.example.invalid/push'}})).status,400);
+    assert.match((await call('/service-worker.js')).type!,/^text\/javascript/);
+    assert.equal(JSON.parse((await call('/manifest.webmanifest')).text).display,'standalone');
+  }finally{
+    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    await exited;
+    rmSync(scratch,{recursive:true,force:true});
+  }
+});
+
+test('slow phone pushes leave the dashboard and watcher responsive with a fixed number of active sends',async t=>{
+  const scratch=mkdtempSync(join(tmpdir(),'hf-dashboard-slow-push-'));
+  t.after(()=>rmSync(scratch,{recursive:true,force:true}));
+  const state=join(scratch,'state'),preload=join(scratch,'push-double.mjs'),started=join(scratch,'started'),
+    unblock=join(scratch,'unblock'),slowest=join(scratch,'slowest');
+  mkdirSync(state);
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const queue=new WatchQueue(state),directory=dashboardCredentials(state,scratch);
+  const notifications=new OwnerNotifications(directory);
+  const devices=24,point=createECDH('prime256v1').generateKeys().toString('base64url');
+  try{
+    for(let i=0;i<devices;i++)notifications.subscribe({endpoint:`https://fcm.googleapis.com/fcm/send/fixture-${i}`,
+      keys:{auth:randomBytes(16).toString('base64url'),p256dh:point}});
+  }finally{notifications.close();}
+  const wake=(kind:'banner'|'escalation')=>queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[
+    {key:kind,event:{kind,project:null,goal:null,ticket:null,reason:'Fixture wake.'}},
+  ]});
+  wake('banner');
+  writeFileSync(started,'');
+  writeFileSync(preload,`import {appendFileSync,existsSync} from 'node:fs';
+    import {setTimeout as delay} from 'node:timers/promises';
+    let requests=0,inFlight=0;
+    globalThis.fetch=async(endpoint,{signal}={})=>{
+      if(!String(endpoint).startsWith('https://fcm.googleapis.com/fcm/send/fixture-'))return new Response(null,{status:503});
+      if(!(signal instanceof AbortSignal))throw Error('Push request has no timeout signal.');
+      const gate=++requests===1?${JSON.stringify(slowest)}:${JSON.stringify(unblock)};
+      appendFileSync(${JSON.stringify(started)},(++inFlight)+'\\n');
+      try{
+        while(!existsSync(gate))await delay(25,undefined,{signal});
+        return new Response(null,{status:201});
+      }finally{inFlight--;}
+    };`);
+  const entry=fileURLToPath(new URL('../src/dashboard.ts',import.meta.url));
+  const child=spawn(process.execPath,[`--import=${pathToFileURL(preload).href}`,entry,'--state',state,'--port','0'],
+    {env:{...process.env,LOCALAPPDATA:scratch,CRUCIBLE_CONFIG:join(scratch,'config.json'),HERDR_FACTORY_DASHBOARD:'off',
+      HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',HF_DASHBOARD_PREVIEW:undefined},stdio:['ignore','pipe','inherit'],windowsHide:true});
+  const exited=once(child,'close');
+  const activeAtStart=()=>readFileSync(started,'utf8').trim().split('\n').filter(Boolean).map(Number);
+  const db=new DatabaseSync(dashboardNotificationsFile(directory),{readOnly:true,timeout:1000});
+  const count=(kind:string,status?:string)=>Number(db.prepare(`SELECT count(*) AS total FROM push_events
+    WHERE kind=? AND (? IS NULL OR status=?)`).get(kind,status??null,status??null)?.total);
+  const waitFor=async(condition:()=>boolean,message:string)=>{
+    const deadline=Date.now()+6500;
+    while(!condition()){
+      assert.ok(Date.now()<deadline&&child.exitCode===null,message);
+      await delay(30);
+    }
+  };
+  try{
+    const port=await Promise.race([dashboardFixturePort(child),exited.then(()=>{throw Error('Dashboard exited.');})]);
+    await waitFor(()=>activeAtStart().length>=4,'the phone sender did not fill four slots');
+    assert.deepEqual(activeAtStart(),[1,2,3,4],'a slow service must receive four requests at a time');
+    assert.equal(count('banner','sending'),4,'only requests that started have a claim');
+    wake('escalation');
+    const response=await fetch(`http://127.0.0.1:${port}/api/dashboard`,{signal:AbortSignal.timeout(3500)});
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).snapshot.state,state);
+    await waitFor(()=>count('escalation')===devices,'the watcher did not advance while all pushes were stalled');
+    assert.equal(activeAtStart().length,4);
+    writeFileSync(unblock,'');
+    await waitFor(()=>count('escalation','delivered')===devices-4,'the available slots did not drain the escalations');
+    assert.ok(count('banner','sending')>0,'the first push is still running');
+    assert.equal(Math.max(...activeAtStart()),4);
+  }finally{
+    db.close();
+    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    await exited;
+    queue.close();
+  }
 });
 
 test('the owner hold exposes the dry-run outcome without changing the card summary or action',()=>{

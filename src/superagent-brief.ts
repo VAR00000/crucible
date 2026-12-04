@@ -1,0 +1,75 @@
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {DashboardData} from './dashboard-data.ts';
+import type {DashboardView} from './dashboard-model.ts';
+import {openIntakeQuestion} from './intake-workflow.ts';
+import {LESSONS_FILE} from './lessons.ts';
+import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
+import {FactoryStore} from './store.ts';
+
+const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
+
+export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false){
+  const {event,hold,holdType,outcome,work}=superagents.event(id,actor);
+  const goals=new Map([...view.history,...view.drafts,...view.recent,...view.needsYou,...view.running].map(goal=>[goal.id,goal]));
+  const source=event.goal?goals.get(event.goal):undefined;
+  const goal=source?.project===event.project?source:undefined;
+  const ticket=goal?.outcomes.find(item=>outcome!==undefined?item.key===outcome:hold!==undefined&&item.hold===hold);
+  const current=ticket?.hold===hold;
+  const proposal=current?ticket?.ask:undefined;
+  const dependencies=new Set(ticket?[ticket.key]:[]);
+  if(ticket)for(let changed=true;changed;){
+    const size=dependencies.size;
+    for(const item of goal!.outcomes)if(item.dependsOn?.some(key=>dependencies.has(key))||item.after?.some(key=>dependencies.has(key)||key===ticket.ticket?.label))
+      dependencies.add(item.key);
+    changed=dependencies.size!==size;
+  }
+  const waitingBehind=goal?.outcomes.filter(item=>ticket?item!==ticket&&dependencies.has(item.key):holdType==='final-review'&&item.state==='waiting')
+    .map(item=>({key:item.key,title:item.title,ticket:item.ticket?.label,state:item.state}))??[];
+  const priorOwnerDecisions=ticket?.holdClass?[...goals.values()].filter(item=>item.project===event.project)
+    .flatMap(item=>item.outcomes.flatMap(candidate=>candidate.decisions??[])).filter(decision=>
+      decision.by==='owner'&&decision.settles===ticket.holdClass&&decision.at<=event.time)
+    .filter((entry,index,list)=>index===list.findIndex(other=>other.id===entry.id)).sort((a,b)=>a.at.localeCompare(b.at)):[];
+  const permissions=actor?superagents.get(actor.name,now).permissions:null;
+  const pendingDecision=superagents.pendingDecision(work,now);
+  const actionable=work?.handled==null||!!pendingDecision;
+  const suffix=`${actor?' --as '+quote(actor.name):''} --state ${quote(view.state)}`;
+  const commands:string[]=[];
+  if(actor&&permissions?.includes('watch')&&work&&actionable)commands.push(`crucible superagent claim ${id}${suffix}`);
+  if(actionable&&hold&&(holdType==='ticket'||holdType==='planning'&&(planningAnswer||pendingDecision?.action==='answer'))&&(!permissions||permissions.includes('answer')))
+    commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
+  if(actionable&&hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'||pendingDecision?.action==='recheck')&&(!permissions||permissions.includes('recheck')))
+    commands.push(`crucible superagent recheck ${id} --reason "<reason>"${suffix}`);
+  if(actor&&work&&work.handled==null&&event.kind!=='needs-owner'&&permissions?.includes('watch'))
+    commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
+  return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,
+    goal:goal?{id:goal.id,project:goal.project,title:goal.title,state:goal.state,step:goal.step,reason:goal.reason,
+      question:holdType==='planning'?goal.openPlanningQuestion??goal.question:undefined,finalReview:goal.finalReview,aggregateHold:goal.aggregateHold}:null,
+    ticket:ticket?{key:ticket.key,title:ticket.title,label:ticket.ticket?.label,state:ticket.state,step:ticket.step,reason:ticket.reason,
+      holdClass:ticket.holdClass,acceptance:ticket.checklist}:null,
+    reviews:ticket?.reviews??[],rulingReviews:ticket?.rulingSteps??[],findings:ticket?.findings??[],holdFindings:ticket?.holdFindings??[],proposal:proposal??null,
+    whyNotApplied:current?ticket?.autoApply?.reason??proposal?.failedAnswer?.reason??proposal?.review?.objection??ticket?.reason??null:null,
+    waitingBehind,priorOwnerDecisions,steering,permissions,commands,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
+}
+
+export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor){
+  const {event}=superagents.event(id,actor);
+  const ui=process.env.HERDR_TEMPORAL_UI??'http://localhost:8233';
+  if(!event.project||!existsSync(join(state,'factory.sqlite'))){
+    return buildSuperagentBrief(superagents,id,actor,{state,at:new Date().toISOString(),build:'',temporalUi:ui,banners:[],projects:[],
+      running:[],needsYou:[],history:[],recent:[],drafts:[]},[]);
+  }
+  const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+  let steering:string[]=[],planningAnswer=false;
+  try{
+    const intake=event.goal?store.intakes(event.project).find(item=>item.id===event.goal):undefined;
+    planningAnswer=!!intake&&!intake.dashboardDismissedAt&&(!!openIntakeQuestion(intake)||
+      !intake.temporalAdmission&&!intake.native&&!intake.ready&&!intake.pending);
+    const project=intake?.temporalProject??store.projects().find(item=>item.id===event.project);
+    if(project)steering=['ARCHITECTURE.md','CONTEXT.md','GLOSSARY.md','docs/adr',LESSONS_FILE]
+      .map(path=>join(project.repo,path)).filter(path=>existsSync(path));
+  }finally{store.close();}
+  const view=event.goal?await new DashboardData(state,ui,'superagent',()=>undefined).refresh(undefined,undefined,{project:event.project,readOnly:true}):
+    {state,at:new Date().toISOString(),build:'',temporalUi:ui,banners:[],projects:[],running:[],needsYou:[],history:[],recent:[],drafts:[]};
+  return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer);
+}

@@ -1,6 +1,6 @@
 # Intake and engineering methods
 
-[Back to README](../README.md#the-engineering-method) · [Bundled skills](SKILLS.md)
+[Back to README](../README.md#the-engineering-method) · [Bundled skills](skills.md)
 
 ## Choose how intake starts
 
@@ -12,7 +12,7 @@ Set `intake.workflow` in `crucible.json`.
 | `auto` | The Orchestrator picks and runs the route without asking which to use. It can still ask questions needed to settle the work. |
 | `skip` | The Orchestrator goes straight to the ticket without a route suggestion or scope line. It asks only a question that blocks settlement. |
 
-Naming a supported route in the first request suppresses the suggestion. So do `skip`, `just do it` and `no route`. A question or a trivial fix with the exact change stated can go directly to an answer or ticket. Follow-ups, status, controls and repairs stay in the existing conversation. The runtime sets whether a suggestion is due. The Orchestrator chooses the method and carries it out using the captured prompts. [Route selection code](../src/intake-workflow.ts) · [Intake role guidance](../roles/engineering-intake.md)
+Naming a supported route in the first request suppresses the suggestion. So do `skip`, `just do it` and `no route`. A question or a trivial fix with the exact change stated can go directly to an answer or ticket. Follow-ups, status, controls and repairs stay in the existing conversation. The runtime sets whether a suggestion is due. The Orchestrator chooses the method and carries it out using the captured prompts. [Route selection code](../src/intake-workflow.ts) · [Intake role guidance](../prompts/roles/engineering-intake.md)
 
 ## Follow the route
 
@@ -35,7 +35,7 @@ The Orchestrator reads the request, any linked issue snapshots and relevant repo
 
 ## Turn the decision into tickets
 
-1. The Orchestrator produces a brief with an outcome, observable acceptance criteria and dependencies. It uses the project's glossary and records any agreed decisions. For behavior changes, the intake prompt calls for reconciling the architecture document and any affected ADR with the candidate. The Stop Ladder keeps optional work out of acceptance. [Planning scope](../roles/planning-scope.md)
+1. The Orchestrator produces a brief with an outcome, observable acceptance criteria and dependencies. It uses the project's glossary and records any agreed decisions. For behavior changes, the intake prompt calls for reconciling the architecture document and any affected ADR with the candidate. The Stop Ladder keeps optional work out of acceptance. [Planning scope](../prompts/roles/planning-scope.md)
 2. If work splits, each plan outcome gets a unique `key`, its own acceptance and zero-based `covers` indices into the goal's acceptance. Each dependency names a real prerequisite or shared files. Cross-outcome behavior belongs to a dependent outcome that can verify it. Keep criteria about what the candidate does. Use dependencies for ordering and leave merging and ticket closure to the runtime.
 3. The runtime validates the brief and plan before dispatch. It checks distinct keys and outcomes, nonempty criteria, coverage of every goal criterion by valid indices, and known, acyclic dependencies. Current intake also validates dependency reasons and can reject criteria phrased as factory delivery duties. Index coverage establishes the mapping. The Verifier judges whether the candidate actually meets acceptance. [Plan validation](../src/planning.ts)
 4. On delegation, the runtime binds a named issue or work item when applicable, or creates an issue or work item through the configured tracker with the ticket body, acceptance checklist and links to prerequisites where available. A local brief can proceed without a tracker. The Orchestrator can carry spec text in its reply, notes or ticket body. The runtime's handoff is the brief, the plan if one exists and any agreed documents attached to the work. Tracker effects go through the Factory's ticket binding. [Ticket binding](../src/tickets.ts)

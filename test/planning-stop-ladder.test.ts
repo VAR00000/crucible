@@ -23,7 +23,7 @@ test('all factory roles receive the same captured planning Stop Ladder alongside
 });
 
 test('planning keeps acceptance light and diagnoses repeated rejections before dispatch',()=>{
-  const planning=readFileSync(resolve('roles/planning-scope.md'),'utf8');
+  const planning=readFileSync(resolve('prompts/roles/planning-scope.md'),'utf8');
   for(const rule of [
     /handful of observable outcomes per ticket/,
     /Edge-case lists belong in design and tests/,
@@ -33,7 +33,7 @@ test('planning keeps acceptance light and diagnoses repeated rejections before d
     /preserve every invariant[\s\S]*tell the owner once what changed/,
   ])assert.match(planning,rule);
   for(const name of ['orchestrator','native-orchestrator'])
-    assert.match(readFileSync(resolve(`roles/${name}.md`),'utf8'),/Stop Ladder diagnosis for repeated rejections/);
+    assert.match(readFileSync(resolve(`prompts/roles/${name}.md`),'utf8'),/Stop Ladder diagnosis for repeated rejections/);
 });
 
 test('the controlled and native Orchestrators receive the plan JSON shapes up front',async()=>{
@@ -82,7 +82,7 @@ test('a settled brief starts by itself only when the human asked for the work to
 });
 
 test('ordering and delivery are plan order and factory work, never acceptance criteria',()=>{
-  assert.match(readFileSync(resolve('roles/planning-scope.md'),'utf8'),
+  assert.match(readFileSync(resolve('prompts/roles/planning-scope.md'),'utf8'),
     /ordering such as "deliver first" or "nothing else starts before" is a dependency or plan order[\s\S]*never to acceptance/);
   const settled=(acceptance:string[])=>({message:'Settled.',notes:'n',ready:true,brief:{outcome:'Ship #18',acceptance,dependencies:[]}});
   for(const criterion of ['Deliver to main before starting another ticket.','Merged into main before other tickets start',

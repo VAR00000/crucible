@@ -19,7 +19,7 @@ import {factoryTaskQueue} from '../src/worker-queue.ts';
 
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.ts',import.meta.url));
-const workerStartup = new URL('../experiments/temporal/worker-startup.mjs',import.meta.url);
+const workerStartup = new URL('../src/temporal/worker-startup.mjs',import.meta.url);
 
 test('every generated worker pane name fits the Herdr name rules',()=>{
   const states=['state','has spaces / Unicode-é',...Array.from({length:256},(_,index)=>join(tmpdir(),String(index)))];

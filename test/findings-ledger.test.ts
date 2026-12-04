@@ -8,7 +8,7 @@ import { classRepairInstruction, emptyLedger, ledgerNotes, ledgerText, recordRej
 import { sourceVerdict } from '../src/source-verdict.ts';
 import { type LedgerView } from '../src/findings-ledger.ts';
 // @ts-expect-error The activities are plain JavaScript.
-import { recordFindingsRejection, recordFindingsRulings } from '../experiments/temporal/activities.mjs';
+import { recordFindingsRejection, recordFindingsRulings } from '../src/temporal/activities.mjs';
 
 const boundary = 'I3 availability | refresh restore | old proof admitted';
 

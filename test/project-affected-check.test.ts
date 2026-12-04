@@ -35,6 +35,8 @@ test('Temporal requires fresh integration for an affected check registered throu
   });
   mkdirSync(repo);
   mkdirSync(install);
+  mkdirSync(join(install,'scripts'));
+  copyFileSync(resolve('scripts/windows-job.cs'),join(install,'scripts','windows-job.cs'));
   symlinkSync(resolve('node_modules'),join(install,'node_modules'),'junction');
   writeFileSync(join(install,'package.json'),'{"type":"module"}');
   await execute(process.execPath,[resolve('node_modules/typescript/bin/tsc'),'--outDir',join(install,'dist')]);
@@ -69,7 +71,7 @@ test('Temporal requires fresh integration for an affected check registered throu
   await git.command(repo,'add','README.md');
   await git.command(repo,'commit','-m','Update documentation');
   const candidate=await git.command(repo,'rev-parse','HEAD'),policyHash=verificationPolicyHash(project);
-  const activities=await import(new URL('../experiments/temporal/activities.mjs',import.meta.url).href);
+  const activities=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
   const policy=await activities.preparePolicy({id:randomUUID(),directory:join(root,'candidate'),cwd:repo},
     candidate,base,project,undefined,'workspace');
   assert.equal(policy.finding,undefined);
@@ -154,7 +156,7 @@ test('Temporal retries a declarative check when its selected executable is resto
   const observed=await run(failed);
   assert.equal(observed.state,'completed');
   assert.notEqual(observed.exitCode,0);
-  const activity=await import(new URL('../experiments/temporal/activities.mjs',import.meta.url).href);
+  const activity=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
   const receipt={candidate,base,policyHash,invocation:failed.id,directory:failed.directory,...observed};
   assert.equal(await activity.changedFailedCheckInputs(failed,receipt,fresh),false);
   copyFileSync(process.execPath,executable);

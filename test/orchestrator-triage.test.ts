@@ -76,6 +76,13 @@ test('split, recheck and ask-owner decisions are validated; anything unusable is
     assert.equal(parseTriageDecision(bad).kind, 'invalid');
 });
 
+test('a missing check prerequisite asks for a setup fix before re-checking',()=>{
+  const stopped=context({stop:'recheck',checkSetup:true,checkTail:'exit 1: fixture-lint: command not found'});
+  assert.equal(settleTriage(parseTriageDecision({decision:'recheck',why:'try again'}),stopped).kind,'invalid');
+  assert.equal(settleTriage(parseTriageDecision(rule),stopped).kind,'invalid');
+  assert.match(triagePrompt(stopped),/"ask-owner".*install step/i);
+});
+
 test('newly accepted inputs require the owner; clarified obligations go to independent review', () => {
   assert.equal(parseTriageDecision({ ...rule, nowRejected: undefined }).kind, 'invalid', 'no impact statement, no ruling');
   assert.equal(settleTriage(parseTriageDecision({ ...rule, nowAccepted:['two-digit years'] }), context()).kind,'ask-owner');

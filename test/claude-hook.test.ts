@@ -2,16 +2,23 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/engineering-skills.ts';
+import {GitDelivery} from '../src/git.ts';
 import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
 
 const state=mkdtempSync(join(tmpdir(),'hf-claude-guard-'));
 const snapshot=captureInstructions(state);
-const policy=(mode:'review'|'change',extra:Partial<MvpHookPolicy>={}):MvpHookPolicy=>({version:1,mode,cwd:state,invocation:'invocation-1',snapshot,allowedPaths:null,...extra});
+for(const directory of ['src','test'])mkdirSync(join(state,directory));
+for(const file of ['src/app.ts','src/csv.js','README.md','a.ts'])writeFileSync(join(state,file),'fixture');
+const git=new GitDelivery();
+await git.command(state,'init','-b','main');
+for(const message of ['base','head'])
+ await git.command(state,'-c','user.name=Fixture','-c','user.email=test@example.com','commit','--allow-empty','-m',message);
+const policy=(mode:'review'|'change',extra:Partial<MvpHookPolicy>={}):MvpHookPolicy=>({version:1,mode,cwd:state,invocation:'invocation-1',snapshot,allowedPaths:null,git:{branch:'main'},...extra});
 const pre=(tool_name:string,tool_input:Record<string,unknown>)=>({hook_event_name:'PreToolUse',session_id:'s',cwd:state,tool_name,tool_input,tool_use_id:'toolu_1'});
 
 test('Claude file edits stay inside the owned workspace and are denied to a Verifier',()=>{
@@ -27,7 +34,7 @@ test('Claude file edits stay inside the owned workspace and are denied to a Veri
 
 test('Claude read tools and static shell reads are permitted for independent review',()=>{
  const review=policy('review',{codeOnlyReview:true});
- for(const [tool,input] of [['Read',{file_path:join(state,'src/app.ts')}],['Glob',{pattern:'**/*.ts'}],['Grep',{pattern:'TODO'}],
+ for(const [tool,input] of [['Read',{file_path:join(state,'src/app.ts')}],['Glob',{path:'src',pattern:'**/*.ts'}],['Grep',{path:'src',pattern:'TODO'}],
   ['Bash',{command:'git diff --no-ext-diff --no-textconv HEAD~1'}],['PowerShell',{command:'git rev-parse HEAD'}]] as const)
   assert.equal(evaluateMvpHook(review,'claude',pre(tool,input)).allowed,true,tool);
  for(const [tool,input] of [['Bash',{command:'rm -rf src'}],['PowerShell',{command:'Remove-Item src -Recurse'}],['Agent',{prompt:'x',subagent_type:'general-purpose'}],
@@ -58,16 +65,16 @@ test('a Verifier may compose read-only shell commands but no part may write or e
  const review=policy('review',{codeOnlyReview:true});
  const bash=(command:string)=>evaluateMvpHook(review,'claude',pre('Bash',{command})).allowed;
  for(const command of ['git diff --no-ext-diff --no-textconv HEAD~1; grep -n parseCsv src/csv.js',
-  'git log --oneline -5 && cat README.md | head -40','grep -rn "top" src || echo none','sed -n 10,40p src/csv.js','find src -name "*.js"',
+  'git log --oneline -5 && cat README.md | head -40','grep -rn "top" src || echo none','sed -n 10,40p src/csv.js','rg --files -g "*.js" src',
   'git status --porcelain && git rev-parse --short HEAD','ls test | wc -l'])
   assert.equal(bash(command),true,command);
  for(const command of ['git diff --no-ext-diff --no-textconv HEAD; rm -rf src','cat README.md > copy.md','grep x src && npm test',
   'cat $(node payload.js)','find . -name x -delete','sed -i s/a/b/ src/csv.js','sort -o out.txt src/csv.js','ls & npm test','echo "unterminated'])
   assert.equal(bash(command),false,command);
- assert.match(evaluateMvpHook(review,'claude',pre('Bash',{command:'npm test'})).reason!,/joined with ;, &&, \|\| or \|/);
+ assert.match(evaluateMvpHook(review,'claude',pre('Bash',{command:'npm test'})).reason!,/no proven file targets/);
  // The Verifier often prefixes its own workspace; that is not a write.
- assert.equal(bash(`cd ${state} && git --no-pager diff --no-ext-diff --no-textconv HEAD~1 && cat src/csv.js`),true);
- assert.equal(bash(`git -C ${state} --no-pager diff --no-ext-diff --no-textconv HEAD~1`),true);
+ assert.equal(bash("cd '"+state+"' && git --no-pager diff --no-ext-diff --no-textconv HEAD~1 && cat src/csv.js"),true);
+ assert.equal(bash("git -C '"+state+"' --no-pager diff --no-ext-diff --no-textconv HEAD~1"),true);
  assert.equal(bash(`cd ${tmpdir()} && cat x`),false,'another directory is not the workspace');
  assert.equal(bash(`git -C ${tmpdir()} log`),false);
 });

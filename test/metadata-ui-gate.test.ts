@@ -24,8 +24,9 @@ test('metadata predecessor UI is held without entering the CLI while Low and app
  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
  import {execFileSync} from 'node:child_process';
  attachWorkerJob(process.argv[2],process.pid,processIdentity(process.pid));let result;
- try{result={status:0,stdout:execFileSync(${JSON.stringify(gate.command.executable)},JSON.parse(process.argv[3]),{windowsHide:true,encoding:'utf8',timeout:5000})};}
- catch(error){result={status:error.status,stdout:String(error.stdout??''),stderr:String(error.stderr??'')};}
+ const timeout=Number(process.argv[4]??5000);
+ try{result={status:0,stdout:execFileSync(${JSON.stringify(gate.command.executable)},JSON.parse(process.argv[3]),{windowsHide:true,encoding:'utf8',timeout})};}
+ catch(error){result={status:error.status,code:error.code,stdout:String(error.stdout??''),stderr:String(error.stderr??'')};}
  process.stdout.write(JSON.stringify(result),()=>process.exit(0));`);
  const stopped=async(id:string)=>{
   const end=Date.now()+5000;let remaining=inspectWorkerJob(id);
@@ -33,22 +34,32 @@ test('metadata predecessor UI is held without entering the CLI while Low and app
   while((remaining=inspectWorkerJob(id))>0&&Date.now()<end)await delay(25);
   assert.equal(remaining,-1,'The probe containment must be closed with no live child');
  };
- const id=randomUUID(),high=spawn(process.execPath,[supervisor,id,JSON.stringify(['--remote','ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="high"','resume',session])],{windowsHide:true,stdio:'ignore'});
+ // Keep the intended hold alive until the test observes it and closes its job.
+ const id=randomUUID(),receiptPath=join(gate.receipts,session+'.json');
+ const high=spawn(process.execPath,[supervisor,id,JSON.stringify(['--remote','ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="high"','resume',session]),'0'],
+   {windowsHide:true,stdio:['ignore','pipe','pipe']});
+ const closed=new Promise<void>(resolve=>high.once('close',()=>resolve()));
+ let diagnostics='';
+ high.on('error',error=>{diagnostics+=String(error);});
+ for(const stream of [high.stdout,high.stderr])stream.on('data',chunk=>{diagnostics+=chunk;});
  try{
   const end=Date.now()+10000;
-  while(!existsSync(join(gate.receipts,session+'.json'))&&high.exitCode===null&&Date.now()<end)await delay(50);
+  while(!existsSync(receiptPath)&&high.exitCode===null&&high.signalCode===null&&Date.now()<end)await delay(50);
   assert.equal(existsSync(marker),false,'A metadata-only High UI must never enter the native CLI');
-  assert.equal(high.exitCode,null);const receipt=JSON.parse(readFileSync(join(gate.receipts,session+'.json'),'utf8'));
+  assert.equal(high.exitCode,null,diagnostics);
+  assert.equal(high.signalCode,null,diagnostics);
+  assert.ok(existsSync(receiptPath),diagnostics||'The metadata hold did not publish its receipt');
+  const receipt=JSON.parse(readFileSync(receiptPath,'utf8'));
   assert.equal(processIdentity(receipt.pid),receipt.identity);assert.equal(receipt.session,session);assert.ok(inspectWorkerJob(id)>1);
  }finally{
   // The owned ChildProcess handle also covers failure before job attachment/publication.
   if(high.exitCode===null&&high.signalCode===null)high.kill();
-  if(high.exitCode===null&&high.signalCode===null)await new Promise<void>(resolve=>high.once('exit',()=>resolve()));
+  await closed;
   await stopped(id);
  }
  const run=async(args:string[])=>{
   const probe=randomUUID();
-  try{return JSON.parse((await promisify(execFile)(process.execPath,[supervisor,probe,JSON.stringify(args)],{windowsHide:true,timeout:10000})).stdout) as {status:number|null;stdout:string};}
+  try{return JSON.parse((await promisify(execFile)(process.execPath,[supervisor,probe,JSON.stringify(args)],{windowsHide:true,timeout:10000})).stdout) as {status:number|null;code?:string;stdout:string;stderr?:string};}
   finally{await stopped(probe);}
  };
  for(const args of [
@@ -58,14 +69,16 @@ test('metadata predecessor UI is held without entering the CLI while Low and app
   ['--remote','ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="low"','--config','model_reasoning_effort="high"','resume',session],
   ['--remote=ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="high"','resume',session],
  ]){
-  assert.equal((await run(args)).status,78);
+  const result=await run(args);assert.equal(result.status,78,result.stderr??'');
   assert.equal(existsSync(marker),false,'Unqualified UI arguments must not enter the native CLI');
  }
  for(const args of [['--remote','ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="low"','resume',session],['--version'],['app-server','--listen','stdio://'],['app-server','--listen','ws://127.0.0.1:0','--ws-auth','capability-token','--ws-token-sha256','a'.repeat(64)]]){
-  const result=await run(args);assert.equal(result.status,0);assert.match(result.stdout,/native forwarded/);
+  const result=await run(args);assert.equal(result.status,0,result.stderr??'');assert.match(result.stdout,/native forwarded/);
  }
  assert.equal(readdirSync(gate.receipts).length,1);
  writeFileSync(hang,'exercise wrapper timeout');
- assert.equal((await run(['app-server'])).status,null);
+ const timedOut=await run(['app-server']);
+ assert.equal(timedOut.status,null,timedOut.stderr??'');
+ assert.equal(timedOut.code,'ETIMEDOUT');
  const child=JSON.parse(readFileSync(marker,'utf8'));assert.notEqual(processIdentity(child.pid),child.identity,'A timed-out wrapper must not leave its native child alive');
 });

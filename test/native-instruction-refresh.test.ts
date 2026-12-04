@@ -11,7 +11,7 @@ import {processIdentity} from '../src/process-identity.ts';
 
 for(const mode of ['idle','cold-idle','busy','child-idle','child-running','resumed-child','resumed-thinking','resumed-between-tools','policy-change','tampered-policy','reload-failure','retry','lost-ack','read-failure','activity-during-reload','activity-during-tasks'])test('native guidance refresh checkpoint: '+mode,async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-idle-guidance-')),install=join(root,'install'),state=join(root,'state');mkdirSync(install);mkdirSync(state);
-  for(const folder of ['src','scripts','roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+  for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
   const capture=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
   const {observeFactory}=await import(pathToFileURL(join(install,'src/native-notifications.ts')).href);
   const old=capture.captureInstructions(state),store=new FactoryStore(join(state,'factory.sqlite'));
@@ -26,9 +26,9 @@ for(const mode of ['idle','cold-idle','busy','child-idle','child-running','resum
     const directory=join(state,'native',intake.id);mkdirSync(join(directory,'plugin/agents'),{recursive:true});
     const prompt=join(directory,'plugin/agents/orchestrator.agent.md');writeFileSync(prompt,'old generated agent');
     const binding=join(directory,'binding.json');writeFileSync(binding,JSON.stringify({state,project:'p',intake:intake.id,session,...owner,bootstrap:'Load context'}));
-    const role=join(install,'roles/native-orchestrator.md');writeFileSync(role,readFileSync(role,'utf8')+'\nUpdated fixture guidance.\n');
+    const role=join(install,'prompts/roles/native-orchestrator.md');writeFileSync(role,readFileSync(role,'utf8')+'\nUpdated fixture guidance.\n');
     if(mode==='policy-change'||mode==='tampered-policy'){
-      const path=join(install,'roles/native-delegation-policy.json'),policy=JSON.parse(readFileSync(path,'utf8'));
+      const path=join(install,'prompts/roles/native-delegation-policy.json'),policy=JSON.parse(readFileSync(path,'utf8'));
       policy.content+='\nNew delegation policy.';writeFileSync(path,JSON.stringify(policy));
     }
     let reloads=0,reads=0,catalog='old generated agent';const logs:string[]=[];let emit:(event:any)=>void=()=>{};
@@ -36,7 +36,7 @@ for(const mode of ['idle','cold-idle','busy','child-idle','child-running','resum
     await observeFactory(async(config:any)=>{
       connectedPolicy=()=>config.systemMessage.sections.tool_instructions.action('Preserve permissions.');
       assert.doesNotMatch(connectedPolicy(),/New delegation policy/);
-      if(mode==='tampered-policy')writeFileSync(join(old.directory,'roles/native-delegation-policy.json'),readFileSync(join(install,'roles/native-delegation-policy.json'),'utf8'));
+      if(mode==='tampered-policy')writeFileSync(join(old.directory,'roles/native-delegation-policy.json'),readFileSync(join(install,'prompts/roles/native-delegation-policy.json'),'utf8'));
       const closeObserver=()=>{if(mode==='policy-change')finalPolicy=connectedPolicy();const current=store.intake(intake.id);store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:undefined}});};
       const retryDeadline=Date.now()+10000;
       const closeAfterRetry=()=>{

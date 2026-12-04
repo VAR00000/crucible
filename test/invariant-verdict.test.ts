@@ -10,7 +10,7 @@ import {roleReminder,FORMAT_REMINDER} from '../src/role-result.ts';
 import {validateIntakeReply} from '../src/planning.ts';
 
 type Verdict={pass:boolean;status:string;findings:string[]};
-const activities:string='../experiments/temporal/activities.mjs';
+const activities:string='../src/temporal/activities.mjs';
 const {readVerification}=await import(activities) as {readVerification:(invocation:object,candidate:string,base:string)=>Promise<Verdict>};
 
 const invariants=[{index:1,rule:'Amounts are integer cents everywhere.'},{index:6,rule:'Rounding is half away from zero.'}];

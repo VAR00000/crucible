@@ -4,11 +4,11 @@ import {join,posix,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const suiteTest=/^(?:test\/[^/]+\.test\.ts|(?:experiments\/temporal\/test|deploy\/temporal)\/[^/]+\.test\.mjs)$/;
-const workflowChange=/^(?:experiments\/temporal\/(?!test\/)|deploy\/temporal\/(?!.*\.test\.))/;
-const workflowTests=/^experiments\/temporal\/test\/(?:[^/]*replay|invocation|recovery-persistence|orchestrator-triage-preparation)\.test\.mjs$/;
+const suiteTest=/^test\/(?:[^/]+\.test\.ts|temporal\/(?:deploy\/)?[^/]+\.test\.mjs)$/;
+const workflowChange=/^(?:src|deploy)\/temporal\//;
+const workflowTests=/^test\/temporal\/(?:[^/]*replay|invocation|recovery-persistence|orchestrator-triage-preparation)\.test\.mjs$/;
 const sharedInputs=/^(?:package(-lock)?\.json|(?:.*\/)?tsconfig[^/]*\.json|test\/.*\.py|[^/]*\.py)$/;
-const prose=/^(?:docs\/|roles\/)|\.md$/;
+const prose=/^(?:docs\/|prompts\/roles\/)|\.md$/;
 const code=/\.(?:[cm]?[jt]sx?|html)$/;
 const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
 

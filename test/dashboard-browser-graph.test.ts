@@ -437,7 +437,7 @@ test('Run again sends the ticket that stopped',async t=>{
   const page = await open('blocked');
   try {
     const item = page.locator('#panel-needs .need-item').first();
-    assert.equal(await item.locator('.action-why').first().innerText(),'Runs #18 again; nothing else runs with it.');
+    assert.equal(await item.locator('.action-why').first().innerText(),'Starts a new request for #18.');
     page.once('dialog',dialog=>void dialog.accept());
     await item.getByRole('button',{name:'Run again',exact:true}).click();
     await recordedAction('retry');

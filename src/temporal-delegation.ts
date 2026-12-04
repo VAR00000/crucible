@@ -13,7 +13,7 @@ export function assertIntakeTarget(store: FactoryStore, intake: string): void {
 /** Tickets are bound before dispatch; a tracker problem is reported in `ticketNotice` and never stops delivery. */
 export async function delegateSelectedTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, yolo?:boolean) {
   assertIntakeTarget(store, intake);
-  const runtime = await import(new URL('experiments/temporal/delegate-intake.mjs', factoryRoot).href) as {
+  const runtime = await import(new URL('src/temporal/delegate-intake.mjs', factoryRoot).href) as {
     delegateTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, ensureWorker?:undefined, client?:undefined, yolo?:boolean):
       Promise<{ engine: 'temporal'; workflowId: string; runId: string; tickets?:ReturnType<typeof ticketView>[]; ticketNotice?:string }>;
   };
@@ -26,7 +26,7 @@ export async function restoreTemporalWorker(store: FactoryStore, state: string, 
   const issuedTurn = current.pending && (turn?.startIssued || turn?.runId);
   if ((!current.temporalAdmission && !issuedTurn) || !store.temporalRouteForIntake(intake)) return false;
   assertIntakeTarget(store, intake);
-  const runtime = await import(new URL('experiments/temporal/worker-startup.mjs', factoryRoot).href) as {
+  const runtime = await import(new URL('src/temporal/worker-startup.mjs', factoryRoot).href) as {
     ensureTemporalWorker(store: FactoryStore, state: string, intake: string): Promise<unknown>;
   };
   await runtime.ensureTemporalWorker(store, state, intake);
@@ -34,14 +34,14 @@ export async function restoreTemporalWorker(store: FactoryStore, state: string, 
 }
 
 export async function processTemporalConsoleTurn(store: FactoryStore, state: string, intake: string, signal: AbortSignal) {
-  const runtime = await import(new URL('experiments/temporal/console-turn.mjs', factoryRoot).href) as {
+  const runtime = await import(new URL('src/temporal/console-turn.mjs', factoryRoot).href) as {
     processConsoleTurn(store: FactoryStore, state: string, intake: string, signal: AbortSignal): Promise<ReturnType<FactoryStore['intake']>>;
   };
   return runtime.processConsoleTurn(store, state, intake, signal);
 }
 
 export async function processTemporalNativeSources(store: FactoryStore, state: string, intake: string, signal: AbortSignal) {
-  const runtime = await import(new URL('experiments/temporal/console-turn.mjs', factoryRoot).href) as {
+  const runtime = await import(new URL('src/temporal/console-turn.mjs', factoryRoot).href) as {
     processNativeSources(store: FactoryStore, state: string, intake: string, signal: AbortSignal): Promise<ReturnType<FactoryStore['intake']>>;
   };
   return runtime.processNativeSources(store, state, intake, signal);
@@ -51,7 +51,7 @@ export async function processTemporalNativeSources(store: FactoryStore, state: s
 export async function refreshStaleTemporalWorker(store: FactoryStore, state: string): Promise<boolean> {
   const owner = store.runnerIsAlive() ? store.runnerOwner() : undefined;
   if (!owner?.temporal) return false;
-  const runtime = await import(new URL('experiments/temporal/worker-startup.mjs', factoryRoot).href) as {
+  const runtime = await import(new URL('src/temporal/worker-startup.mjs', factoryRoot).href) as {
     replaceStaleTemporalWorker(store: FactoryStore, state: string): Promise<boolean>;
   };
   return runtime.replaceStaleTemporalWorker(store, state);

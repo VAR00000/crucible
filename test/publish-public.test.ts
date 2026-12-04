@@ -21,6 +21,19 @@ before(() => {
 printf '%s\\n' "$@" >> "$FAKE_GH_LOG"
 if [ "$1" = api ]; then
   if [ -f "$FAKE_GH_LOG.protected" ]; then printf 'true\\n'; else printf 'false\\n'; fi
+elif [ "$1" = run ] && [ "$2" = list ]; then
+  while [ "$1" != --branch ]; do shift; done
+  branch=$2
+  while [ "$1" != --commit ]; do shift; done
+  sha=$2
+  file="$FAKE_GH_LOG.ci.$branch.$sha"
+  if [ -f "$file" ]; then
+    cat "$file"
+  elif [ "$FAKE_GH_AUTO_CI" = true ] && [ ! -f "$FAKE_GH_LOG.missing-ci" ]; then
+    printf '[{"databaseId":620,"event":"push","headBranch":"%s","headSha":"%s","status":"completed","conclusion":"success","url":"https://example.test/public/actions/runs/620"}]\\n' "$branch" "$sha"
+  else
+    printf '[]\\n'
+  fi
 elif [ "$1" = release ] && [ "$2" = view ]; then
   printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "$3"
 elif [ "$1" = release ] && [ "$2" = create ]; then
@@ -55,15 +68,6 @@ elif [ "$2" = merge ]; then
   base="refs/heads/$(cat "$FAKE_GH_LOG.base")"
   merged=$(git --git-dir "$FAKE_GH_REMOTE" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "refs/heads/$subject^{tree}" -p "$base" -m Squashed) || exit
   git --git-dir "$FAKE_GH_REMOTE" update-ref "$base" "$merged"
-elif [ "$2" = list ]; then
-  while [ "$1" != --base ]; do shift; done
-  printf '['
-  sep=''
-  for oid in $(git --git-dir "$FAKE_GH_REMOTE" log --first-parent --format=%H "refs/heads/$2"); do
-    printf '%s{"url":"${fakePr}","mergeCommit":{"oid":"%s"}}' "$sep" "$oid"
-    sep=','
-  done
-  printf ']'
 fi
 `, {mode: 0o755});
     return;
@@ -90,6 +94,17 @@ class FakeGh {
     File.AppendAllLines(log, args);
     if (args[0] == "api") {
       Console.WriteLine(File.Exists(log + ".protected") ? "true" : "false");
+      return 0;
+    }
+    if (args[0] == "run" && args[1] == "list") {
+      var headBranch = args[Array.IndexOf(args, "--branch") + 1];
+      var headSha = args[Array.IndexOf(args, "--commit") + 1];
+      var file = log + ".ci." + headBranch + "." + headSha;
+      if (File.Exists(file)) Console.WriteLine(File.ReadAllText(file));
+      else if (Environment.GetEnvironmentVariable("FAKE_GH_AUTO_CI") == "true" && !File.Exists(log + ".missing-ci"))
+        Console.WriteLine("[{\\"databaseId\\":620,\\"event\\":\\"push\\",\\"headBranch\\":\\"" + headBranch +
+          "\\",\\"headSha\\":\\"" + headSha + "\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"success\\",\\"url\\":\\"https://example.test/public/actions/runs/620\\"}]");
+      else Console.WriteLine("[]");
       return 0;
     }
     if (args[0] == "release" && args[1] == "view") {
@@ -120,17 +135,6 @@ class FakeGh {
       if (File.Exists(log + ".advance")) Git("update-ref refs/heads/canary " + File.ReadAllText(log + ".advance"));
       return 0;
     }
-    if (args[0] == "pr" && args[1] == "list") {
-      var selected = args[Array.IndexOf(args, "--base") + 1];
-      var commits = Git("log --first-parent --format=%H refs/heads/" + selected).Split(new[]{'\\r','\\n'}, StringSplitOptions.RemoveEmptyEntries);
-      Console.Write("[");
-      for (int i = 0; i < commits.Length; i++) {
-        if (i > 0) Console.Write(",");
-        Console.Write("{\\"url\\":\\"${fakePr}\\",\\"mergeCommit\\":{\\"oid\\":\\"" + commits[i] + "\\"}}");
-      }
-      Console.WriteLine("]");
-      return 0;
-    }
     if (args[0] != "pr" || args[1] != "merge") return 2;
     var branch = "refs/heads/" + File.ReadAllText(log + ".branch");
     var parent = "refs/heads/" + File.ReadAllText(log + ".base");
@@ -153,7 +157,13 @@ function fixture(t: TestContext, {published = true} = {}) {
   const origin = '../remote';
   const log = join(root, 'gh.log');
   const checks = (names:string[]) => writeFileSync(log+'.checks',JSON.stringify(names.map(name=>({name,bucket:'pass'}))));
-  checks(['complete-suite','clean-install','stable-upgrade']);
+  checks(['ci']);
+  const ci = (branch: string, commit: string, status = 'completed', conclusion = 'success') => {
+    writeFileSync(log+'.ci.'+branch+'.'+commit, JSON.stringify([{
+      databaseId: 620, event: 'push', headBranch: branch, headSha: commit, status, conclusion,
+      url: 'https://example.test/public/actions/runs/620',
+    }]));
+  };
   const temporary = join(root, 'scratch');
   mkdirSync(temporary);
   const denylist = join(root, 'denylist.txt');
@@ -191,11 +201,12 @@ function fixture(t: TestContext, {published = true} = {}) {
   const publishFrom = (cwd:string, ref:string, ...options:string[]) => spawnSync(process.execPath, [script, ref, '--public', target, ...options], {
     cwd, encoding:'utf8', timeout:20_000, env:{...process.env, GIT_ALLOW_PROTOCOL:'file',
       PATH:fakeBin+delimiter+process.env.PATH, FAKE_GH_LOG:log, FAKE_GH_REMOTE:bare, CRUCIBLE_PUBLIC_DENYLIST:denylist,
+      FAKE_GH_AUTO_CI:String(options.includes('--merge')),
       TEMP:temporary, TMP:temporary, TMPDIR:temporary,
       GIT_AUTHOR_EMAIL:'ambient@example.org', GIT_COMMITTER_EMAIL:'ambient@example.org'},
   });
   const publish = (ref:string, ...options:string[]) => publishFrom(source, ref, ...options);
-  return {source, target, bare, log, put, setVersion, commit, publish, publishFrom, temporary, checks,
+  return {source, target, bare, log, put, setVersion, commit, publish, publishFrom, temporary, checks, ci,
     prepareHotfix:()=>git(bare,'tag','v5.4.2','main')};
 }
 
@@ -303,6 +314,17 @@ test('canary dry-run plans the daily branch and pre-release without writing file
   assert.deepEqual(readdirSync(f.temporary),[]);
 });
 
+test('a canary proposal from public main prints the command to select canary', t => {
+  const f = fixture(t);
+  git(f.bare, 'branch', 'canary', 'main');
+  f.put('feature.txt', 'fixture\n');
+  const result = f.publish(f.commit('Prepare a canary'), '--channel', 'canary', '--dry-run');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /git switch canary/);
+  assert.equal(git(f.target, 'branch', '--show-current'), 'main');
+  assert.equal(existsSync(f.log), false);
+});
+
 test('publishes a canary without changing main and refuses another canary on the same UTC day', t => {
   const f = fixture(t);
   const main = git(f.bare,'rev-parse','main');
@@ -389,7 +411,7 @@ test('stable can promote the exact aged canary and waits for required pull reque
   assert.equal(git(f.bare,'rev-parse',tag+'^{commit}'),git(f.bare,'rev-parse','main'));
   const calls = readFileSync(f.log,'utf8').replaceAll('\r','');
   assert.match(calls,/release\nview\nv5\.4\.3-canary\.\d{8}/);
-  assert.match(calls,/pr\nchecks\n[^\n]+\n--required\n--watch\npr\nmerge/);
+  assert.match(calls,/pr\nchecks\n[^\n]+\n--required\n--watch\npr\nchecks\n[^\n]+\n--required\n--json\nname,bucket\npr\nmerge/);
   assert.doesNotMatch(calls,/--admin/);
 });
 
@@ -406,14 +428,29 @@ test('a failed required check keeps the stable branch and release tag unchanged'
   assert.equal(git(f.bare,'tag','--list'),'v5.4.2');
 });
 
-test('a canary cannot merge without the previous stable upgrade check', t => {
+test('merge leaves an untagged commit when its push run has yet to start', t => {
+  const f = fixture(t);
+  f.prepareHotfix();
+  f.put('feature.txt', 'new\n');
+  const next = f.commit('Fix installer');
+  writeFileSync(f.log+'.missing-ci', '');
+  const result = f.publish(next, '--merge', '--hotfix', 'install');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /no CI .*run.*origin\/main.*rerun with --tag/i);
+  const merged = git(f.bare, 'rev-parse', 'main');
+  assert.ok(result.stderr.includes(merged), result.stderr);
+  assert.equal(git(f.bare, 'tag', '--list'), 'v5.4.2');
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /release\ncreate\n/);
+});
+
+test('a canary cannot merge without the aggregate required check', t => {
   const f = fixture(t);
   f.put('feature.txt','first\n');
   const before = git(f.bare,'rev-parse','main');
-  f.checks(['complete-suite','clean-install']);
+  f.checks(['check','install','upgrade']);
   const result = f.publish(f.commit('Prepare a canary'),'--channel','canary','--merge');
   assert.equal(result.status,1,result.stderr);
-  assert.match(result.stderr,/stable-upgrade/);
+  assert.match(result.stderr,/required check named ci/);
   assert.equal(git(f.bare,'rev-parse','canary'),before);
   assert.equal(git(f.bare,'tag','--list'),'');
 });
@@ -636,9 +673,60 @@ test('tag finds the manually merged release after main advances', t => {
   assert.equal(git(f.target, 'show-ref'), before);
   assert.equal(git(f.bare, 'show-ref'), remote);
   assert.equal(readFileSync(f.log,'utf8'), log);
+  writeFileSync(f.log+'.failed', '');
+  f.ci('main', head);
+  const missing = f.publish(next, '--tag', '--hotfix', 'install');
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.ok(missing.stderr.includes(merged), missing.stderr);
+  assert.match(missing.stderr, /no CI .*run.*origin\/main/i);
+  assert.equal(git(f.bare, 'show-ref'), remote);
+  f.ci('main', merged);
   const result = f.publish(next, '--tag','--hotfix','install');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(f.bare, 'cat-file', '-t', 'refs/tags/'+tag), 'tag');
   assert.equal(git(f.bare, 'rev-parse', 'refs/tags/'+tag+'^{commit}'), merged);
-  assert.match(readFileSync(f.log,'utf8').replaceAll('\r',''), /release\ncreate\nv5\.4\.3\n[\s\S]*--notes\nManually merged\n/);
+  const calls = readFileSync(f.log, 'utf8').slice(log.length).replaceAll('\r', '');
+  assert.ok(calls.includes('--workflow\nci.yml\n--branch\nmain\n--commit\n'+merged+'\n--event\npush\n'), calls);
+  assert.doesNotMatch(calls, /pr\n(?:list|checks)\n/);
+  assert.match(calls, /release\ncreate\nv5\.4\.3\n[\s\S]*--notes\nManually merged\n--latest\n/);
+});
+
+test('tag refuses a non-green canary push run and names it before publishing', t => {
+  const f = fixture(t, {published: false});
+  f.put('feature.txt', 'fixture\n');
+  const next = f.commit('Prepare a canary');
+  const proposed = f.publish(next, '--channel', 'canary', '--first-publication');
+  assert.equal(proposed.status, 0, proposed.stderr);
+  const branch = 'refs/heads/' + git(f.target, 'branch', '--show-current');
+  const merged = git(f.bare, '-c', 'user.name=Public Author', '-c', 'user.email=publisher@example.com',
+    'commit-tree', branch+'^{tree}', '-p', 'canary', '-m', 'Squashed canary');
+  git(f.bare, 'update-ref', 'refs/heads/canary', merged);
+  git(f.bare, 'update-ref', '-d', branch);
+  git(f.target, 'switch', 'main');
+  writeFileSync(f.log+'.failed', '');
+  for (const [status, conclusion] of [['in_progress', ''], ['completed', 'failure'], ['completed', 'cancelled'], ['completed', 'skipped']] as const) {
+    f.ci('canary', merged, status, conclusion);
+    const result = f.publish(next, '--channel', 'canary', '--tag');
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /CI run.*620/);
+    assert.ok(result.stderr.includes(conclusion || status), result.stderr);
+    assert.equal(git(f.bare, 'tag', '--list'), '');
+  }
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /release\ncreate\n/);
+
+  f.ci('canary', merged);
+  const result = f.publish(next, '--channel', 'canary', '--tag', '--json');
+  assert.equal(result.status, 0, result.stderr);
+  const daily = git(f.bare, 'tag', '--list');
+  assert.match(daily, /^v5\.4\.3-canary\.\d{8}$/);
+  assert.equal(git(f.bare, 'rev-parse', daily+'^{commit}'), merged);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.status, 'released');
+  assert.equal(receipt.tag, daily);
+  assert.equal(receipt.channel, 'canary');
+  assert.equal(receipt.commit, merged);
+  assert.equal(receipt.ciRun.databaseId, 620);
+  const calls = readFileSync(f.log, 'utf8').replaceAll('\r', '');
+  assert.doesNotMatch(calls, /pr\n(?:list|checks)\n/);
+  assert.match(calls, /--prerelease\n--latest=false\n/);
 });

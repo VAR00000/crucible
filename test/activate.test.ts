@@ -1,13 +1,13 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {spawn,spawnSync,type ChildProcess} from 'node:child_process';
+import childProcess,{spawn,spawnSync,type ChildProcess,type SpawnOptions,type SpawnSyncOptionsWithStringEncoding} from 'node:child_process';
 import {once} from 'node:events';
 import fs from 'node:fs';
 import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {FactoryStore,TEMPORAL_WORKER_PROTOCOL} from '../src/store.ts';
@@ -21,12 +21,21 @@ import {samePath} from '../src/installation-profile.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {captureWorkerRuntime} from '../src/activation-worker.ts';
 import {readReleaseHistory,recordStartedRelease} from '../src/release.ts';
+import {dashboardCredentials} from '../src/dashboard-auth.ts';
+import {readDashboardRecord} from '../src/dashboard-launch.ts';
+import {installSuperagent} from '../src/superagent-install.ts';
+import {superagentDefaults} from '../src/superagent-queue.ts';
+import {WatchQueue} from '../src/watch-queue.ts';
+import {dashboardFixturePort} from './dashboard-fixtures.ts';
 
 const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).href);
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
 const sourceRoot = new URL('../',import.meta.url);
 const activatorFile = 'scripts/activate.mjs';
 const startupFile = 'experiments/temporal/worker-startup.mjs';
+const currentStartupFile = 'src/temporal/worker-startup.mjs';
+const legacyWorkerFile = 'experiments/temporal/run-worker.mjs';
+const workerFile = 'src/temporal/run-worker.mjs';
 const ownershipFile = 'src/worker-ownership.ts';
 const predecessorRoot = (name:string) => new URL('./fixtures/'+name+'/',import.meta.url);
 
@@ -74,11 +83,14 @@ test('process inventory binds launchers to their install and rejects a reused PI
     row(18,join(root,'dist','src','herdr-factory-alias.js'),'chat'),
     row(19,join(root,'scripts','crucible.mjs'),'version'),
     row(20,join(other,'scripts','crucible.mjs'),'chat --plain'),
+    row(21,join(root,'src','temporal','run-worker.mjs'),`"${state}"`),
+    row(22,join(other,'src','temporal','run-worker.mjs'),`"${state}"`),
   ],{identity:(pid:number)=>pid===14?'1239999':'1234567',read:(file:string)=>files.get(file),
     defaultState:state});
   assert.deepEqual(processes.map(({pid,kind,name}: {pid:number;kind:string;name?:string})=>[pid,kind,name]),[
     [10,'worker',undefined],[11,'orchestrator','factory-demo'],[12,'dashboard',undefined],
     [16,'orchestrator','Orchestrator'],[17,'orchestrator','Orchestrator'],[18,'orchestrator','Orchestrator'],
+    [21,'worker',undefined],
   ]);
 });
 
@@ -513,6 +525,28 @@ test('activation publishes its identifier only after the dashboard is listening'
   assert.equal(existsSync(history),false);
 });
 
+test('activation refreshes a recorded superagent skill only after the release succeeds',async t=>{
+  const {activate}=await script();
+  const f=releaseFixture(t,(root,phase)=>{
+    const skill=join(root,'skills','superagent','crucible-superagent');
+    mkdirSync(skill,{recursive:true});
+    writeFileSync(join(skill,'SKILL.md'),phase);
+  });
+  const home=join(dirname(f.root),'home');
+  const skillEnvironment={USERPROFILE:home,LOCALAPPDATA:home,CLAUDE_CONFIG_DIR:join(home,'.claude'),COPILOT_HOME:join(home,'.copilot')};
+  const queue=new WatchQueue(f.active);
+  let skill: string;
+  try { skill=installSuperagent(queue,f.active,f.root,{...superagentDefaults,name:'lookout',tool:'codex'},skillEnvironment).skill; }
+  finally { queue.close(); }
+  const options={...f.options,inspect:()=>[],skillEnvironment};
+  await assert.rejects(activate(f.root,f.next,{...options,dashboard:async()=>{throw Error('test dashboard failure');}}),
+    /previous release was preserved/);
+  assert.equal(readFileSync(join(skill,'SKILL.md'),'utf8'),'previous');
+  await activate(f.root,f.next,options);
+  assert.equal(readFileSync(join(skill,'SKILL.md'),'utf8'),'next');
+  assert.equal(f.calls.filter(line=>line.startsWith(`Updated superagent skill ${skill}`)).length,1);
+});
+
 for(const incompatible of ['{broken','{"version":2,"entries":[]}','directory'])test('activation survives incompatible history '+incompatible,async t=>{
   const {activate}=await script();
   const {root,next,options,active,calls,must}=releaseFixture(t);
@@ -756,21 +790,23 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
     const {root,previous,next,options,must,processes,calls}=releaseFixture(t,(root,phase)=>{
       if(phase==='previous'){
         // Share support modules. Git switches the activator and the worker startup modules under test.
-        cpSync(new URL('src/',sourceRoot),join(root,'src'),{recursive:true});
-        for(const file of ['scripts/windows-job.cs','experiments/temporal/worker-queue.mjs','experiments/temporal/worker-readiness.ts'])
-          copyReleaseFile(sourceRoot,root,file);
+        cpSync(new URL('src/',sourceRoot),join(root,'src'),{recursive:true,
+          filter:path=>!samePath(path,fileURLToPath(new URL(currentStartupFile,sourceRoot)))});
+        copyReleaseFile(sourceRoot,root,'scripts/windows-job.cs');
         copyReleaseFile(snapshot,root,activatorFile);
         if(supervised){
           copyReleaseFile(snapshot,root,startupFile);
           copyReleaseFile(snapshot,root,ownershipFile,ownershipFile+'.txt');
         }
       }else{
-        for(const file of [activatorFile,startupFile,ownershipFile])copyReleaseFile(sourceRoot,root,file);
+        for(const file of [activatorFile,startupFile,currentStartupFile,legacyWorkerFile,ownershipFile])copyReleaseFile(sourceRoot,root,file);
       }
     });
     const rootURL=pathToFileURL(root+'/'),startup=new URL(startupFile,rootURL).href;
     // The old activator keeps its loaded modules. A new startup reads the replaced files from the same root.
     const installedStartup=startup+'?installed';
+    const currentStartup=new URL(currentStartupFile,rootURL).href,legacyWorker=new URL(legacyWorkerFile,rootURL).href;
+    const workerImports:string[]=[];
     const stubs=new Map([
       ['@temporalio/client','export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};'],
       ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
@@ -781,11 +817,19 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
     ]);
     const hooks=registerHooks({resolve(specifier,context,nextResolve){
       const parent=context.parentURL;
-      if(parent===startup||parent===installedStartup){
-        const stub=stubs.get(specifier);
+      if(parent===legacyWorker){
+        const target=new URL(specifier,parent).href;
+        assert.equal(target,new URL(workerFile,rootURL).href);
+        workerImports.push(target);
+        return nextResolve('data:text/javascript,export{}',context);
+      }
+      if(parent===startup||parent===currentStartup){
+        const stub=stubs.get(specifier==='../chat.ts'?'../../src/chat.ts':specifier);
         if(stub)return nextResolve('data:text/javascript,'+encodeURIComponent(stub),context);
+        if(parent===startup&&specifier==='./worker-queue.mjs')
+          return nextResolve(new URL('src/worker-queue.ts',rootURL).href,context);
         // The ownership module uses the URL's .ts suffix to locate the installation root.
-        if(parent===installedStartup&&specifier.endsWith('/'+ownershipFile))
+        if(parent===currentStartup&&specifier==='../worker-ownership.ts')
           return nextResolve(new URL(ownershipFile+'?installed.ts',rootURL).href,context);
       }
       if(parent?.startsWith(rootURL.href)&&!specifier.startsWith('.')&&!URL.canParse(specifier))
@@ -803,13 +847,14 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
     globals[launchKey]=(directory:string,entry:string,args:string[],_parent:unknown,env:NodeJS.ProcessEnv)=>{
       assert.equal(activationInProgress(root),false);
       assert.equal(directory,state);
-      assert.ok(samePath(entry,join(root,'experiments','temporal','run-worker.mjs')));
+      const head=must('rev-parse','HEAD');
+      assert.ok(samePath(entry,join(root,head===next?workerFile:legacyWorkerFile)));
       assert.deepEqual(args,workerArgs);
       assert.equal(env.HERDR_TEMPORAL_ADDRESS,address);
       assert.equal(env.HERDR_TEMPORAL_NAMESPACE,namespace);
       release=store.claimRunner({address,namespace,taskQueue:factoryTaskQueue(canonicalPath(store.filename)),identity:'fixture'},
         canonicalPath(root),{state});
-      launches.push(must('rev-parse','HEAD'));
+      launches.push(head);
     };
     try {
       const {activate}=await import(new URL(activatorFile,rootURL).href);
@@ -824,6 +869,8 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
             assert.ok(readFileSync(join(root,startupFile)).equals(readFileSync(new URL(startupFile,sourceRoot))));
             assert.equal(activationInProgress(root),true);
             await assert.rejects(start,/Factory activation is in progress/);
+            await import(legacyWorker);
+            assert.deepEqual(workerImports,[new URL(workerFile,rootURL).href]);
             assert.equal(activationInProgress(root),true,'the attempted startup leaves the marker in place');
             dashboards.push(head);
             if(rollback)throw Error('forced dashboard failure');
@@ -869,6 +916,121 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
   });
 }
 
+// Freeze the activator and its loaded launcher from the private 1.2.1 (8ed9d722) and 1.3.0 (edd16d45) sources.
+for (const version of ['1.2.1','1.3.0']) {
+  test(`predecessor ${version} verifies the new listening dashboard through activation`,async t=>{
+    const snapshot=predecessorRoot('predecessor-'+version);
+    const dashboardLaunch='src/dashboard-launch.ts';
+    const {root,previous,next,options,must,calls,active}=releaseFixture(t,(directory,phase)=>{
+      if (phase==='previous') {
+        cpSync(new URL('src/',sourceRoot),join(directory,'src'),{recursive:true});
+        cpSync(new URL('tools/dashboard/',sourceRoot),join(directory,'tools','dashboard'),{recursive:true});
+        copyReleaseFile(sourceRoot,directory,'scripts/windows-job.cs');
+        copyReleaseFile(snapshot,directory,activatorFile);
+        copyReleaseFile(snapshot,directory,dashboardLaunch,dashboardLaunch+'.txt');
+      } else {
+        copyReleaseFile(sourceRoot,directory,dashboardLaunch);
+        cpSync(new URL('experiments/temporal/',sourceRoot),join(directory,'experiments','temporal'),{recursive:true});
+      }
+    });
+    const local=join(dirname(root),'appdata'),entry=join(root,'src','dashboard.ts');
+    mkdirSync(local);
+    mkdirSync(active);
+    new FactoryStore(join(active,'factory.sqlite')).close();
+    const dependencies=fileURLToPath(new URL('node_modules/',sourceRoot));
+    rmSync(join(root,'node_modules','previous'));
+    rmdirSync(join(root,'node_modules'));
+    symlinkSync(dependencies,join(root,'node_modules'),'junction');
+
+    const env={LOCALAPPDATA:local,CRUCIBLE_CONFIG:join(local,'config.json'),CRUCIBLE_DEFAULT_STATE:active,
+      CRUCIBLE_DASHBOARD_STATE:active,CRUCIBLE_DASHBOARD_PORT:'',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',
+      HERDR_TEMPORAL_UI:'http://127.0.0.1:1',HC_TERMINAL_ID:''};
+    const original=new Map(Object.keys(env).map(key=>[key,process.env[key]]));
+    Object.assign(process.env,env);
+    const credentials=dashboardCredentials(active,local);
+    const launched:{child:ChildProcess;closed:Promise<unknown[]>;instance?:string}[]=[];
+    const start=spawn;
+    let failStart=false;
+    const capture=t.mock.method(childProcess,'spawn',(command:string,args:string[],options:SpawnOptions)=>{
+      if (command!==process.execPath||!args.includes(entry)) return start(command,args,options);
+      const instance=args.includes('--launch-id')?args[args.indexOf('--launch-id')+1]:undefined;
+      // Exercise rollback when the first replacement exits before it can bind.
+      const child=start(command,args,failStart?{...options,env:{...process.env,HERDR_TEMPORAL_UI:'invalid'}}:options);
+      failStart=false;
+      launched.push({child,instance,closed:once(child,'close')});
+      return child;
+    });
+    syncBuiltinESMExports();
+    try {
+      const {activate}=await import(pathToFileURL(join(root,activatorFile)).href);
+      const old=spawn(process.execPath,['--no-warnings',entry,'--state',active,'--port','0'],
+        {cwd:root,windowsHide:true,stdio:['ignore','pipe','inherit']});
+      const port=await dashboardFixturePort(old);
+      assert.notEqual(port,8240);
+      process.env.CRUCIBLE_DASHBOARD_PORT=String(port); // Also constrain the old activator's rollback start.
+      const serving=async()=>{
+        const record=readDashboardRecord(credentials),launch=launched.at(-1)!;
+        assert.ok(record);
+        assert.equal(record.port,port);
+        assert.equal(record.pid,launch.child.pid);
+        assert.equal(record.processIdentity,processIdentity(record.pid));
+        assert.ok(samePath(record.root,root));
+        if(launch.instance)assert.equal(record.instance,launch.instance);
+        const response=await fetch(`http://127.0.0.1:${port}/api/health`,{signal:AbortSignal.timeout(5000)});
+        assert.ok(response.ok);
+        const health=await response.json() as {state:string;pid:number;identity:string;instance:string};
+        assert.ok(samePath(health.state,active));
+        assert.equal(health.pid,record.pid);
+        assert.equal(health.identity,record.identity);
+        assert.equal(health.instance,record.instance);
+        return record;
+      };
+      let dashboard=await serving();
+      const run=()=>activate(root,next,{
+        git:options.git,defaultState:active,dashboardPort:port,running:options.running,print:options.print,
+        inspect:()=>[{kind:'dashboard',state:active,pid:dashboard.pid,identity:dashboard.processIdentity}],
+        npm:(args:string[],cwd:string)=>{
+          if(args[0]==='ci')symlinkSync(dependencies,join(cwd,'node_modules'),'junction');
+          else {
+            mkdirSync(join(root,'dist'));
+            writeFileSync(join(root,'dist','new'),'built');
+          }
+        },
+        smoke:options.smoke,
+      });
+      failStart=true;
+      await assert.rejects(run(),/dashboard failed.*could not verify ownership of its listener.*previous release was preserved/s);
+      assert.equal(must('rev-parse','HEAD'),previous);
+      assert.deepEqual(readdirSync(join(root,'dist')),['previous']);
+      const restored=await serving();
+      assert.notEqual(restored.instance,dashboard.instance);
+      dashboard=restored;
+
+      try {await run();}
+      catch(error) {
+        const log=readFileSync(join(active,'dashboard','dashboard.log'),'utf8');
+        t.diagnostic(log.split('\n').filter(line=>line.includes('"event":"start"')).join('\n'));
+        throw error;
+      }
+      assert.equal(must('rev-parse','HEAD'),next);
+      assert.deepEqual(readdirSync(join(root,'dist')),['new']);
+      assert.notEqual((await serving()).instance,dashboard.instance);
+      assert.ok(calls.includes(`Dashboard http://127.0.0.1:${port}/`));
+    } finally {
+      capture.mock.restore();
+      syncBuiltinESMExports();
+      for (const [name,value] of original) {
+        if(value===undefined)delete process.env[name];
+        else process.env[name]=value;
+      }
+      for (const {child} of launched) {
+        if(child.exitCode===null&&child.signalCode===null){child.ref();child.kill();}
+      }
+      await Promise.all(launched.map(({closed})=>closed));
+    }
+  });
+}
+
 test('rollback restarts the previous worker for its state after deleting the original intake repository',async t=>{
   const {root,next,options,processes,active,must,previous,calls}=releaseFixture(t);
   const oldRepo=join(active,'removed-repo');
@@ -881,16 +1043,18 @@ test('rollback restarts the previous worker for its state after deleting the ori
   const launched:string[][]=[];
   let release:(()=>void)|undefined;
   const activator=new URL('../scripts/activate.mjs?rollback-fixture',import.meta.url).href;
-  const startup=new URL('../experiments/temporal/worker-startup.mjs?rollback-fixture',import.meta.url).href;
+  const startup=new URL('../src/temporal/worker-startup.mjs?rollback-fixture',import.meta.url).href;
   const fixtures=new Map([
     ['@temporalio/client',`export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};`],
     ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
-    ['../../src/chat.ts',`export function assertRunnerNativeEnvironment(){}; export function inspectFactoryTerminal(){throw Error('worker has not claimed');}
+    ['../chat.ts',`export function assertRunnerNativeEnvironment(){}; export function inspectFactoryTerminal(){throw Error('worker has not claimed');}
       export async function launchFactoryProcess(...args){globalThis[Symbol.for('activation rollback fixture')](...args);return 'fixture';}`],
   ]);
   const hooks=registerHooks({resolve(specifier,context,nextResolve) {
-    if(context.parentURL?.endsWith('/src/activation-worker.ts')&&specifier.endsWith('/worker-startup.mjs'))
+    if(context.parentURL?.endsWith('/src/activation-worker.ts')&&specifier.endsWith('/worker-startup.mjs')) {
+      assert.equal(specifier,pathToFileURL(join(root,startupFile)).href);
       return nextResolve(startup,context);
+    }
     const stub=context.parentURL===startup&&fixtures.get(specifier);
     return nextResolve(stub?'data:text/javascript,'+encodeURIComponent(stub):specifier,context);
   }});
@@ -921,6 +1085,68 @@ test('a deliberate activation stop must be recorded before signalling a main-era
   const {activate}=await script();
   await assert.rejects(activate(root,next,{...options,inspect:()=>[processes[0]]}),/record.*worker stop/i);
   assert.ok(!calls.includes('stop 20'));
+});
+
+function mockProcessInventory(t: TestContext, reply: (command: string, timeout?: number) => {
+  status: number | null; stdout: string; error?: NodeJS.ErrnoException;
+}) {
+  const run = childProcess.spawnSync;
+  const query = t.mock.method(childProcess, 'spawnSync', (file: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => {
+    const command = args?.at(-1);
+    if (command?.includes('Get-CimInstance Win32_Process')) return reply(command, options.timeout);
+    return run(file, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { query.mock.restore(); syncBuiltinESMExports(); });
+}
+
+const inventoryTimeout = () => ({status: null, stdout: 'partial JSON',
+  error: Object.assign(Error('PowerShell query exceeded its deadline'), {code: 'ETIMEDOUT'})});
+
+test('Windows process inventory retries a slow query with a larger bound', t => {
+  const row = {pid: 42, created: '123', commandLine: 'node dashboard.js'};
+  const calls: {command: string; timeout?: number}[] = [];
+  mockProcessInventory(t, (command, timeout) => {
+    calls.push({command, timeout});
+    return calls.length === 1 ? inventoryTimeout() : result(JSON.stringify(row));
+  });
+  assert.deepEqual(inspectWindowsProcesses(row.pid), [row]);
+  assert.deepEqual(calls.map(call => call.timeout), [45_000, 45_000]);
+  assert.equal(calls[0]!.command, calls[1]!.command);
+  assert.match(calls[0]!.command, /-Filter 'ProcessId = 42'/);
+});
+
+test('Windows installation inventory queries Node while checkout inventory includes other executables', t => {
+  const commands: string[] = [];
+  mockProcessInventory(t, command => { commands.push(command); return result(); });
+  assert.deepEqual(inspectWindowsProcesses(), []);
+  assert.deepEqual(inspectWindowsProcesses(undefined, true), []);
+  assert.match(commands[0]!, /Get-CimInstance Win32_Process -Filter "Name = 'node\.exe'"/);
+  assert.match(commands[0]!, /-Property ProcessId,CreationDate,CommandLine\b/);
+  assert.doesNotMatch(commands[1]!, /-Filter.*Name/);
+  assert.match(commands[1]!, /-Property ProcessId,CreationDate,CommandLine,ExecutablePath\b/);
+});
+
+test('Windows process inventory reports a query access failure without retrying', t => {
+  let attempts = 0;
+  mockProcessInventory(t, () => { attempts++; return {status: 1, stdout: ''}; });
+  assert.throws(() => inspectWindowsProcesses(), /Verify access before changing the checkout/);
+  assert.equal(attempts, 1);
+});
+
+test('activation reports a repeated inventory timeout with a dashboard listener and refuses to change the checkout', async t => {
+  const {activate, inspectInstallation} = await script();
+  const {root, previous, next, options, active, must, calls} = releaseFixture(t);
+  let attempts = 0;
+  mockProcessInventory(t, () => { attempts++; return inventoryTimeout(); });
+
+  await assert.rejects(activate(root, next, {...options, force: true, inspect: () => inspectInstallation(root, active),
+    dashboardListeners: () => [{port: 8240, pid: 42, address: '127.0.0.1'}],
+  }), /Dashboard port 8240 is held by PID 42.*timed out after 45 s on both attempts/);
+  assert.equal(attempts, 2);
+  assert.equal(must('rev-parse', 'HEAD'), previous);
+  assert.equal(existsSync(join(root, '.factory')), false);
+  assert.deepEqual(calls, []);
 });
 
 test('the real Windows process inventory finds this install\'s running dashboard by its verified identity',async t=>{

@@ -8,6 +8,8 @@ import type {Release} from './release.ts';
 import type {ReleaseChannel} from './release-version.ts';
 import type {WhatsNew} from './changelog.ts';
 import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
+import type {MachineLease} from './machine-leases.ts';
+import type {SuperagentAction,SuperagentSnapshot} from './superagent-queue.ts';
 
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean}
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
@@ -17,6 +19,8 @@ export interface TimedEvent {
   codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
   /** The Verifier's verdict, on a verdict event. */
   verdict?:Verdict;
+  /** A completed Verifying invocation's own pass, before the workflow reports the round verdict. */
+  reviewPassed?:true;
   check?:{phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
@@ -56,7 +60,8 @@ export interface OutcomeFacts {
   /** The workflow's owner request. Null means the workflow reports no open hold. */
   needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string}|null;
   /** Ready to start but held by the machine's parallelism limit. */
-  queued?:'machine limit';
+  queued?:'machine limit'|'machine pressure';
+  machinePausedAt?:string;
   /** Live contributors of a ticket with a team, besides its lead. */
   team?:{name:string;tail?:Tail}[];
   /** What the Orchestrator settled on this ticket without the owner, newest last. */
@@ -81,9 +86,11 @@ export interface OutcomeFacts {
 export interface OwnerAsk {question:string; why?:string; review?:{verdict:string;objection?:string};
   ruleCard?:OwnerRuleCard;
   failedAnswer?:{id:string;reason:string};
-  suggestions:{id:string;label:string;consequence:string;recommended?:true;why?:string;amendment:string;revoke?:string}[]}
+  suggestions:{id:string;label:string;consequence:string;recommended?:true;why?:string;amendment:string;revoke?:string;
+    decision?:{kind:'rule'|'split'|'narrow'}}[]}
 /** A decision record of a ticket: what was decided, by whom, its impact, the reviewer's answer, and whether it still applies. */
 export interface Decided {id:string; kind:'rule'|'split'|'narrow'; title:string; text:string; at:string; by:'orchestrator'|'owner'; status:'active'|'revoked';
+  superagent?:string;
   revokedAt?:string; settles?:string; impact?:{nowRejected:string[];nowAccepted:string[];acceptanceLinesTouched:string[];invariantsTouched:string[];verifierScope:string};
   review?:{verdict:string;objection?:string;citations?:string[];overrules?:{finding:string;why:string}[];settles?:string}; remainder?:{outcome:string;url?:string;local?:true}}
 export interface Approval {invocation:string; thread:string; requestId:string|number; method:string; role:string;
@@ -152,6 +159,7 @@ export type OutcomeState = 'running'|'waiting'|'queued'|'held'|'blocked'|'delive
 export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks'; at?:string; end?:string; summary:string;
   evidence?:string; rule?:string; findings?:string[]; verdict?:Verdict; work?:{name:string;at?:string;end?:string}; anchor?:string; contribution?:string}
 export interface OutcomeView {
+  superagentAnswer?:SuperagentAction;
   /** Its checks passed: from here it waits for its siblings, the final review and the merge. */
   checked?:true;
   key:string; title:string; ticket?:TicketLink; state:OutcomeState; step:string; since?:string; rounds:number;
@@ -214,6 +222,7 @@ export interface OutcomeView {
 export type GoalState = 'planning'|'question'|'running'|'waiting'|'blocked'|'delivered'|'finished'|'stopped'|'unknown';
 export type GoalResult = 'delivered'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
 export interface GoalView {
+  superagentAnswer?:SuperagentAction;
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
   release?:string;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
@@ -290,7 +299,9 @@ export interface Need {
 export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unknown'; source?:string; longPathWarning?:string; watcherWarning?:string;
   workerRecovery?:string; lastWorkerExit?:string; workerLogWarning?:string}
 export interface DashboardView {
+  superagent?:SuperagentSnapshot;
   at:string; state:string; build:string; temporalUi:string; banners:string[];
+  machineLeases?:{held:DashboardLease[];waiting:DashboardLease[];expired?:ExpiredDashboardLease[]};
   release?:Release|null;
   versionLabel?:string;
   releaseChannel?:ReleaseChannel;
@@ -301,6 +312,8 @@ export interface DashboardView {
     /** The scheduler's latest line for the project ("Parallelism auto: 3 agents, 1 check running · 2 queued (CPU 88%)"). */
     parallelism?:string;archived?:true}[];
 }
+type DashboardLease = Pick<MachineLease,'kind'|'exclusive'|'pid'|'requestedAt'|'acquiredAt'|'work'|'waitReason'>;
+type ExpiredDashboardLease = DashboardLease & {expiredAt:string;expiryReason:string};
 
 /** A question this fresh is a live conversation that needs the owner; older ones are drafts until they expire. */
 const QUESTION_WINDOW = 2*3600_000;
@@ -488,11 +501,34 @@ function checkExecutions(events:TimedEvent[]):CheckRunView[] {
   });
 }
 
+function verifierStep(events:TimedEvent[]):StepView {
+  const starts = events.filter(event=>event.stage==='Verifying');
+  // The extra first-pass review can retry in a new directory without adding another reviewer.
+  const verifiers = [...new Map(starts.map(event=>[event.directory.replace(/(-pass-\d+)-retry$/,'$1'),event])).values()];
+  const at = starts.map(event=>event.at).filter(valid).sort()[0];
+  const verdicts = new Map(events.filter(event=>['Verified','Rejected','Unavailable'].includes(event.stage)).map(event=>[event.directory,event]));
+  const reported = [...verdicts.values()];
+  const own = reported.filter(event=>!/^developer/.test(leaf(event.directory)));
+  const results = own.length ? own : verifiers.length ? [] : reported;
+  const verdict = results.findLast(event=>event.stage==='Rejected') ?? results.at(-1);
+  if (verifiers.some(event=>!event.end&&!verdicts.has(event.directory)) || verifiers.length&&!verdict) {
+    const passed = verifiers.filter(event=>{
+      const result = verdicts.get(event.directory);
+      return result ? result.stage==='Verified' : event.reviewPassed;
+    }).length;
+    return {name:'Verifier',state:'current',at,...(verifiers.length>1?{note:`${passed} of ${verifiers.length} passed`}:{})};
+  }
+  if (!verdict) return {name:'Verifier',state:'todo'};
+  const end = latest(...results.map(event=>event.at),...verifiers.map(event=>event.end));
+  return {name:'Verifier',state:verdict.stage==='Verified'?'done':'failed',at:at??verdict.at,end,
+    note:verdict.stage==='Rejected'?'rejected':verdict.stage==='Unavailable'?'no valid verdict':'passed',
+    ...(verdict.verdict?{verdict:verdict.verdict}:{})};
+}
+
 /** The four delivery steps of one outcome's current round. */
 function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefined):[StepView,StepView,StepView,StepView] {
   const find = (...stages:string[]) => round.filter(event=>stages.includes(event.stage));
   const developer:StepView = {name:'Developer',state:'todo'};
-  const verifier:StepView = {name:'Verifier',state:'todo'};
   const checks:StepView = {name:'Checks',state:'todo'};
   const merged:StepView = {name:'Merged',state:'todo'};
   const working = find('Working')[0], submitted = find('Submitted').at(-1);
@@ -501,34 +537,36 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
   // The run ended but left no submission the dashboard can read.
   const ended = find('Ended').at(-1);
   if (ended && !submitted) Object.assign(developer,{state:'failed',end:ended.at,note:'result unavailable'});
-  const verdicts = find('Verified','Rejected','Unavailable'), own = verdicts.filter(event=>!/^developer/.test(leaf(event.directory)));
-  const verifying = find('Verifying')[0], verdict = (own.length ? own : verifying ? [] : verdicts).at(-1);
-  if (verifying) Object.assign(verifier,{state:'current',at:verifying.at});
-  if (verdict) Object.assign(verifier,{state:verdict.stage==='Verified'?'done':'failed',at:verifier.at??verdict.at,end:verdict.at,
-    note:verdict.stage==='Rejected'?'rejected':verdict.stage==='Unavailable'?'no valid verdict':'passed',...(verdict.verdict?{verdict:verdict.verdict}:{})});
-  const integrating = find('Integrating')[0], delivered = find('Delivered','Completed','Contributed')[0];
+  // A new submission within the same round can trigger a fresh review and checks against a new base.
+  const submittedEvents = round.slice(submitted ? round.lastIndexOf(submitted)+1 : 0);
+  const verifier = verifierStep(submittedEvents);
+  const integrating = submittedEvents.find(event=>event.stage==='Integrating'), delivered = find('Delivered','Completed','Contributed')[0];
   const checkEvents = round.filter(event=>event.check);
   if (checkEvents.length) {
-    const last = checkEvents.at(-1)!, check = last.check!;
-    const failed = last.stage==='CheckFailed';
-    // Reused integration receipts have no later integration event. Delivery confirms the passing checks sufficed.
-    const allPassed = last.stage==='CheckPassed' && (finished==='delivered'||!!delivered||
-      check.position===check.total&&(!check.tier||check.phase==='integration'));
+    // A retry replaces the same required check's current state even when it runs in another directory.
+    const currentChecks = submittedEvents.filter(event=>event.check&&(event.stage==='Checking'||checkResult[event.stage]));
+    const states = [...new Map(currentChecks.map(event=>[`${event.check!.phase}:${event.check!.position}`,event])).values()];
+    const active = states.findLast(event=>event.stage==='Checking'||event.stage==='Waiting');
+    const failed = !active && states.findLast(event=>event.stage==='CheckFailed');
+    const last = active || failed || currentChecks.at(-1);
     const checkRuns = checkExecutions(checkEvents);
-    Object.assign(checks,{state:failed?'failed':allPassed?'done':'current',at:checkEvents[0]!.at,
-      end:failed||allPassed?last.at:undefined,checkRuns,
-      note:failed?checkLabel(check)+' failed':allPassed?plural(checkRuns.filter(run=>run.result==='passed').length,'check')+' passed':
-        last.stage==='Checking'?checkLabel(check)+(check.startedAt?' running':' queued'):last.stage==='Waiting'?'waiting on a prerequisite':
-        checkLabel(check)+(last.stage==='CheckSuperseded'?' superseded':' passed')});
-  }
-  if (integrating) {
-    Object.assign(merged,{state:'current',at:integrating.at});
-    const lastCheck = checkEvents.at(-1);
-    if (checks.state==='current' && lastCheck?.stage==='CheckPassed' && lastCheck.check?.position===lastCheck.check?.total &&
-        !checkEvents.some(event=>event.check?.phase==='integration'&&event.stage!=='CheckPassed')) {
-      Object.assign(checks,{state:'done',end:lastCheck.at});
+    checks.checkRuns = checkRuns;
+    if (last) {
+      const check = last.check!;
+      const lastPositionPassed = states.every(event=>event.stage==='CheckPassed') &&
+        states.some(event=>event.check!.phase===check.phase&&event.check!.position===event.check!.total);
+      const reused = integrating && !currentChecks.some(event=>event.check!.phase==='integration'&&event.stage!=='CheckPassed');
+      // Delivery and integration can reuse candidate receipts without emitting a new CheckPassed event.
+      const allPassed = last.stage==='CheckPassed' && (finished==='delivered'||!!delivered||
+        lastPositionPassed&&(!check.tier||check.phase==='integration'||reused));
+      Object.assign(checks,{state:failed?'failed':allPassed?'done':'current',at:currentChecks[0]!.at,
+        end:failed||allPassed?last.at:undefined,
+        note:failed?checkLabel(check)+' failed':allPassed?plural(checkRuns.filter(run=>run.result==='passed').length,'check')+' passed':
+          last.stage==='Checking'?checkLabel(check)+(check.startedAt?' running':' queued'):last.stage==='Waiting'?'waiting on a prerequisite':
+          checkLabel(check)+(last.stage==='CheckSuperseded'?' superseded':' passed')});
     }
   }
+  if (integrating) Object.assign(merged,{state:'current',at:integrating.at});
   if (delivered) {
     Object.assign(merged,{state:'done',at:merged.at??delivered.at,end:delivered.at});
     for (const step of [developer,verifier,checks]) {
@@ -536,7 +574,10 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
     }
     if (!checkEvents.length) checks.note='no check runs recorded';
   }
-  if (finished==='blocked') for (const step of [developer,verifier,checks,merged]) if (step.state==='current') step.state='failed';
+  if (finished==='blocked') {
+    if (verifier.state==='current') verifier.note='no valid verdict';
+    for (const step of [developer,verifier,checks,merged]) if (step.state==='current') step.state='failed';
+  }
   return [developer,verifier,checks,merged];
 }
 
@@ -615,7 +656,7 @@ function reviewRounds(steps:StepView[]):ReviewRound[] {
   let work:StepView|undefined;
   for (const step of steps) {
     if (step.name==='Developer' || /^Repair \d+$/.test(step.name)) {work = step;continue;}
-    const judged = (step.name==='Verifier'&&(step.verdict||step.note&&step.note!=='no valid verdict')||step.contribution&&step.verdict)
+    const judged = (step.name==='Verifier'&&(step.verdict||step.note==='passed'||step.note?.startsWith('rejected'))||step.contribution&&step.verdict)
       && (step.state==='done'||step.state==='failed') || step.name==='Checks' && step.state==='failed';
     if (!judged) continue;
     const pass = step.state==='done';
@@ -787,7 +828,10 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   }
   if (!facts.events.length && !facts.started) {
     const waits = facts.dependencies.filter(key=>!settled.has(key));
-    return {...base,state:'queued',step:waits.length?'Waiting for '+waits.map(key=>titles.get(key)??key).join(', '):facts.queued?'Queued: machine limit':'Waiting to start',pipeline};
+    const steppedDown=facts.queued==='machine pressure';
+    const step=waits.length?'Waiting for '+waits.map(key=>titles.get(key)??key).join(', '):
+      steppedDown?'Paused by the scheduler under sustained machine pressure':facts.queued?'Queued: machine limit':'Waiting to start';
+    return {...base,state:'queued',step,...(steppedDown?{since:facts.machinePausedAt}:{}),pipeline};
   }
   const now = currentStep(last,attempts(all)-1,goal.target);
   if (needs) {
@@ -871,7 +915,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     Object.assign(outcome,{waitsFor:names,step:'Not started: waits for '+names.join(' and '),
       reason:names.join(' and ')+(roots.length>1?' were':' was')+' stopped'+(cause?' ('+cause+')':'')+', so this ticket never started. Nothing is wrong with it.',
       headline:'Not started: waits for '+names.join(' and ')+', which '+(roots.length>1?'are':'is')+' blocked. Nothing is wrong with this ticket.',
-      next:'It starts when '+names.join(' and ')+' is run again.'});
+      next:`After ${names.join(' and ')} ${names.length===1?'is':'are'} delivered, use Start work to ask the Orchestrator to deliver ${label(outcome.key)}.`});
   }
   const usage = sumCodebaseMemoryUsage(outcomes.flatMap(outcome=>outcome.codebaseMemoryUsage?[outcome.codebaseMemoryUsage]:[]));
   const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
@@ -1093,21 +1137,26 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     // The Orchestrator already looked: one question, and its answers as buttons; the chosen one is applied as the amendment.
     // Each button names the question and its answer; the line under it is the exact amendment it applies.
     const failure=owed.ask.failedAnswer;
+    const failedRuling=failure&&owed.ask.suggestions.some(item=>item.id===failure.id&&item.decision?.kind==='rule');
     const answers = owed.ask.suggestions.map(item=>{
       const retry=item.id===failure?.id;
       const primary=failure?retry:item.recommended;
-      return {label:retry?'Retry split':item.label,action:'amend' as const,outcome:owed.key,hold:owed.hold,answer:item.id,
+      const label=retry?(failedRuling?'Retry ruling':'Retry split'):item.label;
+      const why=retry?(failedRuling?'Tries to record the ruling again.':'Tries to file the remainder ticket again.')
+        :item.consequence+(primary&&item.why?' '+item.why:'');
+      return {label,action:'amend' as const,outcome:owed.key,hold:owed.hold,answer:item.id,
         text:item.revoke?`Revokes decision ${item.revoke}.`:item.amendment,
-        why:retry?'Tries to file the remainder ticket again.':item.consequence+(primary&&item.why?' '+item.why:''),
+        why,
         ...(primary?{primary:true as const}:{})};
     });
     const recheck=owed.needsOwner==='recheck'&&{label:'Re-check',action:'recheck' as const,outcome:owed.key,hold:owed.hold,why:'Runs its checks again on the same candidate; nothing is rebuilt.'};
     const kind=owed.needsOwner==='recheck'?'re-check':owed.needsOwner==='replan'?'re-planning':'owner-decision';
     const autoApply={outcome:owed.key,...hold,...(owed.autoApply?{autoApply:owed.autoApply}:{})};
+    const checkReason=recheck&&owed.reason?{recheckReason:owed.reason}:{};
     if(failure){
-      const reason=plain(failure.reason);
-      const summary=`The split could not be filed: ${reason}${/[.!?]$/.test(reason)?'':'.'} Nothing was changed.`;
-      return {kind,ticket:label(owed),...autoApply,summary,
+      const reason=plain(failure.reason),detail=/[.!?]$/.test(reason)?reason:reason+'.';
+      const summary=failedRuling?`The ruling could not be recorded. ${detail}`:`The split could not be filed: ${detail} Nothing was changed.`;
+      return {kind,ticket:label(owed),...autoApply,...checkReason,summary,
         suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${summary}`)])};
     }
     if(owed.ask.ruleCard){
@@ -1123,20 +1172,19 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
       const unfinished=goal.outcomes.filter(item=>item.phase!=='delivered');
       const blocked=dependents.length?`${dependents.join(' and ')} ${dependents.length===1?'waits':'wait'} for this decision.`
         :unfinished.length===1?'The last ticket in this run waits for your decision.':'Work on this ticket waits for your decision.';
-      return {kind,ticket:label(owed),...autoApply,
+      return {kind,ticket:label(owed),...autoApply,...checkReason,
         summary:ruleCard.summary.join('\n'),ruleCard:{...ruleCard,blocked},
-        ...(recheck&&owed.reason?{recheckReason:owed.reason}:{}),
         suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${ruleCard.summary.join(' ')}`)])};
     }
     const objection = owed.ask.review && owed.ask.review.verdict!=='no-conflict' ? ` The reviewer: ${owed.ask.review.objection ?? owed.ask.review.verdict}.` : '';
-    return {kind,ticket:label(owed),...autoApply,
+    return {kind,ticket:label(owed),...autoApply,...checkReason,
       summary:(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
       ...(holdFindings?{findings:holdFindings}:{}),
       suggestions:ordered([...answers,recheck,
         ask(`${named(owed)}: ${plain(owed.ask.question)} ${plain(owed.reason)}`)])};
   }
   if (owed?.needsOwner==='recheck') return {kind:'re-check',...hold,ticket:label(owed),outcome:owed.key,
-    summary:(label(owed)??owed.title)+' stopped: '+sentence(owed.reason).replace(/^Its /,'its ').replace(/\s*Re-check\?$/,''),
+    summary:(label(owed)??owed.title)+' stopped: '+clip(plain(owed.reason),650).replace(/^Its /,'its ').replace(/\s*Re-check\?$/,''),
     suggestions:ordered([{label:'Re-check',action:'recheck',outcome:owed.key,hold:owed.hold,primary:true,why:'Runs its checks again on the same candidate; nothing is rebuilt.'},
       ask(`${named(owed)} stopped: ${plain(owed.reason)} Look into it before I re-check.`)])};
   if (owed?.needsOwner==='decision') {
@@ -1177,6 +1225,9 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const stopped = blocked;
     const retry = !!stopped && goal.actions.includes('retry'), dismiss = goal.actions.includes('dismiss');
     const repeated = stopped?.repeated, rounds = stopped?.rounds ?? 0;
+    const retryLabel=label(stopped)??'the ticket';
+    const dependants=stopped&&goal.outcomes.some(item=>item.state==='held'&&item.dependsOn?.includes(stopped.key));
+    const next=dependants?` After ${retryLabel} is delivered, use Start work to request the dependent tickets by their tracker links.`:'';
     const summary = stopped ? sentence(selected?.headline ?? goal.headline ?? stopped.headline ?? selected?.reason ?? goal.reason ?? goal.step,220)
       : goal.headline ?? goal.reason ?? goal.step;
     const story = stopped ? `${named(stopped)} is blocked: ${sentence(stopped.reason ?? goal.reason,300)}` : `${goal.title}: ${summary}`;
@@ -1186,8 +1237,8 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
       ? [{label:'Re-plan',action:'compose' as const,primary:true as const,why:`The same rule failed ${repeated.times} times; amend or split the ticket instead of another run.`,
           text:`${story} The Verifier rejected it ${repeated.times} times for ${repeated.rule}. Re-plan it: add a design step, or narrow or split the ticket.`},
         ask(story),retry&&{label:'Run again unchanged',action:'retry' as const,rare:true as const,outcome:stopped?.key,
-          why:`Runs ${label(stopped) ?? 'the ticket'} again unchanged; unlikely to help, the same rule failed ${repeated.times} times in a row.`},dismissal]
-      : [retry?{label:'Run again',action:'retry' as const,primary:true as const,outcome:stopped?.key,why:`Runs ${label(stopped) ?? 'the ticket'} again; nothing else runs with it.`}:undefined,
+          why:`Runs ${retryLabel} again unchanged. The same rule failed ${repeated.times} times in a row.${next}`},dismissal]
+      : [retry?{label:'Run again',action:'retry' as const,primary:true as const,outcome:stopped?.key,why:`Starts a new request for ${retryLabel}.${next}`}:undefined,
         retry?ask(story):{...ask(story),primary:true as const},dismissal];
     return {kind:rounds||repeated?'blocked-after-repairs':'blocked',...(stopped?{ticket:label(stopped),outcome:stopped.key}:{}),
       ...(repeated?{findings:findingsOf(stopped)}:{}),summary,suggestions:ordered(suggestions)};
@@ -1204,7 +1255,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
 
 /** The page: what runs now, what needs the owner, and finished work newest first. */
 export function dashboardView(all:GoalView[], context:{at:string;state:string;build:string;release?:Release|null;versionLabel?:string;temporalUi:string;health:Health;
-  projects:DashboardView['projects'];whatsNew?:DashboardView['whatsNew']}):DashboardView {
+  projects:DashboardView['projects'];whatsNew?:DashboardView['whatsNew'];machineLeases?:DashboardView['machineLeases'];machineLeasesUnavailable?:boolean}):DashboardView {
   const goals = all.filter(goal=>!goal.hidden);
   const banners:string[] = [];
   const activity = all.some(goal=>goal.active);
@@ -1219,6 +1270,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
     banners.push('No Factory worker is running for this state. '+advice+explanation);
   }
   if (context.health.workerLogWarning) banners.push(context.health.workerLogWarning);
+  if (context.machineLeasesUnavailable) banners.push('Machine leases unavailable. Run crucible doctor on the Factory machine.');
   const newest = (a:GoalView,b:GoalView) => (Date.parse(b.endedAt??b.since??b.startedAt??'')||0)-(Date.parse(a.endedAt??a.since??a.startedAt??'')||0);
   // Runs of the same ticket(s) in a project: each knows its run number and the run it repeats.
   const byStart = [...goals].sort((a,b)=>(Date.parse(a.startedAt??'')||0)-(Date.parse(b.startedAt??'')||0));
@@ -1254,7 +1306,12 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   const drafts = goals.filter(goal=>goal.draft).sort(newest);
   const history = goals.filter(goal=>!goal.active&&!goal.needsYou&&!goal.draft).sort(newest);
   const recent = history.slice(0,5);
+  const lease=({kind,exclusive,pid,requestedAt,acquiredAt,work,waitReason}:DashboardLease):DashboardLease=>
+    ({kind,exclusive,pid,requestedAt,...(acquiredAt?{acquiredAt}:{}),...(work?{work}:{}),...(waitReason?{waitReason}:{})});
+  const machineLeases=context.machineLeases&&{held:context.machineLeases.held.map(lease),waiting:context.machineLeases.waiting.map(lease),
+    expired:context.machineLeases.expired?.map(row=>({...lease(row),expiredAt:row.expiredAt,expiryReason:row.expiryReason}))};
   return {at:context.at,state:context.state,build:context.build,temporalUi:context.temporalUi,banners,
+    ...(machineLeases?{machineLeases}:{}),
     ...(context.release!==undefined?{release:context.release}:{}),...(context.versionLabel?{versionLabel:context.versionLabel}:{}),
     ...(context.whatsNew?{whatsNew:context.whatsNew}:{}),running,needsYou,drafts,recent,projects:context.projects,history};
 }

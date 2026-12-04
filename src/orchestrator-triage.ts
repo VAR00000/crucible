@@ -17,6 +17,7 @@ export interface TriageContext {
   stop:TriageStop; reason:string; brief:{outcome:string;acceptance:string[]};
   /** The ticket's findings ledger as both roles read it. */
   ledger:string; verdicts:string[]; checkTail?:string;
+  checkSetup?:true;
   /** The project's architecture document, ADRs and house rules, bounded. */
   architecture?:string;
   recurringClass?:string; autonomy:Autonomy;
@@ -98,6 +99,7 @@ export function triagePrompt(context:TriageContext):string {
       :'  new ticket; only when the remainder is separable (say why). Every current acceptance line stays in one of the two.',
     '- "ask-owner" {question, suggestions:[{label, consequence, recommended, why, amendment}]}: exactly one question, 2 to 4 concrete answers,',
     '  one recommended with why; amendment is the exact text applied when the owner picks it.',
+    ...(context.checkSetup?['Use "ask-owner" for missing check prerequisites. Name the failed check and suggest restoring its tool or adding an install step to the project check. Ask the owner to correct the setup before Re-check. Preserve the required checks and acceptance.']:[]),
     'Prefer "rule" when the class exists because an input format, state model or boundary was never decided.',
     ...(context.bounded?[
       'For a rule also return scope:{forms:[],test:{domain,predicate},outOfScope,risk,residualRisk}, changesPublicBehavior (boolean), problemSummary and proposalSummary.',
@@ -294,6 +296,7 @@ export function askAbout(decision:Ruling|Split, context:TriageContext, problem:s
  */
 export function settleTriage(decision:TriageDecision, context:TriageContext):TriageDecision {
   if (decision.kind==='invalid' || decision.kind==='ask-owner') return decision;
+  if(context.checkSetup)return {kind:'invalid',finding:'Ask the owner to restore the prerequisite or correct the project check before rechecking.'};
   if (decision.kind==='recheck') return context.stop==='recheck' ? decision : {kind:'invalid',finding:'A re-check settles only a check failure'};
   if(decision.kind==='rule'&&context.bounded){
     if(unbounded(decision))return {kind:'invalid',finding:'unbounded'};

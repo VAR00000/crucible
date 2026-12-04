@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {asyncLocalStorage,type Context} from '@temporalio/activity';
-import {captureGoalManifest,prepareAggregateGoalReview,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../experiments/temporal/goal-preparation.ts';
+import {captureGoalManifest,prepareAggregateGoalReview,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../src/temporal/goal-preparation.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {finalReviewReport} from '../src/final-review.ts';
 import {GitDelivery} from '../src/git.ts';
@@ -110,7 +110,7 @@ class IssueFixture {
     }
   });
   await t.test('a retained intake command uses the same reader and preserves its issue receipt',async()=>{
-    const activities=await import(new URL('../experiments/temporal/activities.mjs',import.meta.url).href);
+    const activities=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
     const issue={url:sources[0]!.url,message:0},directory=join(root,'intake-source');
     let heartbeats=0;
     const context={info:{workflowType:'intakeTurnWorkflow'},cancellationSignal:new AbortController().signal,heartbeat:()=>{heartbeats++;}} as Context;

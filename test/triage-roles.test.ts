@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { modelFamily, parseBackendLayer, resolveBackendConfiguration, triageBindings } from '../src/backend-config.ts';
 import { GitDelivery } from '../src/git.ts';
 // @ts-expect-error The activities are plain JavaScript.
-import { observedRulingModel, prepareOrchestratorTriage } from '../experiments/temporal/triage-activities.mjs';
+import { observedRulingModel, prepareOrchestratorTriage } from '../src/temporal/triage-activities.mjs';
 
 const global = parseBackendLayer({ version: 1, default: { cli: 'codex', model: 'gpt-6.2-sol', reasoning: 'medium' },
   roles: { orchestrator: { model: 'gpt-6.2-astra' }, verifier: { model: 'gpt-6.2-astra' } } }, 'global');

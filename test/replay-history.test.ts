@@ -92,5 +92,5 @@ test('the legacy goal history fixture replays through delivery and a final revie
   activity('readAggregateGoalReview',aggregate);
   append('WorkflowExecutionCompleted',{workflowTaskCompletedEventId:task(),result:payloads({
     outcomes:keys.map(key=>({key,workflowId:`${workflowId}/outcome/${key}`,evidenceDirectory:key,status:'Delivered'})),aggregate})});
-  await Worker.runReplayHistory({workflowsPath:fileURLToPath(new URL('../experiments/temporal/workflows.ts',import.meta.url))},{events},workflowId);
+  await Worker.runReplayHistory({workflowsPath:fileURLToPath(new URL('../src/temporal/workflows.ts',import.meta.url))},{events},workflowId);
 });

@@ -23,11 +23,20 @@ import {FactoryStore} from '../src/store.ts';
 import {readReleaseHistory} from '../src/release.ts';
 import {dailyReleaseNotice} from '../src/public-releases.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
+import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {workerLogger} from '../src/worker-log.ts';
 import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
-import {watchAcl, watchHookState} from './watch-fixtures.ts';
+import {requireHookFixtureRoot, watchAcl, watchHookState} from './watch-fixtures.ts';
 
 const installedVersion = '4.5.6';
+const superagentSkill = 'crucible-superagent';
+function seedBundledSkill(root: string) {
+  const directory = join(root, 'skills', 'superagent', superagentSkill);
+  mkdirSync(directory, {recursive: true});
+  writeFileSync(join(directory, 'SKILL.md'), '# Fixture superagent skill\n');
+}
+
 interface TaskAction {executable: string; arguments: string; directory: string}
 interface ScheduledTask {name: string; action: TaskAction; boot: boolean; interval: string}
 const fixtureModels = {
@@ -67,14 +76,16 @@ function runPowerShell(command: string, args: string[], env: NodeJS.ProcessEnv) 
   return {ok: result.status === 0, text: result.stdout.trim() || result.stderr.trim()};
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, {setupSuperagent = false, version = installedVersion} = {}) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'crucible-installer-')));
+  const stateBase = setupSuperagent ? realpathSync.native(mkdtempSync(join(requireHookFixtureRoot(), 'crucible-setup-state-'))) : base;
   const cleanup: (() => unknown | Promise<unknown>)[] = [];
   t.after(async () => {
     for (const close of cleanup.reverse()) await close();
     rmSync(base, {recursive: true, force: true});
+    if (stateBase !== base) rmSync(stateBase, {recursive: true, force: true});
   });
-  const root = join(base, 'checkout'), state = join(base, 'state'), config = join(base, 'config.json');
+  const root = join(base, 'checkout'), state = join(stateBase, 'state'), config = join(base, 'config.json');
   const prefix = join(base, 'bin'), calls: string[] = [], output: string[] = [], questions: string[] = [];
   const missing = new Set<string>();
   const tasks = new Map<string, ScheduledTask>();
@@ -120,8 +131,9 @@ function fixture(t: TestContext) {
       (changed || owned) && matches(request.action) ? 'correct' : 'mismatch';
     return {ok: true, text: JSON.stringify({name, status, task, changed})};
   };
-  const env = {LOCALAPPDATA: base, CRUCIBLE_INSTALL_ROOT: root, CRUCIBLE_INSTALL_STATE: state,
-    CRUCIBLE_INSTALL_CONFIG: config, CRUCIBLE_INSTALL_PREFIX: prefix};
+  const env = {LOCALAPPDATA: base, USERPROFILE: base, COPILOT_HOME: join(base, 'copilot'),
+    CRUCIBLE_INSTALL_ROOT: root, CRUCIBLE_INSTALL_STATE: state, CRUCIBLE_INSTALL_CONFIG: config,
+    CRUCIBLE_INSTALL_PREFIX: prefix, CLAUDE_CONFIG_DIR: join(base, 'claude'), CRUCIBLE_MACHINE_LEASES:'0'};
   let listening = false, temporalListening = false, fetched = false;
   const system: Partial<InstallerSystem> = {
     platform: 'win32', windowsBuild: 26100, nodeVersion: '26.0.0', env,
@@ -137,12 +149,12 @@ function fixture(t: TestContext) {
       if (command === 'reg.exe') return {ok: true, text: 'LongPathsEnabled REG_DWORD 0x1'};
       if (args.includes('core.longpaths')) return {ok: true, text: 'global true'};
       if (args[0] === 'clone') {
-        mkdirSync(root);
-        writeFileSync(join(root, 'package.json'), JSON.stringify({name:'crucible',version:installedVersion}));
+        seedBundledSkill(root);
+        writeFileSync(join(root, 'package.json'), JSON.stringify({name:'crucible',version}));
       }
       if (args[0] === 'branch') return {ok: true, text: 'main'};
       if (args[0] === 'fetch') fetched = true;
-      if (args[0] === 'ls-remote') return {ok: true, text: (args.at(-2)==='refs/tags/v'+installedVersion&&!fetched?'a':'b').repeat(40)+'\t'+args.at(-2)};
+      if (args[0] === 'ls-remote') return {ok: true, text: (args.at(-2)==='refs/tags/v'+version&&!fetched?'a':'b').repeat(40)+'\t'+args.at(-2)};
       if (args[0] === 'rev-parse') return {ok: true, text: (fetched && args.includes('FETCH_HEAD^{commit}') ? 'b' : 'a').repeat(40)};
       if (args.includes('--no-recreate')) temporalListening = true;
       if (args[0] === 'ci' || (args[0] === 'run' && args[1] === 'build')) assert.equal(cwd, root);
@@ -166,9 +178,14 @@ function fixture(t: TestContext) {
     activate: async (_profile, _commit, _states, beforeStop) => { await beforeStop(); calls.push('activate'); },
   };
   const answerFile = join(base, 'answers.yaml');
-  writeFileSync(answerFile, 'Q4: {cli: codex, model: gpt-6-luna, reasoning: low}\nQ6: false\nQ8: 2\n');
+  const defaultsFile = join(base, 'setup-defaults.yaml');
+  writeFileSync(defaultsFile, 'Q14: false\n');
+  writeFileSync(answerFile, 'Q4: {cli: codex, model: gpt-6-luna, reasoning: low}\nQ6: false\nQ8: 2\n' +
+    (setupSuperagent ? '' : 'Q14: false\n'));
   return {base, root, state, config, prefix, env, system, calls, output, questions, missing, cleanup, answerFile, tasks, scheduler,
-    run: (args: string[]) => installer(args, {...system, run: (...call) => {
+    // Lifecycle tests opt out of credential and skill creation unless they exercise the Q14 default.
+    run: (args: string[]) => installer(!setupSuperagent&&args[0]==='setup'?
+      args.flatMap(arg=>arg==='--yes'?['--answers',defaultsFile]:[arg]):args, {...system, run: (...call) => {
       if (call[3]?.CRUCIBLE_DASHBOARD_TASK) return runTask(...call);
       if (call[3]?.CRUCIBLE_DASHBOARD_TASK_PATHS) return {ok: true, text: ''};
       return system.run!(...call);
@@ -185,15 +202,21 @@ test('all installer commands refuse other platforms before looking at anything',
 });
 
 test('setup consumes YAML answers, builds and links a fresh installation, and reuses it safely', async t => {
-  const f = fixture(t);
+  const f = fixture(t,{setupSuperagent:true});
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   const config = JSON.parse(readFileSync(f.config, 'utf8'));
   assert.deepEqual(config.default, {cli: 'codex', model: 'gpt-6-luna', reasoning: 'low'});
   assert.deepEqual(config.roles, {}, 'an explicitly selected tuple remains the default for inherited roles');
   assert.equal(config.permissions.yolo, false);
   assert.equal(config.projectDefaults.review.firstPassVerifiers, 2);
+  assert.ok(existsSync(join(f.base, '.agents', 'skills', superagentSkill, 'SKILL.md')),
+    'setup copies the bundled skill for the selected tool when Q14 is omitted');
+  const queue = new WatchQueue(f.state);
+  try { assert.equal(queue.superagents.registrations()[0]?.superagent?.tool, 'codex'); }
+  finally { queue.close(); }
   const [release] = readReleaseHistory(f.state);
   assert.ok(release);
+  assert.ok(release.databases?.some(database=>samePath(database.path,join(f.state,'watcher','queue.sqlite'))));
   assert.equal(release.commit, 'a'.repeat(40));
   assert.equal(release.version, installedVersion);
   assert.match(release.id, /^\d{4}\.\d{2}\.\d{2}/);
@@ -207,6 +230,55 @@ test('setup consumes YAML answers, builds and links a fresh installation, and re
   assert.deepEqual(f.calls.filter(call => /^(npm |link$|dashboard$)|--no-recreate/.test(call)), mutations);
   assert.deepEqual(JSON.parse(readFileSync(f.config, 'utf8')), config);
   assert.deepEqual(readReleaseHistory(f.state), [release]);
+});
+
+test('default setup adopts a scoped 1.4.0 watcher and backs up a modified skill before replacing it',async t=>{
+  const f=fixture(t,{setupSuperagent:true,version:'1.4.0'});
+  writeFileSync(f.answerFile,'Q4: {cli: claude, model: claude-haiku-5-5, reasoning: low}\nQ14: false\n');
+  assert.equal(await f.run(['setup','--answers',f.answerFile]),0,f.output.join('\n'));
+  assert.equal(readReleaseHistory(f.state)[0]?.version,'1.4.0');
+  const skill=join(f.env.CLAUDE_CONFIG_DIR,'skills',superagentSkill),modified='# Owner’s modified copy\n';
+  mkdirSync(skill,{recursive:true});
+  writeFileSync(join(skill,'SKILL.md'),modified);
+  const queue=new WatchQueue(f.state);
+  const scope={name:'superagent',project:'sample',goal:'goal-1',events:['needs-owner'] as const};
+  queue.register({...scope,events:[...scope.events]});
+  queue.superagents.addSchedule({registration:'superagent',name:'Existing reminder',cron:'0 9 * * *'});
+  queue.close();
+  const bundled=join(f.root,'skills','superagent',superagentSkill,'SKILL.md');
+  const verifyBackup=(contents:string)=>{
+    assert.equal(readFileSync(join(skill,'SKILL.md'),'utf8'),readFileSync(bundled,'utf8'));
+    const backup=readdirSync(dirname(skill)).filter(name=>name!==superagentSkill)
+      .map(name=>join(dirname(skill),name)).find(path=>readFileSync(join(path,'SKILL.md'),'utf8')===contents);
+    assert.ok(backup,'a sibling backup retains the original skill');
+    assert.ok(f.output.some(line=>line.includes(backup)&&/backup/i.test(line)));
+  };
+  writeFileSync(f.answerFile,'Q4: {cli: claude, model: claude-haiku-5-5, reasoning: low}\n');
+  f.output.length=0;
+  assert.equal(await f.run(['setup','--answers',f.answerFile]),0,f.output.slice(-4).join('\n'));
+  assert.match(f.output.join('\n'),/adopted.*superagent/i);
+  verifyBackup(modified);
+  const adopted=new WatchQueue(f.state);
+  const registration=adopted.list()[0];
+  assert.deepEqual([registration?.name,registration?.project,registration?.goal,registration?.method],
+    [scope.name,scope.project,scope.goal,'wait']);
+  assert.equal(adopted.superagents.schedules()[0]?.name,'Existing reminder');
+  adopted.superagents.permissions('superagent',['cancel'],[]);
+  const credential=adopted.superagents.credential('superagent').credential;
+  adopted.close();
+  const edited='# Edited after adoption\n';
+  writeFileSync(join(skill,'SKILL.md'),edited);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  verifyBackup(edited);
+  const refreshed=new WatchQueue(f.state);
+  try{
+    assert.equal(refreshed.superagents.credential('superagent').credential,credential);
+    assert.ok(refreshed.superagents.get('superagent').permissions.includes('cancel'));
+  }finally{refreshed.close();}
+  const editedBeforeUpdate='# Edited before updating\n';
+  writeFileSync(join(skill,'SKILL.md'),editedBeforeUpdate);
+  assert.equal(await f.run(['update','1.4.0']),0,f.output.slice(-4).join('\n'));
+  assert.equal(readFileSync(join(skill,'SKILL.md'),'utf8'),editedBeforeUpdate);
 });
 
 test('setup asks one autostart question with a yes default and registers its exact action', async t => {
@@ -648,6 +720,14 @@ test('offline doctor checks temporary configuration and state without live prere
   assert.equal(report.ok, true);
   assert.equal(report.state, f.state);
   assert.equal(report.checks.find((check: {name: string}) => check.name === 'Runtime checks')?.status, 'SKIP');
+  assert.deepEqual(report.notifications,{devices:[],lastDelivery:null,dropped:0});
+  assert.match(report.checks.find((check: {name: string}) => check.name === 'Owner notifications')?.detail,/0 subscribed devices/);
+  assert.ok(report.checks.every((check: {name: string}) => check.name !== 'Machine leases'));
+
+  f.env.CRUCIBLE_MACHINE_LEASES = '1';
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--offline', '--json']), 0);
+  assert.equal(JSON.parse(f.output.join('\n')).checks.find((check: {name: string}) => check.name === 'Machine leases')?.status, 'PASS');
 
   f.output.length = 0;
   writeFileSync(f.config, '{"default":');
@@ -660,7 +740,7 @@ test('doctor reads the release, exit log and watcher detector without writing st
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   const installed = readInstallation(f.root)!;
   const queue = new WatchQueue(f.state);
-  queue.register({name:'operator'});
+  queue.register({name:'owner'});
   queue.reportDetector();
   queue.close();
   workerLogger(f.state)('exit', {pid:42, code:17, reason:'process disappeared'});
@@ -675,7 +755,7 @@ test('doctor reads the release, exit log and watcher detector without writing st
   assert.match(report, /Release \| Crucible 4\.5\.6 \(commit aaaaaaa, activated /);
   assert.match(report, /PASS \| Release channel \| stable/);
   assert.match(report, /Last Factory worker exit.*code 17.*process disappeared/);
-  assert.match(report, /Watchers \| 1 registration.*operator/);
+  assert.match(report, /Watchers \| 1 registration.*owner/);
   assert.match(report, /Watcher registration \| Done/);
   assert.match(report, /Watcher detector \| Running/);
   assert.deepEqual(contents(), prior);
@@ -690,22 +770,62 @@ test('doctor reads the release, exit log and watcher detector without writing st
   assert.ok(f.output.includes('PASS | Release | Crucible '+installedVersion));
 });
 
-test('doctor reports whether an installed operator skill matches the release notes action', async t => {
-  const f = fixture(t);
+test('doctor fixes recorded stale skills and explains why it keeps edited and unrecorded copies', async t => {
+  const f = fixture(t,{setupSuperagent:true});
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
-  const source = join(f.root,'skills','crucible-superagent'), installed = join(f.base,'operator','skills','crucible-superagent');
-  f.system.env = {...f.env, USERPROFILE:f.base, CLAUDE_CONFIG_DIR:join(f.base,'operator')};
-  for (const dir of [source, installed]) mkdirSync(dir,{recursive:true});
+  const source = superagentSkillSource(f.root);
+  const codex = superagentSkillLocation('codex',f.env),claude = superagentSkillLocation('claude',f.env);
+  const queue=new WatchQueue(f.state);
+  let edited: string;
+  try { edited=installSuperagent(queue,f.state,f.root,{...superagentDefaults,name:'edited',tool:'copilot'},f.env).skill; }
+  finally { queue.close(); }
+  writeFileSync(join(edited,'owner-notes.md'),'Keep my notes');
+  cpSync(source,claude,{recursive:true});
+  writeFileSync(join(claude,'.crucible-superagent-skill'),'Installed by crucible superagent install.\n');
+  const old = readFileSync(join(source,'SKILL.md'),'utf8');
   writeFileSync(join(source,'SKILL.md'),'current');
-  writeFileSync(join(installed,'SKILL.md'),'out of date');
-  const report = async () => {
+  const report = async (...flags:string[]) => {
     f.output.length = 0;
-    await f.run(['doctor','--json']);
-    return JSON.parse(f.output.join('\n')).rows.find((item:{check?:string})=>item.check==='operator-skill');
+    assert.equal(await f.run(['doctor','--json',...flags]),0);
+    return JSON.parse(f.output.join('\n')).rows.find((item:{check?:string})=>item.check==='superagent-skill');
   };
-  assert.match((await report()).note,/Not done/);
-  writeFileSync(join(installed,'SKILL.md'),'current');
-  assert.match((await report()).note,/Done/);
+  const outdated = await report();
+  assert.equal(outdated.ok,false);
+  assert.ok(outdated.note.includes(codex));
+  assert.ok(outdated.note.includes('crucible doctor --fix'));
+  assert.equal(readFileSync(join(codex,'SKILL.md'),'utf8'),old);
+  const repaired = await report('--fix');
+  assert.equal(repaired.ok,false);
+  assert.ok(repaired.note.includes(`Updated superagent skill ${codex}`));
+  assert.equal(readFileSync(join(codex,'SKILL.md'),'utf8'),'current');
+  assert.ok(repaired.note.includes(edited));
+  assert.match(repaired.note,/local edits.*crucible superagent refresh-skill --tool copilot/);
+  assert.equal(readFileSync(join(edited,'owner-notes.md'),'utf8'),'Keep my notes');
+  assert.ok(repaired.note.includes(claude));
+  assert.match(repaired.note,/no recorded.*crucible superagent refresh-skill --tool claude/);
+  assert.equal(readFileSync(join(claude,'SKILL.md'),'utf8'),old);
+  assert.ok(!(await report()).note.includes('doctor --fix'),'no unmodified stale copies remain');
+});
+
+test('doctor fails a running state with no listening superagent and passes after a heartbeat',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--answers',f.answerFile]),0,f.output.join('\n'));
+  const queue=new WatchQueue(f.state);
+  f.cleanup.push(()=>queue.close());
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:'11111111-1111-4111-8111-111111111111',
+    tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  f.system.active=async()=>[{workflowId:'fixture-goal',state:f.state}];
+  const doctor=async(expected:number)=>{
+    f.output.length=0;
+    assert.equal(await f.run(['doctor','--json']),expected,f.output.join('\n'));
+    const report=JSON.parse(f.output.join('\n'));
+    return report.rows.find((row:{check?:string})=>row.check==='superagent-listeners');
+  };
+  assert.match((await doctor(1)).note,/Goals are running/);
+  queue.superagents.heartbeat({name:'lookout'});
+  assert.match((await doctor(0)).note,/1 of 1 listening/);
+  queue.superagents.pause('lookout',true);
+  assert.match((await doctor(1)).note,/Goals are running/);
 });
 
 test('doctor shows the newer version and honors the installation opt-out',async t=>{
@@ -940,7 +1060,7 @@ test('a second install uses separate state, configuration, command links, and po
   mkdirSync(f.state);
   writeFileSync(join(f.state, 'original'), 'leave this in place');
   f.system.run = (command, args, cwd, env) => {
-    if (args[0] === 'clone') mkdirSync(args.at(-1)!);
+    if (args[0] === 'clone') seedBundledSkill(args.at(-1)!);
     if (args[0] === 'branch') return {ok: true, text: 'main'};
     if (args[0] === 'rev-parse') return {ok: true, text: 'a'.repeat(40)};
     if (command === 'reg.exe') return {ok: true, text: 'LongPathsEnabled REG_DWORD 0x1'};
@@ -1077,6 +1197,8 @@ test('full setup uses fake commands on PATH with an answers file and stores the 
     models: fixtureModels[cli],
   });
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.equal(existsSync(join(f.env.CLAUDE_CONFIG_DIR, 'skills', superagentSkill)), false);
+  assert.equal(existsSync(join(f.state,'watcher','queue.sqlite')),false,'Q14 can opt out of registering the superagent');
   const secret = readFileSync(join(f.state, 'temporal', 'postgres-password'), 'utf8');
   assert.match(secret, /^[a-f0-9]{64}$/);
   assert.ok(!f.output.join('\n').includes(secret));
@@ -1111,11 +1233,44 @@ test('update names in-flight goals and backs up SQLite before activating a versi
   assert.match(f.output.at(-1)!, /Installed Crucible 4\.6\.0 \(commit bbbbbbb, activated /);
 });
 
+test('update refreshes each recorded skill once, including copies shared with another state', async t=>{
+  const f=fixture(t,{setupSuperagent:true});
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const source=superagentSkillSource(f.root),codex=superagentSkillLocation('codex',f.env);
+  const otherState=join(f.base,'other-state'),queue=new WatchQueue(otherState);
+  f.cleanup.push(()=>queue.close());
+  const copilot=installSuperagent(queue,otherState,f.root,{...superagentDefaults,name:'first',tool:'copilot'},f.env).skill;
+  installSuperagent(queue,otherState,f.root,{...superagentDefaults,name:'second',tool:'copilot'},f.env);
+  const claude=superagentSkillLocation('claude',f.env),before=readFileSync(join(source,'SKILL.md'),'utf8');
+  cpSync(source,claude,{recursive:true});
+  f.system.activate=async (_profile,_next,_states,beforeStop)=>{
+    await beforeStop();
+    mkdirSync(join(source,'references'));
+    writeFileSync(join(source,'references','watchers.md'),'new reference');
+    writeFileSync(join(source,'SKILL.md'),'new release');
+  };
+  f.output.length=0;
+  assert.equal(await f.run(['update','v4.6.0']),0,f.output.join('\n'));
+  for(const copy of [codex,copilot]){
+    assert.equal(readFileSync(join(copy,'SKILL.md'),'utf8'),'new release');
+    assert.equal(readFileSync(join(copy,'references','watchers.md'),'utf8'),'new reference');
+    assert.equal(f.output.filter(line=>line.startsWith(`Updated superagent skill ${copy}`)).length,1);
+  }
+  assert.equal(readFileSync(join(claude,'SKILL.md'),'utf8'),before);
+  writeFileSync(join(source,'references','watchers.md'),'another release');
+  assert.equal(await f.run(['doctor','--fix']),0,f.output.join('\n'));
+  assert.equal(readFileSync(join(copilot,'references','watchers.md'),'utf8'),'another release');
+  removeSuperagent(queue,otherState,'first',f.env);
+  assert.ok(existsSync(copilot),'the second identity still uses this copy');
+  removeSuperagent(queue,otherState,'second',f.env);
+  assert.ok(!existsSync(copilot),'removal uses the most recently installed digest');
+});
+
 test('update backs up the watcher queue with its registrations under the state backups folder',async t=>{
   const f = fixture(t);
   assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
   const queue = new WatchQueue(f.state);
-  try { queue.register({name:'operator'}); } finally { queue.close(); }
+  try { queue.register({name:'owner'}); } finally { queue.close(); }
   const watcher = join(f.state,'watcher');
   const backups = join(f.state,'backups');
   f.system.activate = async (_profile,_next,_states,beforeStop) => {
@@ -1125,7 +1280,7 @@ test('update backs up the watcher queue with its registrations under the state b
     assert.equal(files.length,1);
     assert.ok(readdirSync(backups).some(name=>/^factory-before-.*\.sqlite$/.test(name)));
     using database = new DatabaseSync(join(backups,files[0]!),{readOnly:true});
-    assert.equal(database.prepare('SELECT name FROM watch_registrations').get()?.name,'operator');
+    assert.equal(database.prepare('SELECT name FROM watch_registrations').get()?.name,'owner');
   };
   assert.equal(await f.run(['update','v4.6.0']),0,f.output.join('\n'));
   assert.match(f.output.join('\n'),/Database backup .*queue-before-/);
@@ -1534,6 +1689,8 @@ test('plain status discovers the project database before the installation defaul
   const source = fileURLToPath(new URL('../', import.meta.url));
   cpSync(join(source, 'src'), join(f.root, 'src'), {recursive: true});
   cpSync(join(source, 'package.json'), join(f.root, 'package.json'));
+  mkdirSync(join(f.root, 'scripts'), {recursive: true});
+  cpSync(join(source, 'scripts', 'windows-job.cs'), join(f.root, 'scripts', 'windows-job.cs'));
   symlinkSync(join(source, 'node_modules'), join(f.root, 'node_modules'), 'junction');
   const repo = join(f.base, 'project'), state = join(f.base, 'custom-state');
   mkdirSync(repo); mkdirSync(state);

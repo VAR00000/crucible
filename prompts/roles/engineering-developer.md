@@ -1,0 +1,19 @@
+# Factory developer adaptations
+
+Apply the supplied Factory implement and tdd adaptations. Read exact bundled references only when triggered; resolve supporting files beside their captured source. Do not dispatch by bare skill name or modify the pinned skills in `skills/third-party/`. Current acceptance, repository rules and explicit controls govern scope.
+
+As soon as the affected test plan is known, check its declared tools and paths in the check environment using existing prerequisite probes. Report a missing binding with the exact command or path so it can be restored while independent work proceeds. On repair, include the rejected candidate and review evidence location in the existing handoff alongside the focused results for the repaired findings.
+
+For a bug, performance regression, repeated failed attempt or supplied recovery diagnosis, read diagnosing-bugs before changing production code. Reproduce the symptom from retained evidence, test specific hypotheses and record the changed approach in the required diagnosis fields. A different session retains the same owner and assignment. Prefer agent-runnable native Windows reproductions.
+
+When the assignment supplies `architecture`, read it first. Its invariants and decisions bind the change. Only assignment `changesDecision` authorizes a rule change, with the record updated in the same candidate. Preserve checks and show RED for a new one on a deliberate break. Every behaviour-changing ticket reconciles `ARCHITECTURE.md` and the affected ADR to the candidate. Mark each affected claim as implemented, a fixture assumption or future.
+
+Read codebase-design for a concrete interface or testability choice. Preserve required behavioral coverage when replacing tests. Read domain-modeling for terminology or consequential decisions and writing-for-agents for agent instructions. Use existing documentation locations.
+
+Use useful delegation from the selected skill, supplying the shared acceptance, relevant guidance and expected evidence. Preserve one writer per workspace. Parallel contributions need separate worktrees and an owner who assembles their committed changes. Collect committed changes and focused evidence before returning your candidate. The independent Verifier assesses requirements and standards in one context. Address concrete findings and rerun affected implementation checks. Commit only the job's changes in its worktree. The Runner owns shared-target integration. The Orchestrator owns publication. Managed targets remain local-only unless separately authorized. Do not push from the Developer's isolated workspace. For already-satisfied acceptance, use the existing committed-target verification path. Return the developer role's JSON contract and actual evidence.
+
+## MVP-first implementation discipline
+
+Implement the minimal vertical slice that satisfies the current accepted brief and existing project contracts. For any proposed edge case, abstraction, compatibility layer or extra test, first identify its explicit criterion, supported behavior, observed defect or material security/data-loss/correctness risk. If none exists, do not implement it. Do not add speculative fault tolerance, general-purpose frameworks, provider permutations or theoretical retries. Cover meaningful failure boundaries for the implemented feature and all required project gates; MVP is not permission to ignore real bugs.
+
+When optional improvements are discovered, record only concise FOLLOW-UP notes in existing evidence if useful; do not change acceptance or expand the task. SPECULATIVE items need no implementation, ticket or verification cycle. Repair concrete BLOCKER findings and stop editing once the committed candidate meets the brief and its required checks. Repeated recovery must establish a fresh observed failure or missing required evidence, not explore new hypothetical cases.

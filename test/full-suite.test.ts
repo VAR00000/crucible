@@ -4,8 +4,18 @@ import {readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import * as suite from './full-suite.ts';
+import {testLeaseKind} from './test-lease.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+
+test('full and fast suites lease exclusively, while focused tests choose by resource use', () => {
+  assert.equal(testLeaseKind(true,[]),'suite');
+  assert.equal(testLeaseKind(false,['test/parallelism.test.ts']),undefined);
+  assert.equal(testLeaseKind(false,['test\\temporal\\parallel-source.test.mjs']),'scenario');
+  assert.equal(testLeaseKind(false,['test/dashboard-browser-desktop.test.ts']),'browser');
+  assert.equal(testLeaseKind(false,['test/dashboard.test.ts']),undefined);
+  assert.equal(testLeaseKind(false,['test/dashboard-browser.test.ts','test/dispatch-slots.test.ts']),'suite');
+});
 
 test('one through eight shards partition every file in the complete suite exactly once', () => {
   const files = suite.suiteFiles(root);
@@ -13,10 +23,17 @@ test('one through eight shards partition every file in the complete suite exactl
     .filter(name => name.endsWith(suffix)).map(name => directory + '/' + name);
   assert.deepEqual(files.toSorted(), [
     ...filesIn('test', '.test.ts'),
-    ...filesIn('experiments/temporal/test', '.test.mjs'),
-    ...filesIn('deploy/temporal', '.test.mjs'),
+    ...filesIn('test/temporal', '.test.mjs'),
+    ...filesIn('test/temporal/deploy', '.test.mjs'),
     'test/test_preserved_tests.py',
   ].sort());
+
+  const pools=suite.suitePools(files.filter(file=>!file.endsWith('.py')));
+  assert.ok(pools.unit.includes('test/full-suite.test.ts'));
+  assert.ok(pools.temporal.includes('test/temporal/goal-history-replay.test.mjs'));
+  assert.ok(pools.serial.includes('test/temporal/deploy/persistence.test.mjs'));
+  assert.ok(pools.serial.includes('test/machine-leases.test.ts'),'lease tests launch nested Windows harnesses');
+  assert.ok(pools.serial.includes('test/superagent-waking.test.ts'));
 
   const timings = Object.fromEntries(files.filter((_, index) => index % 4 === 0)
     .map((file, index) => [file, index * 3 + 1]));
