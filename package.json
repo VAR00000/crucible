@@ -32,7 +32,7 @@
     "node": ">=24.12"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/build-windows-job.mjs",
     "prepare": "node -e \"if (require('node:fs').existsSync('scripts/prepare.mjs')) import('./scripts/prepare.mjs')\"",
     "setup": "node scripts/crucible.mjs setup",
     "factory": "node src/cli.ts",

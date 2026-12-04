@@ -19,6 +19,7 @@ import {verificationPolicyHash} from '../src/verification-policy.ts';
 import {serializedCheck} from '../src/serialized-check.ts';
 import {FactoryStore,type Job} from '../src/store.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from '../src/temporal-evidence-signatures.ts';
+import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 
 const execute=promisify(execFile);
@@ -40,6 +41,7 @@ test('Temporal requires fresh integration for an affected check registered throu
   symlinkSync(resolve('node_modules'),join(install,'node_modules'),'junction');
   writeFileSync(join(install,'package.json'),'{"type":"module"}');
   await execute(process.execPath,[resolve('node_modules/typescript/bin/tsc'),'--outDir',join(install,'dist')]);
+  copyBuiltWindowsJob(install);
 
   const config=join(repo,'herdr-factory.json'),brief=join(root,'brief.json');
   const script='affected-check-cli.js';

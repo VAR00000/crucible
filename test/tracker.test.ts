@@ -65,6 +65,31 @@ test('GitHub tickets are created, commented, closed and read through gh with bod
   assert.equal(tracker.parseRef('https://dev.azure.com/acme/Shop/_workitems/edit/3'),undefined);
 });
 
+test('GitHub looks up a marker in the repository issue list by creation time',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-tracker-marker-')),{env,calls}=fakeTrackerTools(root);
+  const config={type:'github' as const,repo:'acme/widgets'};
+  const tracker=openTracker(config,root,env)!;
+  const marker='crucible-decision: D-abcdefab';
+  const cutoff=new Date(Date.now()-60_000);cutoff.setUTCMilliseconds(500);
+  const stale=openTracker(config,root,{...env,FAKE_TRACKER_CREATED_AT:new Date(cutoff.getTime()-10_000).toISOString()})!;
+  assert.ok((await stale.create({title:'Old issue updated today',body:marker})).ok);
+  assert.deepEqual(await tracker.findByBodyMarker(marker,cutoff.toISOString()),{ok:true,value:undefined});
+
+  const sameSecond=new Date(cutoff);sameSecond.setUTCMilliseconds(0);
+  const recent=openTracker(config,root,{...env,FAKE_TRACKER_CREATED_AT:sameSecond.toISOString()})!;
+  const created=await recent.create({title:'New issue',body:`Details\r\n\r\n${marker}`});
+  assert.ok(created.ok);
+  assert.deepEqual(await tracker.findByBodyMarker(marker,cutoff.toISOString()),created);
+
+  const lists=calls().filter(call=>call.args.includes('repos/acme/widgets/issues'));
+  assert.equal(lists.length,2);
+  for(const {args} of lists){
+    assert.equal(args[0],'api');
+    for(const field of ['state=all','sort=created','direction=desc'])assert.ok(args.includes(field));
+    assert.ok(args.some(arg=>arg.startsWith('since=')));
+  }
+});
+
 test('Azure DevOps work items are created, commented and resolved through az boards with HTML text',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-tracker-az-')),{env,calls}=fakeTrackerTools(root);
   const config={type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Shop',areaPath:'Shop\\Web'};
@@ -94,6 +119,32 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   const refused=await closing.close(ref,'Delivered in abc123');
   assert.equal(refused.ok,false);assert.match(!refused.ok?refused.reason:'',/Commented, but could not set state 'Closed'/);
   assert.equal(option(calls().at(-1)!.args,'--discussion'),'Delivered in abc123','A refused state change still leaves the delivery comment');
+});
+
+test('Azure remainder lookup supplies the organisation, project and filing identity to WIQL',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-tracker-marker-az-')),{env,calls}=fakeTrackerTools(root);
+  const config={type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Widget Tools'};
+  const tracker=openTracker(config,root,env)!;
+  assert.deepEqual(await tracker.findByBodyMarker('crucible-decision: D-abcdefab',new Date().toISOString()),{ok:true,value:undefined});
+  const {args}=calls().at(-1)!;
+  const option=(name:string)=>args[args.indexOf(name)+1];
+  assert.deepEqual(args.slice(0,2),['boards','query']);
+  assert.equal(option('--org'),config.organization);
+  assert.equal(option('--project'),config.project);
+  assert.match(option('--wiql')!,/\[System.TeamProject\] = 'Widget Tools'/);
+  assert.match(option('--wiql')!,/\[System.CreatedBy\] = @Me/);
+});
+
+test('Azure remainder lookup accepts empty output and names the command on malformed output',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-tracker-empty-az-')),{env}=fakeTrackerTools(root);
+  const config={type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Widget Tools'};
+  const lookup=(output:string)=>openTracker(config,root,{...env,FAKE_AZ_QUERY_OUTPUT:output})!
+    .findByBodyMarker('crucible-decision: D-abcdefab',new Date().toISOString());
+  for(const output of ['',' \r\n','[]']){
+    assert.deepEqual(await lookup(output),{ok:true,value:undefined},JSON.stringify(output));
+  }
+  assert.deepEqual(await lookup('unexpected output'),{ok:false,reason:'az boards query returned invalid JSON.'});
+  assert.deepEqual(await lookup('null'),{ok:false,reason:'az boards query returned an invalid work item list.'});
 });
 
 test('Azure refuses work item writes when the live item belongs to a different organization',async()=>{

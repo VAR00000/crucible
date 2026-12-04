@@ -161,7 +161,8 @@ async function main() {
     throw Error('Run release upgrade verification on a disposable Windows Actions runner.');
   const [mode, action, checkout, answers] = process.argv.slice(2);
   if (mode === '--released-installer') return fromReleasedInstaller(action, checkout, answers);
-  const scratch = mkdtempSync(join(process.env.RUNNER_TEMP, 'crucible-upgrade-'));
+  // The new release verifies ownership of the helper cache ancestors, including the volume root.
+  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-upgrade-'));
   const commit = command('git', ['rev-parse','--verify','HEAD']);
   assert.equal(commit, process.env.GITHUB_SHA, 'Expected the exact CI candidate commit');
   const stable = await latestPublishedRelease('stable');

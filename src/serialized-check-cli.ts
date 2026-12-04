@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {realpathSync} from 'node:fs';
-import {readProcessIdentity,windowsJobExecutable} from './windows-job.ts';
+import {readProcessIdentity,withWindowsJobExecutable} from './windows-job.ts';
 import {checkWorkspaceKey} from './serialized-check.ts';
 import {commandLaunch,windowsExecutablePath} from './windows-command.ts';
 import {observeSharedCheck} from './shared-check.ts';
@@ -25,8 +25,8 @@ if(mode==='observe'){
 }else{
   // Run the observer inside the native locks. Unnamed focused checks keep their workspace-only command path.
   const command=key?[process.execPath,process.argv[1]!,`--observe=${key}`,cwd,executable,...args]:[windowsExecutablePath(executable,cwd)??executable,...args];
-  child=spawn(windowsJobExecutable(),['check',checkWorkspaceKey(cwd),cwd,...command],{cwd,windowsHide:true,stdio:'inherit',
-    ...(mode==='exclusive'?{env:{...process.env,HERDR_FACTORY_EXCLUSIVE_CHECK:key,HERDR_FACTORY_EXCLUSIVE_OWNER:`${process.pid}|${readProcessIdentity(process.pid)}`}}:{})});
+  child=withWindowsJobExecutable(path=>spawn(path,['check',checkWorkspaceKey(cwd),cwd,...command],{cwd,windowsHide:true,stdio:'inherit',
+    ...(mode==='exclusive'?{env:{...process.env,HERDR_FACTORY_EXCLUSIVE_CHECK:key,HERDR_FACTORY_EXCLUSIVE_OWNER:`${process.pid}|${readProcessIdentity(process.pid)}`}}:{})}));
 }
 child.once('close',()=>{
   try{finish?.(false);}catch{/* The next run reconciles a stale owner once the job exits. */}

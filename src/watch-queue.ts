@@ -4,6 +4,7 @@ import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {reportOutput} from './report-output.ts';
+import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
 import {containsSuperagentToken,initializeSuperagentSchema,inspectSuperagents,superagentName,SuperagentQueue,
@@ -50,13 +51,13 @@ export function inspectWatchSuperagents(state:string,now=Date.now()){
   }finally {db.close();}
 }
 
-export function readSuperagentSnapshot(state:string,goals:string[],now=Date.now()){
+export function readSuperagentSnapshot(state:string,goals:string[],now=Date.now(),{copiedState=false}={}){
   if(!existsSync(join(state,'watcher','queue.sqlite')))return;
-  const db=new DatabaseSync(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),{readOnly:true});
+  const db=openReadOnlyDatabase(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),copiedState);
   try{
     db.exec('BEGIN');
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagents'").get())return;
-    return new SuperagentQueue(db,()=>{throw Error('This watcher queue is read-only.');},reportOutput(state)).snapshot(now,goals);
+    const legacy=!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_superagents'").get();
+    return new SuperagentQueue(db,()=>{throw Error('This watcher queue is read-only.');},reportOutput(state,{copiedState})).snapshot(now,goals,legacy);
   }finally{db.close();}
 }
 const retentionAge=7*24*60*60_000,retentionCount=256,maxLogBytes=256*1024;

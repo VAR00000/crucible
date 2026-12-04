@@ -1,10 +1,10 @@
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client, WorkflowClient } from '@temporalio/client';
@@ -18,36 +18,52 @@ import { routedAssignmentStatus } from '../../src/temporal-assignment-status.ts'
 import * as activities from '../../src/temporal/activities.mjs';
 import { startRoutedAssignment } from '../../src/temporal/assignment-client.ts';
 import { evidenceReferences, matchingEvidenceReferences } from '../../src/temporal/evidence-references.mjs';
-import {executeFixtureCommand,sharedTemporalService,factoryWorkflows} from './service.mjs';
+import {acquireFixtureDispatchSlot,executeFixtureCommand,sharedTemporalService,factoryWorkflows} from './service.mjs';
 
 Runtime.install({ logger: new DefaultLogger('WARN') });
 const startTemporal = sharedTemporalService();
 const retryClock = fileURLToPath(new URL('./verifier-retry-clock.mjs', import.meta.url));
+const git = new GitDelivery();
+let seed;
+
+before(() => {
+  // The harness gives each file a private Core session. Reuse it and its Node compilation cache.
+  process.env.NODE_COMPILE_CACHE = join(tmpdir(), 'verifier-node-cache');
+  process.env.CRUCIBLE_MACHINE_LEASES = '0';
+});
+
+async function seedRepository() {
+  const repo = mkdtempSync(join(tmpdir(), 'hf-vt-seed-'));
+  await git.command(repo, 'init', '-b', 'main');
+  await git.command(repo, 'config', 'user.name', 'Temporal fixture');
+  await git.command(repo, 'config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(repo, 'README.md'), 'Before');
+  await git.command(repo, 'add', '.');
+  await git.command(repo, 'commit', '-m', 'Base');
+  return { repo, base: await git.target({ repo, target: 'main' }) };
+}
+
+async function waitForArtifact(root, path, signal) {
+  signal.throwIfAborted();
+  const ready = Promise.withResolvers();
+  const check = () => { if (existsSync(path)) ready.resolve(); };
+  const watcher = watch(root, { recursive: true, signal }, check);
+  watcher.once('error', ready.reject);
+  watcher.once('close', () => ready.reject(new Error('Could not observe ' + path, { cause: signal.reason })));
+  try {
+    check();
+    await ready.promise;
+  } finally { watcher.close(); }
+}
 
 export function verifierTransportCase(mode){
 test(`Windows Temporal verifier transport: ${mode}`,
   { skip: herdrCoreSkip || process.platform !== 'win32', timeout: 120_000 }, async t => {
     const root = mkdtempSync(join(process.env.HERDR_TEMPORAL_SCRATCH ?? tmpdir(), 'hf-vt-'));
     t.diagnostic(`Evidence directory ${root}`);
-    const previous = { ...process.env };
-    Object.assign(process.env, { HC_SESSION: `factory-test-${randomUUID()}`, HC_SETTLE_MS: '0',
-      XDG_STATE_HOME: join(root, 'core-state'), XDG_CONFIG_HOME: join(root, 'core-config') });
-    for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) delete process.env[key];
-    t.after(() => {
-      for (const key of ['HC_SESSION', 'HC_SETTLE_MS', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME',
-        'HC_SOCKET', 'HC_TERMINAL_ID', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) {
-        if (previous[key] === undefined) delete process.env[key];
-        else process.env[key] = previous[key];
-      }
-    });
-    const repo = join(root, 'repo'), git = new GitDelivery(), adapter = new HerdrAdapter();
-    mkdirSync(repo);
-    await git.command(repo, 'init', '-b', 'main');
-    await git.command(repo, 'config', 'user.name', 'Temporal fixture');
-    await git.command(repo, 'config', 'user.email', 'fixture@example.invalid');
-    writeFileSync(join(repo, 'README.md'), 'Before');
-    await git.command(repo, 'add', '.');
-    await git.command(repo, 'commit', '-m', 'Base');
+    const repo = join(root, 'repo'), adapter = new HerdrAdapter(), id = randomUUID();
+    const { repo: template, base } = await (seed ??= seedRepository());
+    cpSync(template, repo, { recursive: true });
     const project = { id: 'transport', repo, target: 'main', checks: [
       { name: 'Documentation', kind: 'test', executable: process.execPath,
         args: ['-e', "require('node:assert/strict').match(require('node:fs').readFileSync('README.md','utf8'),/^After/)"] },
@@ -65,9 +81,8 @@ test(`Windows Temporal verifier transport: ${mode}`,
     const mergeConflict = mode === 'reconciliation-conflict' || movedDuringChecks;
     // These outcomes stay undelivered even if a candidate check finishes beside the review.
     const undelivered = repair || changedCandidate || mode === 'stop-during-assessment';
-    const base = await git.target(project);
     let movedTarget;
-    const workspace = await git.create(project, randomUUID(), join(root, 'owner'));
+    const workspace = await git.create(project, randomUUID(), join(root, 'owner'), base);
     const spec = (name, script) => ({ id: randomUUID(), directory: join(root, name), cwd: workspace.path,
       executable: process.execPath, timeoutMs: 20_000, args: ['-e', script] });
     const author = spec('author', `const fs=require('node:fs'), cp=require('node:child_process');
@@ -181,8 +196,8 @@ test(`Windows Temporal verifier transport: ${mode}`,
     const assertLateLaunchFenced = async () => {
       const replacement = runs.find(run => run.directory === verifier.directory + '-transport-retry');
       await deliverLateLaunch();
-      const deadline = Date.now() + 15_000;
-      while (!existsSync(join(replacement.directory, 'result.json')) && Date.now() < deadline) await delay(50);
+      await waitForArtifact(replacement.directory, join(replacement.directory, 'result.json'),
+        AbortSignal.any([t.signal, AbortSignal.timeout(15_000)]));
       const receipt = readInvocationResult(replacement);
       assert.equal(receipt.exitCode, -1, 'A late Core request ran the held Verifier');
       assert.equal(existsSync(join(replacement.directory, 'child.json')), false);
@@ -192,7 +207,8 @@ test(`Windows Temporal verifier transport: ${mode}`,
       const target = GitDelivery.prototype.target;
       let held = false;
       t.mock.method(GitDelivery.prototype, 'target', async function (project, options) {
-        if (!held && admissionQueries === 1 && project.repo === repo) {
+        if (!held && admissionQueries === 1 && project.repo === repo &&
+          Context.current().info.workflowExecution.workflowId === id && Context.current().info.activityType === 'executeInvocation') {
           held = true;
           Context.current().cancellationSignal.addEventListener('abort', gitReadCancelled.resolve, { once: true });
           closureReady.resolve();
@@ -204,22 +220,21 @@ test(`Windows Temporal verifier transport: ${mode}`,
     if (pauseDuringLaunch) {
       const launch = HerdrAdapter.prototype.launch;
       let held = false;
-      t.mock.method(HerdrAdapter.prototype, 'launch', function (invocation, beforeStart, retryDispatch) {
+      t.mock.method(HerdrAdapter.prototype, 'launch', function (invocation, beforeStart, ...options) {
         if (held || invocation.directory !== verifier.directory + '-transport-retry')
-          return launch.call(this, invocation, beforeStart, retryDispatch);
+          return launch.call(this, invocation, beforeStart, ...options);
         held = true;
         return launch.call(this, invocation, async () => {
           closureReady.resolve();
           await releaseClosure.promise;
           await beforeStart();
-        });
+        }, ...options);
       });
     }
     const server = await startTemporal(), client = new Client({ connection: server.connection });
     let connection;
     try {
       connection = await NativeConnection.connect({ address: server.address });
-      const id = randomUUID();
       if (mode === 'recover' || candidateDuringQuery || targetDuringQuery || unavailableQuery || pauseDuringGitRead) {
         const getHandle = WorkflowClient.prototype.getHandle;
         t.mock.method(WorkflowClient.prototype, 'getHandle', function (workflowId, ...args) {
@@ -247,7 +262,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
       const worker = await createFactoryWorker({ connection, taskQueue: id,
         maxHeartbeatThrottleInterval: '1 second',
         ...await factoryWorkflows([retryClock]),
-        activities: { ...activities, ...(pauseGoal ? {
+        activities: { ...activities, acquireDispatchSlot: acquireFixtureDispatchSlot, ...(pauseGoal ? {
           readGoalPlan: () => [{ key: 'review', effect: 'change', dependencies: [] }],
           readGoalConcurrency: () => 1,
           acquireGoalSlot: () => true,
@@ -408,15 +423,13 @@ test(`Windows Temporal verifier transport: ${mode}`,
           } finally { abortDeadline.abort(); }
         };
         if (mode === 'paused' || pauseAfterAssessment || pauseAtAdmission || pauseAfterStart || cancelDuringStop) {
+          const stopWatching = new AbortController();
           try {
-            if (pauseAfterStart) {
-              const directory = verifier.directory + '-transport-retry';
-              const deadline = Date.now() + 35_000;
-              while (!existsSync(join(directory, 'child.json')) && Date.now() < deadline) await delay(50);
-              assert.ok(existsSync(join(directory, 'child.json')));
-              closureReady.resolve();
-            }
-            await Promise.race([closureReady.promise, workflow.result().then(() => assert.fail('Workflow ended before the transport closure'))]);
+            const ready = pauseAfterStart
+              ? waitForArtifact(root, join(verifier.directory + '-transport-retry', 'child.json'),
+                AbortSignal.any([t.signal, stopWatching.signal, AbortSignal.timeout(35_000)]))
+              : closureReady.promise;
+            await Promise.race([ready, workflow.result().then(() => assert.fail('Workflow ended before the transport closure'))]);
             if (cancelOutcome) {
               await workflow.cancel();
               releaseClosure.resolve();
@@ -493,7 +506,10 @@ test(`Windows Temporal verifier transport: ${mode}`,
             if (mode === 'candidate-changed-during-pause')
               await git.command(workspace.path, 'commit', '--allow-empty', '-m', 'Candidate changed while paused');
             await workflow.executeUpdate('setAssignmentPaused', { args: [{ paused: false, expectedRevision: state.controlRevision }] });
-          } finally { releaseClosure.resolve(); }
+          } finally {
+            stopWatching.abort();
+            releaseClosure.resolve();
+          }
         }
         const result = await (lookupBeforeDispatch || lookupAfterDispatch || lookupDuringObservation ? awaitSettled() : workflow.result());
         writeFileSync(join(root, 'history.json'), JSON.stringify(await workflow.fetchHistory()));

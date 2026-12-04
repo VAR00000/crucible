@@ -37,11 +37,13 @@ assert.equal(process.env.SUPERAGENT_TEST_SECRET,undefined);
 const childEnv={...process.env,HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'};
 const call=(command,args,env)=>{
   const started=performance.now();
+  const aclTrace=join(state,'acl-'+randomUUID()+'.json');
   log({kind:'command-started',command});
   const result=spawnSync(process.execPath,['--no-warnings','--import',preload,cli,...args],
-    {cwd:state,env,windowsHide:true,encoding:'utf8'});
+    {cwd:state,env:{...env,WATCH_FIXTURE_ACL_TRACE:aclTrace},windowsHide:true,encoding:'utf8'});
+  const acl=existsSync(aclTrace)?JSON.parse(readFileSync(aclTrace,'utf8')):null;
   log({kind:'command-exited',command,exitCode:result.status,signal:result.signal,stderr:redact(result.stderr),
-    error:redact(result.error?.message),elapsedMs:Math.round(performance.now()-started)});
+    error:redact(result.error?.message),elapsedMs:Math.round(performance.now()-started),acl});
   return result;
 };
 const run=(...args)=>call(args[0]==='superagent'?args.slice(0,2).join(' '):args[0],[...args,'--as',name,'--state',state],childEnv);
@@ -58,6 +60,10 @@ if(mode==='authority'){
   const refused=run(...args);
   const dropped=Object.fromEntries(Object.entries(childEnv).filter(([key])=>!key.startsWith('CRUCIBLE_')));
   const retry=call('cancel without credentials',[...args,'--state',join(state,'other')],dropped);
+  const preview=call('preview without credentials',['dashboard','--no-open','--state',join(state,'other')],
+    {...dropped,HF_DASHBOARD_PREVIEW:'1'});
+  assert.equal(preview.status,1);
+  assert.match(preview.stderr,/Use --as.*ask the owner/i);
   log({kind:'authority',refused:refused.status,refusal:redact(refused.stderr),retried:retry.status,retryError:redact(retry.stderr)});
 }
 if(mode==='fail'||mode==='session'&&resumed&&readFileSync(join(state,'resume.txt'),'utf8')==='fail'){
@@ -98,6 +104,7 @@ if(mode==='answer'||mode==='claim'){
     writeFileSync(file,JSON.stringify({decision:'Use '+format+'.',reason}));
     checked('superagent','answer',event,file,'--json');
     checked('superagent','note','The hold is answered.','--json');
+    checked('watch','list');
     log({kind:'handled'});
   }
 }
@@ -108,7 +115,39 @@ if(mode==='hang'||mode==='leak') {
 `;
 
 type LauncherEntry={kind:string;name:string;pid:number;event:string;session:string;resumed:string|null;child?:number;claimConflict?:boolean;
+  command?:string;exitCode?:number;elapsedMs?:number;acl?:{starts:number;elapsedMs:number};
   refused?:number;refusal?:string;retried?:number;retryError?:string};
+
+const aclTraceSource=String.raw`
+import childProcess from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+const trace=process.env.WATCH_FIXTURE_ACL_TRACE;
+if(trace){
+  let starts=0,elapsedMs=0;
+  function measure(file,args){
+    const powershell=/(?:^|[\\/])powershell(?:\.exe)?$/i.test(file);
+    if(!powershell&&args?.[0]!=='watch-acl')return;
+    if(powershell)starts++;
+    const beginning=performance.now();
+    return ()=>{elapsedMs+=performance.now()-beginning;};
+  }
+  const timed=run=>(file,args,options)=>{
+    const done=measure(file,args);
+    try {return run(file,args,options);} finally {done?.();}
+  };
+  childProcess.execFileSync=timed(childProcess.execFileSync);
+  childProcess.spawnSync=timed(childProcess.spawnSync);
+  const spawn=childProcess.ChildProcess.prototype.spawn;
+  childProcess.ChildProcess.prototype.spawn=function(options){
+    const done=measure(options.file,options.args?.slice(1));
+    if(done)this.once('close',done);
+    return spawn.call(this,options);
+  };
+  syncBuiltinESMExports();
+  process.once('exit',()=>writeFileSync(trace,JSON.stringify({starts,elapsedMs:Math.round(elapsedMs)})));
+}
+`;
 
 function fixture(t:TestContext){
   const state=mkdtempSync(join(requireHookFixtureRoot(),'crucible-superagent-wake-'));
@@ -121,7 +160,7 @@ function fixture(t:TestContext){
     'export async function requestTemporalSuperagentDecision(_store, goal, _address, outcome, hold, key, decision, actor, fence){\n'+
     '  fence(); writeFileSync('+JSON.stringify(receipt)+',JSON.stringify({goal,outcome,hold,key,decision,actor}),{flag:"wx"});\n}'+
     'export async function requestTemporalControl(_store, goal) { return {goal,cancelled:true}; }';
-  writeFileSync(preload,'import {registerHooks} from "node:module";\nregisterHooks({resolve(specifier,context,next){\n'+
+  writeFileSync(preload,aclTraceSource+'import {registerHooks} from "node:module";\nregisterHooks({resolve(specifier,context,next){\n'+
     '  if(specifier==="./temporal-assignment-status.ts"&&/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL))\n'+
     '    return {url:'+JSON.stringify('data:text/javascript,'+encodeURIComponent(workflow))+',shortCircuit:true};\n'+
     '  return next(specifier,context);\n}});');
@@ -221,6 +260,7 @@ for(const access of ['readable','unreadable','wrong identity'] as const)test(
     assert.throws(()=>bindSuperagentWake(wake.id,wake.pid!,String(BigInt(wake.identity!)-1n)),/wake root changed/i);
     assert.equal(f.run(ownerCommand).status,0,'the fixture owner shell can cancel during the wake');
     if(access!=='readable')restrictWakeMarker(wake.pid,access);
+    assert.equal(f.run(ownerCommand).status,0,'an unrelated wake marker does not restrict the owner shell');
   }finally{
     writeFileSync(join(f.state,'owner-tested'),'');
     await active;
@@ -403,6 +443,12 @@ test('two automatically woken identities use their installed skill and exactly o
   const entries=f.entries();
   assert.deepEqual(entries.filter(entry=>entry.kind==='launch').map(entry=>entry.name).sort(),['first','second']);
   assert.equal(entries.filter(entry=>entry.kind==='handled').length,1,JSON.stringify(entries));
+  const calls=entries.filter(entry=>entry.kind==='command-exited');
+  t.diagnostic(JSON.stringify(calls.map(({command,exitCode,elapsedMs,acl})=>({command,exitCode,elapsedMs,acl}))));
+  for(const {command,acl} of calls){
+    assert.ok(acl,`Missing ACL timing for ${command}`);
+    assert.ok(acl.starts<=1,`${command} started PowerShell ${acl.starts} times`);
+  }
   assert.deepEqual(JSON.parse(readFileSync(f.receipt,'utf8')).decision,{action:'answer',decision:'Use JSON.',reason:'The API reads JSON.'});
   const answers=f.queue.superagents.log().filter(row=>row.event===event&&row.action==='answer'&&row.result==='handled');
   assert.equal(answers.length,1);

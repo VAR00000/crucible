@@ -5,6 +5,53 @@ import {dashboardView} from '../src/dashboard-model.ts';
 import {writeFileSync} from 'node:fs';
 import {detail,fixture,fromMore,held,now,open,overflow,recorded,recordedAction,shot,skip,states,tab} from './dashboard-browser-fixture.ts';
 
+for (const width of [390,1440]) test(`Continue dependent tickets asks for confirmation at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot=structuredClone(states.idle!);
+  const delivered=snapshot.history[0]!;
+  Object.assign(delivered,{title:'Count rows',needsYou:true,dependentContinuation:{id:'fixture-offer',count:2,
+    source:{id:'original-goal',title:'Publish reports'},tickets:[{label:'#32',title:'Show the count on the panel'},
+      {label:'#33',title:'Add the count to the export'}]},actions:['continue-dependants'],needs:[{
+    kind:'dependent-continuation',attention:true,summary:'Count rows was delivered. Two dependent tickets are ready to continue.',
+    suggestions:[{label:'Continue 2 dependent tickets',action:'continue-dependants',primary:true}],
+  }]});
+  snapshot.needsYou=[delivered];
+  const page=await open('idle',{width,snapshot});
+  try {
+    if(width===390)await tab(page,'Needs you');
+    else await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+    const action=page.getByRole('button',{name:'Continue 2 dependent tickets',exact:true});
+    await action.waitFor({timeout:5000});
+    assert.equal(await action.count(),1);
+    assert.equal(await overflow(page),0);
+    const confirm=(accept:boolean)=>{
+      let prompt='';
+      page.once('dialog',async dialog=>{prompt=dialog.message();await (accept?dialog.accept():dialog.dismiss());});
+      return ()=>prompt;
+    };
+    const declined=confirm(false);
+    await action.click();
+    assert.match(declined(),/Continue 2 dependent tickets from .Publish reports./);
+    assert.match(declined(),/#32 Show the count on the panel\n#33 Add the count to the export/);
+    assert.deepEqual(recorded(),[]);
+    await page.route('**/api/action',route=>{
+      snapshot.needsYou=[];
+      delivered.needs=[];
+      delivered.actions=[];
+      delivered.needsYou=false;
+      delete delivered.dependentContinuation;
+      writeFileSync(fixture,JSON.stringify(snapshot));
+      return route.continue();
+    });
+    const accepted=confirm(true);
+    await action.click();
+    await recordedAction('continue-dependants');
+    assert.match(accepted(),/Continue 2 dependent tickets/);
+    assert.deepEqual(recorded(),[{kind:'continue-dependants',intake:delivered.id,offer:'fixture-offer'}]);
+    await action.waitFor({state:'hidden',timeout:5000});
+  } finally {await page.close();}
+});
+
 for (const [state,action,goalId] of [['sibling-recheck','Re-check','t1'],['sibling-approval','Approve','a1']] as const) {
   test(`round 2: ${action} is scoped to its unlabelled ticket`,async t=>{
     if (skip()) return t.skip(skip() as string);

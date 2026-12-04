@@ -11,12 +11,15 @@ import {namesCandidate} from './source-verdict.ts';
 import type {Intake} from './store.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 
-export function ticketDecisions(state:string,identity:string):DecisionRecord[]|undefined {
+export function ticketDecisions(state:string,identity:string,{strict=false}={}):DecisionRecord[]|undefined {
   try{
     const name=createHash('sha256').update(identity).digest('hex').slice(0,32)+'.json';
-    const ledger=JSON.parse(readFileSync(join(state,'ledgers',name),'utf8')) as {decisions?:DecisionRecord[]};
+    const ledger=JSON.parse(readFileSync(join(state,'ledgers',name),'utf8')) as {version?:number;entries?:unknown[];decisions?:DecisionRecord[]};
+    if(strict&&(ledger.version!==1||!Array.isArray(ledger.entries)||ledger.decisions?.some(item=>
+      !['rule','split','narrow'].includes(item.kind)||!['active','revoked'].includes(item.status))))
+      throw Error('Invalid ticket decisions');
     return ledger.decisions?.filter(item=>item.text);
-  }catch{return;}
+  }catch(error){if(strict&&(error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
 }
 
 export function decisionsAt(state:string,identity:string,at:string):DecisionRecord[]{

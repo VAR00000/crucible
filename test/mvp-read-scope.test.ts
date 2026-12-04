@@ -11,6 +11,8 @@ import type {Invocation} from '../src/herdr.ts';
 import {evaluateMvpHook,type HookProvider,type MvpHookPolicy} from '../src/mvp-hook.ts';
 import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const root=mkdtempSync(join(tmpdir(),'hf-read-scope-'));
 const workspace=join(root,'Assigned Worktree'),sibling=join(root,'Assigned Worktree Neighbor');
 const snapshot=captureInstructions(join(root,'state'));

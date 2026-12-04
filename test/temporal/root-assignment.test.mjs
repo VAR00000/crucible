@@ -22,6 +22,8 @@ import { prepareRootAssignment } from '../../src/temporal/root-assignment.ts';
 import { prepareAssignments } from '../../src/temporal/assignments.mjs';
 import { evaluateMvpHook } from '../../src/mvp-hook.ts';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 test('an explicit submission captures its own checks and refuses a changed retained manifest', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'hf-first-submit-'));
   const git = new GitDelivery();

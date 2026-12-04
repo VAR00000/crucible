@@ -1,45 +1,218 @@
 import {execFile,execFileSync,spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
-import {fileURLToPath} from 'node:url';
-import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {closeSync,existsSync,fstatSync,lstatSync,openSync,readFileSync,unlinkSync} from 'node:fs';
+import {availableParallelism} from 'node:os';
 import {join} from 'node:path';
-import {availableParallelism,tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
 
-const source=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../scripts/windows-job.cs':'../../scripts/windows-job.cs',import.meta.url));
+export const windowsSystem='S-1-5-18',windowsAdministrators='S-1-5-32-544',windowsCreatorOwner='S-1-3-0';
+export const windowsTrustedInstaller='S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
+export const writeMask=0x500D0156,replaceMask=0x100C0040;
+
+export const windowsPathAccess=String.raw`
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User.Value
+$administrators = '${windowsAdministrators}'
+$private = @($sid, '${windowsSystem}', $administrators)
+$privileged = $private + '${windowsTrustedInstaller}'
+$inherited = [int][Security.AccessControl.AceFlags]::Inherited
+$inheritOnly = [int][Security.AccessControl.AceFlags]::InheritOnly
+# Write data/append/EA/attributes, DELETE, DELETE_CHILD, WRITE_DAC, WRITE_OWNER, GENERIC_ALL and GENERIC_WRITE.
+$writeMask = 0x${writeMask.toString(16)}
+# DELETE_CHILD, WRITE_DAC, WRITE_OWNER and GENERIC_ALL allow control over the child or its parent's ACL.
+$replaceMask = 0x${replaceMask.toString(16)}
+
+function Get-ReparseTag([string]$path) {
+  if (-not ('Crucible.PathMetadata' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace Crucible {
+  public static class PathMetadata {
+    // WIN32_FIND_DATAW stores the reparse tag in dwReserved0.
+    [StructLayout(LayoutKind.Explicit, Size = 592)]
+    private struct FindData {
+      [FieldOffset(0)] public uint Attributes;
+      [FieldOffset(36)] public uint ReparseTag;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr FindFirstFileW(string path, out FindData data);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool FindClose(IntPtr handle);
+
+    public static uint ReparseTag(string path) {
+      path = path.Replace('/', '\\');
+      if (!path.StartsWith(@"\\?\")) {
+        path = path.StartsWith(@"\\") ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+      }
+      FindData data;
+      IntPtr handle = FindFirstFileW(path, out data);
+      if (handle == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      FindClose(handle);
+      return (data.Attributes & 0x400) != 0 ? data.ReparseTag : 0;
+    }
+  }
+}
+'@
+  }
+  return [Crucible.PathMetadata]::ReparseTag($path)
+}
+
+function Describe-Principal($principal) {
+  try { return ("{0} ({1})" -f $principal.Translate([Security.Principal.NTAccount]).Value, $principal.Value) }
+  catch { return $principal.Value }
+}
+
+function Read-PathAcl($path, $directory, $optional, $rejectHardLinks = $false, [switch]$AllowPlaceholders) {
+  $script:aclPath = $path
+  try {
+    if ($path -match '[. ](?:[\\/]|$)') { throw 'Windows PowerShell cannot verify this exact path because a name ends in a dot or space.' }
+    $item = Get-Item -LiteralPath $path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      if (!$AllowPlaceholders) { throw 'The path is a reparse point.' }
+      # IsReparseTagNameSurrogate is set on points that redirect the path.
+      if ((Get-ReparseTag $path) -band 0x20000000) { throw 'The path is a path-redirecting reparse point.' }
+    }
+    if ($item.PSIsContainer -ne $directory) { throw 'The path has the wrong file type.' }
+    if ($rejectHardLinks -and $item.LinkType -eq 'HardLink') { throw 'The file has multiple hard links.' }
+    $acl = Get-Acl -LiteralPath $path
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    foreach ($ace in $raw.DiscretionaryAcl) {
+      $type = [int]$ace.AceType
+      if ($ace -isnot [Security.AccessControl.QualifiedAce] -or $type -notin @(0,1)) { throw "The ACL contains an unsupported ACE type $type." }
+      if ([int]$ace.AceFlags -band (-bnot 0x1f)) { throw "The ACL contains unsupported ACE flags $($ace.AceFlags)." }
+      if ([int]$ace.AceQualifier -ne $type -or $null -eq $ace.SecurityIdentifier) { throw 'The ACL contains an invalid ACE qualifier or SID.' }
+    }
+    return $raw
+  } catch [System.Management.Automation.ItemNotFoundException] { if ($optional) { return }; throw }
+}
+
+function Test-ElevatedAdministrator {
+  $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Assert-Owner($raw, [switch]$OwnerOnly) {
+  if ($null -eq $raw.Owner) { throw 'The path has no owner.' }
+  $owner = $raw.Owner.Value
+  if ($privileged -notcontains $owner) {
+    $requirement = if ($OwnerOnly) { ' The path must be owned by the current account.' } else { '' }
+    throw "The owner is $(Describe-Principal $raw.Owner), which is outside the trusted accounts.$requirement"
+  }
+  # Windows can assign Administrators as the default owner for an elevated caller.
+  if ($OwnerOnly -and $owner -ne $sid -and ($owner -ne $administrators -or !(Test-ElevatedAdministrator))) {
+    throw "The path must be owned by the current account. The owner is $(Describe-Principal $raw.Owner)."
+  }
+}
+
+function Assert-Acl($raw, $mask, [switch]$ReplacingInheritance, [switch]$ChildTemplates, [switch]$OwnerOnly) {
+  Assert-Owner $raw -OwnerOnly:$OwnerOnly
+  if ($null -eq $raw.DiscretionaryAcl) { throw 'The path has no discretionary ACL.' }
+  foreach ($ace in $raw.DiscretionaryAcl) {
+    $flags = [int]$ace.AceFlags
+    if (!$ChildTemplates -and ($flags -band $inheritOnly)) { continue }
+    if ($ReplacingInheritance -and ($flags -band $inherited)) { continue }
+    if ($ace.AceQualifier -ne 'AccessAllowed' -or ($ace.AccessMask -band $mask) -eq 0) { continue }
+    $principal = $ace.SecurityIdentifier
+    if ($OwnerOnly) {
+      if ($principal.Value -ne $sid) { throw "A grant to $(Describe-Principal $principal) allows access outside the current account." }
+      continue
+    }
+    if ($privileged -contains $principal.Value) { continue }
+    if ($principal.Value -eq '${windowsCreatorOwner}' -and ($flags -band ($inherited -bor $inheritOnly))) { continue }
+    $access = if ($mask -eq $replaceMask) { 'replacement access through control over a child path or the directory permissions' } else { 'write access' }
+    throw ("A grant to {0} allows {1} (access mask 0x{2:X8})." -f (Describe-Principal $principal), $access, $ace.AccessMask)
+  }
+}
+
+function New-ProtectedDirectoryAcl([switch]$OwnerOnly) {
+  $acl = [Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetAccessRuleProtection($true, $false)
+  $acl.SetOwner($identity.User)
+  $principals = if ($OwnerOnly) { $sid } else { $private }
+  foreach ($value in $principals) {
+    $account = [Security.Principal.SecurityIdentifier]::new($value)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+  }
+  return $acl
+}
+`;
+
+const installationRoot=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
+
+export class WindowsJobBuildError extends Error {}
+
+function verifiedWindowsJob(root:string) {
+  const dist=join(root,'dist'),directory=join(dist,'src');
+  const target=join(directory,'windows-job.exe'),hashFile=target+'.sha256';
+  let image:number|undefined;
+  try {
+    for(const path of [dist,directory]) {
+      if(!lstatSync(path).isDirectory())throw Error(`Expected '${path}' to be a plain directory.`);
+    }
+    for(const path of [target,hashFile]) {
+      const stat=lstatSync(path);
+      if(!stat.isFile()||stat.nlink!==1)throw Error(`Expected '${path}' to be a regular file with one link.`);
+    }
+    const expected=readFileSync(hashFile,'utf8').trim();
+    image=openSync(target,'r');
+    const pinned=fstatSync(image,{bigint:true});
+    const actual=createHash('sha256').update(readFileSync(image)).digest('hex');
+    if(actual!==expected)throw Error(`The SHA-256 of '${target}' does not match '${hashFile}'.`);
+    const current=lstatSync(target,{bigint:true});
+    if(current.dev!==pinned.dev||current.ino!==pinned.ino||current.ctimeNs!==pinned.ctimeNs||current.nlink!==1n)
+      throw Error(`The Windows job helper '${target}' changed during verification.`);
+    return {target,image};
+  } catch(error) {
+    if(image!==undefined)closeSync(image);
+    const failure=error as NodeJS.ErrnoException;
+    const detail=failure.code==='ENOENT'?`The Windows job helper build file '${failure.path??target}' is missing.`:failure.message;
+    throw new WindowsJobBuildError(`${detail} Run npm run build in '${root}'.`,{cause:error});
+  }
+}
+
+/** Hold the verified image open through process creation. */
+export function withWindowsJobExecutable<T>(launch:(path:string)=>T):T {
+  const {target,image}=verifiedWindowsJob(installationRoot);
+  try {return launch(target);}
+  finally {closeSync(image);}
+}
+
+/** Verify the build without executing it. */
+export function windowsJobExecutable(root=installationRoot):string {
+  const {target,image}=verifiedWindowsJob(root);
+  closeSync(image);
+  return target;
+}
+
+export function checkWindowsJobHelper():string {
+  return withWindowsJobExecutable(path=>{
+    const identity=execFileSync(path,['live-identity',String(process.pid)],
+      {encoding:'utf8',stdio:'pipe',windowsHide:true,timeout:5000}).trim();
+    if(!/^\d+$/.test(identity))throw Error('The Windows helper could not verify the current process identity.');
+    return path;
+  });
+}
+
 const jobName=(id:string)=>{
   if(!/^[a-zA-Z0-9-]+$/.test(id))throw new Error('Invalid invocation job identity');
   return `Local\\herdr-factory-${id}`;
 };
-let executable:string|undefined;
-export function windowsJobExecutable(timeout=15000):string{
-  if(!executable){
-    const contents=readFileSync(source),hash=createHash('sha256').update(contents).digest('hex');
-    const directory=join(tmpdir(),'herdr-factory-native',hash),target=join(directory,'windows-job.exe');
-    mkdirSync(directory,{recursive:true});
-    if(!existsSync(target)){
-      const temporary=join(directory,randomUUID()+'.exe');
-      try{
-        writeFileSync(temporary+'.cs',contents,{flag:'wx'});
-        execFileSync(join(process.env.WINDIR!,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
-          ['/nologo','/target:exe','/out:'+temporary,temporary+'.cs'],{windowsHide:true,timeout});
-        try{renameSync(temporary,target);}catch(error){if(!existsSync(target))throw error;}
-      }finally{rmSync(temporary,{force:true});rmSync(temporary+'.cs',{force:true});}
-    }
-    executable=target;
-  }
-  return executable;
-}
-function invoke(args:string[],{timeout=15000,path=windowsJobExecutable(),env}:
-  {timeout?:number;path?:string;env?:NodeJS.ProcessEnv}={}):string{
-  return execFileSync(path,args,{windowsHide:true,encoding:'utf8',timeout,env}).trim();
+function invoke(args:string[],{timeout=15000,remainingMs,env}:
+  {timeout?:number;remainingMs?:()=>number;env?:NodeJS.ProcessEnv}={}):string{
+  return withWindowsJobExecutable(path=>execFileSync(path,args,{windowsHide:true,encoding:'utf8',timeout:remainingMs?.()??timeout,env})).trim();
 }
 
 /** The lock owner handles deletion synchronously before it can observe pipe EOF. */
 export async function withWindowsCleanupGuard<T>(args:string[],action:(remove:(command:string[])=>Promise<number>)=>Promise<T>):Promise<T|'busy'>{
- const helper=spawn(windowsJobExecutable(),args,{windowsHide:true});
+ const helper=withWindowsJobExecutable(path=>spawn(path,args,{windowsHide:true}));
  const closed=once(helper,'close');
  // Observe launch errors immediately even while waiting for the acknowledgement pipe.
  void closed.catch(()=>{});
@@ -82,7 +255,7 @@ export function removeWindowsDirectorySync(args:string[]):number{
  return removedBytes(invoke(args));
 }
 export async function windowsCleanupCommand(args:string[]):Promise<string>{
- const {stdout}=await promisify(execFile)(windowsJobExecutable(),args,{windowsHide:true});
+ const {stdout}=await withWindowsJobExecutable(path=>promisify(execFile)(path,args,{windowsHide:true}));
  return stdout;
 }
 
@@ -121,8 +294,8 @@ export async function acquireExclusiveCheck(key: string, job: string, budgetMs =
   if (!/^[a-zA-Z0-9-]+$/.test(job)) throw Error('Invalid exclusive check job');
   const identity = readProcessIdentity(process.pid);
   if (!identity) throw Error('Exclusive check owner process identity is unavailable');
-  const helper = spawn(windowsJobExecutable(), ['exclusive-check', String(process.pid), identity, key, job],
-    { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const helper = withWindowsJobExecutable(path=>spawn(path, ['exclusive-check', String(process.pid), identity, key, job],
+    { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
   await new Promise<void>((resolve, reject) => {
     let output = '', errors = '';
     const expiry = budgetMs > 0 ? setTimeout(() => {
@@ -150,11 +323,11 @@ export async function acquireExclusiveCheck(key: string, job: string, budgetMs =
 export async function acquireVerificationSlot(owner?: string, verificationClass?: 'short'): Promise<'acquired' | 'inherited'> {
   const identity = readProcessIdentity(process.pid);
   if (!identity) throw Error('Verification owner process identity is unavailable');
-  const helper = spawn(windowsJobExecutable(),
+  const helper = withWindowsJobExecutable(path=>spawn(path,
     [verificationClass === 'short' ? 'verification-slot-short' : 'verification-slot',
       String(process.pid), identity, ...(owner?.split('|') ?? [])],
     { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, HERDR_FACTORY_VERIFICATION_SLOTS: String(longVerificationSlots()) } });
+      env: { ...process.env, HERDR_FACTORY_VERIFICATION_SLOTS: String(longVerificationSlots()) } }));
   return new Promise((resolve, reject) => {
     let output = '', errors = '';
     helper.stderr.setEncoding('utf8').on('data', data => { errors = (errors + data).slice(-2048); });
@@ -212,7 +385,8 @@ export async function watchCheckOwner(id:string,pid:number,identity:string,owner
   if(parts.length!==3||!/^[a-f\d-]{36}$/i.test(parts[0]!)||!/^\d+$/.test(parts[1]!)||!/^\d+$/.test(parts[2]!)
     ||!Number.isSafeInteger(Number(parts[1]))||Number(parts[1])<=0||!Number.isSafeInteger(pid)||pid<=0||!/^\d+$/.test(identity))
     throw Error('Invalid check owner binding');
-  const child=spawn(windowsJobExecutable(),['watch-check',...parts,jobName(id),String(pid),identity],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+  const child=withWindowsJobExecutable(path=>spawn(path,['watch-check',...parts,jobName(id),String(pid),identity],
+    {windowsHide:true,stdio:['ignore','pipe','pipe']}));
   const helperIdentity=child.pid?readProcessIdentity(child.pid):undefined;
   await new Promise<void>((resolve,reject)=>{
     let ready=false,settled=false,output='',errors='';
@@ -240,6 +414,35 @@ export function inspectWorkerJob(id:string,terminate=false):number{
   if(!/^-?\d+$/.test(result)||Number(result)<-1)throw new Error('Invalid worker job observation');
   return Number(result);
 }
+
+export interface WorkerProcessIdentity {
+  pid:number;
+  identity:string;
+}
+
+export interface HarnessProcess extends WorkerProcessIdentity {
+  name:string;
+  session?:string;
+  args?:string[];
+}
+
+/** Observes only service processes with this exact scratch directory and worker gate. */
+export function readHarnessProcesses(temporary:string,gate:string,since:string):HarnessProcess[]{
+  return JSON.parse(invoke(['test-services',temporary,gate,since]));
+}
+
+/** The recorded member anchors the observation to the exact named job. */
+export function readWorkerJobProcesses(id:string,member:WorkerProcessIdentity):HarnessProcess[]{
+  return JSON.parse(invoke(['test-job',id,String(member.pid),member.identity]));
+}
+
+/** Recheck the owner, identities and complete job roster before using the exact process handles. */
+export function stopVerifiedTestJob(id:string,owner:WorkerProcessIdentity,member:WorkerProcessIdentity,members:WorkerProcessIdentity[]):void {
+  const result=invoke(['stop-test-job',id,String(member.pid),member.identity,String(owner.pid),owner.identity,
+    ...members.flatMap(process=>[String(process.pid),process.identity])]);
+  if(result!=='ok')throw Error('Invalid verified test job shutdown receipt');
+}
+
 /** Reads exact process identity, liveness and Job Object membership under one process handle. */
 export function workerJobMembership(id:string,pid:number,identity:string):'owned'|'exited'|'absent'|'foreign'|'unowned'{
  if(!Number.isSafeInteger(pid)||pid<=0||!/^[0-9]+$/.test(identity))throw new Error('Invalid worker job membership identity');
@@ -249,8 +452,7 @@ export function workerJobMembership(id:string,pid:number,identity:string):'owned
 }
 export function readProcessIdentity(pid:number,remainingMs?:()=>number):string|undefined{
   if(!Number.isSafeInteger(pid)||pid<=0)throw new Error('Invalid process identity');
-  const path=windowsJobExecutable(remainingMs?.());
-  const result=invoke(['identity',String(pid)],{timeout:remainingMs?.(),path});
+  const result=invoke(['identity',String(pid)],{remainingMs});
   if(result==='absent')return;
   if(!/^\d+$/.test(result))throw new Error('Could not establish process identity');
   return result;
@@ -276,8 +478,8 @@ export function bindSuperagentWake(id:string,pid:number,identity:string){
 export function inSuperagentWake(pid:number){
   if(process.platform!=='win32')return false;
   const result=invoke(['in-superagent-wake',String(pid)]);
-  if(result!=='yes'&&result!=='no')throw Error('Could not establish superagent wake membership.');
-  return result==='yes';
+  if(result!=='yes'&&result!=='no'&&result!=='marked')throw Error('Could not establish superagent wake membership.');
+  return result!=='no';
 }
 
 /** Stops only the creation-identity-matched process; never follows parent-PID trees. */

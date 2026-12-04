@@ -1,3 +1,4 @@
+import '../require-harness.ts';
 // Opt-in qualification. Only the explicit live mode can issue one prompt per owned invocation.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

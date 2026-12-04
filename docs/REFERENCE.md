@@ -66,7 +66,9 @@ Run `crucible config` in the target repository to see the effective bindings and
 
 Both files accept `permissions`. Project fields override global fields individually. `--yolo` and `--no-yolo` override `yolo` for a launch. Recovery retains the policy for a pending turn.
 
-The read hook guards against accidental and casual reads. It covers native file tools and allow-listed shell readers. It refuses regular files with multiple hard links and gives the same denial for an outside path whether it exists or is missing. Scope refusals are retained as worker events. Use the allowed Git commands for repository history. They accept commits reachable from the assigned branch or its reserved base, or from the project target during intake. Git history requires a captured branch and uses the assigned checkout and its object store.
+The read guard observes by default. It records would-be refusals for native file tools, shell commands and Codebase Memory in each invocation's guard events and lets the calls proceed. Ticket details show the observation count, and `crucible doctor` shows the mode and retained counts by release. Write restrictions and approval requirements still apply.
+
+To try experimental enforcement, set `$env:CRUCIBLE_READ_GUARD = 'enforce'` in the environment that launches Crucible and its worker. Unset it or use `observe` to restore observation. Enforcement rejects reads of regular files with multiple hard links and gives the same denial for an outside path whether it exists or is missing. Git history reads require a captured branch and use the assigned checkout and object store. Commits must be reachable from the assigned branch or its reserved base, or from the project target during intake.
 
 | Read grant | Purpose |
 | --- | --- |
@@ -80,6 +82,8 @@ The read hook guards against accidental and casual reads. It covers native file 
 | Assigned retained evidence | Developers and Verifiers can retrieve it through the bounded evidence reader. |
 
 The provider opens the path after the hook checks it. Project checks execute code that can read anything the worker's Windows identity can read. The separate restricted Windows worker identity ticket tracks OS-level isolation. [Security notes](SECURITY.md#worker-read-guard)
+
+`git add -A` stages worktree changes, including hard-linked files. `git stash list` and `git branch -vv` can show names from sibling worktrees of the same repository.
 
 For recursive searches, use a source directory as the root. `rg --no-ignore` can search a whole checkout while excluding hidden Git metadata when used without `--hidden` or glob filters.
 
@@ -106,6 +110,8 @@ Use one `--check "<name>=<command line>"` per explicit check. Without those flag
 The Developer receives actionable findings and check failure evidence. Crucible retains findings and decisions with the ticket. The ledger gives findings stable IDs and tracks repeats and resolved findings across runs of the ticket. A Developer rebuttal can get a fresh assessment of the same candidate. Matching evidence can carry forward when the runtime verifies that it still applies.
 
 For eligible holds, the Orchestrator can request a re-check, propose a conservative ruling, split the ticket or ask the owner. A proposed ruling goes through independent review. With automatic application enabled, `autonomy: "conservative"` allows validated conservative decisions and `autonomy: "ask"` asks the owner about proposed decisions. When the dashboard offers **Override**, it revokes the recorded decision and asks how to continue.
+
+**Known limits.** Two overlapping split retries, a change of the filing account, or a badly skewed worker clock can still produce a second remainder ticket. The owner can close the duplicate.
 
 Set the boolean `triage.autoApply` in the global `config.json` or override it in the project `crucible.json`. It defaults to `false` because independent reviews found that a proposal could clear despite changing a requirement. [Issue 593](https://github.com/VAR00000/crucible/issues/593)
 
@@ -166,7 +172,7 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | `dashboard`, `open <intake-id>`, and `project archive\|unarchive <project-id>` | Open the dashboard, open worker views in Herdr, or hide and restore idle projects. |
 | `dashboard --ensure [--json]` | Start a missing dashboard when its Temporal namespace is reachable. Print the loopback address when ready. |
 | `notify test [--state <directory>] [--json]` | Send a test notification to each subscribed device. |
-| `notify escalate <event-id> [--state <directory>] [--json]` | Notify the owner of an unhandled event using its stable ID. Works from the installation even while the dashboard is down. |
+| `notify escalate <event-id> [--state <directory>] [--json]` | Owner command to send a manual escalation using the event's stable ID, even while the dashboard is down. |
 | `cleanup [project.json]` and `release [project.json]` | Reclaim eligible worktrees or release a repository's state binding. |
 | `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
 | `setup`, `uninstall` | Set up or remove an installation, its command links and its dashboard autostart tasks. Follow the [installation runbook](INSTALL.md). |
@@ -229,7 +235,7 @@ Crucible sends encrypted Web Push directly to the browser’s push service using
 
 Run `crucible notify test` to try every device regardless of its event switches. Tests have a separate ten-second cooldown. `crucible doctor --json` includes `notifications.devices`, `notifications.lastDelivery`, and the cumulative number of expired wakes in `notifications.dropped`. An `accepted` result means the browser’s push service accepted the request. `expired`, `failed`, and `unconfirmed` describe expired endpoints, delivery errors, and attempts without an observed result.
 
-The dashboard delivers durable `escalation` events to devices that subscribe to that kind. The owner can also call `crucible notify escalate <event-id>` for an unhandled event, including while the dashboard is down. Reuse the watcher event ID to deduplicate against automatic delivery. For an occurrence without a watcher event, provide a stable ID using letters, digits, dots, underscores, colons, or hyphens. Rate-limited wakes enter the dashboard queue. `notify` uses the repository’s state binding when run inside a registered project. Pass `--state` to select a state explicitly. Both `notify` commands report subscribed devices, sent, failed, queued, skipped, and dropped wakes. `--json` returns those counts or an error with `status` and `message`. A failed send exits 1.
+The dashboard escalates unhandled events automatically and delivers durable `escalation` events to subscribed devices. The owner can send a manual escalation with `crucible notify escalate <event-id>`, including while the dashboard is down. Superagents give the owner the event ID when manual escalation is needed. Reuse the watcher event ID to deduplicate against automatic delivery. For an occurrence without a watcher event, provide a stable ID using letters, digits, dots, underscores, colons, or hyphens. Rate-limited wakes enter the dashboard queue. `notify` uses the repository’s state binding when run inside a registered project. Pass `--state` to select a state explicitly. Both `notify` commands report subscribed devices, sent, failed, queued, skipped, and dropped wakes. `--json` returns those counts or an error with `status` and `message`. A failed send exits 1.
 
 ### Watching runs
 

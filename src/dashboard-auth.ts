@@ -6,6 +6,7 @@ import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {globalConfigFile,stateIdentity} from './state-home.ts';
+import {windowsPathAccess} from './windows-job.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 // A migrated state keeps its pre-migration identity, so its credential directory, cookies and sessions survive the move.
@@ -24,6 +25,7 @@ export const dashboardCredentials=(state:string,base=process.platform==='win32'?
  const current=join(base,'crucible-dashboard-'+hash(stateKey(state)).slice(0,24)),legacy=legacyDashboardCredentials(state,base);
  return !existsSync(current)&&existsSync(legacy)?legacy:current;
 };
+export const dashboardPreview=(env:NodeJS.ProcessEnv=process.env)=>env.HF_DASHBOARD_PREVIEW==='1';
 const keyFile=(directory:string)=>join(directory,'owner-key');
 const sessionFile=(directory:string)=>join(directory,'sessions.json');
 export const dashboardRecordFile=(directory:string)=>join(directory,'server.json');
@@ -37,32 +39,27 @@ function windowsPrivate(path:string,mode:CredentialPathMode):void{
  const script=`$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+${windowsPathAccess}
 try {
   $path = $env:HF_DASHBOARD_CREDENTIAL_PATH
-  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
   $mode = $env:HF_DASHBOARD_CREDENTIAL_MODE
   if ($mode -eq 'check-directory' -and -not (Test-Path -LiteralPath $path)) {
     [void](Get-Acl -LiteralPath ([IO.Path]::GetDirectoryName($path)))
     exit 0
   }
   if ($mode -eq 'create-directory' -and -not (Test-Path -LiteralPath $path)) {
-    $acl = New-Object Security.AccessControl.DirectorySecurity
-    $acl.SetOwner($sid)
-    $acl.SetAccessRuleProtection($true, $false)
-    $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-    $acl.AddAccessRule($rule)
-    [void][IO.Directory]::CreateDirectory($path, $acl)
+    [void][IO.Directory]::CreateDirectory($path, (New-ProtectedDirectoryAcl -OwnerOnly))
   }
   $item = Get-Item -LiteralPath $path -Force
   if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit ${ACL_REJECTED} }
   if ($item.PSIsContainer -ne ($mode -ne 'file')) { exit ${ACL_REJECTED} }
-  $acl = Get-Acl -LiteralPath $path
-  # An elevated member of Administrators creates files owned by that group (the default on Windows Server).
-  $owners = @($sid.Value)
-  if ([Security.Principal.WindowsIdentity]::GetCurrent().Groups.Value -contains 'S-1-5-32-544') { $owners += 'S-1-5-32-544' }
-  if ($owners -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -or ($item.PSIsContainer -and -not $acl.AreAccessRulesProtected)) { exit ${ACL_REJECTED} }
-  $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-  if ($rules.Count -eq 0 -or @($rules | Where-Object { $_.IdentityReference -ne $sid -or $_.AccessControlType -ne 'Allow' }).Count -ne 0) { exit ${ACL_REJECTED} }
+  $raw = Read-PathAcl $path ($mode -ne 'file') $false
+  if ($raw.Owner.Value -notin @($sid, $administrators)) { exit ${ACL_REJECTED} }
+  if ($item.PSIsContainer -and !($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)) { exit ${ACL_REJECTED} }
+  if (!$raw.DiscretionaryAcl -or $raw.DiscretionaryAcl.Count -eq 0) { exit ${ACL_REJECTED} }
+  foreach ($ace in $raw.DiscretionaryAcl) {
+    if ($ace.SecurityIdentifier.Value -ne $sid -or $ace.AceQualifier -ne 'AccessAllowed') { exit ${ACL_REJECTED} }
+  }
 } catch {
   [Console]::Error.WriteLine($_.Exception.Message)
   exit 1
@@ -305,12 +302,18 @@ export function parseDashboardConfig(value:unknown):{origins:string[];tailscaleU
  }),tailscaleUsers:tailscaleUsers as string[]};
 }
 export const parseDashboardOrigins=(value:unknown):string[]=>parseDashboardConfig(value).origins;
+export function previewDashboardConfig(env:NodeJS.ProcessEnv=process.env){
+ const list=(value:string|undefined)=>(value??'').split(',').map(item=>item.trim()).filter(Boolean);
+ return parseDashboardConfig({origins:list(env.HF_DASHBOARD_ORIGINS),tailscaleUsers:list(env.HF_DASHBOARD_TAILSCALE_USERS)});
+}
 export function dashboardConfig(localAppData:string|undefined):{origins:string[];tailscaleUsers:string[]}{
  if(!localAppData)return {origins:[],tailscaleUsers:[]};
  try{return parseDashboardConfig(JSON.parse(readFileSync(globalConfigFile(localAppData),"utf8")).dashboard);}
  catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return {origins:[],tailscaleUsers:[]};throw error;}
 }
-export const dashboardOrigins=(localAppData:string|undefined):string[]=>dashboardConfig(localAppData).origins;
+export const dashboardOrigins=(localAppData:string|undefined):string[]=>[
+ ...dashboardConfig(localAppData).origins,...(dashboardPreview()?previewDashboardConfig().origins:[]),
+];
 
 /** The origin a request addresses: the loopback listener, or one of the configured external origins. */
 export function requestOrigin(request:Pick<IncomingMessage,'headers'>,port:number,origins:readonly string[],localOwnerOrigin:string):string|undefined{

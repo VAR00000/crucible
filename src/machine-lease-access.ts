@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {lstatSync,mkdirSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {windowsPathAccess} from './watch-security.ts';
+import {windowsPathAccess} from './windows-job.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
 const accessScript=Buffer.from(`

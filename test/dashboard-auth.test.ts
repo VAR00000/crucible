@@ -1,22 +1,24 @@
 import './require-harness.ts';
 // Exercise the bootstrap exchange and origin-bound owner sessions against the real fixture HTTP server.
 import assert from 'node:assert/strict';
-import {after,before,test} from 'node:test';
+import {after,before,test,type TestContext} from 'node:test';
 import {execFile,execFileSync,spawn,type ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer,request as httpRequest,type IncomingHttpHeaders} from 'node:http';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {createInterface} from 'node:readline';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {DashboardSessions,SESSION_MS,checkCredentialPath,checkDashboardCredentials,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
-import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,recordDashboard} from '../src/dashboard-launch.ts';
+import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,readDashboardRecord,recordDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {stopOwnedProcess} from '../src/windows-job.ts';
+import {FactoryStore} from '../src/store.ts';
+import {stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
@@ -41,9 +43,9 @@ after(async()=>{
   rmSync(directory,{recursive:true,force:true});
 });
 
-function call(path:string,{method='GET',headers={},body}:{method?:string;headers?:Record<string,string>;body?:string}={}) {
+function call(path:string,{method='GET',headers={},body}:{method?:string;headers?:Record<string,string>;body?:string}={},at=port) {
   return new Promise<{status:number;headers:IncomingHttpHeaders;body:string}>((resolve,reject)=>{
-    const request = httpRequest({host:'127.0.0.1',port,path,method,headers:{host:'127.0.0.1:'+port,...headers}},response=>{
+    const request = httpRequest({host:'127.0.0.1',port:at,path,method,headers:{host:'127.0.0.1:'+at,...headers}},response=>{
       let text = '';response.on('data',chunk=>text+=chunk);response.on('end',()=>resolve({status:response.statusCode!,headers:response.headers,body:text}));
     });
     request.once('error',reject);request.end(body);
@@ -52,10 +54,10 @@ function call(path:string,{method='GET',headers={},body}:{method?:string;headers
 const local=()=>ownerOrigin(fixture,port);
 const localHost=()=>new URL(local()).host;
 const bootstrap=(origin:string,now?:number)=>new URL(ownerLink(origin,key,instance,now)).search;
-function sessionHeaders(opened:Awaited<ReturnType<typeof call>>) {
+function sessionHeaders(opened:Awaited<ReturnType<typeof call>>,name=cookieName) {
   assert.equal(opened.status,303);
   const cookie = opened.headers['set-cookie']?.[0]?.split(';',1)[0];
-  assert.ok(cookie?.startsWith(cookieName+'='),'bootstrap did not issue the owner cookie');
+  assert.ok(cookie?.startsWith(name+'='),'bootstrap did not issue the owner cookie');
   const originProof = opened.headers.location?.split('#owner=')[1]??'';
   assert.match(originProof,/^[A-Za-z0-9_-]{43}$/,'bootstrap did not issue the origin proof');
   return {cookie:cookie!,'x-hf-owner-origin':originProof};
@@ -253,6 +255,7 @@ test('the explicit launcher bypasses an unrelated listener claiming this state a
     assert.notEqual(Number(link.port),fakePort);
     assert.equal(Number(link.port),claimed.port);
     assert.equal(claimed.processIdentity,processIdentity(claimed.pid));
+    assert.equal(claimed.state,realpathSync.native(state));
     const healthy=await fetch('http://127.0.0.1:'+claimed.port+'/api/health');
     assert.equal((await healthy.json() as {pid:number}).pid,claimed.pid);
     assert.ok(fake.listening);
@@ -263,6 +266,111 @@ test('the explicit launcher bypasses an unrelated listener claiming this state a
       if(claimed.pid!==process.pid&&claimed.root===root)stopOwnedProcess(claimed.pid,claimed.processIdentity);
     }
   }
+});
+
+function previewEnvironment(localAppData:string):NodeJS.ProcessEnv {
+  return {...process.env,LOCALAPPDATA:localAppData,CRUCIBLE_CONFIG:join(localAppData,'config.json'),
+    HC_TERMINAL_ID:undefined,HF_DASHBOARD_PREVIEW:'1',HF_DASHBOARD_ROUTE_STATE:undefined,HF_DASHBOARD_ORIGINS:undefined,
+    HF_DASHBOARD_TAILSCALE_USERS:undefined,CRUCIBLE_DASHBOARD_PORT:undefined,HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'};
+}
+
+const runDashboard = (state:string,env:NodeJS.ProcessEnv,...args:string[])=>promisify(execFile)(process.execPath,
+  ['--no-warnings',join(root,'src','cli.ts'),'dashboard','--state',state,...args],{env,encoding:'utf8',windowsHide:true,timeout:15_000});
+
+async function trackPreview(t:TestContext,state:string,at:number){
+  const health=await call('/api/health',{},at);
+  assert.equal(health.status,200);
+  const listener=JSON.parse(health.body) as {state:string;pid:number;instance:string;lastRestartAt:string|null};
+  assert.equal(realpathSync.native(listener.state),realpathSync.native(state));
+  const identity=processIdentity(listener.pid),job=process.env.HERDR_FACTORY_CHECK_OWNER?.split('|')[0];
+  assert.ok(identity&&job);
+  assert.equal(workerJobMembership(job,listener.pid,identity),'owned');
+  const stop=()=>stopOwnedProcess(listener.pid,identity);
+  t.after(()=>{stop();});
+  return {...listener,stop};
+}
+
+test('the preview launcher ignores a copied 1.4.0 listener record and leaves the original dashboard running',async t=>{
+  const state=join(directory,'original-state'),copy=join(directory,'preview-copy');
+  const app=join(directory,'original-app'),localAppData=join(directory,'preview-app');
+  for(const path of [state,copy,app,localAppData])mkdirSync(path);
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  writeFileSync(join(copy,'factory.sqlite'),readFileSync(join(state,'factory.sqlite')));
+  const restored=join(copy,'dashboard-preview');
+  checkCredentialPath(restored,true);
+  const record=join(restored,'server.json');
+  const env=previewEnvironment(localAppData);
+  const live=spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--state',state,'--port','0'],
+    {cwd:root,env:{...previewEnvironment(app),HF_DASHBOARD_PREVIEW:'0'},stdio:['ignore','pipe','inherit'],windowsHide:true});
+  const exited=once(live,'close');
+  try{
+    const livePort=await dashboardFixturePort(live);
+    const liveRecord=readDashboardRecord(dashboardCredentials(state,app));
+    assert.ok(liveRecord);
+    assert.equal(liveRecord.pid,live.pid);
+    const ports=new Set([livePort]);
+    for(const identity of [liveRecord.identity,'previous-build']){
+      const saved:string=JSON.stringify({...liveRecord,state:undefined,identity});
+      writeFileSync(record,saved);
+      const {stdout}=await runDashboard(copy,env,'--no-open');
+      const at=Number(new URL(stdout.trim()).port);
+      assert.ok(!ports.has(at),'preview reused an existing dashboard port');
+      ports.add(at);
+      const preview=await trackPreview(t,copy,at);
+      assert.equal(preview.lastRestartAt,null);
+      assert.equal(readFileSync(record,'utf8'),saved);
+      assert.equal(JSON.parse((await call('/api/health',{},livePort)).body).instance,liveRecord.instance);
+    }
+    assert.deepEqual(readdirSync(localAppData),[]);
+  }finally{
+    if(live.exitCode===null&&live.signalCode===null)live.kill();
+    await exited;
+  }
+});
+
+test('preview --origin prints a working owner link for a remote viewer without Tailscale sign-in',async t=>{
+  const state=join(directory,'remote-state'),app=join(directory,'remote-app'),origin='https://preview.example.com:8443';
+  mkdirSync(state);mkdirSync(app);
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const env={...previewEnvironment(app),HF_DASHBOARD_ORIGINS:origin};
+  const {stdout,stderr}=await runDashboard(state,env,'--origin',origin);
+  const link=new URL(stdout.trim());
+  assert.equal(link.origin,origin);
+  assert.ok(link.searchParams.has('bootstrap'),'the remote preview needs a sign-in link');
+  const listening=/Preview listening at http:\/\/127\.0\.0\.1:(\d+)\//.exec(stderr);
+  assert.ok(listening,stderr);
+  const at=Number(listening[1]);
+  const preview=await trackPreview(t,state,at);
+  const headers={host:link.host,'x-forwarded-for':'192.0.2.2','x-forwarded-proto':'https'};
+  assert.equal((await call('/api/dashboard',{headers},at)).status,401);
+  const opened=await call('/'+link.search,{headers},at);
+  const session=sessionHeaders(opened,ownerCookie(state,at));
+  assert.match(String(opened.headers['set-cookie']),/; Secure$/);
+  const dashboard=await call('/api/dashboard',{headers:{...headers,...session}},at);
+  assert.equal(dashboard.status,200);
+  assert.equal(JSON.parse(dashboard.body).signedIn,'session');
+  assert.equal((await call('/'+link.search,{headers},at)).headers['set-cookie'],undefined);
+  assert.equal(preview.stop(),'stopped');
+
+  const restarted=spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--state',state,'--port',String(at)],
+    {cwd:root,env,stdio:['ignore','pipe','inherit'],windowsHide:true});
+  const exited=once(restarted,'close');
+  try{
+    let remoteLink:URL|undefined;
+    for await(const line of createInterface({input:restarted.stdout!,signal:AbortSignal.timeout(8000)})){
+      if(line.startsWith(origin+'/')){remoteLink=new URL(line);break;}
+    }
+    assert.ok(remoteLink,'a directly started preview publishes its configured remote sign-in link');
+    assert.ok(remoteLink.searchParams.has('bootstrap'));
+    assert.equal((await call('/api/dashboard',{headers:{...headers,...session}},at)).status,401);
+    assert.equal((await call('/'+link.search,{headers},at)).headers['set-cookie'],undefined);
+    sessionHeaders(await call('/'+remoteLink.search,{headers},at),ownerCookie(state,at));
+  }finally{
+    if(restarted.exitCode===null&&restarted.signalCode===null)restarted.kill();
+    await exited;
+  }
+  assert.deepEqual(readdirSync(state),['factory.sqlite']);
+  assert.deepEqual(readdirSync(app),[]);
 });
 
 test('the worker health check replaces a failed recorded dashboard on its original port',async()=>{
@@ -292,7 +400,7 @@ test('the worker health check replaces a failed recorded dashboard on its origin
     const ensure:typeof ensureDashboard = async (...args)=>{calls.push(args);return undefined;};
     await checkDashboard(state,{ensure});
     assert.deepEqual(calls,[],'no recorded dashboard means no supervision');
-    recordDashboard(credentials,fakePort,identity,instance);
+    recordDashboard(credentials,fakePort,identity,instance,state);
     await checkDashboard(state,{ensure});
     assert.deepEqual(calls,[],'a healthy dashboard is left alone');
     healthy = false;

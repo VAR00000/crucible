@@ -11,9 +11,10 @@ import {assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,codebaseMemoryCacheR
 import {CODEBASE_MEMORY_SESSION_MATCHER,CODEBASE_MEMORY_SHELL_MATCHER} from './codebase-memory-hooks.ts';
 import {captureReadGrants} from './mvp-read-scope.ts';
 
-const fixed=(path:string,content:string)=>{
+const fixed=(path:string,content:string,previous?:string)=>{
  if(existsSync(path)){
-  if(readFileSync(path,'utf8')!==content)throw Error('Retained MVP guard policy changed; start a fresh invocation');
+  const retained=readFileSync(path,'utf8');
+  if(retained!==content&&retained!==previous)throw Error('Retained MVP guard policy changed; start a fresh invocation');
  }else writeFileSync(path,content,{flag:'wx'});
 };
 export type MvpHookEvent='PreToolUse'|'PostToolUse'|'SessionStart'|'SubagentStart';
@@ -60,6 +61,7 @@ export function prepareMvpHooks(invocation:Invocation):PreparedMvpHooks|undefine
  const root=join(invocation.directory,'mvp-guard'),plugin=join(root,'copilot'),hooks=join(plugin,'hooks');
  mkdirSync(hooks,{recursive:true});
  const policy: MvpHookPolicy={version:1,invocation:invocation.id,mode,
+  role:invocation.decisionRole??invocation.agent?.role??'orchestrator',
   cwd:invocation.cwd,snapshot:invocation.instructions,allowedPaths:invocation.mvpAllowedPaths??null,
   readGrants:captureReadGrants(invocation.cwd,invocation.directory,invocation.instructions.directory,
    isAbsolute(invocation.executable)?invocation.executable:invocation.backendCommand?.executable??invocation.executable,invocation.mvpReadSources),
@@ -68,7 +70,8 @@ export function prepareMvpHooks(invocation:Invocation):PreparedMvpHooks|undefine
   ...(invocation.mvpEvidenceReader?{evidenceReader:invocation.mvpEvidenceReader}:{}),...(!codeOnlyReview&&invocation.mvpArtifactDirectory?{artifactDirectory:invocation.mvpArtifactDirectory}:{}),
   ...(codebaseMemory?{codebaseMemory:{...codebaseMemory,server:CODEBASE_MEMORY_SERVER},
    ...(invocation.agent?.role==='developer'&&mode==='change'?{refreshCodebaseMemory:true as const}:{})}:{})};
- const policyPath=join(root,'policy.json');fixed(policyPath,JSON.stringify(policy));
+ const policyPath=join(root,'policy.json'),{role:_,...previousPolicy}=policy;
+ fixed(policyPath,JSON.stringify(policy),JSON.stringify(previousPolicy));
  const extension=import.meta.url.endsWith('.ts')?'ts':'js',script=fileURLToPath(new URL('./mvp-hook-cli.'+extension,import.meta.url));
  const copilot={type:'command',exec:process.execPath,args:[script,'copilot',policyPath],timeoutSec:15};
  const copilotHook=(event:MvpHookEvent)=>({...copilot,args:[...copilot.args,event]});

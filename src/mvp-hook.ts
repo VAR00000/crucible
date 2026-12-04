@@ -6,13 +6,15 @@ import {capturedGuardSource,instructionRoot,type InstructionSnapshot} from './en
 import {isEvidenceReadCommand,type RecoveryReaderBinding} from './recovery-evidence.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,type CodebaseMemoryExpectation} from './codebase-memory.ts';
 import {checkNativeFileRead,isNativeFileRead,ReadScope,ReadScopeError,type ReadGrants,writeTargetInside} from './mvp-read-scope.ts';
-import {checkShellRead,isShellTool,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
+import {checkShellRead,hasShellWrite,isShellTool,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
 import {isSerializedCheckCommand} from './serialized-check.ts';
+import {readGuardMode} from './mvp-read-guard-mode.ts';
 
 export type MvpGuardMode='change'|'review'|'answer';
 export type HookProvider='copilot'|'codex'|'claude';
 export interface MvpHookPolicy {
  version:1; invocation:string; mode:MvpGuardMode; cwd:string;
+ role?:string;
  snapshot:InstructionSnapshot;
  allowedPaths:string[]|null;
  checks?:string[];artifactDirectory?:string;codeOnlyReview?:true;
@@ -25,7 +27,7 @@ export interface MvpHookPolicy {
 const nonblank=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0;
 const denied=(reason:string)=>({allowed:false,reason});
 type Analysis={mutability:'read'|'write'|'delegate'|'control'|'unknown';hashIntent?:boolean;dependencyIntent?:boolean;affectedPaths?:string[];analysisReason?:string};
-interface HookDecision{allowed:boolean;reason?:string;classification?:string;readDenial?:{path?:string}}
+interface HookDecision{allowed:boolean;reason?:string;classification?:string;readDenial?:{rule:string;path?:string}}
 const codexAgentControls=['list_agents','send_input','resume_agent','followup_task','send_message'];
 const nativeAgentControls:Record<HookProvider,Set<string>>={
  codex:new Set([...codexAgentControls,...['list_agents','followup_task','send_message'].map(name=>'collaboration'+name),
@@ -74,11 +76,12 @@ function codebaseMemoryAnalysis(name:string,args:Record<string,unknown>,policy:M
  const prefix=`${CODEBASE_MEMORY_SERVER}-`,codexPrefix=`mcp__${CODEBASE_MEMORY_SERVER}__`;
  const tool=name.startsWith(prefix)?name.slice(prefix.length):name.startsWith(codexPrefix)?name.slice(codexPrefix.length):undefined;
  if(tool===undefined)return;
+ const mutability=tool==='index_repository'||tool==='delete_project'?'write':'unknown';
  const memory=policy.codebaseMemory;
  if(!memory||memory.server!==CODEBASE_MEMORY_SERVER||!memory.project||memory.project!==codebaseMemoryProjectId(memory.workspace)
   ||!samePath(memory.workspace,cwd)||!isAbsolute(memory.executable)
   ||!isAbsolute(memory.cache)||!isAbsolute(memory.runtime)||!Array.isArray(memory.providerArgs)||memory.providerArgs.length===0)
-  return {mutability:'unknown',analysisReason:'codebase_memory_binding_unproven'};
+  return {mutability,analysisReason:'codebase_memory_binding_unproven'};
  const bounded=(value:unknown,max:number,min=1)=>Number.isInteger(value)&&Number(value)>=min&&Number(value)<=max;
  const text=(value:unknown)=>nonblank(value)&&value.length<=1024;
  const relativePath=(value:unknown)=>typeof value==='string'&&value.length<=1024&&
@@ -101,7 +104,7 @@ function codebaseMemoryAnalysis(name:string,args:Record<string,unknown>,policy:M
    &&Object.entries(args).every(([key,value])=>key==='project'||Object.hasOwn(allowed,key)&&allowed[key]!(value));
   return valid?{mutability:'read'}:{mutability:'unknown',analysisReason:'codebase_memory_read_arguments_unbound'};
  }
- return {mutability:'unknown',analysisReason:'codebase_memory_tool_not_allowlisted'};
+ return {mutability,analysisReason:'codebase_memory_tool_not_allowlisted'};
 }
 
 export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input:Record<string,unknown>,policyPath?:string):HookDecision{
@@ -143,6 +146,16 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  // does not turn the guard into an OS sandbox or confer native provider permissions.
  try{instructionRoot(policy.snapshot);}catch{return denied('Captured factory guard source is unavailable or modified');}
  const cwd=policy.cwd,lower=name.toLowerCase(),toolArgs=args as Record<string,unknown>;
+ const observe=readGuardMode()==='observe';
+ const readDenial=(rule:string,reason:string,path?:string):HookDecision=>
+  ({allowed:observe,reason,classification:'READ_SCOPE',readDenial:{rule,path}});
+ let observation:ReadScopeError|undefined;
+ const allow=()=>observation?readDenial(observation.rule,observation.message,observation.path):{allowed:true};
+ const isWrite=(script:string)=>{
+  const require=createRequire(import.meta.url),root=capturedGuardSource(policy.snapshot);
+  const {analyzeShell}=require(join(root,'adapters/codex-tool-classifier.cjs')) as {analyzeShell:(script:string)=>Analysis};
+  return analyzeShell(script).mutability==='write';
+ };
  let shellWrite=false;
  if(isNativeFileRead(lower)||isShellTool(lower)){
   try{
@@ -159,15 +172,23 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
    const shell=shellReadInput(scope,toolArgs,provider==='codex',nativeCwd);
    if(shell.realCwd===scope.workspace&&(isEvidenceReadCommand(policy.evidenceReader,shell.command)
     ||!policy.codeOnlyReview&&policy.mode!=='answer'&&isSerializedCheckCommand(policy.checks,shell.command)))return {allowed:true};
-   shellWrite=checkShellRead(scope,shell.cwd,shell.command,['powershell','pwsh','powershell_command'].includes(lower),policy.mode==='change',policy.git)==='write';
-   if(!shellWrite)return {allowed:true};
+   shellWrite=checkShellRead(scope,shell.cwd,shell.command,['powershell','pwsh','powershell_command'].includes(lower),policy.mode==='change',
+    policy.git,observe?{isWrite,onDenial:error=>{observation??=error;}}:undefined)==='write';
+   if(!shellWrite)return allow();
   }catch(error){
    const refusal=error instanceof ReadScopeError?error:new ReadScopeError(undefined,'a local path and arguments the guard can verify');
-   return {allowed:false,reason:refusal.message,classification:'READ_SCOPE',readDenial:{path:refusal.path}};
+   if(observe&&isShellTool(lower)&&
+    ['command','cmd','script','code'].some(key=>typeof toolArgs[key]==='string'&&hasShellWrite(toolArgs[key],isWrite)))
+    return {allowed:false,reason:refusal.message,classification:'WRITE_SCOPE'};
+   return readDenial(refusal.rule,refusal.message,refusal.path);
   }
  }
  const cbm=codebaseMemoryAnalysis(name,toolArgs,policy,cwd);
- if(cbm)return cbm.mutability==='read'?{allowed:true}:denied(cbm.analysisReason??'codebase_memory_tool_unbound');
+ if(cbm){
+  if(cbm.mutability==='read')return {allowed:true};
+  const reason=cbm.analysisReason??'codebase_memory_tool_unbound';
+  return cbm.mutability==='write'?denied(reason):readDenial(reason,reason);
+ }
  if(['mcp__herdr_factory__factory-read_instructions','mcp__herdr_factory__factory_read_instructions'].includes(name))
   return {allowed:true};
  if(policy.codeOnlyReview)return denied('Independent code review permits scoped source and evidence reads using Read, Grep, Glob, or an allow-listed shell reader');
@@ -204,7 +225,7 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  const result=decide({contract,state,action:{...analysis,cwd,delegationCount:1}});
  if(['deny_and_explain','require_user_approval'].includes(result.outcome))
   return {allowed:false,reason:result.reasonCode+': '+result.explanation,classification:result.reasonCode};
- return {allowed:true};
+ return allow();
 }
 
 export function mvpHookResponse(provider:HookProvider,result:{allowed:boolean;reason?:string}):Record<string,unknown>|undefined{

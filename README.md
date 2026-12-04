@@ -249,6 +249,7 @@ Crucible refuses its own repository, its worktrees and other clones as targets. 
 
 | Command | What it runs |
 | --- | --- |
+| `npm run build` | Compiles TypeScript and builds the Windows job helper required by the test harness. |
 | `npm run check` | TypeScript checking for the main project. |
 | `npx tsc -p src/temporal/tsconfig.json --noEmit` | TypeScript checking for the Temporal runtime. |
 | `npm run test:fast` | Tests that need no Temporal server. |

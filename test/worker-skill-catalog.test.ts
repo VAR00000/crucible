@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import {captureInstructions,readInstructionResource} from '../src/engineering-skills.ts';
 import {nativeModelPlugin} from '../src/native-worker-model.ts';
+import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 test('native worker plugin exposes adapted TDD and its pinned supporting files to native skill discovery',()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-worker-skills-')),snapshot=captureInstructions(root);
@@ -33,8 +34,7 @@ test('adapted methods retain their assigned bytes across installation updates an
   mkdirSync(join(install,'src'),{recursive:true});
   for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts'])
    cpSync(resolve('src',module),join(install,'src',module));
-  mkdirSync(join(install,'scripts'));
-  cpSync(resolve('scripts/windows-job.cs'),join(install,'scripts/windows-job.cs'));
+  copyBuiltWindowsJob(install);
   for(const directory of ['prompts','skills'])cpSync(resolve(directory),join(install,directory),{recursive:true});
   const methods=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
   const assigned=methods.captureInstructions(root),before=methods.engineeringMethods('developer',assigned).prompt;

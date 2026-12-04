@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from './codebase-memory.ts';
 import {codebaseMemoryLifecyclePath,codebaseMemoryStderrPath,readCodebaseMemoryLifecycle} from './codebase-memory-usage.ts';
+import {readGuardMode} from './mvp-read-guard-mode.ts';
 
 type Json = Record<string,unknown>;
 type Id = string|number;
@@ -138,6 +139,7 @@ export function serveCodebaseMemory(options:Options):void {
   catch(error){process.stderr.write('Codebase Memory could not record '+event+': '+String(error)+'\n');}
  };
  const project=codebaseMemoryProjectId(options.workspace);
+ const observe=readGuardMode()==='observe';
  const queryTimeoutMs=options.queryTimeoutMs??15_000;
  let active:ReturnType<typeof connect>|undefined,initializing:Promise<Json>|undefined;
  const previous=readCodebaseMemoryLifecycle(options.directory);
@@ -297,13 +299,16 @@ export function serveCodebaseMemory(options:Options):void {
    }
    if(method!=='tools/call'){respond(await run(method,message.params,controller.signal));return;}
    const {name}=params;
-   if(typeof name!=='string'||!tools.has(name)||object(params.arguments).project!==project){
+   const args=object(params.arguments);
+   const useBoundProject=observe&&args.project===undefined;
+   if(typeof name!=='string'||!tools.has(name)||!useBoundProject&&args.project!==project){
     respond(toolError('Codebase Memory requires an allowed read tool and the current worktree index.'));return;
    }
    if(unavailable){respond(unavailableResult());return;}
    const started=Date.now();
    let result:Json,reason:string|undefined;
-   try {result=object(await run(method,params,controller.signal));}
+   const bound=useBoundProject?{...params,arguments:{...args,project}}:params;
+   try {result=object(await run(method,bound,controller.signal));}
    catch(error){
     reason=error instanceof RequestTimedOut?'timeout':controller.signal.aborted?'cancelled':'upstream-error';
     result=toolError(error instanceof RequestTimedOut?'Codebase Memory query timed out. Narrow the query or read current source.':

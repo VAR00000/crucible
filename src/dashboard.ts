@@ -1,10 +1,10 @@
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {DashboardData} from './dashboard-data.ts';
 import type {DashboardView} from './dashboard-model.ts';
-import {codeIdentity,factoryRoot,recordDashboard} from './dashboard-launch.ts';
+import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
 import {performAction,type ActionRequest,type ActionResult} from './dashboard-actions.ts';
 import {dashboardLogger,errorStack} from './dashboard-log.ts';
 import {installationStateTask,readInstallation,samePath} from './installation-profile.ts';
@@ -17,7 +17,8 @@ import {dashboardSuperagentAction,withSuperagentDashboard} from './dashboard-sup
 import {reportOutput} from './report-output.ts';
 import {readPackageVersion,recordStartedRelease} from './release.ts';
 import {dailyReleaseNotice} from './public-releases.ts';
-import {DashboardSessions,dashboardConfig,dashboardCredentials,dashboardNotificationsFile,fromLoopback,ownerCookie,ownerKey,ownerOrigin,parseDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
+import {DashboardSessions,dashboardConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
+  fromLoopback,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
 import {NotificationInputError,OwnerNotifications} from './owner-notifications.ts';
 
 const assets = join(factoryRoot,'tools','dashboard');
@@ -50,8 +51,11 @@ const option = (name:string) => {const index = process.argv.indexOf(name);return
 /** `--fixture <file>` serves a canned snapshot and records actions beside it, for browser tests and screenshots. */
 const fixture = option('--fixture');
 const state = resolve(option('--state') ?? defaultStateDirectory());
-const output=reportOutput(state);
-const log = dashboardLogger(fixture?dirname(resolve(fixture)):state);
+/** HF_DASHBOARD_PREVIEW=1 serves a copy without sending actions to the Factory. */
+const preview = dashboardPreview();
+const output=reportOutput(state,{copiedState:preview});
+const log = preview ? (event:string,fields:object)=>console.error(reportOutput().json({event,...fields})) :
+  dashboardLogger(fixture?dirname(resolve(fixture)):state);
 let listenerUsable = false, stopReason:string|undefined;
 function processError(event:string,error:unknown) {
   log(event,{stack:errorStack(error)});
@@ -63,24 +67,24 @@ function processError(event:string,error:unknown) {
 process.on('uncaughtException',error=>processError('uncaughtException',error));
 process.on('unhandledRejection',error=>processError('unhandledRejection',error));
 process.once('exit',code=>log('stop',{reason:stopReason??(code===0?'event loop drained':'process exit'),code}));
-const port = Number(option('--port') ?? 8240);
+const port = Number(option('--port') ?? (preview?0:8240));
 if (!Number.isInteger(port)||port<0||port>65535) throw Error('Dashboard port must be between 0 and 65535');
 if (!fixture && !existsSync(join(state,'factory.sqlite'))) throw Error('Select an existing Factory state with --state');
 const temporalUi = new URL(process.env.HERDR_TEMPORAL_UI ?? 'http://localhost:8233');
 if (!['http:','https:'].includes(temporalUi.protocol)) throw Error('Temporal UI must use HTTP or HTTPS');
 const identity = codeIdentity();
 const credentialState=fixture?resolve(fixture):state;
-const keyDirectory=dashboardCredentials(credentialState,fixture?dirname(resolve(fixture)):undefined);
+const keyDirectory=preview?undefined:dashboardCredentials(credentialState,fixture?dirname(credentialState):undefined);
 const instance=option('--launch-id')??randomUUID();
 if(!/^[a-f0-9-]{36}$/.test(instance))throw Error('Invalid dashboard launch identity.');
-const sessions = new DashboardSessions(ownerKey(keyDirectory),instance,keyDirectory);
+const previewKey=preview?randomBytes(32).toString('base64url'):undefined;
+const sessions = new DashboardSessions(previewKey??ownerKey(keyDirectory!),instance,keyDirectory);
 const data = fixture ? undefined : new DashboardData(state,temporalUi.href,identity);
-/** HF_DASHBOARD_PREVIEW=1: a read-only preview (for example of a copied state). Actions are answered here and never reach the Factory;
- * HF_DASHBOARD_ORIGINS and HF_DASHBOARD_TAILSCALE_USERS (comma lists) add origins and tailnet logins for this instance only. */
-const preview = process.env.HF_DASHBOARD_PREVIEW==='1';
 const workerSupervisor = !fixture && !preview ? new WorkerSupervisor() : undefined;
-const list = (value:string|undefined) => (value??'').split(',').map(item=>item.trim()).filter(Boolean);
-const previewAccess = preview ? parseDashboardConfig({origins:list(process.env.HF_DASHBOARD_ORIGINS),tailscaleUsers:list(process.env.HF_DASHBOARD_TAILSCALE_USERS)}) : {origins:[],tailscaleUsers:[]};
+const previewAccess = preview ? previewDashboardConfig() : {origins:[],tailscaleUsers:[]};
+const previewOrigin=preview?option('--origin')?.replace(/\/$/,''):undefined;
+if(previewOrigin!==undefined&&!dashboardOrigins(process.env.LOCALAPPDATA).includes(previewOrigin))
+  throw Error('Choose an origin listed under dashboard.origins in config.json.');
 const previewSince = new Date().toISOString();
 // HF_DASHBOARD_ROUTE_STATE names the live state whose Temporal route the copy's repositories record; status is read, never changed.
 if (preview && data && process.env.HF_DASHBOARD_ROUTE_STATE) data.routeState = resolve(process.env.HF_DASHBOARD_ROUTE_STATE);
@@ -102,9 +106,9 @@ function watcherWarning() {
   try {return watcher?.queue.hookWarning;}catch {return undefined;}
 }
 
-const notificationStore=()=>notifications??=new OwnerNotifications(keyDirectory);
+const notificationStore=()=>notifications??=new OwnerNotifications(keyDirectory!);
 function advanceNotifications(queue:WatchQueue){
-  if(watcherStopping)return;
+  if(watcherStopping||!keyDirectory)return;
   const failed=()=>{log('notification-error',{detail:'Phone notification delivery could not advance.'});};
   try{
     if(!notifications&&!lstatSync(dashboardNotificationsFile(keyDirectory),{throwIfNoEntry:false}))return;
@@ -177,7 +181,7 @@ function update() {
     try {
       const value = fixture
         ? JSON.parse(readFileSync(fixture,'utf8'))
-        : await data!.refresh(workerSupervisor,watcherWarning());
+        : await data!.refresh(workerSupervisor,watcherWarning(),{readOnly:preview,copiedState:preview});
       if (!fixture && !preview) {
         const version = await availableRelease(value);
         if (version) value.updateAvailable = version;
@@ -190,7 +194,8 @@ function update() {
         if(watcher||preview)try{
           const goals=[...view.running,...view.needsYou,...view.drafts,...view.recent,...view.history].map(goal=>goal.id);
           const ids=[...new Set(goals)];
-          const superagent=watcher?watcher.queue.superagents.snapshot(Date.now(),ids):readSuperagentSnapshot(state,ids);
+          const superagent=watcher?watcher.queue.superagents.snapshot(Date.now(),ids):
+            readSuperagentSnapshot(state,ids,Date.now(),{copiedState:true});
           if(superagent)view=withSuperagentDashboard(view,superagent);
         }catch(error){if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read superagent state.'});}
       }
@@ -313,6 +318,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
         result = {ok:true,message:'Done (fixture).'};
       } else if(action.kind.startsWith('superagent-')) result=dashboardSuperagentAction(state,action);
       else result = await performAction(state,action,{active:runId=>data!.activeInvocations(runId),
+        report:runId=>data!.reports.get(runId)?.value,
         busy:project=>{
           const view = snapshot as {running?:{project:string}[];needsYou?:{project:string}[]}|undefined;
           return view?.running?.some(goal=>goal.project===project) ? 'it has work running.' : view?.needsYou?.some(goal=>goal.project===project) ? 'something waits for you there.' : undefined;
@@ -366,11 +372,11 @@ server.listen(port,'127.0.0.1',()=>{
   listenerUsable = true;
   listening = (server.address() as {port:number}).port;
   log('start',{build:identity,port:listening,pid:process.pid});
-  if (!fixture) {
+  if (!fixture && keyDirectory) {
     try {
-      lastRestartAt = recordDashboard(keyDirectory,listening,identity,instance);
+      lastRestartAt = recordDashboard(keyDirectory,listening,identity,instance,state);
       if (lastRestartAt) log('restart',{port:listening,pid:process.pid,lastRestartAt});
-      if (!preview && !process.env.NODE_TEST_CONTEXT && process.env.HERDR_FACTORY_DASHBOARD!=='off') {
+      if (!process.env.NODE_TEST_CONTEXT && process.env.HERDR_FACTORY_DASHBOARD!=='off') {
         void (async()=>{
           const profile=readInstallation(factoryRoot);
           if (profile?.answers.Q15!==true || samePath(profile.state,state) || installationStateTask(profile,state)) return;
@@ -381,8 +387,14 @@ server.listen(port,'127.0.0.1',()=>{
         })().catch(error=>log('autostart-error',{stack:errorStack(error)}));
       }
     } catch (error) {log('record-error',{stack:errorStack(error)});}
-    poll = setInterval(()=>void update(),3000).unref();
   }
+  if (!fixture) poll = setInterval(update,3000).unref();
   void update();
   console.log('Factory dashboard http://127.0.0.1:'+listening+(fixture?' (fixture '+fixture+')':' for '+state));
+  if(previewKey){
+    const origin=previewOrigin??(process.send?undefined:previewAccess.origins[0])??ownerOrigin(credentialState,listening);
+    const link=ownerLink(origin,previewKey,instance);
+    if(process.send)process.send({port:listening,instance,link} satisfies DashboardPreviewReady);
+    else console.log(link);
+  }
 });

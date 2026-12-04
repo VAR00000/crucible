@@ -8,6 +8,7 @@ import {basename,dirname,isAbsolute,join,relative} from 'node:path';
 import {promisify} from 'node:util';
 import {codexLog,roleLog} from './dashboard-activity.ts';
 import {roleResult} from './role-result.ts';
+import {guardDenials} from './mvp-guard-denial.ts';
 import {readableText} from './outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
 import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
@@ -29,6 +30,7 @@ import {readInvocationInput} from './invocation-input.ts';
 import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
+import {dependentOffers,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
 import {pendingWhatsNew} from './dashboard-release.ts';
@@ -188,7 +190,7 @@ function readVerdict(native:string,directory:string,rejected=false,repo?:string)
 function invocationStarted(native:string,directory:string) {
   const path=contained(native,directory,'started.json');
   const started=path?json<{id?:string;startedAt?:string}>(path):undefined;
-  if(!started?.id)return started;
+  if(!started?.id||!machineLeasesEnabled())return started;
   const admissionPath=contained(native,directory,'machine-admitted.json');
   const admitted=admissionPath?json<{id?:string;startedAt?:string}>(admissionPath):undefined;
   return admitted?.id===started.id&&validTime(admitted.startedAt)?{...started,startedAt:admitted.startedAt}:started;
@@ -206,6 +208,7 @@ function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'can
 
 /** Event times come from the invocation receipts when the workflow did not stamp them. */
 export function timedEvents(native:string,events:NonNullable<Report['progress']>[number]['events'],closedAt?:string,repo?:string):TimedEvent[] {
+  const observations=new Map<string,ReturnType<typeof guardDenials>>();
   const timed = events.map((event,index)=>{
     const started=invocationStarted(native,event.directory);
     // A resumed Developer reports the invocation it resumes; the newest Working directory's own receipt still gives its start.
@@ -227,12 +230,19 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
       ...(Number.isFinite(timing?.runMs)?{runMs:timing!.runMs}:{})};
     const usage = matchingResult?.codebaseMemoryUsage ? usageEvidence(matchingResult) :
       (!event.invocation||started?.id===event.invocation) ? observedUsage(native,event.directory) : {};
+    let guardEvents=observations.get(event.directory);
+    if(!guardEvents){
+      guardEvents=contained(native,event.directory)?guardDenials(event.directory):[];
+      observations.set(event.directory,guardEvents);
+    }
+    const observedGuardDenials=guardEvents.filter(row=>row.observed===true&&
+      (!event.invocation||row.invocation===event.invocation)).length;
     const at = event.at ?? (['Submitted','Verified','Rejected','Unavailable','CheckPassed','CheckFailed','CheckSuperseded'].includes(event.stage) ? end :
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
       ...(['Working','Submitted','Verifying','Triage','Reviewing ruling'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
-      ...(reviewPassed?{reviewPassed:true}:{}),
+      ...(reviewPassed?{reviewPassed:true}:{}),...(observedGuardDenials?{observedGuardDenials}:{}),
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
       ...(event.candidate?{candidate:event.candidate}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
       ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
@@ -380,7 +390,9 @@ export function earlierInvocations(native:string,events:TimedEvent[],repo?:strin
     if (!validTime(started?.startedAt) || Date.parse(started.startedAt)>=begins) return [];
     const done = validTime(result?.completedAt) ? result.completedAt : undefined;
     const raw = contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
-    const usage = started.id===result?.id ? usageEvidence(result) : {};
+    const observedGuardDenials=guardDenials(directory,started.id).filter(row=>row.observed===true).length;
+    const usage = {...(started.id===result?.id ? usageEvidence(result) : {}),
+      ...(observedGuardDenials?{observedGuardDenials}:{})};
     // A Developer submitted only when its result names a candidate; a run that merely ended says the result is unavailable.
     if (name.startsWith('developer')) return [{stage:'Working',directory,at:started.startedAt,...usage},
       ...(done?[{stage:typeof raw?.candidate==='string'&&raw.candidate||raw?.coordination?'Submitted':'Ended',directory,at:done}]:[])];
@@ -544,8 +556,8 @@ export class DashboardData {
     return this.pushed.get(sha) ? {...short,url:`${base}/commit/${sha}`} : short;
   }
 
-  async refresh(supervisor?:WorkerSupervisor,watcherWarning?:string,options:{project?:string;readOnly?:boolean}={}) {
-    const store = new FactoryStore(join(this.state,'factory.sqlite'),{readOnly:true});
+  async refresh(supervisor?:WorkerSupervisor,watcherWarning?:string,options:{project?:string;readOnly?:boolean;copiedState?:boolean}={}) {
+    const store = new FactoryStore(join(this.state,'factory.sqlite'),{readOnly:true,copiedState:options.copiedState});
     if (this.routeState) Object.assign(store as unknown as {repositories:RepositoryOwnership},{repositories:new RepositoryOwnership(join(this.routeState,'factory.sqlite'))});
     try {
       const projects = store.projects().filter(project=>!options.project||project.id===options.project);
@@ -623,6 +635,15 @@ export class DashboardData {
       const known = new Map(intakes.flatMap(intake=>store.tickets(intake.id)).sort((a,b)=>Number(!!a.created)-Number(!!b.created))
         .map(ticketLink).filter((item):item is TicketLink=>!!item).map(item=>[item.url,item]));
       const facts = await Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,known)));
+      const offers = dependentOffers(store,intakes,runId=>this.reports.get(runId)?.value);
+      await Promise.all(facts.map(async goal=>{
+        const offer=offers.get(goal.id);
+        if(!offer)return;
+        if('reason' in offer){goal.dependentContinuationProblem=offer.reason;return;}
+        const problem=await verifyDependentOffer(offer);
+        if(problem)goal.dependentContinuationProblem=problem.reason;
+        else goal.dependentContinuation=offer.summary;
+      }));
       for(const goal of facts){
         const reason=this.workerRecoveryProblems.get(goal.id);
         if(!reason)continue;
@@ -641,7 +662,7 @@ export class DashboardData {
           || later.some(other=>other.title.toLowerCase()===goal.title.toLowerCase());
       }
       checkTrends(facts);
-      const goals = facts.filter(goal=>goal.admitted||goal.turns.length||goal.pending).map(goal=>goalView(goal));
+      const goals = facts.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.continuedDependants&&goal.ready).map(goal=>goalView(goal));
       const archived = archivedProjects(this.state);
       const release=installationRelease(this.state);
       const versionLabel=release?formatVersion(release.version??this.version,release.commit,release.activatedAt):
@@ -671,9 +692,9 @@ export class DashboardData {
     const binding = admission ?? intake.temporalTurn;
     const endpointUnavailable = !!binding && this.bindingUnavailable(binding);
     const sample = admission?.runId ? this.reports.get(admission.runId) : undefined;
-    const report = sample?.value;
-    const project = intake.temporalProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
     const bindings = store.tickets(intake.id);
+    const report = sample?.value??settledRetryReport(intake,bindings);
+    const project = intake.temporalProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
     const messages = intake.messages ?? [], scopedMessages=messages.slice(intake.continuationMessageIndex??0);
     const named = bindings.length ? [] : [...known.values()].filter(item=>scopedMessages.some(message=>message.role==='user'&&message.content.includes(item.url))).map(({closed:_closed,...item})=>item);
     const titled = (binding:TicketBinding) => {const link = ticketLink(binding);return link && binding.created===false && known.get(link.url) ? {...link,title:known.get(link.url)!.title} : link;};
@@ -685,7 +706,8 @@ export class DashboardData {
     const single = bindings.length===1 ? bindings[0] : undefined;
     const title = (single ? titled(single)?.title ?? single.title : undefined) ?? (bindings.length ? undefined : tickets[0]?.title)
       ?? intake.brief?.ticket?.title ?? shortTitle(intake.brief?.outcome?.trim() || firstUser || 'Factory goal',Infinity);
-    const plan = intake.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
+    const retained = !intake.plan && (report?.receipts.length??0)>1 ? retainedPlan(this.routeState??this.state,intake) : undefined;
+    const plan = intake.plan ?? retained?.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
     const children = report?.progress ?? [];
     const machinePauses=machineLeasesEnabled()&&admission?.runId&&readParallelism(this.state,intake.project)?.paused;
     const keys = [...new Set([...plan.map(item=>item.key),...children.map(child=>child.key),...(report?.receipts??[]).map(receipt=>receipt.key)])];
@@ -758,7 +780,7 @@ export class DashboardData {
         relatedSteps:ticketRelatedSteps(native,[...events,...contributionEvents],workers,report?.closedAt,project?.repo),
         workerActive:workers.length>0,
         ...(workerOutput?.length?{workerOutput}:{}),
-        ...(receipt?{receipt:{status:receipt.status,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
+        ...(receipt?{receipt:{status:receipt.status,failureCode:receipt.failureCode,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
           ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
         paused:child?.paused,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
         ...(child?{needs:child.needs??null}:{}),...(team.length?{team}:{}),
@@ -798,6 +820,7 @@ export class DashboardData {
     return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
       ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
+      ...(intake.continuedDependantsOf?{continuedDependants:true}:{}),
       ...(workers.length?{workers}:{}),
       pending:intake.pending,starting:!!intake.start&&!intake.dashboardDismissedAt,lastSpeaker,lastReply:reply?.trim().slice(0,6000),
       ownerPending:messages.at(-1)?.ownerPending,

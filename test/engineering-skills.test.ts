@@ -11,6 +11,7 @@ import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
 import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/engineering-skills.ts';
+import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 test('Developer guidance repairs defect classes and reconstructs RED',()=>{
   const tdd=readFileSync(resolve('skills/worker/tdd/SKILL.md'),'utf8');
@@ -262,6 +263,7 @@ test('missing skill support fails native startup before routing, changing select
   const root=mkdtempSync(join(tmpdir(),'hf-skill-install-')),install=join(root,'factory');mkdirSync(install);
   execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
   for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+  copyBuiltWindowsJob(install);
   const missing=join(install,'skills/third-party/matt-pocock/prototype/LOGIC.md');unlinkSync(missing);
   const {nativeChat}=await import(pathToFileURL(join(install,'src/native-frontend.ts')).href);
   const store=new FactoryStore(join(root,'factory.sqlite'));
@@ -311,8 +313,7 @@ test('fresh captures do not depend on retired UB files and require the shared pr
     mkdirSync(join(install,'src'),{recursive:true});
     for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts'])
       cpSync(resolve('src',module),join(install,'src',module));
-    mkdirSync(join(install,'scripts'));
-    cpSync(resolve('scripts/windows-job.cs'),join(install,'scripts/windows-job.cs'));
+    copyBuiltWindowsJob(install);
     for(const folder of ['prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
     rmSync(join(install,'skills/third-party/unclebob'),{recursive:true,force:true});
     rmSync(join(install,'prompts/roles/ub-mode.md'),{force:true});

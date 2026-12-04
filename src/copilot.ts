@@ -33,6 +33,8 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
   const recovering=!!(job.recovery?.attempts||job.reviewFailures||job.measurementFailures||job.feedbackEvidence?.length||role==='verifier'&&job.waiting?.candidateReview);
   const root=instructionRoot(job.instructions);
   const checks=requiredProjectChecks(project,!!job.assignment);
+  const scheduledChecks=checks.map(check=>({...check,...serializedCheck(job.workspace!.path,check,project.repo),
+    command:serializedCheckShell(job.workspace!.path,check,project.repo)}));
   const installed=join(instructionRoot(),rolePromptsDirectory);
   const rolePrompt=join(root,job.instructions?'roles':rolePromptsDirectory,`${profile}.md`);
   // Legacy Verifiers used current role contracts, even when an old profile selected raw upstream review.
@@ -88,8 +90,8 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     timeouts: invocationTimeouts(project),
     base: job.workspace!.base, candidate: job.candidate,
     ...(job.workspace!.missingToolsAtSetup?.length?{missingToolsAtWorkspaceSetup:job.workspace!.missingToolsAtSetup}:{}),
-    checks: checks.map(check=>({...check,...serializedCheck(job.workspace!.path,check,project.repo),command:serializedCheckShell(job.workspace!.path,check,project.repo)})),
-    checkScheduler:{executable:process.execPath,args:serializedCheck(job.workspace!.path,{executable:'dotnet',args:['test']}).args.slice(0,2),workspace:job.workspace!.path},
+    checks: scheduledChecks,
+    checkScheduler: role==='developer'?scheduledChecks.map(check=>check.command):[],
     development: job.development ?? [], feedbackEvidence: job.feedbackEvidence ?? [],
     evidence: job.evidence ?? [],
     feedback:job.feedback??[],

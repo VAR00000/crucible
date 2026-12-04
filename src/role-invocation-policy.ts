@@ -1,13 +1,13 @@
 import type { Invocation } from './herdr.ts';
 import { hasMvpReviewPolicy } from './mvp-verdict.ts';
-import type { Project } from './project.ts';
+import { requiredProjectChecks, type Project } from './project.ts';
 import { serializedCheckShell } from './serialized-check.ts';
 import type { Job } from './store.ts';
 import {factoryWorkspaceBranch} from './git.ts';
 import { factoryPaneTitle } from './terminal-appearance.ts';
 
 export function roleInvocationPolicy(
-  role: 'developer'|'verifier', job: Pick<Job,'id'|'outcome'|'effect'|'instructions'|'workspace'|'artifactDirectory'>
+  role: 'developer'|'verifier', job: Pick<Job,'id'|'outcome'|'effect'|'instructions'|'workspace'|'artifactDirectory'|'assignment'>
     & Partial<Pick<Job,'generation'|'phase'|'control'|'pausedBy'|'candidate'|'development'>>,
   project: Project, parent?: string,
 ): Pick<Invocation,'agent'|'mvpMode'|'mvpChecks'|'mvpArtifactDirectory'|'mvpGit'|'routineApproval'> {
@@ -23,9 +23,8 @@ export function roleInvocationPolicy(
     ...(job.workspace?{mvpGit:{branch:job.workspace.branch,base:job.workspace.base}}:{}),
     ...(hasMvpReviewPolicy(job.instructions) ? {
       mvpMode: role === 'verifier' ? 'review' : 'change',
-      mvpChecks: role==='verifier'?[]:project.checks.flatMap(check => [
-        [check.executable, ...check.args].join(' ').trim(), serializedCheckShell(job.workspace!.path, check, project.repo),
-      ]),
+      mvpChecks: role==='verifier'?[]:requiredProjectChecks(project,!!job.assignment)
+        .map(check => serializedCheckShell(job.workspace!.path,check,project.repo)),
     } : {}),
     agent: { role, name: factoryPaneTitle(role==='verifier'?'Verifier':'Developer',job.outcome), task: job.outcome, parent },
   };

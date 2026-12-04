@@ -12,9 +12,11 @@ const predecessorEntries=['run-worker.mjs','worker-startup.mjs','publication-wor
 
 export class ReadScopeError extends Error {
  readonly path:string|undefined;
+ readonly rule:string;
  constructor(path:string|undefined,rule:string){
   super(path===undefined?'Read scope requires '+rule:'Read target '+JSON.stringify(path)+' '+rule);
   this.path=path;
+  this.rule=rule;
  }
 }
 
@@ -156,7 +158,10 @@ export class ReadScope {
    }
   }catch{throw unverified(path,workspaceOnly);}
   if(workspaceOnly?!inside(this.workspace,real):!this.allowed(real))throw unverified(path,workspaceOnly);
-  if(kind!=='git-path'){
+  if(kind==='git-path'){
+   if(gitMetadata(real))throw new ReadScopeError(path,'names protected Git metadata');
+   checkLinkCount(path,lstatSync(real,{throwIfNoEntry:false}));
+  }else{
    const stat=this.readStat(path,real);
    if(kind==='workdir'&&!stat.isDirectory())throw new ReadScopeError(path,'must resolve to a directory');
    if(kind==='tree'&&stat.isDirectory())this.tree(real,ignoreGitMetadata);

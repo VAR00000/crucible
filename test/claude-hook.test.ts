@@ -10,6 +10,8 @@ import {captureInstructions} from '../src/engineering-skills.ts';
 import {GitDelivery} from '../src/git.ts';
 import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const state=mkdtempSync(join(tmpdir(),'hf-claude-guard-'));
 const snapshot=captureInstructions(state);
 for(const directory of ['src','test'])mkdirSync(join(state,directory));

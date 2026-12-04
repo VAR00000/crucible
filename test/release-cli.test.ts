@@ -14,12 +14,13 @@ import {WatchQueue} from '../src/watch-queue.ts';
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const packageVersion=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 
-test('the 1.4.0 release notes include phone notifications and check recovery',()=>{
+test('the 1.4.0 release notes include phone notifications, check recovery and the downgrade limitation',()=>{
   const [notes]=releaseNotes(readChangelog()??[],'1.4.0').sections;
   assert.ok(notes);
   assert.ok(notes.changes.some(item=>item.includes('Web Push')));
   assert.ok(notes.changes.some(item=>item.includes('Re-check')));
   assert.ok(notes.actions.some(item=>item.text.includes('crucible notify test')));
+  assert.ok(notes.actions.some(item=>/Downgrading to an earlier release.*recovery action.*re-run.*delegation failed before admission/i.test(item.text)));
 });
 
 test('version reads the active release without a project, SQLite or Temporal',t=>{
@@ -87,6 +88,15 @@ test('whatsnew lists every intervening version in text and JSON without starting
   assert.equal(text.status,0,text.stderr);
   assert.match(text.stdout,/1\.3\.0[\s\S]*What changed[\s\S]*What to do after updating/);
   assert.doesNotMatch(text.stdout,/1\.2\.0/);
+
+  const canary='1.3.0-canary.20261202.10', prior='1.3.0-canary.20261202.2';
+  writeFileSync(join(state,'releases.json'),JSON.stringify([{...release,version:canary,channel:'canary',updatedFrom:prior}]));
+  const sequenced=run('--since','v'+prior,'--json');
+  assert.equal(sequenced.status,0,sequenced.stderr);
+  const {version,since,sections}=JSON.parse(sequenced.stdout);
+  assert.equal(version,canary);
+  assert.equal(since,prior);
+  assert.deepEqual(sections.map((item:{version:string})=>item.version),['1.3.0']);
   assert.equal(existsSync(join(state,'factory.sqlite')),false);
 });
 

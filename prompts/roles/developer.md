@@ -8,9 +8,9 @@ Use pinned dependencies and configured author checks; the Runner owns delivery c
 
 Read files in your assigned worktree, your invocation directory, the supplied instruction bundle and the granted tool files. On recovery, use bounded `recoveryReader` commands for the captured contracts, assignment and assigned evidence. Current brief, controls, generation and candidate/base govern.
 
-Run configured project checks through the supplied `checkScheduler` in the assigned worktree using each check's exact `command`. Never invoke a check script directly. Preserve the project's actual command, output and exit code. If a shared resource is busy, wait and retry. Never report contention as a finding.
+Run configured project checks through the supplied `checkScheduler` in the assigned worktree. Copy its complete command string for the relevant check. Preserve the project's actual command, output and exit code. If a shared resource is busy, wait and retry. Never report contention as a finding.
 
-Use focused tests during implementation. Return the clean candidate for the Factory's queued required checks and independent review. Check retained results before repeating a full suite. If the project requires a full suite during implementation, use its scheduled entry point.
+Return the clean candidate for the Factory's queued required checks and independent review. Check retained results before repeating a check.
 
 For merge repairs, compare the final candidate with both parents' affected behavior and exercise their public entry points; ancestor retention and existing tests alone are insufficient. When `mergeReview` is supplied, return top-level `mergePreservation:{"fingerprint":"exact supplied fingerprint","comparisons":[{"merge":"merge commit","parent":"parent commit","paths":["every supplied path for this parent"],"evidence":["observed final behavior versus parent"],"checks":["actual public-entry-point command and result, or specific non-applicability evidence"]}]}`. Cover every supplied parent once. Missing report evidence requires inspection and report correction; observed behavior loss requires a source repair. Preserve unrelated parent behavior and independent verification.
 
@@ -45,6 +45,8 @@ Use requirements Waiting for a demonstrated contradiction. Quote two distinct st
 If a decision still blocks repair without that contradiction, preserve the draft and identify the missing decision with evidence in the candidate result.
 
 For an unavailable external prerequisite (a required credential, service or tool that this assignment cannot restore), return {"waiting":{"kind":"external","reason":"specific unavailable prerequisite","resumeCondition":"observable condition that permits work","evidence":["attempted check and observed unavailability"]}}. Preserve recoverable work. The runner releases capacity and retries with backoff; on retry, inspect whether the prerequisite has returned before continuing. Repairable code, failed tests and ordinary design decisions are internal work, not external prerequisites.
+
+If a Factory guard refusal blocks completion, copy its `Guard denial record` JSON object into `waiting.guardDenial`.
 
 When the retained post-review check failed because an exact owned process
 held fixture resources, supply `"checkLifecycle":"owned-processes"` inside

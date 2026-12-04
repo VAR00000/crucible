@@ -8,7 +8,7 @@ import {projectSteeringNotice} from './architecture.ts';
 import {formatWhatsNew,readChangelog,releaseNotes} from './changelog.ts';
 import {CLI_BACKENDS, parseBackendLayer, repositoryProjectFile, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
 import {dashboardCredentials, dashboardRecordFile, parseDashboardConfig} from './dashboard-auth.ts';
-import {readDashboardRecord} from './dashboard-launch.ts';
+import {inspectDashboardRuntimes,readDashboardRecord} from './dashboard-launch.ts';
 import {dashboardTask, type DashboardTaskResult} from './dashboard-task.ts';
 import {canonicalPath, distributionRoot, inside, installationFile, installationStateTask, knownInstallationStates, pathKey, readInstallation, registerInstallation,
   samePath, temporalAddressKey,
@@ -26,7 +26,7 @@ import {factoryHome, stateOverride} from './state-home.ts';
 import {FactoryStore} from './store.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
-import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,
+import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
   recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,releaseDatabaseManifest,releaseDatabasePaths,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {releaseVersion,type ReleaseChannel} from './release-version.ts';
@@ -38,6 +38,9 @@ import {superagentDefaults} from './superagent-queue.ts';
 import {lastWorkerExit,workerEvents} from './worker-log.ts';
 import {MachineLeases,machineLeasePath} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
+import {readGuardMode} from './mvp-read-guard-mode.ts';
+import {guardDenialsByRelease} from './mvp-guard-denial.ts';
+import {describeTestServices} from './test-leftovers.ts';
 
 const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'), 'utf8'));
 const releaseRepository = publicRepository();
@@ -458,10 +461,28 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   let configValid = false;
   let bindings: Record<string, BackendBinding> = {};
   const rows = baseRows(system, profile, undefined, opts.offline);
+  const mode=readGuardMode(system.env);
+  let releases:ReturnType<typeof guardDenialsByRelease>=[];
+  try{
+    const defaultState=resolve(system.env.CRUCIBLE_DEFAULT_STATE??factoryHome(system.env.LOCALAPPDATA!));
+    const states=[...new Set([profile.state,defaultState,...knownInstallationStates(profile.root)])];
+    const history=readReleaseHistory(profile.state);
+    releases=guardDenialsByRelease(states,history.length||profile.state===defaultState?history:readReleaseHistory(defaultState));
+  }catch{
+    rows.push({...row('Guard history',false,'Could not read the retained release history.',false),warning:true});
+  }
+  rows.push(row('Read guard',true,mode,false));
+  for(const release of releases)rows.push(row('Guard history',true,
+    `${release.version??'Unknown version'} (${release.release}): ${release.observed} observed, ${release.enforced} enforced.`,false));
+  if(system.platform==='win32')try{
+    rows.push(row('Windows helper',true,system.nativeHelper(profile.root)));
+  }catch(error){
+    rows.push(row('Windows helper',false,(error as Error).message));
+  }
   const report = (details: Record<string,unknown> = {}) => {
     if (!opts.json) return table(system, 'Crucible doctor', rows) ? 0 : 1;
     const ok = rows.every(item => item.ok || !item.required);
-    system.print(reportOutput(profile.state).json({ok, state: profile.state, ...details, rows,
+    system.print(reportOutput(profile.state).json({ok, state: profile.state, ...details, readGuard:{mode,releases},rows,
       checks: rows.map(entry => ({name: entry.name, status: rowStatus(entry), detail: entry.note, required: entry.required}))}));
     return ok ? 0 : 1;
   };
@@ -488,6 +509,21 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   rows.push(row('Configuration', configValid, configValid ? profile.config : `Run setup or repair ${profile.config}.`));
   rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
   const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
+  try{
+    const known=[profile.state,...knownInstallationStates(profile.root)];
+    for(const note of inspectDashboardRuntimes(system.env.LOCALAPPDATA!,known))
+      rows.push({...row('Dashboard runtime',false,note,false),warning:true});
+  }catch(error){
+    rows.push({...row('Dashboard runtime',false,`Could not inspect runtime folders. ${(error as Error).message}`,false),warning:true});
+  }
+  try{
+    const notes:string[]=[];
+    const leftovers=describeTestServices(await system.testLeftovers(note=>notes.push(note)));
+    if(leftovers.length)notes.unshift(leftovers.join(', ')+'. From a Crucible checkout run node test/run-tests.ts --reap.');
+    if(notes.length)rows.push({...row('Leftover test services',false,notes.join(' '),false),warning:true});
+  }catch(error){
+    rows.push({...row('Leftover test services',false,`Could not inspect test services. ${(error as Error).message}`,false),warning:true});
+  }
   let notifications:ReturnType<typeof inspectOwnerNotifications>|null=null;
   try{notifications=inspectOwnerNotifications(credentials);}catch{/* Diagnostics leave an unreadable store untouched. */}
   const delivery=notifications?.lastDelivery;

@@ -14,7 +14,7 @@ import { temporalFixtureCli } from '../../src/temporal-fixture-path.ts';
 import { checkEnvironment, checkInputFiles } from '../../src/check-environment.ts';
 import { failedCheckOutput } from '../../src/check-output.ts';
 import { readInvocationInput } from '../../src/invocation-input.ts';
-import { writeScopedVerificationSource } from '../verification-slot-fixture.ts';
+import { buildScopedVerificationJob } from '../verification-slot-fixture.ts';
 import { Context } from '@temporalio/activity';
 import { createFactoryWorker } from '../../src/temporal/create-worker.mjs';
 import { acquireDispatchSlotWithSample } from '../../src/temporal/triage-activities.mjs';
@@ -66,11 +66,10 @@ export async function privateCheckRuntime(root, installer) {
   for (const path of ['src', 'experiments/temporal', 'package.json'])
     cpSync(join(installer, path), join(runtime, path), { recursive: true });
   symlinkSync(join(installer, 'node_modules'), join(runtime, 'node_modules'), 'junction');
-  mkdirSync(join(runtime, 'scripts'));
   // Both the Temporal Activities and Core-created wrappers must use the private slot.
   // Preserve the native admission and per-invocation Job Object logic.
   const scope = crypto.randomUUID();
-  writeScopedVerificationSource(join(installer, 'scripts', 'windows-job.cs'), join(runtime, 'scripts', 'windows-job.cs'), scope);
+  buildScopedVerificationJob(join(installer, 'scripts', 'windows-job.cs'), runtime, scope);
   const { HerdrAdapter } = await import(pathToFileURL(join(runtime, 'src', 'herdr.ts')).href);
   const activities = await import(pathToFileURL(join(runtime, 'src', 'temporal', 'activities.mjs')).href);
   return { adapter: new HerdrAdapter(), activities };

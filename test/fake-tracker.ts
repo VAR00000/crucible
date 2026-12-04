@@ -16,12 +16,37 @@ async function output(stream,value){
   stream.write(bytes.subarray(split||0));
 }
 if(process.env.FAKE_TRACKER_FAIL){await output(process.stderr,process.env.FAKE_TRACKER_FAIL);process.exit(1);}
+if(args.includes('create')&&process.env.FAKE_TRACKER_CRASH_BEFORE_CREATE){process.stderr.write('Tracker crashed before creating the ticket');process.exit(1);}
+const createdFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.created';
+const createdItems=()=>existsSync(createdFile)?JSON.parse(readFileSync(createdFile,'utf8')):[];
+const filingAccount='crucible';
+const author=process.env.FAKE_TRACKER_AUTHOR??filingAccount;
+function retainCreated(item){
+  writeFileSync(createdFile,JSON.stringify([...createdItems(),item]));
+  if(process.env.FAKE_TRACKER_LOSE_CREATE_ACK){process.stderr.write('Tracker acknowledgement was lost');process.exit(1);}
+}
 if(tool==='gh'){
   const action=args[1];
   const bodyFile=process.env.FAKE_TRACKER_LOG+'.body';
   if(action==='create')writeFileSync(bodyFile,stdin);
   if(action==='edit')writeFileSync(bodyFile,stdin);
-  if(action==='create')process.stdout.write('https://github.com/acme/widgets/issues/'+(41+readFileSync(process.env.FAKE_TRACKER_LOG,'utf8').split('\\n').filter(line=>line.includes('"create"')).length-1)+'\\n');
+  if(action==='create'){
+    const url='https://github.com/acme/widgets/issues/'+(41+createdItems().length);
+    const now=new Date().toISOString().replace(/\\.\\d{3}Z$/,'Z');
+    retainCreated({url,html_url:url,body:stdin,user:{id:author===filingAccount?1:2,login:author},
+      created_at:process.env.FAKE_TRACKER_CREATED_AT??now,updated_at:now});
+    process.stdout.write(url+'\\n');
+  }
+  else if(action==='list')process.stdout.write(JSON.stringify(createdItems().reverse()));
+  else if(args[0]==='api'&&args.includes('user'))process.stdout.write(JSON.stringify({id:1,login:filingAccount}));
+  else if(args[0]==='api'&&args.includes('repos/acme/widgets/issues')){
+    const field=name=>args.find(arg=>arg.startsWith(name+'='))?.slice(name.length+1);
+    const since=Date.parse(field('since'));
+    const size=Number(field('per_page')??30),page=Number(field('page')??1);
+    const items=createdItems().reverse().sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
+    process.stdout.write(JSON.stringify(items.filter(item=>!Number.isFinite(since)||Date.parse(item.updated_at)>since)
+      .slice((page-1)*size,page*size)));
+  }
   else if(action==='view'){
     const body=existsSync(bodyFile)?readFileSync(bodyFile,'utf8'):'Body';
     const ownerEdit=process.env.FAKE_TRACKER_OWNER_EDIT;
@@ -35,7 +60,7 @@ if(tool==='gh'){
   }
   else process.stdout.write('ok\\n');
 }else{
-  const id=Number(patch?option('--route-parameters').split('=')[1]:option('--id'))||7;
+  const id=args[2]==='create'?7+createdItems().length:(Number(patch?option('--route-parameters').split('=')[1]:option('--id'))||7);
   if(process.env.FAKE_AZ_STATE_FAIL&&args.includes('--state')){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
   const field='Microsoft.VSTS.Common.AcceptanceCriteria';
   const acceptanceFile=process.env.FAKE_TRACKER_LOG+'.acceptance',projectFile=process.env.FAKE_TRACKER_LOG+'.project';
@@ -66,8 +91,17 @@ if(tool==='gh'){
       .filter(line=>{const call=JSON.parse(line);return call.tool==='az'&&call.args[2]==='show';}).length;
     if(shows>=Number(process.env.FAKE_AZ_MOVE_ON_SHOW))project='Other Project';
   }
-  process.stdout.write(JSON.stringify({id,rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
-    'System.Description':'<div>Body</div>','System.TeamProject':project,'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance}}));
+  const item={id,rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
+    'System.Description':args[2]==='create'?option('--description'):'<div>Body</div>',
+    'System.TeamProject':project,'System.CreatedBy':{uniqueName:author},'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance}};
+  if(args[2]==='create')retainCreated(item);
+  if(args[1]==='query'){
+    const wiql=option('--wiql');
+    if(/@project/i.test(wiql)){process.stderr.write('The inline WIQL query has no project macro context');process.exit(1);}
+    const items=createdItems().reverse().filter(item=>item.fields['System.TeamProject']===option('--project')&&
+      (!wiql.includes('[System.CreatedBy] = @Me')||item.fields['System.CreatedBy'].uniqueName===filingAccount));
+    process.stdout.write(process.env.FAKE_AZ_QUERY_OUTPUT??(items.length?JSON.stringify(items):'None\\n'));
+  }else process.stdout.write(JSON.stringify(item));
 }
 `);
   const shim=(name:string)=>{const path=join(root,name+'.cmd');writeFileSync(path,`@"${process.execPath}" "${script}" ${name} %*\r\n`);return path;};

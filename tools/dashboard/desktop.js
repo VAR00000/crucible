@@ -377,7 +377,7 @@ export function desktopDashboard(root, ui) {
 
 function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
   const {h,external,openSheet,controls,note,needBlock,activityBlock,decidedLine,decisionDetail,
-    reviewList,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,conversation,withEarlier,commitLink,live} = ui;
+    reviewList,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,withEarlier,commitLink,live} = ui;
   const item = outcome??(goal.outcomes.length===1 ? goal.outcomes[0] : goal);
   const statusItem = ticketStatusItem(goal,outcome);
   const value = statusItem===goal?goalStatus(goal,card):outcomeStatus(statusItem,card);
@@ -410,6 +410,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
         current?.at&&current.marker==='running'?live(current.at):null),
       h('h2',null,scoped.title),
       h('p',{class:'desk-current'},currentText),
+      guardObservationLine(item.observedGuardDenials),
       outcome&&goal.outcomes.length>1 ? button('Open the whole request',()=>open(goal)) : null),
     control||temporal?h('div',{class:'desk-run-controls'},control,temporal):null),
     superagentDecisionLink(h,(outcome??goal).superagentAnswer),note(scoped),

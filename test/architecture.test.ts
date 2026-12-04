@@ -122,7 +122,7 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
       assert.ok(prompt.includes('"rule": "Amounts are integer cents everywhere."'),'Only the short invariants section is inlined, as numbered rules');
       if(role==='developer'){
         assert.match(prompt,/project checks through the supplied `checkScheduler`/i);
-        assert.match(prompt,/never invoke a check script directly/i);
+        assert.match(prompt,/copy its complete command string/i);
       }else{
         assert.match(prompt,/Runner owns command execution for required checks/i);
         assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`/i);

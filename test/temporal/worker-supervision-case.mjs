@@ -22,7 +22,7 @@ import {stopOwnedProcess} from '../../src/windows-job.ts';
 import {startRoutedGoal} from '../../src/temporal/assignment-client.ts';
 import {factoryTaskQueue} from '../../src/temporal/worker-queue.mjs';
 import {factoryWorkflowBundleFile,service} from './service.mjs';
-import {writeScopedVerificationSource} from '../verification-slot-fixture.ts';
+import {buildScopedVerificationJob} from '../verification-slot-fixture.ts';
 
 const execute=promisify(execFile);
 const checkout=fileURLToPath(new URL('../../',import.meta.url));
@@ -65,7 +65,7 @@ test(exhaust
       cpSync(join(checkout,path),join(runtime,path),{recursive:true});
     symlinkSync(join(checkout,'node_modules'),join(runtime,'node_modules'),'junction');
     const jobs=join(runtime,'scripts','windows-job.cs');
-    writeScopedVerificationSource(jobs,jobs,randomUUID());
+    buildScopedVerificationJob(jobs,runtime,randomUUID());
     const host=join(runtime,'src','temporal','worker-host.mjs');
     const hostSource=readFileSync(host,'utf8');
     const workflowsPath="workflowsPath: fileURLToPath(new URL('./workflows.ts', import.meta.url)),";

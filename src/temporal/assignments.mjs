@@ -3,6 +3,8 @@ import {join} from 'node:path';
 import {GitDelivery} from '../git.ts';
 import {roleResult} from '../role-result.ts';
 import {assignmentWait} from '../assignment-result.ts';
+import {blockedByMvpGuard} from '../mvp-guard-denial.ts';
+import {CRUCIBLE_GUARD_DENIED} from '../temporal-evidence-signatures.ts';
 import {validateAssignments} from '../assignments.ts';
 import {backendAgentCommand} from '../backend-command.ts';
 import {roleInvocationPolicy} from '../role-invocation-policy.ts';
@@ -27,8 +29,11 @@ export async function readAssignments(invocation,base,effect,retainedKeys=[],acc
       return {rulingRequest:{class:cls.trim().slice(0,200),reason:`The ticket does not define "${term.trim().slice(0,120)}" for ${inputClass.trim().slice(0,500)}.`}};
     }
     if((acceptedBrief&&returned.waiting!==undefined)||returned.waiting?.kind==='external'){
+      const waiting=assignmentWait(returned.waiting,acceptedBrief?[acceptedBrief.outcome,...acceptedBrief.acceptance]:[]);
+      const failure=waiting.kind==='external'?blockedByMvpGuard(invocation,returned.waiting.guardDenial):undefined;
+      if(failure)return {failureCode:CRUCIBLE_GUARD_DENIED,failure};
       const candidate=await new GitDelivery().candidate(invocation.cwd).catch(()=>undefined);
-      return {candidate,waiting:assignmentWait(returned.waiting,acceptedBrief?[acceptedBrief.outcome,...acceptedBrief.acceptance]:[])};
+      return {candidate,waiting};
     }
     if(returned.assignments===undefined)return {};
     validateAssignments(returned.assignments,{effect},retainedKeys);

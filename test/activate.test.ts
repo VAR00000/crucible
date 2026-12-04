@@ -1,11 +1,12 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess,{spawn,spawnSync,type ChildProcess,type SpawnOptions,type SpawnSyncOptionsWithStringEncoding} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import fs from 'node:fs';
 import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {delimiter,dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -26,7 +27,9 @@ import {readDashboardRecord} from '../src/dashboard-launch.ts';
 import {installSuperagent} from '../src/superagent-install.ts';
 import {superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
+import {stopOwnedProcess,windowsJobExecutable} from '../src/windows-job.ts';
 import {dashboardFixturePort} from './dashboard-fixtures.ts';
+import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).href);
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
@@ -167,7 +170,7 @@ test('activation smoke tests project config and exercises self-refusal against a
   smokeTest(root);
 });
 
-function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:string,phase:'previous'|'next')=>void,name='fixture'){
+function releaseFixture(t: TestContext,writeRelease?:(root:string,phase:'previous'|'next')=>void,name='fixture',scripts?:Record<string,string>){
   const base = mkdtempSync(join(tmpdir(),'hf-activate-'));
   const root = join(base,'checkout');
   mkdirSync(root);
@@ -179,7 +182,7 @@ function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:s
     return run.stdout.trim();
   };
   const commit = (version:string) => {
-    writeFileSync(join(root,'package.json'),JSON.stringify({name,type:'module',version}));
+    writeFileSync(join(root,'package.json'),JSON.stringify({name,type:'module',version,scripts:version==='2.0.0'?scripts:undefined}));
     writeFileSync(join(root,'package-lock.json'),version);
     must('add','.');
     must('-c','user.name=Activation Fixture','-c','user.email=activation@example.invalid','commit','-m',version);
@@ -232,6 +235,45 @@ function releaseFixture(t: import('node:test').TestContext,writeRelease?:(root:s
   };
   return {root,previous,next,calls,options,active,idle,processes,must};
 }
+
+test('activation builds the Windows job helper before smoke testing or starting the dashboard',async t=>{
+  const {activate}=await script();
+  const {scripts:{build}}=JSON.parse(readFileSync(new URL('package.json',sourceRoot),'utf8'));
+  const files=['scripts/windows-job.cs','scripts/build-windows-job.mjs'];
+  const f=releaseFixture(t,(root,phase)=>{
+    if(phase==='previous')return;
+    writeFileSync(join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{outDir:'dist',rootDir:'.',types:[]},include:['src/*.ts']}));
+    for(const file of files)copyReleaseFile(sourceRoot,root,file);
+  },'fixture',{build});
+  const npm=process.env.npm_execpath??join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const env={...process.env,PATH:fileURLToPath(new URL('node_modules/.bin',sourceRoot))+delimiter+process.env.PATH};
+  const runBuild=(cwd:string)=>{
+    const result=spawnSync(process.execPath,[npm,'run','build'],{cwd,env,encoding:'utf8',windowsHide:true});
+    assert.equal(result.status,0,result.stdout+result.stderr);
+  };
+  const verifiedHash=(root:string)=>{
+    const helper=join(root,'dist','src','windows-job.exe');
+    const sha256=createHash('sha256').update(readFileSync(helper)).digest('hex');
+    assert.equal(readFileSync(helper+'.sha256','utf8'),sha256+'\n');
+    const identity=spawnSync(helper,['live-identity',String(process.pid)],{encoding:'utf8',windowsHide:true});
+    assert.equal(identity.status,0,identity.stderr);
+    assert.match(identity.stdout,/^\d+\s*$/);
+    return sha256;
+  };
+  let activatedHash:string|undefined;
+  await activate(f.root,f.next,{...f.options,inspect:()=>[],
+    npm:(args:string[],cwd:string)=>args[0]==='ci'?f.options.npm(args,cwd):runBuild(cwd),
+    smoke:()=>{activatedHash=verifiedHash(f.root);},
+    dashboard:async()=>{assert.equal(verifiedHash(f.root),activatedHash);return 'http://127.0.0.1:8240/';},
+  });
+  const other=join(dirname(f.root),'rebuild with spaces');
+  for(const file of [...files,'src/store.ts','package.json','tsconfig.json']){
+    mkdirSync(dirname(join(other,file)),{recursive:true});
+    copyFileSync(join(f.root,file),join(other,file));
+  }
+  runBuild(other);
+  assert.equal(verifiedHash(other),activatedHash,'The same source and compiler produce the same helper');
+});
 
 for (const location of ['default state', 'named state', 'running state', 'legacy state', 'backup directory', 'legacy backup directory']) {
   test(`activation refuses a ${location} inside the checkout before writing or stopping processes`, async t => {
@@ -308,7 +350,7 @@ test('a downgrade checks the recorded schemas of factory and watcher databases b
   const options = {...f.options,states:[custom],inspect:()=>[],smoke:()=>{},
     npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
   await activate(f.root,f.previous,options);
-  const canary = '2.0.0-canary.20261202';
+  const canary = '2.0.0-canary.20261202.2';
   await activate(f.root,f.next,{...options,selection:{expectedHead:f.previous,previousChannel:'stable',previousVersion:'1.0.0',
     channel:'canary',version:canary}});
   changeQueue('CREATE INDEX changed_without_a_version ON events (id);');
@@ -587,6 +629,7 @@ test('a dashboard first start records the installed commit when an older activat
   must('merge','--ff-only',next);
   const source=fileURLToPath(new URL('../',import.meta.url));
   cpSync(join(source,'src'),join(root,'src'),{recursive:true});
+  copyBuiltWindowsJob(root);
   // Use only this worktree's dependencies for the disposable checkout.
   rmSync(join(root,'node_modules','previous'));
   rmdirSync(join(root,'node_modules'));
@@ -792,7 +835,6 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
         // Share support modules. Git switches the activator and the worker startup modules under test.
         cpSync(new URL('src/',sourceRoot),join(root,'src'),{recursive:true,
           filter:path=>!samePath(path,fileURLToPath(new URL(currentStartupFile,sourceRoot)))});
-        copyReleaseFile(sourceRoot,root,'scripts/windows-job.cs');
         copyReleaseFile(snapshot,root,activatorFile);
         if(supervised){
           copyReleaseFile(snapshot,root,startupFile);
@@ -802,6 +844,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
         for(const file of [activatorFile,startupFile,currentStartupFile,legacyWorkerFile,ownershipFile])copyReleaseFile(sourceRoot,root,file);
       }
     });
+    copyBuiltWindowsJob(root);
     const rootURL=pathToFileURL(root+'/'),startup=new URL(startupFile,rootURL).href;
     // The old activator keeps its loaded modules. A new startup reads the replaced files from the same root.
     const installedStartup=startup+'?installed';
@@ -863,6 +906,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
         return ensureTemporalWorker(store,state,'',{environment});
       };
       const activation=activate(root,next,{...options,inspect:()=>[{...worker,args:workerArgs},processes[2]],
+        npm:(args:string[],cwd:string)=>{options.npm(args,cwd);if(args[0]==='run')copyBuiltWindowsJob(root);},
         dashboard:async()=>{
           const head=must('rev-parse','HEAD');
           if(head===next){
@@ -901,7 +945,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
       assert.deepEqual(launches,rollback?(supervised?[previous]:[]):[next]);
       assert.equal(must('rev-parse','HEAD'),rollback?previous:next);
       for(const directory of ['node_modules','dist'])
-        assert.deepEqual(readdirSync(join(root,directory)),[rollback?'previous':'new']);
+        assert.deepEqual(readdirSync(join(root,directory)),[rollback?'previous':'new',...(directory==='dist'?['src']:[])]);
       assert.deepEqual(calls.filter(call=>call.startsWith('stop ')),['stop 21','stop 22']);
       assert.equal(existsSync(join(root,'.factory','activate.lock')),false);
       const gate=await lockInstallationStartup(root,false);
@@ -917,23 +961,23 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
 }
 
 // Freeze the activator and its loaded launcher from the private 1.2.1 (8ed9d722) and 1.3.0 (edd16d45) sources.
-for (const version of ['1.2.1','1.3.0']) {
-  test(`predecessor ${version} verifies the new listening dashboard through activation`,async t=>{
-    const snapshot=predecessorRoot('predecessor-'+version);
+for (const version of ['1.2.1','1.3.0','1.4.0']) {
+  test(`activator ${version} verifies the new listening dashboard when its native helper is unavailable`,async t=>{
+    const snapshot=version==='1.4.0'?sourceRoot:predecessorRoot('predecessor-'+version);
     const dashboardLaunch='src/dashboard-launch.ts';
     const {root,previous,next,options,must,calls,active}=releaseFixture(t,(directory,phase)=>{
       if (phase==='previous') {
         cpSync(new URL('src/',sourceRoot),join(directory,'src'),{recursive:true});
         cpSync(new URL('tools/dashboard/',sourceRoot),join(directory,'tools','dashboard'),{recursive:true});
-        copyReleaseFile(sourceRoot,directory,'scripts/windows-job.cs');
         copyReleaseFile(snapshot,directory,activatorFile);
-        copyReleaseFile(snapshot,directory,dashboardLaunch,dashboardLaunch+'.txt');
+        copyReleaseFile(snapshot,directory,dashboardLaunch,version==='1.4.0'?dashboardLaunch:dashboardLaunch+'.txt');
       } else {
         copyReleaseFile(sourceRoot,directory,dashboardLaunch);
         cpSync(new URL('experiments/temporal/',sourceRoot),join(directory,'experiments','temporal'),{recursive:true});
       }
     });
     const local=join(dirname(root),'appdata'),entry=join(root,'src','dashboard.ts');
+    assert.throws(()=>windowsJobExecutable(root),/missing.*npm run build/i);
     mkdirSync(local);
     mkdirSync(active);
     new FactoryStore(join(active,'factory.sqlite')).close();
@@ -970,7 +1014,7 @@ for (const version of ['1.2.1','1.3.0']) {
       process.env.CRUCIBLE_DASHBOARD_PORT=String(port); // Also constrain the old activator's rollback start.
       const serving=async()=>{
         const record=readDashboardRecord(credentials),launch=launched.at(-1)!;
-        assert.ok(record);
+        assert.ok(record,readFileSync(join(active,'dashboard','dashboard.log'),'utf8'));
         assert.equal(record.port,port);
         assert.equal(record.pid,launch.child.pid);
         assert.equal(record.processIdentity,processIdentity(record.pid));
@@ -989,6 +1033,7 @@ for (const version of ['1.2.1','1.3.0']) {
       const run=()=>activate(root,next,{
         git:options.git,defaultState:active,dashboardPort:port,running:options.running,print:options.print,
         inspect:()=>[{kind:'dashboard',state:active,pid:dashboard.pid,identity:dashboard.processIdentity}],
+        stop:({pid,identity}:{pid:number;identity:string})=>stopOwnedProcess(pid,identity),
         npm:(args:string[],cwd:string)=>{
           if(args[0]==='ci')symlinkSync(dependencies,join(cwd,'node_modules'),'junction');
           else {
@@ -998,18 +1043,20 @@ for (const version of ['1.2.1','1.3.0']) {
         },
         smoke:options.smoke,
       });
-      failStart=true;
-      await assert.rejects(run(),/dashboard failed.*could not verify ownership of its listener.*previous release was preserved/s);
-      assert.equal(must('rev-parse','HEAD'),previous);
-      assert.deepEqual(readdirSync(join(root,'dist')),['previous']);
-      const restored=await serving();
-      assert.notEqual(restored.instance,dashboard.instance);
-      dashboard=restored;
+      if(version!=='1.4.0'){
+        failStart=true;
+        await assert.rejects(run(),/dashboard failed.*could not verify ownership of its listener.*previous release was preserved/s);
+        assert.equal(must('rev-parse','HEAD'),previous);
+        assert.deepEqual(readdirSync(join(root,'dist')),['previous']);
+        const restored=await serving();
+        assert.notEqual(restored.instance,dashboard.instance);
+        dashboard=restored;
+      }
 
       try {await run();}
       catch(error) {
         const log=readFileSync(join(active,'dashboard','dashboard.log'),'utf8');
-        t.diagnostic(log.split('\n').filter(line=>line.includes('"event":"start"')).join('\n'));
+        t.diagnostic(log.split('\n').filter(line=>/"event":"(?:start|record-error)"/.test(line)).join('\n'));
         throw error;
       }
       assert.equal(must('rev-parse','HEAD'),next);

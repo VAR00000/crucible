@@ -122,10 +122,12 @@ function appearanceFor(item, card) {
 
 function statusFor(item={}, card) {
   const base = appearanceFor(item,card);
-  const owner = card?.attention===true;
+  const kind = card?.content?.kind;
+  const fault = kind ? kind==='crucible-fault' : item.step==='Crucible fault';
+  const owner = card?.attention===true&&!fault;
   const appearance = owner ? card.answered?waiting:item.state==='blocked'?base:ownerWaiting : base;
-  const label = owner ? (card.answered?'Waiting':'Needs you') : appearance.label;
-  const stepStatus = owner ? (card.answered?'Waiting':'Waiting for you') : text(item.step)??label;
+  const label = fault ? 'Crucible fault' : owner ? (card.answered?'Waiting':'Needs you') : appearance.label;
+  const stepStatus = fault ? label : owner ? (card.answered?'Waiting':'Waiting for you') : text(item.step)??label;
   const ownerStep = owner ? !card.answered : base===ownerWaiting || ['Plan ready','Your reply'].includes(label) ||
     (label==='Needs you'&&item.state!=='blocked');
   const ruling = ['Ruling review','Preparing a ruling'].includes(label);
@@ -163,8 +165,8 @@ export function approvalRequester(goal) {
     item.approval.thread===approval.thread && item.approval.requestId===approval.requestId);
 }
 
-const needKinds = new Set(['question','re-check','approval','owner-decision','re-planning','blocked-after-repairs','blocked','external-wait']);
-export const goalWideActions = new Set(['pause','resume','cancel','start','discard','dismiss','open','reply']);
+const needKinds = new Set(['question','re-check','approval','owner-decision','re-planning','blocked-after-repairs','blocked','crucible-fault','external-wait','dependent-continuation']);
+export const goalWideActions = new Set(['pause','resume','cancel','start','discard','dismiss','open','reply','continue-dependants']);
 
 // Goal actions can still be used after the ticket leaves the plan.
 function keepsMissingTicketControl(item, goal, approval) {
@@ -239,7 +241,8 @@ export function ownerCases(goal={}) {
       (!!question||controls.some(item=>item.action==='answer'));
     const attention = raw.attention??goal.needsYou??false;
     const shown = ruleCard ? [...ruleSummary,ruleSummary.join('\n')] : [summary];
-    const status = outcome ? outcomeStatus(outcome,{attention,answered}) : goalStatus(goal,{attention,answered});
+    const presentation = {attention,answered,content:{kind}};
+    const status = outcome ? outcomeStatus(outcome,presentation) : goalStatus(goal,presentation);
     return {goal,outcome,content:{...raw,kind,summary,ruleCard:ruleCard&&{...ruleCard,summary:ruleSummary}},
       approval,approvalControls:approvalControls(approval),answered,controls,question,reply,
       key:JSON.stringify([goal.id,ticketKey??'goal',raw.id??raw.kind??'unavailable']),
@@ -627,13 +630,13 @@ export function projectTickets(view, project) {
     const done = entry.deps.filter(label=>delivered.has(label)), open = entry.deps.filter(label=>!delivered.has(label));
     entry.waitsFor = open;
     if (!done.length) continue;
-    const start=`Start work to ask the Orchestrator to deliver ${ticketLabel(entry.outcome)||entry.outcome.title}.`;
     entry.outcome = open.length
       ? {...entry.outcome,step:'Not started: waits for '+and(open),waitsFor:open,reason:undefined,
         headline:'Not started: waits for '+and(open)+' ('+and(done)+were(done)+' delivered later).',
-        next:entry.outcome.state==='held'?`After ${and(open)} ${open.length===1?'is':'are'} delivered, use ${start}`:entry.outcome.next}
+        next:entry.outcome.state==='held'?`After ${and(open)} ${open.length===1?'is':'are'} delivered, look for the continuation on the delivered rerun.`:entry.outcome.next}
       : {...entry.outcome,step:'Not run since '+and(done)+were(done)+' delivered',waitsFor:[],reason:undefined,
-        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests. This ticket has not run since.',next:`Use ${start}`};
+        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests. This ticket has not run since.',
+        next:done.some(label=>byLabel.get(label)?.goal.dependentContinuation)?'Open the delivered rerun to continue the dependent tickets.':undefined};
   }
   const requests = [...new Set(tickets.map(entry=>entry.goal))].sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
     .map((goal,index)=>({goal,tag:'R'+(index+1),tickets:tickets.filter(entry=>entry.goal===goal)}));

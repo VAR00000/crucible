@@ -10,6 +10,8 @@ import {GitDelivery} from '../src/git.ts';
 import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
 import {CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const state=mkdtempSync(join(tmpdir(),'hf-mvp-guard-'));
 const codebaseMemoryProjectId=(workspace:string)=>`factory-worktree-${createHash('sha256').update(workspace.toLowerCase()).digest('hex').slice(0,16)}`;
 const snapshot=captureInstructions(state);

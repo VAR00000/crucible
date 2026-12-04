@@ -253,7 +253,7 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   assert.equal(await page.locator('#panel-needs .need-item').count(),1);
   const item = page.locator('#panel-needs .need-item');
   assert.equal(await item.locator('.more-menu .more-why').first().textContent(),
-    'Runs #31 again unchanged. The same rule failed 6 times in a row. After #31 is delivered, use Start work to request the dependent tickets by their tracker links.');
+    'Runs #31 again unchanged. The same rule failed 6 times in a row. After delivery, look for the continuation on the rerun.');
   const body = await detail(page,/./,'Needs you');
   await body.getByRole('button',{name:'Open the whole request'}).click();
   const card = body.locator('article');

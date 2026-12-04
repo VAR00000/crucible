@@ -3,7 +3,7 @@ import {dirname,join,resolve} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
 import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
-import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
+import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
 
 const provider=process.argv[2],path=process.argv[3];
 if(provider!=='copilot'&&provider!=='codex'&&provider!=='claude')throw Error('Unsupported factory hook host');
@@ -46,15 +46,22 @@ try{
    });
   }else if(memory&&(provider==='copilot'||provider==='claude'))response=await upstreamCodebaseMemoryContext(memory,provider,event,payload);
  }else{
-  const decision=evaluateMvpHook(policy,provider,payload,path);
-  response=mvpHookResponse(provider,decision);
-  if(decision.readDenial)try{
+  let decision=evaluateMvpHook(policy,provider,payload,path);
+  if(decision.readDenial||!decision.allowed)try{
+   const called=nativeHookToolCall(payload)?.command,at=new Date().toISOString();
+   const tool=payload.tool_name??payload.toolName;
+   const command=called&&called.length<=4096?called:undefined;
    appendFileSync(join(directory,'events.jsonl'),JSON.stringify({
-    type:'tool.read_denied',at:new Date().toISOString(),invocation:policy.invocation,provider,
-    tool:payload.tool_name??payload.toolName,toolUseId:payload.tool_use_id??payload.toolCallId,
-    path:decision.readDenial.path,reason:decision.reason,
+    type:decision.readDenial?'tool.read_denied':'tool.guard_denied',at,invocation:policy.invocation,provider,
+    role:policy.role??({change:'developer',review:'verifier',answer:'orchestrator'} as const)[policy.mode],
+    tool,toolUseId:payload.tool_use_id??payload.toolCallId,observed:decision.allowed,
+    rule:decision.readDenial?.rule??decision.classification,path:decision.readDenial?.path,
+    reason:decision.reason,command:command??called?.slice(0,4096)??tool,
    })+'\n');
-  }catch(error){process.stderr.write('Could not record the read refusal: '+String(error)+'\n');}
+   if(!decision.allowed&&policy.mode==='change'&&decision.reason&&command)
+    decision={...decision,reason:decision.reason+'\nGuard denial record '+JSON.stringify({command,at})};
+  }catch(error){process.stderr.write('Could not record the guard event: '+String(error)+'\n');}
+  response=mvpHookResponse(provider,decision);
   if(decision.allowed){
    try{recordCodebaseMemoryUsage(directory,payload);}catch(error){process.stderr.write(String(error)+'\n');}
    if(memory&&provider!=='copilot')response=await upstreamCodebaseMemoryContext(memory,provider,'PreToolUse',payload);

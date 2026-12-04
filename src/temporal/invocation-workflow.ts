@@ -25,7 +25,7 @@ import type {TemporalLifecycleEvent} from '../temporal-workflow-reports.ts';
 import type {CheckContention,SharedCheckOwner} from '../shared-check.ts';
 import {DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../repository-ownership.ts';
-import {CHECK_FIXTURE_PREREQUISITE,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
+import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
 import {RepairBudget,type RepairKinds} from '../repair-budget.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
@@ -99,7 +99,8 @@ const assessment=proxyActivities<{
   prepareSourceRepair(invocation:Invocation,instructions:string,outcome:InvocationOutcome):Promise<Invocation|{finding:string}>;
   prepareSourceVerification(invocation:Invocation,context:SourceVerificationContext,sourceMvp?:SourceMvpReview,contribution?:true):Promise<Invocation|{finding:string}>;
   readAssignments(invocation:Invocation,base:string,effect:'change',retainedKeys:string[],
-    acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>,allowRulingRequest?:true):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait;rulingRequest?:{class:string;reason:string}}>;
+    acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>,allowRulingRequest?:true):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait;
+      failureCode?:typeof CRUCIBLE_GUARD_DENIED;failure?:string;rulingRequest?:{class:string;reason:string}}>;
   prepareAssignments(owner:Invocation,team:Team,request:AssignmentRequest,identities:{job:string;author:string;verifier:string}[],retainedKeys:string[]):Promise<Contribution[]>;
   prepareResume(invocation:Invocation,workflowId?:string,bindNativeSession?:boolean):Promise<{observation?:InvocationOutcome;paused?:boolean;cancelled?:boolean;completedWorkflow?:boolean;checkpoint?:Contribution;model?:ModelChoice;nativeResume?:Invocation['nativeResume']}>;
   prepareSourceReconciliation(owner:Invocation,project:Project,base:string,identity:string,contribution?:true):Promise<Invocation>;
@@ -291,6 +292,14 @@ export async function invocationProof(invocation:Invocation,children:Contributio
   const rulingMeta=new Map<string,{settles?:string;by:'owner'|'orchestrator';decision?:string}>();
   let triageTurns=0,holdSequence=0,heldClass:string|undefined,lastTriageRecheck=false;
   let pendingAnswer:HoldAnswer|undefined,revokedAsk:DecisionRecord|undefined;
+  const splitDecisions=new WeakMap<Split,string>();
+  const decisionId=(split?:Split)=>{
+    const previous=split&&splitDecisions.get(split);
+    const id=previous&&patched('reuse-split-decision-id')?previous:`D-${uuid4()}`;
+    // Keep the ID of an attempt replayed from before the patch for a retry on the upgraded worker.
+    if(split)splitDecisions.set(split,id);
+    return id;
+  };
   const revokes:string[]=[],revokedTexts=new Set<string>();
   let effectiveMode:boolean|undefined,effectiveBase:{from:number;invocation:string;review?:string;acceptance?:string[];briefRevision?:number;steps:number}|undefined;
   // The ticket's findings ledger lives in the Factory state, shared with reruns of the same ticket URL. The workflow
@@ -511,11 +520,17 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     if(!explicitPause)resumeRequested=true;
     if(control.phase==='Running'){control.phase='Pausing';execution.cancel();}
   };
-  const waitForOwnerRecording=(expectedRevision:number)=>pendingAnswer?.recording?.then(retry=>{
-    if(!retry||retry!==ownerNeed||pendingAnswer||recheckRequests>recheckHandled||amendments.instructions.length>amendments.applied)
-      throw ApplicationFailure.nonRetryable('This question was already answered');
-    if(expectedRevision!==controlRevision)throw ApplicationFailure.nonRetryable('Stale assignment control revision');
-  });
+  const submitAfterOwnerRecording=<T extends PauseAcknowledgement>(expectedRevision:number,submit:()=>T):T|Promise<T>=>{
+    const recording=pendingAnswer?.recording;
+    if(!recording)return submit();
+    return recording.then(retry=>{
+      if(!retry||retry!==ownerNeed||pendingAnswer||recheckRequests>recheckHandled||amendments.instructions.length>amendments.applied)
+        throw ApplicationFailure.nonRetryable('This question was already answered');
+      if(expectedRevision!==controlRevision)throw ApplicationFailure.nonRetryable('Stale assignment control revision');
+      // Claim the reopened hold before another waiting update can check it.
+      if(patched('atomic-owner-recording-retry'))return submit();
+    }).then(receipt=>receipt??submit());
+  };
   // Only the owner can replace a superagent answer while the same question is open.
   setHandler(defineUpdate<PauseAcknowledgement,[{hold:string;answer:string;expectedRevision:number;superagentDecision?:string}]>('answerHold'),request=>{
     const submit=()=>{
@@ -523,7 +538,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       controlRevision++;
       return {controlRevision,pausedByUser:explicitPause,phase:control.phase};
     };
-    return waitForOwnerRecording(request.expectedRevision)?.then(submit)??submit();
+    return submitAfterOwnerRecording(request.expectedRevision,submit);
   },{validator:request=>{
     if(!ownerNeed?.id||ownerNeed.id!==request?.hold)throw new Error('That question is no longer open');
     const offered=ownerNeed.ask?.suggestions.find(item=>item.id===request.answer);
@@ -554,15 +569,15 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     if(answer.decision&&ledgerLocation){
       // An accepted owner update can be waiting on this result. A failed write must let the hold reopen.
       const assess=confirmRecord&&patched('bound-owner-hold-ruling')?decisionActivities:assessment;
-      const id=`D-${uuid4()}`;
-      let remainder:DecisionRecord['remainder'];
-      if(answer.decision.kind!=='rule'){
-        const bound=await assess.bindSplitRemainder(ledgerLocation,{decision:id,remainder:answer.decision.split.remainder});
-        if('unconfirmed' in bound)return {reason:bound.unconfirmed};
-        remainder={...answer.decision.split.remainder,...bound};
-        text=splitAmendment(answer.decision.split,'owner','url' in bound?`filed as ${bound.url}`:'kept locally');
-      }
       const decided=answer.decision.kind==='rule'?answer.decision.ruling:answer.decision.split;
+      const id=decisionId(decided.kind==='rule'?undefined:decided);
+      let remainder:DecisionRecord['remainder'];
+      if(decided.kind!=='rule'){
+        const bound=await assess.bindSplitRemainder(ledgerLocation,{decision:id,remainder:decided.remainder});
+        if('unconfirmed' in bound)return {reason:bound.unconfirmed};
+        remainder={...decided.remainder,...bound};
+        text=splitAmendment(decided,'owner','url' in bound?`filed as ${bound.url}`:'kept locally');
+      }
       const record:DecisionRecord={id,kind:decided.kind,title:decided.title,text,by:'owner',at:new Date().toISOString(),
         status:'active',...(hold.class?{settles:hold.class}:{}),...(decided.kind==='rule'?ruleRecordFields(decided):{}),
         ...(hold.ask?.review?{review:hold.ask.review}:{}),...(remainder?{remainder}:{})};
@@ -691,8 +706,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       return {controlRevision,pausedByUser:explicitPause,phase:control.phase,
         pendingAmendments:amendments.instructions.length-amendments.applied+Number(replacesAnswer)};
     };
-    const recording=request.hold===undefined?undefined:waitForOwnerRecording(request.expectedRevision);
-    return recording?.then(submit)??submit();
+    return request.hold===undefined?submit():submitAfterOwnerRecording(request.expectedRevision,submit);
   },{validator:request=>{
     if(typeof request?.instruction!=='string'||!request.instruction.trim()||!Number.isSafeInteger(request.expectedRevision)){
       throw new Error('Assignment amendment needs a nonempty instruction and revision');
@@ -1114,7 +1128,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
       if(decision.kind!=='rule'&&decision.kind!=='split'&&decision.kind!=='narrow')return;
       if(dryRun)return ask(askAbout(decision,context,'automatic application is off'),
         {wouldApply:true,reason:'The runtime and independent reviewer cleared the proposal.'});
-      const id=`D-${uuid4()}`,at=new Date().toISOString();
+      const id=decisionId(decision.kind==='rule'?undefined:decision),at=new Date().toISOString();
       let text=triageAmendment(decision,context),remainder:DecisionRecord['remainder'];
       if(decision.kind!=='rule'){
         // The remainder is bound to its own ticket before this ticket is narrowed.
@@ -1165,7 +1179,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
     // Classify a reopened ticket's new source finding before enforcing its one-attempt limit.
     const triageReopened=answerableStops&&reopenedRound&&boundedTriage&&needsRepair&&verification?.status==='rejected'&&
       repairKind(verification)==='verifier'&&patched('triage-reopened-ticket');
-    if(answerableStops&&!verifiedDelivery&&!outcome.unconfirmedVerifierStop&&
+    if(outcome.failureCode!==CRUCIBLE_GUARD_DENIED&&answerableStops&&!verifiedDelivery&&!outcome.unconfirmedVerifierStop&&
       (reopenedRound&&!triageReopened||reviewedCheckFailed&&rejectedAttempt?.ownerRecheck||!needsRepair&&verification?.status==='unavailable'&&
         (reviewedCheckFailed||verification.resumeCondition))){
       reopenedRound=false;
@@ -1834,6 +1848,8 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
             directory:executing.directory,ownerHold:{kind:'replan',class:cls,reason}}};
         }
         if(decision.finding)return {...result,contributions,verification:{base:review.base,pass:false,status:'rejected',findings:[decision.finding],evidence:[],directory:executing.directory}};
+        if(decision.failureCode&&decision.failure)return {...result,contributions,failureCode:decision.failureCode,failure:decision.failure,
+          verification:{base:review.base,pass:false,status:'unavailable',findings:[decision.failure],evidence:[],directory:author.directory}};
         if(decision.waiting){
           const {candidate,waiting}=decision;
           const prior=rejectedAttempt?.outcome;
@@ -1872,7 +1888,9 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
       // The contribution that failed first leads; one skipped because a prerequisite failed follows it.
       if(collected)failed.sort((a,b)=>Number(dependsOnFailed(a,failed))-Number(dependsOnFailed(b,failed)));
       // A contribution waiting for a decision makes its owner wait for it, naming the contribution.
-      const held=failed.find(child=>child.verification?.ownerHold);
+      const guardFault=failed.find(child=>child.failureCode===CRUCIBLE_GUARD_DENIED);
+      const contributionHold=failed.find(child=>child.verification?.ownerHold);
+      const held=guardFault&&contributionHold&&!patched('guard-fault-preserves-contribution-hold')?undefined:contributionHold;
       const heldRequest=held?.verification?.ownerHold;
       const heldEvidence=heldRequest&&patched('contribution-hold-evidence')?{
         ...(heldRequest.class?{class:heldRequest.class}:{}),...(heldRequest.ask?{ask:heldRequest.ask}:{}),
@@ -1880,7 +1898,9 @@ async function invocationAttempt(invocation:Invocation,boundedTriage:boolean,chi
         ...(heldRequest.contradiction?{contradiction:heldRequest.contradiction}:{}),
         findings:heldRequest.findings??held!.verification!.findings.filter(line=>line!==heldRequest.reason).slice(0,8),
       }:undefined;
-      if(failed.length)return {...result,contributions,verification:{base:review.base,pass:false,status:'unavailable',
+      if(failed.length)return {...result,contributions,
+        ...(guardFault&&!heldRequest?{failureCode:CRUCIBLE_GUARD_DENIED,failure:guardFault.failure}:{}),
+        verification:{base:review.base,pass:false,status:'unavailable',
         ...(heldRequest?{ownerHold:{kind:heldRequest.kind==='recheck'?'decision' as const:heldRequest.kind,
           reason:`Contribution ${held!.contribution?.key??held!.directory}: ${heldRequest.reason}`,...heldEvidence}}:{}),
         findings:failed.map(child=>collected

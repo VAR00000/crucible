@@ -59,15 +59,19 @@ jobs:
           node-version: '>=24.12.0 <25'
           cache: npm
       - run: npm ci
+      - run: npm run build
+      - name: Select profile-local test scratch
+        run: |
+          "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - run: npm run test:fast
         env:
-          TEMP: ${{ runner.temp }}
+          TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: fast-suite-failures-${{ matrix.attempt }}
-          path: ${{ runner.temp }}/herdr-factory-tests/reports/fast-suite-latest.log
+          path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/fast-suite-latest.log
           overwrite: true
 
   suite:
@@ -90,14 +94,18 @@ jobs:
           node-version: '>=24.12.0 <25'
           cache: npm
       - run: npm ci
+      - run: npm run build
       - name: Prepare the Temporal CLI
         env:
           # Match the native fixture version documented in src/temporal/README.md.
           HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
         run: npm run update -- temporal-cli
+      - name: Select profile-local test scratch
+        run: |
+          "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - name: Run full suite shard
         env:
-          TEMP: ${{ runner.temp }}
+          TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
           SUITE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: node test/run-tests.ts --shard $env:SUITE_SHARD
@@ -105,7 +113,7 @@ jobs:
         if: failure()
         with:
           name: suite-failures-${{ matrix.shard }}
-          path: ${{ runner.temp }}/herdr-factory-tests/reports/full-suite-shard-*-latest.log
+          path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest.log
           overwrite: true
 
   install:
@@ -124,9 +132,10 @@ jobs:
           node-version: '>=24.12.0 <25'
           cache: npm
       - run: npm ci
+      - run: npm run build
       - name: Preview setup and diagnose temporary state
         run: |
-          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'crucible-install')
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Temp\crucible-install')
           $env:LOCALAPPDATA = $fixture.FullName
           $env:CRUCIBLE_INSTALL_STATE = Join-Path $fixture.FullName 'state'
           $env:CRUCIBLE_INSTALL_PREFIX = Join-Path $fixture.FullName 'commands'

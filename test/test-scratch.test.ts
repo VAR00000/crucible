@@ -1,15 +1,17 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFile,spawn} from 'node:child_process';
+import childProcess,{execFile,spawn} from 'node:child_process';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
-import {dirname,join,resolve} from 'node:path';
+import {syncBuiltinESMExports} from 'node:module';
+import {basename,dirname,join,resolve} from 'node:path';
 import {promisify} from 'node:util';
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
 import {createSuiteScratch,finishSuiteScratch,reapStoppedSuites,reportBytes,reportLimit} from './suite-scratch.ts';
 import {processIdentity} from '../src/process-identity.ts';
+import {inspectTestLeftovers} from '../src/test-leftovers.ts';
 import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
 import {randomUUID} from 'node:crypto';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
@@ -44,6 +46,193 @@ async function cleanupNestedTestScratch(root:string,controllers:Array<{pid:numbe
 const harnessTemp=process.env.HERDR_FACTORY_TEST_NESTED_TEMP??
  (process.platform==='win32'?join(homedir(),'AppData','Local','Temp'):tmpdir());
 mkdirSync(harnessTemp,{recursive:true});
+
+function ownedFixtureProcesses(t:TestContext){
+ const root=mkdtempSync(join(harnessTemp,'hf-reap-'));
+ const children:Array<{pid:number;identity:string;closed:Promise<unknown>}>=[];
+ t.after(async()=>{
+  for(const {pid,identity,closed} of children){
+   if(processIdentity(pid)===identity)stopOwnedProcess(pid,identity);
+   await closed;
+  }
+  rmSync(root,{recursive:true,force:true});
+ });
+ const env:NodeJS.ProcessEnv={...process.env,TEMP:root,TMP:root,TMPDIR:root};
+ delete env.NODE_TEST_CONTEXT;
+ function launch(executable:string,args:string[],environment:NodeJS.ProcessEnv=env){
+  const child=spawn(executable,args,{env:environment,windowsHide:true,stdio:'ignore'});
+  const closed=once(child,'close');
+  assert.ok(child.pid);
+  const identity=processIdentity(child.pid);
+  assert.ok(identity);
+  const owned={pid:child.pid,identity,closed};
+  children.push(owned);
+  return owned;
+ }
+ async function stoppedRun(){
+  const base=join(root,'runs'),run=createSuiteScratch(base);
+  const owner=launch(process.execPath,['-e','setInterval(()=>{},1000)']);
+  stopOwnedProcess(owner.pid,owner.identity);
+  await owner.closed;
+  writeFileSync(join(run.root,'owner.json'),JSON.stringify({version:1,id:run.id,pid:owner.pid,identity:owner.identity}));
+  return {base,run,owner};
+ }
+ async function fakeService(name:string){
+  const source=join(root,'hold.cs'),executable=join(root,name);
+  writeFileSync(source,'class Hold { static void Main() { System.Threading.Thread.Sleep(-1); } }');
+  await execute(join(process.env.WINDIR!,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
+   ['/nologo','/out:'+executable,source],{env,windowsHide:true,timeout:15_000});
+  return executable;
+ }
+ return {root,env,launch,stoppedRun,fakeService};
+}
+
+for(const partial of [false,true])test(`an ended run with ${partial?'a partial':'no'} worker gate cannot stop a named job`,async t=>{
+ const {launch,stoppedRun}=ownedFixtureProcesses(t),{base,run}=await stoppedRun();
+ const foreign=launch(process.execPath,['-e','setInterval(()=>{},1000)']);
+ attachWorkerJob(run.id,foreign.pid,foreign.identity);
+ if(partial)writeFileSync(join(run.root,'start'),`${run.id}|${foreign.pid}|`);
+ await reapStoppedSuites(base);
+ assert.equal(processIdentity(foreign.pid),foreign.identity,'An incomplete gate cannot authorize a stop');
+ assert.equal(existsSync(run.root),true);
+ const notes:string[]=[];
+ await inspectTestLeftovers([base],note=>notes.push(note));
+ assert.ok(notes.some(note=>note.includes('invalid test worker gate')));
+});
+
+test('a reused wrapper PID cannot authorize stopping a different job',async t=>{
+ const {launch,stoppedRun}=ownedFixtureProcesses(t),{base,run,owner}=await stoppedRun();
+ const gate=`${run.id}|${owner.pid}|${owner.identity}`;
+ writeFileSync(join(run.root,'start'),gate);
+ const member=launch(process.execPath,['-e','setInterval(()=>{},1000)']),job=randomUUID();
+ attachWorkerJob(job,member.pid,member.identity);
+ assert.notEqual(processIdentity(process.pid),member.identity);
+ writeFileSync(join(run.temporary,'started.json'),JSON.stringify({id:job,wrapperPid:process.pid,wrapperIdentity:member.identity}));
+ writeFileSync(join(run.temporary,'check-owner.json'),JSON.stringify({owner:gate}));
+ await reapStoppedSuites(base);
+ assert.equal(processIdentity(member.pid),member.identity,'A reused wrapper PID cannot bind a job to a test');
+ assert.equal(existsSync(run.root),true);
+ const notes:string[]=[];
+ await inspectTestLeftovers([base],note=>notes.push(note));
+ assert.ok(notes.some(note=>note.includes('foreign membership')));
+});
+
+test('a wrapper with unreadable membership leaves the job and scratch in place',async t=>{
+ const {launch,stoppedRun}=ownedFixtureProcesses(t),{base,run,owner}=await stoppedRun();
+ const gate=`${run.id}|${owner.pid}|${owner.identity}`,job=randomUUID();
+ const member=launch(process.execPath,['-e','setInterval(()=>{},1000)']);
+ attachWorkerJob(job,member.pid,member.identity);
+ writeFileSync(join(run.root,'start'),gate);
+ writeFileSync(join(run.temporary,'started.json'),JSON.stringify({id:job,wrapperPid:member.pid,wrapperIdentity:member.identity}));
+ writeFileSync(join(run.temporary,'check-owner.json'),JSON.stringify({owner:gate}));
+ const executeSync=childProcess.execFileSync;
+ const mock=t.mock.method(childProcess,'execFileSync',(file:string,args?:string[],...options:unknown[])=>{
+  if(args?.[0]==='member'&&args[1]===job)throw Error('Fixture membership probe denied');
+  return Reflect.apply(executeSync,childProcess,[file,args,...options]);
+ });
+ syncBuiltinESMExports();
+ const warnings=t.mock.method(console,'warn',()=>{});
+ try{await reapStoppedSuites(base);}
+ finally{mock.mock.restore();syncBuiltinESMExports();}
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/Fixture membership probe denied/);
+ assert.equal(processIdentity(member.pid),member.identity);
+ assert.equal(existsSync(run.root),true);
+});
+
+test('reap preserves dashboard state and Temporal data that resolve outside scratch',async t=>{
+ const {root,env,launch,stoppedRun,fakeService}=ownedFixtureProcesses(t),{base,run,owner}=await stoppedRun();
+ const gate=`${run.id}|${owner.pid}|${owner.identity}`,outside=join(root,'outside');
+ writeFileSync(join(run.root,'start'),gate);
+ mkdirSync(outside);writeFileSync(join(outside,'temporal.sqlite'),'fixture data');
+ const alias=join(run.temporary,'junction');symlinkSync(outside,alias,'junction');
+ const source=join(root,'src'),dashboard=join(source,'dashboard.ts');
+ mkdirSync(source);writeFileSync(dashboard,'setInterval(()=>{},1000);');
+ const bound={...env,TEMP:run.temporary,HERDR_FACTORY_CHECK_OWNER:gate};
+ const temporal=await fakeService('temporal.exe');
+ const services=[launch(process.execPath,[dashboard,'--state',alias,'--port','8242'],bound),
+  launch(temporal,['server','start-dev','--db-filename',join(alias,'temporal.sqlite')],bound)];
+ const warnings=t.mock.method(console,'warn',()=>{});
+ await reapStoppedSuites(base);
+ assert.deepEqual(services.map(service=>processIdentity(service.pid)),services.map(service=>service.identity));
+ assert.equal(existsSync(run.root),true);
+ const notes:string[]=[];
+ await inspectTestLeftovers([base],note=>notes.push(note));
+ for(const output of [notes.join('\n'),warnings.mock.calls.flatMap(call=>call.arguments).join('\n')]){
+  assert.match(output,/Dashboard state resolves outside scratch/);
+  assert.match(output,/Temporal data resolves outside scratch/);
+ }
+});
+
+test('a protected listener keeps a verified test job running',async t=>{
+ const {root,launch,stoppedRun}=ownedFixtureProcesses(t),{base,run}=await stoppedRun();
+ const sources=join(root,'src'),dashboard=join(sources,'dashboard.ts'),state=join(run.temporary,'state');
+ mkdirSync(sources);mkdirSync(state);
+ writeFileSync(dashboard,'setInterval(()=>{},1000);');
+ writeFileSync(join(state,'factory.sqlite'),'fixture state');
+ const member=launch(process.execPath,[dashboard,'--state',state,'--port','8242']);
+ attachWorkerJob(run.id,member.pid,member.identity);
+ writeFileSync(join(run.root,'start'),run.id+'|'+member.pid+'|'+member.identity);
+ const executeSync=childProcess.execFileSync;
+ const mock=t.mock.method(childProcess,'execFileSync',(file:string,args?:string[],...options:unknown[])=>{
+  if(basename(file)==='netstat.exe')return 'TCP 127.0.0.1:8240 0.0.0.0:0 LISTENING '+member.pid;
+  return Reflect.apply(executeSync,childProcess,[file,args,...options]);
+ });
+ syncBuiltinESMExports();
+ const notes:string[]=[];
+ const warnings=t.mock.method(console,'warn',()=>{});
+ try{
+  await inspectTestLeftovers([base],note=>notes.push(note));
+  await reapStoppedSuites(base);
+ }finally{mock.mock.restore();syncBuiltinESMExports();}
+ assert.equal(processIdentity(member.pid),member.identity);
+ assert.ok(notes.some(note=>note.includes('listening on protected port 8240')));
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/listening on protected port 8240/);
+ assert.equal(existsSync(run.root),true);
+});
+
+test('successful teardown retains evidence of a Herdr service outside the test job',async t=>{
+ const {root,env,launch,fakeService}=ownedFixtureProcesses(t),core=await fakeService('hc.exe');
+ const marker=join(root,'ready'),release=join(root,'release'),fixture=join(root,'escape.test.mjs');
+ writeFileSync(fixture,`import ${JSON.stringify(new URL('./require-harness.ts',import.meta.url).href)};
+  import {existsSync,writeFileSync} from 'node:fs';
+  import {setTimeout as delay} from 'node:timers/promises';
+  import {test} from 'node:test';
+  test('release once the service is running',async()=>{
+   writeFileSync(${JSON.stringify(marker)},JSON.stringify({tmp:process.env.TEMP,owner:process.env.HERDR_FACTORY_CHECK_OWNER}));
+   for(let n=0;n<250&&!existsSync(${JSON.stringify(release)});n++)await delay(20);
+   if(!existsSync(${JSON.stringify(release)}))throw Error('Release missing');
+  });`);
+ const run=execute(process.execPath,['test/run-tests.ts',fixture],{env,windowsHide:true,timeout:20_000});
+ const result=run.then(value=>({value,error:undefined}),error=>({value:undefined,error}));
+ const deadline=Date.now()+10_000;
+ while(!existsSync(marker)&&Date.now()<deadline)await delay(20);
+ let service:ReturnType<typeof launch>;
+ try{
+  assert.ok(existsSync(marker));
+  const {tmp,owner}=JSON.parse(readFileSync(marker,'utf8'));
+  const session=`factory-test-${randomUUID()}`;
+  service=launch(core,[],{...env,TEMP:tmp,HERDR_FACTORY_CHECK_OWNER:owner,HC_SESSION:session});
+ }finally{writeFileSync(release,'ready');}
+ const completion=await result;
+ assert.ifError(completion.error);
+ assert.match(completion.value!.stderr,/Herdr test session.*outside verified test jobs/);
+ const {tmp}=JSON.parse(readFileSync(marker,'utf8'));
+ assert.equal(existsSync(dirname(tmp)),true,'The finished run must keep the service ownership evidence');
+ const observed=await inspectTestLeftovers([dirname(dirname(tmp))]);
+ assert.ok(observed.some(item=>item.pid===service.pid&&item.kind==='herdr'));
+});
+
+test('harness startup skips truncated owner evidence and still runs the requested test',async t=>{
+ const {root,env}=ownedFixtureProcesses(t),bad=createSuiteScratch(join(root,'herdr-factory-tests'));
+ writeFileSync(join(bad.root,'owner.json'),'{');
+ const fixture=join(root,'next.test.mjs');
+ writeFileSync(fixture,`import {test} from 'node:test';test('successor ran',()=>{});`);
+ const {stdout,stderr}=await execute(process.execPath,['test/run-tests.ts','--test-reporter=tap',fixture],{env,windowsHide:true,timeout:20_000});
+ assert.match(stdout,/ok 1 - successor ran/);
+ assert.match(stderr,/owner\.json/);
+ assert.equal(existsSync(bad.root),true);
+});
+
 for(const fail of [false,true])test(`standard test command removes bulky scratch after ${fail?'failure':'success'}`,async t=>{
  const root=mkdtempSync(join(harnessTemp,'hf-scr-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -74,6 +263,7 @@ test('scratch removal preserves junction targets and caps retained failure repor
  assert.throws(()=>createSuiteScratch(linked),/reparse point/,'A redirected registry must not authorize cleanup elsewhere');
  for(let n=0;n<reportLimit+2;n++){
   const run=createSuiteScratch(base);
+  writeFileSync(join(run.root,'start'),run.id+'|2147483647|'+run.identity);
   symlinkSync(target,join(run.temporary,'outside'),'junction');
   writeFileSync(join(run.root,'output.log'),'failure details');
   await finishSuiteScratch(base,run.id,true);
@@ -84,6 +274,7 @@ test('scratch removal preserves junction targets and caps retained failure repor
  const active=createSuiteScratch(base);writeFileSync(join(active.temporary,'keep'),'active');
  await reapStoppedSuites(base);
  assert.equal(existsSync(join(active.temporary,'keep')),true,'A live exact controller must retain its scratch');
+ writeFileSync(join(active.root,'start'),active.id+'|2147483647|'+active.identity);
  await finishSuiteScratch(base,active.id,false);
 });
 
@@ -100,6 +291,7 @@ test('ownerless scratch older than a day with no live worker is reaped; younger 
  assert.equal(existsSync(leftover),false,'an abandoned ownerless directory is removed');
  assert.equal(existsSync(young),false);
  assert.equal(existsSync(active.root),true,'a live controller keeps its scratch');
+ writeFileSync(join(active.root,'start'),active.id+'|2147483647|'+active.identity);
  await finishSuiteScratch(base,active.id,false);
 });
 
@@ -137,6 +329,86 @@ test('next launch reclaims a killed controller only after its owned descendants 
  assert.ok(inspectWorkerJob(runId!)<=0,'Kernel containment must be empty before deletion');
  assert.ok(inspectWorkerJob(externalId)<=0,'Core-style external containment must also be empty');
  assert.equal(existsSync(runRoot),false,'Interrupted scratch is reclaimed');
+});
+
+test('harness startup reports escaped test services of a killed controller and preserves all processes',async t=>{
+ const root=mkdtempSync(join(harnessTemp,'hf-orphans-'));
+ const env:NodeJS.ProcessEnv={...process.env,TEMP:root,TMP:root,TMPDIR:root};
+ delete env.NODE_TEST_CONTEXT;
+ const marker=join(root,'ready'),fixture=join(root,'interrupted.test.mjs'),next=join(root,'next.test.mjs');
+ const harness=resolve('test/run-tests.ts');
+ const guard=new URL('./require-harness.ts',import.meta.url).href;
+ writeFileSync(fixture,`import ${JSON.stringify(guard)};
+  import {writeFileSync} from 'node:fs';
+  writeFileSync(${JSON.stringify(marker)},JSON.stringify({tmp:process.env.TEMP,owner:process.env.HERDR_FACTORY_CHECK_OWNER}));
+  setInterval(()=>{},1000);`);
+ writeFileSync(next,`import ${JSON.stringify(guard)}; import {test} from 'node:test'; test('successor',()=>{});`);
+ const sources=join(root,'src'),dashboard=join(sources,'dashboard.ts'),worker=join(sources,'cli.ts');
+ mkdirSync(sources);
+ for(const entry of [dashboard,worker])writeFileSync(entry,'setInterval(()=>{},1000);');
+ const source=join(root,'hold.cs'),core=join(root,'hc.exe'),temporal=join(root,'temporal.exe');
+ writeFileSync(source,'class Hold { static void Main() { System.Threading.Thread.Sleep(-1); } }');
+ await execute(join(process.env.WINDIR!,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
+  ['/nologo','/out:'+core,source],{env,windowsHide:true,timeout:15_000});
+ writeFileSync(temporal,readFileSync(core));
+
+ const processes:Array<{pid:number;identity:string;closed:Promise<unknown>}>=[];
+ let nestedJob:string|undefined;
+ t.after(async()=>{
+  if(nestedJob&&inspectWorkerJob(nestedJob)>0)inspectWorkerJob(nestedJob,true);
+  for(const {pid,identity,closed} of processes){
+   if(processIdentity(pid)===identity)stopOwnedProcess(pid,identity);
+   await closed;
+  }
+  rmSync(root,{recursive:true,force:true});
+ });
+ const launch=(executable:string,args:string[],environment:NodeJS.ProcessEnv)=>{
+  const child=spawn(executable,args,{env:environment,windowsHide:true,stdio:'ignore'});
+  const closed=once(child,'close');
+  const identity=processIdentity(child.pid!);
+  assert.ok(child.pid&&identity);
+  const owned={pid:child.pid,identity,closed};
+  processes.push(owned);
+  return owned;
+ };
+ const controller=launch(process.execPath,[harness,fixture],env);
+ const deadline=Date.now()+10_000;
+ while(!existsSync(marker)&&Date.now()<deadline)await delay(20);
+ assert.ok(existsSync(marker),'The test controller published its worker binding');
+ const {tmp,owner}=JSON.parse(readFileSync(marker,'utf8'));
+ assert.equal(owner.split('|')[0],basename(dirname(tmp)));
+ nestedJob=owner.split('|')[0];
+ const session=`factory-test-${randomUUID()}`;
+ const bound={...env,TEMP:tmp,TMP:tmp,TMPDIR:tmp,HERDR_FACTORY_CHECK_OWNER:owner,HC_SESSION:session};
+ const state=join(tmp,'dashboard-state');
+ mkdirSync(state);writeFileSync(join(state,'factory.sqlite'),'fixture state');
+ const leftovers=[launch(core,[],bound),launch(core,[],bound),
+  launch(process.execPath,[dashboard,'--state',state,'--port','0'],bound),launch(temporal,['server','start-dev'],bound)];
+ const unrelated=[launch(process.execPath,[dashboard,'--state',state,'--port','0'],{...bound,HERDR_FACTORY_CHECK_OWNER:undefined}),
+  launch(process.execPath,[dashboard,'--state',state,'--port','8240'],bound),launch(process.execPath,[worker,'--state',state],bound),
+  launch(core,[],{...bound,HC_SESSION:'owner-session'}),launch(temporal,['server','start-dev'],{...bound,TEMP:root})];
+ const successor=()=>execute(process.execPath,[harness,next],{env,windowsHide:true,timeout:25_000});
+ await successor();
+ for(const {pid,identity} of leftovers)assert.equal(processIdentity(pid),identity,'The exact controller is live');
+
+ stopOwnedProcess(controller.pid,controller.identity);
+ await controller.closed;
+ // A reused controller PID must not keep the dead run alive.
+ const record=join(dirname(tmp),'owner.json');
+ writeFileSync(record,JSON.stringify({...JSON.parse(readFileSync(record,'utf8')),pid:process.pid}));
+ const notes:string[]=[];
+ const observed=await inspectTestLeftovers([dirname(dirname(tmp))],note=>notes.push(note));
+ assert.ok(leftovers.every(process=>observed.some(service=>service.pid===process.pid)));
+ assert.ok(notes.some(note=>note.includes('protected port 8240')));
+ assert.ok(notes.some(note=>note.includes('outside verified test jobs')));
+ for(const {pid,identity} of leftovers)assert.equal(processIdentity(pid),identity,'Inspection only reports services');
+ const {stderr}=await successor();
+ assert.match(stderr,/Preserving test scratch/);
+ assert.ok(stderr.includes(session));
+ assert.match(stderr,/dashboard/i);
+ assert.match(stderr,/Temporal dev server/);
+ for(const {pid,identity} of [...leftovers,...unrelated])assert.equal(processIdentity(pid),identity,'Escaped or protected process preserved');
+ assert.equal(existsSync(dirname(tmp)),true);
 });
 
 test('failed command preserves its verdict and only a bounded diagnostic log',async t=>{

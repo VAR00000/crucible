@@ -39,6 +39,8 @@ import { protectPrivateHome } from './codex-private-home.mjs';
 import { observeRoutedCopilotMetadata, prepareRoutedCopilotProbe, verifyReadmeView } from './routed-copilot-admission.mjs';
 import { service } from './service.mjs';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const executable = process.env.HERDR_TEMPORAL_NATIVE_CODEX;
 const liveReview = process.argv.includes('--live');
 const attendedRepair = process.argv.includes('--attended-repair');

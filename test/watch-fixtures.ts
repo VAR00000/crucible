@@ -72,9 +72,9 @@ ${script}`,'utf16le').toString('base64')],
     {env:windowsPowerShellEnvironment({...process.env,...env,WATCH_ACL_TEST_PATH:path}),encoding:'utf8',windowsHide:true,timeout:10_000}).trim();
 }
 
-type AclOptions={reset?:'private'|'windows';owner?:string;grant?:string;inherit?:'children'|'file-template'};
+type AclOptions={reset?:'private'|'windows';owner?:string;grant?:string;principal?:string;inherit?:'children'|'file-template'};
 
-export function watchAcl(path:string,{reset,owner,grant,inherit}:AclOptions={reset:'private'}) {
+export function watchAcl(path:string,{reset,owner,grant,principal=sandboxGroup,inherit}:AclOptions={reset:'private'}) {
   if(process.platform!=='win32') {
     chmodSync(path,statSync(path).isDirectory()?(grant?0o722:0o700):(grant?0o622:0o600));
     return;
@@ -98,7 +98,7 @@ if ($env:WATCH_ACL_TEST_RESET) {
 }
 if ($env:WATCH_ACL_TEST_OWNER) { $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($env:WATCH_ACL_TEST_OWNER)) }
 if ($env:WATCH_ACL_TEST_GRANT) {
-  $others = [Security.Principal.SecurityIdentifier]::new('${sandboxGroup}')
+  $others = [Security.Principal.SecurityIdentifier]::new($env:WATCH_ACL_TEST_PRINCIPAL)
   $flags = 'None'
   $propagation = 'None'
   if ($env:WATCH_ACL_TEST_INHERIT -eq 'children') { $flags = 'ContainerInherit,ObjectInherit' }
@@ -108,7 +108,8 @@ if ($env:WATCH_ACL_TEST_GRANT) {
   }
   $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($others, $env:WATCH_ACL_TEST_GRANT, $flags, $propagation, 'Allow'))
 }
-Set-Acl -LiteralPath $path -AclObject $acl`,{WATCH_ACL_TEST_RESET:reset,WATCH_ACL_TEST_OWNER:owner,WATCH_ACL_TEST_GRANT:grant,WATCH_ACL_TEST_INHERIT:inherit});
+Set-Acl -LiteralPath $path -AclObject $acl`,{WATCH_ACL_TEST_RESET:reset,WATCH_ACL_TEST_OWNER:owner,WATCH_ACL_TEST_GRANT:grant,
+    WATCH_ACL_TEST_PRINCIPAL:principal,WATCH_ACL_TEST_INHERIT:inherit});
 }
 
 export function readWatchAcl(path:string) {

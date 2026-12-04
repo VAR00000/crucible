@@ -10,6 +10,8 @@ import {approvalPresentation,writeApprovalAnswer,type NativeApprovalView} from '
 import {invocationDirectories} from './dashboard-data.ts';
 import {repositoryProjectFile} from './backend-config.ts';
 import {openIntakeQuestion,retireIntake} from './intake-workflow.ts';
+import {dependentOffers,type GoalReport,verifyDependentOffer} from './dependent-tickets.ts';
+import {retainedTicketReports} from './ticket-verdict.ts';
 
 /**
  * The live invocation whose approval record holds this request, still pending and within its wait.
@@ -40,6 +42,7 @@ export function pendingRequestDirectory(state:string,intake:string,invocation:st
 /** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
 export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
   releaseId?:string;
+  offer?:string;
   name?:string; event?:string; paused?:boolean; grant?:import('./superagent-queue.ts').SuperagentPermission[]; revoke?:import('./superagent-queue.ts').SuperagentPermission[];
   limits?:Partial<import('./superagent-queue.ts').WakeLimits>;
   /** The goal outcome a Re-check addresses. */
@@ -105,17 +108,17 @@ async function runCli(state:string,args:string[]):Promise<void> {
     child.unref();
   } finally {closeSync(log);}
 }
-function message(state:string,text:string):string {
+function message(state:string,text:string,extension='txt'):string {
   const directory = join(state,'dashboard','actions');
   mkdirSync(directory,{recursive:true});
-  const file = join(directory,randomUUID()+'.txt');
+  const file = join(directory,randomUUID()+'.'+extension);
   writeFileSync(file,text,'utf8');
   return file;
 }
 
 /** `active` gives a run's live invocation directories as the dashboard last read them from Temporal. */
 export async function performAction(state:string,request:ActionRequest,options:{active?:(runId:string)=>string[]|undefined;
-  busy?:(project:string)=>string|undefined;launch?:(args:string[])=>Promise<unknown>;onError?:(error:unknown)=>void}={}):Promise<ActionResult> {
+  busy?:(project:string)=>string|undefined;launch?:(args:string[])=>Promise<unknown>;report?:GoalReport;onError?:(error:unknown)=>void}={}):Promise<ActionResult> {
   if (request.kind==='dismiss-whats-new') {
     const {dismissWhatsNew} = await import('./dashboard-release.ts');
     return dismissWhatsNew(state,request.releaseId) ?
@@ -164,7 +167,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
     switch (request.kind) {
       case 'reply': {
         if (!text) return {ok:false,message:'Write a reply first.'};
-        if (intake.dashboardDismissedAt||(admitted ? !openIntakeQuestion(intake) : intake.pending))
+        if (intake.dashboardDismissedAt||(!admitted&&intake.continuedDependantsOf)||(admitted ? !openIntakeQuestion(intake) : intake.pending))
           return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
         const project = intake.temporalProject ?? store.project(intake.project);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
@@ -183,17 +186,44 @@ export async function performAction(state:string,request:ActionRequest,options:{
         const chosen = retryBinding(bindings,request.outcome);
         if (!chosen.binding) return {ok:false,message:chosen.error!};
         const key=chosen.binding.outcome;
-        const remaining=bindings.filter(binding=>binding.outcome!==key&&binding.settlement?.outcome!=='Delivered');
-        const dependants=remaining.some(binding=>!intake.plan||intake.plan.some(item=>item.key===binding.outcome&&item.dependencies.includes(key)));
         const ticket = chosen.binding.ticket!;
         if (!file) return {ok:false,message:`No project file is known for ${project.id}.`};
         const reason = text ? ` Its previous run stopped: ${text}` : '';
-        await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`)]);
+        const runId=intake.temporalAdmission!.runId!,report=options.report?.(runId);
+        let evidence:string|undefined;
+        if(report?.runId===runId&&report.status==='COMPLETED'){
+          try{evidence=message(state,JSON.stringify(report),'json');}
+          catch(error){options.onError?.(error);}
+        }
+        await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`),
+          '--retry-from',`${intake.id}/${key}`,...(evidence?['--retry-report',evidence]:[])]);
         // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
         try {if(!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
         catch (error) {options.onError?.(error);}
-        const next=dependants?' After it is delivered, use Start work to request the dependent tickets by their tracker links.':'';
-        return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.${next}`};
+        return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.`};
+      }
+      case 'continue-dependants': {
+        const reports = options.report ? undefined : retainedTicketReports(state);
+        const read = options.report ?? (runId=>reports?.[runId]?.value);
+        const find = () => dependentOffers(store,store.intakes(intake.project),read).get(intake.id);
+        const stale={ok:false,message:'This continuation changed or was already started. Refresh Needs you.'};
+        const offer=find();
+        if(offer&&'reason' in offer)return {ok:false,message:offer.reason};
+        if(!offer||offer.summary.id!==request.offer)return stale;
+        const problem=await verifyDependentOffer(offer);
+        if(problem)return {ok:false,message:problem.reason};
+        const continued=store.claimDependentIntake(intake,()=>{
+          const current=find();
+          return current&&'summary' in current&&current.summary.id===offer.summary.id?current.draft:undefined;
+        });
+        if(!continued)return stale;
+        try{await launch(['delegate',continued.id,String(continued.revision)]);}
+        catch(error){
+          options.onError?.(error);
+          return {ok:false,message:'Delivery could not start. The retained plan is ready under Needs you.'};
+        }
+        const {count}=offer.summary;
+        return {ok:true,message:`Starting ${count} dependent ${count===1?'ticket':'tickets'} with the original briefs.`};
       }
       case 'start': {
         if (admitted || !intake.ready || intake.pending) return {ok:false,message:'This plan is not waiting to start.'};

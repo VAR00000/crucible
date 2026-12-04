@@ -15,6 +15,8 @@ import {processIdentity} from '../src/process-identity.ts';
 import {exclusiveCheckKey} from '../src/project.ts';
 import {observeSharedCheck} from '../src/shared-check.ts';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const execute=promisify(execFile);
 
 test('native direct dotnet build/test calls must use the workspace check scheduler',()=>{

@@ -16,6 +16,8 @@ import {loadProject} from '../src/project.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const ctx:TriageContext={stop:'replan',reason:'Define imported reports',brief:{outcome:'Import reports',acceptance:['Require approval.']},
   ledger:'{"entries":[]}',verdicts:[],autonomy:'conservative',rulings:0,bounded:true};
 const codex={cli:'codex',model:'gpt-6.2-astra',reasoning:'low'} as const;

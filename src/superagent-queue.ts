@@ -739,25 +739,31 @@ export class SuperagentQueue {
     }
   }
 
-  registrations(now=Date.now()):SuperagentRegistration[]{
-    const superagents=new Map(inspectSuperagents(this.db,now).map(superagent=>[superagent.name,superagent]));
-    const newest=this.db.prepare(`SELECT id FROM watch_events e WHERE e.recipient=? OR e.recipient IS NULL
+  registrations(now=Date.now(),legacy=false):SuperagentRegistration[]{
+    const superagents=new Map((legacy?[]:inspectSuperagents(this.db,now)).map(superagent=>[superagent.name,superagent]));
+    const recipient=legacy?'NULL':'e.recipient';
+    const newest=this.db.prepare(`SELECT id FROM watch_events e WHERE ${recipient}=? OR ${recipient} IS NULL
       AND e.kind IN (SELECT value FROM json_each(?,'$.events')) AND (? IS NULL OR e.project=?) AND (? IS NULL OR e.goal=?)
       AND (json_extract(e.body,'$.time')>=? OR EXISTS(SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq))
       ORDER BY e.seq DESC LIMIT 1`);
-    return this.db.prepare(`SELECT document,created,paused,last_event,last_wake,result FROM watch_registrations LEFT JOIN watch_listeners USING(name)
+    return this.db.prepare(legacy?'SELECT document,created FROM watch_registrations ORDER BY name':
+      `SELECT document,created,paused,last_event,last_wake,result FROM watch_registrations LEFT JOIN watch_listeners USING(name)
       ORDER BY watch_registrations.name`).all().map(row=>{
       const {name,project,goal,events,wake}=JSON.parse(String(row.document));
       const event=newest.get(name,row.document!,project??null,project??null,goal??null,goal??null,row.created!);
       const superagent=superagents.get(name),waking=superagent&&this.waking(name,now);
-      return {name,project,goal,events,method:wake.method,paused:!!row.paused,lastEvent:(event?.id??row.last_event) as string|null,
-        lastWake:time(row.last_wake as number|null),lastWakeResult:row.result as string|null,superagent:waking?{...superagent!,waking}:superagent};
+      return {name,project,goal,events,method:wake.method,paused:!!row.paused,lastEvent:(event?.id??row.last_event??null) as string|null,
+        lastWake:time(row.last_wake as number|null),lastWakeResult:(row.result??null) as string|null,superagent:waking?{...superagent!,waking}:superagent};
     });
   }
 
-  snapshot(now=Date.now(),goals:string[]=[]):SuperagentSnapshot {
+  snapshot(now=Date.now(),goals:string[]=[],legacy=false):SuperagentSnapshot {
     const detector=this.db.prepare("SELECT value FROM watch_meta WHERE key='detector'").get();
-    const rows=this.db.prepare(`SELECT e.body,w.*,e.seq AS event_seq,e.replay_only,coalesce(e.recipient,'') AS recipient,
+    const rows=this.db.prepare(legacy?`SELECT e.*,e.seq AS event_seq,
+      EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq) AS open_hold
+      FROM watch_events e WHERE e.seq IN (SELECT seq FROM watch_events ORDER BY seq DESC LIMIT 256)
+      OR e.seq IN (SELECT seq FROM watch_open_holds) ORDER BY e.seq DESC`:
+      `SELECT e.body,w.*,e.seq AS event_seq,e.replay_only,coalesce(e.recipient,'') AS recipient,
       EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq) AS open_hold,
       (SELECT json_group_array(name) FROM watch_superagent_deliveries d WHERE d.seq=e.seq) AS recipients
       FROM watch_events e LEFT JOIN watch_superagent_work w USING(seq)
@@ -765,13 +771,13 @@ export class SuperagentQueue {
       OR e.seq IN (SELECT seq FROM watch_open_holds)
       OR w.handled IS NULL AND EXISTS (SELECT 1 FROM watch_superagent_deliveries d WHERE d.seq=e.seq)
       ORDER BY (w.escalated IS NOT NULL AND w.handled IS NULL) DESC,e.seq DESC`).all();
-    const registrations=this.registrations(now);
+    const registrations=this.registrations(now,legacy);
     const cursors=new Map(this.db.prepare('SELECT name,cursor,progress_cursor,created FROM watch_registrations').all().map(row=>[String(row.name),row]));
     const pendingHolds=new Set(this.db.prepare('SELECT name,seq FROM watch_pending_holds').all().map(row=>JSON.stringify([row.name,row.seq])));
     const acknowledged=new Set(this.db.prepare('SELECT name,seq FROM watch_acknowledged').all().map(row=>JSON.stringify([row.name,row.seq])));
     const events=rows.map((row):SuperagentEventView=>{
       const event=JSON.parse(String(row.body)) as WatchEvent,work=row as unknown as Work;
-      const claim=this.liveClaim(work,now),recipients=JSON.parse(String(row.recipients)) as string[];
+      const claim=this.liveClaim(work,now),recipients=row.recipients?JSON.parse(String(row.recipients)) as string[]:[];
       const ordinary=registrations.filter(r=>!r.superagent&&r.events.includes(event.kind)&&(!r.goal||r.goal===event.goal)&&
         (!r.project||r.project===event.project)&&(!!row.open_hold||event.time>=String(cursors.get(r.name)?.created)));
       const names=row.recipient?[String(row.recipient)]:[...new Set([...recipients,...ordinary.map(r=>r.name)])];
@@ -786,9 +792,9 @@ export class SuperagentQueue {
         ...(claim?{claim:{name:claim.claim_name!,since:iso(claim.claimed!),until:iso(claim.lease_until!)}}:{}),
         ...(work.escalated!=null?{escalatedAt:iso(work.escalated),escalation:work.escalation!}:{})};
     });
-    const answers=this.db.prepare('SELECT body FROM watch_superagent_answers WHERE goal IN (SELECT value FROM json_each(?))').all(JSON.stringify(goals))
+    const answers=legacy?[]:this.db.prepare('SELECT body FROM watch_superagent_answers WHERE goal IN (SELECT value FROM json_each(?))').all(JSON.stringify(goals))
       .map(row=>JSON.parse(String(row.body)) as SuperagentAction);
-    return {detectorHeartbeat:detector?time(Number(detector.value)):null,registrations,schedules:this.schedules(),events,log:this.log(),answers,
+    return {detectorHeartbeat:detector?time(Number(detector.value)):null,registrations,schedules:legacy?[]:this.schedules(),events,log:legacy?[]:this.log(),answers,
       permissions:superagentPermissions};
   }
 }

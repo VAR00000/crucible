@@ -344,9 +344,16 @@ const UNDO_MS = 8000;
 const act = (goal,kind,extra={}) => withAction(actionKey(goal,kind,extra),()=>postAction(goal,kind,extra));
 async function postAction(goal, kind, extra) {
   const epoch = ownerEpoch;
-  const confirmText = {cancel:'Cancel this goal? Running workers stop and its tickets stay open.',discard:'Discard this draft? The Orchestrator conversation is closed.',
+  let confirmText = {cancel:'Cancel this goal? Running workers stop and its tickets stay open.',discard:'Discard this draft? The Orchestrator conversation is closed.',
     retry:'Run '+actionTargetLabel(goal)+' again? The Orchestrator delivers that ticket once more.',
     dismiss:'Dismiss '+actionTargetLabel(goal)+' from Needs you?'+(goal?.wholeGoalHold?'':' The ticket stays open in your tracker.')}[kind];
+  if(kind==='continue-dependants'){
+    const continuation=goal?.dependentContinuation;
+    if(!continuation?.source?.title||!continuation.tickets?.length)return false;
+    const {count,source,tickets}=continuation;
+    confirmText=`Continue ${count} dependent ${count===1?'ticket':'tickets'} from “${source.title}”?\n\n`+
+      tickets.map(({label,title})=>`${label} ${title}`).join('\n');
+  }
   if (confirmText && !confirm(confirmText)) return false;
   try {
     if (kind==='dismiss') {
@@ -454,6 +461,7 @@ function suggestionItem(goal, card, suggestion) {
       hold:suggestion.hold},display);
     case 'amend': return actionItem(goal,kind,{outcome,hold:suggestion.hold,answer:suggestion.answer},display);
     case 'retry': return actionItem(goal,kind,{text:goal.reason,outcome},display);
+    case 'continue-dependants': return actionItem(goal,kind,{offer:goal.dependentContinuation?.id},display);
     case 'approve': case 'decline': return actionItem(goal,kind,approvalExtra(goal),display);
     default: return actionItem(goal,kind,{},display);
   }
@@ -565,6 +573,9 @@ function memoryUsageLine(usage) {
   return usage?h('p',{class:'muted'},'Last worker · '+usage.graphCalls+' graph calls (attempted) vs '+usage.shellReads+' shell reads',
     Number.isFinite(usage.graphToShellRatio)?' ('+usage.graphToShellRatio.toFixed(2)+' per shell read)':''):null;
 }
+function guardObservationLine(count) {
+  return count?h('p',{class:'muted'},'Guard would have blocked '+count+' '+(count===1?'command':'commands')):null;
+}
 function ticketBody(item, owner, {strip=true,compact=true,reason=true,live=true,card}={}) {
   return [verdictBanner(item),
     strip?stepper(item,owner,compact,undefined,card):null,live?tail(item.tail):null,
@@ -574,7 +585,7 @@ function ticketBody(item, owner, {strip=true,compact=true,reason=true,live=true,
     ticketEvidence('Findings',findingsBlock(item)),
     reviewList(item,owner),
     acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),ticketEvidence('Check results',checkResultsBlock(item)),
-    memoryUsageLine(item.codebaseMemoryUsage)].flat();
+    memoryUsageLine(item.codebaseMemoryUsage),guardObservationLine(item.observedGuardDenials)].flat();
 }
 /** One ticket of a split request: its own state, step, rounds and time, then its verdict and reviews. */
 function outcomeRow(outcome, goal, activity, card=outcomeCase(goal,outcome)) {
@@ -1845,7 +1856,7 @@ function chooseTabForDesktop(name) {
 const desktop = desktopDashboard($('desktop'),{
   h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,query,
   archived:()=>showArchived,render,navigate:navigateDesktop,controls,note,activityBlock,
-  decisionDetail,reviewList,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,conversation,
+  decisionDetail,reviewList,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,
   withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,disposeGraphs,
   hideDelivered(hide) {
     const next = query();

@@ -6,6 +6,10 @@ import {workerJobMembership} from '../src/windows-job.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 
 // The controller attaches this waiting process to its Job Object before release.
+if(process.channel){
+ process.on('message',message=>{if(message==='cancel')process.exit(1);});
+ process.channel.unref();
+}
 const [gate,...args]=process.argv.slice(2);
 if(!gate)throw Error('Test containment gate missing');
 const deadline=Date.now()+30000;

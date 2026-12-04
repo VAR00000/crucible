@@ -77,15 +77,20 @@ The `upgrade` job runs the latest stable tag's installer with temporary state, t
 Publish snapshots from private `main` to a separate public repository. Keep private terms in `CRUCIBLE_PUBLIC_DENYLIST` or `~/.crucible/public-denylist.txt`. Both channels apply `.publish-exclude` and scan their trees, history fixtures and release notes. Keep reports from canary machines redacted when filing public issues.
 
 1. Select the authorized revision from private `main` and apply the channel gates below. Use a clean clone of the public repository named in `package.json` with a local Git name and email. Switch the clone to current `canary` for a canary or current `main` for stable. Start the first canary on current public `main` and pass `--first-publication` to start a branch's `PUBLISHED` history.
-2. Run `npm run publish-public -- <revision> --public <clone> --channel <stable-or-canary> --dry-run` from the working repository. Review the export, then run the same command without `--dry-run` to open the public pull request. `PUBLISHED` records the source revision and UTC build date.
+2. Run `npm run publish-public -- <revision> --public <clone> --channel <stable-or-canary> --dry-run` from the working repository. Review the export, then run the same command without `--dry-run` to open the public pull request. `PUBLISHED` records the source revision and the assigned UTC date.
 3. Wait for the PR's `ci` check, obtain the owner's approval on `main`, and squash-merge the PR. Then wait for the `CI` push run on the merged commit on `canary` or `main` to succeed.
 4. Run the publication command for the same revision and channel with `--tag` to create the tag and release. `--tag --json` reports the public commit, tag and CI run. A missing or non-green push run blocks tagging. The publisher identifies the commit and any matching run so you can resolve it and retry `--tag`.
 
 `--merge` can submit the merge once the PR gates pass. If the push run still needs to finish, resume with `--tag` once it succeeds.
+Every stable and canary GitHub release requires the version's `CHANGELOG.md` section from the merged commit and includes it under `## Changelog` in the release notes.
 
 ### Daily canary
 
 On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state. Publish to public `canary`. The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the release is a prerelease excluded from Latest. Run canary on development machines and retain observations required for promotion.
+
+After today's canary is tagged on origin, add `--urgent-canary "<one-line reason>"` with `--channel canary` to publish an urgent fix in tomorrow's UTC slot. This takes tomorrow's ordinary slot. Repeat the flag when running `--tag` that day so the reason appears in the release notes. If CI passes after midnight UTC, use `--tag --message "Urgent canary, published a day early: <reason>"` to use the recorded date and include the reason.
+
+Older installs require a canary tag that ends at the UTC date. The publisher will keep dating urgent releases a day ahead until a later release adopts sequenced tags such as `v1.4.0-canary.20261204.2`.
 
 ### Stable promotion
 

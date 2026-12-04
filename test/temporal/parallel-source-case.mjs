@@ -1,3 +1,4 @@
+import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import {randomUUID} from 'node:crypto';

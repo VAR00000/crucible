@@ -66,6 +66,8 @@ interface TicketDetails {title:string;body:string;state:string;url:string}
 export interface Tracker {
   config:Exclude<TrackerConfig,{type:'none'}>;
   create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number}>>;
+  /** Finds an exact body line on a ticket filed by the current account. */
+  findByBodyMarker(marker:string,recordedAt:string):Promise<TrackerResult<TicketRef|undefined>>;
   /** Runs the optional write blocker after validating the destination, immediately before sending. */
   comment(ref:TicketRef,text:string,writeBlocker?:()=>string|undefined):Promise<TrackerResult<void>>;
   /** Leaves `comment` on the ticket and closes (GitHub) or moves it to its closed state (Azure DevOps). */
@@ -188,6 +190,36 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       return ref?{ok:true,value:{...ref,...written}}
         :{ok:false,reason:'gh issue create did not return an issue URL.'};
     },
+    async findByBodyMarker(marker,recordedAt){
+      // GitHub timestamps have second precision. Its `since` filter is exclusive and uses update time.
+      const cutoff=Math.floor(Date.parse(recordedAt)/1000)*1000;
+      if(!Number.isFinite(cutoff))return {ok:false,reason:'The split decision has no valid recorded timestamp.'};
+      const since=new Date(cutoff-1000).toISOString();
+      const account=await gh(['api','user','--hostname','github.com']);
+      if(!account.ok)return account;
+      try{
+        const author=JSON.parse(account.value)?.id;
+        if(!Number.isSafeInteger(author)||author<=0)return {ok:false,reason:'GitHub did not return the filing account ID.'};
+        const endpoint=`repos/${config.repo??'{owner}/{repo}'}/issues`,size=100;
+        for(let page=1;;page++){
+          const listed=await gh(['api',endpoint,'--hostname','github.com','--method','GET',
+            '-f','state=all','-f','sort=created','-f','direction=desc','-f',`since=${since}`,'-f',`per_page=${size}`,'-f',`page=${page}`]);
+          if(!listed.ok)return listed;
+          const issues:unknown=JSON.parse(listed.value);
+          if(!Array.isArray(issues))return {ok:false,reason:'GitHub returned an invalid repository issue list.'};
+          for(const issue of issues){
+            const createdAt=Date.parse(issue?.created_at);
+            if(!Number.isFinite(createdAt))return {ok:false,reason:'GitHub did not return an issue creation timestamp.'};
+            if(createdAt<cutoff)return {ok:true,value:undefined};
+            if(issue.pull_request||issue.user?.id!==author||typeof issue.body!=='string'||
+              !issue.body.split(/\r?\n/).some((line:string)=>line===marker))continue;
+            const ref=typeof issue.html_url==='string'?parseRef(issue.html_url):undefined;
+            if(ref&&validatedTicketRef(this,ref))return {ok:true,value:ref};
+          }
+          if(issues.length<size)return {ok:true,value:undefined};
+        }
+      }catch{return {ok:false,reason:'GitHub remainder lookup returned invalid JSON.'};}
+    },
     async comment(ref,message,writeBlocker){
       const reason=writeBlocker?.();if(reason)return {ok:false,reason};
       const result=await gh(['issue','comment',ref.url,'--body-file','-'],message);return result.ok?{ok:true,value:undefined}:result;
@@ -225,7 +257,8 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
   const executable=env.AZ_EXECUTABLE??'az',scope=['--org',config.organization,'--output','json'];
   const az=async(args:string[]):Promise<TrackerResult<any>>=>{
     const result=await run(executable,[...args,...scope],cwd,env);
-    const command='az '+args.slice(0,args[0]==='boards'?3:2).join(' ');
+    const query=args[0]==='boards'&&args[1]==='query';
+    const command='az '+args.slice(0,args[0]==='boards'&&!query?3:2).join(' ');
     if(result.missing||missingCmd(result))return {ok:false,reason:'Azure CLI (az) is not installed or not on PATH; install it, then run az extension add --name azure-devops and az login.'};
     if(/misspelled or not recognized|is not in the 'az' command group/i.test(result.stderr))
       return {ok:false,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'};
@@ -234,7 +267,14 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
         return {ok:false,reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'};
       return {ok:false,reason:`${command} failed: ${lastLine(result.stderr||result.stdout)}`};
     }
-    try{return {ok:true,value:JSON.parse(result.stdout)};}catch{return {ok:false,reason:`${command} returned invalid JSON.`};}
+    if(query){
+      const output=result.stdout.trim();
+      if(output===''||output==='None')return {ok:true,value:[]};
+    }
+    let value:unknown;
+    try{value=JSON.parse(result.stdout);}catch{return {ok:false,reason:`${command} returned invalid JSON.`};}
+    if(query&&!Array.isArray(value))return {ok:false,reason:`${command} returned an invalid work item list.`};
+    return {ok:true,value};
   };
   const boards=(args:string[])=>az(['boards',...args]);
   const web=(id:string)=>`${config.organization}/${encodeURIComponent(config.project)}/_workitems/edit/${id}`;
@@ -271,6 +311,23 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const id=String(created.value?.id??'');
       const written=html&&created.value?.fields?.[azureAcceptanceField]===html?{acceptanceHash:acceptanceHash(html)}:{};
       return /^\d+$/.test(id)?{ok:true,value:{tracker:'azure-devops',id,url:web(id),...written}}:{ok:false,reason:'az boards work-item create did not return an id.'};
+    },
+    async findByBodyMarker(marker){
+      const literal=(value:string)=>`'${value.replaceAll("'","''")}'`,encodedMarker=azureHtml(marker);
+      const wiql='SELECT [System.Id], [System.TeamProject], [System.Description] FROM WorkItems'+
+        ` WHERE [System.TeamProject] = ${literal(config.project)} AND [System.CreatedBy] = @Me`+
+        ` AND [System.Description] CONTAINS ${literal(encodedMarker)}`;
+      const listed=await boards(['query','--project',config.project,'--wiql',wiql]);
+      if(!listed.ok)return listed;
+      for(const item of listed.value){
+        const body=item?.fields?.['System.Description'],project=item?.fields?.['System.TeamProject'];
+        if(typeof body!=='string'||typeof project!=='string'||project.toLowerCase()!==config.project.toLowerCase())continue;
+        const description=body.replace(/^<(div|p)>([\s\S]*)<\/\1>$/i,'$2');
+        if(!description.split(/<br\s*\/?>|\r?\n/i).some(line=>line===encodedMarker))continue;
+        const ref=typeof item.url==='string'?parseRef(item.url):undefined;
+        if(ref&&ref.id===itemId(String(item.id)))return {ok:true,value:ref};
+      }
+      return {ok:true,value:undefined};
     },
     async comment(ref,message,writeBlocker){
       const current=await readInScope(ref);if(!current.ok)return current;

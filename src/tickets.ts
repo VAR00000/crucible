@@ -327,15 +327,18 @@ export async function commentTicketDecision(store:FactoryStore,id:string,key:str
   }catch(error){return {commented:false,reason:String(error)};}
 }
 
-/** Files a split's remainder as its own ticket, or records it locally when the project keeps briefs local. Never throws. */
+/** Recovers an existing remainder by its decision footer or files it if lookup finds none. Never throws. */
 export async function createRemainderTicket(store:FactoryStore,id:string,key:string,decision:string,remainder:{outcome:string;acceptance:string[]},
-  options:Options={}):Promise<{url:string}|{local:true;reason:string}|{failed:string}>{
+  recordedAt:string,options:Options={}):Promise<{url:string}|{local:true;reason:string}|{failed:string}>{
   try{
     const intake=store.intake(id),binding=store.tickets(id).find(item=>item.outcome===key),tracker=trackerFor(store,intake,options);
     if(!tracker)return {local:true,reason:noTracker};
+    const marker=`_Split by decision ${decision} from ${binding?.ticket?.url??`outcome \`${key}\``} (Crucible intake ${id})._`;
+    const found=await tracker.findByBodyMarker(marker,recordedAt);
+    if(!found.ok)return {failed:found.reason};
+    if(found.value)return {url:found.value.url};
     const created=await tracker.create({title:firstSentence(remainder.outcome),acceptance:remainder.acceptance,body:[remainder.outcome,
-      acceptanceSection(remainder.acceptance),'## Delivery',
-      `_Split by decision ${decision} from ${binding?.ticket?.url??`outcome \`${key}\``} (Crucible intake ${id})._`].join('\n\n')});
+      acceptanceSection(remainder.acceptance),'## Delivery',marker].join('\n\n')});
     return created.ok?{url:created.value.url}:{failed:created.reason};
   }catch(error){return {failed:String(error)};}
 }

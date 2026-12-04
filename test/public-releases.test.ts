@@ -22,11 +22,12 @@ test('public release discovery uses the stable endpoint and ignores drafts and n
     assert.equal(new Headers(init?.headers).get('authorization'),null);
     if(url.pathname.endsWith('/latest')) return response(published('v2.0.0'));
     return response([published('v2.2.0-canary.20261204',true,true),published('v2.2.0-preview',true),
-      published('v2.1.0'),published('v2.2.0-canary.20261203',true),published('v2.2.0-canary.20261202',true)]);
+      published('v2.1.0'),published('v2.2.0-canary.20261203',true),published('v2.2.0-canary.20261203.2',true),
+      published('v2.2.0-canary.20261203.10',true),published('v2.2.0-canary.20261202',true)]);
   };
   assert.equal(await releases.latestPublishedRelease('stable',request),'v2.0.0');
-  assert.equal(await releases.latestPublishedRelease('canary',request),'v2.2.0-canary.20261203');
-  await assert.rejects(releases.latestPublishedRelease('stable',async()=>response(published('v2.1.0-canary.20261203',true))),/No published stable/);
+  assert.equal(await releases.latestPublishedRelease('canary',request),'v2.2.0-canary.20261203.10');
+  await assert.rejects(releases.latestPublishedRelease('stable',async()=>response(published('v2.1.0-canary.20261203.2',true))),/No published stable/);
 });
 
 test('release discovery bounds streamed responses and does not expose malformed content',async()=>{

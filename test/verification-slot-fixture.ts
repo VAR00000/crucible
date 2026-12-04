@@ -1,19 +1,23 @@
 import {copyFileSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {buildFixtureWindowsJob} from './windows-job-fixture.ts';
 
-export function writeScopedVerificationSource(input:string,output:string,scope:string){
+export function buildScopedVerificationJob(input:string,root:string,scope:string){
  const source=readFileSync(input,'utf8');
- writeFileSync(output,source.replace(/herdr-factory-(?:bridged-)?verification(?:-gate)?-v1/g,name=>`${name}-${scope}`));
+ const scripts=join(root,'scripts');
+ mkdirSync(scripts,{recursive:true});
+ writeFileSync(join(scripts,'windows-job.cs'),source.replace(/herdr-factory-(?:bridged-)?verification(?:-gate)?-v1/g,name=>`${name}-${scope}`));
+ buildFixtureWindowsJob(root);
 }
 
 /** Use the native helper with private job and mutex names in this contained file and its descendants. */
 export function verificationSlotPreload(root:string,temporary:string,scope:string):string{
- const fixture=join(temporary,'verification'),src=join(fixture,'src'),scripts=join(fixture,'scripts');
- mkdirSync(src,{recursive:true});mkdirSync(scripts);
+ const fixture=join(temporary,'verification'),src=join(fixture,'src');
+ mkdirSync(src,{recursive:true});
  const original=join(root,'src','windows-job.ts'),scoped=join(src,'windows-job.ts');
  copyFileSync(original,scoped);
- writeScopedVerificationSource(join(root,'scripts','windows-job.cs'),join(scripts,'windows-job.cs'),scope);
+ buildScopedVerificationJob(join(root,'scripts','windows-job.cs'),fixture,scope);
  const preload=join(fixture,'verification-scope.mjs');
  writeFileSync(preload,`import {registerHooks} from 'node:module';
 import {tmpdir} from 'node:os';

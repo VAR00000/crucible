@@ -3,6 +3,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
+import {readGuardMode,readGuardSetting} from './mvp-read-guard-mode.ts';
 
 // Settings/cache/tool locations and existing CLI flags only. Never serialize tokens or the full caller environment.
 const names=['CODEX_HOME','COPILOT_HOME','LOCALAPPDATA','APPDATA','PATH','COPILOT_EXECUTABLE','GH_EXECUTABLE','COPILOT_CLI_VERSION','COPILOT_AUTO_UPDATE',
@@ -10,7 +11,7 @@ const names=['CODEX_HOME','COPILOT_HOME','LOCALAPPDATA','APPDATA','PATH','COPILO
  'HERDR_FACTORY_CHECK_OWNER','CBM_CACHE_DIR','CBM_RUNTIME_DIR','TEMPORAL_CLI'];
 const machineLeasesSetting='CRUCIBLE_MACHINE_LEASES';
 const installationNames=['CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DASHBOARD_PORT','CRUCIBLE_DASHBOARD_STATE','HERDR_TEMPORAL_UI',
- 'CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY',machineLeasesSetting];
+ 'CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY',machineLeasesSetting,readGuardSetting];
 const directories=new Set(['CODEX_HOME','COPILOT_HOME','LOCALAPPDATA','APPDATA','CBM_CACHE_DIR','CBM_RUNTIME_DIR',
  'CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DASHBOARD_STATE','CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY']);
 const temporalNames=['HERDR_TEMPORAL_ADDRESS','HERDR_TEMPORAL_NAMESPACE',...installationNames];
@@ -29,7 +30,7 @@ export function temporalNativeEnvironment(environment:NodeJS.ProcessEnv=process.
 export function restoreTemporalNativeEnvironment(environment:Record<string,string|null>):void{
  for(const name of [...names,...temporalNames]){
   const value=environment[name];
-  if(value===null||(value===undefined&&(name==='TEMPORAL_CLI'||name===machineLeasesSetting)))delete process.env[name];
+  if(value===null||(value===undefined&&(name==='TEMPORAL_CLI'||name===machineLeasesSetting||name===readGuardSetting)))delete process.env[name];
   else if(typeof value==='string')process.env[name]=value;
  }
 }
@@ -40,6 +41,7 @@ export function nativeLaunchEnvironment(environment:NodeJS.ProcessEnv=process.en
   return [name,value===undefined?null:directories.has(name)?resolve(value):value];
  }));
  if(!machineLeasesEnabled(selected))delete selected[machineLeasesSetting];
+ if(readGuardMode(selected)==='observe')delete selected[readGuardSetting];
  return selected;
 }
 export function nativeLaunchFingerprint(environment:NodeJS.ProcessEnv=process.env):string{
@@ -66,11 +68,13 @@ export function writeNativeLaunch(file:string,entry:string,args:string[],environ
  for(const [name,value] of Object.entries(environment)){if(value===null)delete process.env[name];else process.env[name]=value;}
  process.argv=${JSON.stringify([process.execPath,target,...args])};await import(${JSON.stringify(pathToFileURL(target).href)});
 `;
- const source=launcher({...selected,[machineLeasesSetting]:selected[machineLeasesSetting]??null});
+ const prior={...selected,[machineLeasesSetting]:selected[machineLeasesSetting]??null};
+ const source=launcher({...prior,[readGuardSetting]:selected[readGuardSetting]??null});
  if(existsSync(file)){
   const retained=readFileSync(file,'utf8');
-  // Launchers retained from before the experiment have no setting to restore.
-  if(retained!==source&&(Object.hasOwn(selected,machineLeasesSetting)||retained!==launcher(selected)))
+  const compatible=!Object.hasOwn(selected,readGuardSetting)&&(retained===launcher(prior)||
+   !Object.hasOwn(selected,machineLeasesSetting)&&retained===launcher(selected));
+  if(retained!==source&&!compatible)
    throw Error('Retained native launch environment changed; preserve it and create a fresh invocation');
  }else writeFileSync(file,source,{flag:'wx'});
  return file;

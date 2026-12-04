@@ -25,7 +25,8 @@ import {checkReleaseLocations,legacyCheckoutStates,releaseDatabasePaths,type Rel
 import type {ReleaseChannel, ReleaseSelection} from './release-version.ts';
 import {stateOverride} from './state-home.ts';
 import {FactoryStore, TEMPORAL_WORKER_PROTOCOL} from './store.ts';
-import {stopOwnedProcess} from './windows-job.ts';
+import {inspectTestLeftovers,testScratchRegistries,type TestService} from './test-leftovers.ts';
+import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from './windows-job.ts';
 import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {activationMarker, ownsWorker} from './worker-ownership.ts';
@@ -58,6 +59,7 @@ export interface InstallerSystem {
   progress(line: string): void;
   ask(question: string): Promise<string>;
   run(command: string, args: string[], cwd?: string, additionalEnv?: NodeJS.ProcessEnv): CommandResult;
+  nativeHelper(root: string): string;
   catalog(cli: CliBackend): Promise<Catalog>;
   deep(binding: BackendBinding): Promise<boolean>;
   portBusy(port: number): Promise<boolean>;
@@ -73,6 +75,7 @@ export interface InstallerSystem {
   worker(profile: Installation): WorkerInspection;
   fixWorker(profile: Installation, diagnose?: boolean): Promise<boolean>;
   processes(checkout?: boolean): ProcessRow[];
+  testLeftovers(report?: (message:string)=>void): Promise<TestService[]>;
   checkoutUsers(profile: Installation): string[];
   knownStates(profile: Installation, forUpdate?: boolean): Promise<string[]>;
   active(profile: Installation, states: string[]): Promise<Goal[]>;
@@ -337,6 +340,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     releaseNotice: (root,installed,channel,enabled) => dailyReleaseNotice(root,installed,channel,{enabled,launch:launchReleaseCheck}),
     ask: async () => { throw Error('Open an interactive terminal to answer, or use setup --answers <file>.'); },
     run: (command, args, cwd, extra) => invoke(env, command, args, cwd, extra),
+    nativeHelper: root => samePath(root,distributionRoot) ? checkWindowsJobHelper() : windowsJobExecutable(root),
     catalog: cli => inspectCatalog(cli, env),
     deep: binding => trivialPrompt(binding, env),
     portBusy: async port => dashboardListeners().some(listener => listener.port === port),
@@ -423,6 +427,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     },
     worker: inspectWorker,
     processes: checkout => inspectWindowsProcesses(undefined, checkout),
+    testLeftovers: report => inspectTestLeftovers(testScratchRegistries(env.TEMP||env.TMP,env.LOCALAPPDATA),report),
     checkoutUsers(profile) {
       const {users, uninspected} = checkoutProcesses(profile.root, system.processes(true));
       if (uninspected && !reportedIncompleteInspection) {

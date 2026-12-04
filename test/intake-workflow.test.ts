@@ -14,6 +14,8 @@ import {FactoryStore} from '../src/store.ts';
 import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
 import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const user=(content:string)=>({role:'user' as const,content}),assistant=(content:string)=>({role:'assistant' as const,content});
 
 test('a delegated planning reply uses legacy question cues when ownerPending is absent',()=>{

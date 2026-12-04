@@ -1,0 +1,176 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {CancellationScope,RootCancellationScope} from '@temporalio/workflow/lib/cancellation-scope';
+import {maybeGetActivator,setActivator} from '@temporalio/workflow/lib/global-attributes';
+import {captureInstructions} from '../src/engineering-skills.ts';
+import {GitDelivery} from '../src/git.ts';
+import {readInvocationResult,type Invocation} from '../src/herdr.ts';
+import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
+import {roleResult} from '../src/role-result.ts';
+import {invocationProof,type InvocationOutcome} from '../src/temporal/invocation-workflow.ts';
+
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
+const wrapper=fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url));
+const brief={outcome:'Deliver the fixture change',acceptance:['The revised README is committed']};
+const commit='git commit -q -m "Fix canary #27" -m "Keep author evidence"';
+
+async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequisite'){
+ const root=mkdtempSync(join(tmpdir(),'hf-developer-hook-')),repo=join(root,'repo'),directory=join(root,'developer');
+ const git=new GitDelivery(),id=randomUUID();
+ mkdirSync(repo);mkdirSync(directory);
+ await git.command(repo,'init','-b','main');
+ await git.command(repo,'config','user.name','Fixture');await git.command(repo,'config','user.email','fixture@example.invalid');
+ writeFileSync(join(repo,'README.md'),'base\n');
+ await git.command(repo,'add','README.md');await git.command(repo,'commit','-m','base');
+ if(mode==='signing prerequisite'){
+  await git.command(repo,'config','--local','commit.gpgSign','true');
+  await git.command(repo,'config','--local','gpg.program',join(root,'unavailable-gpg.exe'));
+ }
+ const project={id:'fixture',repo,target:'main',checks:[]},workspace=await git.create(project,id,join(root,'worktree'));
+ const instructions=captureInstructions(root),script=join(root,'developer.cjs');
+ const blockedCommit='git commit -q -F ../repo/README.md';
+ writeFileSync(script,String.raw`
+  const {execFileSync,spawnSync}=require('node:child_process');
+  const {appendFileSync,mkdirSync,readFileSync,unlinkSync,writeFileSync}=require('node:fs');
+  const {join}=require('node:path');
+  const option=name=>process.argv[process.argv.indexOf(name)+1];
+  const cwd=process.cwd(),session=option('--session-id');
+  const journal=join(process.env.COPILOT_HOME,'session-state',session,'events.jsonl');
+  mkdirSync(require('node:path').dirname(journal),{recursive:true});
+  const event=(type,data)=>appendFileSync(journal,JSON.stringify({type,data})+'\n');
+  event('session.start',{sessionId:session,context:{cwd}});
+  event('user.message',{content:option('-i')});
+  const [hook]=JSON.parse(readFileSync(join(option('--plugin-dir'),'hooks','hooks.json'),'utf8')).hooks.preToolUse;
+  const allow=command=>{
+   const output=execFileSync(hook.exec,hook.args,{encoding:'utf8',input:JSON.stringify({cwd,toolName:'powershell',
+    toolArgs:JSON.stringify({command})})});
+   return output.trim()?JSON.parse(output).permissionDecisionReason:undefined;
+  };
+  const shell=command=>{
+   const denial=allow(command);
+   if(denial)throw Error(command+' denied: '+denial);
+   const encoded=Buffer.from(command,'utf16le').toString('base64');
+   return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',encoded],{encoding:'utf8'}).trim();
+  };
+  writeFileSync('README.md','candidate\n');
+  shell('git add README.md');
+  const mode=${JSON.stringify(mode)},blocked=${JSON.stringify(blockedCommit)};
+  let result;
+  if(mode==='commit'){
+   const candidate=shell(${JSON.stringify(commit+'; git rev-parse HEAD')});
+   result={candidate,summary:'Committed the fixture'};
+  }else if(mode==='guard denial'){
+   const reason=allow(blocked);
+   if(!reason)throw Error('The guard admitted the protected command');
+   const {command,at}=JSON.parse(readFileSync(${JSON.stringify(join(directory,'mvp-guard','events.jsonl'))},'utf8'));
+   result={waiting:{kind:'external',reason:'git commit is denied by a PreToolUse hook',
+    resumeCondition:'The Developer can commit',evidence:[reason],guardDenial:{command,at}}};
+  }else{
+   const hookFile=${JSON.stringify(join(repo,'.git','hooks','pre-commit'))},command=${JSON.stringify(commit)};
+   writeFileSync(hookFile,'#!/bin/sh\nexit 0\n');
+   const earlierDenial=allow(command);
+   if(!earlierDenial)throw Error('The guard admitted the configured fixture hook');
+   unlinkSync(hookFile);
+   if(allow(command))throw Error('The guard still refused the commit after the hook was removed');
+   const retried=spawnSync('git',['commit','-q','-m','Fix canary #27','-m','Keep author evidence'],{encoding:'utf8'});
+   if(retried.status===0||!retried.stderr.includes('unavailable-gpg.exe'))throw Error('Expected the retried commit to fail at signing');
+   result={waiting:{kind:'external',reason:'git commit is blocked by a signing hook error',
+    resumeCondition:'The signing credential is restored',evidence:[earlierDenial,retried.stderr.trim()]}};
+  }
+  event('assistant.message',{content:JSON.stringify(result)});
+  event('assistant.turn_end',{turnId:'fixture'});
+ `);
+ const invocation:Invocation={id,directory,cwd:workspace.path,executable:process.execPath,args:[script],stdin:brief.outcome,
+  instructions,nativeCopilot:true,codebaseMemory:false,
+  ...roleInvocationPolicy('developer',{id,outcome:brief.outcome,effect:'change',instructions,workspace},project)};
+ const manifest=join(directory,'invocation.json');writeFileSync(manifest,JSON.stringify(invocation));
+ execFileSync(process.execPath,[wrapper,manifest],{cwd:workspace.path,timeout:30_000,windowsHide:true,
+  env:{...process.env,COPILOT_HOME:join(root,'copilot')}});
+ const completion=readInvocationResult(invocation);
+ assert.equal(completion.exitCode,0,readFileSync(join(directory,'stderr.log'),'utf8'));
+ return {invocation,workspace,repo,git,blockedCommit};
+}
+
+test('a scripted native Developer commits through the generated hook CLI and returns the actual candidate',async()=>{
+ const {git,workspace,invocation,repo}=await scriptedDeveloper('commit');
+ const candidate=await git.candidate(workspace.path);
+ assert.notEqual(candidate,workspace.base);
+ assert.equal(roleResult(invocation.directory).candidate,candidate);
+ const {reviewCandidate}=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
+ assert.deepEqual(await reviewCandidate(invocation,workspace.base),{candidate});
+ assert.equal(await git.command(workspace.path,'log','-1','--format=%B'),'Fix canary #27\n\nKeep author evidence');
+ assert.equal(await git.command(repo,'rev-parse','main'),workspace.base);
+});
+
+test('the Runner attributes a blocked Developer wait to the recorded hook denial and names its command',async()=>{
+ const {invocation,workspace,blockedCommit}=await scriptedDeveloper('guard denial');
+ const {readAssignments}=await import(new URL('../src/temporal/assignments.mjs',import.meta.url).href);
+ const decision=await readAssignments(invocation,workspace.base,'change',[],brief);
+ assert.equal(decision.failureCode,'CRUCIBLE_GUARD_DENIED');
+ assert.ok(decision.failure.includes(blockedCommit),decision.failure);
+ assert.match(decision.failure,/Crucible fault/);
+ assert.equal(decision.waiting,undefined,'An observed guard fault must not become an owner hold');
+ const {waiting}=roleResult(invocation.directory) as {waiting:{evidence:string[];guardDenial:{command:string;at:string}}};
+ assert.ok(waiting.evidence[0]?.includes(JSON.stringify(waiting.guardDenial)),'The native refusal must provide the exact command and time');
+});
+
+test('a later signing failure on the same commit command remains an owner decision',async()=>{
+ const unrelated=await scriptedDeveloper('signing prerequisite');
+ const {readAssignments}=await import(new URL('../src/temporal/assignments.mjs',import.meta.url).href);
+ const external=await readAssignments(unrelated.invocation,unrelated.workspace.base,'change',[],brief);
+ assert.equal(external.waiting?.kind,'external');
+ assert.equal(external.failureCode,undefined);
+});
+
+test('a guard denial reference must match both the exact command and its timestamp',async()=>{
+ const {invocation,workspace}=await scriptedDeveloper('guard denial');
+ const {readAssignments}=await import(new URL('../src/temporal/assignments.mjs',import.meta.url).href);
+ const {waiting}=roleResult(invocation.directory) as {waiting:{guardDenial:{command:string;at:string}}};
+ for(const guardDenial of [{...waiting.guardDenial,command:commit},
+  {...waiting.guardDenial,at:new Date(Date.parse(waiting.guardDenial.at)+1000).toISOString()}]){
+  writeFileSync(join(invocation.directory,'stdout.log'),JSON.stringify({waiting:{...waiting,guardDenial}})+'\n');
+  const decision=await readAssignments(invocation,workspace.base,'change',[],brief);
+  assert.equal(decision.waiting?.kind,'external',JSON.stringify(guardDenial));
+  assert.equal(decision.failureCode,undefined);
+ }
+});
+
+test('a contribution guard fault preserves its sibling’s owner hold',async t=>{
+ const owner:Invocation={id:'owner',directory:'owner',cwd:'worktree',executable:process.execPath,args:[]};
+ const fault:InvocationOutcome={state:'completed',exitCode:0,directory:'guard',failureCode:'CRUCIBLE_GUARD_DENIED',
+  failure:'The guard denied the commit',contribution:{key:'guard',dependencies:[]}};
+ const reason='Restore the signing credential';
+ const held:InvocationOutcome={state:'completed',exitCode:0,directory:'signing',requiredVerification:true,
+  contribution:{key:'signing',dependencies:[]},verification:{base:'base',pass:false,status:'unavailable',
+   directory:'signing',findings:[reason],evidence:[],ownerHold:{kind:'decision',reason}}};
+ const previous=maybeGetActivator();
+ const rootScope=new RootCancellationScope();
+ t.mock.method(CancellationScope,'current',()=>rootScope);
+ t.mock.method(CancellationScope.prototype,'run',<T>(fn:()=>Promise<T>)=>fn());
+ setActivator({
+  rootScope,patchInternal:()=>true,updateHandlers:new Map(),signalHandlers:new Map(),queryHandlers:new Map(),
+  dispatchBufferedUpdates(){},dispatchBufferedSignals(){},nextSeqs:{activity:1},bindCurrentRandom:<T>(fn:T)=>fn,
+  interceptors:{outbound:[{async scheduleActivity({activityType,args}:{activityType:string;args:[Invocation,{directory:string}[]]}){
+   assert.equal(activityType,'containedContributions');
+   return args[1].map(({directory})=>({directory,contained:directory===fault.directory?'empty':'ancestor'}));
+  }}]},
+ } as unknown as NonNullable<typeof previous>);
+ try{
+  const review={invocation:owner,base:'base',sourceContribution:true,contributionLead:owner.cwd};
+  const observed={state:'completed',exitCode:0,directory:owner.directory};
+  const guardOnly=await invocationProof(owner,[],review,{...observed,contributions:[fault]});
+  assert.equal(guardOnly.failureCode,fault.failureCode);
+  const mixed=await invocationProof(owner,[],review,{...observed,contributions:[fault,held]});
+  assert.equal(mixed.verification?.ownerHold?.reason,`Contribution signing: ${reason}`);
+  assert.equal(mixed.failureCode,undefined);
+  assert.equal(mixed.contributions?.[0]?.failureCode,fault.failureCode);
+ }finally{setActivator(previous);}
+});

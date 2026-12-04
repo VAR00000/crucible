@@ -20,6 +20,10 @@ Start with the event ID in the prompt. Crucible sets the state, name, private cr
 
 When a command names a missing permission, report the refusal and the grant it names to the owner. Keep your identity on retries. Leave permission prompts, project settings, publication and decisions beyond the captured scope to the owner.
 
+The dashboard escalates unhandled events automatically. If it is down, give the owner the event ID for manual escalation. [Owner notifications](references/watchers.md#notify-the-owners-phone)
+
+For a reported guard refusal, check `crucible doctor` for the mode and retained denial counts. The read guard observes by default. Treat the ticket's would-have-blocked count as information. To try experimental enforcement, the owner can set `CRUCIBLE_READ_GUARD=enforce` in the Crucible worker launch environment.
+
 ## Set up with the owner
 
 Follow the setup steps to install the identity and skill, choose automatic waking or a manual listener, and confirm the detector. Use the same steps to help the owner refresh a skill copy flagged by doctor. Check the **Superagent** page when the first event arrives. It shows the standing session, limits, schedules, claims and recorded decisions. [Setup and recovery](references/watchers.md#install-and-start)

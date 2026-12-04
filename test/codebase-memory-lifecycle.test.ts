@@ -54,7 +54,7 @@ async function exercise(mode:string,verify:(fixture:{
  request:(method:string,params?:object,expectedError?:object)=>Promise<any>;
  call:(pattern:string)=>Promise<any>; read:(name:string)=>string;
  notices:object[]; root:string; initialization:any;
-})=>Promise<void>){
+})=>Promise<void>,guardMode?:'observe'|'enforce'){
  const root=mkdtempSync(join(tmpdir(),'cbm-lifecycle-')),server=join(root,'fake.mjs'),marker=join(root,'spawns');
  writeFileSync(server,fake);
  if(mode==='previously-unavailable')writeFileSync(join(root,'codebase-memory-lifecycle.jsonl'),
@@ -66,7 +66,8 @@ async function exercise(mode:string,verify:(fixture:{
   `import {serveCodebaseMemory} from ${JSON.stringify(proxy)}; serveCodebaseMemory(${JSON.stringify(options)});`]:
   [fileURLToPath(proxy),options.executable,options.workspace,options.directory,...options.args];
  const child=spawn(process.execPath,args,
-  {cwd:root,stdio:['pipe','pipe','pipe'],windowsHide:true});
+  {cwd:root,stdio:['pipe','pipe','pipe'],windowsHide:true,
+   ...(guardMode?{env:{...process.env,CRUCIBLE_READ_GUARD:guardMode}}:{})});
  const closed=once(child,'close');
  let stderr='',sequence=0;
  child.stderr.setEncoding('utf8').on('data',data=>{stderr+=data;});
@@ -101,6 +102,18 @@ async function exercise(mode:string,verify:(fixture:{
   try{await closed;}finally{clearTimeout(cleanup);rmSync(root,{recursive:true,force:true});}
  }
 }
+
+test('observe mode fills an omitted graph project from the worker binding',async()=>{
+ for(const mode of ['observe','enforce'] as const)await exercise('recovered',async({request,root})=>{
+  const search=(args:object)=>request('tools/call',{name:'search_graph',arguments:{name_pattern:'ledger',...args}});
+  const missing=await search({});
+  if(mode==='observe')assert.equal(missing.content[0].text,'ledger');
+  else assert.equal(missing.isError,true);
+  assert.equal((await search({project:codebaseMemoryProjectId(root)})).content[0].text,'ledger');
+  assert.equal((await search({project:'foreign'})).isError,true);
+  assert.equal((await request('tools/call',{name:'delete_project',arguments:{project:codebaseMemoryProjectId(root)}})).isError,true);
+ },mode);
+});
 
 test('one restart rechecks the index and retries calls after an upstream exit',{timeout:10_000},async()=>{
  await exercise('recovered',async({call,read})=>{

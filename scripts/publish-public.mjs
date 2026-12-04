@@ -9,7 +9,7 @@ import {createPublicScan, isPublishedPath, parsePublishExclusions, publishExclud
 
 const main = 'refs/heads/main';
 const marker = 'PUBLISHED';
-const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--message <one line>] [--merge | --tag [--json]] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
+const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--urgent-canary <one-line reason>] [--message <one line>] [--merge | --tag [--json]] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
 
 function options([ref, ...args]) {
   const parsed = {ref};
@@ -24,6 +24,7 @@ function options([ref, ...args]) {
     else if (option === '--public' && !parsed.public) parsed.public = args.shift();
     else if (option === '--channel' && !parsed.channel) parsed.channel = args.shift() ?? '';
     else if (option === '--hotfix' && !parsed.hotfix) parsed.hotfix = args.shift() ?? '';
+    else if (option === '--urgent-canary' && parsed.urgentCanary === undefined) parsed.urgentCanary = args.shift() ?? '';
     else if (option === '--message' && parsed.message === undefined) parsed.message = args.shift() ?? '';
     else throw Error(usage);
   }
@@ -34,6 +35,11 @@ function options([ref, ...args]) {
     throw Error(usage);
   if (parsed.message !== undefined && (!parsed.message.trim() || /[\r\n\x00]/.test(parsed.message))) {
     throw Error('--message must contain one nonempty line.');
+  }
+  if (parsed.urgentCanary !== undefined) {
+    if (parsed.channel !== 'canary') throw Error('--urgent-canary requires --channel canary.');
+    if (!parsed.urgentCanary.trim() || parsed.urgentCanary.startsWith('--') || /[\r\n\x00]/.test(parsed.urgentCanary))
+      throw Error('--urgent-canary must contain one nonempty line.');
   }
   return parsed;
 }
@@ -187,6 +193,16 @@ function releaseNotes(source, previous, commit, scan) {
     .slice(0, 10).map(subject => '- ' + subject);
 }
 
+function changelogSection(markdown, version) {
+  for (const section of markdown.split(/^## /m).slice(1)) {
+    const [heading, ...lines] = section.trimEnd().split(/\r?\n/);
+    if (releaseVersion(heading.trim())?.version !== version) continue;
+    const body = lines.join('\n').replace(/^\s*\n/, '');
+    if (body) return body;
+  }
+  throw Error('CHANGELOG.md needs a section for '+version+' before creating a release.');
+}
+
 function holdsReleaseTree(git, merged, entries) {
   const published = treeEntries(git, merged);
   return published.find(entry => entry.path === marker)?.mode === '100644' &&
@@ -293,35 +309,47 @@ function publish(settings, scratch, createScratch) {
   const files = settings.dryRun ? [] : verifiedArchive(entries, exported, algorithm, scratch);
   const scan = createPublicScan(exported, print, exclusions, readBlob);
   const hits = scan.scanFiles(entries.map(entry => entry.path));
+  const urgentNote = settings.urgentCanary && 'Urgent canary, published a day early: '+settings.urgentCanary;
   if (settings.message) hits.push(...scan.scanText('release-message', settings.message));
+  if (urgentNote) hits.push(...scan.scanText('release-notes', urgentNote));
   if (hits.length) {
     reportHits(hits);
     throw Error('Public scan rejected the release.');
   }
   const publishedText = path => entries.some(entry=>entry.path===path && entry.mode!=='120000')
     ? readBlob ? readBlob(path).bytes.toString('utf8') : readFileSync(join(exported,path),'utf8') : undefined;
-  if (!canary && !parseChangelog(publishedText('CHANGELOG.md')??'').some(section=>section.version===version))
+  const changelog = publishedText('CHANGELOG.md') ?? '';
+  if (!canary && !parseChangelog(changelog).some(section=>section.version===version))
     throw Error('CHANGELOG.md must contain a complete section for '+version+' before publishing stable.');
+  if (canary && (settings.merge || settings.tag)) changelogSection(changelog, version);
   const today = new Date().toISOString().slice(0,10);
+  const releaseDate = urgentNote ? new Date(Date.parse(today)+86_400_000).toISOString().slice(0,10) : today;
   const daily = date => date.replaceAll('-','');
   const tagFor = date => 'v'+version+(canary ? '-canary.'+daily(date) : '');
   const branchFor = date => 'release/'+(canary ? 'canary/'+daily(date) : commit.slice(0,12));
+  const tagPrefix = 'refs/tags/';
 
-  const branch = branchFor(today);
+  const branch = branchFor(releaseDate);
+  function remoteTags(date) {
+    const day = daily(date);
+    const pattern = tagPrefix+(canary ? 'v*-canary.'+day+'*' : tagFor(date));
+    return new Map(target(['ls-remote','--tags','origin',pattern,pattern+'^{}'])
+      .trim().split(/\r?\n/).filter(Boolean).map(line=>line.split('\t').reverse())
+      .filter(([ref])=>!canary || releaseVersion(ref.slice(tagPrefix.length).replace(/\^\{\}$/,''))?.day===day));
+  }
   function checkTag(date, merged) {
     const tag = tagFor(date);
-    const pattern = canary ? 'v*-canary.'+daily(date) : tag;
-    const listed = new Map(target(['ls-remote','--tags','origin','refs/tags/'+pattern,'refs/tags/'+pattern+'^{}'])
-      .trim().split(/\r?\n/).filter(Boolean).map(line=>line.split('\t').reverse()));
+    const listed = remoteTags(date);
     const refs = [...listed.keys()].filter(ref=>!ref.endsWith('^{}'));
     if (!refs.length) return false;
-    const ref = 'refs/tags/'+tag;
+    const ref = tagPrefix+tag;
     if (merged && refs.length===1 && refs[0]===ref && (listed.get(ref+'^{}')??listed.get(ref))===merged) return true;
-    throw Error(canary ? 'Canary for '+date+' already exists on origin.' :
+    throw Error(canary ? 'Canary for '+date+' already exists on origin as '+refs[0].slice(tagPrefix.length)+'.' :
       'Public tag '+tag+' already exists on origin. Raise the version in package.json before publishing.');
   }
-  if (!settings.tag) checkTag(today);
+  if (urgentNote && !remoteTags(today).size) throw Error('--urgent-canary requires a canary for '+today+' on origin.');
   if (!settings.tag) {
+    checkTag(releaseDate);
     const baseTip = initialCanary ? remoteTip(main) : remote;
     if (head !== baseTip) throw Error('The public clone must be up-to-date with origin/'+baseRef.slice('refs/heads/'.length)+'.');
     if (target(['branch', '--list', branch]).trim()) throw Error('The local release branch already exists: ' + branch);
@@ -397,7 +425,15 @@ function publish(settings, scratch, createScratch) {
     if (!settings.json) print('Verified '+name+' for '+targetCommit+'.');
     return runInfo;
   }
-  function publishTag(git, merged, notes, date) {
+  function publishTag(git, merged, date, read = git) {
+    const summary = settings.message ?? ('Crucible '+version+(canary ? ' canary (pre-release of '+version+')' : ''));
+    const markdown = merged === '<merged-commit>' ? changelog : read(['show', merged+':CHANGELOG.md']);
+    const notes = [summary, urgentNote, '## Changelog\n\n'+changelogSection(markdown, version)].filter(Boolean).join('\n\n');
+    const noteHits = scan.scanText('release-notes', notes);
+    if (noteHits.length) {
+      reportHits(noteHits);
+      throw Error('Public scan rejected the release notes.');
+    }
     const tag = tagFor(date), tagRef = 'refs/tags/'+tag, title = 'Crucible '+tag.slice(1);
     const exists = checkTag(date,settings.tag?merged:undefined);
     const ciRun = requireMergedCi(merged);
@@ -426,20 +462,15 @@ function publish(settings, scratch, createScratch) {
     }
     const merged = ref ? mergedRelease(read,ref,commit,entries,publicBranch) : '<merged-commit>';
     if (ref) verifyMarkerChain(source,read,merged,false);
-    const date = ref ? publishedMarker(read,merged).date : today;
+    const date = ref ? publishedMarker(read,merged).date : releaseDate;
+    if (urgentNote && date!==releaseDate) throw Error('The merged release is dated '+date+'. --urgent-canary requires '+releaseDate+'.');
     checkTag(date,merged);
     requirePromotion();
-    const notes = settings.message ?? (ref ? read(['show','-s','--format=%b',merged]).trim() : '<verified-release-notes>');
-    const noteHits = scan.scanText('release-notes', notes);
-    if (noteHits.length) {
-      reportHits(noteHits);
-      throw Error('Public scan rejected the release notes.');
-    }
-    return publishTag(history, merged, notes, date);
+    return publishTag(history, merged, date, read);
   }
   const notes = previous ? releaseNotes(source, previous, commit, scan) : [];
   const body = [settings.message, notes.join('\n')].filter(Boolean).join('\n\n');
-  const title = 'Crucible '+tagFor(today).slice(1);
+  const title = 'Crucible '+tagFor(releaseDate).slice(1);
   const messageFile = join(scratch, 'message.txt');
   const bodyFile = join(scratch, 'pr-body.txt');
   if (!settings.dryRun) {
@@ -448,7 +479,7 @@ function publish(settings, scratch, createScratch) {
   }
 
   if (settings.merge) requirePromotion();
-  const published = commit + ' ' + today + '\n';
+  const published = commit + ' ' + releaseDate + '\n';
   const markerId = target(['hash-object', '-w', '--stdin'], {write: true, input: published}).trim();
   const objectIds = target(['hash-object', '-w', '--no-filters', '--stdin-paths'],
     {write: true, input: files.map(file => file.replaceAll(sep, '/')).join('\n') + (files.length ? '\n' : '')}).trim().split(/\r?\n/);
@@ -513,7 +544,7 @@ function publish(settings, scratch, createScratch) {
     }
     target(initialCanary ? ['switch','-c',publicBranch,head] : ['switch',publicBranch],{write:true});
     target(['merge', '--ff-only', tracking], {write: true});
-    publishTag(target, merged, settings.message ?? body, today);
+    publishTag(target, merged, releaseDate);
   }
 }
 

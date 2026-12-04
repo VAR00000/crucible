@@ -14,6 +14,21 @@ import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {stateTaskQueue} from '../src/worker-queue.ts';
 import {nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
+
+test('native worker launches carry experimental read enforcement and clear a stale setting',()=>{
+ const enforce={CRUCIBLE_READ_GUARD:'enforce'};
+ assert.equal(nativeChildEnvironment(enforce).CRUCIBLE_READ_GUARD,'enforce');
+ assert.equal(temporalNativeEnvironment(enforce).CRUCIBLE_READ_GUARD,'enforce');
+ assert.equal(temporalNativeEnvironment({}).CRUCIBLE_READ_GUARD,null);
+ assert.notEqual(nativeLaunchFingerprint(enforce),nativeLaunchFingerprint({}));
+ const previous=temporalNativeEnvironment();
+ try{
+  restoreTemporalNativeEnvironment(enforce);
+  assert.equal(process.env.CRUCIBLE_READ_GUARD,'enforce');
+  restoreTemporalNativeEnvironment({});
+  assert.equal(process.env.CRUCIBLE_READ_GUARD,undefined);
+ }finally{restoreTemporalNativeEnvironment(previous);}
+});
 import {canonicalPath} from '../src/path-identity.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
 import {core,fixture,hc,projectStartupFixture,until} from './native-launch-environment-fixture.ts';

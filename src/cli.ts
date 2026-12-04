@@ -14,7 +14,7 @@ import { prepareProject, repositoryOrchestrator, repositoryState, rememberState 
 import {watchWorker} from './worker-watch.ts';
 import {openWorkerView} from './herdr-view.ts';
 import {failedTurn,intakeReplyText,writeIntakeReply} from './intake-output.ts';
-import {openIntakeQuestion,retireIntake} from './intake-workflow.ts';
+import {openIntakeQuestion,retireIntake,retryOrigin} from './intake-workflow.ts';
 import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './release.ts';
 import {formatWhatsNew,precedingVersion,readChangelog,releaseNotes} from './changelog.ts';
 import {releaseVersion} from './release-version.ts';
@@ -26,6 +26,7 @@ import {launchOptions} from './launch-options.ts';
 import {resolvePermissions} from './permissions.ts';
 import {checkAndNotifySkillFreshness,launchSkillFreshnessCheck,shouldStartSkillFreshnessCheck} from './skill-freshness.ts';
 import {factoryHome,stateOverride} from './state-home.ts';
+import {dashboardPreview} from './dashboard-auth.ts';
 import {startupStateHome} from './state-migration.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {assertRecoveredWorker,lockOrchestratorStartup,matchingOrchestrator,openOrchestrator,startupWorkerPath,validateOrchestratorLaunch,type OrchestratorLaunch} from './orchestrator-startup.ts';
@@ -59,7 +60,7 @@ const commands: Record<string, CommandSyntax> = {
     operands: [0,2], options: ['plain','native','internal-foreground',...permissions]},
   init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--json]'+permissionUsage,
     operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','json',...permissions]},
-  intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage, operands: [2,3], options: ['json',...permissions]},
+  intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage, operands: [2,3], options: ['json','retry-from','retry-report',...permissions]},
   send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
   delegate: {usage: ' <intake-id> <revision>'+permissionUsage, operands: [2,2], options: permissions},
@@ -133,7 +134,7 @@ const commands: Record<string, CommandSyntax> = {
     options: ['install','state','stop-only'], installer: true},
   'skill-freshness-check': {usage: '', internal: true},
 };
-const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake',
+const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
   'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
   'as','tool','grant','revoke','cron','at','note','reason','event','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
@@ -294,7 +295,9 @@ if(!asSuperagent){
     process.env.CRUCIBLE_SUPERAGENT_SESSION!==undefined;
   let protectedWake=marker;
   try{protectedWake||=inSuperagentWake(process.pid);}
-  catch{protectedWake=true;}
+  catch(error){
+    if(commandName!=='doctor')console.error(`Could not check superagent wake membership. ${(error as Error).message} Run crucible doctor for details.`);
+  }
   if(protectedWake){
     console.error('Use --as <name> in a superagent session or ask the owner to run this command.');
     process.exit(1);
@@ -317,7 +320,8 @@ if(lease&&!asSuperagent){
 }
 const stateOption = options.get('state');
 const explicitState = stateOption ?? stateOverride();
-const readOnly = ['status','version','--version','whatsnew','config','conversation','watch','backfill-acceptance'].includes(startupCommand);
+const previewDashboard = startupCommand==='dashboard'&&dashboardPreview();
+const readOnly = previewDashboard||['status','version','--version','whatsnew','config','conversation','watch','backfill-acceptance'].includes(startupCommand);
 let installation: Installation | undefined;
 try {
   installation = readInstallation(distributionRoot);
@@ -458,7 +462,7 @@ if(startupCommand==='send'){
   }catch(error){console.error(String(error));process.exit(1);}
 }
 if(readOnly&&!existsSync(stateFile)){
-  if(temporalIntakeCommand||startupCommand==='watch'||(startupCommand==='conversation'&&args[1])){
+  if(previewDashboard||temporalIntakeCommand||startupCommand==='watch'||(startupCommand==='conversation'&&args[1])){
     console.error('No Factory state found at '+state);
     process.exit(1);
   }
@@ -480,7 +484,7 @@ if(startupCommand==='skill-freshness-check'){
   process.exit(0);
 }
 const applyBackfill=startupCommand==='backfill-acceptance'&&options.has('apply');
-const store = new FactoryStore(stateFile,{readOnly:readOnly&&!applyBackfill});
+const store = new FactoryStore(stateFile,{readOnly:readOnly&&!applyBackfill,copiedState:previewDashboard});
 // The dashboard starts with the Factory and keeps running after this command exits.
 if(!superagentContext&&!readOnly&&((['chat','intake','submit','delegate'].includes(startupCommand)&&!foregroundLaunch)||(temporalIntakeCommand&&startupCommand==='run'))){
   const {announceDashboard}=await import('./dashboard-launch.ts');
@@ -609,9 +613,10 @@ try {
     console.log(setArchived(state,id,args[1]==='archive')?(args[1]==='archive'?id+' is archived; its history stays.':id+' is back on the dashboard.'):id+' was already '+(args[1]==='archive'?'archived.':'shown.'));
     store.close();process.exit(0);
   } else if (command === 'dashboard') {
-    const {ensureDashboard}=await import('./dashboard-launch.ts');
+    const {ensureDashboard,startDashboardPreview}=await import('./dashboard-launch.ts');
     const {dashboardCredentials,dashboardOrigins,ownerKey,ownerLink,ownerOrigin,revokeSessions}=await import('./dashboard-auth.ts');
     if(options.has('revoke')){
+      if(previewDashboard)throw Error('Preview sessions expire when the preview stops.');
       // Every browser and phone signed in to this state's dashboard is signed out; the running dashboard notices at once.
       revokeSessions(dashboardCredentials(state));
       console.log('Signed out every dashboard session for '+state+'.');
@@ -620,10 +625,17 @@ try {
     const origin=options.get('origin'),requested=origin?.replace(/\/$/,'');
     if(origin!==undefined&&(!requested||!dashboardOrigins(process.env.LOCALAPPDATA).includes(requested)))
       throw Error('Choose an origin listed under dashboard.origins in config.json.');
-    const key=ownerKey(dashboardCredentials(state));
-    const result=await ensureDashboard(state,{force:true});
-    if(!result)throw Error('The dashboard could not start. Check its selected port with crucible doctor.');
-    const link=ownerLink(requested??ownerOrigin(state,result.port),key,result.instance);
+    let link:string;
+    if(previewDashboard){
+      const preview=await startDashboardPreview(state,requested);
+      if(requested)console.error(`Preview listening at ${preview.url}`);
+      link=preview.link;
+    }else{
+      const key=ownerKey(dashboardCredentials(state));
+      const result=await ensureDashboard(state,{force:true});
+      if(!result)throw Error('The dashboard could not start. Check its selected port with crucible doctor.');
+      link=ownerLink(requested??ownerOrigin(state,result.port),key,result.instance);
+    }
     console.log(link);
     if(!requested&&!options.has('no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
   } else if (command === 'open') {
@@ -636,6 +648,15 @@ try {
     const message = readFileSync(args[2]!, 'utf8');
     if(!message.trim())throw Error('Intake needs a user message');
     const previous = args[3] ? store.intake(args[3]) : undefined;
+    const retried = options.get('retry-from');
+    if(previous&&retried)throw Error('Run again starts a fresh intake.');
+    const reportFile=options.get('retry-report');
+    let report:import('./temporal-workflow-reports.ts').TemporalReportSnapshot|undefined;
+    if(reportFile){
+      if(!retried)throw Error('A retry report needs the original Run again goal and ticket.');
+      try{report=JSON.parse(readFileSync(reportFile,'utf8'));}catch{/* The retained report may still be available. */}
+    }
+    const retryFrom = retried ? retryOrigin(store,retried,project,message,report) : undefined;
     if (previous && previous.project !== project.id) throw new Error('Conversation belongs to another project');
     if (previous?.dashboardDismissedAt) throw Error('This conversation has been closed. Start a new intake.');
     if (previous?.projectConfigFile && previous.projectConfigFile.toLowerCase() !== project.configFile?.toLowerCase())
@@ -667,7 +688,7 @@ try {
       const ownerReply=previous&&(continuing||!previous.pending)?recordOwnerHold(state,previous.id,undefined,undefined,'planning'):undefined;
       let intake = previous;
       if (!intake) {
-        intake = store.createIntake(project.id, message, { backend: backend ?? null, project });
+        intake = store.createIntake(project.id, message, { backend: backend ?? null, project, retryFrom });
       } else if (continuing) {
         intake = store.continueIntakePlanning(intake.id,intake.revision,message,project,backend??null);
       } else if (!intake.pending) {

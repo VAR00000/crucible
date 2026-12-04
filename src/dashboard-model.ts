@@ -10,11 +10,14 @@ import type {WhatsNew} from './changelog.ts';
 import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
 import type {MachineLease} from './machine-leases.ts';
 import type {SuperagentAction,SuperagentSnapshot} from './superagent-queue.ts';
+import type {GoalOutcomeReceipt} from './assignment-result.ts';
+import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
 
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean}
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
 export interface TimedEvent {
   stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; resumeAt?:string;
+  observedGuardDenials?:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
   /** The Verifier's verdict, on a verdict event. */
@@ -53,7 +56,7 @@ export interface OutcomeFacts {
   /** Whether the live report has a worker for this ticket. */
   workerActive?:boolean;
   workerOutput?:WorkerOutput[];
-  receipt?:{status:string; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;
+  receipt?:{status:string; failureCode?:GoalOutcomeReceipt['failureCode']; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;
     /** Prerequisites that stopped, so this ticket never started. */
     blockedBy?:string[]};
   paused?:boolean; activityWait?:string;
@@ -103,6 +106,9 @@ export interface GoalFacts {
   id:string; project:string; projectName:string; title:string; target:string;
   release?:string;
   continuationOf?:string;
+  continuedDependants?:boolean;
+  dependentContinuation?:import('./dependent-tickets.ts').DependentOfferSummary;
+  dependentContinuationProblem?:string;
   pending:boolean; lastSpeaker?:'user'|'assistant'; lastReply?:string; ownerPending?:boolean; planningError?:string; noWork:boolean;
   openPlanningQuestion?:string;
   turns:{at?:string; end?:string}[]; ticketsAt?:string; tickets:TicketLink[];
@@ -165,6 +171,7 @@ export interface OutcomeView {
   key:string; title:string; ticket?:TicketLink; state:OutcomeState; step:string; since?:string; rounds:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryUsageByRole?:Record<string,CodebaseMemoryUsage>;
+  observedGuardDenials?:number;
   pipeline:StepView[]; repairs:Repair[]; findings?:string[]; reason?:string; next?:string;
   /** Ruling events recorded alongside the delivery pipeline. */
   rulingSteps?:StepView[];
@@ -233,6 +240,7 @@ export interface GoalView {
   result?:GoalResult;
   historyMissing?:boolean;
   openPlanningQuestion?:string;
+  dependentContinuation?:GoalFacts['dependentContinuation'];
   active:boolean; needsYou:boolean; tail?:Tail; stale?:boolean;
   /** The outcome key a Re-check action addresses. */
   recheck?:string;
@@ -263,8 +271,8 @@ export interface GoalView {
   /** All needs carried by the dashboard snapshot, including concurrent needs on a ticket. */
   needs?:Need[];
 }
-export type Action = 'reply'|'start'|'discard'|'dismiss'|'pause'|'resume'|'cancel'|'open'|'retry'|'approve'|'decline'|'recheck'|'amend'|'revoke';
-export type NeedKind = 'question'|'re-check'|'approval'|'owner-decision'|'re-planning'|'blocked-after-repairs'|'blocked'|'external-wait';
+export type Action = 'reply'|'start'|'discard'|'dismiss'|'pause'|'resume'|'cancel'|'open'|'retry'|'approve'|'decline'|'recheck'|'amend'|'revoke'|'continue-dependants';
+export type NeedKind = 'question'|'re-check'|'approval'|'owner-decision'|'re-planning'|'blocked-after-repairs'|'blocked'|'crucible-fault'|'external-wait'|'dependent-continuation';
 /**
  * One way out, as a button with a short verb label; `why` is the one line under it. Runtime actions are the existing
  * dashboard actions; `answer` opens the reply box; `compose` ("Ask the Orchestrator", "Re-plan", …) opens Start work for
@@ -703,6 +711,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const usageEvents = [...new Map(facts.events.filter(event=>event.codebaseMemoryUsage)
     .map(event=>[event.directory,event])).values()];
   const usage = sumCodebaseMemoryUsage(usageEvents.map(event=>event.codebaseMemoryUsage!));
+  const guardCounts=new Map(facts.events.flatMap(event=>event.observedGuardDenials?[[event.directory,event.observedGuardDenials] as const]:[]));
+  const observedGuardDenials=[...guardCounts.values()].reduce((total,count)=>total+count,0);
   const usageByRole = memoryByRole(usageEvents.flatMap(event=>{
     const role=event.codebaseMemoryRole??(/^(developer|verifier)(?:-|$)/.exec(leaf(event.directory))?.[1]);
     return role?[[role,event.codebaseMemoryUsage!] as const]:[];
@@ -732,7 +742,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(facts.activity?.length?{activity:facts.activity}:{}),...(facts.decided?.length?{decisions:facts.decided}:{}),...(facts.decided?.some(item=>item.status==='active')?{decided:facts.decided.filter(item=>item.status==='active').at(-1)!}:{}),...(facts.team?.length?{team:facts.team}:{}),
     ...(facts.repairs.length?{repairKinds}:{}),
     commit:facts.commit,temporal:facts.temporal,...(facts.verdict?{verdict:facts.verdict}:{}),
-    ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{})};
+    ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
+    ...(observedGuardDenials?{observedGuardDenials}:{})};
   const rules:Rule[] = [];
   const pipeline = attemptTimeline(all,facts.repairs,delivered?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules);
   for (const step of related) {
@@ -773,6 +784,11 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   // A ticket that never ran because a prerequisite stopped is not blocked itself; goalView names what it waits for.
   if (blocked && facts.receipt?.blockedBy?.length && !facts.events.length)
     return {...base,state:'held',step:'Not started',pipeline,waitsFor:facts.receipt.blockedBy};
+  if (blocked && facts.receipt?.failureCode===CRUCIBLE_GUARD_DENIED) {
+    const reason=facts.receipt.reason??facts.stop?.failure??'The Crucible worker guard denied a required operation.';
+    return {...base,state:'blocked',step:'Crucible fault',since:latest(...facts.events.map(event=>event.at)),
+      pipeline,reason,headline:reason,cause:'Crucible fault',next:'Run it again after the guard is fixed.'};
+  }
   if (blocked) {
     const waiting = facts.receipt?.waiting;
     const findings = facts.stop?.findings?.length ? facts.stop.findings : undefined;
@@ -915,7 +931,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     Object.assign(outcome,{waitsFor:names,step:'Not started: waits for '+names.join(' and '),
       reason:names.join(' and ')+(roots.length>1?' were':' was')+' stopped'+(cause?' ('+cause+')':'')+', so this ticket never started. Nothing is wrong with it.',
       headline:'Not started: waits for '+names.join(' and ')+', which '+(roots.length>1?'are':'is')+' blocked. Nothing is wrong with this ticket.',
-      next:`After ${names.join(' and ')} ${names.length===1?'is':'are'} delivered, use Start work to ask the Orchestrator to deliver ${label(outcome.key)}.`});
+      next:`After ${names.join(' and ')} ${names.length===1?'is':'are'} delivered, look for the continuation on the delivered rerun.`});
   }
   const usage = sumCodebaseMemoryUsage(outcomes.flatMap(outcome=>outcome.codebaseMemoryUsage?[outcome.codebaseMemoryUsage]:[]));
   const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
@@ -944,6 +960,9 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     }
     if (goal.ready && goal.starting) return {...base,state:'planning',step:'Starting delivery: creating tickets',since:end,
       rounds:0,pipeline:[{...front[0]!,state:'done'},{...front[1]!,state:'current'}],active:true,needsYou:false,actions:[]};
+    if (goal.ready && goal.continuedDependants && !goal.dismissed)
+      return {...base,state:'question',step:'Dependent tickets ready to start',rounds:0,pipeline:front,active:false,needsYou:true,
+        actions:['start','discard'],revision:goal.revision};
     if (goal.planningError&&!goal.ready) {
       const hidden=goal.superseded||goal.dismissed;
       return {...base,state:'question',step:'Planning failed',since:end,rounds:0,
@@ -1037,7 +1056,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       const held = outcomes.filter(outcome=>outcome.state==='held').map(item=>item.ticket?.label??item.title);
       const line = single ? first.headline : 'Blocked at '+at+(blocked.length===1&&first.cause?' ('+first.cause+')':'')+'.'+
         (held.length?' '+held.join(' and ')+' did not start.':'');
-      return {...base,state:'blocked',result:'blocked',step:single?'Blocked':'Blocked at '+at,since:ended,endedAt:ended,rounds,pipeline,
+      return {...base,state:'blocked',result:'blocked',step:single?first.step:'Blocked at '+at,since:ended,endedAt:ended,rounds,pipeline,
         active:false,needsYou:fresh,reason:single?first.reason:line,next:goal.superseded?'A later run took over this ticket.':first.next,headline:line,
         actions:fresh?[...(goal.tickets.length?['retry' as const]:[]),'dismiss']:[]};
     }
@@ -1050,9 +1069,11 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         active:false,needsYou:fresh,reason:line,headline:line,actions:fresh?['dismiss']:[]};
     }
     const report = outcomes.length && outcomes.every(outcome=>outcome.step==='Report ready');
-    const deliveryNote = outcomes.length<=1 ? unavailableReview : undefined;
+    const deliveryNote = [outcomes.length<=1?unavailableReview:undefined,goal.dependentContinuationProblem].filter(Boolean).join(' ');
+    const continuation=goal.dependentContinuation;
     if(deliveryNote && single?.headline)single.headline += ' '+deliveryNote;
-    return {...base,state:'delivered',result:'delivered',step:report?'Report ready':'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[],
+    return {...base,state:'delivered',result:'delivered',step:report?'Report ready':'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,
+      needsYou:!!continuation,actions:continuation?['continue-dependants']:[],...(continuation?{dependentContinuation:continuation}:{}),
       ...(deliveryNote?{reason:deliveryNote}:{}),
       ...(single?.headline?{headline:single.headline}:outcomes.length>1?{headline:(report?'Report ready':'Delivered')+': all '+outcomes.length+' tickets'+(rounds?' after '+plural(rounds,'repair round'):'')+'.'}:{})};
   }
@@ -1094,7 +1115,14 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   const label = (outcome?:OutcomeView) => outcome?.ticket?.label;
   const named = (outcome?:OutcomeView) => [label(outcome),outcome?.title ?? goal.title].filter(Boolean).join(' ');
   const ask = (text:string):Suggestion => ({label:'Ask the Orchestrator',action:'compose',why:'Opens Start work with this case written out for the Orchestrator.',text});
+  if (!selected && goal.dependentContinuation) {
+    const tickets=plural(goal.dependentContinuation.count,'dependent ticket');
+    return {kind:'dependent-continuation',id:goal.dependentContinuation.id,summary:`${goal.tickets[0]?.label??goal.title} was delivered.`,
+      suggestions:[{label:`Continue ${tickets}`,action:'continue-dependants',primary:true,why:'Starts delivery with the original briefs and order.'}]};
+  }
   if (goal.state==='question') {
+    if (goal.actions.includes('start')&&!goal.actions.includes('reply')) return {kind:'dependent-continuation',summary:'The retained plan is ready to start.',
+      suggestions:[{label:'Start delivery',action:'start',primary:true},{label:'Discard',action:'discard',rare:true}]};
     if (goal.actions.includes('start')) return {kind:'question',question:goal.question,summary:'The plan is settled and waits for your go.',
       suggestions:ordered([{label:'Start delivery',action:'start',primary:true,why:'Files the tickets and starts the work as planned.'},
         {label:'Answer',action:'answer',why:'Change the plan before it starts.'},goal.actions.includes('discard')&&{label:'Discard',action:'discard',rare:true}])};
@@ -1213,6 +1241,11 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
         ask(`${named(owed)} needs re-planning: ${plain(owed.reason)}`)])};
   }
   const blocked = (selected?[selected]:goal.outcomes).find(outcome=>outcome.state==='blocked');
+  if(blocked?.step==='Crucible fault'&&goal.needsYou)
+    return {kind:'crucible-fault',ticket:label(blocked),outcome:blocked.key,summary:blocked.reason??blocked.step,suggestions:ordered([
+      goal.actions.includes('retry')&&{label:'Run again',action:'retry',outcome:blocked.key,primary:true,why:'Use after the guard is fixed.'},
+      goal.actions.includes('dismiss')&&{label:'Dismiss',action:'dismiss',rare:true},
+    ])};
   if (!selected && goal.state==='blocked'&&goal.step==='Final review blocked') {
     const findings=goal.pipeline.find(step=>step.id==='final-review')?.findings;
     const summary=goal.headline??goal.reason??goal.step;
@@ -1227,7 +1260,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const repeated = stopped?.repeated, rounds = stopped?.rounds ?? 0;
     const retryLabel=label(stopped)??'the ticket';
     const dependants=stopped&&goal.outcomes.some(item=>item.state==='held'&&item.dependsOn?.includes(stopped.key));
-    const next=dependants?` After ${retryLabel} is delivered, use Start work to request the dependent tickets by their tracker links.`:'';
+    const next=dependants?' After delivery, look for the continuation on the rerun.':'';
     const summary = stopped ? sentence(selected?.headline ?? goal.headline ?? stopped.headline ?? selected?.reason ?? goal.reason ?? goal.step,220)
       : goal.headline ?? goal.reason ?? goal.step;
     const story = stopped ? `${named(stopped)} is blocked: ${sentence(stopped.reason ?? goal.reason,300)}` : `${goal.title}: ${summary}`;
@@ -1304,7 +1337,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
     return [{...question,need:goal.needsYou&&goal.need?goal.need:goal.needs?.find(need=>need.kind==='question')}];
   }).sort(newest);
   const drafts = goals.filter(goal=>goal.draft).sort(newest);
-  const history = goals.filter(goal=>!goal.active&&!goal.needsYou&&!goal.draft).sort(newest);
+  const history = goals.filter(goal=>!goal.active&&(!goal.needsYou||goal.state==='delivered')&&!goal.draft).sort(newest);
   const recent = history.slice(0,5);
   const lease=({kind,exclusive,pid,requestedAt,acquiredAt,work,waitReason}:DashboardLease):DashboardLease=>
     ({kind,exclusive,pid,requestedAt,...(acquiredAt?{acquiredAt}:{}),...(work?{work}:{}),...(waitReason?{waitReason}:{})});

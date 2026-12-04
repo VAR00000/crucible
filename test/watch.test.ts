@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,type ExecException,type ExecFileOptionsWithStringEncoding,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
 import {createHmac} from 'node:crypto';
-import fs,{existsSync,mkdirSync,readFileSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
+import fs,{existsSync,linkSync,mkdirSync,readFileSync,statSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
@@ -14,7 +14,7 @@ import {promisify} from 'node:util';
 import {processIdentity} from '../src/process-identity.ts';
 import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.ts';
 import {copyLegacyWatchQueue,WatchQueue} from '../src/watch-queue.ts';
-import {checkHookSecurity,inspectHookSecurity,prepareHookRegistration} from '../src/watch-security.ts';
+import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,prepareHookRegistration} from '../src/watch-security.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 import {administrators,assertProtectedWatcher,database,goal,hold,now,readWatchAcl,sandboxGroup,selectHookFixtureRoot,snapshot,up,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
@@ -137,6 +137,60 @@ test('Windows hooks register and deliver with Administrators ownership and inher
   } finally {await delivery.stop();queue.close();}
 });
 
+test('Windows native watcher checks agree with the PowerShell rules on ownership, grants and hard links',t=>{
+  if(process.platform!=='win32')return t.skip('Requires Windows ACLs');
+  const root=watchHookState(t);
+  if(!root)return;
+  const directory=join(root,'state'),db=database(directory);
+  new WatchQueue(directory).close();
+  const run=childProcess.execFileSync;
+  let useNative=true,powerShellStarts=0;
+  const seam=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    if(args[0]==='watch-acl'&&!useNative)throw Error('Use the PowerShell reference');
+    if(options.env?.CRUCIBLE_WATCH_ACL_OPERATION)powerShellStarts++;
+    return run(command,args,options);
+  });
+  syncBuiltinESMExports();
+  const inspect=()=>{
+    try {assert.equal(checkWatchQueueLocation(directory),fs.realpathSync.native(directory));}
+    catch(error) {return (error as Error).message;}
+  };
+  const hooks=()=>checkHookSecurity(directory);
+  const compare=(check:()=>string|undefined,refusal?:RegExp)=>{
+    useNative=false;
+    const expected=check();
+    useNative=true;
+    powerShellStarts=0;
+    assert.equal(check(),expected);
+    if(refusal)assert.match(expected??'',refusal);
+    else {
+      assert.equal(expected,undefined);
+      assert.equal(powerShellStarts,0,'A trusted queue should use the native reader');
+    }
+  };
+  try {
+    watchAcl(db);
+    compare(inspect);
+    compare(hooks);
+    watchAcl(db,{owner:administrators});
+    compare(inspect);
+    compare(hooks);
+
+    watchAcl(root,{grant:'ChangePermissions',principal:'S-1-5-20'});
+    compare(hooks,/S-1-5-20.*replacement access/i);
+    watchAcl(root);
+    watchAcl(db,{grant:'Modify'});
+    compare(hooks,/S-1-5-32-545.*write access/i);
+    watchAcl(db);
+
+    const link=join(directory,'linked.sqlite');
+    linkSync(db,link);
+    compare(inspect,/multiple hard links/i);
+    unlinkSync(link);
+    compare(inspect);
+  } finally {seam.mock.restore();syncBuiltinESMExports();}
+});
+
 test('Windows watcher hooks accept a cloud placeholder ancestor only when its ACL is safe',async t=>{
   if(process.platform!=='win32')return t.skip('Requires Windows ACLs');
   const root=watchHookState(t);
@@ -145,10 +199,20 @@ test('Windows watcher hooks accept a cloud placeholder ancestor only when its AC
   watchAcl(root);
   mkdirSync(directory);
   new WatchQueue(directory).close();
-  const run=childProcess.execFileSync;
-  let tag='9000001A';
+  const run=childProcess.execFileSync,canonical=fs.realpathSync.native(directory),canonicalRoot=fs.realpathSync.native(root);
+  let tag='9000001A',useNative=true,powerShellStarts=0;
   const seam=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    if(args[0]==='watch-acl'){
+      if(!useNative)throw Error('Use the PowerShell reference');
+      const report=JSON.parse(run(command,args,options));
+      const ancestor=report.Ancestors.find((item:{Path?:string}|null)=>item?.Path===canonicalRoot);
+      assert.ok(ancestor);
+      ancestor.Attributes|=0x400;
+      ancestor.ReparseTag=parseInt(tag,16);
+      return JSON.stringify(report);
+    }
     if(!options.env?.CRUCIBLE_WATCH_ACL_OPERATION)return run(command,args,options);
+    powerShellStarts++;
     const script=Buffer.from(args.at(-1)!,'base64').toString('utf16le');
     const entry='try {\n  $script:aclPath = $dir';
     assert.ok(script.includes(entry));
@@ -170,13 +234,26 @@ ${entry}`);
   });
   syncBuiltinESMExports();
   try {
+    const compare=()=>{
+      useNative=false;
+      const expected=checkHookSecurity(canonical);
+      useNative=true;
+      powerShellStarts=0;
+      assert.equal(checkHookSecurity(canonical),expected);
+      if(expected===undefined)assert.equal(powerShellStarts,0,'A trusted placeholder should use the native reader');
+      return expected;
+    };
     const prepare=()=>prepareHookRegistration(directory,async()=>assert.fail('Queue already has a private ACL'),copyLegacyWatchQueue);
-    assert.equal((await prepare()).state,fs.realpathSync.native(directory));
-    for(tag of ['A0000003','A000000C'])
+    assert.equal((await prepare()).state,canonical);
+    assert.equal(compare(),undefined);
+    for(tag of ['A0000003','A000000C']){
       await assert.rejects(prepare(),error=>String(error).includes(root)&&/path-redirecting reparse point/i.test(String(error)));
+      assert.match(compare()??'',/path-redirecting reparse point/i);
+    }
     tag='9000001A';
     watchAcl(root,{grant:'FullControl'});
     await assert.rejects(prepare(),error=>String(error).includes(root)&&/replacement access/i.test(String(error)));
+    assert.match(compare()??'',/replacement access/i);
   } finally {seam.mock.restore();syncBuiltinESMExports();}
 });
 

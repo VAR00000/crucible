@@ -109,6 +109,17 @@ test('superagent credentials cannot dispatch owner lease commands',t=>{
   assert.match(refused.stderr,/Missing permission 'owner'/);
 });
 
+test('a superagent asking to notify the owner is told that escalations are automatic',t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  const run=cliDouble(state,{'./notify-command.ts':'export async function notifyCommand(){ return 0; }'},token);
+  const args=['notify','escalate','event-1'];
+  const refused=run(args,'lookout');
+  assert.equal(refused.status,1,refused.stdout);
+  assert.match(refused.stderr.trim(),/^The dashboard escalates unhandled events automatically\./);
+  assert.equal(run(args).status,0,'the owner can still send a manual escalation');
+});
+
 test('superagent queue refusal names a foreign-owned ancestor and explains how to fix it',async t=>{
   const parent=watchState(t,requireHookFixtureRoot()),state=join(parent,'state');
   mkdirSync(state);

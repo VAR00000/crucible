@@ -1,3 +1,4 @@
+import '../require-harness.ts';
 import {fileURLToPath} from 'node:url';
 import {NativeConnection,Runtime,DefaultLogger} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';

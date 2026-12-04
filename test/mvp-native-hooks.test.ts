@@ -17,6 +17,8 @@ import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidenc
 import {codebaseMemoryCacheRoot,codebaseMemoryProjectId,codebaseMemoryRuntimeRoot,CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const home=mkdtempSync(join(tmpdir(),'hf-native-mvp-')),instructions=captureInstructions(home);
 for(const directory of ['src/temporal','retained/author-run'])mkdirSync(join(home,directory),{recursive:true});
 for(const file of ['src/app.ts','src/check-receipt.ts','src/mvp-hook.ts','src/role-result.ts','AGENTS.md','CONTEXT.md'])

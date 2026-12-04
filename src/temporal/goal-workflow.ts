@@ -1,6 +1,6 @@
 import {CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
-import {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
+import {CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
 import type {GoalRoleInvocationIds} from '../native-model.ts';
 import type {GoalOutcomeReceipt} from '../assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
@@ -223,8 +223,9 @@ export async function goalWorkflow(manifest:GoalManifest) {
         const aggregateFailure=result.aggregate?.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE?result.aggregate:undefined;
         const receipt:GoalOutcomeReceipt={key:item.key,workflowId,evidenceDirectory:aggregateFailure?.directory??result.verification?.directory??result.directory,
           status:delivered?'Delivered':'Blocked',...(result.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
-        const failureCode=result.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE?result.failureCode:result.verification?.failureCode??aggregateFailure?.failureCode;
-        if(receipt.status==='Blocked'&&failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE){
+        const failureCode=result.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE||result.failureCode===CRUCIBLE_GUARD_DENIED?
+          result.failureCode:result.verification?.failureCode??aggregateFailure?.failureCode;
+        if(receipt.status==='Blocked'&&(failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE||failureCode===CRUCIBLE_GUARD_DENIED)){
           receipt.failureCode=failureCode;
         }
         const resumeCondition=result.verification?.resumeCondition??(result.unconfirmedVerifierStop?result.failure:undefined);
@@ -234,7 +235,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         if(receipt.status==='Blocked'){
           // A role that only exited still says which role, how, and where its evidence is.
           const role=(result.execution?.agent?.role??'developer').replace(/^./,letter=>letter.toUpperCase());
-          const reason=specificFinding(result.verification?.findings)??result.delivery?.finding??result.failure
+          const reason=(failureCode===CRUCIBLE_GUARD_DENIED?result.failure:undefined)??specificFinding(result.verification?.findings)??result.delivery?.finding??result.failure
             ??`The ${role} ${result.state==='completed'?'exited':'ended '+result.state} with exit code ${result.exitCode??'unavailable'}, without a result; evidence: ${result.directory}`;
           receipt.reason=reason.slice(0,2000);
         }

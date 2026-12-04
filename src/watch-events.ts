@@ -69,7 +69,7 @@ export function watchObservation(view?:DashboardView,problem?:string):WatchObser
     const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,holdType:WatchCandidate['holdType'],hold?:string,outcome?:string)=>candidates.push({key,
       event:goalEvent('needs-owner',reason,ticket),...(stable?{stable:true}:{}),...(hold?{hold}:{}),holdType,outcome});
     const run=goal.temporal??goal.id;
-    const planning=needs.has(goal.id)&&(goal.openPlanningQuestion||goal.state==='question');
+    const planning=needs.has(goal.id)&&(goal.openPlanningQuestion||goal.state==='question'&&goal.need?.kind!=='dependent-continuation');
     observation.goals[goal.id]={project:goal.project,ticket:ticketLabel(goalTicket(goal))};
     if(goal.historyMissing&&!goal.result)observation.missing.push(goal.id);
     else if(goal.active)active.push(goal.id);

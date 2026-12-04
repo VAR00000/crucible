@@ -3,6 +3,25 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { copilotCommand, copilotIntakeCommand } from '../src/copilot.ts';
 import { copilotSessionArgs } from '../src/copilot-session.ts';
+import { captureInstructions } from '../src/engineering-skills.ts';
+import { roleInvocationPolicy } from '../src/role-invocation-policy.ts';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
+test('Developer receives the exact commands admitted by the check policy',()=>{
+ const repo=process.cwd(),project={id:'fixture',repo,target:'main',checks:[
+  {name:'focused',kind:'test' as const,executable:'npm',args:['test','--','file with spaces.test.js']},
+  {name:'suite',kind:'test' as const,tier:'full' as const,executable:'npm',args:['test']},
+ ]};
+ const job={id:'job',project:project.id,phase:'Working' as const,revision:1,generation:1,outcome:'Implement the ticket',
+  acceptance:[],dependencies:[],workspace:{path:repo,branch:'factory/job',base:'base'},
+  instructions:captureInstructions(mkdtempSync(join(tmpdir(),'hf-check-prompt-')))};
+ const prompt=copilotCommand('developer',job,project).stdin!;
+ const task=JSON.parse(prompt.split('\n\nAssignment:\n')[1]!.split('\n\nBefore returning')[0]!);
+ const commands=task.checks.map((check:{command:string})=>check.command);
+ assert.deepEqual(task.checkScheduler,commands);
+ assert.deepEqual(roleInvocationPolicy('developer',job,project).mvpChecks,commands);
+});
 
 test('verifier authority identifies candidate readiness before Runner delivery without granting implementation',()=>{
  const project={id:'fixture',repo:process.cwd(),target:'main',checks:[]};

@@ -23,7 +23,9 @@ Keep `%LOCALAPPDATA%\crucible` and any migration junction from `%LOCALAPPDATA%\h
 
 ## Crucible development scratch
 
-- The normal test harness places child `TEMP`, `TMP` and `TMPDIR` under `herdr-factory-tests\<run-id>\tmp` and uses a Windows Job Object. It verifies containment before removal. Direct `node --test` bypasses this harness.
+- Run a test file with `node test/run-tests.ts <file>`. The harness assigns its own temporary directory and Windows Job Object, and checks prior runs for abandoned services at startup.
+- `crucible doctor` reports leftover test services and unverified scratch. From a Crucible checkout run `node test/run-tests.ts --reap` to stop jobs with complete ownership evidence for an ended harness run. Scratch stays available when a service survives outside its verified job.
+- To stop a separately verified legacy Herdr test session in PowerShell, clear `HC_SOCKET` and `HC_TERMINAL_ID` from the shell environment, set `$env:HC_SESSION = '<factory-test-uuid>'`, then run `hc server stop`.
 - Failed contained runs keep up to five reports of up to 1 MiB each in `herdr-factory-tests\reports`. Full harness runs also keep their latest per-file logs and summaries there.
 - For historical scratch, inspect both `%LOCALAPPDATA%\Temp` and `%LOCALAPPDATA%\Temp\2`. Record free space before and after.
 - Match any `hf-*` directory to the literal prefix in its test source and establish its ownership. Confirm that its exact process and containment have stopped.

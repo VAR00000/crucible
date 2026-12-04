@@ -4,6 +4,8 @@
 
 ### What changed
 
+- Developers can stage, commit, and inspect Git changes in their assigned worktrees. The read guard observes by default. The dashboard shows would-be refusals as ticket information, and Doctor reports observed and enforced denials by release. Set `CRUCIBLE_READ_GUARD=enforce` to try experimental enforcement. A recorded enforced denial that blocks delivery appears as a Crucible fault with the denied command.
+
 - The Temporal runtime moved to `src/temporal/`, its scenarios to `test/temporal/`, and role prompts to `prompts/roles/`. Worker, superagent, and third-party skills now have their own directories under `skills/`.
 - The README describes using Crucible through a superagent, the recommended way.
 - The dashboard web app delivers owner notifications through the browser's Web Push service. Each device controls which events it receives.
@@ -21,11 +23,13 @@
 
 ### What to do after updating
 
+- A busy worker left running by `activate --force` keeps using the old Windows helper until it restarts.
 - Run `crucible superagent install <name> --tool <tool>` to install the identity and current skill. Choose the [automatic launcher](docs/REFERENCE.md#automatic-superagent-waking) or let the agent wait manually. Check the listener in `crucible doctor` and use **Superagent** to inspect and manage it. <!-- doctor: superagent-listeners -->
 - If an agent reads the superagent skill directly from the checkout, point it to `skills/superagent/crucible-superagent/SKILL.md`.
 - On the phone, install the HTTPS dashboard as a web app, sign in, and open **Notifications** to enable it. On iOS and iPadOS, open Crucible from the Home Screen, then enable notifications. Run `crucible notify test` to verify delivery.
 - Review any dependency warning from `crucible config` and add a setup step to the affected project's checks when needed.
 - To try machine leases, set `CRUCIBLE_MACHINE_LEASES=1` and refresh the bundled operator skill. Use `crucible lease run` for heavy commands outside Crucible and `crucible doctor` to check the shared table.
+- Downgrading to an earlier release hides the recovery action for a re-run whose delegation failed before admission.
 
 ## 1.3.0
 

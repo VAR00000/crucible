@@ -437,7 +437,6 @@ test('a native check waits visibly beyond its command timeout and then runs',asy
 });
 
 for(const [kind,nested] of [['browser',false],['browser',true],['suite',true]] as const)test(`the ${nested?'nested ':''}harness shares only the wrapped ${kind} lease`,async t=>{
-  // The nested harness's native helper compiler needs a short Windows scratch path.
   const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const leasePath=join(directory,'leases');

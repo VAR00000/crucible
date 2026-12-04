@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {lstatSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {basename,resolve} from 'node:path';
 import {checkReadGlob,ReadScopeError,type ReadScope} from './mvp-read-scope.ts';
 import {installedGit} from './windows-long-paths.ts';
 
@@ -29,17 +29,17 @@ export function shellReadInput(scope:ReadScope,args:Record<string,unknown>,allow
 }
 
 type Token={value:string;quoted:boolean;comma?:true};
-type Segment={tokens:Token[];piped:boolean};
+type Segment={tokens:Token[];piped:boolean;start:number;end:number};
 const shellToken=/'[^']*'|"[^"]*"|&&|\|\||[;|,]|[0-9]+,[0-9]+p(?=\s|$)|[^\s'"&,;|]+/g;
 const operator=/^(?:&&|\|\||;|\|)$/;
 
-function tokenize(script:string):Segment[]{
- // This grammar is shared by Windows PowerShell and the native Bash tools. Avoid expansions
- // and metacharacters whose interpretation can change between the guard and either shell.
- if(/[><\x60$%!^#\r\n\x00-\x08\x0b\x0c\x0e-\x1f\u2018-\u201f]/.test(script))
-  return unexpected('literal shell arguments without expansion, redirection or multiline scripts');
+function tokenize(script:string,change:boolean):Segment[]{
+ // Classify punctuation in its quote context for Developer commands.
+ const forbidden='literal shell arguments without expansion, redirection or multiline scripts';
+ if(/[\r\n\x00-\x08\x0b\x0c\x0e-\x1f]/.test(script)||!change&&/[><\x60$%!^#\u2018-\u201f]/.test(script))
+  return unexpected(forbidden);
  const segments:Segment[]=[];
- let segment:Segment={tokens:[],piped:false},end=0,previousDelimiter=true;
+ let segment:Segment={tokens:[],piped:false,start:0,end:script.length},end=0,previousDelimiter=true;
  for(const match of script.matchAll(shellToken)){
   const raw=match[0],offset=match.index!,quoted=/^["']/.test(raw);
   const delimiter=operator.test(raw)||raw===',';
@@ -48,9 +48,13 @@ function tokenize(script:string):Segment[]{
   end=offset+raw.length;previousDelimiter=delimiter;
   if(operator.test(raw)){
    if(!segment.tokens.length)return unexpected('a known command on each side of a shell operator');
-   segments.push(segment);segment={tokens:[],piped:raw==='|'};continue;
+   segment.end=offset;segments.push(segment);
+   segment={tokens:[],piped:raw==='|',start:end,end:script.length};continue;
   }
   const value=quoted?raw.slice(1,-1):raw;
+  if(change&&(!quoted&&(/[><\x60$!#\u2018-\u201f]/.test(value)||value.startsWith('@')||value==='--%')||
+   (raw.startsWith('"')? /[$\x60\u201c-\u201f]/.test(value):quoted&&/[\u2018-\u201b]/.test(value))))
+   return unexpected(forbidden);
   if(!quoted&&/[(){}\u2013-\u2015]/.test(value)||raw.startsWith('"')&&/\\(?:$|[\\"])/.test(value))
    return unexpected('literal shell arguments with unambiguous quoting');
   segment.tokens.push({value,quoted,...(raw===','?{comma:true as const}:{})});
@@ -119,22 +123,64 @@ const rangeSeparator=/\.{2,3}/;
 const revisionPart=/^([^~^]+)((?:[~^]\d*)*)$/;
 const gitDisplay=new Set(['--no-ext-diff','--no-textconv','--stat','--name-only','--name-status','--numstat','--summary','--check',
  '--oneline','--no-decorate','--ignore-submodules=none','--no-renames']);
+const diffDisplay=new Set(['-p','--patch','--stat','--shortstat','--name-only','--name-status','--numstat','--summary','--check','--raw']);
+const changeDisplay=new Set(['-p','--patch','--no-patch','--shortstat','--raw','--no-color','--exit-code','--quiet',
+ '--color=never','--binary','--first-parent','--reverse','--no-merges','--graph']);
 const gitRedirects=['GIT_DIR','GIT_COMMON_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_OBJECT_DIRECTORY',
  'GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_NAMESPACE','GIT_GRAFT_FILE','GIT_SHALLOW_FILE','GIT_REPLACE_REF_BASE'];
 
-function revisionArgument(value:string,binding?:GitReadBinding){
+function revisionArgument(value:string,binding?:GitReadBinding,change=false){
  const terms=value.split(rangeSeparator);
  return terms.length<=2&&terms.every(term=>{
   const ref=revisionPart.exec(term)?.[1];
-  return ref!==undefined&&(ref==='HEAD'||objectId.test(ref)||!!binding&&(ref===binding.branch||ref===`refs/heads/${binding.branch}`));
+  return ref!==undefined&&(ref==='HEAD'||objectId.test(ref)||!!binding&&(ref===binding.branch||ref==='refs/heads/'+binding.branch)||
+   change&&/^[a-zA-Z0-9][a-zA-Z0-9/._-]*$/.test(ref));
  });
 }
 
-function checkGitHistory(scope:ReadScope,cwd:string,revisions:string[],binding:GitReadBinding|undefined,noReplace:boolean){
- if(revisions.length&&!binding)return unexpected('a captured Git branch for history reads');
+function gitProbe(cwd:string){
  const executable=installedGit(cwd),options={cwd,encoding:'utf8' as const,windowsHide:true,timeout:2500,maxBuffer:64*1024,
   env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}};
- const git=(args:string[],input?:string)=>spawnSync(executable,['--no-replace-objects',...args],{...options,input});
+ return (args:string[],input?:string)=>spawnSync(executable,['--no-replace-objects',...args],{...options,input});
+}
+
+function gitSettings(git:ReturnType<typeof gitProbe>,pattern:string){
+ const result=git(['config','--null','--show-scope','--get-regexp',pattern]);
+ if(result.status===1&&!result.stderr)return [];
+ if(result.status!==0)return;
+ const parts=result.stdout.split('\0');
+ if(parts.pop()!==''||parts.length%2)return;
+ const settings:{scope:string;key:string;value:string}[]=[];
+ for(let index=0;index<parts.length;index+=2){
+  const entry=parts[index+1]!,separator=entry.indexOf('\n');
+  settings.push({scope:parts[index]!,key:separator<0?entry:entry.slice(0,separator),
+   value:separator<0?'':entry.slice(separator+1)});
+ }
+ return settings;
+}
+
+function checkGitDiffPrograms(git:ReturnType<typeof gitProbe>,flags:string[]){
+ const external=flags.includes('--no-ext-diff')?[]:['diff\\.external','diff\\..+\\.command'];
+ const conversion=flags.includes('--no-textconv')?[]:['diff\\..+\\.textconv'];
+ const patterns=[...external,...conversion],rule='Git display without external diff or text conversion programs';
+ if(external.length&&process.env.GIT_EXTERNAL_DIFF)return unexpected(rule);
+ if(!patterns.length)return;
+ const settings=gitSettings(git,'^('+patterns.join('|')+')$');
+ if(!settings||settings.some(({scope})=>scope!=='system'))return unexpected(rule);
+ // An installation driver can also be selected by the worktree or index attributes.
+ const drivers=settings.flatMap(({key})=>{
+  const name=/^diff\.(.+)\.(?:command|textconv)$/.exec(key)?.[1];
+  return name?[name.replace(/[.*+?^()|[\]{}$\\]/g,'\\$&')]:[];
+ });
+ if(!drivers.length)return;
+ const pattern='^[[:blank:]]*[^#[:blank:]].*[[:blank:]]diff=('+drivers.join('|')+')([[:space:]]|$)';
+ const search=['--quiet','--text','--no-textconv','-E','-e',pattern,'--',':(top,glob)**/.gitattributes'];
+ for(const source of [['--untracked','--no-exclude-standard'],['--cached']])
+  if(git(['grep',...source,...search]).status!==1)return unexpected(rule);
+}
+
+function checkGitHistory(scope:ReadScope,cwd:string,revisions:string[],binding:GitReadBinding|undefined,noReplace:boolean,git=gitProbe(cwd)){
+ if(revisions.length&&!binding)return unexpected('a captured Git branch for history reads');
  const layout=git(['rev-parse','--path-format=absolute','--show-toplevel','--git-path','objects/info/alternates','--git-path','info/grafts']);
  const [root,alternates,grafts]=layout.stdout?.trim().split(/\r?\n/)??[];
  if(layout.status!==0||!root||!alternates||!grafts||scope.target(cwd,root,'workdir')!==scope.workspace)
@@ -168,7 +214,117 @@ function checkGitHistory(scope:ReadScope,cwd:string,revisions:string[],binding:G
  }
 }
 
-function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],canWrite:boolean,binding?:GitReadBinding):'read'|'write'{
+const gitWriteHooks=['pre-commit','prepare-commit-msg','commit-msg','post-commit','post-checkout','post-index-change',
+ 'reference-transaction','pre-merge-commit','post-merge','pre-rebase','post-rewrite','pre-applypatch','applypatch-msg','post-applypatch'];
+
+function hasConfiguredWriteHook(git:ReturnType<typeof gitProbe>){
+ const settings=gitSettings(git,'^hook\\..+\\.(event|command|enabled)$');
+ if(!settings)return true;
+ const localNames=new Set(settings.filter(({scope})=>scope==='local'||scope==='worktree')
+  .map(({key})=>key.slice('hook.'.length,key.lastIndexOf('.'))));
+ if(!localNames.size)return false;
+ const events=new Set(settings.filter(({key})=>key.endsWith('.event')).map(({value})=>value));
+ return gitWriteHooks.some(event=>{
+  if(!events.has(event))return false;
+  // Git resolves disabled hooks and overrides without running their commands.
+  const active=git(['hook','list','-z',event]);
+  return active.status!==1&&(active.status!==0||localNames.has(event)||active.stdout.split('\0').some(name=>localNames.has(name)));
+ });
+}
+
+const stageOptions=new Set(['-A','--all','-u','--update','-f','--force','-N','--intent-to-add','--ignore-removal','-v','--verbose']);
+const restoreOptions=new Set(['-S','--staged','-W','--worktree','--ours','--theirs','--ignore-unmerged','--']);
+
+function messageOptions(tokens:Token[],option:RegExp){
+ let messages=0;
+ for(let index=0;index<tokens.length;index++){
+  const value=tokens[index]!.value;
+  if(option.test(value))continue;
+  if(/^(?:--message=|-m.+)/.test(value)){messages++;continue;}
+  if(['-m','-qm','-am','--message'].includes(value)&&tokens[++index]?.value.trim()){messages++;continue;}
+  return unexpected('literal Git message arguments and supported options');
+ }
+ return messages;
+}
+
+function gitChange(scope:ReadScope,cwd:string,operation:string|undefined,tokens:Token[],git:ReturnType<typeof gitProbe>,
+ binding:GitReadBinding|undefined,noReplace:boolean):'read'|'write'|undefined{
+ const values=tokens.map(token=>token.value),separator=values.indexOf('--');
+ const before=separator<0?tokens:tokens.slice(0,separator),after=separator<0?[]:tokens.slice(separator+1);
+ const symbol=()=>git(['symbolic-ref','--quiet','HEAD']).stdout.trim().replace(/^refs\/heads\//,'');
+ const ownBranch=binding?.branch;
+ const checkWrite=()=>{
+  const layout=git(['rev-parse','--path-format=absolute','--show-toplevel','--git-path','hooks']);
+  const [root,hooks]=layout.stdout.trim().split(/\r?\n/);
+  if(layout.status!==0||!root||!hooks||scope.target(cwd,root,'workdir')!==scope.workspace)
+   return unexpected('a Git write in the assigned worktree');
+  if(ownBranch&&operation!=='checkout'&&operation!=='switch'){
+   const branch=symbol();
+   if(branch&&branch!==ownBranch)return unexpected('a Git write on the assigned branch');
+  }
+  if(gitWriteHooks.some(hook=>lstatSync(resolve(cwd,hooks,hook),{throwIfNoEntry:false}))||hasConfiguredWriteHook(git))
+   return unexpected('a Git write without active hooks');
+  return 'write' as const;
+ };
+ if(operation==='add'||operation==='restore'){
+  const options=operation==='add'?stageOptions:restoreOptions;
+  const sources=operation==='restore'?before.filter(token=>token.value.startsWith('--source=')):[];
+  const operands=before.filter(token=>!options.has(token.value)&&!sources.includes(token));
+  if(separator>=0&&operands.length||sources.length>1)
+   return unexpected('unambiguous Git options and literal paths');
+  const files=separator>=0?after:operands;
+  if(!files.length&&(operation==='restore'||!values.some(value=>/^(?:-A|--all|-u|--update)$/.test(value))))
+   return unexpected('literal Git write targets');
+  checkPaths(scope,cwd,files,'git-path');
+  if(sources.length){
+   const revision=sources[0]!.value.slice('--source='.length);
+   if(!revisionArgument(revision,binding,true))return unexpected('a literal Git restore source');
+   checkGitHistory(scope,cwd,[revision],binding??{branch:symbol()},noReplace,git);
+  }
+  return checkWrite();
+ }
+ if(operation==='commit'){
+  if(!messageOptions(tokens,/^(?:-q|--quiet|-a|--all|--no-edit|--allow-empty|--signoff)$/)&&!values.includes('--no-edit'))
+   return unexpected('a literal Git commit message or --no-edit');
+  return checkWrite();
+ }
+ if(operation==='switch'||operation==='checkout'){
+  const branch=ownBranch??symbol();
+  if(!branch||values.length!==1||values[0]!==branch)
+   return unexpected('a switch or checkout of the assigned Git branch');
+  return checkWrite();
+ }
+ if(operation==='merge'||operation==='rebase'){
+  if(values.length===1&&['--continue','--abort'].includes(values[0]!))return checkWrite();
+  const targets=values.filter(value=>operation==='rebase'||!['--ff-only','--no-edit','--no-ff'].includes(value));
+  const target=targets[0];
+  if(!binding?.base||!target||targets.length!==1||!revisionArgument(target,binding,true)
+   ||git(['rev-parse','--verify',target+'^{commit}']).stdout.trim()!==binding.base)
+   return unexpected('a merge or rebase onto the assigned Git base');
+  return checkWrite();
+ }
+ if(operation==='stash'){
+  const [subcommand='push',...args]=values;
+  if(subcommand==='list'&&args.length===0)return 'read';
+  if(!values.length||subcommand==='push'){
+   messageOptions(before.slice(1),/^(?:-q|--quiet|-u|--include-untracked|--keep-index|--staged)$/);
+   checkPaths(scope,cwd,after,'git-path');
+   return checkWrite();
+  }
+  const selector=args.filter(value=>value!=='--stat');
+  if(!['show','apply','pop'].includes(subcommand)||subcommand!=='show'&&args.includes('--stat')
+   ||selector.length>1||selector.length===1&&!/^stash@\{\d+\}$/.test(selector[0]!))
+   return unexpected('a supported Git stash operation');
+  // The stash stack is shared by linked worktrees. Check the selected stash belongs to this branch.
+  const stash=git(['log','-1','--format=%s',selector[0]??'refs/stash','--']);
+  const branch=ownBranch??symbol(),subject=stash.stdout.trim();
+  if(stash.status!==0||!branch||!['On '+branch+':','WIP on '+branch+':'].some(prefix=>subject.startsWith(prefix)))
+   return unexpected('a stash created on the assigned Git branch');
+  return subcommand==='show'?'read':checkWrite();
+ }
+}
+
+function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,binding?:GitReadBinding):'read'|'write'{
  if(gitRedirects.some(name=>process.env[name]))return unexpected('Git without repository, index or object store overrides');
  if(tokens[0]?.value==='-C'){
   const location=tokens[1];
@@ -186,35 +342,53 @@ function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],canWrite:boolean,b
  const separator=values.indexOf('--');
  const flags=separator===-1?values:values.slice(0,separator);
  const paths=separator===-1?[]:tokens.slice(separator+1);
- const revision=(value:string)=>revisionArgument(value,binding);
+ const revision=(value:string)=>revisionArgument(value,binding,change);
  if(scope.target(cwd,'.','workdir')!==scope.workspace)
   throw new ReadScopeError(cwd,'must be the assigned worktree for Git commands');
- if(canWrite&&operation==='add'){
-  const files=separator===-1?tokens:paths;
-  if(!files.length||separator>0)return unexpected('literal Git add targets');
-  checkPaths(scope,cwd,files,'git-path');
-  return 'write';
+ let lookup:ReturnType<typeof gitProbe>|undefined;
+ const git:ReturnType<typeof gitProbe>=(args,input)=>(lookup??=gitProbe(cwd))(args,input);
+ if(change){
+  if(!lstatSync(resolve(cwd,'.git'),{throwIfNoEntry:false}))return unexpected('Git at the assigned worktree root');
+  if(tokens.some(token=>token.comma||!token.value||token.value.includes('"')))
+   return unexpected('unambiguous native Git arguments');
+  const result=gitChange(scope,cwd,operation,tokens,git,binding,noReplace);
+  if(result)return result;
  }
- if(canWrite&&operation==='commit'&&values.length===2&&values[0]==='-m'&&tokens[1]!.quoted)return 'write';
- if(operation==='rev-parse'&&separator===-1&&flags.length&&flags.every(value=>['--short','--abbrev-ref','--show-toplevel'].includes(value)||revision(value))){
+ const history=(terms:string[])=>checkGitHistory(scope,cwd,terms,binding??(change&&terms.length?
+  {branch:git(['symbolic-ref','--quiet','HEAD']).stdout.trim().replace(/^refs\/heads\//,'')}:undefined),noReplace,git);
+ if(operation==='rev-parse'&&separator===-1&&flags.length&&flags.every(value=>['--short','--abbrev-ref','--show-toplevel'].includes(value)
+  ||change&&/^--(?:verify|is-inside-work-tree|short=\d+)$/.test(value)||revision(value))){
   const terms=flags.filter(revision);
-  if(terms.length)checkGitHistory(scope,cwd,terms,binding,noReplace);
+  if(terms.length)history(terms);
   return 'read';
  }
- if(operation==='status'&&flags.every(value=>/^(?:-s|-b|-sb|--short|--porcelain|--branch)$/.test(value))){
+ if(operation==='status'&&flags.every(value=>/^(?:-s|-b|-sb|--short|--porcelain|--branch)$/.test(value)
+  ||change&&/^--(?:porcelain=v[12]|untracked-files(?:=(?:no|normal|all))?)$/.test(value))){
   checkPaths(scope,cwd,paths,'git-path');return 'read';
  }
  if(operation==='ls-files'&&flags.every(value=>['-z','--cached','--stage','--others','--exclude-standard'].includes(value))){
   checkPaths(scope,cwd,paths,'git-path');return 'read';
  }
+ if(change&&operation==='branch'&&separator===-1&&flags.every(value=>/^(?:-[alrv]+|--list|--show-current|--no-color)$/.test(value)))
+  return 'read';
  const blame=operation==='blame'&&separator!==-1&&paths.length===1&&flags.every(value=>/^-L\d+,\d+$/.test(value)||revision(value));
+ const objectPaths=change&&operation==='show'?flags.filter(value=>revision(value.split(':',1)[0]!)&&value.includes(':')):[];
+ // Git also accepts an existing path without -- when the name cannot resolve to a revision.
+ const barePaths=change&&operation==='diff'&&separator===-1?tokens.filter(token=>!token.value.startsWith('-')&&
+  lstatSync(scope.target(cwd,token.value,'git-path'),{throwIfNoEntry:false})&&
+  git(['rev-parse','--verify','--end-of-options',token.value]).status!==0):[];
+ const bareNames=barePaths.map(token=>token.value);
  const display=(operation==='diff'||operation==='show'||operation==='log')&&
-  (operation==='log'||flags.includes('--no-ext-diff')&&flags.includes('--no-textconv'))&&
-  flags.every(value=>gitDisplay.has(value)||revision(value)||/^(?:-\d+|--max-count=\d+|--(?:format|pretty)=[^\s]+)$/.test(value));
+  (change||operation==='log'||flags.includes('--no-ext-diff')&&flags.includes('--no-textconv'))&&
+  flags.every(value=>gitDisplay.has(value)||revision(value)||objectPaths.includes(value)||bareNames.includes(value)||
+   /^(?:-\d+|--max-count=\d+|--(?:format|pretty)=[^\s]+)$/.test(value)||
+   change&&(changeDisplay.has(value)||operation==='diff'&&['--cached','--staged'].includes(value)));
  if(blame||display){
-  checkPaths(scope,cwd,paths,'git-path');
-  const terms=flags.filter(revision);
-  checkGitHistory(scope,cwd,terms.length||operation==='diff'?terms:['HEAD'],binding,noReplace);
+  checkPaths(scope,cwd,[...paths,...barePaths],'git-path');
+  checkPaths(scope,cwd,objectPaths.map(value=>({value:value.slice(value.indexOf(':')+1),quoted:true})),'git-path');
+  const terms=[...flags.filter(value=>!bareNames.includes(value)&&revision(value)),...objectPaths.map(value=>value.split(':',1)[0]!)];
+  history(terms.length||operation==='diff'&&!flags.some(value=>['--cached','--staged'].includes(value))?terms:['HEAD']);
+  if(display&&(operation!=='log'||flags.some(value=>diffDisplay.has(value))))checkGitDiffPrograms(git,flags);
   return 'read';
  }
  return unexpected('a supported Git operation and literal path arguments');
@@ -284,28 +458,70 @@ function fileReader(scope:ReadScope,cwd:string,name:string,tokens:Token[],piped:
  checkPaths(scope,cwd,paths,recursive?'tree':'literal',false,ignoreGitMetadata);
 }
 
-export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershell:boolean,canWrite:boolean,git?:GitReadBinding):'read'|'write'{
- const segments=tokenize(script);
- let write=false;
- for(const {tokens,piped} of segments){
-  const command=tokens.shift()!,name=command.value;
+function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,powershell:boolean,canWrite:boolean,git?:GitReadBinding){
+  const command=tokens[0]!,args=tokens.slice(1),name=command.value;
   const cmdlet=/^(?:get-content|get-childitem|get-item|test-path|select-string)$/i.test(name);
-  if(command.quoted||!powershell&&!cmdlet&&tokens.some(token=>!token.quoted&&token.value.includes('\\')))
+  if(command.quoted||!powershell&&!cmdlet&&args.some(token=>!token.quoted&&token.value.includes('\\')))
    return unexpected('an allow-listed command and unambiguous quoting for Windows paths');
-  if(Object.hasOwn(readers,name)){fileReader(scope,cwd,name,tokens,piped);continue;}
+  if(Object.hasOwn(readers,name))return fileReader(scope,cwd,name,args,piped);
   if(piped)return unexpected('a known pipeline reader');
-  if(cmdlet){powershellRead(scope,cwd,name.toLowerCase(),tokens);continue;}
-  if(name==='git'){
-   if(gitCommand(scope,cwd,tokens,canWrite&&segments.length===1,git)==='write')write=true;
-   continue;
+  if(cmdlet)return powershellRead(scope,cwd,name.toLowerCase(),args);
+  if(name==='git'||canWrite&&/^git(?:\.exe)?$/i.test(name))return gitCommand(scope,cwd,args,canWrite,git);
+  if(name==='cd'&&args.length===1){
+   if(scope.target(cwd,args[0]!.value,'workdir')!==scope.target(cwd,'.','workdir')||resolve(cwd,args[0]!.value)!==cwd)
+    throw new ReadScopeError(args[0]!.value,'would change the shell working directory. Supply a path to the read command');
+   return;
   }
-  if(name==='cd'&&tokens.length===1){
-   if(scope.target(cwd,tokens[0]!.value,'workdir')!==scope.target(cwd,'.','workdir')||resolve(cwd,tokens[0]!.value)!==cwd)
-    throw new ReadScopeError(tokens[0]!.value,'would change the shell working directory. Supply a path to the read command');
-   continue;
-  }
-  if(name==='pwd'&&!tokens.length||name==='echo'&&tokens.every(token=>!token.comma&&(token.quoted||!/[~*?[\]]/.test(token.value))))continue;
+  if(name==='pwd'&&!args.length||name==='echo'&&args.every(token=>!token.comma&&(token.quoted||!/[~*?[\]]/.test(token.value))))return;
   return unexpected('an allow-listed read command. '+JSON.stringify(name)+' has no proven file targets');
+}
+
+export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershell:boolean,canWrite:boolean,git?:GitReadBinding,
+ observe?:{isWrite:(command:string)=>boolean;onDenial:(error:ReadScopeError)=>void}):'read'|'write'{
+ const segments=tokenize(script,canWrite);
+ let write=false;
+ for(const [index,segment] of segments.entries()){
+  try{
+   if(checkShellSegment(scope,cwd,segment,powershell,canWrite,git)!=='write')continue;
+  }catch(error){
+   const command=script.slice(segment.start,segment.end);
+   const changesDirectory=/^(?:cd|chdir|set-location|pushd|push-location|popd|pop-location)\b/i.test(command.trim());
+   if(!observe||!(error instanceof ReadScopeError)||hasShellWrite(command,observe.isWrite)||
+    changesDirectory&&hasShellWrite(script,observe.isWrite))throw error;
+   observe.onDenial(error);
+   continue;
+  }
+  if(observe&&segments[index+1]?.piped)return unexpected('Git writes outside shell pipelines');
+  write=true;
  }
+ if(!observe&&write&&segments.some(segment=>segment.piped))return unexpected('Git writes outside shell pipelines');
  return write?'write':'read';
+}
+
+/** Keep recognized writes subject to write policy when read parsing cannot finish. */
+export function hasShellWrite(script:string,isWrite:(command:string)=>boolean):boolean{
+ const streams=script.replace(/'[^']*'|"[^"]*"|(?:[1-6]|\*)?>&[1-6](?=\s|$|[;|])/g,token=>token.startsWith("'")||token.startsWith('"')?token:'');
+ const commands=streams.match(/(?:'[^']*'|"[^"]*"|[^'";|&\r\n])+/g)??[];
+ return commands.some(command=>{
+  const unquoted=command.replace(/'[^']*'|"[^"]*"/g,'');
+  if(/>/.test(unquoted)||/\[\s*(?:System\.)?IO\.[\w.]+\s*\]\s*::\s*(?:Write|Append|Create|Delete|Move|Copy|Replace|Set)/i.test(unquoted))return true;
+  const [program,...args]=[...command.matchAll(shellToken)].map(([word])=>word.replace(/^(['"])(.*)\1$/,'$2'));
+  if(!program)return false;
+  const name=basename(program).toLowerCase().replace(/\.(?:exe|cmd|bat)$/,'');
+  if(name!=='git')return isWrite(command)||isWrite(name);
+  // Keep the write policy even when Git is invoked with a repository or config override.
+  let index=0;
+  while(args[index]?.startsWith('-'))index+=/^(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(args[index]!)?2:1;
+  const normalized=args.slice(index),[operation,subcommand]=normalized;
+  if(operation==='stash')return !['list','show'].includes(subcommand??'');
+  if(operation==='hook')return subcommand!=='list';
+  if(operation==='worktree')return subcommand!=='list';
+  if(operation==='config'){
+   const operands=normalized.slice(1),action=operands.find(arg=>!arg.startsWith('-'));
+   return action!=='get'&&action!=='list'&&!operands.some(arg=>/^(?:-l|--list|--get(?:-\w+)*)$/.test(arg));
+  }
+  if(operation==='tag'&&(!subcommand||normalized.some(arg=>/^(?:-l|--list|--contains|--no-contains|--points-at|--merged|--no-merged)(?:=|$)/.test(arg))))
+   return false;
+  return isWrite('git '+normalized.map(arg=>JSON.stringify(arg)).join(' '));
+ });
 }

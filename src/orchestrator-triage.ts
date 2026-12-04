@@ -67,7 +67,7 @@ export interface RulingReview {verdict:'no-conflict'|'conflict'|'unsure'|'unavai
 /** A decision on a ticket, kept with its ledger across reruns; Override revokes it by id. */
 export interface DecisionRecord {id:string; kind:'rule'|'split'|'narrow'; title:string; text:string; by:'orchestrator'|'owner'; at:string;
   status:'active'|'revoked'; settles?:string; impact?:RulingImpact; scope?:RuleScope; review?:RulingReview; revokedAt?:string;
-  remainder?:{outcome:string;acceptance:string[];url?:string;local?:true;pending?:true}; commented?:true}
+  remainder?:{outcome:string;acceptance:string[];url?:string;local?:true}; commented?:true}
 
 /** At most this many Orchestrator decisions per ticket, across reruns; then the owner is asked. */
 export const MAX_ORCHESTRATOR_RULINGS = 2;

@@ -67,6 +67,43 @@ const operands: Record<string, string[]> = {
   update: ['v1.2.1'],
 };
 
+test('a non-wake Windows job permits owner commands when the native helper is unavailable', t => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'hf-cli-job-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const source = fileURLToPath(new URL('../', import.meta.url));
+  fs.cpSync(join(source, 'src'), join(root, 'src'), {recursive:true});
+  fs.copyFileSync(join(source, 'package.json'), join(root, 'package.json'));
+  fs.symlinkSync(join(source, 'node_modules'), join(root, 'node_modules'), 'junction');
+  const helper = new URL('../src/windows-job.ts', import.meta.url).href;
+  const inJob = `
+    import assert from 'node:assert/strict';
+    import {spawnSync} from 'node:child_process';
+    import {randomUUID} from 'node:crypto';
+    import {attachWorkerJob, inSuperagentWake, readProcessIdentity, workerJobMembership} from ${JSON.stringify(helper)};
+    const id = randomUUID(), identity = readProcessIdentity(process.pid);
+    attachWorkerJob(id, process.pid, identity);
+    assert.equal(workerJobMembership(id, process.pid, identity), 'owned');
+    assert.equal(inSuperagentWake(process.pid), false);
+    const run = markers => spawnSync(process.execPath,
+      ['--no-warnings', ${JSON.stringify(join(root, 'src', 'cli.ts'))}, 'version', '--json'],
+      {env:{...process.env, ...markers}, encoding:'utf8', windowsHide:true, timeout:30000});
+    const owner = run();
+    assert.ifError(owner.error);
+    assert.equal(owner.status, 0, owner.stderr);
+    assert.match(JSON.parse(owner.stdout).version, /^\\d+\\.\\d+\\.\\d+/);
+    assert.match(owner.stderr, /Windows job helper.*missing.*npm run build/i);
+    const wake = run({CRUCIBLE_SUPERAGENT_RUN:''});
+    assert.ifError(wake.error);
+    assert.equal(wake.status, 1);
+    assert.match(wake.stderr, /Use --as.*ask the owner/i);
+  `;
+  const child = childProcess.spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', inJob], {
+    cwd:root, env:{...process.env, LOCALAPPDATA:root}, encoding:'utf8', windowsHide:true, timeout:60_000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
 test('lease commands refuse by default with a one-line opt-in message', () => {
   const env = {...process.env};
   delete env.CRUCIBLE_MACHINE_LEASES;
@@ -86,6 +123,7 @@ test('dashboard --ensure --json rejects listeners without a matching process rec
   const state = join(root, 'state');
   let pid = process.pid;
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const before = fs.readdirSync(root);
   const server = createServer((request, response) => {
     assert.equal(request.url, '/api/health');
     response.end(JSON.stringify({root: factoryRoot, state, pid, instance: 'fixture'}));
@@ -106,10 +144,11 @@ test('dashboard --ensure --json rejects listeners without a matching process rec
     return JSON.parse(stdout);
   };
   assert.equal((await check()).status, 'waiting', 'an unrecorded listener is untrusted');
-  assert.deepEqual(fs.readdirSync(root), []);
+  assert.deepEqual(fs.readdirSync(root), before);
+  fs.mkdirSync(state);
   const credentials = dashboardCredentials(state, root);
   ownerKey(credentials);
-  recordDashboard(credentials, port, 'fixture-code', 'fixture');
+  recordDashboard(credentials, port, 'fixture-code', 'fixture', state);
   assert.deepEqual(await check(), {status: 'running', state, url: `http://127.0.0.1:${port}/`});
   const file = dashboardRecordFile(credentials), record = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({...record, processIdentity: '0'}));

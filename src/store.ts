@@ -25,6 +25,7 @@ import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './native-goa
 import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts';
 import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import {activeRelease} from './release.ts';
+import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 
 export interface Brief {
   effect?:'change'|'result';
@@ -132,6 +133,8 @@ export interface Intake {
   release?: string;
   continuationOf?: string;
   continuationMessageIndex?: number;
+  retryFrom?: import('./dependent-tickets.ts').RetryFrom;
+  continuedDependantsOf?: string;
   automaticRecovery?: { intake:string; sourceFingerprint:string; workflowId:string; runId:string; outcome:string; revision:string; blocked?:string };
   temporalAdmission?: TemporalAdmission;
   temporalGoalManifest?: {revision:number;path:string;sha256:string;routeAttempt:string};
@@ -309,10 +312,11 @@ export class FactoryStore {
   readonly filename: string;
   private readonly state: string;
 
-  constructor(filename: string, {readOnly=false} = {}) {
+  constructor(filename: string, {readOnly=false,copiedState=false} = {}) {
     this.filename = filename;
     this.state = dirname(filename);
-    this.database = new DatabaseSync(filename,{readOnly});
+    readOnly ||= copiedState;
+    this.database = readOnly?openReadOnlyDatabase(filename,copiedState):new DatabaseSync(filename);
     this.repositories = new RepositoryOwnership(filename);
     if(readOnly)return;
     this.database.exec(`
@@ -480,7 +484,9 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend']; project?: Project; projectConfigFile?: string }): Intake {
+  createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
+    project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom'];
+    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> }): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
     if(explicit){
@@ -492,9 +498,10 @@ export class FactoryStore {
     const projectConfigFile=temporal?.projectConfigFile??explicit?.configFile;
     const intake: Intake = { id: randomUUID(), project, revision: 0, messages: [{ role: 'user', content: message }],
       notes: '', pending: !temporal?.brief, ready: !!temporal?.brief,
+      ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
-      ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}) } : {}) };
+      ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
     return this.insertIntake(intake);
   }
 
@@ -503,6 +510,27 @@ export class FactoryStore {
     const record=release?{...intake,release}:intake;
     this.database.prepare('INSERT INTO intakes VALUES (?, ?)').run(record.id,JSON.stringify(record));
     return record;
+  }
+
+  /** Recheck the offer while claiming its tickets and inserting the delegated plan in the same transaction. */
+  claimDependentIntake(rerun:Intake,prepare:()=>import('./dependent-tickets.ts').DependentDraft|undefined):Intake|undefined{
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const draft=prepare();
+      if(!draft){this.database.exec('COMMIT');return;}
+      const {source,project,brief,plan,notes,sources,tickets}=draft;
+      validatePlan(plan,brief.acceptance);
+      const intake=this.createIntake(rerun.project,`Continue dependent tickets after ${rerun.id} delivered.`,{
+        project,brief,backend:rerun.temporalBackend,projectConfigFile:rerun.projectConfigFile,
+        continuation:{continuedDependantsOf:source,plan,notes,sources},
+      });
+      for(const binding of tickets){
+        const {settlement:_settlement,answerableNotice:_notice,...ticket}=binding;
+        this.claimTicket({...ticket,intake:intake.id});
+      }
+      this.database.exec('COMMIT');
+      return intake;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
   continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagentDecision?:string):Intake {

@@ -92,7 +92,7 @@ function roleTurn(team,owner,role,prompt,request,bounded){
     modelObservation:1,timeoutMs:invocationTimeouts(team.project).verifier||30*60_000}};
 }
 
-// A remainder claim without its decision text is not a decision.
+// Only decisions with recorded text count toward the Orchestrator's limit.
 const orchestratorDecisions=ledger=>(ledger.decisions??[]).filter(record=>record.by==='orchestrator'&&record.text).length;
 
 /** The triage turn with the Orchestrator's configured backend, and the context it decides on (ledger and decision count from the ticket). */
@@ -267,31 +267,27 @@ export async function recordTicketDecision(location,record){
   return readTicketDecisions(location);
 }
 
-/**
- * Binds a split's remainder to a ticket at most once, keyed by the decision id: claimed before the tracker is called, so a
- * lost acknowledgement never files it twice. `unconfirmed` means a claim exists without a confirmed ticket.
- */
+/** Keeps the decision's lookup start time across attempts and retains a confirmed binding. */
 export async function bindSplitRemainder(location,{decision,remainder}){
-  let claimed;
-  await updateFindingsLedger(location,ledger=>{
-    const known=(ledger.decisions??[]).find(item=>item.id===decision);
-    claimed=known?.remainder;
-    if(claimed)return {ledger,view:undefined};
-    return {ledger:upsertDecision(ledger,{id:decision,kind:'split',title:'',text:'',by:'orchestrator',at:new Date().toISOString(),status:'revoked',
-      remainder:{...remainder,pending:true}}),view:undefined};
+  const record=await updateFindingsLedger(location,ledger=>{
+    const known=ledger.decisions?.find(item=>item.id===decision);
+    if(known)return {ledger,view:known};
+    const started={id:decision,kind:'split',title:'',text:'',by:'orchestrator',at:new Date().toISOString(),status:'revoked'};
+    return {ledger:upsertDecision(ledger,started),view:started};
   });
-  if(claimed?.url)return {url:claimed.url};
-  if(claimed?.local)return {local:true};
-  if(claimed?.pending)return {unconfirmed:'An earlier attempt to file the remainder was not confirmed; it is not filed again'};
+  if(record.remainder?.url)return {url:record.remainder.url};
+  if(record.remainder?.local)return {local:true};
   const store=new FactoryStore(location.state);
   let filed;
-  try{filed=await createRemainderTicket(store,location.intake,location.key,decision,remainder);}finally{store.close();}
+  try{filed=await createRemainderTicket(store,location.intake,location.key,decision,remainder,record.at);}
+  finally{store.close();}
   if('failed' in filed)return {unconfirmed:filed.failed};
+  const bound='url' in filed?{url:filed.url}:{local:true};
   await updateFindingsLedger(location,ledger=>{
-    const known=(ledger.decisions??[]).find(item=>item.id===decision);
-    return {ledger:upsertDecision(ledger,{...known,remainder:{...remainder,...('url' in filed?{url:filed.url}:{local:true})}}),view:undefined};
+    const known=ledger.decisions?.find(item=>item.id===decision)??record;
+    return {ledger:upsertDecision(ledger,{...known,remainder:{...remainder,...bound}}),view:undefined};
   });
-  return 'url' in filed?{url:filed.url}:{local:true};
+  return bound;
 }
 
 /** Withdraws a decision: its rulings settle nothing, its class counts again. */

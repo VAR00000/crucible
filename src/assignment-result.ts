@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {Job} from './store.ts';
-import type { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from './temporal-evidence-signatures.ts';
+import type { CRUCIBLE_GUARD_DENIED, TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from './temporal-evidence-signatures.ts';
 
 export interface AssignmentResult {
   summary:string;findings:string[];evidence:string[];
@@ -20,7 +20,7 @@ export interface GoalOutcomeReceipt {
   evidenceDirectory?: string;
   blockedBy?: string[];
   unconfirmedVerifierStop?: true;
-  failureCode?: typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE;
+  failureCode?: typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof CRUCIBLE_GUARD_DENIED;
   waiting?:{reason:string;resumeCondition:string};
   /** Why a Blocked outcome stopped, in its own words: the first finding or failure, naming the contribution it concerns. */
   reason?:string;

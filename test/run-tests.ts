@@ -1,13 +1,13 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {closeSync,existsSync,linkSync,openSync,realpathSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
+import {attachWorkerJob,workerJobMembership} from '../src/windows-job.ts';
 import {processIdentity} from '../src/process-identity.ts';
+import {testScratchRegistries} from '../src/test-leftovers.ts';
 import {createSuiteScratch,finishSuiteScratch,reapStoppedSuites,reportBytes} from './suite-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
@@ -39,18 +39,23 @@ for(let n=0;n<args.length;n++){
 const atRoot=realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase();
 const full=!files.length&&!filtered&&atRoot;
 if(shard&&(!full||affected))throw Error('--shard requires a suite run from the repository root without file or test-name arguments');
-// Every run: borrowed dependencies make executable receipts resolve into another checkout.
-await checkLocalDependencies(root);
-// Whole and affected suites keep one contained test process per file and share a bounded scheduler.
-if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
-process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
- if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard,suiteLease});
- return runFocused();
-});
+const registries=testScratchRegistries(),base=registries[0]!;
+const reap=async()=>{for(const registry of registries)await reapStoppedSuites(registry);};
+if(options[0]==='--reap'){
+ if(options.length!==1)throw Error('Use --reap without test arguments');
+ await reap();
+}else{
+ // Borrowed dependencies make executable receipts resolve into another checkout.
+ await checkLocalDependencies(root);
+ if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
+ process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
+  await reap();
+  if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard,suiteLease});
+  return runFocused();
+ });
+}
 
 async function runFocused():Promise<number>{
-const base=join(tmpdir(),'herdr-factory-tests');
-await reapStoppedSuites(base);
 const run=createSuiteScratch(base),gate=join(run.root,'start');
 // Factory commands under test never start a dashboard for their scratch state.
 const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,
@@ -73,19 +78,21 @@ if(temporalFiles.length&&!temporalFiles.some(file=>ownCheckHelper.test(file))){
 }
 const log=openSync(join(run.root,'output.log'),'wx');let bytes=0,code=1;
 const child=spawn(process.execPath,[fileURLToPath(new URL('./suite-worker.ts',import.meta.url)),gate,
- ...args,...(files.length?[]:['test/*.test.ts'])],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
+ ...args,...(files.length?[]:['test/*.test.ts'])],{env,windowsHide:true,stdio:['ignore','pipe','pipe','ipc']});
 const exited=once(child,'close');
 const record=(stream:NodeJS.WriteStream)=>(data:Buffer)=>{
  stream.write(data);
  const size=Math.min(data.length,reportBytes-bytes);
  if(size>0){writeSync(log,data,0,size);bytes+=size;}
 };
-child.stdout.on('data',record(process.stdout));child.stderr.on('data',record(process.stderr));
-let identity:string|undefined;
-const stop=()=>{if(identity&&inspectWorkerJob(run.id)>0)inspectWorkerJob(run.id,true);};
+child.stdout!.on('data',record(process.stdout));child.stderr!.on('data',record(process.stderr));
+const stop=()=>{
+ if(child.connected)child.send('cancel',error=>{if(error)console.warn('Could not signal the test worker. '+error.message);});
+};
 process.once('SIGINT',stop);process.once('SIGTERM',stop);
 try{
- if(!child.pid||(identity=processIdentity(child.pid))===undefined)throw Error('Test worker identity unavailable');
+ const identity=child.pid&&processIdentity(child.pid);
+ if(!child.pid||!identity)throw Error('Test worker identity unavailable');
  attachWorkerJob(run.id,child.pid,identity);
  const owner=`${run.id}|${child.pid}|${identity}`,gateHandshake=process.env.HERDR_FACTORY_TEST_GATE_HANDSHAKE,staging=join(run.root,`${randomUUID()}.gate`);
  const gateOwnerIdentity=processIdentity(child.pid),gateOwnerMembership=workerJobMembership(run.id,child.pid,identity);
@@ -110,7 +117,6 @@ try{
  code=(await exited)[0]??1;
 }catch(error){
  stop();
- if(child.pid&&identity&&processIdentity(child.pid)===identity)stopOwnedProcess(child.pid,identity);
  await exited.catch(()=>{});
  console.error(error);
 }finally{

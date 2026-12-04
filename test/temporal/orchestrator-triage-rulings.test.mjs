@@ -97,8 +97,10 @@ for(const replacementFails of [false,true])test(`an owner submission waits for t
           await recordingStarted(1,'owner');
           const submitDuplicate=(command,updateId,answer)=>handle.startUpdate(command,{updateId,waitForStage:WorkflowUpdateStage.ACCEPTED,
             args:[{hold,...answer,expectedRevision:replacement.controlRevision}]});
-          const duplicates=[await submitDuplicate('answerHold','duplicate-owner-answer',{answer})];
-          if(!replacementFails)duplicates.push(await submitDuplicate('amendAssignment','duplicate-owner-amendment',{instruction:'Use a different ruling.'}));
+          const otherAnswer=ask.suggestions.find(item=>item.id!==answer).id;
+          const duplicates=[await submitDuplicate('answerHold','duplicate-owner-answer',{answer}),replacementFails
+            ?await submitDuplicate('answerHold','duplicate-owner-second-answer',{answer:otherAnswer})
+            :await submitDuplicate('amendAssignment','duplicate-owner-amendment',{instruction:'Use a different ruling.'})];
           const history=await handle.fetchHistory();
           for(const {updateId} of duplicates)assert.ok(!history.events.some(event=>event.workflowExecutionUpdateCompletedEventAttributes?.meta?.updateId===updateId),
             `${updateId} must wait for the recording result`);
@@ -106,6 +108,7 @@ for(const replacementFails of [false,true])test(`an owner submission waits for t
           if(replacementFails){
             const retry=await Promise.race([duplicates[0].result(),retried.promise.then(()=>assert.fail('The failed recording retried while the owner was waiting'))]);
             assert.equal(retry.controlRevision,replacement.controlRevision+1);
+            await assert.rejects(duplicates[1].result(),error=>/already answered/.test(error.cause?.message??error.message));
           }else for(const duplicate of duplicates){
             await assert.rejects(duplicate.result(),error=>/already answered/.test(error.cause?.message??error.message));
           }
@@ -117,6 +120,42 @@ for(const replacementFails of [false,true])test(`an owner submission waits for t
     assert.deepEqual(result.reports.decided.map(({status})=>status),['revoked','active']);
     assert.equal(writes,replacementFails?3:2);
   });
+
+test('a waiting owner retry uses the same split decision after the filing was unconfirmed',{timeout:60_000},async t=>{
+  const filing=Promise.withResolvers(),release=Promise.withResolvers();
+  const requests=[],url='https://github.com/acme/widgets/issues/41';
+  let answered=false;
+  const {result}=await triageScenario(t,{...fixtureCommands,autoApply:false,
+    decision:{decision:'split',title:'Keep capture separate',acceptance:[acceptance[0]],
+      remainder:{outcome:'Document availability',acceptance:[acceptance[1]]},separable:'The documentation can be delivered separately.'},
+    passWhen:'Settled by the owner: split',
+    bindRemainder:async(_location,request)=>{
+      requests.push(request);
+      if(requests.length>1)return {url};
+      filing.resolve();
+      await release.promise;
+      return {unconfirmed:'Tracker acknowledgement was lost'};
+    },
+    drive:async(handle,reports,_root,{ended})=>{
+      if(answered||!reports.needs?.ask)return false;
+      answered=true;
+      const {id:hold,ask}=reports.needs;
+      const answer=ask.suggestions.find(item=>item.decision?.kind==='split').id;
+      try{
+        const {controlRevision}=await handle.executeUpdate('answerHold',{args:[{hold,answer,expectedRevision:reports.controlRevision}]});
+        await Promise.race([filing.promise,ended.then(()=>assert.fail('The workflow ended before filing the remainder'))]);
+        const retry=await handle.startUpdate('answerHold',{waitForStage:WorkflowUpdateStage.ACCEPTED,args:[{hold,answer,expectedRevision:controlRevision}]});
+        release.resolve();
+        await retry.result();
+      }finally{release.resolve();}
+      return true;
+    },
+  });
+  assert.equal(result.verification.pass,true);
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].decision,requests[0].decision);
+  assert.equal(result.reports.decided[0].remainder.url,url);
+});
 
 test('orchestrator triage: a ruling the reviewer objects to goes to the owner with the objection shown',{timeout:300_000},async t=>{
   // The review-1 case: acceptance also requires Z timestamps; classifying them as undated passes the text validator.

@@ -33,8 +33,10 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
-    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent recheck','watch ack'].includes(command)
+    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent recheck','watch ack','notify escalate'].includes(command)
       ?operands[0]:fields.get('event');
+    if(command==='notify escalate')queue.superagents.refuse(name,command,
+      'The dashboard escalates unhandled events automatically. Ask the owner to send a manual escalation while it is down.',event);
     if(!grant)queue.superagents.refuse(name,command,'Missing permission \'owner\'. Ask the owner to run this command.',event);
     if(grant!=='identity')queue.superagents.require(name,grant!,command,event);
     const watcher=queue.list().find(item=>item.name===name)!;

@@ -122,6 +122,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
 });
 
+type MatrixKind = Exclude<NeedKind,'dependent-continuation'>;
 const kindFacts = {
   question:{},
   're-check':{needs:{kind:'recheck',reason:'The full check failed.'}},
@@ -130,12 +131,13 @@ const kindFacts = {
   're-planning':{needs:{kind:'replan',reason:'Re-plan this ticket.'}},
   'blocked-after-repairs':{receipt:{status:'Blocked'},repairs:[{round:1,cause:'Check',findings:['A check failed.']}]},
   blocked:{receipt:{status:'Blocked'}},
+  'crucible-fault':{receipt:{status:'Blocked',failureCode:'CRUCIBLE_GUARD_DENIED',reason:'The guard denied git commit.'}},
   'external-wait':{needs:null,events:[{stage:'NeedsOwner',directory:'a/developer',at:before(2)}]},
-} satisfies Record<NeedKind,Partial<OutcomeFacts>>;
-const needKinds = Object.keys(kindFacts) as NeedKind[];
+} satisfies Record<MatrixKind,Partial<OutcomeFacts>>;
+const needKinds = Object.keys(kindFacts) as MatrixKind[];
 const context = {at:before(0),state:'fixture',build:'test',temporalUi:'',health:{temporal:'up',worker:'up'},projects:[]} as const;
 
-function matrixSnapshot(kind:NeedKind,labelled:boolean,company:'alone'|'sibling'|'same ticket',answered:boolean,firstAnswered=answered) {
+function matrixSnapshot(kind:MatrixKind,labelled:boolean,company:'alone'|'sibling'|'same ticket',answered:boolean,firstAnswered=answered) {
   const outcome = (key:string,label?:string):OutcomeFacts => ({key,title:'Ticket '+key,dependencies:[],repairs:[],
     ...(label?{ticket:{label,title:'Tracker title '+key,url:'https://example.test/'+key}}:{}),
     events:[{stage:'Working',directory:key+'/developer',at:before(5)}]});
@@ -151,7 +153,7 @@ function matrixSnapshot(kind:NeedKind,labelled:boolean,company:'alone'|'sibling'
   return dashboardView([goalView(facts,now)],{...context,projects:[]});
 }
 
-test('Needs you contract covers all 192 combinations from goal facts',async t=>{
+test('Needs you contract covers combinations from goal facts',async t=>{
   for (const kind of needKinds) for (const labelled of [false,true]) {
     for (const company of ['alone','sibling','same ticket'] as const) {
       for (const removed of [false,true]) for (const answered of [false,true]) {
@@ -174,7 +176,9 @@ test('Needs you contract covers all 192 combinations from goal facts',async t=>{
             assert.equal(card.key,JSON.stringify(['g',need.outcome??'goal',need.id??need.kind]));
             assert.equal(card.label,label);
             assert.equal(card.notice,missing?'This ticket is no longer in the plan':undefined);
-            if (attention) assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
+            if (need.kind==='crucible-fault') assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
+              ['Crucible fault','Crucible fault','Crucible fault']);
+            else if (attention) assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
               need.answered?['Waiting','Waiting','Waiting']:['Needs you','Needs you','Waiting for you']);
             else {
               assert.doesNotMatch([card.rowStatus,card.chipStatus,card.stepStatus].join(' '),/Needs you|Waiting for you/);

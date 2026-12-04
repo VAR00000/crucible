@@ -7,32 +7,32 @@ import {promisify} from 'node:util';
 import {CODEBASE_MEMORY_SERVER,acquireCodebaseMemoryIndexLease,observeCodebaseMemoryProject,
  refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,withCodebaseMemoryProjectLock,type CodebaseMemoryExpectation} from './codebase-memory.ts';
 import {shellSegments,type HookProvider} from './mvp-hook.ts';
+import {isShellTool} from './mvp-read-shell.ts';
 import {codebaseMemoryHookUsagePath} from './codebase-memory-usage.ts';
 
 export const CODEBASE_MEMORY_SESSION_MATCHER='startup|resume|clear|compact';
 export const CODEBASE_MEMORY_SHELL_MATCHER='Bash|bash|PowerShell|powershell|pwsh|powershell_command|exec_command|shell_command';
 export const CODEBASE_MEMORY_REFRESH_MS=5500;
 const run=promisify(execFile);
-const shellTools=new Set(CODEBASE_MEMORY_SHELL_MATCHER.toLowerCase().split('|'));
 const nativeReads=new Set(['read','view','grep','glob']);
 const searchCommands=/^(?:"[^"]*[\\/])?(?:rg|grep|egrep|fgrep|ack|ugrep|select-string|sls)(?:\.exe)?"?(?:\s|$)/i;
 const readCommands=/^(?:cat|gc|type|get-content|head|tail|sed|less|more|ls|dir|get-childitem)(?:\.exe)?(?:\s|$)/i;
 const shellParts=(command:string)=>shellSegments(command.trim().replace(/^&\s+/,''))??[];
 
-function tool(input:Record<string,unknown>){
+export function nativeHookToolCall(input:Record<string,unknown>){
  const name=input.tool_name??input.toolName;
  let args=input.tool_input??input.toolArgs;
  if(typeof name!=='string')return;
  if(typeof args==='string'){try{args=JSON.parse(args);}catch{return;}}
  const value=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
  const script=value.command??value.cmd??value.script??value.code;
- return {name,args:value,command:shellTools.has(name.toLowerCase())&&typeof script==='string'?script:undefined};
+ return {name,args:value,command:isShellTool(name.toLowerCase())&&typeof script==='string'?script:undefined};
 }
 
 
 /** Count observed, admitted tool calls. One shell tool call counts once even when it reads several files. */
 export function recordCodebaseMemoryUsage(directory:string,input:Record<string,unknown>):void{
- const call=tool(input);if(!call)return;
+ const call=nativeHookToolCall(input);if(!call)return;
  const name=call.name.toLowerCase();
  const kind=name.startsWith(CODEBASE_MEMORY_SERVER+'-')||name.startsWith('mcp__'+CODEBASE_MEMORY_SERVER+'__')?'graphCalls':
   nativeReads.has(name)?'nativeReads':
@@ -41,7 +41,7 @@ export function recordCodebaseMemoryUsage(directory:string,input:Record<string,u
 }
 
 export function isCodebaseMemoryCommitTool(input:Record<string,unknown>):boolean{
- const command=tool(input)?.command;
+ const command=nativeHookToolCall(input)?.command;
  return !!command&&shellParts(command).some(part=>
   /^(?:"[^"]*[\\/])?git(?:\.exe)?"?\s+(?:-(?:C|c)\s+(?:"[^"]+"|'[^']+'|\S+)\s+)*commit(?:\s|$)/i.test(part));
 }
@@ -132,7 +132,7 @@ export async function upstreamCodebaseMemoryContext(memory:CodebaseMemoryExpecta
  if(startup){
   if(typeof input.source==='string')payload.source=input.source;
  }else{
-  const call=tool(input);if(!call)return;
+  const call=nativeHookToolCall(input);if(!call)return;
   if(provider==='claude'&&event==='PostToolUse'&&call.name==='Read'&&typeof call.args.file_path==='string'){
    const target=resolve(workspace,call.args.file_path);
    const inside=(root:string,path:string)=>path.toLowerCase().startsWith(root.toLowerCase()+sep);

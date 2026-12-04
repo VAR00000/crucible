@@ -1,3 +1,4 @@
+import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
@@ -15,7 +16,7 @@ import { connectFixture } from './service.mjs';
 
 test('the host worker announces actual polling and shuts down on request', async t => {
   const address = process.env.HERDR_TEMPORAL_ADDRESS;
-  assert.ok(address, 'Set HERDR_TEMPORAL_ADDRESS to an isolated Compose fixture');
+  if (!address) return t.skip('An isolated Compose fixture via HERDR_TEMPORAL_ADDRESS is required');
   const state = realpathSync(mkdtempSync(join(tmpdir(), 'hf-temporal-host-')));
   const factory = new FactoryStore(join(state, 'factory.sqlite'));
   t.after(() => {

@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {createECDH,randomBytes,randomUUID} from 'node:crypto';
+import {createECDH,createHash,randomBytes,randomUUID} from 'node:crypto';
 import {test,type TestContext} from 'node:test';
-import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
+import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
 import childProcess,{spawn} from 'node:child_process';
 import {createServer,request as httpRequest} from 'node:http';
 import {once} from 'node:events';
@@ -11,7 +11,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {dirname,join,relative} from 'node:path';
 import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WorkerSupervisor} from '../src/worker-supervision.ts';
@@ -145,6 +145,97 @@ test('the dashboard API redacts credentials pasted into goal and superagent repo
     assert.ok([native,superagent,bearer].every(token=>!output.includes(token)),'dashboard exposed a planted credential');
     assert.equal(JSON.parse(output).snapshot.needsYou[0].id,view.needsYou[0]!.id);
   }finally{child.kill();await exited;}
+});
+
+function previewState(t:TestContext){
+  const root=mkdtempSync(join(tmpdir(),'crucible-preview-')),state=join(root,'state # copy'),app=join(root,'local-app-data');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(state);mkdirSync(app);
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  async function serve(read:(port:number)=>Promise<void>){
+    const child=spawn(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/dashboard.ts',import.meta.url)),
+      '--state',state,'--port','0'],{env:{...process.env,LOCALAPPDATA:app,CRUCIBLE_CONFIG:join(root,'config.json'),
+      HF_DASHBOARD_PREVIEW:'1',HF_DASHBOARD_ROUTE_STATE:undefined,HF_DASHBOARD_ORIGINS:undefined,
+      HF_DASHBOARD_TAILSCALE_USERS:undefined,HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'},
+      windowsHide:true,stdio:['ignore','pipe','inherit']});
+    const exited=once(child,'close');
+    try{await read(await dashboardFixturePort(child));}
+    finally{
+      if(child.exitCode===null&&child.signalCode===null)child.kill();
+      await exited;
+    }
+  }
+  return {state,app,serve};
+}
+
+test('a read-only preview leaves every served state file byte-identical after refresh and shutdown',async t=>{
+  const {state,app,serve}=previewState(t);
+  const file=join(state,'factory.sqlite'),source=join(dirname(state),'source.sqlite');
+  writeFileSync(source,readFileSync(file));
+  {
+    using db=new DatabaseSync(source);
+    db.exec('PRAGMA wal_autocheckpoint=0');
+    db.prepare('INSERT INTO projects VALUES (?,?)').run('copied',JSON.stringify({id:'copied',repo:state,target:'main',checks:[]}));
+    writeFileSync(file,readFileSync(source));
+    writeFileSync(file+'-wal',readFileSync(source+'-wal'));
+  }
+  const retained=join(state,'dashboard','retained-reports.json');
+  mkdirSync(dirname(retained));
+  const saved='{\n  "reports": {},\n  "turns": {}\n}\n';
+  writeFileSync(retained,saved);
+  const files=()=>new Map(readdirSync(state,{recursive:true,withFileTypes:true}).map(entry=>{
+    const file=join(entry.parentPath,entry.name);
+    return [relative(state,file),entry.isFile()?readFileSync(file):null];
+  }));
+  const original=files();
+  await serve(async port=>{
+    const response=await fetch(`http://127.0.0.1:${port}/api/dashboard`,{signal:AbortSignal.timeout(10_000)});
+    assert.equal(response.status,200);
+    const {snapshot}=await response.json();
+    assert.match(snapshot.banners[0],/^Read-only preview/);
+    assert.equal(snapshot.projects[0].id,'copied','the preview reads committed rows from the copied WAL');
+    assert.deepEqual(readdirSync(app),[],'preview must leave local app data empty while running');
+  });
+  assert.equal(readFileSync(retained,'utf8'),saved);
+  const after=files();
+  assert.deepEqual([...after.keys()].sort(),[...original.keys()].sort());
+  for(const [file,bytes] of original)assert.deepEqual(after.get(file),bytes,file);
+  assert.deepEqual(readdirSync(app),[]);
+});
+
+test('a read-only preview shows registrations and events from a watcher queue without superagent tables',async t=>{
+  const {state,serve}=previewState(t),directory=join(state,'watcher'),file=join(directory,'queue.sqlite');
+  mkdirSync(directory);
+  const event={id:'legacy-banner',kind:'banner',time:'2026-01-02T00:00:00.000Z',project:null,goal:null,ticket:null,reason:'Fixture banner.'};
+  const registration={name:'legacy-reader',events:['banner'],wake:{method:'wait'}};
+  {
+    using db=new DatabaseSync(file);
+    db.exec(`
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE watch_registrations (name TEXT PRIMARY KEY, document TEXT, created TEXT, cursor INTEGER, progress_cursor INTEGER);
+      CREATE TABLE watch_events (seq INTEGER PRIMARY KEY, id TEXT, kind TEXT, project TEXT, goal TEXT, body TEXT, replay_only INTEGER DEFAULT 0);
+      CREATE TABLE watch_open_holds (key TEXT PRIMARY KEY, seq INTEGER);
+      CREATE TABLE watch_pending_holds (name TEXT, seq INTEGER);
+      CREATE TABLE watch_acknowledged (name TEXT, seq INTEGER);
+    `);
+    db.prepare('INSERT INTO watch_meta VALUES (?,?)').run('detector',String(Date.parse(event.time)));
+    db.prepare('INSERT INTO watch_registrations VALUES (?,?,?,0,0)').run(registration.name,JSON.stringify(registration),'2026-01-01T00:00:00.000Z');
+    db.prepare('INSERT INTO watch_events (seq,id,kind,body) VALUES (1,?,?,?)').run(event.id,event.kind,JSON.stringify(event));
+  }
+  const original=readFileSync(file);
+  await serve(async port=>{
+    const response=await fetch(`http://127.0.0.1:${port}/api/dashboard`,{signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status,200);
+    const {snapshot}=await response.json();
+    assert.ok(snapshot.superagent,'preview should include the legacy watcher snapshot');
+    assert.equal(snapshot.superagent.detectorHeartbeat,event.time);
+    assert.deepEqual(snapshot.superagent.registrations.map((item:{name:string;lastEvent:string})=>[item.name,item.lastEvent]),
+      [[registration.name,event.id]]);
+    assert.deepEqual(snapshot.superagent.events,[{event,status:'pending',registrations:[registration.name]}]);
+  });
+  assert.deepEqual(readFileSync(file),original);
+  assert.deepEqual(readdirSync(directory),['queue.sqlite']);
 });
 
 test('superagent dashboard controls share watcher state with the CLI',async t=>{
@@ -624,7 +715,7 @@ test('the dashboard shows the active release and retains the release each goal s
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-release-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const release={id:'2026.12.01',commit:'3fcb2e4'+'0'.repeat(33),activatedAt:'2026-12-01T19:40:00.000Z',previous:null,changes:['Fix delivery']};
-  const next={...release,id:'2026.12.01.2',version:'3.4.0-canary.20261202',channel:'canary',previous:release.id};
+  const next={...release,id:'2026.12.01.2',version:'3.4.0-canary.20261202.2',channel:'canary',previous:release.id};
   const file=join(state,'releases.json');
   writeFileSync(file,JSON.stringify([release]));
   const store=new FactoryStore(join(state,'factory.sqlite'));
@@ -642,9 +733,10 @@ test('the dashboard shows the active release and retains the release each goal s
     const view=await data.refresh();
     assert.deepEqual(view.release,next);
     assert.equal(view.running[0]?.release,release.id);
-    assert.equal(view.versionLabel,'Crucible 3.4.0-canary.20261202 (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)');
+    assert.equal(view.versionLabel,'Crucible 3.4.0-canary.20261202.2 (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)');
     assert.match(releaseFooter(view.release,view.versionLabel),/canary channel/);
-    assert.match(releaseFooter(view.release,view.versionLabel,'3.4.0-canary.20261203'),/Update available.*3\.4\.0-canary\.20261203/);
+    assert.match(releaseFooter(view.release,view.versionLabel,'3.4.0-canary.20261202.10'),
+      /Crucible 3\.4\.0-canary\.20261202\.2 .*Update available 3\.4\.0-canary\.20261202\.10$/);
   }finally{store.close();}
 });
 
@@ -1080,6 +1172,27 @@ test('an expired owner hold shows the terminal blocker and the next attempt',()=
   assert.equal(view.next,resumeCondition);
 });
 
+test('a Crucible guard fault shows the denied command instead of an owner decision',()=>{
+  const command='git commit -q -m "Commit the fixture"';
+  const reason=`Crucible fault. The worker guard denied ${command}. Read scope requires a supported Git operation and literal path arguments`;
+  const view=goalView(goal({status:'COMPLETED',closedAt:at(60),outcomes:[outcome({
+    events:[event('Working',90),event('Unavailable',61,'a/developer',{detail:reason})],
+    receipt:{status:'Blocked',reason,failureCode:'CRUCIBLE_GUARD_DENIED'},
+    stop:{status:'unavailable',findings:[reason]},
+  })]}),NOW);
+  assert.equal(view.step,'Crucible fault');
+  assert.equal(view.outcomes[0]?.step,'Crucible fault');
+  assert.ok(view.reason?.includes(command));
+  assert.equal(view.outcomes[0]?.needsOwner,undefined);
+  assert.doesNotMatch(view.next??'',/amend|cancel/i);
+  const need=needOf(view);
+  assert.equal(need?.kind,'crucible-fault');
+  const [card]=ownerCases({...view,needs:[need!]});
+  assert.equal(card?.chipStatus,'Crucible fault');
+  assert.ok(card?.content.summary.includes(command));
+  assert.ok(card?.controls.every(item=>!/amend|cancel/i.test(item.label)));
+});
+
 test('a provider usage limit is a wait with its resume time, not a failure and not a request for the owner',()=>{
   const resumeAt = new Date(NOW+70*60_000).toISOString();
   const view = goalView(goal({outcomes:[outcome({events:[event('Working',30),
@@ -1361,64 +1474,80 @@ test('a locked watcher drops its oldest dashboard observations and reports one o
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   new FactoryStore(join(state,'factory.sqlite')).close();
   const queue=new WatchQueue(state);
-  queue.register({name:'reader'});
-  const db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
-  const warning=join(state,'warning.txt');
-  writeFileSync(warning,'');
+  try {queue.register({name:'reader'});} finally {queue.close();}
+  using db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
   writeFileSync(join(state,'worker.log'),'');
   const preload=join(state,'poll.mjs');
   writeFileSync(preload,`import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
-    import {readFileSync} from 'node:fs';
+    let poll;
     DashboardData.prototype.observeTemporal=async function(){this.health={value:{runs:new Set()}};};
     const refresh=DashboardData.prototype.refresh;
     DashboardData.prototype.refresh=async function(...args){
       const view=await refresh.apply(this,args);
-      const warning=readFileSync(${JSON.stringify(warning)},'utf8');
-      if(warning)view.banners.push(warning);
+      if(poll?.time){
+        view.at=poll.time;
+        view.banners.push('Fixture dashboard warning '+poll.number);
+      }
       return view;
     };
     const schedule=globalThis.setInterval;
     globalThis.setInterval=(callback,interval,...args)=>{
-      if(interval===3000){process.on('message',()=>callback());return schedule(()=>{},60000);}
-      return schedule(callback,interval,...args);
+      if(interval!==3000)return schedule(callback,interval,...args);
+      process.on('message',async request=>{
+        poll=request;
+        await callback(...args);
+        process.send({number:request.number});
+      });
+      return schedule(()=>{},60000);
     };`);
   const entry=fileURLToPath(new URL('../src/dashboard.ts',import.meta.url));
   const child=spawn(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,entry,'--state',state,'--port','0'],
     {env:{...process.env,LOCALAPPDATA:state,HF_DASHBOARD_PREVIEW:'0'},windowsHide:true,stdio:['ignore','pipe','inherit','ipc']});
   const exited=once(child,'close');
+  const stopped=new AbortController();
+  void exited.then(([code,signal])=>stopped.abort(Error(`Dashboard fixture exited (${code??signal}).`)),error=>stopped.abort(error));
+  const deadline=()=>AbortSignal.any([stopped.signal,AbortSignal.timeout(10_000)]);
   try {
-    assert.ok(child.stdout);
-    const address=await Promise.race([
-      once(child.stdout,'data').then(([chunk])=>/http:\/\/127\.0\.0\.1:\d+/.exec(String(chunk))?.[0]),
-      exited.then(()=>undefined),
-    ]);
-    assert.ok(address);
-    const get=async()=>(await fetch(address+'/api/dashboard',{signal:AbortSignal.timeout(2000)})).json() as
-      Promise<{snapshot:{banners:string[]};servedAt:string}>;
-    let view=await get();
-    const watchLog=join(state,'watcher.log');
-    const countWarnings=()=>existsSync(watchLog) ? (readFileSync(watchLog,'utf8').match(/The dashboard raised a warning\./g)??[]).length : 0;
-    const baseline=countWarnings();
-    const poll=async()=>{
-      const previous=view.servedAt,deadline=Date.now()+2500;
-      child.send('poll');
-      do {await delay(5);view=await get();}while(view.servedAt===previous&&Date.now()<deadline);
-      assert.notEqual(view.servedAt,previous);
+    const port=await dashboardFixturePort(child);
+    const banners=async(phase:string)=>{
+      try {
+        const response=await fetch(`http://127.0.0.1:${port}/api/dashboard`,{signal:deadline()});
+        const {snapshot,problem}=await response.json() as {snapshot?:{banners:string[]};problem?:string};
+        assert.equal(response.status,200,problem??`Dashboard returned HTTP ${response.status}.`);
+        assert.ok(Array.isArray(snapshot?.banners),'Dashboard response omitted the snapshot banners.');
+        return snapshot.banners;
+      } catch(error) {throw Error(`Reading the dashboard ${phase} failed. ${String(error)}`,{cause:error});}
     };
+    const poll=async(number:number,time?:string)=>{
+      const signal=deadline();
+      try {
+        const reply=once(child,'message',{signal});
+        const sent=new Promise<void>((resolve,reject)=>child.send({number,time},error=>error?reject(error):resolve()));
+        const [[acknowledgement]]=await Promise.all([reply,sent]);
+        assert.deepEqual(acknowledgement,{number},'Dashboard acknowledged a different poll.');
+      } catch(error) {throw Error(`Dashboard watcher poll ${number} failed. ${String(signal.reason??error)}`,{cause:error});}
+    };
+    await poll(0);
+    // Distinct times identify each fixture warning in the durable queue, which masks the warning text.
+    const firstObservation=Date.now()-60_000;
+    const times=Array.from({length:48},(_,index)=>new Date(firstObservation+index).toISOString());
+    const overflowCount=(lines:string[])=>lines.filter(line=>/watcher.*oldest.*dropped/i.test(line)).length;
     db.exec('BEGIN IMMEDIATE');
-    for(let i=0;i<48;i++){
-      writeFileSync(warning,`Fixture dashboard warning ${i}`);
-      await poll();
-    }
-    const overflow=view.snapshot.banners.filter(line=>/watcher.*oldest.*dropped/i.test(line));
+    for(const [index,time] of times.entries())await poll(index+1,time);
+    const locked=await banners('with the watcher locked');
+    assert.ok(locked.includes(`Fixture dashboard warning ${times.length}`),'Dashboard did not publish the final locked observation.');
+    assert.equal(overflowCount(locked),1,'Dashboard must show one overflow banner while the watcher is locked.');
     db.exec('ROLLBACK');
-    for(let i=0;i<5;i++)await poll();
-    const warnings=countWarnings()-baseline;
-    // The watcher may record its overflow banner alongside the buffered fixture warnings.
-    assert.ok(warnings>1&&warnings<=33,`expected a bounded backlog, observed ${warnings} warnings`);
-    assert.equal(overflow.length,1);
-    assert.equal(view.snapshot.banners.filter(line=>/watcher.*oldest.*dropped/i.test(line)).length,0);
-  } finally {child.kill();await exited;db.close();queue.close();}
+    for(let i=1;i<=5;i++)await poll(times.length+i);
+    const retained=db.prepare(`SELECT json_extract(body,'$.time') AS time FROM watch_events
+      WHERE kind='banner' AND time BETWEEN ? AND ? GROUP BY time ORDER BY min(seq)`)
+      .all(times[0]!,times.at(-1)!).map(row=>row.time);
+    assert.deepEqual(retained,times.slice(-32),'Watcher must commit the newest 32 buffered observations in order.');
+    assert.equal(overflowCount(await banners('after the watcher drained')),0,'Dashboard must clear the overflow banner after draining.');
+  } finally {
+    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    await exited;
+  }
 });
 
 test('short titles keep the first sentence and cut long ones at a word',()=>{
@@ -1869,18 +1998,30 @@ test('a delivered outcome carries its check time per tier, budget warnings and f
   } finally {rmSync(state,{recursive:true,force:true});}
 });
 
-test('check timing starts at machine admission when the process receipt predates the command',t=>{
+test('the dashboard uses the process receipt for start times after machine leases are switched off',t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-dashboard-machine-admission-')),directory=join(root,'check-0');
+  const leases=process.env.CRUCIBLE_MACHINE_LEASES;
   t.after(()=>rmSync(root,{recursive:true,force:true}));
+  t.after(()=>{
+    if(leases===undefined)delete process.env.CRUCIBLE_MACHINE_LEASES;
+    else process.env.CRUCIBLE_MACHINE_LEASES=leases;
+  });
+  process.env.CRUCIBLE_MACHINE_LEASES='1';
   mkdirSync(directory);
   const id='check',admittedAt=at(2);
   writeFileSync(join(directory,'started.json'),JSON.stringify({id,startedAt:at(12),machineLeasePending:true}));
   writeFileSync(join(directory,'machine-admitted.json'),JSON.stringify({id,startedAt:admittedAt}));
   writeFileSync(join(directory,'result.json'),JSON.stringify({id,exitCode:0,completedAt:at(1)}));
   assert.equal(checkRuns(root)[0]?.runMs,60_000);
-  const [check]=timedEvents(root,[{stage:'Checking',directory,invocation:id,sequence:1,revision:0,
-    check:{phase:'candidate',tier:'fast',name:'test',position:1,total:1}}]);
-  assert.equal(check?.check?.startedAt,admittedAt);
+  const events=[{stage:'Checking',directory,invocation:id,sequence:1,revision:0,
+    check:{phase:'candidate',tier:'fast',name:'test',position:1,total:1}}] as const;
+  const [admitted]=timedEvents(root,[...events]);
+  assert.equal(admitted?.at,admittedAt);
+  assert.equal(admitted?.check?.startedAt,admittedAt);
+  delete process.env.CRUCIBLE_MACHINE_LEASES;
+  const [disabled]=timedEvents(root,[...events]);
+  assert.equal(disabled?.at,at(12));
+  assert.equal(disabled?.check?.startedAt,at(12));
 });
 
 test('a paused goal counts its time from the pause, not from the step it was in',()=>{
@@ -2073,6 +2214,15 @@ test('a Codex worker\'s tail follows its retained event journal, not the final m
     assert.deepEqual(ticket.codebaseMemoryUsageByRole,{developer:developerUsage,verifier:verifierUsage});
     assert.deepEqual(goal.codebaseMemoryUsage,ticket.codebaseMemoryUsage);
     assert.deepEqual(goal.codebaseMemoryUsageByRole,ticket.codebaseMemoryUsageByRole);
+    for (const [directory,id,count] of [[developer,'developer',2],[verifier,'verifier',1]] as const) {
+      const guard = join(directory,'mvp-guard');mkdirSync(guard);
+      const event = {type:'tool.read_denied',invocation:id,reason:'Read scope requires a known pipeline reader'};
+      writeFileSync(join(guard,'events.jsonl'),(JSON.stringify({...event,observed:true})+'\n').repeat(count)+JSON.stringify(event)+'\n');
+    }
+    const observed = goalView(await data.goalFacts(store,intake,'testbed'));
+    assert.equal(observed.outcomes[0]?.observedGuardDenials,3);
+    assert.equal(observed.needsYou,goal.needsYou);
+    assert.equal(observed.outcomes[0]?.state,ticket.state);
   } finally {store.close();rmSync(state,{recursive:true,force:true});}
 });
 
@@ -2605,29 +2755,268 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
     assert.equal(retried.ok,true);
     assert.equal(launches.length,1);
     const [command,file,message] = launches[0]!;
-    assert.deepEqual([command,file,launches[0]!.length],['intake',project,3]);
+    assert.deepEqual([command,file,...launches[0]!.slice(3)],['intake',project,'--retry-from',`${intake.id}/issue-1`]);
     assert.match(readFileSync(message!,'utf8'),/^Deliver the existing ticket https:\/\/github\.com\/o\/r\/issues\/1 again \(ticket ref https:\/\/github\.com\/o\/r\/issues\/1\)\.$/);
     assert.ok(store.intake(intake.id).dashboardDismissedAt);
     assert.equal(store.tickets(intake.id).length,11);
-    assert.equal(retried.message,'Sent to the Orchestrator to run https://github.com/o/r/issues/1 again. After it is delivered, use Start work to request the dependent tickets by their tracker links.');
+    assert.equal(retried.message,'Sent to the Orchestrator to run https://github.com/o/r/issues/1 again.');
   } finally {store.close();rmSync(state,{recursive:true,force:true});}
 });
 
-test('a ticket blocked before the upgrade tells the owner how to start its dependants after a rerun',()=>{
-  const first=ticket('31'),dependent=ticket('33');
-  const original=goalView(goal({status:'COMPLETED',closedAt:at(5),tickets:[first,dependent],outcomes:[
-    outcome({key:'source',ticket:first,receipt:{status:'Blocked',reason:'The check failed.'}}),
-    outcome({key:'dependent',ticket:dependent,dependencies:['source'],receipt:{status:'Blocked',blockedBy:['source']}}),
-  ]}),NOW);
-  assert.equal(original.outcomes[1]!.next,'After #31 is delivered, use Start work to ask the Orchestrator to deliver #33.');
-  assert.equal(needOf(original)?.suggestions.find(item=>item.action==='retry')?.why,
-    'Starts a new request for #31. After #31 is delivered, use Start work to request the dependent tickets by their tracker links.');
-  const retried=goalView(goal({id:'rerun',status:'COMPLETED',startedAt:at(4),closedAt:at(1),tickets:[first],
-    outcomes:[outcome({key:'source',ticket:first,receipt:{status:'Delivered'}})]}),NOW);
-  const view=dashboardView([original,retried],context);
-  const remaining=projectTickets(view,'p').tickets.find(entry=>entry.key==='#33');
-  assert.equal(remaining?.outcome.state,'held');
-  assert.equal(remaining?.outcome.next,'Use Start work to ask the Orchestrator to deliver #33.');
+async function dependentRerunFixture(t:TestContext,{retainedOnly=false}={}){
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-dependants-'));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const repo=join(state,'repo'),file=join(repo,'project.json'),git=new GitDelivery();
+  mkdirSync(repo);
+  await git.command(repo,'init','-b','main');
+  const commit=async (message:string)=>{
+    await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','--allow-empty','-m',message);
+    return git.command(repo,'rev-parse','HEAD');
+  };
+  const base=await commit('Initial');
+  const tree=await git.command(repo,'rev-parse','HEAD^{tree}');
+  const candidate=await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit-tree',tree,'-p','HEAD','-m','Rejected candidate');
+  const project={id:'reports',repo,target:'main',checks:[{name:'check',kind:'test' as const,executable:process.execPath,args:['--version']}],configFile:file};
+  writeFileSync(file,JSON.stringify(project));
+  store.registerProject(project);
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const brief={outcome:'Publish reports',acceptance:['Rows are counted.','The panel shows the count.','The export shows the count.','The report schema is present.'],dependencies:[]};
+  const plan=[
+    {key:'count',outcome:'Count rows',acceptance:['Rows are counted.'],covers:[0],dependencies:[]},
+    {key:'panel',outcome:`Show the count from ${candidate.slice(0,9)} on the panel`,acceptance:[`The panel reads the count from ${candidate}.`],covers:[1],dependencies:['count','schema']},
+    {key:'export',outcome:'Add the count to the export',acceptance:['The export matches the panel count.'],covers:[2],dependencies:['panel']},
+    {key:'schema',outcome:'Provide the report schema',acceptance:['The report schema is present.'],covers:[3],dependencies:[]},
+  ];
+  const data=new DashboardData(state,context.temporalUi,'fixture',()=>undefined);
+  data.observeTemporal=async()=>{};
+  const snapshot=(from=data)=>from.refresh(undefined,undefined,{readOnly:true});
+  const report=(runId:string)=>data.reports.get(runId)?.value;
+  const admission=(runId:string)=>({workflowId:'goal-'+runId,runId,workflowType:'goalWorkflow' as const,namespace:'default',taskQueue:'fixture',revision:0,fingerprint:'fixture'});
+  const original=store.createIntake(project.id,'Publish reports',{project,brief});
+  const root=join(state,'native',original.id,'artifacts','temporal-0');
+  mkdirSync(root,{recursive:true});
+  writeFileSync(join(root,'goal.json'),JSON.stringify({intake:{...original,plan},project,directory:root}));
+  const ended=new Date(Date.now()-60000).toISOString();
+  const startedAt=new Date(Date.now()-120000).toISOString();
+  store.updateIntake(original.id,original.revision,{...(retainedOnly?{}:{plan}),temporalAdmission:admission('original')});
+  const ref=(id:string)=>({tracker:'github' as const,id,url:`https://github.com/example/reports/issues/${id}`});
+  const refs=['31','32','33','34'].map(ref);
+  const titles=['Count rows','Show the count on the panel','Add the count to the export','Provide the report schema'];
+  plan.forEach((item,index)=>store.claimTicket({intake:original.id,outcome:item.key,title:titles[index]!,ticket:refs[index],
+    ...(item.key==='count'?{answerableNotice:'count-run/H2'}:{}),
+    settlement:item.key==='schema'?{outcome:'Delivered',closed:true,commit:base,at:ended}:{outcome:'Blocked',closed:false,at:ended},
+  }));
+  data.reports.set('original',{at:ended,value:{runId:'original',status:'COMPLETED',startedAt,closedAt:ended,receipts:[
+    {key:'count',status:'Blocked',workflowId:'goal-original/outcome/count',reason:'The check failed.'},
+    {key:'panel',status:'Blocked',blockedBy:['count']},
+    {key:'export',status:'Blocked',blockedBy:['panel']},
+    {key:'schema',status:'Delivered'},
+  ],progress:[{key:'count',workflowId:'goal-original/outcome/count',runId:'count-run',revision:0,controlRevision:0,paused:false,
+    events:[{stage:'Submitted',sequence:1,revision:0,invocation:'developer',directory:root,candidate}]}]}});
+  async function runAgain({legacy=false,source=original,key='count',runId='retry',fromCache=false}={}){
+    const launches:string[][]=[];
+    if(fromCache)data.retain();
+    assert.equal((await performAction(state,{kind:'retry',intake:source.id,outcome:key},
+      {report:fromCache?undefined:report,launch:async args=>{launches.push(args);}})).ok,true);
+    const [, ,messageFile,,origin,reportFlag,reportFile]=launches[0]!;
+    const retryMessage=readFileSync(messageFile!,'utf8');
+    const observed=reportFlag==='--retry-report'?JSON.parse(readFileSync(reportFile!,'utf8')):undefined;
+    const {retryOrigin}=await import('../src/intake-workflow.ts');
+    const retryFrom=legacy?undefined:retryOrigin(store,origin!,project,retryMessage,observed);
+    const binding=store.tickets(source.id).find(item=>item.outcome===key)!;
+    const rerun=store.createIntake(project.id,retryMessage,{project,retryFrom,backend:{commands:{copilot:{executable:process.execPath,args:[]}}},
+      brief:{outcome:binding.title,acceptance:['The requested ticket is delivered.'],dependencies:[]}});
+    const admitted=store.updateIntake(rerun.id,rerun.revision,{temporalAdmission:admission(runId)});
+    store.claimTicket({intake:rerun.id,outcome:'outcome',title:binding.title,ticket:binding.ticket});
+    const at=new Date(Date.now()-30000).toISOString();
+    data.reports.set(runId,{at,value:{runId,status:'RUNNING',startedAt:at,receipts:[]}});
+    return admitted;
+  }
+  async function deliver(rerun:Awaited<ReturnType<typeof runAgain>>,evidence:'settlement'|'progress'|'receipt'='settlement'){
+    const delivered=await commit('Deliver count');
+    const runId=rerun.temporalAdmission!.runId!,startedAt=report(runId)?.startedAt,closedAt=new Date().toISOString();
+    if(evidence==='settlement')
+      store.saveTicket({...store.tickets(rerun.id)[0]!,settlement:{outcome:'Delivered',closed:false,commit:delivered,at:closedAt}});
+    data.reports.set(runId,{at:closedAt,value:{runId,status:'COMPLETED',startedAt,closedAt,receipts:[{key:'outcome',status:'Delivered'}],
+      ...(evidence==='progress'?{progress:[{key:'outcome',workflowId:'retry/outcome',runId:'retry-child',revision:0,controlRevision:0,paused:false,
+        events:[{stage:'Delivered',sequence:1,revision:0,invocation:'developer',directory:root,candidate:delivered}]}]}:{})}});
+    return delivered;
+  }
+  function restart(...missing:string[]){
+    const restarted=new DashboardData(state,context.temporalUi,'fixture',()=>undefined);
+    restarted.observeTemporal=async()=>{};
+    for(const runId of missing)restarted.missing.set(runId,Date.now());
+    return restarted;
+  }
+  return {state,store,git,repo,project,commit,base,data,report,snapshot,admission,brief,plan,refs,ref,original,root,candidate,ended,
+    runAgain,deliver,restart};
+}
+
+for (const retainedOnly of [false,true]) test(`a delivered rerun offers one continuation for the retained dependants${retainedOnly?' from an older goal capture':''}`,async t=>{
+  const {state,store,git,data,report,snapshot,brief,plan,refs,original,runAgain,deliver,restart}=await dependentRerunFixture(t,{retainedOnly});
+  const rerun=await runAgain({fromCache:retainedOnly});
+  assert.ok(!(await snapshot()).needsYou.some(goal=>goal.id===rerun.id));
+  const launches:string[][]=[];
+  const worker={address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture'};
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
+  const {readGoalPlan,prepareGoalOutcome}=await import(new URL('../src/temporal/goal-preparation.ts',import.meta.url).href);
+  let execution:object|undefined,manifest:{path:string;sha256:string}|undefined;
+  const handle={describe:async()=>execution};
+  const client={options:{namespace:worker.namespace},connection:{options:{address:worker.address}},getHandle:()=>handle,
+    start:async(type:string,request:{workflowId:string;taskQueue:string;memo:unknown;args:[NonNullable<typeof manifest>]})=>{
+      [manifest]=request.args;
+      execution={type,workflowId:request.workflowId,taskQueue:request.taskQueue,memo:request.memo,runId:'continued'};
+      return handle;
+    }};
+  const act=(offer?:string)=>performAction(state,{kind:'continue-dependants',intake:rerun.id,offer},
+    {report,launch:async args=>{
+      launches.push(args);
+      assert.equal(args[0],'delegate');
+      await delegateTemporalIntake(store,state,args[1],Number(args[2]),async()=>worker,client);
+    }});
+  assert.equal((await act()).ok,false,'the owner cannot continue before delivery');
+  const delivered=await deliver(rerun);
+  data.retain();
+  const restarted=restart();
+  const ready=(await snapshot(restarted)).needsYou.find(goal=>goal.id===rerun.id);
+  assert.deepEqual(ready?.needs?.flatMap(need=>need.suggestions.map(item=>item.label)),['Continue 2 dependent tickets']);
+  assert.equal(launches.length,0);
+  assert.equal(store.intakes().length,2);
+  const offer=ready!.dependentContinuation!.id;
+  const results=await Promise.all([act(offer),act(offer)]);
+  assert.equal(results.filter(result=>result.ok).length,1,JSON.stringify(results));
+  const continued=store.intakes().at(-1)!;
+  assert.equal(store.intakes().length,3);
+  assert.deepEqual(launches,[['delegate',continued.id,'0']]);
+  assert.deepEqual(continued.plan,[{...plan[1],outcome:`Show the count from ${delivered} on the panel`,
+    acceptance:[`The panel reads the count from ${delivered}.`],covers:[0],dependencies:[]},{...plan[2],covers:[1]}]);
+  assert.deepEqual(continued.brief?.acceptance,brief.acceptance.slice(1,3));
+  assert.deepEqual(store.tickets(continued.id).map(binding=>binding.ticket),refs.slice(1,3));
+  assert.equal(continued.temporalAdmission?.runId,'continued');
+  const delegated=await readGoalPlan(manifest);
+  assert.deepEqual(delegated,[{key:'panel',dependencies:[],effect:'change'},{key:'export',dependencies:['panel'],effect:'change'}]);
+  const [developer,,review]=await prepareGoalOutcome(manifest,delegated[0],'panel');
+  assert.equal(await git.command(developer.cwd,'rev-parse','HEAD'),delivered);
+  assert.deepEqual(review.team.acceptance,[`The panel reads the count from ${delivered}.`]);
+  assert.ok(!(await snapshot(restarted)).needsYou.some(goal=>goal.id===rerun.id));
+  assert.deepEqual(store.intake(original.id).plan,retainedOnly?undefined:plan);
+});
+
+test('Run again records the chosen goal and hold even when a newer goal held the same ticket',async t=>{
+  const {store,data,project,brief,plan,refs,ref,original,ended,admission,runAgain,deliver,snapshot}=await dependentRerunFixture(t);
+  const newer=store.createIntake(project.id,'Publish a different report',{project,brief:{...brief,outcome:'Publish a different report'}});
+  store.updateIntake(newer.id,newer.revision,{plan,temporalAdmission:admission('newer')});
+  for(const [index,item] of plan.entries()) store.claimTicket({intake:newer.id,outcome:item.key,title:`Different ${item.key}`,
+    ticket:index===1?ref('41'):index===2?ref('42'):refs[index],settlement:store.tickets(original.id)[index]?.settlement});
+  data.reports.set('newer',{at:ended,value:{...data.reports.get('original')!.value!,runId:'newer'}});
+  const rerun=await runAgain();
+  await deliver(rerun);
+  assert.equal(store.intake(rerun.id).retryFrom?.intake,original.id);
+  assert.equal(store.intake(rerun.id).retryFrom?.outcome,'count');
+  assert.equal(store.intake(rerun.id).retryFrom?.hold,'count-run/H2');
+  const offer=(await snapshot()).needsYou.find(goal=>goal.id===rerun.id)?.dependentContinuation;
+  assert.deepEqual(offer?.source,{id:original.id,title:'Publish reports'});
+  assert.deepEqual(offer?.tickets,[{label:'#32',title:'Show the count on the panel'},{label:'#33',title:'Add the count to the export'}]);
+});
+
+test('a legacy rerun without a recorded origin offers no guessed continuation',async t=>{
+  const {runAgain,deliver,snapshot}=await dependentRerunFixture(t);
+  const rerun=await runAgain({legacy:true});
+  await deliver(rerun);
+  assert.ok(!(await snapshot()).needsYou.some(goal=>goal.id===rerun.id));
+});
+
+test('a stopped rerun carries its recorded original goal across another Run again',async t=>{
+  const {store,data,original,runAgain,deliver,snapshot}=await dependentRerunFixture(t);
+  const first=await runAgain(),at=new Date().toISOString();
+  data.reports.set('retry',{at,value:{runId:'retry',status:'COMPLETED',closedAt:at,receipts:[{key:'outcome',status:'Blocked'}]}});
+  store.saveTicket({...store.tickets(first.id)[0]!,answerableNotice:'retry-child/H1',settlement:{outcome:'Blocked',closed:false,at}});
+  data.reports.delete('original');
+  data.missing.set('original',Date.now());
+  const second=await runAgain({source:first,key:'outcome',runId:'second'});
+  await deliver(second);
+  assert.equal(second.retryFrom?.intake,first.id);
+  assert.equal(second.retryFrom?.hold,'retry-child/H1');
+  const offer=(await snapshot()).needsYou.find(goal=>goal.id===second.id)?.dependentContinuation;
+  assert.equal(offer?.source.id,original.id);
+  assert.equal(offer?.count,2);
+});
+
+for(const [kind,key,index] of [['split','count',0],['rule','panel',1],['rule','export',2]] as const) test(`a ${kind} on the original ${key} prevents dependent continuation`,async t=>{
+  const {state,store,data,refs,ended,runAgain,deliver,snapshot}=await dependentRerunFixture(t);
+  if(key==='export'){
+    // The ruling let this outcome start. Only the original plan still shows that it depended on count.
+    const report=data.reports.get('original')!.value!;
+    report.receipts[2]={key,status:'Blocked',workflowId:'goal-original/outcome/export'};
+  }
+  const name=createHash('sha256').update(refs[index]!.url).digest('hex').slice(0,32)+'.json';
+  mkdirSync(join(state,'ledgers'));
+  const ledger=join(state,'ledgers',name);
+  writeFileSync(ledger,JSON.stringify({version:1,entries:[],decisions:[{
+    id:'D1',kind,title:'Leave part for later',text:'The original acceptance is now narrower.',by:'orchestrator',at:ended,status:'active',
+  }]}));
+  const rerun=await runAgain();
+  rmSync(ledger);
+  await deliver(rerun);
+  const view=await snapshot(),finished=view.history.find(goal=>goal.id===rerun.id)!;
+  assert.ok(!view.needsYou.some(goal=>goal.id===rerun.id));
+  assert.equal(finished.state,'delivered');
+  assert.match(finished.reason??'',new RegExp(`${kind==='split'?'split':'ruling'}.*#${refs[index]!.id}`,'i'));
+  assert.match(finished.reason??'',/Use Start work/);
+  assert.ok(goalStatus(finished).currentText.includes(finished.reason!), 'the explanation is part of the delivered status');
+  assert.equal(store.intakes().length,2);
+});
+
+test('a Delivered receipt without delivery commit evidence cannot offer dependent continuation',async t=>{
+  const {runAgain,deliver,snapshot}=await dependentRerunFixture(t);
+  const rerun=await runAgain();
+  await deliver(rerun,'receipt');
+  const view=await snapshot();
+  assert.ok(!view.needsYou.some(goal=>goal.id===rerun.id));
+  assert.match(view.history.find(goal=>goal.id===rerun.id)?.reason??'',/delivery commit.*main.*Use Start work/i);
+});
+
+test('dependent continuation checks delivery ancestry before offering and again on confirmation',async t=>{
+  const {state,store,git,repo,base,commit,report,runAgain,deliver,snapshot}=await dependentRerunFixture(t);
+  const rerun=await runAgain(),delivered=await deliver(rerun,'progress');
+  const advanced=await commit('Other work after delivery');
+  const offer=(await snapshot()).needsYou.find(goal=>goal.id===rerun.id)?.dependentContinuation;
+  assert.ok(offer,'an ancestor is enough even after other work advanced the branch');
+  await git.command(repo,'update-ref','refs/heads/main',base,advanced);
+  const view=await snapshot();
+  assert.ok(!view.needsYou.some(goal=>goal.id===rerun.id));
+  const reason=view.history.find(goal=>goal.id===rerun.id)?.reason??'';
+  assert.ok(reason.includes(delivered));
+  assert.match(reason,/main.*Use Start work/);
+  const rejected=await performAction(state,{kind:'continue-dependants',intake:rerun.id,offer:offer.id},
+    {report,launch:async()=>assert.fail('stale preview cannot delegate')});
+  assert.equal(rejected.ok,false);
+  assert.match(rejected.message,/main.*Use Start work/);
+  assert.equal(store.intakes().length,2);
+});
+
+test('the rerun offers the captured dependants after reports and original artifacts expire',async t=>{
+  const {state,store,data,brief,plan,refs,original,root,base,runAgain,deliver,restart,snapshot}=await dependentRerunFixture(t,{retainedOnly:true});
+  const rerun=await runAgain(),delivered=await deliver(rerun);
+  rmSync(join(root,'goal.json'));
+  rmSync(data.retainedFile,{force:true});
+  store.saveTicket({...store.tickets(original.id).find(binding=>binding.outcome==='schema')!,settlement:undefined});
+  const restarted=restart('original','retry');
+  const ready=(await snapshot(restarted)).needsYou.find(goal=>goal.id===rerun.id);
+  assert.equal(ready?.result,'delivered');
+  assert.equal(ready?.dependentContinuation?.count,2);
+  const launches:string[][]=[];
+  assert.equal((await performAction(state,{kind:'continue-dependants',intake:rerun.id,offer:ready!.dependentContinuation!.id},
+    {launch:async args=>launches.push(args)})).ok,true);
+  const continued=store.intakes().at(-1)!;
+  assert.deepEqual(launches,[['delegate',continued.id,'0']]);
+  assert.deepEqual(store.tickets(continued.id).map(binding=>binding.ticket),refs.slice(1,3));
+  assert.deepEqual(continued.plan,[{...plan[1],outcome:`Show the count from ${delivered} on the panel`,
+    acceptance:[`The panel reads the count from ${delivered}.`],covers:[0],dependencies:[]},{...plan[2],covers:[1]}]);
+  assert.deepEqual(continued.brief?.acceptance,brief.acceptance.slice(1,3));
+  assert.ok(continued.notes.includes(base),'the original prerequisite evidence was captured with the rerun');
 });
 
 test('the dashboard log retains the current and previous files within the size limit',async()=>{

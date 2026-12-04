@@ -32,6 +32,8 @@ async function fixture(){
   development:[{candidate:base,invocation:'prior-owner',directory,summary:'Retained author result',evidence:['Detailed historical observation '.repeat(3000)],assumptions:[]}]});
  return {root,repo,directory,log,store,project,job};
 }
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const taskOf=(prompt:string)=>JSON.parse(prompt.split('\n\nAssignment:\n')[1]!.split('\n\nBefore returning')[0]!);
 test('recovery handoff is concise while current authority and complete evidence remain available',async t=>{
  const f=await fixture();try{

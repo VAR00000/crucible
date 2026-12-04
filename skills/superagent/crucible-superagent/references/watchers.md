@@ -66,7 +66,7 @@ Check the detector heartbeat and each listener's last heartbeat, event and wake 
 
 Have the owner sign in to the HTTPS dashboard and enable **Notifications** on each device. On iPhone or iPad, have them open Crucible from its Home Screen icon first. From the owner's terminal, run `crucible notify test --json` and check `notifications` in `crucible doctor --json`. Ask the owner to confirm the phone received it.
 
-The dashboard sends `escalation` events to devices that subscribe to them, with the same priority as owner holds. Use the Superagent page to find the original event. The owner can also run `crucible notify escalate <event-id> --json` for an unhandled event, even while the dashboard is down. Reuse the watcher event ID or a stable ID for the occurrence when retrying. Run `notify` in the project repository or pass the watched `--state`. `sent` counts accepted requests, `queued` counts pending wakes, and `dropped` counts expired wakes removed during dispatch.
+The dashboard sends `escalation` events to devices that subscribe to them, with the same priority as owner holds. Use the Superagent page to find the original event. For manual escalation, give the owner `crucible notify escalate <event-id> --json`. It works even while the dashboard is down. Reuse the watcher event ID or a stable ID for the occurrence when retrying. Run `notify` in the project repository or pass the watched `--state`. `sent` counts accepted requests, `queued` counts pending wakes, and `dropped` counts expired wakes removed during dispatch.
 
 ## Recover a listener
 
