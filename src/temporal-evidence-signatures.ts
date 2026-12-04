@@ -17,7 +17,7 @@ interface AttemptObservation extends FailureObservation {
   checks?:FailureObservation[];
   integrationChecks?:FailureObservation[];
   verification?:{status:string;failureCode?:string};
-  aggregate?:{pass:boolean;failureCode?:string};
+  aggregate?:{pass?:boolean;failureCode?:string};
 }
 
 export function temporalErrorSignatures(observation:AttemptObservation):string[]{

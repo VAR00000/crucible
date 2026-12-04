@@ -1,3 +1,4 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -26,7 +27,7 @@ import { startRoutedAssignment } from '../assignment-client.ts';
 import { connectWorker } from '../worker-startup.mjs';
 import { factoryTaskQueue } from '../worker-queue.mjs';
 import { restartRetainedTemporalDeployment } from '../../../deploy/temporal/compose-service.mjs';
-import {service,factoryWorkflows} from './service.mjs';
+import {connectFixture,service,factoryWorkflows} from './service.mjs';
 import { acquireDispatchSlot, releaseDispatchSlot } from '../activities.mjs';
 
 const execute = promisify(execFile);
@@ -59,7 +60,7 @@ function observeConnections(t, hooks) {
 async function fixtureService(root) {
   const address = process.env.HERDR_TEMPORAL_REPAIR_PROOF_ADDRESS;
   if (!address) return service(root);
-  const connection = Connection.lazy({ address, connectTimeout: 15_000 });
+  const connection = await connectFixture(address);
   return { address, connection, close: () => connection.close() };
 }
 

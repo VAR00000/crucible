@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -36,7 +38,7 @@ test('project configuration accepts an explicit unlimited check deadline', () =>
   assert.equal(projectCheckInvocations({id:'a',directory:'d',cwd:'w'},project.checks,invocationTimeouts(project).check)[0]!.timeoutMs,0);
 });
 
-test('required command deadlines retain owned cleanup and distinguish an ordinary failure', async()=>{
+test('required command deadlines retain owned cleanup and distinguish an ordinary failure', {skip: herdrCoreSkip}, async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-check-budgets-'));
   const adapter=new HerdrAdapter(),pidFile=join(root,'pid');
   const owner={id:'budget-'+crypto.randomUUID(),directory:root,cwd:root};

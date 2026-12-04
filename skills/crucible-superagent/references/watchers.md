@@ -18,10 +18,16 @@ crucible watch wait --name <your-agent-name>          # run as a background comm
 - First use registers the name with defaults (all projects; `needs-owner`, `banner`, `goal-ended`, `idle`). Narrow it with `crucible watch register --name <n> --project <id>` or `--goal <id>`.
 - A registration made while a hold is already open is told about that hold first.
 - After you report a hold to the human and are waiting for their answer: `crucible watch ack --name <n> <event-id>` so it does not wake you again.
-- Exit code 3 with a message means no dashboard process is detecting events: run `crucible dashboard --no-open` (background), then wait again.
+- Exit code 3 means the detector is offline. Follow [the recovery steps](#if-the-detector-is-offline).
 - A background command that ends without output hit its time limit: start it again and say nothing.
 
 An agent that cannot keep a background command can be woken by a command or a signed webhook instead (`crucible watch register --command …` or `--webhook … --secret-file …`); see the reference, "Watching runs".
+
+On Windows, hooks use a protected watcher folder. If registering a hook prompts to convert an older folder, confirm with the owner before passing `--yes`. Conversion preserves wait registrations, unread events and acknowledgements. Crucible lists the removed command and webhook registrations so you can register them again.
+
+## If the detector is offline
+
+Run `crucible dashboard --ensure --json --state "<directory>"` for the watched state. When it reports `started` or `running`, check the **Watcher detector** row in `crucible doctor` and resume `watch wait` when the detector is running. If ensure reports `waiting` or `error`, use its message and [dashboard autostart diagnostics](commands.md#dashboard-autostart).
 
 ## Fallback: the polling script
 
@@ -44,7 +50,7 @@ Paths are relative to this skill's folder. Set `CRUCIBLE_DASHBOARD_URL` (or pass
 | `banner` | Crucible shows a warning | read it; "No Factory worker is running" means runs are frozen: commands.md, then file the cause |
 | `goal-ended` | a goal finished: check its `state` (delivered, blocked, cancelled, terminated, unknown) | verify with git and the tickets; report |
 | `idle` | nothing is running any more | report the final state |
-| dashboard down (script only) | no answer twice in a row | `crucible dashboard --no-open` (background), find out why, file it |
+| dashboard down (script only) | no answer twice in a row | follow [watcher recovery](#if-the-detector-is-offline) |
 
 Do **not** wake for: a ticket moving between developer, verifier and checks; a delivery while other tickets continue (it is queued as `progress`; read it when you next wake with `crucible watch list --name <n> --progress`); queued tickets while the CPU is busy.
 

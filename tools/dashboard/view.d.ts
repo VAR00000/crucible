@@ -9,7 +9,8 @@ export function since(value:string|undefined,now?:number,compact?:boolean):strin
 export function ago(value:string|undefined,now?:number):string;
 export function stepDuration(step:StepView,now?:number):string;
 export function clock(value:string|undefined,now?:number):string;
-export function releaseFooter(release:DashboardView['release'],versionLabel?:DashboardView['versionLabel']):string;
+export function releaseFooter(release:DashboardView['release'],versionLabel?:DashboardView['versionLabel'],
+  updateAvailable?:DashboardView['updateAvailable'],channel?:DashboardView['releaseChannel']):string;
 export interface DisplayStatus {
   label:string;icon:string;tone:string;
   rowStatus:string;stepStatus:string;stepBadge:string;ownerStep:boolean;ruling:boolean;currentText:string;headlineText?:string;

@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
@@ -56,7 +58,7 @@ async function proveResumeDispatch(root,invocation,binding){
 }
 
 test('Temporal keeps the exact stopped Codex author thread when renewing an interrupted invocation',
-  {skip:process.platform!=='win32'},async()=>{
+  {skip:herdrCoreSkip||process.platform!=='win32'},async()=>{
     const root=mkdtempSync(join(tmpdir(),'hf-resume-codex-')),adapter=new HerdrAdapter();
     const id=randomUUID(),directory=join(root,'invocation'),session=randomUUID(),path=join(root,'rollout.jsonl');
     const controlled={id,directory,cwd:root,executable:process.execPath,args:['-e','setInterval(() => {}, 1000)']};
@@ -104,14 +106,14 @@ test('Temporal keeps the exact stopped Codex author thread when renewing an inte
     }finally{await adapter.stop(handle);}
   });
 
-test('resume refuses retained process evidence without its launch manifest',async()=>{
+test('resume refuses retained process evidence without its launch manifest',{skip:herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-resume-evidence-')),id=randomUUID();
   const invocation={id,directory:root,cwd:root,executable:process.execPath,args:[]};
   writeFileSync(join(root,'started.json'),JSON.stringify({id,wrapperPid:process.pid,wrapperIdentity:processIdentity(process.pid)}));
   await assert.rejects(prepareResume(invocation),/manifest|unacknowledged|unresolved/i);
 });
 
-test('resume rejects a changed original brief in a completed native invocation',async()=>{
+test('resume rejects a changed original brief in a completed native invocation',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-resume-brief-')),adapter=new HerdrAdapter();
   const invocation={id:randomUUID(),directory:join(root,'invocation'),cwd:root,executable:process.execPath,
     args:['-e',"console.log('done')"],stdin:'Preserve the agreed contract.'};
@@ -128,7 +130,7 @@ test('resume rejects a changed original brief in a completed native invocation',
   }finally{await adapter.stop(handle);}
 });
 
-test('resume retries a failed native attempt while retaining its failure evidence',async()=>{
+test('resume retries a failed native attempt while retaining its failure evidence',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-resume-failed-')),adapter=new HerdrAdapter();
   const invocation={id:randomUUID(),directory:join(root,'invocation'),cwd:root,executable:process.execPath,
     args:['-e',"console.error('prerequisite unavailable');process.exit(1)"]};
@@ -143,7 +145,7 @@ test('resume retries a failed native attempt while retaining its failure evidenc
 });
 
 test('Temporal resume requires the stopped Copilot checkpoint of the exact predecessor',
-  {skip:process.platform!=='win32'},async()=>{
+  {skip:herdrCoreSkip||process.platform!=='win32'},async()=>{
     const root=mkdtempSync(join(tmpdir(),'hf-resume-copilot-')),adapter=new HerdrAdapter();
     const previousHome=process.env.COPILOT_HOME;
     process.env.COPILOT_HOME=join(root,'copilot');

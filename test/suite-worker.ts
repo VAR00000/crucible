@@ -30,6 +30,7 @@ if(!tupleValid||!pidMatches||!identityMatches||membership!=='owned'){
  throw Error(`Test check owner is outside its containment (${JSON.stringify(observation).slice(0,512)})`);
 }
 process.env.HERDR_FACTORY_CHECK_OWNER=owner;
+process.env.HERDR_FACTORY_TEST_HARNESS='1';
 const child=spawn(process.execPath,['--test','--test-concurrency=2',...args],{windowsHide:true,stdio:'inherit'});
 child.on('error',error=>{console.error(error);process.exitCode=1;});
 child.on('close',code=>{process.exitCode=code??1;});

@@ -17,17 +17,18 @@ import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButt
 import {checkRuns,checkTiming} from './check-budget.ts';
 import {dashboardView,goalView,shortTitle,verdictView,type CheckTime,type GoalFacts,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent} from './dashboard-model.ts';
 import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
-import type {WorkerSupervisor} from './worker-supervision.ts';
+import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
 import {archivedProjects} from './dashboard-archive.ts';
 import {documentInvariants,invariantExcerpt} from './architecture.ts';
 import type {Invocation} from './herdr.ts';
 import {readInvocationInput} from './invocation-input.ts';
 import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
-import {windowsLongPathWarning} from './windows-long-paths.ts';
+import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
-import {activeRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
+import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
+import {pendingWhatsNew} from './dashboard-release.ts';
 
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
@@ -140,7 +141,7 @@ export function reviewedInvariants(directory:string,candidate?:string,repo?:stri
   const key = repo+'\0'+candidate;
   if (!committed.has(key)) {
     let document = '';
-    try {document = execFileSync('git',['-C',repo,'show',candidate+':ARCHITECTURE.md'],{encoding:'utf8',windowsHide:true,timeout:5000,stdio:['ignore','pipe','ignore'],maxBuffer:4*1024*1024});}
+    try {document = execFileSync(installedGit(repo),['-C',repo,'show',candidate+':ARCHITECTURE.md'],{encoding:'utf8',windowsHide:true,timeout:5000,stdio:['ignore','pipe','ignore'],maxBuffer:4*1024*1024});}
     catch {/* No such commit or no architecture document there. */}
     committed.set(key,invariantExcerpt(documentInvariants(document).invariants));
   }
@@ -328,10 +329,14 @@ export function aggregateReview(native:string,revision?:number):NonNullable<Goal
       const resultPath = contained(native,directory,'result.json');
       const end = resultPath ? json<{completedAt?:string}>(resultPath)?.completedAt : undefined;
       const raw = end && contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
-      const findings = Array.isArray(raw?.findings) ? raw.findings : [];
-      const summary = typeof raw?.summary==='string'&&raw.summary.trim() || findings.find(line=>typeof line==='string'&&line.trim());
+      const rawFindings = Array.isArray(raw?.findings) ? raw.findings : [];
+      const findings = rawFindings.filter((line):line is string=>typeof line==='string'&&!!line.trim());
+      const summary = typeof raw?.summary==='string'&&raw.summary.trim() || findings[0];
+      const waiting = raw?.waiting as {kind?:string;reason?:string}|undefined;
       newest = {directory,at:started.startedAt,...(validTime(end)?{end}:{}),
-        ...(typeof raw?.pass==='boolean'?{pass:raw.pass&&!findings.length}:{}),
+        ...(typeof raw?.pass==='boolean'?{pass:raw.pass&&!rawFindings.length,...(findings.length?{findings}: {})}:{}),
+        ...(validTime(end)&&waiting?.kind==='external'&&typeof raw?.pass!=='boolean'
+          ?{unavailable:typeof waiting.reason==='string'&&waiting.reason.trim()?trimFinding(waiting.reason):'The Verifier was waiting for external evidence.'}:{}),
         ...(summary?{summary:readableText(summary.trim())}:{}),
         ...(typeof raw?.repairOutcome==='string'?{sendsBack:raw.repairOutcome}:{})};
     }
@@ -408,6 +413,7 @@ export class DashboardData {
   }
   readonly pushed = new Map<string,boolean>();
   readonly reading = new Set<string>();
+  private readonly workerRecoveryProblems = new Map<string,string>();
   health:Sample<{runs:Set<string>;unavailableBindings?:Set<string>}> = {};
   readonly retainedFile:string;
   retainedKey = '';
@@ -513,7 +519,7 @@ export class DashboardData {
     if (!base) return short;
     if (!this.pushed.has(sha)) {
       try {
-        const {stdout} = await run('git',['-C',repo,'branch','-r','--contains',sha],{windowsHide:true,timeout:5000});
+        const {stdout} = await run(installedGit(repo),['-C',repo,'branch','-r','--contains',sha],{windowsHide:true,timeout:5000});
         this.pushed.set(sha,!!stdout.trim());
       } catch {this.pushed.set(sha,false);}
     }
@@ -537,15 +543,30 @@ export class DashboardData {
       let worker:Health['worker'] = 'down';
       try {worker = owner && store.runnerIsAlive() ? 'up' : 'down';} catch {worker = 'unknown';}
       let workerRecovery:string|undefined;
-      if(supervisor && worker==='down')try{
+      if(supervisor && (worker==='down'||this.workerRecoveryProblems.size))try{
         const {activeWorkerIntake,workerIntakeCandidates,workerIntakeHasRoute}=await import('./temporal-assignment-status.ts');
         const candidates=workerIntakeCandidates(store);
-        let candidate=candidates.find(candidate=>candidate.retained.runId&&running.has(candidate.retained.runId)&&
-          workerIntakeHasRoute(store,candidate))?.id;
-        const unacknowledged=candidates.filter(({retained})=>!retained.runId&&!this.bindingUnavailable(retained));
-        if(!candidate && unacknowledged.length)
-          candidate=await activeWorkerIntake(store,unacknowledged).catch(()=>undefined);
-        workerRecovery=supervisor.update(this.state,store,candidate);
+        const eligible=new Set(candidates.map(({id})=>id));
+        let candidate:string|undefined;
+        for(const entry of candidates){
+          if(!entry.retained.runId||!running.has(entry.retained.runId))continue;
+          if(worker!=='down'&&!this.workerRecoveryProblems.has(entry.id))continue;
+          if(workerIntakeHasRoute(store,entry)){
+            candidate??=entry.id;
+            this.workerRecoveryProblems.delete(entry.id);
+          }else this.workerRecoveryProblems.set(entry.id,'The retained project route is unavailable.');
+        }
+        if(worker==='down'){
+          for(const intake of intakes){
+            const retained=intake.temporalAdmission??(intake.pending?intake.temporalTurn:undefined);
+            if(retained?.runId&&running.has(retained.runId)&&!eligible.has(intake.id))
+              this.workerRecoveryProblems.set(intake.id,'The retained run uses a different Temporal worker binding.');
+          }
+          const unacknowledged=candidates.filter(({retained})=>!retained.runId&&!this.bindingUnavailable(retained));
+          if(!candidate && unacknowledged.length)
+            candidate=await activeWorkerIntake(store,unacknowledged).catch(()=>undefined);
+          workerRecovery=supervisor.update(this.state,store,candidate);
+        }
       }catch(error){
         workerLogger(this.state)('observation-error',{detail:String(error)});
       }
@@ -584,6 +605,12 @@ export class DashboardData {
       const known = new Map(intakes.flatMap(intake=>store.tickets(intake.id)).sort((a,b)=>Number(!!a.created)-Number(!!b.created))
         .map(ticketLink).filter((item):item is TicketLink=>!!item).map(item=>[item.url,item]));
       const facts = await Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,known)));
+      for(const goal of facts){
+        const reason=this.workerRecoveryProblems.get(goal.id);
+        if(!reason)continue;
+        if(goal.historyMissing||goal.ended||goal.status&&goal.status!=='RUNNING')this.workerRecoveryProblems.delete(goal.id);
+        else goal.workerRecovery={reason,command:workerStartCommand(this.state,goal.id)};
+      }
       const continued=new Set(intakes.filter(intake=>!intake.dashboardDismissedAt).map(intake=>intake.continuationOf));
       for(const [index,intake] of intakes.entries()){
         const question=!continued.has(intake.id)&&openIntakeQuestion(intake);
@@ -598,10 +625,11 @@ export class DashboardData {
       checkTrends(facts);
       const goals = facts.filter(goal=>goal.admitted||goal.turns.length||goal.pending).map(goal=>goalView(goal));
       const archived = archivedProjects(this.state);
-      const release=activeRelease(this.state);
+      const release=installationRelease(this.state);
       const versionLabel=release?formatVersion(release.version??this.version,release.commit,release.activatedAt):
         (this.fallbackVersionLabel??=formatVersion(this.version,installedCommit()));
       return dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+        whatsNew:pendingWhatsNew(this.state,release),
         projects:await Promise.all(projects.map(async project=>{
           // The Open Orchestrator button: shown when one runs, blocked with the first missing prerequisite, otherwise open.
           const file = projectFile(this.state,project);
@@ -696,7 +724,8 @@ export class DashboardData {
         end:json<{completedAt?:string}>(join(reviewDirectory,'result.json'))?.completedAt}):{}),
         verdict:(reviewDirectory?(()=>{try {const raw = roleResult(reviewDirectory);
           return verdictView(raw,false,Array.isArray(raw.invariants)&&raw.invariants.length?reviewedInvariants(reviewDirectory,typeof raw.candidate==='string'?raw.candidate:undefined,project?.repo):[]);} catch {return undefined;}})():undefined)
-          ?? {pass:aggregate.pass,summary:aggregate.pass?'Passed: the delivered tickets together meet the goal.':'Rejected: the delivered tickets together do not meet the goal.',points:[],followUps:[],details:[]}} : undefined;
+          ?? {pass:aggregate.pass,summary:aggregate.pass?'Passed: the delivered tickets together meet the goal.'
+            :aggregate.findings?.[0]??'The final review rejected the goal.',points:aggregate.findings?.map(detail=>readableText(detail))??[],followUps:[],details:[]}} : undefined;
       return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
         ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
         relatedSteps:ticketRelatedSteps(native,[...events,...contributionEvents],workers,report?.closedAt,project?.repo),
@@ -730,10 +759,13 @@ export class DashboardData {
     // What the live workers were actually launched with wins over the capture.
     const modes = launched.map(launchedMode).filter((mode):mode is 'yolo'|'sandboxed'=>!!mode);
     const permission = modes.includes('sandboxed') ? (modes.includes('yolo') ? 'mixed' : 'sandboxed') : modes.length ? 'yolo' : captured;
-    const retainedRejection = admission&&report?.status==='COMPLETED'&&report.aggregate===false&&!report.aggregateFinding
-      && outcomes.every(outcome=>outcome.receipt?.status==='Delivered');
-    const review = outcomes.length>1&&(report?.status==='RUNNING'||retainedRejection)
-      ? aggregateReview(native,retainedRejection?admission.revision:undefined) : undefined;
+    const recordedFinding=report?.aggregateFinding?.trim();
+    const legacyAggregate=report?.status==='COMPLETED'&&report.aggregate===false&&!recordedFinding&&report.aggregateFindings===undefined&&
+      report.receipts.length>1&&report.receipts.every(receipt=>receipt.status==='Delivered');
+    const review=outcomes.length>1&&(report?.status==='RUNNING'||legacyAggregate)
+      ? aggregateReview(native,legacyAggregate?admission?.revision:undefined) : undefined;
+    const aggregateUnavailable=report?.aggregateUnavailable??(legacyAggregate?review?.unavailable:undefined);
+    const retainedFindings=legacyAggregate&&review?.pass===false ? review.findings??(review.summary?[review.summary]:undefined) : undefined;
     return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
       ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
@@ -747,14 +779,16 @@ export class DashboardData {
       turns,ticketsAt,tickets,admitted:!!admission?.runId,status:report?.status,
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
-      ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:report?.aggregate,aggregateFinding:report?.aggregateFinding,
+      ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
+      aggregateUnavailable,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
+      aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
       ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),
       // A split request that resolves a parent ticket names it, so the project graph can show the parent resolved.
       ...((ref=>{const id = ref && /\/issues\/(\d+)$/.exec(ref)?.[1];return id && plan.length>1 ? {parent:{label:'#'+id,url:ref!,title:intake.brief?.ticket?.title??''}} : {};})(intake.brief?.ticket?.ref)),
-      ...(review&&(!retainedRejection||review.pass===false)?{aggregateReview:review}:{}),
+      ...(review&&(!legacyAggregate||review.pass===false||review.unavailable)?{aggregateReview:review}:{}),
       outcomes};
   }
 }

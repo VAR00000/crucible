@@ -178,15 +178,19 @@ Open **More** on a project and choose **Start work** to send a new request. In a
 
 The dashboard normally listens at `http://127.0.0.1:8240`. `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
 
+Windows setup offers dashboard autostart. On an existing installation, use `crucible doctor --fix` to register a missing task and `crucible doctor --json` to check the task and dashboard. `crucible dashboard --ensure` is the background start that leaves a serving dashboard in place. See [dashboard autostart](docs/REFERENCE.md#dashboard-autostart).
+
 Run `crucible --help` for the available commands and their arguments. Use `--state <directory>` with project commands to select a different state. The [command reference](docs/REFERENCE.md#commands) explains goal controls, dashboard sign-in and watcher registrations.
 
 State normally lives in `%LOCALAPPDATA%\crucible`. The worker removes eligible delivered worktrees and later reclaims safely stopped worktrees after their retention period. See [cleanup and retained work](docs/CLEANUP.md).
 
 ### Updates
 
-Use `crucible update <version-tag>` to fetch and activate a published release. Follow the [update procedure](docs/INSTALL.md#update). For a commit already available locally, use [manual activation](docs/REFERENCE.md#activation-and-migration) from the clean installation checkout on `main`.
+Run `crucible update --check` to see the next release and `crucible update` to install it. Setup defaults to stable. Use `crucible update --channel canary` for daily prereleases or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Drain goals and close Orchestrators before updating. [Update procedure](docs/INSTALL.md#update)
 
-`crucible version` and the dashboard footer show the version, short commit and UTC activation time when available. `crucible doctor` reports the installed version.
+`crucible version`, the dashboard footer and `crucible doctor` show the installed channel. The footer and doctor show available updates from that channel. Set `"checkForUpdates": false` in the installation's `.factory/installation.json` to turn off automatic checks. [Release checks](docs/REFERENCE.md#release-channels)
+
+After updating, read the release notes in the terminal or open **What's new** on the dashboard. Use `crucible whatsnew --json` to read the notes and actions as data. [Changelog](CHANGELOG.md)
 
 ### Versions
 
@@ -235,9 +239,8 @@ Crucible refuses its own repository, its worktrees and other clones as targets. 
 | `npm run test:fast` | Tests that need no Temporal server. |
 | `npm test` | The full harness, including Temporal scenarios and the Python helper test. |
 | `npm test -- test/dashboard.test.ts` | A focused file through the Windows containment harness. |
-| `node --test <file>` | Direct Node test execution. Use the harness for contained repository verification. |
 
-The harness runs bounded pools and runs files that hold shared machine resources alone. Run one harness command at a time. Temporal scenarios live in [experiments/temporal/test](experiments/temporal/test). See the [cleanup guide](docs/CLEANUP.md) and [live fixture rules](test/live/README.md).
+The harness runs bounded pools and runs files that hold shared machine resources alone. Run one harness command at a time. The [Temporal scenarios](experiments/temporal/test), watcher and browser tests, and tests that use Herdr or private temporary directories require the harness. See the [cleanup guide](docs/CLEANUP.md) and [live fixture rules](test/live/README.md).
 
 ### Documentation
 

@@ -1,13 +1,25 @@
 // Canned dashboard states built through the real view model, for the browser tests and screenshots.
 // `node test/dashboard-fixtures.ts <directory>` writes one <state>.json per state for `src/dashboard.ts --fixture`.
+import type {ChildProcess} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
 import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData} from '../src/dashboard-data.ts';
 import type {Project} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {terminalEvents} from '../src/temporal-workflow-reports.ts';
+
+/** The dashboard announces its port after listening and initializing its owner key. */
+export async function dashboardFixturePort(child:ChildProcess):Promise<number> {
+  const output = createInterface({input:child.stdout!});
+  for await (const line of output) {
+    const port = /^Factory dashboard http:\/\/127\.0\.0\.1:(\d+) /.exec(line)?.[1];
+    if (port) return Number(port);
+  }
+  throw Error('Dashboard fixture closed stdout before announcing its listening port');
+}
 
 /** A finished child result whose integration gate reused both fast check receipts. */
 export async function deliveredDetailFacts(state:string,now:number,keepOutput=true):Promise<GoalFacts> {
@@ -164,6 +176,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       finalReview:{at:at(8.5),end:at(8.1),verdict:passed('Passed: the three tickets together deliver monthly budgets as agreed.',['Budgets shown per category','Months scale the budget','No change without --budgets'])}}),
   ];
   const multiDone = goal({id:'m2',title:'Monthly budgets per category (--budgets)',tickets:doneTickets.map(item=>item.ticket!),status:'COMPLETED',startedAt:at(41),closedAt:at(8),ticketsAt:at(41),
+    aggregatePassed:true,
     route:'grill-with-docs, then architecture, then to-spec and to-tickets',
     turns:[{at:at(60),end:at(57)},{at:at(52),end:at(48)},{at:at(46),end:at(43)},{at:at(42),end:at(41.5)}],
     conversation:[{role:'user',text:'Add monthly budgets per category: a budgets file passed with --budgets.'},

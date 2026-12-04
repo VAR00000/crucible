@@ -59,6 +59,10 @@ What Crucible settles without you:
 - **Holds expire** after `holds.ownerTimeoutHours` (default 168). An expired ticket ends Blocked with a tracker comment.
 - **Rulings come to the owner.** `triage.autoApply` is off by default; each hold records whether Crucible would have applied the ruling itself.
 
+## Final review
+
+A required final review must pass before the goal is Delivered. The Factory supplies the candidate and retained evidence, including bound tracker captures. For a final review waiting on evidence, read the reason and resume condition in Needs you. Once the condition is met, choose Re-check or run `crucible recheck --intake <intake-id>` for a standalone final review. Add the outcome key for a ticket hold. Report an unavailable review or a rejection with its recorded findings.
+
 ## Watching
 
 ```bash
@@ -68,22 +72,28 @@ crucible watch list                                             # registrations
 crucible watch register --name <n> [--project <id>] [--goal <id>] [--events needs-owner,banner,goal-ended,idle,progress]
 ```
 
-Exit code 3 from `wait` means no dashboard process is detecting events: start it (`crucible dashboard --no-open`) first. See watchers.md.
+Exit code 3 from `wait` means the watcher detector is offline. Follow [watcher recovery](watchers.md#if-the-detector-is-offline).
+
+## Dashboard autostart
+
+Run `crucible doctor --json` for `dashboard.status` and `autostart.status`. If a Windows installation is missing its task, `crucible doctor --fix` can register it. The setup choice is Q15. The task runs at logon, at boot where permitted, and every five minutes.
+
+Use `crucible dashboard --ensure --json --state "<directory>"` for a background check. `running` and `started` report its loopback URL. `waiting` reports the dependency or startup condition to resolve. `error` reports a launch failure.
 
 ## If the worker is gone
 
-Crucible restarts a worker that exits (up to three times in five minutes) and records each attempt in `worker.log`. When restarts keep failing, the dashboard banner says why; running goals stop advancing although agent sessions may still be alive. Fix what the banner names, then:
+The dashboard supervises workers after a crash or a reboot. It records restart attempts in `worker.log` and tries up to three times in five minutes. If a goal needs manual recovery, fix what the dashboard names and use the exact intake and state it prints:
 
 ```bash
-crucible run --intake <intake-id-of-a-running-goal>     # prints "worker": "ready"
+crucible run --intake <intake-id-of-a-running-goal> --state "<directory>"
 ```
 
-Confirm the banner cleared and the goals moved, then file what stopped the worker. Never test installation, setup or state-selecting commands on a machine with running goals.
+Confirm the command prints `"worker": "ready"` and check that the goal advances or shows its retained pause.
 
 ## Other commands
 
 ```bash
-crucible version                        # the active release (also in the dashboard footer)
+crucible version --json                 # installed version, channel, commit and activation time
 crucible status                         # all requests and goal status (JSON)
 crucible status --intake <id>           # one goal: control revision, what it waits for, outcomes
 crucible pause --intake <id> <rev> <unique-key> [outcome-key]   # resume takes the same arguments
@@ -91,12 +101,18 @@ crucible cancel --intake <id> [outcome-key]
 crucible dismiss <intake-id>            # take finished work out of "Needs you"; its history stays
 crucible discard <intake-id>            # close an unanswered plan before delivery starts
 crucible config crucible.json           # effective roles, models, permissions; also validates the file
-crucible doctor                         # health of the install; changes nothing without --fix
+crucible doctor --json                  # health, channel, updates and post-update checks
 crucible dashboard --no-open            # start the dashboard if it is down; prints a one-use owner link
 crucible cleanup crucible.json          # reclaim eligible worktrees
 ```
 
-`status`, `version`, `config`, `conversation`, `doctor` without `--fix` and the `watch` commands never start, stop or restart the worker, the dashboard or Temporal. Treat every other command as one that can.
+`status`, `version`, `whatsnew`, `update --check`, `config`, `conversation`, `doctor` without `--fix` and the `watch` commands leave the worker, dashboard and Temporal lifecycle alone.
+
+## Updating the installation
+
+1. Run `crucible update --check --json` and report the installed version, target and channel. Use `--channel canary|stable` to preview a switch.
+2. With the owner's authorization, drain goals and close Orchestrators, then run `crucible update` or pass the approved channel or release tag. The updater reports SQLite backups. If it refuses an incompatible state migration, report the reason and preserve the state.
+3. After every update, run `crucible whatsnew --json`. Review all `sections[].actions`, use `crucible doctor --json` for checkable items and carry out the actions within your permissions. Report remaining actions to the owner.
 
 ## One-line health checks
 

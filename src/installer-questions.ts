@@ -9,7 +9,7 @@ import {parseParallelism} from './project.ts';
 import {parseTrackerConfig} from './tracker.ts';
 
 type QuestionId = keyof InstallAnswers;
-const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14'];
+const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15'];
 type Role = typeof BACKEND_ROLES[number];
 interface Question {id: QuestionId; ask: string; explain: string; default: unknown; default_explain: string; input: string}
 export interface Catalog {
@@ -263,6 +263,7 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
       }); break;
       case 'Q13': result.Q13 = await pick(q, q.default, value => value === null || value === 'skip' ? null : path(value)); break;
       case 'Q14': result.Q14 = await pick(q, q.default, flag); break;
+      case 'Q15': result.Q15 = await pick(q, saved ?? q.default, flag); break;
     }
   }
   return result;

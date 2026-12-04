@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -17,7 +18,9 @@ import {copilotCommand} from '../../../src/copilot.ts';
 import {captureInstructions} from '../../../src/engineering-skills.ts';
 import {verificationPolicyHash} from '../../../src/verification-policy.ts';
 import * as activities from '../activities.mjs';
-import {service,factoryWorkflows} from './service.mjs';
+import {sharedTemporalService,factoryWorkflows} from './service.mjs';
+
+const startTemporal=sharedTemporalService();
 
 // A failed assertion inside an Activity must fail the run at once instead of being retried until the file times out.
 const failFast=activity=>async(...args)=>{
@@ -25,7 +28,7 @@ const failFast=activity=>async(...args)=>{
   catch(error){if(error?.code==='ERR_ASSERTION')throw ApplicationFailure.nonRetryable(String(error.message),'TestAssertion');throw error;}
 };
 /** One local-delivery scenario; delivery.test.mjs and delivery-recovery.test.mjs each register a coherent half. */
-export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified local delivery`,async t=>{
+export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified local delivery`,{skip: herdrCoreSkip},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-delivery-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Proof');
   await git.command(repo,'config','user.email','proof@example.invalid');writeFileSync(join(repo,'README.md'),'Baseline');
@@ -49,7 +52,7 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
   const base=await git.target(project),workspace=await git.create(project,randomUUID(),join(root,'owner'));
   writeFileSync(join(repo,'user-notes.txt'),'Preserve unfinished user notes');
   if(kind==='dirty-target')writeFileSync(join(repo,'README.md'),'Preserve unfinished tracked edits');
-  const server=await service(root),connection=await NativeConnection.connect({address:server.address});
+  const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address});
   const client=new Client({connection:server.connection}),id=randomUUID();
   const author={id,directory:join(root,'author'),cwd:workspace.path,executable:process.execPath,timeoutMs:15000,
     args:['-e',String.raw`const fs=require('node:fs'),cp=require('node:child_process');fs.writeFileSync('README.md','Complete usage example');
@@ -333,5 +336,5 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
       await Worker.runReplayHistory({...await factoryWorkflows()},history,id);
     }
     if(kind==='lost-ack')assert.equal(attempts,2,'A retried Activity must reconcile the already-published commit');
-  }finally{await connection.close();await server.close();}
+  }finally{await connection.close();}
 });}

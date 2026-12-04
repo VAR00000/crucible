@@ -62,11 +62,13 @@ export function trackerLinks(goal, outcome) {
   return list(goal.tickets).filter(Boolean).map(ticket=>({...ticket,text:ticket.label}));
 }
 
-export function releaseFooter(release, versionLabel) {
-  if (!release) return versionLabel || 'Release unrecorded';
+export function releaseFooter(release, versionLabel, updateAvailable, selectedChannel) {
+  const channel = (release?.channel??selectedChannel??'stable')+' channel';
+  const update = updateAvailable ? ' · Update available '+updateAvailable : '';
+  if (!release) return (versionLabel || 'Release unrecorded')+' · '+channel+update;
   const label = release.version ? 'Crucible '+release.version :
     versionLabel?.split(' (',1)[0] || 'Release '+(release.id??'');
-  return label+' · '+(release.commit??'').slice(0,7)+' · activated '+(release.activatedAt??'').slice(11,16);
+  return label+' · '+channel+' · '+(release.commit??'').slice(0,7)+' · activated '+(release.activatedAt??'').slice(11,16)+update;
 }
 
 /** The status every goal and outcome shows: a word, an icon that reads without colour, and a tone. */

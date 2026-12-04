@@ -1,5 +1,6 @@
 // Workflows that were running under the previous workflow version must replay on the current code: the capture decision and
 // contribution containment changes are versioned with patched(), so an old history keeps its old commands.
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';

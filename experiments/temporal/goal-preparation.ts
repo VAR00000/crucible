@@ -4,13 +4,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { stateLocation } from '../../src/path-identity.ts';
-import { evidenceStrings, type GoalOutcomeReceipt } from '../../src/assignment-result.ts';
+import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../../src/assignment-result.ts';
 import { backendAgentCommand } from '../../src/backend-command.ts';
+import type { BoundedFinalReviewRead, FinalReviewRead, FinalReviewVerdict } from '../../src/final-review.ts';
 import type { GoalReview } from '../../src/goal-review.ts';
 import type { Invocation } from '../../src/herdr.ts';
 import { retainInvocationInput } from '../../src/invocation-input.ts';
 import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../../src/native-model.ts';
-import { assertTemporalIssueSources } from '../../src/issues.ts';
+import { assertTemporalIssueSources, captureGithubIssue, githubIssueBudget, issueReviewSource, type RetainedIssue } from '../../src/issues.ts';
 import { roleInvocationPolicy } from '../../src/role-invocation-policy.ts';
 import { roleResult } from '../../src/role-result.ts';
 import { namesCandidate } from '../../src/source-verdict.ts';
@@ -23,8 +24,9 @@ import type { Project } from '../../src/project.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { RepositoryOwnership, type TemporalRoute } from '../../src/repository-ownership.ts';
 import { retainTemporalEvidenceReader, supplyTemporalEvidenceReader } from '../../src/recovery-evidence.ts';
-import type { FactoryStore, Intake, Job } from '../../src/store.ts';
+import { FactoryStore, type Intake, type Job } from '../../src/store.ts';
 import { refreshInferredNodeChecks } from '../../src/startup.ts';
+import { openTracker, projectTracker, validatedTicketRef } from '../../src/tracker.ts';
 import { prepareRootAssignment } from './root-assignment.ts';
 import {acquireSourceSlot,releaseSourceSlot,type SourceSlot,type SourceSlotExecution,type SourceSlotWaiter} from './source-slots.mjs';
 import {temporalWorkerAddress} from './worker-connection.mjs';
@@ -254,10 +256,59 @@ export interface AggregateOutcomeEvidence extends Omit<GoalOutcomeReceipt,'statu
   amendments?: string[];
 }
 
+async function captureAggregateTickets(goal: GoalInput, identity: string, directory: string) {
+  const store = new FactoryStore(goal.route.state, {readOnly: true});
+  let tickets,projects;
+  try {
+    tickets = store.tickets(goal.intake.id);
+    projects = [goal.project.repo,...store.projects().map(project=>project.repo)];
+  }
+  finally { store.close(); }
+  const tracker = openTracker({type: 'github'}, goal.project.repo)!;
+  const keys = new Set(goal.intake.plan!.map(item => item.key));
+  const budget=githubIssueBudget();
+  const captures = new Map<string, RetainedIssue>();
+  const capture = async (url:string, name:string) => {
+    const key=url.toLowerCase();
+    let captured = captures.get(key);
+    if (!captured) {
+      captured = await captureGithubIssue(url, identity, join(directory, name), projects,budget);
+      captures.set(key, captured);
+    }
+    return captured;
+  };
+  const entries = tickets.flatMap(({outcome, ticket}, index) => {
+    if (!keys.has(outcome) || ticket?.tracker !== 'github') return [];
+    const ref = validatedTicketRef(tracker, ticket);
+    if (!ref) throw ApplicationFailure.nonRetryable('Invalid bound GitHub ticket for ' + outcome);
+    return [{outcome, url:ref.url, name:'ticket-'+index}];
+  });
+  const parentRef = goal.intake.brief?.ticket?.ref;
+  const configured = parentRef ? openTracker(projectTracker(goal.project), goal.project.repo) : undefined;
+  const parent = parentRef && configured?.config.type==='github' ? configured.parseRef(parentRef) : undefined;
+  const outcomes=new Map<string,RetainedIssue>();
+  for(const {outcome,url,name} of entries)outcomes.set(outcome,await capture(url,name));
+  const parentTicketSource=parent ? await capture(parent.url,'parent-ticket') : undefined;
+  return {outcomes, parentTicketSource};
+}
+
+async function matchesAggregateTarget(git:GitDelivery,project:Project,target:string,delivered?:true):Promise<boolean>{
+  const head=await git.target(project);
+  if(head===target)return true;
+  if(!delivered)return false;
+  try{
+    await git.command(project.repo,'merge-base','--is-ancestor',target,head);
+    return true;
+  }catch(error){
+    if((error as {code?:number}).code===1)return false;
+    throw error;
+  }
+}
+
 export async function prepareAggregateGoalReview(
   manifest: GoalManifest, outcomes: AggregateOutcomeEvidence[], identity: string,
   unpublished?: { key:string; base:string; candidate:string },
-  retainInput?: true, invocationId?: string,
+  retainInput?: true, invocationId?: string, finalReview?: {expectedTarget?: string; delivered?:true},
 ) {
   const goal = readGoal(manifest);
   const { intake, project } = goal;
@@ -288,22 +339,40 @@ export async function prepareAggregateGoalReview(
   const directory = join(goal.directory, identity);
   mkdirSync(directory, { recursive: true });
   const basePath = join(directory, 'aggregate-base.txt');
+  const delivered=unpublished?undefined:finalReview?.delivered;
   if (!existsSync(basePath)) {
-    const target = await git.target(project);
+    // The delivered receipts identify the newest commit even when an earlier preparation could not retain a base.
+    const target=delivered?await git.command(project.repo,'merge-base','--independent',...new Set(bindings.map(outcome=>outcome.candidate)))
+      :await git.target(project);
+    if(delivered&&!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(target)){
+      throw ApplicationFailure.nonRetryable('No delivered commit contains every outcome');
+    }
     try { writeFileSync(basePath, target, { flag: 'wx' }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
   const target = readFileSync(basePath, 'utf8');
   const candidate = unpublished?.candidate ?? target;
-  if (await git.target(project) !== target || (unpublished && unpublished.base !== target)) throw ApplicationFailure.nonRetryable('Target changed during aggregate review preparation');
+  if (finalReview?.expectedTarget && finalReview.expectedTarget !== target) {
+    throw ApplicationFailure.nonRetryable('Target moved while the final review waited for evidence');
+  }
+  if (!await matchesAggregateTarget(git,project,target,delivered) || (unpublished && unpublished.base !== target)) {
+    throw ApplicationFailure.nonRetryable(delivered?'The delivered commit is no longer on the target branch':'Target changed during aggregate review preparation');
+  }
   if(unpublished)await git.command(project.repo,'merge-base','--is-ancestor',target,candidate);
   for (const outcome of bindings) {
     await git.command(project.repo, 'merge-base', '--is-ancestor', outcome.candidate, candidate);
   }
   const workspace = await git.create(project, identity, join(directory, 'work'), candidate);
   if (await git.candidate(workspace.path) !== candidate) throw ApplicationFailure.nonRetryable('Aggregate review worktree changed');
-  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings })).digest('hex');
-  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: bindings };
+  const ticketSources = finalReview ? await captureAggregateTickets(goal, identity, directory) : undefined;
+  const parentTicketSource = ticketSources?.parentTicketSource;
+  const reviewedOutcomes = bindings.map(item => {
+    const ticketSource = ticketSources?.outcomes.get(item.key);
+    return ticketSource ? {...item, ticketSource:issueReviewSource(ticketSource)} : item;
+  });
+  const parentEvidence = parentTicketSource ? {parentTicketSource:issueReviewSource(parentTicketSource)} : {};
+  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes, ...parentEvidence })).digest('hex');
+  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes, ...parentEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
     generation: 1, candidate, workspace, instructions, goalReview, sources: intake.sources, context: intake.notes };
@@ -312,40 +381,63 @@ export async function prepareAggregateGoalReview(
     ? '\nIf concrete findings can be repaired within the current final outcome, include repairOutcome equal to ' + JSON.stringify(unpublished.key)
       + ' in the verdict. Omit it when the finding needs work outside that outcome.'
     : '';
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+  const ticketGuidance = finalReview
+    ? '\nUse the Factory-captured ticketSource.file for the issue body, comments and their authors. Use parentTicketSource.file for the parent issue when supplied. These local captures satisfy tracker reads requested by the brief. If a required capture is unavailable, return an external wait naming the issue and the evidence needed.'
+    : '';
+  const captured = new Set([...(ticketSources?.outcomes.values()??[]),parentTicketSource]
+    .filter((source):source is RetainedIssue=>source?.status==='read'));
+  const sources = captured.size ? [...intake.sources??[], ...captured] : intake.sources;
+  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
-    ...(intake.sources?.length ? { temporalIssueSources: intake.sources } : {}),
+    ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
     ...roleInvocationPolicy('verifier', job, project, goal.parent) };
   const prepared = supplyTemporalEvidenceReader(invocation,evidenceReader(goal));
-  return { invocation:retainInput ? retainInvocationInput(prepared) : prepared, candidate, target, fingerprint, repairOutcome: unpublished?.key };
+  return { invocation:retainInput ? retainInvocationInput(prepared) : prepared, candidate, target, fingerprint, repairOutcome: unpublished?.key,
+    ...(delivered ? {delivered} : {}),
+    ...(finalReview ? {ownerResponseTimeoutMs: Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA, project.holds) * MILLISECONDS_PER_HOUR)} : {}) };
 }
 
-export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome'> & {
+export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome' | 'delivered'> & {
   invocation: Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 };
 
-export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string) {
+export function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string): Promise<FinalReviewVerdict>;
+export function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string, finalReview: true): Promise<FinalReviewRead>;
+export function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string, finalReview: 'bounded'): Promise<BoundedFinalReviewRead>;
+export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string, finalReview?: true|'bounded'): Promise<FinalReviewRead|BoundedFinalReviewRead> {
   const { project, route } = readGoal(manifest);
-  const { candidate, target, fingerprint, invocation, repairOutcome } = prepared;
-  const fail = (finding: string) => ({ candidate, fingerprint, directory, pass: false, repairable: false, findings: [finding], evidence: [] });
+  const { candidate, target, fingerprint, invocation, repairOutcome, delivered } = prepared;
+  const location = { candidate, fingerprint, directory };
+  const fail = (reason: string) => finalReview === 'bounded' ? {...location, status: 'invalid' as const}
+    : finalReview ? {...location, status: 'unavailable' as const, reason}
+    : {...location, pass: false, repairable: false, findings: [reason], evidence: []};
   try {
     if (directory !== invocation.directory || !isDeepStrictEqual(new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo), route)) {
       return fail('Aggregate review no longer matches its retained invocation or route');
     }
     const git = new GitDelivery();
-    if (await git.target(project) !== target || await git.candidate(invocation.cwd) !== candidate) {
+    if (!await matchesAggregateTarget(git,project,target,delivered) || await git.candidate(invocation.cwd) !== candidate) {
       return fail('Aggregate review candidate changed');
     }
     const result = roleResult(directory);
+    const external = (result.waiting as {kind?: string} | undefined)?.kind === 'external';
+    if (finalReview && external && !Object.hasOwn(result, 'pass')) {
+      return {...location, waiting: assignmentWait(result.waiting, [])};
+    }
+    if (finalReview && typeof result.pass !== 'boolean') return fail('The Verifier returned no verdict');
     if (!namesCandidate(result.candidate, candidate) || typeof result.pass !== 'boolean' || !Array.isArray(result.findings) ||
-        result.findings.some(item => typeof item !== 'string' || !item.trim()) || !evidenceStrings(result.evidence) ||
-        !evidenceStrings(result.goalEvidence)) {
+        result.findings.some(item => typeof item !== 'string' || !item.trim())) {
       return fail('Aggregate review needs a matching candidate and independent goal evidence');
+    }
+    const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
+    const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
+    if (!finalReview && !hasEvidence || finalReview && (result.pass ? !hasEvidence || result.findings.length > 0 : !result.findings.length)) {
+      return fail(finalReview ? 'The Verifier returned an incomplete aggregate verdict' : 'Aggregate review needs a matching candidate and independent goal evidence');
     }
     const pass = result.pass && result.findings.length === 0;
     const repairable = !result.pass && result.findings.length > 0 && !!repairOutcome && result.repairOutcome === repairOutcome;
-    return { candidate, fingerprint, directory, pass, repairable,
-      findings: result.findings as string[], evidence: result.goalEvidence };
-  } catch (error) { return fail(String(error)); }
+    return { ...location, pass, repairable, ...(finalReview ? {status: pass ? 'passed' : 'rejected'} : {}),
+      findings: result.findings as string[], evidence: goalEvidence };
+  } catch (error) { return fail(finalReview && error instanceof Error ? error.message : String(error)); }
 }

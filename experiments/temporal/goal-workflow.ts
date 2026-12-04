@@ -1,15 +1,16 @@
-import {CancellationScope,ChildWorkflowFailure,condition,defineQuery,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,
+import {CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../../src/temporal-evidence-signatures.ts';
 import type {GoalRoleInvocationIds} from '../../src/native-model.ts';
 import type {GoalOutcomeReceipt} from '../../src/assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
 import {expiredOwnerResponse} from '../../src/owner-hold.ts';
+import type {FinalReviewHold,FinalReviewResult,GoalAggregate} from '../../src/final-review.ts';
 import type {AggregateOutcomeEvidence} from './goal-preparation.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
 import {acknowledgeGoalPause,aggregateReviewActivities,aggregateReviewBinding,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
-  invocationProof,prepareAggregateReview,retainedAggregateLaunchFailure,setAssignmentPaused,
-  type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-workflow.ts';
+  invocationProof,prepareAggregateReview,retainedAggregateLaunchFailure,runFinalGoalReview,setAssignmentPaused,
+  type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-workflow.ts';
 
 const goalPreparation=proxyActivities<{
   readGoalPlan(manifest:GoalManifest):Promise<GoalOutcome[]>;
@@ -37,7 +38,13 @@ function dependsOnWholeGoal(item:GoalOutcome,plan:GoalOutcome[]):boolean{
 }
 
 export async function goalWorkflow(manifest:GoalManifest) {
+  // Select before the first activity so a goal replayed from release C keeps its original commands, even after it catches up.
+  const finalReviewEvidence=patched('final-review-evidence');
+  const boundedFinalReview=finalReviewEvidence&&patched('bounded-final-review');
+  const requireFinalReview=boundedFinalReview&&patched('require-final-review-verdict');
+  const finalReviewMode=requireFinalReview?'required':boundedFinalReview||undefined;
   let pausedByUser=false,controlRevision=0,activeStages=0,unconfirmedVerifierStop=false;
+  let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false;
   let admissionScope:CancellationScope|undefined;
   const children=new Map<string,Promise<ChildWorkflowHandle<typeof invocationProof>>>();
   const held=new Set<string>();
@@ -54,7 +61,15 @@ export async function goalWorkflow(manifest:GoalManifest) {
       const prerequisites=keys.filter(key=>!receipts.has(key)).map(key=>({key,workflowId:outcomeExecutions.get(key)}));
       return prerequisites.length&&!receipts.has(outcome)?[{outcome,kind,prerequisites}]:[];
     });
-    return {...control(),...(waitingFor.length?{waitingFor}:{}),...(queuedForSlot.size?{queued:[...queuedForSlot]}:{})};
+    return {...control(),...(waitingFor.length?{waitingFor}:{}),...(queuedForSlot.size?{queued:[...queuedForSlot]}:{}),
+      ...(aggregateHold?{aggregateHold}:{})};
+  });
+  if(finalReviewEvidence)setHandler(defineUpdate<unknown,[{hold:string}?]>('recheck'),request=>{
+    if(boundedFinalReview&&(!aggregateHold||request?.hold!==aggregateHold.id))
+      return {status:'not-applicable',reason:'That final review hold is no longer open.'};
+    if(!aggregateHold||pausedByUser||recheckRequested)return {status:'not-applicable',reason:'There is no final review ready for Re-check.'};
+    recheckRequested=true;
+    return {status:'recheck-requested'};
   });
   setHandler(acknowledgeGoalPause,ack=>{
     if(pausedByUser&&ack.revision===controlRevision&&children.has(ack.workflowId))held.add(ack.workflowId);
@@ -123,6 +138,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const admitted=new Set<string>();
   let dispatchFailure:{error:unknown}|undefined;
   let publicationAggregate:InvocationOutcome['aggregate'];
+  let reviewOwnerTimeoutMs:number|undefined;
   const evidence=new Map<string,AggregateOutcomeEvidence>();
   const scheduled=new Map<string,Promise<GoalOutcomeReceipt>>();
   const dispatch=(item:GoalOutcome):Promise<GoalOutcomeReceipt>=>{
@@ -153,7 +169,9 @@ export async function goalWorkflow(manifest:GoalManifest) {
         }
         finally{activeStages--;}
         if(args[2])args[2]={...args[2],concurrentDelivery:true};
-        if(item===finalChange&&args[2])args[2]={...args[2],goalPublication:true};
+        reviewOwnerTimeoutMs??=args[2]?.ownerResponseTimeoutMs;
+        if(item===finalChange&&args[2])args[2]={...args[2],goalPublication:true,...(finalReviewEvidence?{finalReview:true}:{}),
+          ...(finalReviewMode?{boundedFinalReview:finalReviewMode}:{})};
         if(pausedByUser)await condition(()=>!pausedByUser);
         const workflowId=`${workflowInfo().workflowId}/outcome/${item.key}`;
         outcomeExecutions.set(item.key,workflowId);
@@ -317,10 +335,45 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const blocked=outcomes.filter(outcome=>outcome.status==='Blocked').map(outcome=>
     `${outcome.key}: ${outcome.waiting?.reason??outcome.reason??(outcome.blockedBy?.length?'waits for blocked '+outcome.blockedBy.join(', '):'blocked without a recorded reason')}`);
   const blockedFinding=`Aggregate review needs every outcome delivered; blocked: ${blocked.join('; ')}`;
-  if(finalChange)return {outcomes,aggregate:publicationAggregate??{pass:false,finding:blocked.length?blockedFinding:'Final publication did not produce an aggregate verdict'}};
+  const unavailable=(reason:string):GoalAggregate=>finalReviewEvidence?{status:'unavailable',reason}:{pass:false,finding:reason};
+  if(finalChange&&(!boundedFinalReview||blocked.length||publicationAggregate&&(!requireFinalReview||'pass' in publicationAggregate)))
+    return {outcomes,aggregate:publicationAggregate??(blocked.length?{pass:false,finding:blockedFinding}:
+    unavailable('Final publication did not produce an aggregate verdict'))};
   if(terminalChange&&blocked.length)return {outcomes,aggregate:{pass:false,finding:blockedFinding}};
   if(outcomes.length>1&&outcomes.every(outcome=>outcome.status!=='Blocked')){
-    if(evidence.size!==outcomes.length)return {outcomes,aggregate:{pass:false,finding:'Aggregate evidence is incomplete'}};
+    if(!requireFinalReview&&evidence.size!==outcomes.length)return {outcomes,aggregate:boundedFinalReview
+      ?{status:'blocked',reason:'Aggregate evidence is incomplete'}:unavailable('Aggregate evidence is incomplete')};
+    if(finalReviewEvidence){
+      const awaitEvidence:AwaitFinalReviewEvidence=async (waiting,deadline)=>{
+        activeStages--;
+        aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition};
+        try{
+          const remaining=deadline-Date.now();
+          return remaining>0&&await condition(()=>recheckRequested,remaining)?'recheck':'expired';
+        }finally{aggregateHold=undefined;recheckRequested=false;activeStages++;}
+      };
+      const boundary=async()=>{
+        if(!pausedByUser)return;
+        activeStages--;
+        try{await condition(()=>!pausedByUser);}
+        finally{activeStages++;}
+      };
+      const executeVerifier=async(invocation:Parameters<typeof invocationProof>[0])=>{
+        const workflowId=`${workflowInfo().workflowId}/aggregate-verifier/${invocation.id}`;
+        const child=startChild(invocationProof,{workflowId,args:[invocation,[],undefined,undefined,false,undefined,false,true],
+          cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+        children.set(workflowId,child);
+        try{return await (await child).result();}
+        finally{children.delete(workflowId);held.delete(workflowId);}
+      };
+      let aggregate:FinalReviewResult;
+      activeStages++;
+      try{aggregate=await runFinalGoalReview(manifest,outcomes.flatMap(outcome=>evidence.get(outcome.key)??[]),executeVerifier,awaitEvidence,boundary,
+        undefined,finalReviewMode,reviewOwnerTimeoutMs);}
+      finally{activeStages--;}
+      if(pausedByUser)await condition(()=>!pausedByUser);
+      return {outcomes,aggregate};
+    }
     try{
       activeStages++;
       let prepared;

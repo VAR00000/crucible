@@ -64,14 +64,24 @@ Export a Temporal history with `temporal workflow show --workflow-id <id> --outp
 Run `node scripts/replay-history.mjs <history.json> [...]` to replay the files using the current worker workflows.
 Each file reports its workflow type, event count and replay result. Any failure sets a nonzero exit code.
 
+## Continuous integration
+
+GitHub Actions runs on public pull requests and canary pushes. On Windows with Node 24, it runs the public scan, both type checks, the fast suite and six full-suite shards. The shards use the checksum-verified Temporal CLI 1.10.0. A separate job previews setup and runs offline doctor against temporary state. Tests report skips for missing Docker, Herdr Core and signed-in agents. Failed tests produce uploaded reports. Require passing CI before a manual merge and local evidence before activation.
+
 ## Publishing releases
 
-Develop in a private working repository and publish release snapshots to a public repository with separate history.
-Choose a commit on private `main` after the complete suite passes for that revision.
-`npm run check` scans tracked and pending files, including compressed and encoded history fixtures.
-Keep private terms in `CRUCIBLE_PUBLIC_DENYLIST` or `~/.crucible/public-denylist.txt`. Vendor files receive secret checks.
-Use a clean public clone on current `main` with its own local Git name and email.
-Preview from the working repository with `npm run publish-public -- <revision> --public <clone> --dry-run`.
-Omit `--dry-run` to scan the export, publish `release/<short-commit>` and open a pull request.
-`PUBLISHED` records the release commit and UTC date. Subsequent releases include up to ten screened commit subjects.
-Use `--message` for one additional screened line and `--merge` to squash the pull request and fast-forward the public clone.
+Publish snapshots from private `main` to a separate public repository. Keep private terms in `CRUCIBLE_PUBLIC_DENYLIST` or `~/.crucible/public-denylist.txt`. Both channels apply `.publish-exclude` and scan their trees, history fixtures and release notes. Keep reports from canary machines redacted when filing public issues.
+
+Use a clean clone of the public repository named in `package.json` and configure a local Git name and email. HTTPS and SSH URLs for the same repository are accepted. Pass `--first-publication` to start a branch's `PUBLISHED` history. Start the first canary from current public `main`. Preview the commands with `npm run publish-public -- <revision> --public <clone> --channel <stable-or-canary> --dry-run`. The preview scans the local committed blobs without fetching objects, writing files or calling GitHub CLI. Publication without `--merge` or `--tag` opens a pull request. `--merge` waits for required checks and tags the result. It verifies the canary pull request still targets `canary`, then squash-merges it on a protected branch or fast-forwards the unchanged canary tip where direct pushes are allowed. Stable merges use squash. `--tag` verifies an already merged pull request before tagging. `PUBLISHED` records the private revision and UTC build date.
+
+### Daily canary
+
+On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state. Publish to public `canary`. The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the GitHub release is a prerelease. Run canary on development machines and retain observations required for promotion.
+
+Configure required checks named `complete-suite`, `clean-install` and `stable-upgrade` on public canary pull requests. The complete-suite check aggregates the shards. For the upgrade job, set up the previous released stable on a disposable Windows runner. Stage a temporary stable tag with the exact candidate tree and the previous stable as its parent. Use process-local Git `url.<scratch remote>.insteadOf` to route the installation's public repository URL to that remote. Run `crucible update v<candidate>` with the previous installation's command, then verify the candidate version, state, backups and dashboard. Keep the candidate tag and test state local to the job.
+
+### Stable promotion
+
+Promote the exact canary revision after at least a day running on the development machine without a new defect, a passing complete suite on that revision and green public canary checks. Include its version section with both headings in `CHANGELOG.md`. The publisher verifies the matching published canary tree and age. Promote to public `main` with tag `v<version>` and mark the GitHub release latest.
+
+Use `--hotfix install|data-loss|security` for an authorized stable patch that fixes an installation or upgrade failure, possible data loss or a security defect. Keep the changelog and required checks for hotfixes.

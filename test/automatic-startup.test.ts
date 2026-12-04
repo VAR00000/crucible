@@ -1,13 +1,17 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawn,spawnSync,execFile} from 'node:child_process';
+import {once} from 'node:events';
 import {mkdtempSync,mkdirSync,realpathSync,writeFileSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {test} from 'node:test';
+import {pathToFileURL} from 'node:url';
 import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
+import {signedInAgentCiSkip, herdrCoreSkip} from './fixture-prerequisites.ts';
 
 const execute=promisify(execFile),cli=resolve('src/cli.ts');
 // Chat refuses to start without its configured backend CLI. Startup discovery is backend-neutral, so these
@@ -15,14 +19,26 @@ const execute=promisify(execFile),cli=resolve('src/cli.ts');
 const appData=mkdtempSync(join(tmpdir(),'hf-startup-appdata-'));
 mkdirSync(join(appData,'crucible'));
 writeFileSync(join(appData,'crucible','config.json'),JSON.stringify({version:1,default:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}}));
-const environment={...process.env,LOCALAPPDATA:appData,
+const preload=join(appData,'console-worker.mjs');
+const consoleTurn=new URL('../experiments/temporal/console-turn.mjs',import.meta.url).href;
+const noWorker='data:text/javascript,'+encodeURIComponent("export function ensureTemporalWorker() { throw Error('Startup discovery fixture has no Worker'); }");
+// Test project discovery and the retained input without dispatching a planning turn.
+writeFileSync(preload,`import {registerHooks} from 'node:module';
+ registerHooks({resolve(specifier,context,nextResolve){
+  if(specifier==='./worker-startup.mjs'&&context.parentURL?.toLowerCase()===${JSON.stringify(consoleTurn.toLowerCase())})
+   return {url:${JSON.stringify(noWorker)},shortCircuit:true};
+  return nextResolve(specifier,context);
+ }});`);
+const environment={...process.env,LOCALAPPDATA:appData,HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',
+ DOTNET_CLI_HOME:join(appData,'dotnet'),NUGET_PACKAGES:join(appData,'nuget'),
+ DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_GENERATE_ASPNET_CERTIFICATE:'false',DOTNET_ADD_GLOBAL_TOOLS_TO_PATH:'false',
  HERDR_CORE_PATH:process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe')};
-const claudeReady=(()=>{
+const claudeReady=!signedInAgentCiSkip&&!herdrCoreSkip&&(()=>{
   const status=spawnSync('claude',['auth','status','--json'],{encoding:'utf8',windowsHide:true,timeout:15000,shell:false});
   try{return JSON.parse(status.stdout).loggedIn===true;}catch{return false;}
 })();
-const skip=claudeReady?false:'needs the claude CLI installed and signed in (claude auth status)';
-const dotnetSdk=spawnSync('dotnet',['--list-sdks'],{encoding:'utf8',windowsHide:true,timeout:15000}).stdout?.match(/^(\d+)\.\d+\.\d+/m)?.[1];
+const skip=herdrCoreSkip||signedInAgentCiSkip||(claudeReady?false:'needs the claude CLI installed and signed in (claude auth status)');
+const dotnetSdk=!skip&&spawnSync('dotnet',['--list-sdks'],{env:environment,encoding:'utf8',windowsHide:true,timeout:15000}).stdout?.match(/^(\d+)\.\d+\.\d+/m)?.[1];
 async function repository(){
   const root=mkdtempSync(join(tmpdir(),'hf-auto-start-')),repo=join(root,'repo'),state=join(root,'state');mkdirSync(repo);mkdirSync(state);
   const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Test');await git.command(repo,'config','user.email','factory@example.invalid');
@@ -32,14 +48,15 @@ async function repository(){
   return {root,repo,state,git};
 }
 async function open(cwd:string,args:string[],message?:string,env:NodeJS.ProcessEnv=environment){
-  const child=spawn(process.execPath,[cli,...args],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});let output='',errors='';
+  const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,cli,...args],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});let output='',errors='';
+  const closed=once(child,'close');
   child.stdout.on('data',chunk=>{output+=chunk;});child.stderr.on('data',chunk=>{errors+=chunk;});
   const until=async(done:()=>boolean)=>{const end=Date.now()+15000;while(!done()&&child.exitCode===null&&Date.now()<end)await setTimeout(30);assert.ok(done(),output+'\n'+errors);};
   try{
     await until(()=>output.includes('You> '));
     if(message){child.stdin.write(message+'\n');await until(()=>output.includes('Retained conversation'));}
     child.stdin.end();await until(()=>child.exitCode!==null);assert.equal(child.exitCode,0,errors);return output;
-  }finally{if(child.exitCode===null)child.kill();}
+  }finally{if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;}
 }
 
 test('starting inside a Python repository keeps the selected branch without a config or source edits',{skip},async()=>{
@@ -70,7 +87,7 @@ test('starting in an SDK-style C# repository identifies its real production and 
     await open(repo,['--state',state],'Document the calculation');const intake=store.intakes()[0]!;const project=store.project(intake.project);
     assert.equal(project.target,'main');
     assert.deepEqual(project.checks[0]?.args,['test','Tests/Tests.csproj','--nologo']);
-    const check=project.checks[0]!,result=await execute(check.executable,check.args,{cwd:repo,windowsHide:true,timeout:120000});assert.match(result.stdout,/Passed:\s+1/);
+    const check=project.checks[0]!,result=await execute(check.executable,check.args,{cwd:repo,env:environment,windowsHide:true,timeout:120000});assert.match(result.stdout,/Passed:\s+1/);
     assert.deepEqual(store.list(),[]);assert.equal(await git.command(repo,'status','--porcelain'),'');
   }finally{release();store.close();}
 });

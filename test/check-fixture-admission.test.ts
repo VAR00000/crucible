@@ -1,8 +1,11 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
+import childProcess, { type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { GitDelivery } from '../src/git.ts';
@@ -27,6 +30,14 @@ test('an unreadable Temporal fixture reports its configured path even through a 
     herdrFactoryCheckInputs:[{path,environment:'TEMPORAL_CLI',testPathPrefix:'experiments/temporal/test/',delivery:true}]}));
   const spec={cwd,executable:process.execPath,args:[npm,'test','--','experiments/temporal/test/fixture.test.mjs'],
     checkAdmission:{base:'a',candidate:'b'}};
+  const execFileSync=childProcess.execFileSync;
+  let npmConfigTimesOut=false;
+  const probe=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    if(basename(command).toLowerCase()==='where.exe'||(npmConfigTimesOut&&args[1]==='config'))
+      throw Object.assign(new Error(`spawnSync ${command} ETIMEDOUT`),{code:'ETIMEDOUT'});
+    return execFileSync(command,args,options);
+  });
+  syncBuiltinESMExports();
   const original=process.env.TEMPORAL_CLI;
   delete process.env.TEMPORAL_CLI;
   try{
@@ -38,7 +49,16 @@ test('an unreadable Temporal fixture reports its configured path even through a 
       assert.ok(result?.inspectionFailure?.includes(tool),result?.inspectionFailure??'Missing fixture diagnostic');
     }finally{await unlock();}
     assert.equal(failedCheckInputs(spec)?.ready,true);
-  }finally{if(original!==undefined)process.env.TEMPORAL_CLI=original;}
+    npmConfigTimesOut=true;
+    const timedOut=failedCheckInputs(spec);
+    assert.equal(timedOut?.ready,false);
+    assert.match(timedOut?.inspectionFailure??'',/could not inspect within \d+ s/i);
+    assert.doesNotMatch(timedOut!.inspectionFailure!,/read access/i);
+  }finally{
+    if(original!==undefined)process.env.TEMPORAL_CLI=original;
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('worktree setup reports a project tool before authoring and sees its restoration',async t=>{
@@ -89,7 +109,7 @@ test('generic delivery only waits for explicitly declared delivery tools, includ
   assert.equal(checkInputFiles(suite),undefined);
 });
 
-test('admitted Windows fixture check waits for its Temporal CLI', async t => {
+test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCoreSkip}, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-check-tools-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo'), git = new GitDelivery();

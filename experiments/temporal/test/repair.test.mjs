@@ -1,26 +1,16 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {setTimeout} from 'node:timers/promises';
-import {Client} from '@temporalio/client';
-import {defaultPayloadConverter} from '@temporalio/common';
-import {NativeConnection,Worker} from '@temporalio/worker';
-import {GitDelivery} from '../../../src/git.ts';
-import {HerdrAdapter} from '../../../src/herdr.ts';
-import {captureInstructions} from '../../../src/engineering-skills.ts';
 import * as activities from '../activities.mjs';
-import {service,factoryWorkflows} from './service.mjs';
 
 import {repairCase} from './repair-case.mjs';
 
-// Scenarios 1 to 10 of 30; the others run from the sibling files that import repair-case.mjs.
-for(const mode of ["repair","source-rereview","still-broken-rereview","unrelated-rereview","bounded-repair-artifact","policy-repair","deadline-check-repair","deadline-environment-repair","deadline-delayed-recovery","changed-check-environment"])repairCase(mode);
-
+for(const mode of ['repair', 'bounded-repair-artifact'])repairCase(mode);
 
 for(const mode of ['missing','configured','conflict'])test('source reconciliation identity: '+mode,async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-reconcile-identity-')),repo=join(root,'repo'),cwd=join(root,'candidate');

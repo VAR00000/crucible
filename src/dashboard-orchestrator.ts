@@ -7,10 +7,9 @@ import {FactoryStore} from './store.ts';
 import {factoryRoot} from './dashboard-launch.ts';
 import {projectFile} from './dashboard-actions.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
+import {herdrApp,herdrAppExecutable,herdrCoreExecutable} from './herdr-view.ts';
 
 const exec = promisify(execFile);
-const app = () => process.env.HERDR_APP_PATH ?? join(process.env.LOCALAPPDATA ?? '','Programs','herdr-app','herdr-app.exe');
-const core = () => process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA ?? '','Programs','herdr-core','hc.exe');
 
 /** The Herdr calls the button needs; tests replace them with a fake App and Core. */
 export interface Herdr {
@@ -21,16 +20,13 @@ export interface Herdr {
   openWindow():Promise<void>;
 }
 export const realHerdr:Herdr = {
-  async app(command,args) {
-    const {herdrApp} = await import('./herdr-view.ts');
-    return herdrApp(command,args);
-  },
+  app:herdrApp,
   async live(terminal) {
-    try {return JSON.parse((await exec(core(),['get','--json',terminal],{windowsHide:true,timeout:10_000})).stdout).state==='live';}
+    try {return JSON.parse((await exec(herdrCoreExecutable(),['get','--json',terminal],{windowsHide:true,timeout:10_000})).stdout).state==='live';}
     catch {return false;}
   },
   async openWindow() {
-    const child = spawn(app(),[],{detached:true,stdio:'ignore'});
+    const child = spawn(herdrAppExecutable(),[],{detached:true,stdio:'ignore'});
     await new Promise<void>((resolve,reject)=>{child.once('spawn',()=>{child.unref();resolve();});child.once('error',reject);});
   },
 };

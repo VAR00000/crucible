@@ -1,5 +1,5 @@
 import {execFile, spawn, spawnSync} from 'node:child_process';
-import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync} from 'node:fs';
+import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statfsSync, statSync, symlinkSync, unlinkSync} from 'node:fs';
 import {release} from 'node:os';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -11,8 +11,8 @@ import {findCliExecutable} from './cli-runtime.ts';
 import {inspectCodexCatalog} from './codex-catalog.ts';
 import {inspectCopilotCatalog} from './copilot-catalog.ts';
 import {checkActivationCredentials, inspectActivationPort} from './activation-preflight.ts';
-import {dashboardCredentials, dashboardRecordFile, ownerKey, ownerLink, ownerOrigin} from './dashboard-auth.ts';
-import {dashboardListeners} from './dashboard-launch.ts';
+import {checkCredentialPath, dashboardCredentials, dashboardRecordFile, ownerKey, ownerLink, ownerOrigin} from './dashboard-auth.ts';
+import {dashboardListeners, readDashboardRecord} from './dashboard-launch.ts';
 import {distributionRoot, inside, installationEnvironment, installationFile, knownInstallations, knownInstallationStates, pathKey, samePath,
   type Installation, type TemporalSettings} from './installation-profile.ts';
 import {checkoutProcesses, inspectWindowsProcesses, installationProcesses, workerRestartCommand, workerRestartFailure,
@@ -20,9 +20,13 @@ import {checkoutProcesses, inspectWindowsProcesses, installationProcesses, worke
 import {captureWorkerRuntime, restartInstallationWorker} from './activation-worker.ts';
 import type {Catalog} from './installer-questions.ts';
 import {processIdentity} from './process-identity.ts';
+import {dailyReleaseNotice,launchReleaseCheck,lookupRelease,type ReleaseNotice} from './public-releases.ts';
+import {checkReleaseLocations,legacyCheckoutStates,releaseDatabasePaths,type ReleaseBackup} from './release.ts';
+import type {ReleaseChannel, ReleaseSelection} from './release-version.ts';
 import {stateOverride} from './state-home.ts';
 import {FactoryStore, TEMPORAL_WORKER_PROTOCOL} from './store.ts';
 import {stopOwnedProcess} from './windows-job.ts';
+import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {activationMarker, ownsWorker} from './worker-ownership.ts';
 
@@ -33,12 +37,14 @@ interface WorkerInspection {running:boolean;canStart:boolean;intake?:string;deta
 interface Activation {
   restartsWorkers?: boolean;
   supportsBeforeStop?: boolean;
+  supportsReleaseSelection?: boolean;
   runningGoals(states: string[]): Promise<Goal[]>;
   activate(root: string, release: string, options: {
     defaultState: string; states: string[]; dashboardPort: number;
     inspect: () => InstallationProcess[]; stop: (process: InstallationProcess) => ReturnType<typeof stopOwnedProcess>;
     restartWorker: (process: InstallationProcess) => Promise<void>;
-    beforeStop: () => Promise<void>;
+    beforeStop: () => Promise<ReleaseBackup>;
+    selection?: ReleaseSelection;
     print: (line: string) => void; npm: (args: string[], cwd: string) => void;
   }): Promise<void>;
 }
@@ -49,6 +55,7 @@ export interface InstallerSystem {
   nodeVersion: string;
   windowsBuild: number;
   print(line: string): void;
+  progress(line: string): void;
   ask(question: string): Promise<string>;
   run(command: string, args: string[], cwd?: string, additionalEnv?: NodeJS.ProcessEnv): CommandResult;
   catalog(cli: CliBackend): Promise<Catalog>;
@@ -67,11 +74,14 @@ export interface InstallerSystem {
   fixWorker(profile: Installation, diagnose?: boolean): Promise<boolean>;
   processes(checkout?: boolean): ProcessRow[];
   checkoutUsers(profile: Installation): string[];
-  knownStates(profile: Installation): Promise<string[]>;
+  knownStates(profile: Installation, forUpdate?: boolean): Promise<string[]>;
   active(profile: Installation, states: string[]): Promise<Goal[]>;
   checkUpgradeDashboard(profile: Installation): Promise<void>;
   freeDisk(path: string): bigint;
-  activate(profile: Installation, release: string, states: string[], beforeStop: () => Promise<void>): Promise<void>;
+  latestRelease(channel: ReleaseChannel, singleRequest?:boolean): Promise<string>;
+  releaseNotice(root:string, installed:string|undefined, channel:ReleaseChannel, enabled:boolean):Promise<ReleaseNotice>;
+  activate(profile: Installation, release: string, states: string[], beforeStop: () => Promise<ReleaseBackup>,
+    selection: ReleaseSelection): Promise<boolean | void>;
   restartWorker(root: string, process: InstallationProcess): Promise<void>;
   initProject(profile: Installation, directory: string): Promise<void>;
 }
@@ -81,13 +91,18 @@ function npmPath(env: NodeJS.ProcessEnv): string {
 }
 
 function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: string, extra?: NodeJS.ProcessEnv): CommandResult {
+  const timeout = command === 'npm' || command === 'docker' || command === 'git' ? 360_000 : 15_000;
   if (command === 'npm') { args = [npmPath(env), ...args]; command = process.execPath; }
+  if (command === 'git') {
+    try { command = cwd ? installedGit(cwd) : installedGit(); }
+    catch (error) { return {ok:false,text:(error as Error).message}; }
+  }
   if (command === 'reg.exe' || command === 'where.exe') command = join(env.SystemRoot ?? 'C:/Windows', 'System32', command);
   if (command === 'hc') {
     command = env.HERDR_CORE_PATH ?? join(env.LOCALAPPDATA ?? '', 'Programs', 'herdr-core', 'hc.exe');
   }
   const result = spawnSync(command, args, {cwd, env: {...env, ...extra}, windowsHide: true, encoding: 'utf8',
-    timeout: command === process.execPath || command === 'docker' || command === 'git' ? 360_000 : 15_000,
+    timeout: command === process.execPath ? 360_000 : timeout,
     maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']});
   return {ok: result.status === 0, text: (result.stdout ?? '').trim()};
 }
@@ -246,15 +261,35 @@ export function commandLinksMatch(system: InstallerSystem, profile: Installation
     }));
 }
 
-export function checkUpdateCommandLinks(system: InstallerSystem, profile: Installation, explicitlySelected = false): void {
+export function checkUpdateCommandLinks(system: InstallerSystem, profile: Installation, explicitlySelected = false): string | undefined {
   const linked = system.linked(profile.prefix);
   if (!existsSync(installationFile(profile.root))) {
     // Explicitly selected checkouts without a profile may share the command folder of another installation.
     if (explicitlySelected && linked.valid && linked.root && !samePath(linked.root, profile.root)) return;
     if (!linked.root && !existingShims(profile.prefix)) return;
   }
+  const previous = profile.dashboardTask?.action.directory;
+  if (!linked.root && previous && !samePath(previous, profile.root) && !lstatSync(previous, {throwIfNoEntry: false}) &&
+      commandLinksMatch(system, profile, {root: profile.root, valid: commandNames.every(name =>
+        ownedShim(profile.prefix, name, '.cmd') === true &&
+        ownedShim(profile.prefix, name, '.ps1') !== false && ownedShim(profile.prefix, name, '') !== false)})) {
+    try {
+      const link = join(profile.prefix, 'node_modules', 'crucible');
+      const entry = lstatSync(link, {throwIfNoEntry: false});
+      // The owned shims also allow a retry if link replacement was interrupted.
+      if (!entry || entry.isSymbolicLink() && samePath(readlinkSync(link), previous)) return link;
+    } catch { /* An unknown command link still fails preflight. */ }
+  }
   if (!commandLinksMatch(system, profile, linked))
     throw Error(`Both command links must point to ${profile.root}. Repair them with setup or select the linked installation.`);
+}
+
+export function repairMovedCommandLink(system: InstallerSystem, profile: Installation): void {
+  const link = checkUpdateCommandLinks(system, profile);
+  if (!link) return;
+  try { unlinkSync(link); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  symlinkSync(profile.root, link, 'junction');
 }
 
 export function activationNeedsRecovery(error: unknown): boolean {
@@ -297,6 +332,9 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     env, platform: process.platform, nodeVersion: process.versions.node,
     windowsBuild: Number(release().split('.')[0]) >= 10 ? Number(release().split('.')[2]) : 0,
     print: console.log,
+    progress: console.error,
+    latestRelease: (channel,singleRequest=false) => lookupRelease(channel,singleRequest),
+    releaseNotice: (root,installed,channel,enabled) => dailyReleaseNotice(root,installed,channel,{enabled,launch:launchReleaseCheck}),
     ask: async () => { throw Error('Open an interactive terminal to answer, or use setup --answers <file>.'); },
     run: (command, args, cwd, extra) => invoke(env, command, args, cwd, extra),
     catalog: cli => inspectCatalog(cli, env),
@@ -370,13 +408,15 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       browser.unref();
     },
     async stopDashboard(profile) {
-      const dashboard = await system.health(profile.answers.Q9.port);
-      if (!dashboard || dashboard.instance !== profile.dashboardInstance || !samePath(dashboard.root, profile.root) ||
-          !samePath(dashboard.state, profile.state)) return;
-      const record = readJson(dashboardRecordFile(dashboardCredentials(profile.state, env.LOCALAPPDATA)));
-      if (record.instance !== dashboard.instance || record.pid !== dashboard.pid || typeof record.processIdentity !== 'string' ||
-          processIdentity(dashboard.pid) !== record.processIdentity ||
-          !dashboardListeners().some(item => item.port === profile.answers.Q9.port && item.pid === dashboard.pid))
+      const credentials = dashboardCredentials(profile.state, env.LOCALAPPDATA);
+      const record = readDashboardRecord(credentials);
+      if (!record || !samePath(record.root, profile.root)) return;
+      const dashboard = await system.health(record.port);
+      if (!dashboard || dashboard.instance !== record.instance || dashboard.pid !== record.pid ||
+          !samePath(dashboard.root, profile.root) || !samePath(dashboard.state, profile.state)) return;
+      checkCredentialPath(dashboardRecordFile(credentials));
+      if (processIdentity(dashboard.pid) !== record.processIdentity ||
+          !dashboardListeners().some(item => item.port === record.port && item.pid === dashboard.pid && item.address === '127.0.0.1'))
         throw Error('Dashboard ownership could not be verified. Leave that process running and inspect its listener.');
       if (stopOwnedProcess(dashboard.pid, record.processIdentity) === 'foreign')
         throw Error('The dashboard process changed during shutdown. Check which installation owns the port.');
@@ -403,12 +443,14 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         finally { store.close(); }
       });
     },
-    async knownStates(profile) {
-      return [profile.state, join(profile.root, '.factory', 'state'), join(profile.root, '.factory'),
-        ...knownInstallationStates(profile.root),
-        ...recordedCheckoutUsers(profile, env).map(owner => owner.state),
-        ...installationProcesses(profile.root, system.processes(), {defaultState: profile.state}).map(process => process.state)]
-        .filter(path => existsSync(join(path, 'factory.sqlite')));
+    async knownStates(profile, forUpdate = false) {
+      const {root, state} = profile;
+      const recorded = [state, ...legacyCheckoutStates(root), ...knownInstallationStates(root)];
+      if (forUpdate) checkReleaseLocations(root, recorded);
+      const observed = installationProcesses(root, system.processes(), {defaultState:state}).map(process => process.state);
+      if (forUpdate) checkReleaseLocations(root, observed);
+      const states = [...recorded, ...recordedCheckoutUsers(profile, env).map(owner => owner.state), ...observed];
+      return forUpdate ? states : states.filter(path => releaseDatabasePaths(path).some(existsSync));
     },
     async active(profile, states) {
       return (await loadActivation(profile.root)).runningGoals(states);
@@ -423,7 +465,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       return bavail * bsize;
     },
     restartWorker: restartInstallationWorker,
-    async activate(profile, target, states, beforeStop) {
+    async activate(profile, target, states, beforeStop, selection) {
       const {root, state} = profile;
       const runtime = await loadActivation(root);
       await inEnvironment(profile, env, async () => {
@@ -431,8 +473,9 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         const stopped = new Map<number, InstallationProcess>();
         const inspect = () => {
           const processes = installationProcesses(root, system.processes(), {defaultState: state});
+          checkReleaseLocations(root, processes.map(process => process.state));
           const unbacked = processes.find(process => !backedUpStates.has(pathKey(process.state)) &&
-            existsSync(join(process.state, 'factory.sqlite')));
+            releaseDatabasePaths(process.state).some(file=>existsSync(file)));
           if (unbacked) throw Error(`State ${unbacked.state} appeared during update. Rerun update to back it up before activating.`);
           return processes.map(captureWorkerRuntime);
         };
@@ -460,7 +503,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
               if (result === 'stopped' && process.kind === 'worker') stopped.set(process.pid, process);
               return result;
             },
-            restartWorker, beforeStop, print: line => {
+            restartWorker, beforeStop, selection, print: line => {
               if (legacy && line.startsWith('Warning: the previous dashboard could not restart.')) dashboardFailed = true;
               system.print(line);
             }, npm: (args, cwd) => {
@@ -482,6 +525,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         }
         if (errors.length) throw Object.assign(Error(errors.join('\n'), {cause: failure}), {recoveryRequired});
       });
+      return runtime.supportsReleaseSelection === true;
     },
     async initProject(profile, directory) {
       const {initCommand} = await import(fileModule(profile.root, 'dist/src/init.js'));

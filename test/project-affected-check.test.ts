@@ -1,4 +1,6 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
@@ -22,7 +24,7 @@ import {CHECK_FIXTURE_PREREQUISITE} from '../src/temporal-evidence-signatures.ts
 const execute=promisify(execFile);
 const ordinaryPayload='{"components":[{"paths":["README.md"],"executable":"node.exe","args":[]}],"sharedPaths":[]}';
 
-test('Temporal requires fresh integration for an affected check registered through the built CLI',async t=>{
+test('Temporal requires fresh integration for an affected check registered through the built CLI',{skip: herdrCoreSkip},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-built-affected-'));
   const repo=join(root,'repo'),install=join(root,'install'),state=join(root,'state');
   const git=new GitDelivery();
@@ -102,7 +104,7 @@ test('Temporal requires fresh integration for an affected check registered throu
   assert.deepEqual(reused,[true,false],'Only the ordinary command can reuse a candidate receipt');
 });
 
-test('Temporal retries a declarative check when its selected executable is restored in place',async t=>{
+test('Temporal retries a declarative check when its selected executable is restored in place',{skip: herdrCoreSkip},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-affected-recovery-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const repo=join(root,'repo'),git=new GitDelivery();

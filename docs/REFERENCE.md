@@ -121,27 +121,49 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. |
 | `status` | Read the active release and the list of goals. |
 | `status --intake <intake-id> [outcome]` | Inspect a retained goal or one outcome. |
-| `--version` or `version` | Print the active release and commit. |
+| `version [--json]` or `--version [--json]` | Print the active version, channel, commit and activation time. |
+| `update [<version>] [--channel canary\|stable] [--check] [--json]` | Check or install the latest published release for the installation's channel, or select a specific version. |
+| `whatsnew [--since <version>] [--json]` | Read release notes and post-update actions. |
+| `doctor [--fix] [--json]` | Report installation health, dashboard autostart, release channel, update availability and checkable release actions. `--fix` makes repairs. |
 | `discard <intake-id>` | Close an unanswered plan or a settled conversation before delivery starts. |
 | `dismiss <intake-id>` | Remove finished work from Needs you while retaining its history. |
 | `run --intake <intake-id>` | Restore the worker for the retained admission or issued planning turn. |
 | `pause` or `resume` with `--intake <intake-id> <control-revision> <request-id> [outcome]` | Control the whole goal or the named outcome. Use the current control revision and a stable request ID. |
 | `cancel --intake <intake-id> [outcome]` | Withdraw a goal or named outcome. |
-| `recheck --intake <intake-id> <outcome>` | Re-run the required checks for a reviewed candidate waiting for a Re-check in the same goal. |
+| `recheck --intake <intake-id> [<outcome>]` | Re-check the current hold. Supply the outcome for a ticket hold. Omit it for a standalone final review hold. |
 | `amend --intake <intake-id> <control-revision> <request-id> <message.txt> [outcome]` | Apply revised instructions at the current control revision. |
 | `conversation [intake-id]` and `config [project.json]` | Read retained conversations or effective configuration. |
 | `dashboard`, `open <intake-id>`, and `project archive\|unarchive <project-id>` | Open the dashboard, open worker views in Herdr, or hide and restore idle projects. |
+| `dashboard --ensure [--json]` | Start a missing dashboard when its Temporal namespace is reachable. Print the loopback address when ready. |
 | `cleanup [project.json]` and `release [project.json]` | Reclaim eligible worktrees or release a repository's state binding. |
 | `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
-| `setup`, `doctor`, `update`, `uninstall` | Install, diagnose, upgrade and remove command links. Follow the [installation runbook](INSTALL.md). |
+| `setup`, `uninstall` | Set up or remove an installation, its command links and its dashboard autostart tasks. Follow the [installation runbook](INSTALL.md). |
 
-`status`, `version`, `config`, `conversation`, `doctor` without `--fix`, and the watcher commands leave the worker, dashboard and Temporal lifecycle alone. The watcher commands use their own durable queue.
+`status`, `version`, `whatsnew`, `update --check`, `config`, `conversation`, `doctor` without `--fix`, and the watcher commands leave the worker, dashboard and Temporal lifecycle alone. The watcher commands use their own durable queue. [Installation runbook](INSTALL.md)
 
 A ticket that has exhausted its repair allowance waits in its goal. Its dependents stay queued. Use Re-check when review passed and the required checks failed, or use `amend` to apply an owner ruling and run another round. Use `cancel --intake <intake-id>` to withdraw the goal.
+
+### Final review
+
+The Factory supplies the final Verifier with the candidate, each outcome's evidence and local captures of bound tracker tickets. On Windows, the final review resolves Git and the GitHub CLI to absolute paths outside the working directory and project checkouts.
+
+A goal with a required final review is Delivered only when the verdict passes. Missing evidence can leave the review waiting in Needs you with a reason and a condition for retrying. When that condition is met, choose Re-check to capture fresh evidence and rerun the review. The dashboard shows an unavailable review separately from a rejection with findings. Worker protocol 104 supports this flow.
 
 If the Orchestrator left planning questions open when delivery began, answer with `crucible intake <project.json> <answers.txt> <intake-id>` or from Needs you. The reply names a linked intake that carries the planning conversation and handles the remaining scope. Use its ID for subsequent replies.
 
 Closing a terminal leaves durable work in its existing state. Confirm a pause before touching an owned worktree. `release` frees a repository for another state. It refuses if unfinished work or another owner's binding prevents release.
+
+### Dashboard autostart
+
+On Windows, setup asks once whether to register autostart and defaults to yes for a fresh installation. Set `Q15: false` in a setup answers file to opt out. `setup --dry-run` previews that choice. `doctor --fix` registers a missing task on an existing installation unless setup opted out. For installs without a profile, doctor verifies both command links and the selected checkout, configuration and state before recording the task.
+
+Windows Task Scheduler uses a task named `Crucible Dashboard-<user SID>-<state hash>`. Its action runs the installed `scripts/crucible.mjs` with absolute Node and script paths and passes `dashboard --ensure --state "<directory>"`. The task runs at logon, at system start when Windows permits boot and batch logon for the account, and every five minutes. If registration requires additional rights, the fallback runs at logon and every five minutes while the account is signed in.
+
+`dashboard --ensure` prints the loopback URL after starting or finding a serving dashboard. It waits for the selected Temporal namespace, including when a bundled Compose deployment is still coming up. It leaves a serving dashboard, its worker and its watcher detector in place. `--json` prints one object with `state` and `status` of `started`, `running`, `waiting` or `error`. The first two supply `url`. Waiting supplies `reason` and `message`. Errors supply `message` and exit 1.
+
+The dashboard supervises its state worker after a reboot just as it does after a crash. If recovery needs attention, use the displayed intake command after resolving the reported problem. `crucible run --intake <id> --state "<directory>"` starts the worker for the retained run.
+
+`doctor` reports **Dashboard** and **Dashboard autostart**. `--json` reports `dashboard.status` as `serving` or `offline`, and `autostart.status` as `correct`, `missing`, `mismatch` or `unavailable`. A correct task reports whether it has a boot trigger. The installation profile records the task and its action. Update refreshes its target and uninstall removes the task.
 
 ### Dashboard sign-in
 
@@ -195,12 +217,16 @@ Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `pr
 Each registration has one wake method. The default event selection includes all four waking kinds. Use `--wake wait`, `--wake command`, or `--wake webhook` to name the method explicitly when registering.
 
 - **Wait.** Run `crucible watch wait --name my-agent` as a background command. An unknown name registers with defaults. A queued event returns immediately as one JSON line. A failed write leaves that event available with the same ID. With an empty queue, a detector heartbeat older than 15 seconds or absent produces one stderr line and exit code 3. Use `--no-detector-check` to wait without a heartbeat. The optional timeout exits successfully with empty stdout when no event arrives.
-- **Command.** Add `--command "<cmd>"` to `register` for a shell line. To launch a native executable directly, put `--command <executable> -- [args...]` last. The hook runs in the registration's working directory, receives one JSON line on stdin, and has 15 seconds to exit successfully. By default, `watcher.log` records exit code, duration, and byte counts. Add `--log-output` before any executable arguments to include a redacted first line of up to 160 characters per stream.
+- **Command.** Add `--command "<cmd>"` to `register` for a shell line. To launch a native executable directly, put `--command <executable> -- <arg> [args...]` last. The hook runs in the registration's working directory, receives one JSON line on stdin, and has 15 seconds to exit successfully. By default, `watcher.log` records exit code, duration, and byte counts. Add `--log-output` before any executable arguments to include a redacted first line of up to 160 characters per stream.
 - **Webhook.** Add `--webhook <url> --secret-file <path>` to `register`. Crucible sends an HTTP POST with the event as the JSON body and `X-Crucible-Signature: sha256=<hex>`, an HMAC-SHA256 of the exact request body using the secret file's bytes. A 2xx response completes delivery.
 
 Failed hooks retry every minute with the same event ID. The fifth failure is recorded as undeliverable and the registration advances. A crash between a receiver acting and the cursor advancing can repeat delivery.
 
-Hooks run with the owner's permissions. On Windows, registration and delivery resolve junctions and symlinks in the state path before checking its ACLs. The current user must own the state directory and `watcher/queue.sqlite`. Trusted system principals may also own the watcher subdirectory and journal, WAL and shared-memory files. The check accepts write grants to the current user, SYSTEM, Administrators and TrustedInstaller, as well as inherited CREATOR OWNER grants. It refuses write access by other principals on the state and watcher paths, and checks whether another account can replace an ancestor's child. A failed check disables hooks and records one warning in the log and on the dashboard. Wait registrations still work.
+Hooks run with the owner's permissions. On Windows, Crucible resolves junctions and symlinks in the selected state path. It creates `watcher/` with inheritance disabled and Full Control for the current Windows user, SYSTEM, and Administrators. The queue and its SQLite sidecar files inherit from `watcher/`. When you register a hook in an older directory that still inherits permissions, Crucible asks for confirmation (`--yes` approves) before building a new protected directory and queue that keep wait registrations, unread events, and acknowledgements. Crucible removes command and webhook registrations, reports their names so you can register them again, and reports the old directory if it had to leave it renamed aside.
+
+The current user, SYSTEM, Administrators, and TrustedInstaller are trusted owners and grant recipients. The state directory and its ancestors can grant ordinary Modify access to other accounts. Crucible refuses grants that control a child path or the directory's permissions (`DELETE_CHILD`, `WRITE_DAC`, `WRITE_OWNER`, or `GENERIC_ALL`) and any write grant to other accounts on `watcher/` or its files.
+
+A refused registration reports the affected path and the owner or grant that failed the check. The dashboard warns about disabled hooks while a hook is registered. Wait registrations still work.
 
 ### Temporal setup
 
@@ -216,15 +242,27 @@ Keep the same credential in the launch environment when using it for a manually 
 
 Manually resetting a goal workflow in Temporal is unsupported because slot grants are not re-acquired on replay. Cancel the goal and start a new one instead.
 
+### Release channels
+
+Stable uses published `v<major>.<minor>.<patch>` releases from public `main`. Canary follows prereleases tagged `v<next>-canary.<yyyymmdd>` from public `canary`. Setup selects stable without an extra question. `update --channel canary|stable` records the selected channel after activation. For specific releases, pass the version with or without the `v` prefix. A prerelease tag requires the canary channel.
+
+`update --check` prints the installed and target versions or says the installation is current. The JSON plan includes `status`, `currentVersion`, `currentChannel`, `version`, `channel` and `tag`. An actual update prints the version transition before fetching and reports the activation, backups and release notes. The JSON result includes `backups` and `whatsNew`. [Update procedure](INSTALL.md#update)
+
+Automatic checks are shared by doctor and the dashboard. They make at most one unauthenticated GitHub Releases request per installation per UTC day. The request names the public repository and sends no application, account, project or state data. Set `"checkForUpdates": false` in `.factory/installation.json` to switch them off. An explicit `update --check` looks up the release on demand.
+
+`whatsnew` uses the last activation's previous version, or the installed version's section on a fresh install or after returning to an older release. `--since` selects an exclusive lower bound. JSON provides `version`, `since` and `sections`, each with `changes` and `actions`. Actions and their `doctor --json` rows share a `check` key. The dashboard keeps **What's new** available until the owner dismisses that activation's notes. [Changelog](../CHANGELOG.md)
+
 ### Activation and migration
 
-`npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Drain goals and close Orchestrators first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. `--force` leaves busy workers and open Orchestrators running. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
+`npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Drain goals and close Orchestrators first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. `--force` leaves busy workers and open Orchestrators running. A release with an older worker protocol requires drained goals and resolved starts, including with `--force`, because versions share the state task queue. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
 
-Activation restarts the idle workers it stopped and starts the default dashboard. Rollback restores the previous checkout, dependencies and build, then attempts to restart the stopped workers and dashboards. If a restart fails, use the printed recovery command. Use [`crucible update`](INSTALL.md#update) for backups and restart handling when the previous release runs the activator.
+Activation restarts the idle workers and dashboards it stopped and starts the default dashboard. Rollback restores the previous checkout, dependencies and build, then attempts to restart the stopped workers and dashboards. If a restart fails, use the printed recovery command. Use [`crucible update`](INSTALL.md#update) for backups and restart handling when the previous release runs the activator.
 
-Direct activation from an older release stops idle workers and restarts only the default dashboard. After the upgrade, start each custom-state dashboard by hand with `crucible dashboard --state <directory>`. A failed build on the oldest predecessor can leave idle workers stopped. Use `crucible run --intake <intake-id>` to restore a worker for a retained intake.
+Direct activation from an older release stops idle workers and restarts the default dashboard. For a custom state, its recorded task checks every five minutes, or run `crucible dashboard --ensure --state <directory>`. A failed build on the oldest predecessor can leave idle workers stopped. Use `crucible run --intake <intake-id>` to restore a worker for a retained intake.
 
-The installation state records releases in `releases.json` after activation, with a UTC date identifier such as `2026.12.01` or `2026.12.01.2`, the full commit, activation time, previous identifier and recent changes.
+The installation state records releases in `releases.json` after activation, with a UTC date identifier such as `2026.12.01` or `2026.12.01.2`, the full commit, activation time, previous identifier and recent changes. Published updates also record the installed version and channel.
+
+Channel switches use the same clean-checkout, idle-state and backup checks as other updates. Each activation records schema fingerprints for the Factory database and watcher queue in each known state. Update backs up both databases wherever they exist and records the release they came from. A downgrade checks the fingerprints recorded for the target release. For a stable release without fingerprints, update requires its upgrade backup. Matching schemas keep the current databases. Restoring the backup after a schema change requires confirmation and discards database work done since the upgrade.
 
 An interactive start can move the old state home when it is idle. The migration leaves a junction to preserve paths. `npm run migrate-state` performs the migration on demand. `npm run link-cli` replaces the old same-checkout link and verifies the current command and its deprecated alias. Keep the junction. See [cleanup](CLEANUP.md).
 

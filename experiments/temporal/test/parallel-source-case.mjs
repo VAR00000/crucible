@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,watch} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {Client} from '@temporalio/client';
@@ -12,16 +12,18 @@ import {createFactoryWorker} from '../create-worker.mjs';
 import {ApplicationFailure,Context} from '@temporalio/activity';
 import {GitDelivery} from '../../../src/git.ts';
 import {HerdrAdapter} from '../../../src/herdr.ts';
+import {checkEnvironment} from '../../../src/check-environment.ts';
 import * as activities from '../activities.mjs';
-import {service,factoryWorkflows} from './service.mjs';
+import {acquireFixtureDispatchSlot,executeFixtureCommand,sharedTemporalService,factoryWorkflows} from './service.mjs';
 import {acquireSourceSlot,releaseSourceSlot} from '../source-slots.mjs';
 import {waitForActivityAdmission} from '../goal-admission.ts';
 
 Runtime.install({logger:new DefaultLogger('WARN')});
+const startTemporal=sharedTemporalService();
 export const PARALLEL_SOURCE_KINDS=['independent-repair','overlap','single-slot','dependency','pause-restart','cancel','failed-final','competing-goal','competing-slot','competing-dependencies','dependency-admission-failure','post-admission-failure','amend-refreshed','running-check','lost-ack','moved-target'];
 /** One scenario; the test files that import this module each register a share of PARALLEL_SOURCE_KINDS, so they can run in parallel. */
 export function parallelSourceCase(kind){
-test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependencies'?300000:180000}, async()=>{
+test(`independent source delivery: ${kind}`, {skip:herdrCoreSkip,timeout:kind==='competing-dependencies'?300000:180000}, async t=>{
   const root=mkdtempSync(join(process.env.HERDR_TEMPORAL_SCRATCH??tmpdir(),'hf-parallel-source-')),repo=join(root,'repo'),git=new GitDelivery();
   console.log('EVIDENCE',root);
   mkdirSync(repo);await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Proof');
@@ -30,6 +32,7 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
   await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
   const capacity=['single-slot','competing-slot'].includes(kind)?1:['competing-goal','moved-target'].includes(kind)?3:2;
   const project={id:'parallel',repo,target:'main',concurrency:capacity,checks:[{name:'documentation',kind:'test',executable:process.execPath,
+    ...(kind==='running-check'?{runOnIntegration:true}:{}),
     args:['-e',"require('node:assert/strict').equal(require('node:fs').readFileSync('README.md','utf8'),'Baseline')"]}]};
   const base=await git.target(project),id=randomUUID(),prepared=[],deliveries=[],aggregateReviews=[],contenders=new Set();
   const independentRepair=kind==='independent-repair';
@@ -37,15 +40,63 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
   const failedPreparation=Promise.withResolvers();
   const lateFailure=kind==='post-admission-failure';
   const failSibling=Promise.withResolvers();
+  const competingSlotAdmission=Promise.withResolvers();
   const publicationReturned=Promise.withResolvers();let amendmentDelayed=false,pendingCheckInjected=false,otherPublished=false;
   const publicationAttempts=[];
   let server,native,worker,running,handle,competitor;
+  const stopWorker=async()=>{
+    if(worker?.getState()==='RUNNING')worker.shutdown();
+    await running;
+  };
+  const starts=key=>existsSync(join(root,key+'.started'));
+  async function waitForStarts(...keys){
+    const started=Promise.withResolvers();
+    const check=()=>{if(keys.every(starts))started.resolve();};
+    const cancelled=()=>started.reject(Error('Timed out waiting for fixture start: '+keys.filter(key=>!starts(key)).join(', ')));
+    const watcher=watch(root,check).on('error',started.reject);
+    try{
+      t.signal.throwIfAborted();
+      t.signal.addEventListener('abort',cancelled,{once:true});
+      check();
+      await started.promise;
+    }finally{
+      watcher.close();
+      t.signal.removeEventListener('abort',cancelled);
+    }
+  }
+  t.mock.method(HerdrAdapter.prototype,'checkEnvironment',async()=>checkEnvironment());
+  if(kind==='amend-refreshed'||kind==='running-check'){
+    const observe=HerdrAdapter.prototype.observe;
+    // Install once for the case. A sibling delivery can overlap this observer and finish first.
+    t.mock.method(HerdrAdapter.prototype,'observe',async function(handle){
+      const observed=await observe.call(this,handle);
+      if(observed.state!=='completed')return observed;
+      const context=Context.current();
+      if(context.info.activityType!=='deliverCandidate')return observed;
+      if(kind==='running-check'&&!pendingCheckInjected&&handle.id.endsWith('-check-0-integration')){
+        pendingCheckInjected=true;
+        return {state:'running'};
+      }
+      if(kind==='amend-refreshed'&&!amendmentDelayed&&observed.exitCode===0&&handle.id.endsWith('-publication')&&
+        context.info.workflowExecution.workflowId===id+'/outcome/second'){
+        amendmentDelayed=true;
+        publicationReturned.resolve();
+        const heartbeat=setInterval(()=>context.heartbeat({delayedPublicationAcknowledgement:true}),1000);
+        try{await context.cancelled;}finally{clearInterval(heartbeat);}
+      }
+      return observed;
+    });
+  }
   try{
-  server=await service(root);native=await NativeConnection.connect({address:server.address});
+  server=await startTemporal();native=await NativeConnection.connect({address:server.address});
   const connection=server.connection,client=new Client({connection});
   let writers=0,maximumWriters=0;
-  const workflowOptions={connection:native,taskQueue:id,...await factoryWorkflows(),
+  const workflowOptions={connection:native,taskQueue:id,shutdownForceTime:10_000,...await factoryWorkflows(),
     activities:{...activities,
+      acquireDispatchSlot:acquireFixtureDispatchSlot,
+      // Keep native Developers and publishers. The canned checks and reviews only need their command receipts.
+      executeInvocation:spec=>spec.agent?.role!=='developer'&&
+        spec.executable===process.execPath&&spec.args[0]==='-e'?executeFixtureCommand(spec):activities.executeInvocation(spec),
       readGoalPlan:async manifest=>{
         const other=manifest.path==='other-goal';
         const keys=competingDependencies||kind==='dependency-admission-failure'
@@ -67,6 +118,7 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
           const {workflowExecution,workflowNamespace:namespace}=Context.current().info;
           const execution={...workflowExecution,address:server.address,namespace};
           const granted=await acquireSourceSlot(project,undefined,owner,undefined,{execution,isLive:async()=>true});
+          if(kind==='competing-slot'&&key==='other')competingSlotAdmission.resolve(granted);
           if(granted&&['first','other'].includes(key))rootSlots.add(key);
           return granted;
         };
@@ -130,27 +182,7 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
               await delay(100,undefined,{signal:context.cancellationSignal});
             }
           }
-          const originalObserve=HerdrAdapter.prototype.observe;
-          if(kind==='amend-refreshed'&&!amendmentDelayed&&args[0].cwd===join(root,'second')){
-            HerdrAdapter.prototype.observe=async function(handle){
-              const observed=await originalObserve.call(this,handle);
-              if(handle.id===args[0].id+'-publication'&&observed.state==='completed'&&observed.exitCode===0){
-                amendmentDelayed=true;publicationReturned.resolve();
-                for(;;){Context.current().heartbeat({delayedPublicationAcknowledgement:true});await delay(100,undefined,{signal:Context.current().cancellationSignal});}
-              }
-              return observed;
-            };
-          }else if(kind==='running-check'&&!pendingCheckInjected){
-            HerdrAdapter.prototype.observe=async function(handle){
-              const observed=await originalObserve.call(this,handle);
-              if(handle.id.endsWith('-check-0-integration')&&observed.state==='completed'&&!pendingCheckInjected){
-                pendingCheckInjected=true;return {state:'running'};
-              }
-              return observed;
-            };
-          }
-          let result;
-          try{result=await activities.deliverCandidate(...args);}finally{HerdrAdapter.prototype.observe=originalObserve;}
+          const result=await activities.deliverCandidate(...args);
           if(workflowId===other&&result.status==='delivered')otherPublished=true;
           deliveries.push({result,owner:args[0].directory,workspace:args[0].cwd,verification:args[2].verification,checks:args[2].checks,
             integrationChecks:args[2].integrationChecks??[],policyHash:args[3]?.policyHash});
@@ -161,13 +193,11 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
         finally{writers--;}
       },
     }};
-  worker=await createFactoryWorker(workflowOptions);running=worker.run();
+  worker=await createFactoryWorker(workflowOptions);running=worker.run();void running.catch(()=>{});
   handle=await client.workflow.start('goalWorkflow',{workflowId:id,taskQueue:id,args:[{path:'fixture',sha256:'fixture'}]});
       try{
         if(lateFailure){
-          const startup=Date.now()+60000;
-          while(!existsSync(join(root,'second.started'))&&Date.now()<startup)await delay(100);
-          assert.ok(existsSync(join(root,'second.started')),'Independent Developer must start before sibling preparation fails');
+          await waitForStarts('second');
           failSibling.resolve();
           await failedPreparation.promise;
           assert.deepEqual((await handle.query('activeWorkerViews')).children,[id+'/outcome/second']);
@@ -196,31 +226,19 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
         }
         if(competingDependencies)
           competitor=await client.workflow.start('goalWorkflow',{workflowId:id+'-other-goal',taskQueue:id,args:[{path:'other-goal',sha256:'fixture'}]});
-        const startup=Date.now()+60000;
-        const starts=key=>existsSync(join(root,key+'.started'));
-        while(!starts('first')&&Date.now()<startup)await delay(100);
+        const serial=['single-slot','competing-slot','dependency','competing-dependencies'].includes(kind);
+        // Moved target has two contending goals, but its second author waits
+        // for the first outcome so only the intended target move forces rechecks.
+        const secondWaits=serial||kind==='moved-target';
+        await waitForStarts('first',...(competingDependencies?['other']:secondWaits?[]:['second']));
         if(competingDependencies){
-          while(!existsSync(join(root,'other.started'))&&Date.now()<startup)await delay(100);
-          assert.ok(existsSync(join(root,'other.started')),'Both independent root authors must start within shared capacity');
-          const observation=Date.now()+4000;
-          while(earlyFinalSlots.size<2&&Date.now()<observation)await delay(100);
-          assert.deepEqual([...earlyFinalSlots],[],'Finals must stay out of the shared queue while their dependent siblings cannot acquire a slot');
           const {waitingFor}=await handle.query('controlState');
           assert.deepEqual(waitingFor.find(item=>item.outcome==='first-dependent'),{
             outcome:'first-dependent',kind:'dependency',prerequisites:[{key:'first',workflowId:id+'/outcome/first'}],
           });
         }
-        const serial=['single-slot','competing-slot','dependency','competing-dependencies'].includes(kind);
-        // Moved target has two contending goals, but its second author waits
-        // for the first outcome so only the intended target move forces rechecks.
-        const secondWaits=serial||kind==='moved-target';
-        const deadline=Date.now()+(secondWaits?5000:35000);
-        while((!starts('first')||!starts('second'))&&Date.now()<deadline)await delay(100);
-        writeFileSync(join(root,'history.json'),JSON.stringify(await handle.fetchHistory()));
-        assert.ok(starts('first'),'The first Developer must start');
-        assert.equal(starts('second'),!secondWaits,
-          secondWaits?'The dependent or single-slot Developer must wait':'Both independent real Developers must start before either is released');
-        if(!secondWaits)assert.notEqual(readFileSync(join(root,'first.started'),'utf8'),readFileSync(join(root,'second.started'),'utf8'));
+        if(secondWaits)assert.equal(starts('second'),false,'The dependent or single-slot Developer must wait');
+        else assert.notEqual(readFileSync(join(root,'first.started'),'utf8'),readFileSync(join(root,'second.started'),'utf8'));
         if(kind==='dependency')assert.deepEqual((await handle.query('controlState')).waitingFor,[{
           outcome:'second',kind:'aggregate',prerequisites:[{key:'first',workflowId:id+'/outcome/first'}],
         }]);
@@ -228,15 +246,14 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
           await handle.cancel();await assert.rejects(handle.result(),/cancel/i);
           assert.equal(await git.target(project),base);assert.equal(deliveries.length,0);
           competitor=await client.workflow.start('goalWorkflow',{workflowId:id+'-after-cancel',taskQueue:id,args:[{path:'other-goal',sha256:'fixture'}]});
-          const deadline=Date.now()+20000;
-          while(!existsSync(join(root,'other.started'))&&Date.now()<deadline)await delay(100);
-          assert.ok(existsSync(join(root,'other.started')),'Cancellation must release project capacity after owned cleanup');
+          await waitForStarts('other');
           await competitor.cancel();await assert.rejects(competitor.result(),/cancel/i);
           const adapter=new HerdrAdapter();
           for(const {author}of prepared)assert.notEqual((await adapter.observe(await adapter.find(author))).state,'running');
           writeFileSync(join(root,'proof.json'),JSON.stringify({kind,base,prepared,cancelled:true}));
-          writeFileSync(join(root,'history.json'),JSON.stringify(await handle.fetchHistory()));
-          await Worker.runReplayHistory({workflowBundle:workflowOptions.workflowBundle},await handle.fetchHistory(),id);
+          const history=await handle.fetchHistory();
+          writeFileSync(join(root,'history.json'),JSON.stringify(history));
+          await Worker.runReplayHistory({workflowBundle:workflowOptions.workflowBundle},history,id);
           return;
         }
         if(kind==='pause-restart')await handle.executeUpdate('setAssignmentPaused',{args:[{paused:true,expectedRevision:0}]});
@@ -244,16 +261,13 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
           competitor=await client.workflow.start('goalWorkflow',{workflowId:id+'-other-goal',taskQueue:id,
             args:[{path:'other-goal',sha256:'fixture'}]});
           if(kind==='competing-slot'){
-            const deadline=Date.now()+7000;
-            while(!existsSync(join(root,'other.started'))&&Date.now()<deadline)await delay(100);
-            assert.equal(existsSync(join(root,'other.started')),false,'One configured project slot must cover both real goals');
+            assert.equal(await competingSlotAdmission.promise,false,'The competing goal must wait for the occupied project slot');
+            assert.equal(starts('other'),false,'One configured project slot must cover both real goals');
           }
         }
         if(independentRepair){
           writeFileSync(join(root,'release-first'),'release first author');
-          const repairDeadline=Date.now()+45000;
-          while(!existsSync(join(root,'repair.started'))&&Date.now()<repairDeadline)await delay(100);
-          assert.ok(existsSync(join(root,'repair.started')),'First outcome must enter ordinary verifier-requested repair');
+          await waitForStarts('repair');
           assert.equal(await git.target(project),base);
         }
         writeFileSync(join(root,'release'),'release');
@@ -288,8 +302,11 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
           writeFileSync(join(root,'release-repair'),'release first repair');
         }
         if(kind==='amend-refreshed'){
-          await publicationReturned.promise;
-          await client.workflow.getHandle(id+'/outcome/second').executeUpdate('amendAssignment',
+          const second=client.workflow.getHandle(id+'/outcome/second');
+          await Promise.race([publicationReturned.promise,second.result().then(result=>{
+            assert.fail('Second outcome settled before its publication was held: '+JSON.stringify(result.delivery??result.verification??result));
+          })]);
+          await second.executeUpdate('amendAssignment',
             {args:[{instruction:'Add amended.md after reconciling the completed publication',expectedRevision:0}]});
         }
         if(kind==='pause-restart'){
@@ -298,7 +315,7 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
           assert.equal((await handle.query('controlState')).phase,'Paused');
           worker.shutdown();await running;
           assert.equal(deliveries.length,0,'A paused goal cannot publish');
-          worker=await createFactoryWorker(workflowOptions);running=worker.run();
+          worker=await createFactoryWorker(workflowOptions);running=worker.run();void running.catch(()=>{});
           assert.equal((await handle.query('controlState')).phase,'Paused','Restart preserves explicit pause');
           await handle.executeUpdate('setAssignmentPaused',{args:[{paused:false,expectedRevision:1}]});
         }
@@ -320,6 +337,7 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
         const competitorResult=competitor?await competitor.result():undefined;
         writeFileSync(join(root,'proof.json'),JSON.stringify({kind,base,prepared,deliveries,result,competitorResult},null,2));
         if(competingDependencies){
+          assert.deepEqual([...earlyFinalSlots],[],'Finals must stay out of the shared queue while their dependent siblings cannot acquire a slot');
           assert.deepEqual(competitorResult.outcomes.map(item=>item.status),Array(3).fill('Delivered'));
           assert.equal(competitorResult.aggregate.pass,true);
         }else if(competitor)assert.equal(competitorResult[0].status,'Delivered');
@@ -356,14 +374,27 @@ test(`independent source delivery: ${kind}`, {timeout:kind==='competing-dependen
         for(const commit of commits)await git.command(repo,'merge-base','--is-ancestor',commit,final.verification.candidate);
         if(competitor)assert.equal(readFileSync(join(repo,'other.md'),'utf8'),'other');
         if(kind==='amend-refreshed')assert.equal(readFileSync(join(repo,'amended.md'),'utf8'),'amended');
+        if(kind==='running-check')assert.equal(pendingCheckInjected,true,'Publication observed and retried a running integration check');
         writeFileSync(join(root,'proof.json'),JSON.stringify({kind,base,prepared,deliveries,aggregateReviews,publicationAttempts,publishers,
           maximumConcurrentDeliveryActivities:maximumWriters,result,competitorResult},null,2));
-        writeFileSync(join(root,'history.json'),JSON.stringify(await handle.fetchHistory()));
-        await Worker.runReplayHistory({...await factoryWorkflows()},await handle.fetchHistory(),id);
-      }catch(error){failSibling.resolve();writeFileSync(join(root,'release'),'cleanup');await handle.cancel();if(competitor)await competitor.cancel();await handle.result().catch(()=>{});if(competitor)await competitor.result().catch(()=>{});throw error;}
+        const history=await handle.fetchHistory();
+        if(kind==='dependency'){
+          const firstCompleted=history.events.findIndex(event=>event.childWorkflowExecutionCompletedEventAttributes?.workflowExecution?.workflowId===id+'/outcome/first');
+          const secondStarted=history.events.findIndex(event=>event.startChildWorkflowExecutionInitiatedEventAttributes?.workflowId===id+'/outcome/second');
+          assert.ok(firstCompleted>=0&&firstCompleted<secondStarted,'The dependent Developer must wait for the first outcome to complete');
+        }
+        writeFileSync(join(root,'history.json'),JSON.stringify(history));
+        await Worker.runReplayHistory({workflowBundle:workflowOptions.workflowBundle},history,id);
+      }catch(error){
+        failSibling.resolve();
+        writeFileSync(join(root,'release'),'cleanup');
+        await connection.withDeadline(Date.now()+5_000,()=>
+          Promise.allSettled([handle?.cancel(),competitor?.cancel()]));
+        throw error;
+      }
   }finally{
-    try{if(worker?.getState()==='RUNNING')worker.shutdown();await running;}
-    finally{try{await native?.close();}finally{await server?.close();}}
+    try{await stopWorker();}
+    finally{await native?.close();}
   }
 });
 }

@@ -90,3 +90,10 @@
   default_explain: Leave the operator skill in the Crucible program folder.
   input: true to copy to your Claude Code skills folder or false to leave it in the checkout.
   change: Copy skills/crucible-superagent from the checkout when needed.
+- id: Q15
+  ask: Should Windows start the Crucible dashboard automatically?
+  explain: A task for this Windows account checks the dashboard at sign-in, at boot where permitted, and every five minutes.
+  default: true
+  default_explain: Enable autostart for a fresh installation.
+  input: true to enable the task or false to disable it.
+  change: Run setup to change this choice. Doctor --fix can enable autostart on existing installations.

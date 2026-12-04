@@ -1,4 +1,6 @@
+import '../../../test/require-harness.ts';
 import assert from 'node:assert/strict';
+import {herdrCoreSkip} from '../../../test/fixture-prerequisites.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -18,7 +20,7 @@ import {connectTemporalWorker} from '../worker-connection.mjs';
 
 // With concurrency 1, a ticket waiting for the owner runs nothing, so an independent sibling runs meanwhile; the held
 // ticket takes the slot back when it resumes.
-test('a held ticket gives its slot to an independent sibling and takes it back on resume',{timeout:300_000},async t=>{
+test('a held ticket gives its slot to an independent sibling and takes it back on resume',{skip: herdrCoreSkip, timeout:300_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-held-slot-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
   const command=(...args)=>git.command(repo,...args);

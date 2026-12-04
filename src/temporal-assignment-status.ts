@@ -8,8 +8,8 @@ import type { FactoryStore, Intake, TemporalAdmission } from './store.ts';
 import { temporalEvidenceLookup, type TemporalEvidenceLookup } from './recovery-evidence.ts';
 import { GitDelivery, type Workspace } from './git.ts';
 import { HerdrAdapter } from './herdr.ts';
+import { finalReviewReport, projectFinalReview, type FinalReviewHold, type FinalReviewResult, type GoalAggregate } from './final-review.ts';
 import { readPriorDiagnoses } from './temporal-diagnosis.ts';
-import type { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from './temporal-evidence-signatures.ts';
 import {observeTemporalCheckStarts,terminalEvents,type TemporalProgress,type TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import { retainedTemporalVerifierLocation } from './temporal-artifact-path.ts';
 import { liveWorkerModel } from './native-worker-model.ts';
@@ -122,12 +122,13 @@ interface DrainActivity {
   contributorWorktrees?: { status: 'UNAVAILABLE' } | { status: 'RECORDED'; assignments: DrainContributor[] };
 }
 
-type CompletedGoal = GoalOutcomeReceipt[] | {outcomes:GoalOutcomeReceipt[];aggregate:{
-  pass:boolean;directory?:string;finding?:string;findings?:string[];failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE;
-}};
+type CompletedGoal = GoalOutcomeReceipt[] | {outcomes:GoalOutcomeReceipt[];aggregate:FinalReviewResult};
 
 async function completedGoalResult(node:Awaited<ReturnType<typeof recordedTemporalAssignment>>):Promise<CompletedGoal|undefined>{
-  if(node.execution.type==='goalWorkflow'&&node.execution.status.name==='COMPLETED')return await node.handle.result();
+  if(node.execution.type==='goalWorkflow'&&node.execution.status.name==='COMPLETED'){
+    const result:GoalOutcomeReceipt[]|{outcomes:GoalOutcomeReceipt[];aggregate:GoalAggregate}=await node.handle.result();
+    return Array.isArray(result)?result:{...result,aggregate:projectFinalReview(result.aggregate)};
+  }
 }
 
 type EvidenceRevision=NonNullable<TemporalEvidenceLookup['revision']>;
@@ -431,13 +432,15 @@ async function describeRetiredTemporalAssignment(client: WorkflowClient, retaine
   return { ...node, events };
 }
 
-export async function inspectTemporalGoalReceipts(store:FactoryStore,intake:string,address:string){
+export async function inspectTemporalGoalReceipts(store:FactoryStore,intake:string,address:string):Promise<TemporalReportSnapshot>{
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
     const {runId,status}=goal.execution;
     const result=await completedGoalResult(goal);
-    if(result)return {runId,status:status.name,receipts:Array.isArray(result)?result:result.outcomes,
-      aggregate:Array.isArray(result)?undefined:result.aggregate.pass};
+    if(result){
+      const receipts=Array.isArray(result)?result:result.outcomes;
+      return {runId,status:status.name,receipts,...(Array.isArray(result)?{}:finalReviewReport(result.aggregate))};
+    }
     const receipts=status.name==='RUNNING'?await goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'):[];
     return {runId,status:status.name,receipts};
   });
@@ -540,7 +543,7 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
         type TimedCheck = {invocation:string;reusedFrom?:string;failure?:string;failureCode?:string;exitCode?:number;state?:string;
           verificationTiming?:Omit<CheckTime,'invocation'|'result'>};
         const terminal = await child.handle.result() as {checks?:TimedCheck[];integrationChecks?:TimedCheck[];failure?:string;
-          verification?:NonNullable<TemporalProgress['stop']>['verification'];delivery?:{reason?:string};aggregate?:{pass?:boolean;directory?:string}}&Parameters<typeof terminalEvents>[0];
+          verification?:NonNullable<TemporalProgress['stop']>['verification'];delivery?:{finding?:string;reason?:string};aggregate?:FinalReviewResult}&Parameters<typeof terminalEvents>[0];
         const checks=[...(terminal.checks??[]),...(terminal.integrationChecks??[])];
         const checkTimes=checks.flatMap((item):CheckTime[]=>{
           if(item.reusedFrom||!item.verificationTiming)return [];
@@ -554,8 +557,9 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
         });
         const verification=terminal.verification;
         const stop={failure:terminal.failure,checkFailure:checks.findLast(item=>item.failure)?.failure,
-          ...(typeof terminal.aggregate?.pass==='boolean'?{aggregate:{pass:terminal.aggregate.pass,...(terminal.aggregate.directory?{directory:terminal.aggregate.directory}:{})}}:{}),
-          deliveryFailure:terminal.delivery?.reason,
+          ...(terminal.aggregate&&'pass' in terminal.aggregate?{aggregate:{pass:terminal.aggregate.pass,
+            findings:terminal.aggregate.findings,...(terminal.aggregate.directory?{directory:terminal.aggregate.directory}:{})}}:{}),
+          deliveryFailure:terminal.delivery?.finding??terminal.delivery?.reason,
           verification:verification&&{status:verification.status,findings:verification.findings,resumeCondition:verification.resumeCondition,
             evidence:(verification as {evidence?:string[]}).evidence?.filter(item=>typeof item==='string').slice(0,8).map(item=>item.slice(0,600))}};
         return [{key,workflowId,runId:child.execution.runId,...observation,events:finished?terminalEvents(terminal):observation.events,checkTimes,stop}];
@@ -571,20 +575,20 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
     };
     if(result){
       const receipts=Array.isArray(result)?result:result.outcomes;
-      const aggregate=Array.isArray(result)?undefined:result.aggregate;
-      const finding=Array.isArray(aggregate?.findings)?aggregate.findings.find(line=>typeof line==='string'&&line.trim()):undefined;
-      const aggregateFinding=aggregate?.pass===false ? finding ?? aggregate.finding : undefined;
-      return {runId,status:status.name,receipts,...await observeProgress(receipts),aggregate:aggregate?.pass,
-        ...(typeof aggregateFinding==='string'&&aggregateFinding.trim()?{aggregateFinding}:{}),...timing};
+      const review=Array.isArray(result)?undefined:finalReviewReport(result.aggregate);
+      const finding=review?.aggregate===false ? review.aggregateFindings?.find(line=>typeof line==='string'&&line.trim()) : undefined;
+      return {runId,status:status.name,receipts,...await observeProgress(receipts),...review,
+        ...(finding?{aggregateFinding:finding}:{}),...timing};
     }
     if(status.name!=='RUNNING')return {runId,status:status.name,receipts:[],...timing};
     const [receipts,outcomes,control,invocations]=await Promise.all([
       goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'),
       goal.handle.query<{key:string;workflowId:string}[]>('outcomeExecutions'),
-      goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[]}>('controlState'),
+      goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[];aggregateHold?:FinalReviewHold}>('controlState'),
       routedTemporalWorkerViews(client,store,intake),
     ]);
     return {runId,status:status.name,receipts,paused:control.pausedByUser||control.phase!=='Running',...await observeProgress(outcomes),invocations,...timing,
+      ...(control.aggregateHold?{aggregateHold:control.aggregateHold}:{}),
       ...(mode==='dashboard'?{pausedByUser:control.pausedByUser,controlPhase:control.phase,...(control.queued?.length?{queued:control.queued}:{})}:{})};
   }, 'temporalAdmission', undefined, mode==='dashboard'?address:undefined);
 }
@@ -817,13 +821,23 @@ export async function requestTemporalAnswer(store:FactoryStore,intake:string,add
   });
 }
 
-/** Re-check the reviewed candidate of an answerable outcome. */
-export async function requestTemporalRecheck(store:FactoryStore,intake:string,address:string,key:string){
+/** Re-check a ticket or the standalone final review of its goal. */
+export async function requestTemporalRecheck(store:FactoryStore,intake:string,address:string,key?:string,hold?:string){
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
-    const child=await openGoalOutcome(client,goal,intake,key);
-    const result=await child.handle.executeUpdate<{status:'recheck-requested'}|{status:'not-applicable';reason:string},[]>('recheck');
-    return result.status==='recheck-requested'?result:{...result,
+    if(!key){
+      if(goal.execution.type!=='goalWorkflow'||goal.execution.status.name!=='RUNNING'){
+        return {status:'not-applicable' as const,reason:'There is no final review waiting for evidence.'};
+      }
+      hold??=(await goal.handle.query<{aggregateHold?:FinalReviewHold}>('controlState')).aggregateHold?.id;
+      if(!hold)return {status:'not-applicable' as const,reason:'There is no final review waiting for evidence.'};
+    }
+    const {handle}=key?await openGoalOutcome(client,goal,intake,key):goal;
+    if(key)hold??=(await handle.query<{needs?:{id?:string}}>('workflowReports')).needs?.id;
+    type RecheckResult={status:'recheck-requested'}|{status:'not-applicable';reason:string};
+    const result=hold?await handle.executeUpdate<RecheckResult,[{hold:string}]>('recheck',{args:[{hold}]})
+      :await handle.executeUpdate<RecheckResult,[]>('recheck');
+    return result.status==='recheck-requested'||!key?result:{...result,
       reason:`${result.reason} If the outcome needs a ruling, use crucible amend --intake ${intake} <revision> <request-id> <message.txt> ${key}.`};
-  }).catch(error=>{if(missingHistory(error))throw closedOutcome(intake,key);throw error;});
+  }).catch(error=>{if(key&&missingHistory(error))throw closedOutcome(intake,key);throw error;});
 }
