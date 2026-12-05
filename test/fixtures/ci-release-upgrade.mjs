@@ -8,6 +8,7 @@ import {inspectWindowsProcesses} from '../../src/installation-processes.ts';
 import {latestPublishedRelease, releaseRepository} from '../../src/public-releases.ts';
 import {compareReleaseVersions, releaseVersion} from '../../src/release-version.ts';
 import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema} from '../../src/release.ts';
+import {pathKey} from '../../src/installation-profile.ts';
 
 const script = fileURLToPath(import.meta.url);
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -21,31 +22,25 @@ function timing(label, started) {
 }
 
 function queueEvidence(file) {
-  if (!existsSync(file)) return null;
   try {
-    const hash = releaseDatabaseSchema(file);
     using db = new DatabaseSync(file, {readOnly: true});
-    const objects = db.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name").all();
-    const heartbeat = objects.some(({name}) => name === 'watch_meta')
-      ? db.prepare("SELECT value FROM watch_meta WHERE key = 'detector'").get()?.value : undefined;
-    return {hash, heartbeat, objects};
-  } catch (error) {
-    return {error: error.message};
-  }
+    const {objects} = db.prepare("SELECT count(*) AS objects FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'").get();
+    return {hash: releaseDatabaseSchema(file), objects};
+  } catch { return null; }
 }
 
 function reportQueueEvidence(phase, state) {
+  let evidence;
   try {
-    const at = new Date().toISOString();
-    const releases = readReleaseHistory(state).map(({id, previous, commit, version, channel, activatedAt, updatedFrom, databases, databaseBackup}) =>
-      ({id, previous, commit, version, channel, activatedAt, updatedFrom, databases, databaseBackup}));
+    const queue = join(state, 'watcher', 'queue.sqlite');
+    const queueKey = pathKey(queue);
+    const recorded = readReleaseHistory(state).map(({databases}) => databases?.find(({path}) => path === queueKey)?.schema ?? null);
     const directory = join(state, 'backups');
     const backups = existsSync(directory) ? readdirSync(directory).filter(name => /^queue-before-.*\.sqlite$/.test(name))
-      .map(name => ({name, ...queueEvidence(join(directory, name))})) : [];
-    console.log('QUEUE | '+phase+' | '+JSON.stringify({at, releases, live: queueEvidence(join(state, 'watcher', 'queue.sqlite')), backups}));
-  } catch (error) {
-    console.log('QUEUE | '+phase+' | '+error.message);
-  }
+      .map(name => queueEvidence(join(directory, name))) : [];
+    evidence = {recorded, live: queueEvidence(queue), backups};
+  } catch { evidence = null; }
+  console.log('QUEUE | '+phase+' | '+JSON.stringify(evidence));
 }
 
 export function command(program, args, {cwd = workspace, env = process.env, capture = true, label} = {}) {

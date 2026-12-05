@@ -5,9 +5,10 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {reportOutput} from './report-output.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
+import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {containsSuperagentToken,hasRegisteredSuperagentToken,initializeSuperagentSchema,inspectSuperagents,superagentName,SuperagentQueue,
+import {containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,superagentName,SuperagentQueue,
   type SuperagentActor,type SuperagentInstall,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
@@ -99,57 +100,6 @@ function registration(input:WatchRegistration):Registration {
   const item:Registration={name:input.name,project:input.project,goal:input.goal,events:withEscalations(events),wake:input.wake??{method:'wait'}};
   if(containsSuperagentToken(JSON.stringify(item)))throw Error('Remove the superagent credential from the watcher registration.');
   return item;
-}
-
-function initializeWatchSchema(db:DatabaseSync) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS watch_events (
-      seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, project TEXT, goal TEXT,
-      hold TEXT, body TEXT NOT NULL, replay_only INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS watch_event_holds ON watch_events(hold);
-    CREATE TABLE IF NOT EXISTS watch_seen (
-      key TEXT PRIMARY KEY, seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE
-    );
-    CREATE TABLE IF NOT EXISTS watch_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS watch_registrations (
-      name TEXT PRIMARY KEY, token TEXT NOT NULL, document TEXT NOT NULL, created TEXT NOT NULL,
-      cursor INTEGER NOT NULL, progress_cursor INTEGER NOT NULL,
-      head INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
-      lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS watch_acknowledged (
-      name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
-      seq INTEGER REFERENCES watch_events(seq), PRIMARY KEY(name,seq)
-    );
-    CREATE TABLE IF NOT EXISTS watch_log (seq INTEGER PRIMARY KEY, body TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS watch_log_state (id INTEGER PRIMARY KEY CHECK(id=1), size INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS watch_open_holds (
-      key TEXT PRIMARY KEY, seq INTEGER NOT NULL REFERENCES watch_events(seq)
-    );
-    CREATE TABLE IF NOT EXISTS watch_pending_holds (
-      name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
-      seq INTEGER REFERENCES watch_events(seq), PRIMARY KEY(name,seq)
-    );
-    CREATE TABLE IF NOT EXISTS watch_reads (
-      name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
-      progress INTEGER NOT NULL, seq INTEGER NOT NULL REFERENCES watch_events(seq),
-      lease TEXT NOT NULL, lease_until INTEGER NOT NULL, PRIMARY KEY(name,progress)
-    );
-  `);
-  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='replay_only'").get())
-    db.exec('ALTER TABLE watch_events ADD COLUMN replay_only INTEGER NOT NULL DEFAULT 0');
-  for(const column of ['outcome','hold_type','recipient'])if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name=?").get(column))
-    db.exec(`ALTER TABLE watch_events ADD COLUMN ${column} TEXT`);
-  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_seen') WHERE name='seq'").get())
-    db.exec('ALTER TABLE watch_seen ADD COLUMN seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE');
-  db.exec('CREATE INDEX IF NOT EXISTS watch_seen_seq ON watch_seen(seq)');
-  db.exec("INSERT OR IGNORE INTO watch_meta SELECT 'tail',coalesce(max(seq),0) FROM watch_events");
-  db.exec(`UPDATE watch_registrations SET document=json_insert(document,'$.events[#]','escalation')
-    WHERE 'needs-owner' IN (SELECT value FROM json_each(document,'$.events'))
-      AND 'escalation' NOT IN (SELECT value FROM json_each(document,'$.events'))`);
-  initializeSuperagentSchema(db);
 }
 
 const legacyDocumentBytes=1024*1024;
@@ -329,13 +279,7 @@ export class WatchQueue {
     this.db=new DatabaseSync(this.queuePath);
     try {
       this.queueIdentity=lstatSync(this.queuePath,{bigint:true});
-      this.db.exec(`
-        PRAGMA busy_timeout=${busyMs};
-        PRAGMA journal_mode=WAL;
-        PRAGMA synchronous=FULL;
-        PRAGMA foreign_keys=ON;
-      `);
-      this.transaction(()=>initializeWatchSchema(this.db));
+      initializeWatchDatabase(this.db,busyMs);
       this.superagents=new SuperagentQueue(this.db,work=>this.transaction(work),this.output);
     } catch(error) {this.db.close();throw error;}
   }

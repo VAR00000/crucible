@@ -26,6 +26,7 @@ import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts
 import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import {activeRelease} from './release.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
+import {initializeFactorySchema} from './factory-schema.ts';
 import type {CiBranchCleanup} from './ci-check.ts';
 
 export interface Brief {
@@ -321,31 +322,7 @@ export class FactoryStore {
     this.database = readOnly?openReadOnlyDatabase(filename,copiedState):new DatabaseSync(filename);
     this.repositories = new RepositoryOwnership(filename);
     if(readOnly)return;
-    this.database.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=FULL;
-      PRAGMA foreign_keys=ON;
-      PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS intakes (id TEXT PRIMARY KEY, document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS runner_lock (id INTEGER PRIMARY KEY CHECK(id = 1), owner TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS tickets (intake TEXT NOT NULL, outcome TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (intake, outcome));
-      CREATE TABLE IF NOT EXISTS ticket_backfill_comments (identity TEXT PRIMARY KEY NOT NULL);
-      CREATE TABLE IF NOT EXISTS ci_branch_cleanup (identity TEXT PRIMARY KEY NOT NULL, repo TEXT NOT NULL, document TEXT NOT NULL);
-      INSERT OR IGNORE INTO selection VALUES (1, '{"revision":0}');
-      CREATE TABLE IF NOT EXISTS events (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-        job_id TEXT NOT NULL REFERENCES jobs(id),
-        type TEXT NOT NULL,
-        recorded_at TEXT NOT NULL
-      );
-    `);
-    const columns = this.database.prepare('PRAGMA table_info(events)').all();
-    if (!columns.some(column => column.name === 'details')) {
-      this.database.exec("ALTER TABLE events ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
-    }
+    initializeFactorySchema(this.database);
   }
 
   claimRunner(temporal?: TemporalWorkerBinding, installation?: string,
