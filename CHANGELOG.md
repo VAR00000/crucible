@@ -4,8 +4,10 @@
 
 ### What changed
 
+- New ticket workflows use one Verifier rejection ladder with focused repairs, one Orchestrator triage turn, and two further repairs after an owner answer.
+- Required checks retry an environmental failure once per candidate, then offer the owner Re-check with the failed check’s evidence without consuming a Developer repair round.
 - The Verifier rejects only unmet ticket acceptance, regressions, or defects in ordinary use of changed behavior. It records other concerns as nonblocking notes and reports environment and pipeline problems separately.
-- Activation records fully initialized database schemas, and returning from canary to stable can use the verified upgrade backup when an older release recorded a stale watcher schema.
+- Activation records fully initialized database schemas. Returning to 1.3.0 can restore a verified watcher backup when that release recorded the empty queue schema.
 - Controlled intake tells the Orchestrator to hand off a settled implementation request in its final reply. It still asks the owner to resolve open questions.
 - Developers can stage, commit, and inspect Git changes in their assigned worktrees. The read guard observes by default. The dashboard and Doctor report observed and enforced denials by release. Set `CRUCIBLE_READ_GUARD=enforce` to try experimental enforcement. A recorded enforced denial that blocks delivery appears as a Crucible fault with the denied command and rule.
 - Publication checks for a real smoke delivery on the release revision. Stable promotion also checks for a delivery on the published canary without recorded Crucible-fault stops. The native hook regression test replays a seed corpus of legitimate worker commands.

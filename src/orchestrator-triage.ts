@@ -19,6 +19,12 @@ export function parseTriageSettings(value:unknown):TriageSettings {
 
 export interface NarrowingFinding {id:string;summary:string;acceptance:string}
 export interface NarrowingEvidence {rounds:number;findings:NarrowingFinding[]}
+export interface NarrowingRequest {
+  by:'developer'|'owner'|'verifier';
+  acceptance:string[];
+  deferred:string[];
+  evidence:NarrowingEvidence;
+}
 
 export interface TriageContext {
   stop:TriageStop; reason:string; brief:{outcome:string;acceptance:string[]};
@@ -40,6 +46,7 @@ export interface TriageContext {
   requirements?:{source:string;text:string}[];
   ticketCheck?:{commit:string;covered:import('./ticket-need.ts').CoveredCriterion[]};
   narrowing?:NarrowingEvidence;
+  narrowingRequest?:NarrowingRequest;
   /** Current triage requires a tracker binding to defer acceptance. Earlier workflows omit this field. */
   canNarrow?:boolean;
 }
@@ -68,7 +75,8 @@ export interface Suggestion {id:string; label:string; consequence:string; recomm
   decision?:{kind:'rule';ruling:Ruling}|{kind:'split'|'narrow';split:Split}; revoke?:string}
 export interface OwnerRuleCard {summary:[string,string,string];fullRule:string;why:string}
 export interface AskOwner {kind:'ask-owner'; question:string; suggestions:Suggestion[]; why:string;ruleCard?:OwnerRuleCard}
-export type TriageDecision = {kind:'recheck';why:string}|Ruling|Split|AskOwner|{kind:'invalid';finding:string;previousAnswer?:string};
+export type TriageDecision = {kind:'recheck';why:string}|{kind:'decline-narrowing';why:string}|Ruling|Split|AskOwner|
+  {kind:'invalid';finding:string;previousAnswer?:string};
 /** The reviewer's answer on a ruling, after the runtime checked its citations and cases. */
 export interface RulingReview {verdict:'no-conflict'|'conflict'|'unsure'|'unavailable'; cleared:boolean; objection?:string;
   permitsForbidden?:'yes'|'no'; bounded?:'yes'|'no'; widensPriorScope?:'yes'|'no';
@@ -101,7 +109,13 @@ const ownerQuestionContract='Use a narrowing proposal to defer acceptance. An ow
 
 export function triagePrompt(context:TriageContext):string {
   const scoped=context.canNarrow!==undefined;
-  if(context.narrowing)return [
+  const request=context.narrowingRequest;
+  const pending=request?[
+    'Resolve the narrowing request with "narrow", "ask-owner", or "decline-narrowing" with a reason in "why".',
+    'A ruling on another point leaves the request open.',
+    JSON.stringify({by:request.by,acceptance:request.acceptance,deferred:request.deferred}),
+  ]:[];
+  if(context.narrowing&&context.stop!=='replan'&&!(context.narrowingRequest&&context.stop==='recheck'))return [
     'You are the Orchestrator. Decide whether this ticket can deliver a smaller, independently verifiable outcome. Change no files.',
     scoped?'Use the ledger to identify a separable outcome and the open findings to defer. The final Verifier must prove the kept acceptance on the delivering commit.'
       :'Use the review rounds and ledger to identify the part every review accepted and the open findings to defer.',
@@ -114,6 +128,7 @@ export function triagePrompt(context:TriageContext):string {
     ...material(context),
     context.reason,
     'Open findings to allocate:',JSON.stringify(context.narrowing.findings),
+    ...pending,
   ].join('\n');
   return [
     'You are the Orchestrator. A ticket stopped; settle it before the owner has to. Decide from the evidence below; change no files.',
@@ -162,6 +177,9 @@ export function triagePrompt(context:TriageContext):string {
     ...material(context),
     `Stop: ${context.stop}. ${clip(context.reason,600)}`,
     'Last verdicts:', ...context.verdicts.slice(-5).map(line=>'- '+clip(line,600)),
+    ...(context.narrowing?['If proposing narrowing, allocate these open findings and their acceptance to the follow-up:',
+      JSON.stringify(context.narrowing.findings)]:[]),
+    ...pending,
     ...(context.checkTail?['Check output tail:',context.checkTail.slice(-2000)]:[]),
   ].join('\n');
 }
@@ -180,10 +198,14 @@ function material(context:TriageContext):string[] {
 }
 
 /** The Orchestrator's JSON as a decision, or why it is unusable. */
-export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:NarrowingEvidence,canNarrow?:boolean):TriageDecision {
+export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:NarrowingEvidence,canNarrow?:boolean,pendingNarrowing=false):TriageDecision {
   const value = raw && typeof raw==='object' && !Array.isArray(raw) ? raw as Record<string,unknown> : undefined;
   const invalid = (finding:string):TriageDecision => ({kind:'invalid',finding});
   if (!value) return invalid('The Orchestrator returned no decision object');
+  if(value.decision==='decline-narrowing'&&pendingNarrowing){
+    const why=text(value.why);
+    return why?{kind:'decline-narrowing',why}:invalid('Give a reason for declining narrowing');
+  }
   const kind = value.decision;
   if (kind==='recheck') return {kind:'recheck',why:text(value.why) ?? 'environmental'};
   if (kind==='rule') {
@@ -369,6 +391,7 @@ const continueAcceptance=(narrowing:boolean):Suggestion=>({id:'',label:'Keep the
 export function settleTriage(decision:TriageDecision, context:TriageContext):TriageDecision {
   const scoped=context.canNarrow!==undefined;
   if(decision.kind==='invalid')return decision;
+  if(decision.kind==='decline-narrowing')return context.narrowingRequest?decision:{kind:'invalid',finding:'There is no pending narrowing request'};
   if(decision.kind==='ask-owner'){
     if(!scoped)return decision;
     if(decision.suggestions.length)return {kind:'invalid',finding:ownerQuestionContract};
@@ -382,7 +405,7 @@ export function settleTriage(decision:TriageDecision, context:TriageContext):Tri
       remainder:{...decision.remainder,...(context.narrowing?{findings:context.narrowing.findings}:{})}};
   }
   if(scoped&&decision.kind==='narrow'&&!context.canNarrow)return {kind:'invalid',finding:'Deferring acceptance needs a follow-up in the intake tracker'};
-  if(context.narrowing||scoped&&decision.kind==='narrow'){
+  if(context.narrowing&&context.stop!=='replan'&&!(context.narrowingRequest&&context.stop==='recheck')||scoped&&decision.kind==='narrow'){
     if(decision.kind!=='narrow'||!decision.narrowing)return {kind:'invalid',finding:'Propose narrowing or ask the owner'};
     const original=new Set(context.brief.acceptance.flatMap(obligations));
     const kept=new Set(decision.acceptance.flatMap(obligations));
@@ -537,7 +560,8 @@ export function judgeRulingReview(raw:unknown, context:TriageContext, {independe
     const entry = item as Record<string,unknown>;
     return ((!context.bounded&&entry?.decided===true)||typeof entry?.decided==='string'&&entry.decided.trim()) && typeof entry.finding==='string' ? [entry.finding] : [];
   }));
-  const undecided = (context.narrowing?.findings.map(finding=>finding.id)??classFindings(context)).filter(id=>!decided.has(id));
+  const narrowingFindings=context.stop!=='replan'||ruling?.kind==='narrow'?context.narrowing?.findings:undefined;
+  const undecided = (narrowingFindings?.map(finding=>finding.id)??classFindings(context)).filter(id=>!decided.has(id));
   const settles = value.settles==='yes' ? 'yes' as const : value.settles==='does-not-settle' ? 'does-not-settle' as const : undefined;
   const yesNo=(value:unknown)=>context.bounded&&(value==='yes'||value==='no')?value:undefined;
   const permitsForbidden=yesNo(value.permitsForbidden),bounded=yesNo(value.bounded),widensPriorScope=yesNo(value.widensPriorScope);

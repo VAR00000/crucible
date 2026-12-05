@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {inspectWindowsProcesses} from '../../src/installation-processes.ts';
 import {latestPublishedRelease, releaseRepository} from '../../src/public-releases.ts';
 import {compareReleaseVersions, releaseVersion} from '../../src/release-version.ts';
-import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema} from '../../src/release.ts';
+import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema, releaseFile} from '../../src/release.ts';
 import {pathKey} from '../../src/installation-profile.ts';
 
 const script = fileURLToPath(import.meta.url);
@@ -114,7 +116,7 @@ async function fromInstalled(action, checkout, args) {
   return result;
 }
 
-function exercise(scratch, stableTag, candidate, commit) {
+async function exercise(scratch, stableTag, candidate, commit) {
   const root = mkdtempSync(join(scratch, 'release-'));
   const remote = join(root, 'remote.git');
   const checkout = join(root, 'install');
@@ -175,7 +177,23 @@ function exercise(scratch, stableTag, candidate, commit) {
   try {
     fixture('setup', 'stable setup', '--use-existing', '--answers', answers);
     verify(stableTag.slice(1), base, 'stable');
+    const queue = join(state, 'watcher', 'queue.sqlite');
+    const deadline = performance.now() + 15_000;
+    while (!queueEvidence(queue)?.objects && performance.now() < deadline) await delay(100);
     const before = releaseDatabaseManifest([state]);
+    const queueKey = pathKey(queue);
+    const emptySchema = createHash('sha256').update('[]').digest('hex');
+    const actualQueue = before.find(({path}) => path === queueKey);
+    assert.ok(actualQueue && actualQueue.schema !== emptySchema, 'Stable must initialize its watcher queue');
+    const historyPath = releaseFile(state);
+    const history = JSON.parse(readFileSync(historyPath, 'utf8'));
+    const stable = history.at(-1);
+    assert.equal(stable?.commit, base);
+    // Reproduce the empty-schema observation without racing stable's watcher startup.
+    stable.databases = [...(stable.databases ?? before).filter(({path}) => path !== queueKey),
+      {path:queueKey, schema:emptySchema}];
+    writeFileSync(historyPath, JSON.stringify(history, null, 2)+'\n');
+    assert.equal(readReleaseHistory(state).at(-1)?.databases?.find(({path}) => path === queueKey)?.schema, emptySchema);
     reportQueueEvidence('before canary', state);
     console.log('Update to '+candidate.tag+' at '+commit);
     fixture('update', 'candidate activation', candidate.tag, '--channel', 'canary');
@@ -219,7 +237,7 @@ export async function main() {
     const [major, minor, patch] = stable.slice(1).split('.');
     version = [major, minor, BigInt(patch)+1n].join('.')+'-canary.'+day;
   }
-  exercise(scratch, stable, {version, tag:'v'+version}, commit);
+  await exercise(scratch, stable, {version, tag:'v'+version}, commit);
   return 0;
 }
 

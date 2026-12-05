@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
@@ -156,6 +156,9 @@ export const restartsWorkers = true;
 export const supportsBeforeStop = true;
 export const supportsReleaseSelection = true;
 
+const emptySchema = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const stable130WatcherSchema = '15bf0200ec86c7c84c479c4cf58e6c2169b3c28b58d8b45896d1470172599b5c';
+
 function checkStateCompatibility(defaultState, previous, next, states, channel) {
   const history = readReleaseHistory(defaultState);
   const target = history.findLast(release=>release.commit===next);
@@ -177,6 +180,7 @@ function checkStateCompatibility(defaultState, previous, next, states, channel) 
   }
   // A stale target schema can be overridden by a backup verified against the running release's record.
   const recordedDeparture = departure === history.at(-1) && departure.commit === previous && departure.databaseBackup === snapshot;
+  const upgradedFrom130 = recordedDeparture && target?.version === '1.3.0' && departure.previous === target.id;
   const backedUp = new Map(snapshot.files.map(file=>[file.path,file]));
   const restore = [];
   let changed = false;
@@ -198,7 +202,12 @@ function checkStateCompatibility(defaultState, previous, next, states, channel) 
       if (recorded.schema !== undefined && savedSchema !== recorded.schema)
         throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
     }
-    if (expected.has(id) && savedSchema !== expected.get(id) && !(backup && recordedDeparture && savedSchema === recorded.schema))
+    // The 1.3.0 updater recorded backup presence only. Recognize its finished watcher schema
+    // when the stable record captured the empty queue. The backup has already passed integrity_check.
+    const verifiedLegacyWatcher = upgradedFrom130 && basename(path) === 'queue.sqlite' &&
+      expected.get(id) === emptySchema && recorded?.schema === undefined && savedSchema === stable130WatcherSchema;
+    if (expected.has(id) && savedSchema !== expected.get(id) && !verifiedLegacyWatcher &&
+        !(backup && recordedDeparture && savedSchema === recorded.schema))
       throw Error('Cannot downgrade. There is no upgrade backup matching the recorded schema for '+path+'.');
     changed ||= savedSchema !== schema;
     if (backup || schema !== undefined) restore.push({path,backup,savedSchema,backupDirectory:dirname(saved)});

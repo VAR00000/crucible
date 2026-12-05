@@ -2,7 +2,7 @@ import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -38,6 +38,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
   await command('init','-b','main');await command('config','user.name','Proof');await command('config','user.email','proof@example.invalid');
   writeFileSync(join(repo,'base.txt'),'base');await command('add','.');await command('commit','-m','base');
   const permit=join(root,'allow-checks'),settled=join(root,'date-rule'),runs=join(root,'roles.log');
+  const incompleteHandoff=join(root,'incomplete-handoff');
   const checkConfig=deadEnd?join(repo,'crucible.json'):undefined;
   const checkRuns=join(root,'recorded-check.log'),replacement=join(root,'replacement-check.log');
   const traceCheck=file=>`require('node:fs').appendFileSync(${JSON.stringify(file)},'check\\n');`;
@@ -78,7 +79,13 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
   const server=await startTemporal();
   const connection=await connectTemporalWorker(server.address);t.after(()=>connection.close());
   const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
-    executeInvocation:executeFixtureCommand,stopInvocation:async()=> 'stopped',
+    executeInvocation:async spec=>{
+      if(!deadEnd||!spec.checkName)return executeFixtureCommand(spec);
+      // Re-check compares the recorded environment with the Runner's environment.
+      assert.equal(spec.executable,process.execPath);
+      assert.equal(spec.args[0],'-e');
+      return activities.executeInvocation(spec);
+    },stopInvocation:async()=> 'stopped',
     announceBlockedTicket:async(...args)=>{
       if(gateNotice){
         gateNotice=false;
@@ -112,7 +119,8 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       recheckWhileFiling=await held.executeUpdate('recheck');
       return {unconfirmed:'The fixture tracker did not confirm the split.'};
     },
-    readAssignments:async invocation=>conflict&&invocation.directory.includes('-repair-')&&!existsSync(permit)?{candidate:await git.candidate(invocation.cwd),
+    readAssignments:async invocation=>rulingCap&&existsSync(incompleteHandoff)?{finding:'The reopened attempt has an incomplete handoff.'}
+      :conflict&&invocation.directory.includes('-repair-')&&!existsSync(permit)?{candidate:await git.candidate(invocation.cwd),
       waiting:{kind:'requirements',reason:'The accepted requirements conflict.',conflicts:['Keep the file unchanged.','Change the file.'],evidence:['Both are mandatory.'],resumeCondition:'Resolve the conflict.'}}:{},
     prepareAggregateGoalReview:async(_manifest,outcomes,identity,unpublished)=>({outcomes,candidate:unpublished.candidate,
       target:await git.target(project),fingerprint:'fixture',invocation:{id:identity,directory:join(root,identity),cwd:repo,
@@ -229,52 +237,66 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       writeFileSync(checkConfig,config);
       writeFileSync(permit,'ready');
     }else if(!rulingCap)writeFileSync(permit,'ready');
-    if(rulingCap||linkedTerm){
+    if(rulingCap){
       assert.equal(report.needs.autoApply?.wouldApply,false);
       assert.equal(triages[0].context.bounded,true);
       assert.equal(triages[0].context.autoApply,false);
-      if(rulingCap){
-        assert.equal(report.needs.ask?.ruleCard?.fullRule,amendment);
-        const reviewed=await git.candidate(first[0].cwd);
-        try{
-          await git.command(first[0].cwd,'checkout','--detach',base);
-          const request=await cli('recheck','--intake',intake.id,'first');
-          assert.equal(JSON.parse(request.stdout).status,'recheck-requested');
-          await assert.rejects(held.executeUpdate('answerHold',{args:[{hold:report.needs.id,answer:'A1',expectedRevision:report.controlRevision}]}),
-            error=>/Re-check request is already in progress/.test(error.cause?.message??error.message));
-        }finally{firstNotice.resolve();}
-        const restoredHold=await waitForHold(report.needs.id);
-        assert.match(restoredHold.needs.reason,/no longer holds the reviewed candidate/);
-        assert.deepEqual(restoredHold.needs.ask,report.needs.ask);
-        assert.deepEqual(restoredHold.needs.autoApply,report.needs.autoApply);
-        await git.command(first[0].cwd,'checkout','--detach',reviewed);
-        await held.executeUpdate('recheck');
-        report=await waitForHold(restoredHold.needs.id);
-        assert.deepEqual(report.needs.ask,restoredHold.needs.ask,'an unsuccessful Re-check keeps the question on the same candidate');
-        assert.deepEqual(report.needs.autoApply,restoredHold.needs.autoApply);
-        await held.executeUpdate('answerHold',{args:[{hold:report.needs.id,answer:'A2',expectedRevision:report.controlRevision}]});
-        report=await waitForHold(report.needs.id);
-        assert.equal(recheckWhileFiling?.status,'not-applicable','Re-check cannot interrupt the owner answer');
-        assert.equal(report.needs.ask.failedAnswer.id,'A2');
-        writeFileSync(permit,'ready');
-      }
+      assert.equal(report.needs.ask?.ruleCard?.fullRule,amendment);
+      const reviewed=await git.candidate(first[0].cwd);
+      try{
+        await git.command(first[0].cwd,'checkout','--detach',base);
+        const request=await cli('recheck','--intake',intake.id,'first');
+        assert.equal(JSON.parse(request.stdout).status,'recheck-requested');
+        await assert.rejects(held.executeUpdate('answerHold',{args:[{hold:report.needs.id,answer:'A1',expectedRevision:report.controlRevision}]}),
+          error=>/Re-check request is already in progress/.test(error.cause?.message??error.message));
+      }finally{firstNotice.resolve();}
+      const restoredHold=await waitForHold(report.needs.id);
+      assert.match(restoredHold.needs.reason,/no longer holds the reviewed candidate/);
+      assert.deepEqual(restoredHold.needs.ask,report.needs.ask);
+      assert.deepEqual(restoredHold.needs.autoApply,report.needs.autoApply);
+      await git.command(first[0].cwd,'checkout','--detach',reviewed);
+      await held.executeUpdate('recheck');
+      report=await waitForHold(restoredHold.needs.id);
+      assert.deepEqual(report.needs.ask,restoredHold.needs.ask,'an unsuccessful Re-check keeps the question on the same candidate');
+      assert.deepEqual(report.needs.autoApply,restoredHold.needs.autoApply);
+      await held.executeUpdate('answerHold',{args:[{hold:report.needs.id,answer:'A2',expectedRevision:report.controlRevision}]});
+      report=await waitForHold(report.needs.id);
+      assert.equal(recheckWhileFiling?.status,'not-applicable','Re-check cannot interrupt the owner answer');
+      assert.equal(report.needs.ask.failedAnswer.id,'A2');
+      const countAttempts=()=>readFileSync(runs,'utf8').trim().split(/\r?\n/).filter(role=>role==='first-developer').length;
+      const beforeAmendment=countAttempts();
+      writeFileSync(incompleteHandoff,'1');
+      await held.signal('amend','Reopen the check while the environment is still unavailable.');
+      report=await waitForHold(report.needs.id);
+      assert.equal(report.needs.kind,'decision');
+      assert.match(report.needs.reason,/incomplete handoff/);
+      assert.equal(countAttempts(),beforeAmendment+1,'an environmental amendment allows exactly one new Developer attempt');
+      assert.equal(triages.length,1,'the failed reopened attempt goes directly back to the owner');
+      unlinkSync(incompleteHandoff);
+      writeFileSync(permit,'ready');
       const file=join(root,'ruling.txt');writeFileSync(file,amendment);
       const request=await cli('amend','--intake',intake.id,String(report.controlRevision),randomUUID(),file,'first');
       assert.equal(JSON.parse(request.stdout).pendingAmendments,1);
-      if(linkedTerm){
-        const next=await waitForHold(report.needs.id);
-        assert.equal(next.needs.kind,'replan');
-        assert.match(next.needs.reason,/does not define "date format"/);
-        assert.equal(next.needs.ask?.suggestions[0].amendment,dateRule);
-        assert.equal(triages[1].location.intake,intake.id);
-        assert.ok(triages[1].context.brief.acceptance.includes(amendment));
-        assert.match(triages[1].context.ledger,/dates with named time zones/);
-        assert.deepEqual(readFindingsLedger({...triages[1].location,intake:parent.id,key:'outcome'}).entries,[]);
-        const calls=trackerTools.calls().filter(call=>/Crucible is blocked/i.test(call.stdin));
-        assert.ok(calls.length&&calls.every(call=>call.args[2]===linkedTicket.url));
-        writeFileSync(settled,'ready');
-        await held.executeUpdate('answerHold',{args:[{hold:next.needs.id,answer:'A1',expectedRevision:next.controlRevision}]});
-      }
+    }else if(linkedTerm){
+      assert.equal(triages.length,0,'the first rejection spends the one-round limit');
+      const file=join(root,'ruling.txt');
+      const submit=async(revision,instruction)=>{
+        writeFileSync(file,instruction);
+        const request=await cli('amend','--intake',intake.id,String(revision),randomUUID(),file,'first');
+        assert.equal(JSON.parse(request.stdout).pendingAmendments,1);
+      };
+      await submit(report.controlRevision,amendment);
+      const next=await waitForHold(report.needs.id);
+      assert.match(next.needs.reason,/date format|Stopped after 2 repair rounds/);
+      assert.equal(triages.length,0,'the amended brief also has a one-round limit');
+      assert.equal(readFileSync(runs,'utf8').trim().split(/\r?\n/).filter(role=>role==='first-verifier').length,2);
+      const location={state:store.temporalRouteForIntake(intake.id).state,intake:intake.id,key:'first'};
+      assert.match(JSON.stringify(readFindingsLedger(location).entries),/date format/);
+      assert.deepEqual(readFindingsLedger({...location,intake:parent.id,key:'outcome'}).entries,[]);
+      const calls=trackerTools.calls().filter(call=>/Crucible is blocked/i.test(call.stdin));
+      assert.ok(calls.length&&calls.every(call=>call.args[2]===linkedTicket.url));
+      writeFileSync(settled,'ready');
+      await submit(next.controlRevision,dateRule);
     }else if(race){
       const create=WorkflowClient.prototype._createWorkflowHandle;
       const apply=()=>held.executeUpdate('amendAssignment',{args:[{expectedRevision:report.controlRevision,instruction:'Apply the new ruling.'}]});
@@ -310,11 +332,12 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
     assert.deepEqual(result.outcomes.map(item=>item.status),['Delivered','Delivered'],JSON.stringify(result));
     if(ticket)assert.equal(trackerTools.calls().filter(call=>/Crucible is blocked/i.test(call.stdin)).length,1);
     const roles=readFileSync(runs,'utf8').trim().split(/\r?\n/);
-    if(amend||conflict||race)assert.equal(roles.filter(role=>role==='first-developer').length,3,'an amendment runs the Developer again');
-    if(rulingCap||linkedTerm){
-      assert.equal(roles.filter(role=>role==='first-developer').length,linkedTerm?4:3,'each amendment authorizes one new attempt');
+    if(amend||conflict||race)assert.equal(roles.filter(role=>role==='first-developer').length,amend?2:3,'an amendment runs the Developer again');
+    if(rulingCap){
+      assert.equal(roles.filter(role=>role==='first-developer').length,4,'each amendment authorizes one new attempt');
       assert.match(JSON.stringify(readFindingsLedger(triages[0].location).entries),/restored inputs/);
-    }else if(!conflict&&!race&&!linkedRetry)assert.equal(roles.filter(role=>role==='first-verifier').length,originalReviewRuns??(amend?3:2),
+    }else if(linkedTerm)assert.equal(roles.filter(role=>role==='first-developer').length,3);
+    else if(!conflict&&!race&&!linkedRetry)assert.equal(roles.filter(role=>role==='first-verifier').length,originalReviewRuns??2,
       'Re-check retains the signed review under the recorded check policy');
     await assert.rejects(cli('recheck','--intake',intake.id,'first'),/closed[\s\S]*crucible intake/);
   });

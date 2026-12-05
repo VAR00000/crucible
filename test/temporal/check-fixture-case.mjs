@@ -28,7 +28,7 @@ test(scenario==='deadline'
   : scenario==='queued'
   ? 'Temporal check fixture drains a cancelled queued Windows check before teardown'
   : scenario==='exhausted'
-  ? 'Temporal exposes exhausted fixture recovery after one changed-input retry'
+  ? 'Temporal holds for the owner after one changed-input fixture retry'
   : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and reuses bound checks after restoration', { skip: herdrCoreSkip, timeout: 180_000 }, async t => {
   const locked=scenario==='locked', exhausted=scenario==='exhausted';
   const timedOut=scenario==='deadline';
@@ -313,13 +313,17 @@ test(scenario==='deadline'
       }
       if(exhausted){
         const deadline=Date.now()+25_000;
-        while((await handle.describe()).status.name==='RUNNING'&&Date.now()<deadline){
-          const {events}=await handle.query('workflowReports');
-          assert.ok(!retryFailure||!events.some(event=>event.stage==='Waiting'&&event.invocation===retryFailure.spec.id),
-            'The replacement check failed again and must expose exhaustion instead of waiting for another automatic retry');
+        let reports;
+        while(Date.now()<deadline){
+          reports=await handle.query('workflowReports');
+          if(reports.needs)break;
           await setTimeout(100);
         }
-        assert.notEqual((await handle.describe()).status.name,'RUNNING','Exhaustion must settle the assignment');
+        assert.equal(reports?.needs?.kind,'recheck');
+        assert.ok(retryFailure);
+        assert.ok(reports.events.some(event=>event.detail?.includes('Automatic check fixture recovery is exhausted')));
+        assert.ok(!reports.events.some(event=>event.stage==='Waiting'&&event.invocation===retryFailure.spec.id));
+        return;
       }
       // The restored command can queue behind other fixtures in the affected run.
       return await server.connection.withDeadline(Date.now() + 60_000, () => handle.result());
@@ -350,12 +354,9 @@ test(scenario==='deadline'
   if(exhausted){
     assert.ok(retryFailure);
     assert.equal(launches.filter(id=>id.startsWith(owner.id+'-check-1')).length,2);
-    assert.equal(result.verification.status,'unavailable');
-    assert.match(result.verification.resumeCondition,/Automatic check fixture recovery is exhausted/);
-    assert.match(result.verification.resumeCondition,/authorized retained-candidate assignment/);
     assert.equal(target,base,'The failed required check cannot publish the candidate');
     assert.equal(existsSync(join(root,'suite.log')),false);
-    t.diagnostic(JSON.stringify({base,target,initial:missing.spec.id,retry:retryFailure.spec.id,resumeCondition:result.verification.resumeCondition}));
+    t.diagnostic(JSON.stringify({base,target,initial:missing.spec.id,retry:retryFailure.spec.id}));
     return;
   }
   if(result.delivery?.status!=='delivered'){

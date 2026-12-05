@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter,dirname,join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import {backup as sqliteBackup,DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
@@ -372,6 +372,78 @@ test('a downgrade checks the recorded schemas of factory and watcher databases b
   await downgrade(()=>{backedUp=true;});
   assert.equal(backedUp,true);
   assert.equal(f.must('rev-parse','HEAD'),f.previous);
+});
+
+test('candidate restores the 1.3.0 queue after an upgrade that recorded only backup presence', async t => {
+  const {activate} = await script();
+  const f = releaseFixture(t);
+  const queue = join(f.active, 'watcher', 'queue.sqlite');
+  mkdirSync(dirname(queue), {recursive:true});
+  const change = (file:string, sql:string) => {
+    using db = new DatabaseSync(file);
+    db.exec(sql);
+  };
+  const stable = '1.3.0', canary = '2.0.0-canary.20261205';
+  const options = {...f.options, inspect:()=>[], smoke:()=>{},
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+  change(queue, 'PRAGMA user_version=1');
+  await activate(f.root, f.previous, {...options, selection:{
+    expectedHead:f.previous, channel:'stable', version:stable,
+  }});
+  assert.equal(readReleaseHistory(f.active).at(-1)?.databases?.[0]?.schema,
+    '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945');
+  const ddl = readFileSync(new URL('watch-schema.sql', predecessorRoot('predecessor-1.3.0')), 'utf8').replaceAll('\r\n', '\n');
+  change(queue, ddl + '\nINSERT INTO watch_meta VALUES (\'tail\', \'1\');');
+  const stamp = '2026-12-05T00-00-00.000Z-12345678';
+  const saved = releaseBackupPath(queue, stamp);
+  const originalSchema = releaseDatabaseSchema(queue, {checkIntegrity:true});
+  assert.equal(originalSchema, '15bf0200ec86c7c84c479c4cf58e6c2169b3c28b58d8b45896d1470172599b5c');
+  await activate(f.root, f.next, {...options, selection:{
+    expectedHead:f.previous, previousChannel:'stable', previousVersion:stable, channel:'canary', version:canary,
+  }, beforeStop:async()=>{
+    mkdirSync(dirname(saved), {recursive:true});
+    using db = new DatabaseSync(queue, {readOnly:true});
+    await sqliteBackup(db, saved);
+    return {from:f.previous, stamp, files:[{path:canonicalPath(queue), present:true}]};
+  }, dashboard:async()=>{
+    change(queue, "CREATE INDEX canary_only ON watch_meta(value); UPDATE watch_meta SET value='2';");
+    return 'http://fixture.invalid';
+  }});
+  const candidateSchema = releaseDatabaseSchema(queue);
+  const original = readFileSync(saved);
+  let confirmations = 0;
+  const downgrade = () => activate(f.root, f.previous, {...options, selection:{
+    expectedHead:f.next, previousChannel:'canary', previousVersion:canary, channel:'stable', version:stable,
+    confirmRestore:async()=>{confirmations++; return true;},
+  }});
+  rmSync(saved);
+  await assert.rejects(downgrade(), /no verified upgrade backup.*queue\.sqlite/i);
+  writeFileSync(saved, 'damaged');
+  await assert.rejects(downgrade(), /no verified upgrade backup.*integrity check/i);
+  writeFileSync(saved, original);
+  change(saved, 'CREATE INDEX unexpected ON watch_meta(value);');
+  await assert.rejects(downgrade(), /no upgrade backup matching the recorded schema.*queue\.sqlite/i);
+  writeFileSync(saved, original);
+  const historyPath = join(f.active, 'releases.json');
+  const originalHistory = readFileSync(historyPath);
+  const history = readReleaseHistory(f.active);
+  const recorded = history.at(-1)?.databaseBackup?.files[0];
+  assert.ok(recorded);
+  assert.deepEqual(recorded, {path:canonicalPath(queue), present:true});
+  recorded.schema = candidateSchema;
+  writeFileSync(historyPath, JSON.stringify(history));
+  await assert.rejects(downgrade(), /no verified upgrade backup.*queue\.sqlite/i);
+  assert.equal(confirmations, 0);
+  assert.equal(f.must('rev-parse', 'HEAD'), f.next);
+  assert.equal(releaseDatabaseSchema(queue), candidateSchema);
+
+  writeFileSync(historyPath, originalHistory);
+  await downgrade();
+  assert.equal(confirmations, 1);
+  assert.equal(f.must('rev-parse', 'HEAD'), f.previous);
+  assert.equal(releaseDatabaseSchema(queue), originalSchema);
+  using db = new DatabaseSync(queue, {readOnly:true});
+  assert.equal(db.prepare("SELECT value FROM watch_meta WHERE key='tail'").get()?.value, '1');
 });
 
 for (const target of ['stale target hash', 'missing target entry'] as const) {

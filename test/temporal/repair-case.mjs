@@ -207,6 +207,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
       else process.env.COPILOT_HOME=previousHome;
     });
     const native=(spec,role)=>{
+      assert.equal(spec.executable,process.execPath);
       const script=join(root,role+'.cjs');
       // Native role input starts with the Codebase Memory capability line (disabled here); the fixtures read the assignment after it.
       const body=spec.args[1].replace("fs.readFileSync(0,'utf8')","fs.readFileSync(require('node:path').join(process.argv[process.argv.indexOf('--add-dir')+1],'stdin.txt'),'utf8').replace(/^Codebase Memory capability is disabled[^\\n]*\\n\\n/,'')");
@@ -215,12 +216,10 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         require('node:assert/strict').match(session,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,'Native session IDs must be UUIDs');
         let answer;console.log=value=>{answer=value;};
         ${mode.includes('model')?String.raw`
-          const modelFs=require('node:fs'),modelPath=require('node:path'),first=${JSON.stringify(join(root,role+'-model-first'))};
-          if(modelFs.existsSync(first)){
-            require('node:assert/strict').equal(process.argv[process.argv.indexOf('--model')+1],'selected-${role}');
-            require('node:assert/strict').equal(process.argv[process.argv.indexOf('--reasoning-effort')+1],'medium');
-          }else modelFs.writeFileSync(first,'initial model changed');
-          modelFs.writeFileSync(modelPath.join(process.argv[process.argv.indexOf('--add-dir')+1],'model-selection.json'),JSON.stringify({session,modelId:'selected-${role}',reasoningEffort:'medium'}));
+          const modelFs=require('node:fs'),modelPath=require('node:path');
+          require('node:assert/strict').equal(process.argv[process.argv.indexOf('--model')+1],'gpt-6-luna');
+          require('node:assert/strict').equal(process.argv[process.argv.indexOf('--reasoning-effort')+1],'low');
+          modelFs.writeFileSync(modelPath.join(process.argv[process.argv.indexOf('--add-dir')+1],'model-selection.json'),JSON.stringify({session,modelId:'gpt-6-luna',reasoningEffort:'low'}));
         `:''}
         ${mode.startsWith('native-interrupt-')&&role==='verifier'?`if(!require('node:fs').existsSync(${JSON.stringify(join(root,'review-started'))})&&${finalReview?"require('node:fs').readFileSync('README.md','utf8')==='Complete usage example'":'true'}){
           require('node:fs').writeFileSync(${JSON.stringify(join(root,'review-started'))},'ready');
@@ -238,8 +237,8 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         event('assistant.turn_end',{turnId:'finished'});
         process.stdin.setRawMode(true);process.stdin.on('data',data=>{if(data.toString().includes('/exit'))process.exit(0)});
       `);
-      return {...spec,args:[script],nativeCopilot:true,codebaseMemory:false,
-        ...(role==='verifier'?{instructions:captureInstructions(root)}:{}),agent:{role,name:role+' native repair fixture'}};
+      return {...spec,args:[script,'--model','gpt-6-luna','--reasoning-effort','low'],nativeCopilot:true,codebaseMemory:false,
+        instructions:captureInstructions(root),agent:{role,name:role+' native repair fixture'}};
     };
     owner=native(owner,'developer');reviewer=native(reviewer,'verifier');
   }
@@ -318,6 +317,22 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         workflowExecutionTimeout:'3 minutes',args:[owner,[{invocation:child}],{invocation:reviewer,base,project,repair:true,
         ...(frozen?{team:{id,outcome:expected,acceptance:[freeze,expected],directory:join(root,'team'),project}}:{}),
         ...(deliver?{deliver:true}:{})}]});
+      if(launcherMissing||legacyCheck){
+        // An unchanged missing launcher waits for Re-check on the retained candidate.
+        const deadline=Date.now()+45_000;
+        try{
+          let report;
+          while(!report?.needs&&Date.now()<deadline){
+            report=await workflow.query('workflowReports').catch(()=>undefined);
+            if(!report?.needs)await setTimeout(200);
+          }
+          assert.equal(report?.needs?.kind,'recheck',JSON.stringify(report?.events.slice(-4)));
+          assert.match(report.needs.reason,/factory-fixture-check/);
+          assert.equal(readFileSync(join(root,'reviews'),'utf8'),'review\n');
+          await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);
+        }finally{await workflow.cancel();}
+        return;
+      }
       if(delayedRecovery){
         const until=Date.now()+120000;
         let waiting;
@@ -365,7 +380,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         const adapter=new HerdrAdapter(),handle=await adapter.find(invocation);
         assert.notEqual((await adapter.observe(handle)).state,'running');
       }else{
-        const result=await workflow.result();assert.equal(result.repairs,amendedRepair?0:sameCandidate&&!frozen?3:stillBroken||checkBefore||roundCap?2:1,JSON.stringify(result));
+        const result=await workflow.result();assert.equal(result.repairs,amendedRepair?0:sameCandidate&&!frozen?3:stillBroken||checkBefore?2:1,JSON.stringify(result));
         if(!checkRepair&&!checkBefore){
           assert.equal(result.repairKinds.check,0,'A speculative check cannot charge a check repair round');
           for(const attempt of result.repairHistory.attempts.filter(item=>item.kind==='verifier')){
@@ -459,28 +474,21 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
               observed:{invocation:check.invocation,exitCode:check.exitCode},
               sameEnvironment:readReceipt(check,'started').checkEnvironment===readReceipt(failed,'started').checkEnvironment}));
           }
-          if(launcherMissing||legacyCheck){
-            assert.equal(result.verification.status,'unavailable');
-            assert.match(result.verification.resumeCondition,/restore.*executable or launcher/i);
-            assert.equal(result.checks[0].directory,failed.directory);
-            assert.equal(await git.target(project),base);
-          }else{
-            assert.equal(result.delivery?.status,'delivered',JSON.stringify(result));
-            assert.equal(result.verification.directory,reviewer.directory);
-            const fresh=result.checks.at(-1);
-            if(mode==='restored-check-executable'){
-              assert.equal(readFileSync(join(root,'paid-check'),'utf8'),'passed\n');
-              assert.equal(result.checks[0].carriedFrom.receipt.invocation,owner.id+'-check-0');
-            }
-            assert.equal(fresh.exitCode,0);
-            assert.equal(fresh.candidate,candidate);
-            assert.equal(fresh.base,base);
-            assert.notEqual(fresh.invocation,failed.invocation);
-            assert.equal(fresh.policyHash,first.policyHash);
-            assert.equal(readReceipt(fresh,'started').checkEnvironment,readReceipt(failed,'started').checkEnvironment);
-            assert.match(readFileSync(join(fresh.directory,'stdout.log'),'utf8'),/factory fixture check passed/);
-            assert.equal(await git.target(project),candidate);
+          assert.equal(result.delivery?.status,'delivered',JSON.stringify(result));
+          assert.equal(result.verification.directory,reviewer.directory);
+          const fresh=result.checks.at(-1);
+          if(mode==='restored-check-executable'){
+            assert.equal(readFileSync(join(root,'paid-check'),'utf8'),'passed\n');
+            assert.equal(result.checks[0].carriedFrom.receipt.invocation,owner.id+'-check-0');
           }
+          assert.equal(fresh.exitCode,0);
+          assert.equal(fresh.candidate,candidate);
+          assert.equal(fresh.base,base);
+          assert.notEqual(fresh.invocation,failed.invocation);
+          assert.equal(fresh.policyHash,first.policyHash);
+          assert.equal(readReceipt(fresh,'started').checkEnvironment,readReceipt(failed,'started').checkEnvironment);
+          assert.match(readFileSync(join(fresh.directory,'stdout.log'),'utf8'),/factory fixture check passed/);
+          assert.equal(await git.target(project),candidate);
           assertCheckLaunches();
           await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);
           return;
@@ -489,7 +497,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
           assert.equal(result.verification?.status,'unavailable',JSON.stringify(result));
           assert.match(result.verification.findings[0],/Stopped after 2 repair rounds/);
           assert.deepEqual(result.verification.findings.slice(1),['Usage example incomplete']);
-          assert.equal(readFileSync(join(root,'reviews'),'utf8'),'review\nreview\nreview\n');
+          assert.equal(readFileSync(join(root,'reviews'),'utf8'),'review\nreview\n');
           assert.equal(await git.target(project),base);
           assertCheckLaunches();
           return;
@@ -550,7 +558,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
           assert.equal(new Set([owner.id,reviewer.id,authorRepair.id,reviewerRepair.id]).size,4,'Every native session needs a distinct identity');
           if(mode==='native-interrupt-model-review'){
             const completed=await activities.prepareResume(result.execution);
-            assert.deepEqual(completed.model,{modelId:'selected-developer',reasoningEffort:'medium'});
+            assert.deepEqual(completed.model,{modelId:'gpt-6-luna',reasoningEffort:'low'});
             assert.deepEqual(completed.observation.model,completed.model);
           }
           await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);
@@ -579,7 +587,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         if(mode.endsWith('parent-pause'))await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);
       }
     });
-    assert.equal(readFileSync(join(root,'authors'),'utf8'),'author\n'.repeat(sameCandidate&&!frozen?4:amendedRepair||stillBroken||checkBefore||roundCap?3:2));
+    assert.equal(readFileSync(join(root,'authors'),'utf8'),'author\n'.repeat(sameCandidate&&!frozen?4:amendedRepair||stillBroken||checkBefore?3:2));
     assert.equal(readFileSync(join(root,'contributions'),'utf8'),amendedRepair?'contribution\ncontribution\n':'contribution\n');
     assert.equal(await git.target(project),deliver&&!launcherMissing&&!legacyCheck?await git.candidate(workspace.path):base);
   }finally{

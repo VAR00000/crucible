@@ -25,7 +25,7 @@ const proposal={decision:'narrow',title:'Deliver release capture',acceptance:[ke
 const review={...noConflict,citations:[kept,deferred],cases:[{finding:'F2',decided:'The follow-up verifies destination selection before publication is enabled.'}]};
 const passingCriteria=[{met:true,note:'Read the captured release title.'},{met:true,note:'Observed the publication switch off by default.'}];
 const tracked={...fixtureTriageCommands,trackedGoal:true,boundRoles:true,ticketOutcome:'Capture and publish releases',ticketAcceptance:[kept,deferred],roundFindings:findings,
-  decision:proposal,review,passingCriteria};
+  decision:proposal,review,passingCriteria,patchActivationCallback:({patchId})=>patchId!=='loop-controller'};
 const scopeChange='Ship release capture now and do publishing in a later ticket.';
 const disguised={decision:'ask-owner',question:'Ship capture first?',suggestions:[
   {label:'Ship capture now',consequence:'Publish in a future ticket',recommended:true,amendment:scopeChange},

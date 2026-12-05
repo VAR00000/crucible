@@ -134,7 +134,19 @@ Use one `--check "<name>=<command line>"` per explicit check. Without those flag
 
 ## Repair rounds, re-checks and the findings ledger
 
-`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. `maxRepairRounds` defaults to 5. The budget charges a Verifier rejection or a source change made in response to a failed check. Merge failures have a separate bound. A material amendment renews the allowance. The dashboard keeps lifetime counts by cause.
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. For new workflows, `maxRepairRounds` sets the Verifier rejection limit (N, default 5).
+
+| Rung | When it applies |
+|---|---|
+| Repair | The first rejection sends findings to the Developer. |
+| Focused repair | From the second rejection, or earlier when recurring findings, a rebuttal, or check evidence supplies focused guidance. |
+| Triage | At rejection N−2, or earlier for repeated findings, a rejection after a ruling, an undefined term, a Developer ruling request, or new in-scope defects. One Orchestrator turn per rejection and brief revision considers all applicable signals. It can answer with a split or narrowing, using any narrowing evidence from the ledger. An applied ruling preserves the remaining rounds. A required check can be triaged once per candidate. |
+| Environmental re-check | The first environmental check failure on a candidate retries automatically using the retained Developer result. Retrying locally after a busy peer clears uses that allowance. A changed candidate starts a new allowance. |
+| Environmental owner hold | A second environmental failure on the same candidate opens a Re-check hold with the required check and its observed evidence. Neither failure consumes a Developer repair round. An explicit Re-check grants a fresh attempt. |
+| Owner hold | At rejection N, when triage needs the owner or cannot proceed, or when the evidence requires a direct owner decision. If narrowing qualifies after the triage turn is used, the hold shows the option and its findings. An approved scope change applies before the next Developer attempt. Other owner answers allow two Developer attempts before the next hold. |
+| End | The owner deadline expires or the rounds run out without an eligible owner. A contribution sends its hold to the parent. |
+
+An accepted split or narrowing starts a new brief and resets the ladder. Check and merge recovery retain their own bounds. The dashboard keeps lifetime repair counts by cause.
 
 The Developer receives actionable findings and check failure evidence. Crucible retains findings and decisions with the ticket. The ledger gives findings stable IDs and tracks repeats and resolved findings across runs of the ticket. A Developer rebuttal can get a fresh assessment of the same candidate. Matching evidence can carry forward when the runtime verifies that it still applies.
 

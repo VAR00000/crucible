@@ -1069,6 +1069,13 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   const teamOnly = goalView(goal({outcomes:[{...owner,events:[events[0]!,events.at(-1)!]}]}),now);
   assert.equal(teamOnly.outcomes[0]!.rounds,0);
   assert.equal(graphNode(teamOnly.outcomes[0]!,teamOnly).round,'rejected by Verifier 3');
+  const directReason='Contribution dashboard-projections: The original RED evidence is unavailable.';
+  const direct=goalView(goal({outcomes:[{...owner,needs:{id:'H1',kind:'decision',reason:directReason},
+    events:[events[0]!,{...events.at(-1)!,detail:directReason}]}]}),now);
+  assert.equal(direct.outcomes[0]!.phase,'needs-owner');
+  assert.equal(direct.outcomes[0]!.step,'Waiting for your decision');
+  assert.equal(needOf(direct)?.ticket,'#33');
+  assert.ok(!direct.actions.includes('recheck'));
 });
 
 test('the dashboard labels graph calls as attempted and compares them with shell reads',()=>{
@@ -3499,6 +3506,29 @@ test('a narrowing review that cannot clear the follow-up shows its objection and
   assert.deepEqual(need.suggestions.filter(item=>item.answer).map(item=>item.label),['Keep the acceptance']);
 });
 
+test('a ticket that spends its two repairs after an owner answer shows its new decision hold',()=>{
+  const reason='Stopped after 2 repair rounds; the last findings remain.';
+  const findings=['The amended input still fails validation.'];
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),
+    needs:{kind:'decision',id:'H2',reason,findings},events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.need;
+  assert.equal(need?.kind,'owner-decision');
+  assert.equal(need?.id,'H2');
+  assert.ok(need?.summary.includes(reason));
+  assert.deepEqual(need?.findings,findings);
+});
+
+test('a narrowing option remains visible when the ticket has used triage',()=>{
+  const reason='Narrowing option: defer "Publish captured releases" to a follow-up ticket.\nThe Verifier found new defects within acceptance in 2 successive reviews.';
+  const findings=['Publication uses the wrong destination'];
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),
+    needs:{kind:'decision',id:'H2',reason,findings},events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.need;
+  assert.equal(need?.kind,'owner-decision');
+  assert.match(need?.summary??'',/Narrowing option: defer "Publish captured releases"/);
+  assert.deepEqual(need?.findings,findings);
+});
+
 test('a failed owner ruling shows the recording error with the answer on the reopened hold',()=>{
   const reason='Could not write the findings ledger',amendment='Use one date format.';
   const ask={question:'Which date format should we use?',failedAnswer:{id:'A1',reason},suggestions:[
@@ -3618,6 +3648,15 @@ test('a Re-check question keeps the actual failed command and owner action visib
   const need=dashboardView([held],context).needsYou[0]?.outcomes[0]?.need;
   assert.equal(need?.recheckReason,reason);
   assert.match(need!.summary,/restore the lint tool/);
+  assert.deepEqual(need?.suggestions.filter(item=>item.action==='recheck').map(item=>[item.outcome,item.hold]),[['source','H1']]);
+});
+
+test('an automatic re-check followed by an environmental hold preserves dashboard evidence',()=>{
+  const reason='Required check system failed in a clean checkout (exit code 17). Last output: port 7233 is already in use.\nChoose Re-check to rerun the recorded command.';
+  const held=goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('CheckFailed',1),event('NeedsOwner',2)],
+    needs:{kind:'recheck',id:'H1',reason,findings:['Its output ends:\nport 7233 is already in use.']}})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.outcomes[0]?.need;
+  assert.match(need?.summary??'',/system.*exit code 17.*Last output: port 7233 is already in use/);
   assert.deepEqual(need?.suggestions.filter(item=>item.action==='recheck').map(item=>[item.outcome,item.hold]),[['source','H1']]);
 });
 

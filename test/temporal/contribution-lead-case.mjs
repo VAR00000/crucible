@@ -135,6 +135,13 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
       return {context,invocation:{...role('triage',`console.log(${JSON.stringify(JSON.stringify(ruling))});`),
         id:request.id,directory:request.directory}};
     },
+    prepareRulingReview:async request=>({invocation:{...role('ruling-review',''),id:request.id,directory:request.directory}}),
+    readRulingReview:async(directory,_context,_independent,{proposed,reviewed})=>{
+      assert.ok(reviewed);
+      assert.equal(directory,reviewed.directory);
+      assert.notEqual(proposed.id,reviewed.id);
+      return {verdict:'no-conflict',cleared:true,conflicts:[],citations:[],overrules:[]};
+    },
   };
   const server=await startTemporal();
   const connection=await NativeConnection.connect({address:server.address});

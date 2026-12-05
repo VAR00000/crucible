@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {classRepairInstruction,lessonInstruction} from '../src/findings-ledger.ts';
-import {nextLoopAction} from '../src/temporal/loop-action.ts';
+import {classifyLoopAction,nextLoopAction,type LoopAction} from '../src/temporal/loop-action.ts';
 
 type Inputs=Parameters<typeof nextLoopAction>[0];
 
@@ -16,7 +16,7 @@ const contradiction={decision:'D1',cites:'Read both fields',finding:'Only one fi
 const narrowing={rounds:2,findings:[]};
 const repair={stage:'repair' as const,exhausted:true,hasReview:true};
 
-const rows:[string,Inputs,string][]=[
+const rows:[string,Inputs,LoopAction['kind']][]=[
   ['attempt hold goes to triage',{stage:'attempt-hold',hold,hasReview:true},'triage-attempt-hold'],
   ['attempt hold goes to the contribution lead',{stage:'attempt-hold',hold,hasReview:true,sourceContribution:true},'nested-attempt-hold'],
   ['attempt hold requires both reviews',{stage:'attempt-hold',hold,hasReview:false},'assess-outcome'],
@@ -82,6 +82,25 @@ const rows:[string,Inputs,string][]=[
 ];
 
 for(const [name,inputs,kind] of rows)test(name,()=>assert.equal(nextLoopAction(inputs).kind,kind));
+
+test('every loop action has a marker-true classification',()=>{
+  const expected={
+    controller:['triage-attempt-hold','contradiction','historical-only','after-ruling','undefined-term','recurring','legacy-recurring',
+      'continue-repair','repair','stop-spent','triage-spent','hold-spent-blocked','hold-spent-owner',
+      'consider-narrowing','hold-narrowing','resume-after-narrowing','nested-attempt-hold','assess-outcome','hold-blocked',
+      'applied','hold-reopened','assess-spent-check','hold-repeated-check'],
+    outside:['charge-repair','return-outcome'],
+  } as const;
+  const covered=new Set<LoopAction['kind']>();
+  for(const classification of ['controller','outside'] as const){
+    for(const kind of expected[classification]){
+      assert.equal(classifyLoopAction(kind),classification,kind);
+      assert.equal(covered.has(kind),false,kind);
+      covered.add(kind);
+    }
+  }
+  assert.deepEqual(covered,new Set(rows.map(([,inputs])=>nextLoopAction(inputs).kind)));
+});
 
 test('second recurrence adds class guidance before the lesson fallback',()=>{
   assert.deepEqual(nextLoopAction({...ledger,recorded:{...ledger.recorded,recurring,rulings:true}}),

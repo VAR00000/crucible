@@ -17,6 +17,11 @@ type LoopInputs=
 type LedgerHold={kind:'decision'|'replan';reason:string;class?:string;afterRuling?:true;
   contradiction?:LedgerView['contradicted'];ledger?:string};
 
+export function eligibleNarrowing(narrowing:NarrowingEvidence|undefined,rounds:number|undefined,
+  narrowed:boolean|undefined,requested:boolean|undefined,considered=false):NarrowingEvidence|undefined{
+  if(rounds&&narrowing&&!narrowed&&(requested||!considered&&narrowing.rounds>=rounds))return narrowing;
+}
+
 export type LoopAction=
   |{kind:'triage-attempt-hold'|'nested-attempt-hold'|'assess-outcome'}
   |{kind:'hold-blocked'|'charge-repair'|'return-outcome';clearReopened:boolean}
@@ -26,6 +31,44 @@ export type LoopAction=
   |{kind:'continue-repair';classNote:string}
   |{kind:'hold-reopened'|'assess-spent-check'|'stop-spent'|'repair'|'hold-repeated-check'|'triage-spent'}
   |{kind:'applied'|'hold-narrowing'|'resume-after-narrowing'|'hold-spent-blocked'|'hold-spent-owner'};
+
+// With the marker enabled, Verifier charges use LoopController.reject and
+// environmental checks use LoopController.environmentalFailure before this table.
+export function classifyLoopAction(kind:LoopAction['kind']):'controller'|'outside'{
+  switch(kind){
+    case 'triage-attempt-hold':
+    case 'nested-attempt-hold':
+    case 'assess-outcome':
+    case 'hold-blocked':
+    case 'contradiction':
+    case 'historical-only':
+    case 'after-ruling':
+    case 'undefined-term':
+    case 'recurring':
+    case 'legacy-recurring':
+    case 'consider-narrowing':
+    case 'hold-narrowing':
+    case 'resume-after-narrowing':
+    case 'continue-repair':
+    case 'repair':
+    case 'stop-spent':
+    case 'triage-spent':
+    case 'hold-spent-blocked':
+    case 'hold-spent-owner':
+    case 'applied':
+    case 'hold-reopened':
+    case 'assess-spent-check':
+    case 'hold-repeated-check':
+      return 'controller';
+    case 'charge-repair': // Check source repairs and merge repairs keep their execution budget.
+    case 'return-outcome': // Runner results and stops keep their own terminal evidence.
+      return 'outside';
+    default: {
+      const unclassified:never=kind;
+      throw new Error(`Unclassified loop action: ${unclassified}`);
+    }
+  }
+}
 
 // Each stage runs when its inputs are available. The workflow reads patch markers
 // at their original gates and supplies the results after any preceding effects.
@@ -60,10 +103,9 @@ export function nextLoopAction(inputs:LoopInputs):LoopAction{
       }
       const classNote=recorded.recurring?.count===2?classRepairInstruction(recorded.recurring)+lessonInstruction:
         recorded.rulings?lessonInstruction:'';
-      const {narrowing}=recorded;
-      if(inputs.narrowingRounds&&narrowing&&!inputs.narrowed&&
-        (inputs.narrowingRequested||!inputs.consideredNarrowing&&narrowing.rounds>=inputs.narrowingRounds))
-        return {kind:'consider-narrowing',narrowing,classNote};
+      const narrowing=eligibleNarrowing(recorded.narrowing,inputs.narrowingRounds,inputs.narrowed,
+        inputs.narrowingRequested,inputs.consideredNarrowing);
+      if(narrowing)return {kind:'consider-narrowing',narrowing,classNote};
       return {kind:'continue-repair',classNote};
     }
     case 'narrowing-settlement':
