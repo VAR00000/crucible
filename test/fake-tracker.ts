@@ -8,7 +8,7 @@ export function fakeTrackerTools(root:string){
 const [tool,...args]=process.argv.slice(2);let stdin='';
 try{stdin=readFileSync(0,'utf8');}catch{}
 const option=name=>args[args.indexOf(name)+1];
-const patch=tool==='az'&&args[0]==='devops'&&args[1]==='invoke'?JSON.parse(readFileSync(option('--in-file'),'utf8')):undefined;
+const patch=tool==='az'&&args.includes('--in-file')?JSON.parse(readFileSync(option('--in-file'),'utf8')):undefined;
 appendFileSync(process.env.FAKE_TRACKER_LOG,JSON.stringify({tool,args,stdin,patch})+'\\n');
 async function output(stream,value){
   const bytes=Buffer.from(value),split=process.env.FAKE_TRACKER_SPLIT_UTF8&&bytes.findIndex(byte=>byte>=0xc2)+1;
@@ -19,6 +19,13 @@ if(process.env.FAKE_TRACKER_FAIL){await output(process.stderr,process.env.FAKE_T
 if(args.includes('create')&&process.env.FAKE_TRACKER_CRASH_BEFORE_CREATE){process.stderr.write('Tracker crashed before creating the ticket');process.exit(1);}
 const createdFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.created';
 const createdItems=()=>existsSync(createdFile)?JSON.parse(readFileSync(createdFile,'utf8')):[];
+const commentsFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.comments';
+const comments=()=>existsSync(commentsFile)?JSON.parse(readFileSync(commentsFile,'utf8')):{};
+function retainComment(id,text){
+  const saved=comments();
+  (saved[id]??=[]).push(text);
+  writeFileSync(commentsFile,JSON.stringify(saved));
+}
 const filingAccount='crucible';
 const author=process.env.FAKE_TRACKER_AUTHOR??filingAccount;
 function retainCreated(item){
@@ -28,6 +35,8 @@ function retainCreated(item){
 if(tool==='gh'){
   const action=args[1];
   if(action==='close'&&args[2]===process.env.FAKE_TRACKER_REJECT_CLOSE){process.stderr.write('HTTP 422: close rejected');process.exit(1);}
+  if(action==='close')writeFileSync(process.env.FAKE_TRACKER_LOG+'.closed',args[2]);
+  if(action==='comment')retainComment(args[2].split('/').at(-1),stdin);
   const bodyFile=process.env.FAKE_TRACKER_LOG+'.body';
   if(action==='create')writeFileSync(bodyFile,stdin);
   if(action==='edit')writeFileSync(bodyFile,stdin);
@@ -40,6 +49,9 @@ if(tool==='gh'){
   }
   else if(action==='list')process.stdout.write(JSON.stringify(createdItems().reverse()));
   else if(args[0]==='api'&&args.includes('user'))process.stdout.write(JSON.stringify({id:1,login:filingAccount}));
+  else if(args[0]==='api'&&args[1].endsWith('/comments')){
+    process.stdout.write(JSON.stringify((comments()[args[1].split('/').at(-2)]??[]).map(body=>({body}))));
+  }
   else if(args[0]==='api'&&args.includes('repos/acme/widgets/issues')){
     const field=name=>args.find(arg=>arg.startsWith(name+'='))?.slice(name.length+1);
     const since=Date.parse(field('since'));
@@ -61,8 +73,14 @@ if(tool==='gh'){
   }
   else process.stdout.write('ok\\n');
 }else{
+  if(args[0]==='devops'&&option('--resource')==='comments'){
+    const id=args.find(arg=>arg.startsWith('workItemId=')).split('=')[1];
+    process.stdout.write(JSON.stringify({comments:(comments()[id]??[]).map(text=>({text}))}));
+    process.exit(0);
+  }
   const id=args[2]==='create'?7+createdItems().length:(Number(patch?option('--route-parameters').split('=')[1]:option('--id'))||7);
   if(process.env.FAKE_AZ_STATE_FAIL&&args.includes('--state')){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
+  if(args.includes('--discussion'))retainComment(id,option('--discussion'));
   const field='Microsoft.VSTS.Common.AcceptanceCriteria';
   const acceptanceFile=process.env.FAKE_TRACKER_LOG+'.acceptance',projectFile=process.env.FAKE_TRACKER_LOG+'.project';
   const value=args.find(arg=>arg.startsWith(field+'='))?.slice(field.length+1);

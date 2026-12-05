@@ -139,8 +139,8 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
   const server=await startTemporal();
   const connection=await NativeConnection.connect({address:server.address});
   try{
-      const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:customized});
-      const client=new Client({connection:server.connection});
+      const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:customized});
+      const client=new Client({connection:server.connection, namespace: server.namespace});
       await worker.runUntil(async()=>{
         const handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,[],{
           invocation:verifier,base,project,repair:true,team:{id:'lead',outcome:'Assemble the projections',acceptance:['Preserve published values'],

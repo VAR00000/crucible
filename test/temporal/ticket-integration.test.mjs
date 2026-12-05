@@ -134,7 +134,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
   const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address});
   t.after(()=>connection.close());
   const interceptors=mode==='lost-ack'?[fileURLToPath(new URL('../fixtures/temporal/integration-timeout.mjs',import.meta.url))]:[];
-  const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(interceptors),activities:{...activities,
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(interceptors),activities:{...activities,
     acquireDispatchSlot:acquireFixtureDispatchSlot,
     acquireGoalSlot:async(_manifest,owner,wait)=>{
       const {info,cancellationSignal:signal}=Context.current();
@@ -254,7 +254,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
     },
     readAggregateGoalReview:async(_manifest,prepared,directory)=>({pass:true,candidate:prepared.candidate,directory,findings:[],evidence:['Reviewed the aggregate']}),
   }});
-  const client=new Client({connection:server.connection});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   const result=await worker.runUntil(async()=>{
     const goal=await client.workflow.start('goalWorkflow',{workflowId:id,taskQueue:id,args:[manifest]});
     const outcome=key=>client.workflow.getHandle(`${id}/outcome/${key}`);

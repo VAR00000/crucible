@@ -51,7 +51,7 @@ for(const [mode,{label,repairs,changesDecision}] of Object.entries(scenarios))te
       const invariants=[...(floats&&!first?[]:[{index:1,status:floats?first:'held',evidence:'stats.js'}]),{index:2,status:'held',evidence:'Math.round'}];
       console.log(JSON.stringify({candidate,pass:true,summary:'Looks fine',findings:[],
         evidence:[(${mode==='compact'}&&floats)?'Read stats.js '.repeat(800):'Read stats.js'],invariants}));`]};
-  const server=await startTemporal(),client=new Client({connection:server.connection});
+  const server=await startTemporal(),client=new Client({connection:server.connection, namespace: server.namespace});
   let workflow;
   try{
     await server.run(async()=>{

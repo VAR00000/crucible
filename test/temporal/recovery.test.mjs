@@ -16,7 +16,7 @@ const startTemporal=sharedTemporalService();
 
 test('Temporal worker death after native launch reattaches the same writer before recording completion',{skip:herdrCoreSkip},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-recovery-')),server=await startTemporal();
-  const client=new Client({connection:server.connection}),id=randomUUID(),adapter=new HerdrAdapter();
+  const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID(),adapter=new HerdrAdapter();
   const release=join(root,'release'),launches=join(root,'launches'),completed=join(root,'completed');
   const invocation={id,directory:join(root,'invocation'),cwd:root,executable:process.execPath,timeoutMs:90000,
     args:['-e',`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(launches)},'writer');
@@ -60,7 +60,7 @@ test('Temporal worker death after native launch reattaches the same writer befor
 
 test('Temporal cancellation completion waits until the actual Herdr writer has stopped',{skip:herdrCoreSkip},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-cancel-')),server=await startTemporal();
-  const client=new Client({connection:server.connection}),id=randomUUID(),adapter=new HerdrAdapter();
+  const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID(),adapter=new HerdrAdapter();
   const ready=join(root,'ready'),invocation={id,directory:join(root,'invocation'),cwd:root,executable:process.execPath,timeoutMs:90000,
     args:['-e',`require('node:fs').writeFileSync(${JSON.stringify(ready)},'running');setInterval(()=>{},100);`]};
   let child,handle,workflow;
@@ -85,7 +85,7 @@ test('Temporal cancellation completion waits until the actual Herdr writer has s
 
 test('cancellation after worker death retains cleanup responsibility until a replacement can stop the native writer',{skip:herdrCoreSkip},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-crash-cancel-')),server=await startTemporal();
-  const client=new Client({connection:server.connection}),id=randomUUID(),adapter=new HerdrAdapter();
+  const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID(),adapter=new HerdrAdapter();
   const ready=join(root,'ready'),invocation={id,directory:join(root,'invocation'),cwd:root,executable:process.execPath,timeoutMs:90000,
     args:['-e',`require('node:fs').writeFileSync(${JSON.stringify(ready)},'running');setInterval(()=>{},100);`]};
   let first,workflowWorker,replacement,handle,workflow;

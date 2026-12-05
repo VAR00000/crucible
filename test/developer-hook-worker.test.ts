@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {launchFixtureSync} from './fixture-process.ts';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -38,7 +38,8 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequis
  const instructions=captureInstructions(root),script=join(root,'developer.cjs');
  const blockedCommit='git commit -q -F ../repo/README.md';
  writeFileSync(script,String.raw`
-  const {execFileSync,spawnSync}=require('node:child_process');
+  const {spawnSync}=require('node:child_process');
+  const {executeFixtureSync}=require(${JSON.stringify(fileURLToPath(new URL('./fixture-process.ts',import.meta.url)))});
   const {appendFileSync,mkdirSync,readFileSync,unlinkSync,writeFileSync}=require('node:fs');
   const {join}=require('node:path');
   const option=name=>process.argv[process.argv.indexOf(name)+1];
@@ -50,7 +51,7 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequis
   event('user.message',{content:option('-i')});
   const [hook]=JSON.parse(readFileSync(join(option('--plugin-dir'),'hooks','hooks.json'),'utf8')).hooks.preToolUse;
   const allow=command=>{
-   const output=execFileSync(hook.exec,hook.args,{encoding:'utf8',input:JSON.stringify({cwd,toolName:'powershell',
+   const {stdout:output}=executeFixtureSync(hook.exec,hook.args,{input:JSON.stringify({cwd,toolName:'powershell',
     toolArgs:JSON.stringify({command})})});
    return output.trim()?JSON.parse(output).permissionDecisionReason:undefined;
   };
@@ -58,7 +59,7 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequis
    const denial=allow(command);
    if(denial)throw Error(command+' denied: '+denial);
    const encoded=Buffer.from(command,'utf16le').toString('base64');
-   return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',encoded],{encoding:'utf8'}).trim();
+   return executeFixtureSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',encoded]).stdout.trim();
   };
   writeFileSync('README.md','candidate\n');
   shell('git add README.md');
@@ -87,15 +88,22 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequis
   }
   event('assistant.message',{content:JSON.stringify(result)});
   event('assistant.turn_end',{turnId:'fixture'});
+  // An interactive provider stays alive after its turn. Let the wrapper stop it.
+  setTimeout(()=>{throw Error('Wrapper did not stop the scripted Developer after its final turn');},60_000);
  `);
  const invocation:Invocation={id,directory,cwd:workspace.path,executable:process.execPath,args:[script],stdin:brief.outcome,
   instructions,nativeCopilot:true,codebaseMemory:false,
   ...roleInvocationPolicy('developer',{id,outcome:brief.outcome,effect:'change',instructions,workspace},project)};
  const manifest=join(directory,'invocation.json');writeFileSync(manifest,JSON.stringify(invocation));
- execFileSync(process.execPath,[wrapper,manifest],{cwd:workspace.path,timeout:30_000,windowsHide:true,
+ const child=launchFixtureSync(process.execPath,[wrapper,manifest],{cwd:workspace.path,timeout:90_000,
   env:{...process.env,COPILOT_HOME:join(root,'copilot')}});
  const completion=readInvocationResult(invocation);
- assert.equal(completion.exitCode,0,readFileSync(join(directory,'stderr.log'),'utf8'));
+ const log=join(directory,'stderr.log');
+ const stderr=(child.status!==0||completion.exitCode!==0)&&existsSync(log)?readFileSync(log,'utf8').trim():'';
+ const diagnostics=[child.diagnostic,completion.failure,stderr].filter(Boolean).join(' | ');
+ assert.equal(child.status,0,`Scripted Developer wrapper ${mode} failed (${child.status ?? child.signal}). ${diagnostics}`);
+ assert.equal(completion.exitCode,0,diagnostics || `Scripted Developer ${mode} has no successful completion receipt`);
+ assert.ok(existsSync(join(directory,'native-stop-request.json')),'The wrapper must own scripted Developer shutdown');
  return {invocation,workspace,repo,git,blockedCommit};
 }
 
@@ -117,6 +125,7 @@ test('the Runner attributes a blocked Developer wait to the recorded hook denial
  assert.equal(decision.failureCode,'CRUCIBLE_GUARD_DENIED');
  assert.ok(decision.failure.includes(blockedCommit),decision.failure);
  assert.match(decision.failure,/Crucible fault/);
+ assert.match(decision.failure,/\(rule [^)]+\)/);
  assert.equal(decision.waiting,undefined,'An observed guard fault must not become an owner hold');
  const {waiting}=roleResult(invocation.directory) as {waiting:{evidence:string[];guardDenial:{command:string;at:string}}};
  assert.ok(waiting.evidence[0]?.includes(JSON.stringify(waiting.guardDenial)),'The native refusal must provide the exact command and time');

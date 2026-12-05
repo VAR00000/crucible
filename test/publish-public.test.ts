@@ -5,6 +5,28 @@ import {dirname, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {changelogSection, denied, fakePr, fixture, git, tag, version} from './fixtures/publish-public.ts';
 
+test('canary and stable publication require delivery evidence for the selected revision', t => {
+  const f = fixture(t,{smoke:false});
+  f.put('README.md', 'candidate\n');
+  const revision = f.commit('Prepare candidate');
+  f.smokeDelivery(git(f.source,'rev-parse','HEAD^'));
+  f.smokeDelivery(revision,1);
+  for (const channel of ['canary', 'stable']) {
+    const result = f.publish(revision, '--channel', channel);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /No recorded smoke delivery for/);
+  }
+  assert.equal(existsSync(f.log), false);
+  const before = readFileSync(f.smokeFile,'utf8');
+  const options = ['--channel','canary','--override-smoke','Owner authorized emergency release'];
+  const preview = f.publish(revision,...options,'--dry-run');
+  assert.equal(preview.status,0,preview.stderr);
+  assert.equal(readFileSync(f.smokeFile,'utf8'),before);
+  const overridden = f.publish(revision,...options);
+  assert.equal(overridden.status,0,overridden.stderr);
+  assert.equal(JSON.parse(readFileSync(f.smokeFile,'utf8').trim().split('\n').at(-1)!).override,options.at(-1));
+});
+
 for (const state of ['missing', 'blank']) {
   for (const options of [['--stage'], ['--channel', 'canary'], ['--channel', 'stable']]) {
     test(`publishing with ${options.join(' ')} requires a deny-list when it is ${state}`, t => {

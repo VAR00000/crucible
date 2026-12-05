@@ -8,19 +8,21 @@ import { after, beforeEach } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Connection, isGrpcDeadlineError, isGrpcServiceError } from '@temporalio/client';
+import { Client, Connection, WorkflowExecutionAlreadyStartedError, isGrpcDeadlineError, isGrpcServiceError } from '@temporalio/client';
 import { localTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
 import { temporalFixtureCli } from '../../src/temporal-fixture-path.ts';
 import { checkEnvironment, checkInputFiles } from '../../src/check-environment.ts';
 import { failedCheckOutput } from '../../src/check-output.ts';
 import { readInvocationInput } from '../../src/invocation-input.ts';
 import { buildScopedVerificationJob } from '../verification-slot-fixture.ts';
+import { executeFixture } from '../fixture-process.ts';
 import { Context } from '@temporalio/activity';
 import { createFactoryWorker } from '../../src/temporal/create-worker.mjs';
 import { acquireDispatchSlotWithSample } from '../../src/temporal/triage-activities.mjs';
 import { GB } from '../../src/parallelism.ts';
 
 const execute = promisify(execFile);
+const fixtureReadinessTimeoutMs = 60_000;
 
 /** Use the fixture repository's real dispatch slots with headroom for its controlled Node processes. */
 export function acquireFixtureDispatchSlot(invocation, owner, workflowId, wait) {
@@ -32,7 +34,7 @@ export function acquireFixtureDispatchSlot(invocation, owner, workflowId, wait) 
 export async function executeFixtureCommand(spec) {
   if(spec.executable!==process.execPath||spec.args[0]!=='-e')throw Error('Expected an isolated Node fixture command');
   const context=Context.current();
-  const options={cwd:spec.cwd,windowsHide:true,timeout:15_000,signal:context.cancellationSignal};
+  const options={cwd:spec.cwd,signal:context.cancellationSignal};
   const beat=()=>context.heartbeat({invocation:spec.id,directory:spec.directory});
   beat();
   const heartbeat=setInterval(beat,1000);
@@ -43,14 +45,21 @@ export async function executeFixtureCommand(spec) {
     if(spec.checkAdmission)
       writeFileSync(join(spec.directory,'verification-started.json'),JSON.stringify({id:spec.id,checkInputs}));
     const input=readInvocationInput(spec);
-    const processResult=execute(spec.executable,spec.args,options);
+    const processResult=executeFixture(spec.executable,spec.args,options);
     writeFileSync(join(spec.directory,'started.json'),JSON.stringify({id:spec.id,startedAt:new Date().toISOString(),
       ...(spec.checkAdmission?{checkEnvironment:checkEnvironment()}:{})}));
-    processResult.child.stdin?.end(input);
+    let inputError;
+    const stdin=processResult.child.stdin;
+    // Scripted helpers may exit before reading the prompt. Their exit and receipts still count.
+    stdin?.on('error',error=>{
+      if(error.code!=='EPIPE'&&error.code!=='EOF')inputError=error;
+    });
+    stdin?.end(input);
     const result=await processResult.catch(error=>{
       if(typeof error.code!=='number')throw error;
       return error;
     });
+    if(inputError)throw inputError;
     const exitCode=result.code??0;
     writeFileSync(join(spec.directory,'stdout.log'),result.stdout);
     writeFileSync(join(spec.directory,'stderr.log'),result.stderr);
@@ -96,32 +105,40 @@ export async function availableFixturePort() {
   return port;
 }
 
+function fixtureProbe(connection, deadline, namespace) {
+  return async function probe(stage, call) {
+    let cause = new Error('Startup budget expired before this probe');
+    while (Date.now() < deadline) {
+      try {
+        return await connection.withDeadline(Math.min(deadline, Date.now() + 5_000), call);
+      } catch (error) {
+        cause = error;
+        const status = isGrpcServiceError(error) ? error : error?.cause;
+        // CANCELLED, DEADLINE_EXCEEDED, NOT_FOUND and UNAVAILABLE can be transient during startup.
+        if (!isGrpcServiceError(status) || ![1, 4, 5, 14].includes(status.code)) break;
+        const remaining = deadline - Date.now();
+        if (remaining > 0) await delay(Math.min(200, remaining));
+      }
+    }
+    throw new Error(`Temporal fixture namespace '${namespace}' did not become ready (${stage}): ${String(cause)}`, { cause });
+  };
+}
+
 export async function waitForFixtureNamespace(connection, deadline, namespace = 'default') {
   const workflowId = 'fixture-readiness-' + randomUUID();
+  const { workflowService } = connection;
+  const probe = fixtureProbe(connection, deadline, namespace);
+  await probe('describe namespace', () => workflowService.describeNamespace({ namespace }));
+  await probe('list workflows', () => workflowService.listWorkflowExecutions({ namespace, pageSize: 1 }));
+  // Namespace and visibility reads can work before history accepts a workflow start.
   const requestId = randomUUID();
-  while (true) {
-    try {
-      await connection.withDeadline(deadline, async () => {
-        await connection.workflowService.describeNamespace({ namespace });
-        await connection.workflowService.listWorkflowExecutions({ namespace, pageSize: 1 });
-        // Namespace and visibility reads can work before history accepts a workflow start.
-        const { runId } = await connection.workflowService.startWorkflowExecution({
-          namespace, workflowId, requestId, taskQueue: { name: workflowId },
-          workflowType: { name: 'FixtureReadiness' }, workflowExecutionTimeout: { seconds: 30 },
-        });
-        await connection.workflowService.terminateWorkflowExecution({
-          namespace, workflowExecution: { workflowId, runId },
-        });
-      });
-      return;
-    } catch (cause) {
-      const remaining = deadline - Date.now();
-      if (!isGrpcServiceError(cause) || cause.code !== 5 || remaining <= 0) {
-        throw new Error(`Temporal fixture namespace '${namespace}' did not become ready: ${String(cause)}`, { cause });
-      }
-      await delay(Math.min(200, remaining));
-    }
-  }
+  const { runId } = await probe('start workflow', () => workflowService.startWorkflowExecution({
+    namespace, workflowId, requestId, taskQueue: { name: workflowId },
+    workflowType: { name: 'FixtureReadiness' }, workflowExecutionTimeout: { seconds: 30 },
+  }));
+  await probe('terminate workflow', () => workflowService.terminateWorkflowExecution({
+    namespace, workflowExecution: { workflowId, runId },
+  }));
 }
 
 function fixtureConnection(address, readinessTimeoutMs) {
@@ -130,7 +147,7 @@ function fixtureConnection(address, readinessTimeoutMs) {
     channelArgs: { 'grpc.enable_http_proxy': 0, 'grpc.max_receive_message_length': -1 } });
 }
 
-export async function connectFixture(address, { readinessTimeoutMs = 35_000, verifyEndpoint } = {}) {
+export async function connectFixture(address, { readinessTimeoutMs = fixtureReadinessTimeoutMs, verifyEndpoint } = {}) {
   const connection = fixtureConnection(address, readinessTimeoutMs);
   const deadline = Date.now() + readinessTimeoutMs;
   try {
@@ -144,9 +161,22 @@ export async function connectFixture(address, { readinessTimeoutMs = 35_000, ver
   }
 }
 
-export async function service(root, { port, readinessTimeoutMs = 35_000, persistent = true } = {}) {
+export async function service(root, options = {}) {
+  const { HERDR_FACTORY_TEST_TEMPORAL_ADDRESS: address, HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE: namespace } = process.env;
+  if (!address && !namespace) return privateTemporalService(root, options);
+  if (!/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(address ?? '') || address === '127.0.0.1:7233' || !namespace || options.port !== undefined)
+    throw Error('Invalid shared Temporal fixture binding');
+  const connection = fixtureConnection(address, fixtureReadinessTimeoutMs);
+  let closed;
+  return { address, namespace, connection, close: () => closed ??= connection.close() };
+}
+
+export async function privateTemporalService(root, {
+  port, readinessTimeoutMs = fixtureReadinessTimeoutMs, persistent = true, namespaces = [],
+} = {}) {
   const verifyListener = process.platform === 'win32';
   port ??= await availableFixturePort();
+  if (port === 7233) throw Error('The Temporal fixture cannot use the live service port');
   const path = join(root, 'temporal-service.log');
   const executable = temporalFixtureCli(fileURLToPath(new URL('../../', import.meta.url)), process.cwd());
   const logfile = openSync(path, 'a');
@@ -154,7 +184,8 @@ export async function service(root, { port, readinessTimeoutMs = 35_000, persist
   let child;
   try {
     const storage = persistent ? ['--db-filename', join(root, 'temporal.sqlite')] : [];
-    child = spawn(executable, ['server', 'start-dev', '--ip', '127.0.0.1', '--port', String(port), '--headless', ...storage],
+    child = spawn(executable, ['server', 'start-dev', '--ip', '127.0.0.1', '--port', String(port), '--headless',
+      ...storage, ...namespaces.flatMap(namespace => ['--namespace', namespace])],
       { env: { ...process.env, GOMAXPROCS: process.env.GOMAXPROCS ?? '2' },
         windowsHide: true, stdio: ['ignore', logfile, logfile] });
   } finally { closeSync(logfile); }
@@ -167,19 +198,22 @@ export async function service(root, { port, readinessTimeoutMs = 35_000, persist
     await closed;
   };
   const address = `127.0.0.1:${port}`;
+  console.log(`Temporal dev server start: ${address}`);
   const connection = fixtureConnection(address, readinessTimeoutMs);
   const deadline = Date.now() + readinessTimeoutMs;
   const ready = async () => {
     await connection.ensureConnected();
     if (verifyListener) {
-      const { stdout } = await execute('netstat.exe', ['-ano', '-p', 'tcp'], { windowsHide: true, timeout: 5_000 });
+      const { stdout } = await execute('netstat.exe', ['-ano', '-p', 'tcp'],
+        { windowsHide: true, timeout: Math.max(1, deadline - Date.now()) });
       const owned = stdout.split(/\r?\n/).some(row => {
         const [protocol, local, remote, , pid] = row.trim().split(/\s+/);
         return protocol === 'TCP' && local === address && remote === '0.0.0.0:0' && Number(pid) === child.pid;
       });
       if (!owned) throw new Error(`Temporal listener at ${address} does not belong to fixture process ${child.pid}`);
     }
-    await waitForFixtureNamespace(connection, deadline);
+    if (namespaces.length) await verifyShardReadiness(connection, address, namespaces, deadline);
+    else await waitForFixtureNamespace(connection, deadline);
   };
   try {
     await Promise.race([
@@ -188,7 +222,7 @@ export async function service(root, { port, readinessTimeoutMs = 35_000, persist
         throw spawnError ?? new Error(`Temporal service exited with ${code ?? signal}`);
       }),
     ]);
-    return { address, port, child, connection, close: async () => {
+    return { address, namespace: 'default', port, child, connection, close: async () => {
       try { await connection.close(); }
       finally { await stop(); }
     } };
@@ -200,7 +234,39 @@ export async function service(root, { port, readinessTimeoutMs = 35_000, persist
   }
 }
 
-/** A private namespace (default on a file's own server). Cases use distinct queues unless they share a worker. */
+async function verifyShardReadiness(connection, address, namespaces, deadline) {
+  const { DefaultLogger, NativeConnection, Runtime, Worker } = await import('@temporalio/worker');
+  Runtime.install({ logger: new DefaultLogger('ERROR') });
+  const describe = namespace => fixtureProbe(connection, deadline, namespace)('describe namespace',
+    () => connection.workflowService.describeNamespace({ namespace }));
+  await Promise.all(['default', ...namespaces].map(describe));
+  const native = await NativeConnection.connect({ address });
+  try {
+    const taskQueue = 'fixture-readiness-' + randomUUID();
+    const worker = await Worker.create({ connection: native, taskQueue,
+      shutdownForceTime: 10_000, workflowsPath: fileURLToPath(new URL('./fixture-readiness-workflow.mjs', import.meta.url)) });
+    await worker.runUntil(async () => {
+      const { workflow } = new Client({ connection });
+      const probe = fixtureProbe(connection, deadline, 'default');
+      const handle = await probe('start readiness workflow', async () => {
+        try {
+          return await workflow.start('fixtureReadiness', {
+            taskQueue, workflowId: taskQueue, workflowExecutionTimeout: Math.max(1, deadline - Date.now()),
+            workflowIdReusePolicy: 'REJECT_DUPLICATE',
+          });
+        } catch (error) {
+          // A timed-out start may have already reached the server.
+          if (error instanceof WorkflowExecutionAlreadyStartedError) return workflow.getHandle(taskQueue);
+          throw error;
+        }
+      });
+      const result = await probe('read readiness workflow result', () => handle.result());
+      if (result !== 'ready') throw Error('Unexpected Temporal readiness workflow result');
+    });
+  } finally { await native.close(); }
+}
+
+/** Reuse the file's client and optional worker until the file ends or a case fails. */
 export function sharedTemporalService(activities) {
   let started, previous;
   async function close() {
@@ -226,7 +292,7 @@ export function sharedTemporalService(activities) {
       const { NativeConnection } = await import('@temporalio/worker');
       connection = await NativeConnection.connect({ address: server.address });
       const taskQueue = crypto.randomUUID();
-      const worker = await createFactoryWorker({ connection, taskQueue, shutdownForceTime: 10_000,
+      const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue, shutdownForceTime: 10_000,
         ...await factoryWorkflows(), activities });
       const running = worker.run();
       void running.catch(() => {});
@@ -271,7 +337,7 @@ export function postgresService(root,projectName){
           lastAddress=address;
         }:undefined,
       });
-      return {address,connection,close:()=>connection.close()};
+      return {address,namespace:'default',connection,close:()=>connection.close()};
     },
     temporalContainer,
     stopPostgres(){

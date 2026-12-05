@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {launchFixtureSync} from './fixture-process.ts';
 import {existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,watch,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -16,7 +16,8 @@ import {requireHookFixtureRoot} from './watch-fixtures.ts';
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const launcherSource=String.raw`
 import assert from 'node:assert/strict';
-import {spawn,spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
+import {launchFixtureSync} from ${JSON.stringify(new URL('./fixture-process.ts',import.meta.url).href)};
 import {randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,readFileSync,watch,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -39,11 +40,11 @@ const call=(command,args,env)=>{
   const started=performance.now();
   const aclTrace=join(state,'acl-'+randomUUID()+'.json');
   log({kind:'command-started',command});
-  const result=spawnSync(process.execPath,['--no-warnings','--import',preload,cli,...args],
-    {cwd:state,env:{...env,WATCH_FIXTURE_ACL_TRACE:aclTrace},windowsHide:true,encoding:'utf8'});
+  const result=launchFixtureSync(process.execPath,['--no-warnings','--import',preload,cli,...args],
+    {cwd:state,env:{...env,WATCH_FIXTURE_ACL_TRACE:aclTrace}});
   const acl=existsSync(aclTrace)?JSON.parse(readFileSync(aclTrace,'utf8')):null;
   log({kind:'command-exited',command,exitCode:result.status,signal:result.signal,stderr:redact(result.stderr),
-    error:redact(result.error?.message),elapsedMs:Math.round(performance.now()-started),acl});
+    error:redact(result.diagnostic),elapsedMs:Math.round(performance.now()-started),acl});
   return result;
 };
 const run=(...args)=>call(args[0]==='superagent'?args.slice(0,2).join(' '):args[0],[...args,'--as',name,'--state',state],childEnv);
@@ -186,12 +187,12 @@ function fixture(t:TestContext){
     rmSync(state,{recursive:true,force:true});
     rmSync(home,{recursive:true,force:true});
   });
-  const run=(args:string[],tail:string[]=[],env:NodeJS.ProcessEnv={})=>spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,'--state',state,...(tail.length?['--',...tail]:[])],
-    {cwd:state,encoding:'utf8',env:{...process.env,...profile,...env},windowsHide:true,timeout:15_000});
+  const run=(args:string[],tail:string[]=[],env:NodeJS.ProcessEnv={})=>launchFixtureSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,'--state',state,...(tail.length?['--',...tail]:[])],
+    {cwd:state,env:{...process.env,...profile,...env}});
   const install=(name:string,mode:string,limits:string[]=[])=>{
     const result=run(['superagent','install',name,'--tool','codex','--launcher',process.execPath,'--launcher-cwd',state,
       '--launcher-protocol','--json',...limits],[script,mode,state,cli,pathToFileURL(preload).href,skill]);
-    assert.equal(result.status,0,result.stderr);
+    assert.equal(result.status,0,result.diagnostic);
     return JSON.parse(result.stdout) as {tokenFile:string};
   };
   const logFile=join(state,'launches.jsonl');
@@ -253,9 +254,8 @@ function restrictWakeMarker(pid:number,access:'unreadable'|'wrong identity'){
       try { $view.Write(0, [long]0) } finally { $view.Dispose() }
     } finally { $map.Dispose() }
   `;
-  const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop'\n"+script],
-    {encoding:'utf8',windowsHide:true,timeout:10_000});
-  assert.equal(result.status,0,result.stderr||String(result.error??''));
+  const result=launchFixtureSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop'\n"+script]);
+  assert.equal(result.status,0,result.diagnostic);
 }
 
 for(const access of ['readable','unreadable','wrong identity'] as const)test(

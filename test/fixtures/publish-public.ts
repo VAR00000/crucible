@@ -1,5 +1,5 @@
 import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, dirname, join} from 'node:path';
 import {after, before, type TestContext} from 'node:test';
@@ -172,7 +172,7 @@ class FakeGh {
 });
 after(() => rmSync(fakeBin, {recursive: true, force: true}));
 
-export function fixture(t: TestContext, {published = true} = {}) {
+export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'publish-public-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const source = join(root, 'working');
@@ -180,6 +180,11 @@ export function fixture(t: TestContext, {published = true} = {}) {
   const bare = join(root, 'remote').replaceAll('\\', '/');
   const origin = '../remote';
   const log = join(root, 'gh.log');
+  const smokeFile = join(root, 'release-smoke.jsonl');
+  const smokeDelivery = (commit:string, crucibleFaults=0) => appendFileSync(smokeFile, JSON.stringify({
+    commit, at:new Date().toISOString(), agents:{developer:'fixture'}, durationMs:10,
+    status:crucibleFaults?'failed':'delivered', crucibleFaults,
+  })+'\n');
   const checks = (names:string[]) => writeFileSync(log+'.checks',JSON.stringify(names.map(name=>({name,bucket:'pass'}))));
   checks(['ci']);
   const ci = (branch: string, commit: string, status = 'completed', conclusion = 'success', watched = false) => {
@@ -201,7 +206,9 @@ export function fixture(t: TestContext, {published = true} = {}) {
   const commit = (message: string) => {
     git(source, 'add', '-A');
     git(source, 'commit', '-qm', message);
-    return git(source, 'rev-parse', 'HEAD');
+    const revision = git(source, 'rev-parse', 'HEAD');
+    if (smoke) smokeDelivery(revision);
+    return revision;
   };
   const setVersion = (value:string) => put('package.json',JSON.stringify({name:'crucible',version:value,repository:{url:origin}}));
   setVersion(version);
@@ -234,11 +241,12 @@ export function fixture(t: TestContext, {published = true} = {}) {
   ], {
     cwd, encoding:'utf8', timeout:20_000, env:{...process.env, GIT_ALLOW_PROTOCOL:'file',
       PATH:fakeBin+delimiter+process.env.PATH, FAKE_GH_LOG:log, FAKE_GH_REMOTE:bare, CRUCIBLE_PUBLIC_DENYLIST:denylist,
+      CRUCIBLE_STATE:root,
       FAKE_GH_AUTO_CI:String(options.includes('--merge')),
       TEMP:temporary, TMP:temporary, TMPDIR:temporary,
       GIT_AUTHOR_EMAIL:'ambient@example.org', GIT_COMMITTER_EMAIL:'ambient@example.org'},
   });
   const publish = (ref:string, ...options:string[]) => publishFrom(source, ref, ...options);
-  return {source, target, bare, log, put, setVersion, commit, publish, publishFrom, temporary, denylist, checks, ci, setClock,
+  return {source, target, bare, log, put, setVersion, commit, publish, publishFrom, temporary, denylist, checks, ci, setClock, smokeDelivery, smokeFile,
     prepareHotfix:()=>git(bare,'tag','v5.4.2','main')};
 }

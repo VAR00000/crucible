@@ -66,7 +66,21 @@ Each file reports its workflow type, event count and replay result. Any failure 
 
 ## Continuous integration
 
+Use `npm run test:changed -- --dry-run` to preview the affected test files or see which paths require the complete suite. The output records the merge base with `main` and the candidate `HEAD`, and flags local changes when present. Explicit paths use the current worktree with `HEAD` as both revisions. Keep the output with focused verification evidence.
+
+A dry run over the 30 most recent first-parent merges on `main` at `1d862a5c` compared each merge with its first parent and read files from that merge's tree. The complete suite was selected for 8 of 30 ranges (26.7%). The median was 301 files among narrowed selections and 324 across all ranges when fallbacks counted the full suite at that revision. Some sampled trees predate the Temporal test move. The dry run used the current selector and counted the historical test locations for full-suite fallbacks.
+
 GitHub Actions runs on public pull requests and pushes to `main`, `canary` and `next`. On Windows with Node 24, it runs the public scan, both type checks, 16 full-suite shards, setup and upgrade checks. The full suite includes every fast test and uses the checksum-verified Temporal CLI 1.10.0. Manual dispatch also runs the fast suite with one to five repetitions. The aggregate `ci` check requires check, suite, install and upgrade to succeed. Failed tests and upgrades upload their logs.
+
+### CI flakes
+
+Hosted CI runs each failed file once more, alone, after the shard's other files. If the retry passes, the job summary and `test-flakes-*` artifact record the file, failing tests, first error and both attempt durations. A second failure fails the shard. To opt in locally, add `--retry-failed` to `node test/run-tests.ts`.
+
+From the repository root, an authenticated maintainer runs `node scripts/refresh-ci-flakes.mjs` to read public CI artifacts with `gh`, print the ranked list, and update `test/ci-flakes.json` for review and commit. It counts each file and test once per workflow run, including across job reruns, in the seven days since run creation. Refresh the ledger before relying on its counts.
+
+The aggregate `ci` job fails when the committed ledger records a file in three or more distinct runs in the past seven days. The file is exempt for a change that touches it or its source. Use exact repository-relative source paths in the ledger's `sources` map when coverage does not follow the default `test/<stem>.test.*` to `src/<stem>.{ts,mjs}` convention. Fix the file while keeping it in the suite.
+
+### Shard timing
 
 The last six-shard run took about 18 minutes. The fast job took 1,111 seconds, the shards took 236 to 543 seconds, and upgrade took 700 seconds. The new targets are about five minutes overall, four minutes for the slowest shard and three minutes for upgrade. Confirm them from hosted job and run durations after the change.
 
@@ -103,7 +117,7 @@ Use this flow for stable and for canaries whose revision has not been staged.
 On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state.
 
 1. Right after activating an authorized candidate, preview the export with `npm run publish-public -- <revision> --public <clone> --stage --dry-run`. Review it for private information, then rerun without `--dry-run` to push to public `next` and print the public commit. Add `--first-publication` if the base has no `PUBLISHED` history. Staging records the source revision and staging date in `PUBLISHED`. Staging the same revision again returns the existing commit.
-2. When hosted CI is green for that public commit and the real test delivery has passed, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI for that commit, fast-forwards `canary`, and creates the prerelease using that same commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
+2. Run the release smoke from the clean source revision. When the smoke and hosted CI pass, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI, fast-forwards `canary`, and creates the prerelease using that same public commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
 
 The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the release is excluded from Latest. Run canary on development machines and retain observations required for promotion.
 
@@ -113,6 +127,16 @@ Older installs require a canary tag that ends at the UTC date. The publisher wil
 
 ### Stable promotion
 
-Promote the exact canary revision after at least a day running on the development machine without a new defect, a passing complete suite on that revision and green public canary checks. Include its version section with both headings in `CHANGELOG.md`. The publisher verifies the matching published canary tree and age. Promote to public `main` with tag `v<version>` and mark the GitHub release latest.
+Promote the exact canary revision after at least a day, a passing complete suite on that revision and green public CI. Run the release smoke again from the exact published canary checkout after it is tagged. The publisher requires a recorded delivery on that commit and zero recorded Crucible-fault stops there since publication. Include its version section with both headings in `CHANGELOG.md`. Promote to public `main` with tag `v<version>` and mark the GitHub release latest.
+
+### Release smoke and guard replay
+
+Run `node scripts/release-smoke.mjs` in the clean candidate checkout before publishing, with `CRUCIBLE_CONFIG` pointing to the signed-in, guarded smoke profile and `HERDR_TEMPORAL_ADDRESS` pointing to its isolated Temporal instance. Use the profile's approved low-effort models and executable bindings. The smoke submits one small local goal on a throwaway repository and checks the Runner's delivery receipt, exact target commit and native hook evidence. It budgets five minutes for the goal and retains diagnostics in Temp. The selected state records the commit, agent settings, duration and result in `release-smoke.jsonl`. Use the same `CRUCIBLE_STATE` for the source smoke, canary smoke and publisher if you select a custom state.
+
+Activation prints whether the selected commit has a recorded delivery. Staging on `next` can happen while smoke is pending. Canary publication and stable promotion require the record. An owner-authorized `--override-smoke "<one-line reason>"` is recorded in the ledger and included in release notes. The public CI and canary age checks still apply.
+
+Run `node scripts/extract-guard-commands.mjs <run-artifacts> <private-corpus.json>` to merge supported Git shell shapes from retained hook records. Store the corpus outside all Git checkouts. The extractor preserves supported tools, policy modes, quoting, flags and command chains and replaces operands with fixture literals. Set `CRUCIBLE_GUARD_CORPUS` to its path when running `node test/run-tests.ts test/mvp-hook-cli.test.ts`; public CI replays the generic seed corpus.
+
+Ship new read restrictions in observe mode for a full canary cycle. Review the dashboard and Doctor counts and replay the retained corpus before using `CRUCIBLE_READ_GUARD=enforce` in the worker environment.
 
 Use `--hotfix install|data-loss|security` for an authorized stable patch that fixes an installation or upgrade failure, possible data loss or a security defect. Keep the changelog and required checks for hotfixes.

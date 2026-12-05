@@ -64,9 +64,16 @@ jobs:
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - run: npm run test:fast
+        id: tests
         env:
           TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: test-flakes-fast-${{ matrix.attempt }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flakes.json
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -104,11 +111,18 @@ jobs:
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - name: Run full suite shard
+        id: tests
         env:
           TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
           SUITE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: node test/run-tests.ts --shard $env:SUITE_SHARD
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: test-flakes-suite-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flakes.json
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -198,3 +212,12 @@ jobs:
             Where-Object { $_.Value.result -ne 'success' } |
             ForEach-Object { "$($_.Name) ($($_.Value.result))" })
           if ($failedJobs.Count) { throw "Required CI jobs did not succeed. $($failedJobs -join ', ')" }
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+      - name: Enforce the weekly flake limit
+        run: node scripts/check-ci-flakes.mjs

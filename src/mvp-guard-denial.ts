@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import type {Invocation} from './herdr.ts';
 import type {Release} from './release.ts';
 
-type Denial={type:string;invocation:string;command?:string;at?:string;reason:string;observed?:boolean};
+type Denial={type:string;invocation:string;command?:string;at?:string;reason:string;rule?:string;observed?:boolean};
 
 export function guardDenials(invocationDirectory:string,id?:string,recent=false):Denial[]{
  const directory=join(invocationDirectory,'mvp-guard'),file=join(directory,'events.jsonl');
@@ -65,5 +65,6 @@ export function blockedByMvpGuard(invocation:Invocation,reported:unknown):string
   typeof reference.at!=='string'||!reference.at)return;
  const denial=guardDenials(invocation.directory,invocation.id,true).findLast(row=>row.observed!==true&&row.command===reference.command&&row.at===reference.at);
  if(!denial)return;
- return 'Crucible fault. The worker guard denied '+reference.command+'. '+denial.reason;
+ const rule=typeof denial.rule==='string'&&denial.rule?' (rule '+denial.rule+')':'';
+ return 'Crucible fault. The worker guard denied '+reference.command+rule+'. '+denial.reason;
 }

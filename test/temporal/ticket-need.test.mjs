@@ -1,6 +1,7 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {EventEmitter,once} from 'node:events';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -82,7 +83,8 @@ async function ticketScenario(t,scenario='normal'){
   const manifest=await captureGoalManifest(store,intake.id,intake.revision,join(state,'artifacts'),backend);
   const queue=randomUUID(),server=await startTemporal(),connection=await connectTemporalWorker(server.address);
   t.after(()=>connection.close());
-  const client=new Client({connection:server.connection}),authors=[],probes=[],reviewed=[],slots=[],checks=[];
+  const client=new Client({connection:server.connection, namespace: server.namespace}),authors=[],probes=[],reviewed=[],slots=[],checks=[];
+  const verificationStarted=new EventEmitter();
   let advanced=false,preflightVerdicts=0,preflightCheckFailures=0;
   const print=value=>`console.log(${JSON.stringify(JSON.stringify(value))})`;
   const perform=(spec,script)=>{
@@ -111,7 +113,7 @@ async function ticketScenario(t,scenario='normal'){
     }
     return executeFixtureCommand({...spec,args:['-e',script]});
   };
-  const worker=await createFactoryWorker({connection,taskQueue:queue,...await factoryWorkflows(),activities:{...activities,
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:queue,...await factoryWorkflows(),activities:{...activities,
     recordGoalTicketChecks:(...args)=>{
       const [,key]=args;
       if(scenario==='observation'&&key==='present')throw ApplicationFailure.nonRetryable('Fixture observation write timed out');
@@ -192,7 +194,11 @@ async function ticketScenario(t,scenario='normal'){
         if(interruptVerification){
           const context=Context.current();
           const heartbeat=setInterval(()=>context.heartbeat(),100);
-          try{await context.cancelled;}
+          try{
+            context.heartbeat();
+            verificationStarted.emit('ready');
+            await context.cancelled;
+          }
           finally{clearInterval(heartbeat);}
         }
       }
@@ -223,11 +229,10 @@ async function ticketScenario(t,scenario='normal'){
     readAggregateGoalReview:(_manifest,prepared,directory)=>({status:'passed',pass:true,findings:[],evidence:['Fixture aggregate'],
       directory,candidate:prepared.candidate,base:prepared.target,fingerprint:prepared.fingerprint}),
   }});
-  await worker.runUntil(async()=>{
+  await worker.runUntil(()=>server.connection.withAbortSignal(t.signal,async()=>{
     const handle=await client.workflow.start('goalWorkflow',{workflowId:queue,taskQueue:queue,args:[manifest]});
     if(interruptVerification){
-      const deadline=Date.now()+10_000;
-      while(!preflightVerdicts&&Date.now()<deadline)await delay(50);
+      if(!preflightVerdicts)await once(verificationStarted,'ready',{signal:t.signal});
       assert.equal(preflightVerdicts,1);
       if(scenario==='goal-cancelled'){
         await handle.cancel();
@@ -342,7 +347,7 @@ async function ticketScenario(t,scenario='normal'){
     assert.deepEqual(partial.needChecks.map(item=>item.outcome),['still-needed','partly-done']);
     assert.deepEqual(partial.needChecks.at(-1).remaining,[acceptance[2]]);
     assert.equal(partial.needChecks.at(-1).applied,true);
-  });
+  }));
 }
 
 for(const [scenario,description] of [

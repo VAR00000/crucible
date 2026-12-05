@@ -65,7 +65,7 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
       writeFileSync(join(repo,'target.txt'),'updated');await command('add','target.txt');await command('commit','-m','advance target');
       moved=true;
     };
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
       readGoalPlan:async()=>[{key:'change',effect:'change',dependencies:[]}],
       readGoalConcurrency:async()=>1,acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},prepareGoalOutcome:async()=>args,
       deliverCandidate:async(...request)=>{
@@ -84,7 +84,7 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
         }
         return observation;
       }}});
-    const client=new Client({connection:server.connection});
+    const client=new Client({connection:server.connection, namespace: server.namespace});
     const execute=(workflowId,args)=>client.workflow.execute('invocationProof',{workflowId,taskQueue:id,args});
     const result=await worker.runUntil(async()=>{
       if(mode==='final repair round'){

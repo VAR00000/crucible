@@ -539,6 +539,9 @@ test('activation records the package version, UTC IDs, commit subjects and the p
   const {activate} = await script();
   const {root,next,options,active,calls}=releaseFixture(t);
   const history=()=>JSON.parse(readFileSync(join(active,'releases.json'),'utf8'));
+  mkdirSync(active,{recursive:true});
+  writeFileSync(join(active,'release-smoke.jsonl'),JSON.stringify({commit:next,at:'2026-12-01T19:00:00Z',
+    status:'delivered',durationMs:500,agents:{developer:'fixture'},crucibleFaults:0})+'\n');
   for(const time of ['2026-12-01T19:40:00Z','2026-12-01T22:15:00Z','2026-12-01T23:59:00Z','2026-12-02T00:01:00Z']){
     await activate(root,next,{...options,force:true,now:()=>new Date(time),npm:(args:string[],cwd:string)=>{
       if(args[0]==='ci')mkdirSync(join(cwd,'node_modules'));
@@ -552,6 +555,7 @@ test('activation records the package version, UTC IDs, commit subjects and the p
     {id:'2026.12.02',version:'2.0.0',commit:next,activatedAt:'2026-12-02T00:01:00.000Z',previous:'2026.12.01.3',changes:[],databases:[]},
   ]);
   assert.ok(calls.includes(`Activated Crucible 2.0.0 (commit ${next.slice(0,7)}, activated 2026-12-01 22:15 UTC)`));
+  assert.ok(calls.includes(`Release smoke for ${next} · delivery recorded`));
   await assert.rejects(activate(root,next,{...options,force:true,now:()=>new Date('2026-12-02T00:02Z'),
     npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist')),smoke:()=>{},
     dashboard:async()=>{throw Error('test dashboard failure');}}),/previous release was preserved/);

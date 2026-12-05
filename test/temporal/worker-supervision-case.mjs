@@ -116,7 +116,8 @@ test(exhaust
 
     server=await service(root);
     environment.HERDR_TEMPORAL_ADDRESS=server.address;
-    const client=new Client({connection:server.connection});
+    environment.HERDR_TEMPORAL_NAMESPACE=server.namespace;
+    const client=new Client({connection:server.connection, namespace: server.namespace});
     goal=await startRoutedGoal(client.workflow,store,intake.id,intake.revision,factoryTaskQueue(route.state),join(root,'goal'));
     const originalRun=store.intake(intake.id).temporalAdmission.runId;
     const cli=(...args)=>execute(process.execPath,[join(runtime,'src','cli.ts'),...args,'--state',state],

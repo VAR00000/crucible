@@ -18,8 +18,16 @@ import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from '../src/codebase-mem
 const execute=promisify(execFile);
 const launcherWatchdog=60_000;
 
-test('Codex metadata launcher admits one exact guarded TUI continuation',async()=>{
+test('Codex metadata launcher admits one exact guarded TUI continuation',async t=>{
  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'hf-codex-remote-grant-')));
+ // Model hosted SDKs with an implicit workload package source without changing the installed SDK.
+ const libraryPacks=join(root,'library-packs'),previousLibraryPacks=process.env._WorkloadLibraryPacksFolder;
+ mkdirSync(libraryPacks);
+ process.env._WorkloadLibraryPacksFolder=libraryPacks;
+ t.after(()=>{
+  if(previousLibraryPacks===undefined)delete process.env._WorkloadLibraryPacksFolder;
+  else process.env._WorkloadLibraryPacksFolder=previousLibraryPacks;
+ });
  const catalog=join(root,'catalog.json'),script=join(root,'provider.mjs'),path=join(root,'remote.json');
  const workspace=join(root,'workspace'),home=join(root,'home'),session=randomUUID(),marker=join(root,'starts.log');
  mkdirSync(workspace);mkdirSync(home);
@@ -30,6 +38,10 @@ test('Codex metadata launcher admits one exact guarded TUI continuation',async()
   else appendFileSync(${JSON.stringify(marker)},${JSON.stringify('started\n')});`);
  const guarded=await writeGuardedCodexMetadataOnly(root,{catalog,sha256:createHash('sha256').update('{}').digest('hex')},
   {executable:process.execPath,args:[script]},{path,workspace,home});
+ const assets=JSON.parse(readFileSync(join(root,'native-launcher-source','obj','project.assets.json'),'utf8'));
+ assert.deepEqual(Object.keys(assets.project.restore.sources??{}),[],'The launcher restore must use zero package feeds');
+ assert.deepEqual(assets.project.restore.configFilePaths,[join(root,'native-launcher-source','NuGet.Config')]);
+ assert.ok(existsSync(join(root,'dotnet-home')));
  const args=['--remote','ws://127.0.0.1:23456','--remote-auth-token-env','HERDR_FACTORY_CODEX_WORKER_TOKEN','--model','gpt-6-luna',
   '-c','model_reasoning_effort="low"','-c','tui.status_line=["thread-id","model","reasoning"]','--no-alt-screen','resume',session];
  const env={...process.env,CODEX_HOME:home,HERDR_FACTORY_CODEX_WORKER_TOKEN:'controlled-test-capability'};

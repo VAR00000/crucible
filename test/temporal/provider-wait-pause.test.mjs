@@ -81,10 +81,10 @@ test('pausing a provider wait stops the invocation before reset and resumes thro
   let connection;
   try{
     connection=await NativeConnection.connect({address:server.address});
-    const worker=await createFactoryWorker({connection,taskQueue,workflowsPath:fileURLToPath(new URL('../../src/temporal/workflows.ts',import.meta.url)),
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,workflowsPath:fileURLToPath(new URL('../../src/temporal/workflows.ts',import.meta.url)),
       activities:{acquireDispatchSlot,executeInvocation,releaseDispatchSlot,
         prepareResume:async spec=>{assert.equal(spec.id,owner.id);assert.equal(stopped,true);return {};}}});
-    const client=new Client({connection:server.connection});
+    const client=new Client({connection:server.connection, namespace: server.namespace});
     await worker.runUntil(async()=>{
       const handle=await client.workflow.start('invocationProof',{workflowId:taskQueue,taskQueue,args:[owner]});
       try{

@@ -37,8 +37,8 @@ test('planning turn without a structured result is retried once',{skip: herdrCor
   const server=await fixtureService(t,root);if(!server)return;
   t.after(()=>server.close());
   const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
-  const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities});
-  const client=new Client({connection:server.connection});
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   const {result,directory}=await worker.runUntil(async()=>{
     const handle=await client.workflow.start('intakeTurnWorkflow',{workflowId:id,taskQueue:id,args:[invocation]});
     const result=await handle.result();
@@ -107,8 +107,8 @@ test('the same planning workflow corrects two refusals or reports every refusal 
   assert.deepEqual(store.fenceDrainedRepository(root,taskQueue),[]);
   assert.deepEqual(store.selectTemporalRoute(root,taskQueue),[]);
   const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
-  const worker=await createFactoryWorker({connection,taskQueue,...await factoryWorkflows(),activities});
-  const client=new Client({connection:server.connection}).workflow;
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...await factoryWorkflows(),activities});
+  const client=new Client({connection:server.connection, namespace: server.namespace}).workflow;
   await worker.runUntil(async()=>{
     for(const scenario of scenarios){
       const id=randomUUID(),turns=join(root,id+'.jsonl');

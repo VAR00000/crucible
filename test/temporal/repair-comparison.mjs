@@ -148,8 +148,8 @@ test('Runner and Temporal each repair and deliver the same failed required check
       try {
         const connection = await NativeConnection.connect({ address: server.address });
         try {
-          const client = new Client({ connection: server.connection }).workflow;
-          const worker = await createFactoryWorker({ connection, taskQueue: id, activities,
+          const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
+          const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: id, activities,
             ...await factoryWorkflows() });
           const result = await worker.runUntil(async () => {
             const handle = await client.start('invocationProof', { workflowId: id, taskQueue: id,
@@ -304,8 +304,8 @@ test('Runner and Temporal each dispatch once per human planning input and stay q
         try {
           const connection = await NativeConnection.connect({ address: server.address });
           try {
-            const binding = { address: server.address, namespace: 'default', taskQueue: randomUUID() };
-            const worker = await createFactoryWorker({ connection, taskQueue: binding.taskQueue, activities,
+            const binding = { address: server.address, namespace: server.namespace, taskQueue: randomUUID() };
+            const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: binding.taskQueue, activities,
               ...await factoryWorkflows() });
             await worker.runUntil(async () => {
               const controller = new AbortController();

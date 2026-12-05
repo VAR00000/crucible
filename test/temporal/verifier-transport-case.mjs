@@ -231,7 +231,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
         }, ...options);
       });
     }
-    const server = await startTemporal(), client = new Client({ connection: server.connection });
+    const server = await startTemporal(), client = new Client({ connection: server.connection, namespace: server.namespace });
     let connection;
     try {
       connection = await NativeConnection.connect({ address: server.address });
@@ -259,7 +259,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
         invocation: verifier, base, project, deliver: !undelivered, repair,
         ...(mergeConflict ? { concurrentDelivery: true } : {}),
       }, null, false, undefined, false, true];
-      const worker = await createFactoryWorker({ connection, taskQueue: id,
+      const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: id,
         maxHeartbeatThrottleInterval: '1 second',
         ...await factoryWorkflows([retryClock]),
         activities: { ...activities, acquireDispatchSlot: acquireFixtureDispatchSlot, ...(pauseGoal ? {

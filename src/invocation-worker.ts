@@ -368,7 +368,11 @@ const capture=nativeJournal?setInterval(()=>{
       throw Error('Native child identity is unavailable or changed before shutdown');
     record('native-stop-request',{id:invocation.id,pid:child.pid,identity:ownedChildIdentity});
     if(!child.kill())throw Error('Owned native child stop was not accepted');
-  }catch(error){failure=String(error);record('native-stop-error',{id:invocation.id,error:failure});}
+  }catch(error){
+    const stopError=String(error);
+    failure??=nativeJournal.error??stopError;
+    record('native-stop-error',{id:invocation.id,error:stopError});
+  }
 },500):undefined;
 child.once('error', (error: NodeJS.ErrnoException) => { failure = error.message; failureCode = error.code; });
 record('child', {

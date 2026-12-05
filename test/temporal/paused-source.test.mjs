@@ -14,7 +14,7 @@ import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import { GitDelivery } from '../../src/git.ts';
 import { HerdrAdapter } from '../../src/herdr.ts';
 import * as activities from '../../src/temporal/activities.mjs';
-import { service } from './service.mjs';
+import { privateTemporalService } from './service.mjs';
 
 Runtime.install({ logger: new DefaultLogger('WARN') });
 const workflowsPath = fileURLToPath(new URL('../../src/temporal/workflows.ts', import.meta.url));
@@ -108,7 +108,7 @@ test('a paused native source assignment reopens its stopped session after Tempor
 
   let server, connection, workflow, runId;
   const openWorker = async port => {
-    server = await service(root, { port });
+    server = await privateTemporalService(root, { port });
     connection = await NativeConnection.connect({ address: server.address });
     const client = new Client({ connection: server.connection });
     const worker = await createFactoryWorker({ connection, taskQueue: id, workflowsPath, activities });

@@ -8,7 +8,7 @@ import {basename,dirname,isAbsolute,join,relative} from 'node:path';
 import {promisify} from 'node:util';
 import {codexLog,roleLog} from './dashboard-activity.ts';
 import {roleResult} from './role-result.ts';
-import {guardDenials} from './mvp-guard-denial.ts';
+import {guardDenials,guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {readableText} from './outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
 import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
@@ -33,7 +33,7 @@ import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import {dependentOffers,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
-import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
+import {installationRelease,formatVersion,installedCommit,readPackageVersion,readReleaseHistory} from './release.ts';
 import {pendingWhatsNew} from './dashboard-release.ts';
 import {namesCandidate} from './source-verdict.ts';
 
@@ -457,6 +457,7 @@ export class DashboardData {
   readonly build:string;
   private readonly version=readPackageVersion();
   private fallbackVersionLabel?:string;
+  private guardSummary?:{release:string|undefined;expires:number;banners:string[]};
   readonly longPathWarning:string|undefined;
   /** A preview of a copied state reads, read-only, the live state its workflows name: the Temporal route its repositories record
    * and the invocation artifacts (receipts with every step's start and end) under that state's paths. */
@@ -672,7 +673,16 @@ export class DashboardData {
       let machineLeases:MachineLeaseSnapshot|undefined;
       const leasesEnabled=machineLeasesEnabled();
       if(leasesEnabled)try{machineLeases=new MachineLeases().list();}catch{/* Keep the rest of the snapshot available. */}
-      return dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+      const currentRelease=release?.id;
+      if(!this.guardSummary||this.guardSummary.release!==currentRelease||Date.now()>=this.guardSummary.expires){
+        let history:ReturnType<typeof readReleaseHistory>=[];
+        try { history=readReleaseHistory(this.state); } catch { /* The active release may still be available. */ }
+        const banners=guardDenialsByRelease([this.state],history.length?history:release?[release]:[])
+          .filter(row=>row.enforced||row.observed)
+          .map(row=>`Worker guard for ${row.version??row.release} · ${row.enforced} denied · ${row.observed} observed`);
+        this.guardSummary={release:currentRelease,expires:Date.now()+30_000,banners};
+      }
+      const view=dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:pendingWhatsNew(this.state,release),
         projects:await Promise.all(projects.map(async project=>{
@@ -686,6 +696,8 @@ export class DashboardData {
           return {id:project.id,name:names.get(project.id)!,canStart:!!file,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
             ...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
         }))});
+      view.banners.push(...this.guardSummary.banners);
+      return view;
     } finally {store.close();}
   }
 

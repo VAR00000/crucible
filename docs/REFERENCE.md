@@ -95,7 +95,7 @@ Run `crucible config` in the target repository to see the effective bindings and
 
 Both files accept `permissions`. Project fields override global fields individually. `--yolo` and `--no-yolo` override `yolo` for a launch. Recovery retains the policy for a pending turn.
 
-The read guard observes by default. It records would-be refusals for native file tools, shell commands and Codebase Memory in each invocation's guard events and lets the calls proceed. Ticket details show the observation count, and `crucible doctor` shows the mode and retained counts by release. Write restrictions and approval requirements still apply.
+The read guard observes by default. It records would-be refusals for native file tools, shell commands and Codebase Memory in each invocation's guard events and lets the calls proceed. Ticket details show observations. The dashboard and `crucible doctor` show retained observations and denials by release. A stopped delivery with verified guard evidence shows a Crucible fault with the denied command and rule. Write restrictions and approval requirements still apply.
 
 To try experimental enforcement, set `$env:CRUCIBLE_READ_GUARD = 'enforce'` in the environment that launches Crucible and its worker. Unset it or use `observe` to restore observation. Enforcement rejects reads of regular files with multiple hard links and gives the same denial for an outside path whether it exists or is missing. Git history reads require a captured branch and use the assigned checkout and object store. Commits must be reachable from the assigned branch or its reserved base, or from the project target during intake.
 
@@ -175,6 +175,8 @@ Each group has up to 30 minutes for preparation, review, checks and publication.
 | `architecture.rules` | Repository-relative path to project house rules. Defaults to `.factory/architecture.md`. The global `%LOCALAPPDATA%\crucible\architecture.md` is also read when present. |
 
 File intake can read GitHub issue URLs through `gh`. The plan can bind an outcome to an existing issue or create a ticket through the configured tracker. Tracker failures are reported with the binding. Local delivery can continue.
+
+When delegation retries a pending ticket filing, Crucible looks for its exact marker in the tracker before creating a ticket. Checking goal status retries pending settlements. For finished goals, it also retries failed tracker closes. A settlement retry looks for the original comment before posting.
 
 **Still needed?** is the first step of an existing tracker ticket's pipeline. The Orchestrator checks at planning and again before dispatch, ahead of the Developer slot. It reads Git objects at the pinned target commit from a temporary detached worktree with no files checked out. It also reads earlier delivery evidence and links from the ticket description.
 
@@ -430,6 +432,8 @@ Direct activation from an older release stops idle workers and restarts the defa
 
 The installation state records releases in `releases.json` after activation, with a UTC date identifier such as `2026.12.01` or `2026.12.01.2`, the full commit, activation time, previous identifier and recent changes. Published updates also record the installed version and channel.
 
+Activation reports the target commit's recorded smoke delivery. See the [release smoke and guard replay procedure](ENGINEERING.md#release-smoke-and-guard-replay).
+
 Channel switches use the same clean-checkout, idle-state and backup checks as other updates. Each activation records schema fingerprints for the Factory database and watcher queue in each known state. Update backs up both databases wherever they exist and records the release they came from. A downgrade checks the fingerprints recorded for the target release. Returning to stable uses the verified upgrade backup when fingerprints are missing or a schema changed. The backup must match any recorded fingerprints. Matching schemas keep the current databases. Restoring the backup requires confirmation and discards database work done since the upgrade.
 
 An interactive start can move the old state home when it is idle. The migration leaves a junction to preserve paths. `npm run migrate-state` performs the migration on demand. `npm run link-cli` replaces the old same-checkout link and verifies the current command and its deprecated alias. Keep the junction. See [cleanup](CLEANUP.md).
@@ -497,6 +501,8 @@ Fast ordinary checks can declare exact repository-relative paths under `crossBas
 ### Project-owned affected checks
 
 Git-aware commands receive `HERDR_CHECK_BASE` and `HERDR_CHECK_CANDIDATE`. A declarative `affected` check selects `components` by their `paths` and runs each selected `executable` with its `args`. Directory paths end in `/`. File paths are exact. A rename selects both paths, a deletion its old path, and `sharedPaths` select every component. Unmapped changes run the optional `default` commands in addition to matched components. Without `default`, every component runs. Keep always-required checks as separate entries.
+
+The retained check output records the base and candidate commits, planned commands, and any unmapped paths that triggered a fallback. It states whether the configured default or every component was selected.
 
 #### Python example
 

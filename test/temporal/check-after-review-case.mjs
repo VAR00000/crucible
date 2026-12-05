@@ -64,7 +64,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     const third=await outcome('third',"fs.writeFileSync('third.txt','third');git('add','third.txt');git('commit','-m','third outcome');");
     const server=await startTemporal();
     const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
       readGoalPlan:async()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']},{key:'third',effect:'change',dependencies:[]}],
       readGoalConcurrency:async()=>undefined,acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},
       prepareGoalOutcome:async(_manifest,item)=>({first,second,third})[item.key],
@@ -77,7 +77,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       },
       readAggregateGoalReview:(_manifest,prepared,directory)=>({status:'passed',pass:true,candidate:prepared.candidate,
         fingerprint:prepared.fingerprint,directory,repairable:false,findings:[],evidence:['The delivered outcomes were reviewed.']})}});
-    const client=new Client({connection:server.connection});
+    const client=new Client({connection:server.connection, namespace: server.namespace});
     const executed=()=>existsSync(runs)?readFileSync(runs,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
     const result=await worker.runUntil(async()=>{
       if(!goal)return client.workflow.execute('invocationProof',{workflowId:id,taskQueue:id,args:first});

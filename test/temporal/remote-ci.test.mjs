@@ -44,7 +44,7 @@ const startTemporal=sharedTemporalService({...activities,
 
 for (const mode of ['local failure','red repair','service recovery','service deadline','pipeline deadline','queued deadline','green acceptance','cancel']) {
   test(`remote CI ${mode}`,{timeout:80_000},async()=>{
-    const server=await startTemporal(),client=new Client({connection:server.connection});
+    const server=await startTemporal(),client=new Client({connection:server.connection, namespace: server.namespace});
     await server.run(async()=>{
       const id=randomUUID(),root=mkdtempSync(join(tmpdir(),'hf-ci-workflow-')),repo=join(root,'repo'),bare=join(root,'remote.git');
       const order=join(root,'order.txt'),pushes=[];

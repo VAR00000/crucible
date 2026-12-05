@@ -32,9 +32,9 @@ test('a required contribution that failed before committing anything, and its de
   const review=setup+`const input=JSON.parse(fs.readFileSync(0,'utf8').split('Verification candidate:\\n').at(-1));
     console.log(JSON.stringify({candidate:input.candidate,pass:true,findings:[],evidence:['read']}));`;
   const verifier={id:randomUUID(),directory:join(root,'verifier'),cwd:workspace.path,instructions,executable:process.execPath,args:['-e',review]};
-  const server=await service(root),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection});
+  const server=await service(root),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection, namespace: server.namespace});
   try{
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
       prepareAssignments:async(...args)=>(await activities.prepareAssignments(...args)).map(child=>({...child,
         invocation:{...child.invocation,nativeCopilot:false,executable:process.execPath,args:['-e',child.key==='a'
           ?"console.error('a cannot start: missing tool');process.exit(1);"

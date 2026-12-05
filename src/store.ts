@@ -785,6 +785,12 @@ export class FactoryStore {
       .run(binding.intake, binding.outcome, JSON.stringify(binding)).changes) === 1;
   }
 
+  reclaimTicket(binding:import('./tickets.ts').TicketBinding,owner:NonNullable<import('./tickets.ts').TicketBinding['owner']>):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.owner',json(?))
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.pending')=1 AND json_extract(document,'$.owner') IS json(?)`)
+      .run(JSON.stringify(owner),binding.intake,binding.outcome,binding.owner?JSON.stringify(binding.owner):null).changes===1;
+  }
+
   /** Claim an owner-hold notice before calling the external tracker. */
   claimTicketNotice(intake:string,outcome:string,notice:string):boolean{
     return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.answerableNotice',?)

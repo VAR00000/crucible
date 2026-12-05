@@ -199,14 +199,14 @@ test('a copied routed planner session survives Temporal Worker replacement and p
   server = await service(root);
   connection = await NativeConnection.connect({ address: server.address });
   let replacing = false, grantSignal;
-  const options = { connection, taskQueue: id, activities: { ...activities,
+  const options = { connection, namespace: server.namespace, taskQueue: id, activities: { ...activities,
     async executeInvocation(input) {
       if (replacing) grantSignal = Context.current().cancellationSignal;
       return activities.executeInvocation(input);
     },
   },
     ...await factoryWorkflows() };
-  const client = new Client({ connection: server.connection });
+  const client = new Client({ connection: server.connection, namespace: server.namespace });
   let worker = await createFactoryWorker(options);
   let running = worker.run();
   void running.catch(() => {});

@@ -16,7 +16,7 @@ test('activation sees retained running workflows without a worker and ignores un
   let server;
   try {
     server = await service(root, { persistent: false });
-    const client = new Client({ connection: server.connection }).workflow;
+    const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
     const taskQueue = randomUUID();
     const ownId = 'factory-intake-' + randomUUID();
     const foreignId = 'factory-intake-' + randomUUID();
@@ -30,7 +30,7 @@ test('activation sees retained running workflows without a worker and ignores un
     const database = new DatabaseSync(file);
     try {
       // The start was issued, but the worker died before acknowledging the run ID.
-      const temporalAdmission = { workflowId: ownId, address: server.address, namespace: 'default', taskQueue, startIssued: true,
+      const temporalAdmission = { workflowId: ownId, address: server.address, namespace: server.namespace, taskQueue, startIssued: true,
         workflowType: 'goalWorkflow' };
       database.prepare('INSERT INTO intakes VALUES (?, ?)').run('goal', JSON.stringify({ id: 'goal', temporalAdmission }));
       database.prepare('INSERT INTO intakes VALUES (?, ?)').run('uncertain', JSON.stringify({id:'uncertain',

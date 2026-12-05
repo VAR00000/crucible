@@ -41,9 +41,9 @@ for(const ownerRoute of [false,true])test(`blocked receipts preserve the real fi
     store.claimTicket({intake:intake.id,outcome:'first',title:'First ticket',
       ticket:{tracker:'github',id:'13',url:'https://github.com/acme/widgets/issues/13'}});
   }
-  const id=randomUUID(),server=await service(root),native=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection});
+  const id=randomUUID(),server=await service(root),native=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection, namespace: server.namespace});
   try{
-    const worker=await createFactoryWorker({connection:native,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+    const worker=await createFactoryWorker({connection:native, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
       readGoalPlan:async()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']},{key:'third',effect:'change',dependencies:[]}],
       readGoalConcurrency:async()=>3,
       acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},

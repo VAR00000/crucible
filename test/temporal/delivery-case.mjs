@@ -54,7 +54,7 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
   writeFileSync(join(repo,'user-notes.txt'),'Preserve unfinished user notes');
   if(kind==='dirty-target')writeFileSync(join(repo,'README.md'),'Preserve unfinished tracked edits');
   const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address});
-  const client=new Client({connection:server.connection}),id=randomUUID();
+  const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID();
   const author={id,directory:join(root,'author'),cwd:workspace.path,executable:process.execPath,timeoutMs:15000,
     args:['-e',String.raw`const fs=require('node:fs'),cp=require('node:child_process');fs.writeFileSync('README.md','Complete usage example');
       ${projectChecks?`fs.writeFileSync('increment.cjs',${JSON.stringify(kind==='project-checks-git-failure'?'module.exports=value=>value+1;\n<<<<<<< ours\n=======\n>>>>>>> theirs\n':'module.exports=value=>value+1;\n')});`:''}
@@ -119,7 +119,7 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
   const intermediary={...child,id:randomUUID(),directory:join(root,'intermediary'),args:['-e',"console.log('Parent contribution returned')"]};
   const children=kind==='failed-child'?[{invocation:child}]:kind==='failed-grandchild'?[{invocation:intermediary,children:[{invocation:child}]}]:[];
   try{
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),
       activities:{...activities,
       // The target environment changes after the candidate's own check passed, so only the fresh integration run fails.
       executeInvocation:async invocation=>{

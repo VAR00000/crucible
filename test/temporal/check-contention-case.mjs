@@ -67,8 +67,8 @@ test(`contention handles ${mode}`,{skip:herdrCoreSkip,timeout:180_000},async t=>
   }
   const server=await startTemporal();
   const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
-  const worker=await createFactoryWorker({connection,taskQueue:queue,...await factoryWorkflows(),activities});
-  const client=new Client({connection:server.connection});
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:queue,...await factoryWorkflows(),activities});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   const start=(key,args)=>client.workflow.start('invocationProof',{workflowId:queue+'-'+key,taskQueue:queue,args});
   const until=async predicate=>{
     for(let i=0;i<320;i++){if(await predicate())return;await delay(200);}

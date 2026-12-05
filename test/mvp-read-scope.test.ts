@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFileSync,spawnSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
 import {linkSync,mkdirSync,mkdtempSync,readFileSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename,join,relative} from 'node:path';
@@ -10,6 +10,7 @@ import {captureInstructions} from '../src/engineering-skills.ts';
 import type {Invocation} from '../src/herdr.ts';
 import {evaluateMvpHook,type HookProvider,type MvpHookPolicy} from '../src/mvp-hook.ts';
 import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
+import {runMvpHookFixture} from './mvp-hook-process-fixture.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -308,10 +309,9 @@ for(const provider of providers){
    const input=JSON.stringify(native(provider,readers[provider][0]!,path));
    const copilot=JSON.parse(readFileSync(join(guard.plugin,'hooks','hooks.json'),'utf8')).hooks.preToolUse[0];
    const command=provider==='codex'?guard.command:guard.claudeHooks.hooks.PreToolUse[0]!.hooks[0]!.command;
-   const child=provider==='copilot'?spawnSync(copilot.exec,copilot.args,{input,encoding:'utf8',windowsHide:true,timeout:15000})
-    :spawnSync('cmd.exe',['/d','/s','/c',provider==='claude'?'"'+command+'"':command],
-     {input,encoding:'utf8',windowsHide:true,windowsVerbatimArguments:true,timeout:15000});
-   assert.ifError(child.error);assert.equal(child.status,0,child.stderr);return child.stdout.trim();
+   const child=provider==='copilot'?runMvpHookFixture(copilot.exec,copilot.args,{input})
+    :runMvpHookFixture('cmd.exe',['/d','/s','/c',provider==='claude'?'"'+command+'"':command],{input,windowsVerbatimArguments:true});
+   return child.stdout.trim();
   };
   for(const file of [source,transcript,join(snapshot.directory,'roles','verifier.md'),join(snapshot.directory,'skills','code-review','SKILL.md'),
    fileURLToPath(new URL('../src/mvp-hook-cli.ts',import.meta.url)),process.execPath])

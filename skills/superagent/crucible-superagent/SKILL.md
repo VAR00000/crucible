@@ -22,7 +22,9 @@ When a command names a missing permission, report the refusal and the grant it n
 
 The dashboard escalates unhandled events automatically. If it is down, give the owner the event ID for manual escalation. [Owner notifications](references/watchers.md#notify-the-owners-phone)
 
-For a reported guard refusal, check `crucible doctor` for the mode and retained denial counts. The read guard observes by default. Treat the ticket's would-have-blocked count as information. To try experimental enforcement, the owner can set `CRUCIBLE_READ_GUARD=enforce` in the Crucible worker launch environment.
+For a reported guard refusal, check the dashboard or `crucible doctor` for counts by release. Treat an observation as information and a verified guard stop as a Crucible fault. Report the denied command and rule to the owner.
+
+When helping the owner release Crucible, verify a recorded real smoke delivery for the selected revision. For stable promotion, verify a delivery on the published canary and zero recorded Crucible-fault stops there. Use the maintainer checkout's `docs/ENGINEERING.md` procedure under **Release smoke and guard replay**. Leave publication and overrides to the owner.
 
 ## Set up with the owner
 
@@ -41,6 +43,8 @@ The main agent keeps the owner conversation, every decision and approval, every 
 - Read **Still needed?** first on an existing tracker ticket. The Orchestrator checks at planning and before dispatch. Still needed and inconclusive proceed with the original scope. Already satisfied requires independent evidence for every item and passing checks on the current target commit. Partly done goes through ruling review before narrowing the Developer's scope. For supersession, give the owner the replacement link and the question about closing their ticket. Leave the answer to the owner. [Ruling review](references/triage.md)
 - Handle repeated findings, bounded rulings and narrowing a ticket. [Hold triage](references/triage.md)
 - Find artifacts, verify delivery, give the owner a lifecycle command, or coordinate leases for owner-authorized heavy work. [Commands and evidence](references/commands.md)
+- After an interrupted settlement or failed tracker close, check goal status to retry it. Crucible reuses a settlement comment it already posted.
 - For remote CI, use the retained run URL, conclusion and failed job evidence. Let **Waiting for CI** poll. If the run is still queued at the deadline, use **Re-check** when a runner is available. The Runner uses a green run as delivery evidence. Use `crucible doctor --offline` to give the owner the saved remote, repository and name of each pending branch. Leave manual branch removal and remote merges to the repository owner.
+- For an affected-check fallback, use the retained check output to report the revision pair, unmapped paths and fallback reason.
 - For a joint integration, read the current members, conflicted files and deadline in the pipeline. Recheck membership after a pause, cancellation, withdrawal or resume. If settlement is pending after an interruption or delayed reply, wait for the pipeline to show delivery or fallback. Verify delivery with the ticket’s own verdict and the shared commit. On fallback, report the reason and follow the ticket’s current step.
 - Prepare a redacted report about Crucible itself. [Crucible defects](references/crucible-bugs.md)

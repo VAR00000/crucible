@@ -299,15 +299,25 @@ test('an affected check never blocks an unmapped change: it runs its default com
   const docs=await commit();
   const api={paths:['api/'],executable:'node',args:['api.test.js']},web={paths:['web/'],executable:'node',args:['web.test.js']};
   const commands=(configuration:object,from:string,to:string)=>
-    planAffectedCheck(repo,JSON.stringify(configuration),from,to).map(({executable,args})=>[executable,...args]);
+    planAffectedCheck(repo,JSON.stringify(configuration),from,to).commands.map(({executable,args})=>[executable,...args]);
   assert.deepEqual(commands({components:[api,web]},base,docs),[['node','api.test.js'],['node','web.test.js']],
     'Without a default, an unmapped path runs every component');
   const fallback={components:[api,web],default:[{executable:'node',args:['--test']}]};
   assert.deepEqual(parseAffectedCheck(fallback).default,[{executable:'node',args:['--test']}]);
   assert.deepEqual(commands(fallback,base,docs),[['node','--test']],'A docs-only change runs the configured default');
+  const version={executable:process.execPath,args:['--version']};
+  const config={components:[{paths:['api/'],...version}]};
+  const log=(configuration:object,candidate:string,from=base)=>execute(process.execPath,
+    [resolve('src/affected-check-cli.ts'),JSON.stringify(configuration)],
+    {cwd:repo,env:{...process.env,HERDR_CHECK_BASE:from,HERDR_CHECK_CANDIDATE:candidate}}).then(result=>result.stdout);
+  const all=await log(config,docs);
+  assert.ok(all.includes(`${base}..${docs}`),all);
+  assert.match(all,/Unmapped paths.*"README\.md".*running every component because no default is configured/);
+  assert.match(await log({...config,default:[version]},docs),/Unmapped paths.*"README\.md".*running the configured default/);
   writeFileSync(join(repo,'api/a.js'),'2');
   const mixed=await commit();
   assert.deepEqual(commands(fallback,docs,mixed),[['node','api.test.js']],'Mapped changes keep their narrow selection');
+  assert.doesNotMatch(await log(config,mixed,docs),/Unmapped paths/);
   writeFileSync(join(repo,'web/w.js'),'2');writeFileSync(join(repo,'NOTES.md'),'n');
   const both=await commit();
   assert.deepEqual(commands(fallback,mixed,both),[['node','web.test.js'],['node','--test']]);

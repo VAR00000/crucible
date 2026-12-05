@@ -1,20 +1,53 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempDisposableSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { waitForFixtureNamespace } from './service.mjs';
+import { asyncLocalStorage } from '@temporalio/activity';
+import { executeFixtureCommand, waitForFixtureNamespace } from './service.mjs';
 
 const notFound = Object.assign(new Error("Namespace not found: 'default'"),
   { code: 5, details: "Namespace not found: 'default'", metadata: {} });
 
+test('a fixture command can exit without reading its input', async t => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), 'hf-fixture-input-'));
+  const directory = join(scratch.path, 'invocation');
+  const result = await asyncLocalStorage.run({ heartbeat() {}, cancellationSignal: t.signal }, () => executeFixtureCommand({
+    id: 'command', cwd: scratch.path, directory, executable: process.execPath,
+    args: ['-e', 'console.log("receipt")'], stdin: 'input'.repeat(1_000_000),
+  }));
+  assert.equal(result.exitCode, 0);
+  assert.equal(readFileSync(join(directory, 'stdout.log'), 'utf8').trim(), 'receipt');
+});
+
+test('fixture readiness bounds each RPC and retries transient startup failures', async () => {
+  const deadline = Date.now() + 30_000;
+  const transient = [4, 14].map(code => Object.assign(new Error('Listener is still starting'),
+    { code, details: 'Listener is still starting', metadata: {} }));
+  let described = 0;
+  const connection = {
+    withDeadline(observed, read) {
+      assert.ok(observed < deadline, 'One RPC must not consume the whole startup budget');
+      return read();
+    },
+    workflowService: {
+      async describeNamespace() { if (described < transient.length) throw transient[described++]; },
+      async listWorkflowExecutions() {},
+      async startWorkflowExecution() { return { runId: 'probe-run' }; },
+      async terminateWorkflowExecution() {},
+    },
+  };
+  await waitForFixtureNamespace(connection, deadline);
+  assert.equal(described, transient.length);
+});
+
 test('fixture readiness waits until the namespace accepts a workflow start', async () => {
   const calls = [], deadline = Date.now() + 5_000;
-  let probeId;
+  let probeStart;
   const connection = {
     withDeadline(observed, read) { assert.equal(observed, deadline); return read(); },
     workflowService: {
@@ -33,31 +66,35 @@ test('fixture readiness waits until the namespace accepts a workflow start', asy
         assert.ok(requestId);
         assert.equal(taskQueue.name, workflowId);
         calls.push('start');
-        if (!probeId) { probeId = workflowId; throw notFound; }
-        assert.equal(workflowId, probeId);
+        if (!probeStart) { probeStart = { workflowId, requestId }; throw notFound; }
+        assert.deepEqual({ workflowId, requestId }, probeStart);
         return { runId: 'probe-run' };
       },
       async terminateWorkflowExecution({ namespace, workflowExecution }) {
         assert.equal(namespace, 'default');
-        assert.deepEqual(workflowExecution, { workflowId: probeId, runId: 'probe-run' });
+        assert.deepEqual(workflowExecution, { workflowId: probeStart.workflowId, runId: 'probe-run' });
         calls.push('terminate');
       },
     },
   };
   await waitForFixtureNamespace(connection, deadline);
-  assert.deepEqual(calls, ['describe', 'describe', 'list', 'describe', 'list', 'start',
-    'describe', 'list', 'start', 'terminate']);
+  assert.deepEqual(calls, ['describe', 'describe', 'list', 'list', 'start', 'start', 'terminate']);
 });
 
-test('fixture readiness reports the namespace when its deadline expires', async () => {
+test('fixture readiness reports the last failure when its deadline expires', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const deadline = now + 1_000;
+  let probes = 0;
   const connection = {
     withDeadline(_deadline, read) { return read(); },
-    workflowService: { async describeNamespace() { throw notFound; } },
+    workflowService: { async describeNamespace() { probes++; now = deadline; throw notFound; } },
   };
-  await assert.rejects(waitForFixtureNamespace(connection, Date.now()), {
-    message: /Temporal fixture namespace 'default' did not become ready/,
+  await assert.rejects(waitForFixtureNamespace(connection, deadline), {
+    message: /Temporal fixture namespace 'default' did not become ready \(describe namespace\)/,
     cause: notFound,
   });
+  assert.equal(probes, 1);
 });
 
 test('a failed case joins its worker and replaces its service before the next case', async () => {
@@ -93,6 +130,9 @@ test('a failed case joins its worker and replaces its service before the next ca
     timeout: 90_000, windowsHide: true,
     env: { ...process.env, TEMP: scratch.path, TMP: scratch.path, TMPDIR: scratch.path },
   }), error => {
+    for (const [line] of error.stdout?.matchAll(/^# Temporal dev server start: [^\r\n]+/gm) ?? []) {
+      console.log(line.slice(2));
+    }
     assert.equal(error.code, 1, error.stderr);
     assert.match(error.stdout, /^not ok 1 - fixture case fails\r?$/m, error.stderr);
     assert.match(error.stdout, /intentional case failure/);

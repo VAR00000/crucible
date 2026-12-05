@@ -16,7 +16,7 @@ import {startRoutedIntakeTurn} from '../../src/temporal/assignment-client.ts';
 import {processConsoleTurn} from '../../src/temporal/console-turn.mjs';
 import {reconcileIntakeTurn} from '../../src/temporal/intake-turn-client.ts';
 
-import {postgresService,service} from './service.mjs';
+import {postgresService,privateTemporalService} from './service.mjs';
 import {until,worker,stop} from './recovery-worker.mjs';
 
 test('persisted Temporal history survives service restart without replaying the native effect',{skip:herdrCoreSkip},t=>nativeServiceRecovery(t,false));
@@ -34,7 +34,7 @@ async function nativeServiceRecovery(t,usePostgres,planning=false){
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-service-restart-')),id=randomUUID(),adapter=new HerdrAdapter();
   const postgres=usePostgres?postgresService(root,`herdr-temporal-test-${id}`):undefined;
   let port,server,child,handle,workflow,store,intake;
-  const start=()=>postgres?.start()??service(root,{port});
+  const start=()=>postgres?.start()??privateTemporalService(root,{port});
   const release=join(root,'release'),launches=join(root,'launches');
   const repo=join(root,'repo'),storePath=join(root,'factory.sqlite');
   const reply={message:'The disposable README is ready for review.',notes:'Keep the source unchanged.',ready:true,

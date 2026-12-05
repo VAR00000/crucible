@@ -18,7 +18,7 @@ import {HerdrAdapter} from '../../src/herdr.ts';
 import {temporalPublicationProcess} from '../../src/repository-ownership.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {deliverCandidate,preparePolicy,readVerification} from '../../src/temporal/activities.mjs';
-import {factoryWorkflowBundleFile,factoryWorkflows,postgresService,service,sharedTemporalService} from './service.mjs';
+import {factoryWorkflowBundleFile,factoryWorkflows,postgresService,privateTemporalService,sharedTemporalService} from './service.mjs';
 import {ownWorker,stop} from './recovery-worker.mjs';
 
 const startTemporal=sharedTemporalService();
@@ -135,16 +135,16 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
       ({'slow-cleanup':'slow-cleanup','amend-second-pause':'pause-after-reconciliation'}[mode]);
     try{
       return ownWorker(t,spawn(process.execPath,[fileURLToPath(new URL('./worker.mjs',import.meta.url)),server.address,id,
-        workflowSource,configured??'',...(bundle?[bundle,'fixture-commands']:[])],{windowsHide:true,stdio:['ignore',log,log,'ipc']}));
+        workflowSource,configured??'',bundle??'',bundle?'fixture-commands':'',server.namespace],{windowsHide:true,stdio:['ignore',log,log,'ipc']}));
     }finally{closeSync(log);}
   };
   const publicationLocation=temporalPublicationProcess(owner);
   let first,second,third,workflow,server;
   const resultWithin=()=>server.connection.withDeadline(Date.now()+60_000,()=>workflow.result());
   try{
-    server=await (postgres?.start()??(serviceReplacement?service(root):startTemporal()));
+    server=await (postgres?.start()??(serviceReplacement?privateTemporalService(root):startTemporal()));
     first=worker('first',false,upgrade?priorWorkflows:workflowsPath);
-    const client=new Client({connection:server.connection}).workflow;
+    const client=new Client({connection:server.connection, namespace: server.namespace}).workflow;
     const args=[owner,[],{invocation:verifier,base,project,deliver:true}];
     workflow=await client.start('invocationProof',{workflowId:id,taskQueue:id,args});
     await until(()=>existsSync(ready)&&existsSync(hookPid));const candidate=await git.candidate(workspace.path);
@@ -309,10 +309,10 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
       else await postgres.removeContainers();
       assert.equal(processIdentity(pid),identity,'Stopping Temporal must preserve the in-flight publication hook');
       assert.equal(await git.target(project),candidate);
-      server=await (postgres?.start()??service(root,{port:predecessor.port}));
+      server=await (postgres?.start()??privateTemporalService(root,{port:predecessor.port}));
       if(postgres)assert.notEqual(postgres.temporalContainer(),container);
       else assert.equal(server.address,predecessor.address);
-      workflow=new Client({connection:server.connection}).workflow.getHandle(id,runId,{followRuns:false});
+      workflow=new Client({connection:server.connection, namespace: server.namespace}).workflow.getHandle(id,runId,{followRuns:false});
       const unfinished=await workflow.describe();
       assert.equal(unfinished.runId,runId);
       assert.equal(unfinished.status.name,'RUNNING');

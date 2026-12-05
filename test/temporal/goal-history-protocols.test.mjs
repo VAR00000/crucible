@@ -17,7 +17,7 @@ for(const protocol of [101,102,103])test(`protocol ${protocol} histories replay 
   t.after(()=>server.close());
   const connection=await NativeConnection.connect({address:server.address});
   t.after(()=>connection.close());
-  const taskQueue=randomUUID(),workflows=await factoryWorkflows(),client=new Client({connection:server.connection});
+  const taskQueue=randomUUID(),workflows=await factoryWorkflows(),client=new Client({connection:server.connection, namespace: server.namespace});
   const authorGate=Promise.withResolvers(),aggregateGate=Promise.withResolvers();
   const entered=Promise.withResolvers(),reviewing=Promise.withResolvers();
   const base='a'.repeat(40),project={id:'fixture',repo:'repo',target:'main',checks:[]};
@@ -25,7 +25,7 @@ for(const protocol of [101,102,103])test(`protocol ${protocol} histories replay 
   const external={kind:'external',reason:'The owner report is missing.',resumeCondition:'The owner uploads the report.',evidence:['Report absent']};
   let reviewCount=0;
   const nextPatch={101:'final-review-evidence',102:'bounded-final-review',103:'require-final-review-verdict'}[protocol];
-  const worker=await createFactoryWorker({connection,taskQueue,...workflows,
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...workflows,
     patchActivationCallback:({patchId})=>patchId!==nextPatch,
     activities:{
       readGoalPlan:()=>['first','second'].map(key=>({key,effect:'change',dependencies:[]})),

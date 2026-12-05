@@ -21,6 +21,7 @@ import { activationMarker, lockInstallationStartup } from '../src/worker-ownersh
 import { checkReleaseLocations, formatVersion, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
   readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/release.ts';
 import { compareReleaseVersions, releaseVersion } from '../src/release-version.ts';
+import { hasSmokeDelivery } from '../src/release-smoke.ts';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const releaseBranch = 'main';
@@ -439,6 +440,10 @@ export async function activate(root, target, {
     // Update refreshes copies itself so it also works with older activators.
     if (!selection) refreshInstalledSuperagentSkills(root, skillEnvironment, print);
     print('Activated ' + installed);
+    let delivery;
+    try { delivery=hasSmokeDelivery(next,defaultState)?'delivery recorded':'no delivery recorded'; }
+    catch { delivery='record unreadable'; }
+    print('Release smoke for '+next+' · '+delivery);
     print('Dashboard ' + address);
   } finally {
     try {

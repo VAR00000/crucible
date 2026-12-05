@@ -103,7 +103,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
   if(launcherCheck)mkdirSync(dirname(launcher),{recursive:true});
   const server=await startTemporal();
   const connection=await NativeConnection.connect({address:server.address});
-  const client=new Client({connection:server.connection}),id=randomUUID();
+  const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID();
   const amendment='Complete the revised usage example.';
   const child={id:randomUUID(),directory:join(root,'child'),cwd:root,executable:process.execPath,timeoutMs:15000,
     args:['-e',String.raw`require('node:fs').appendFileSync(${JSON.stringify(join(root,'contributions'))},'contribution\n');console.log('Research contribution: include a complete usage example.');`]};
@@ -248,7 +248,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
   try{
     const unchangedPoll=Promise.withResolvers();
     let unchangedProbes=0;
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),
       activities:{...activities,async changedFailedCheckInputs(...args){
         const changed=await activities.changedFailedCheckInputs(...args);
         if(delayedRecovery&&!changed&&++unchangedProbes===2)unchangedPoll.resolve();

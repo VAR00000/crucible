@@ -13,7 +13,7 @@ import {checkEnvironment} from '../../src/check-environment.ts';
 import {executeFixtureCommand} from './service.mjs';
 
 Runtime.install({logger:new DefaultLogger('WARN')});
-const [,,address,taskQueue,workflowsPath,mode,bundlePath,commandMode]=process.argv;
+const [,,address,taskQueue,workflowsPath,mode,bundlePath,commandMode,namespace='default']=process.argv;
 const connection=await NativeConnection.connect({address});
 try{
   let delayed=false;
@@ -52,7 +52,7 @@ try{
   // inputs can run locally and retain the same command and input evidence.
   const localCommands=commandMode==='fixture-commands';
   if(localCommands)HerdrAdapter.prototype.checkEnvironment=async()=>checkEnvironment();
-  const worker=await createFactoryWorker({connection,taskQueue,maxHeartbeatThrottleInterval:'1 second',
+  const worker=await createFactoryWorker({connection,namespace,taskQueue,maxHeartbeatThrottleInterval:'1 second',
     ...(bundlePath?{workflowBundle:{codePath:bundlePath}}:{workflowsPath:workflowsPath??fileURLToPath(new URL('../../src/temporal/workflows.ts',import.meta.url))}),
     ...(mode==='workflow-only'?{}:{activities:localCommands?{...configured,executeInvocation:executeFixtureCommand}:configured})});
   process.on('message',message=>{if(message==='shutdown')worker.shutdown();});

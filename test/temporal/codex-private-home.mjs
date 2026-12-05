@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const exec = promisify(execFile);
+import { executeFixture } from '../fixture-process.ts';
 
 export async function protectPrivateHome(home) {
-  await exec('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+  await executeFixture('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
     $ErrorActionPreference = 'Stop'
     $acl = [System.Security.AccessControl.DirectorySecurity]::new()
     $acl.SetAccessRuleProtection($true, $false)
@@ -17,5 +14,5 @@ export async function protectPrivateHome(home) {
         $actual.Access[0].IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) -ne $identity) {
       throw 'Fixture authentication directory is not private to the invoking identity'
     }`],
-  { env: { ...process.env, HERDR_FIXTURE_PRIVATE_HOME: home }, windowsHide: true, timeout: 10_000 });
+  { env: { ...process.env, HERDR_FIXTURE_PRIVATE_HOME: home } });
 }

@@ -23,7 +23,7 @@ import { probeNativeTestPolicy, writeNativeTestPolicy } from '../live/codex-test
 import { assertGuardedPublicCodex, writeGuardedCodexMetadataOnly } from '../live/codex-public-policy.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import { protectPrivateHome } from './codex-private-home.mjs';
-import { service } from './service.mjs';
+import { privateTemporalService } from './service.mjs';
 
 const executable = process.env.HERDR_TEMPORAL_NATIVE_CODEX;
 const live = process.argv.includes('--live');
@@ -143,7 +143,7 @@ test('Temporal reopens an interrupted Developer on the pinned native Codex app-s
     const launched = new Map();
     let server, connection, workflow, runId, requiredBinding;
     const open = async port => {
-      server = await service(root, { port });
+      server = await privateTemporalService(root, { port });
       connection = await NativeConnection.connect({ address: server.address });
       const worker = await createFactoryWorker({ connection, taskQueue: id, workflowsPath, activities: {
         ...activities,

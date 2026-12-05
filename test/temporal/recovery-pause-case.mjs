@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {service} from './service.mjs';
+import {privateTemporalService} from './service.mjs';
 import {Client} from '@temporalio/client';
 import {HerdrAdapter} from '../../src/herdr.ts';
 
@@ -16,7 +16,7 @@ test(`a parent pause survives restart before ${mode}`,{skip:herdrCoreSkip},async
   const resume=mode!=='cancel';
   const nestedSelf=mode.startsWith('nested-self'),withdrawn=mode==='independent-cancel'||mode==='nested-self-cancel';
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-pause-')),id=randomUUID(),adapter=new HerdrAdapter();
-  let server=await service(root),runner,workflow;
+  let server=await privateTemporalService(root),runner,workflow;
   const launched=join(root,'child-launched'),collected=join(root,'parent-collected'),release=join(root,'release'),finished=join(root,'finished');
   const childRelease=mode==='child-self-resume'||nestedSelf?join(root,'child-release'):release;
   const completed={id:randomUUID(),directory:join(root,'completed-child'),cwd:root,executable:process.execPath,
@@ -75,7 +75,7 @@ test(`a parent pause survives restart before ${mode}`,{skip:herdrCoreSkip},async
     });
     assert.notEqual((await adapter.observe(handle)).state,'running','Acknowledged pause must fence the descendant');
     assert.equal(existsSync(collected),false,'Pausing children cannot release parent collection');
-    await stop(runner);await server.close();server=await service(root);
+    await stop(runner);await server.close();server=await privateTemporalService(root);
     workflow=new Client({connection:server.connection}).workflow.getHandle(id);
     runner=await worker(t,root,server.address,id,'replacement-worker');
     await until(async()=>(await workflow.query('controlState')).phase==='Paused');

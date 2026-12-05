@@ -16,7 +16,7 @@ import {processIdentity} from '../../src/process-identity.ts';
 import {GB} from '../../src/parallelism.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {admitDispatch,dispatchTicket} from '../../src/temporal/dispatch-slots.mjs';
-import {service,factoryWorkflows,sharedTemporalService} from './service.mjs';
+import {privateTemporalService,factoryWorkflows,sharedTemporalService} from './service.mjs';
 
 const startTemporal=sharedTemporalService();
 
@@ -59,10 +59,10 @@ test('an amendment during review reaches fresh verification and subsequent repai
       const content=fs.readFileSync('README.md','utf8');assert.match(content,/Revised contract/);
       const pass=content.includes('Usage example');console.log(JSON.stringify({candidate,pass,
         findings:pass?[]:['Required usage example is missing'],evidence:['Inspected revised contract and required example']}));`]};
-  const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection});
+  const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection, namespace: server.namespace});
   let workflow;
   try{
-    const worker=await createFactoryWorker({connection,taskQueue:author.id,...await factoryWorkflows(),activities:amendmentActivities});
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:author.id,...await factoryWorkflows(),activities:amendmentActivities});
     await worker.runUntil(async()=>{
       workflow=await client.workflow.start('invocationProof',{workflowId:author.id,taskQueue:author.id,args:[author,[],{invocation:reviewer,base,repair:true}]});
       await until(()=>existsSync(started));await workflow.signal('amend','Document the revised contract.');
@@ -116,10 +116,10 @@ test(`amending a contributor ${scenarios[mode]}`,{skip:herdrCoreSkip},async t=>{
       ${completed?"assert.match(returned[0].amendment.instructions.join(' '),/Use latest output/);":''}
       assert.equal(fs.readFileSync(${JSON.stringify(join(changed.path,'result.txt'))},'utf8'),${JSON.stringify(completed?'latest':'corrected')})`]};
   const middle={id:randomUUID(),directory:join(root,'middle'),cwd:repo,executable:process.execPath,args:['-e',"console.log('Collected descendant evidence')"]};
-  let server=await (restart?service(root):startTemporal()),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection});
+  let server=await (restart?privateTemporalService(root):startTemporal()),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection, namespace: server.namespace});
   let workflow;
   try{
-    const options={connection,taskQueue:owner.id,...await factoryWorkflows(),
+    const options={connection,namespace:server.namespace,taskQueue:owner.id,...await factoryWorkflows(),
       activities:race?{...amendmentActivities,stopInvocation:async invocation=>{
         await activities.stopInvocation(invocation);
         if(invocation.id===child.id){writeFileSync(fenced,'stopped');await until(()=>{Context.current().heartbeat();return existsSync(acknowledge);});}
@@ -175,8 +175,8 @@ test(`amending a contributor ${scenarios[mode]}`,{skip:herdrCoreSkip},async t=>{
     });
     if(restart){
       const runId=(await workflow.describe()).runId;
-      await connection.close();await server.close();server=await service(root);
-      connection=await NativeConnection.connect({address:server.address});client=new Client({connection:server.connection});
+      await connection.close();await server.close();server=await privateTemporalService(root);
+      connection=await NativeConnection.connect({address:server.address});client=new Client({connection:server.connection, namespace: server.namespace});
       options.connection=connection;workflow=client.workflow.getHandle(owner.id);
       assert.equal((await workflow.describe()).runId,runId);
     }

@@ -167,7 +167,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   }
   let oldWorker,upgraded=false,prepareAttempts=0,remainderBindings=0;
   const repairAdmissions=[],deliveryBriefs=[];
-  const workerOptions={connection,taskQueue:id,shutdownForceTime:10_000,activities:{...activities,
+  const workerOptions={connection,namespace:server.namespace,taskQueue:id,shutdownForceTime:10_000,activities:{...activities,
     ...(trackedGoal?{
       readGoalPlan:async()=>[{key:'feed',effect:'change',dependencies:[]}],readGoalConcurrency:async()=>1,
       acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},goalSlotYielded:async()=>{},
@@ -225,7 +225,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       reviewed:execution.reviewed&&{...execution.reviewed,backend:{cli:'codex'}},
     }),
   }};
-  const client=new Client({connection:server.connection});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   const team={id:'feed',outcome:ticketOutcome,acceptance:ticketAcceptance,directory:join(root,'team'),project,
     ...(boundRoles?{backend:{configuration,commands:Object.fromEntries(Object.entries(commands).map(([cli,command])=>[cli,{...command,args:[]}]))}}:{})};
   let route={state:join(root,'factory.sqlite'),admission:'temporal',attempt:'fixture'},intake='intake';
@@ -243,7 +243,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
         const ticket={tracker:'github',id:'13',url:'https://github.com/acme/widgets/issues/13'};
         store.claimTicket({intake,outcome:'feed',title:ticketOutcome,ticket});
         await seedTicket?.(store,project,ticket);
-        admission={revision:ready.revision,address:server.address,namespace:'default',taskQueue:id,workflowType:'goalWorkflow',
+        admission={revision:ready.revision,address:server.address,namespace:server.namespace,taskQueue:id,workflowType:'goalWorkflow',
           fingerprint:assignmentFingerprint([manifest])};
         goalId=store.recordTemporalAdmission(intake,admission).workflowId;
         store.claimTemporalStart(intake,goalId);

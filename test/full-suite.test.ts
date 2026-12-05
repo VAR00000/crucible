@@ -39,6 +39,10 @@ test('the CI shards cover the full inventory exactly once, including every fast 
   assert.ok(pools.serial.includes('test/superagent-waking.test.ts'));
   assert.ok(pools.serial.includes('test/worker-supervision.test.ts'));
   assert.ok(pools.serial.includes('test/temporal/activation-goals.test.mjs'));
+  for (const file of ['amendment-service-restart','codex-reopen-native','paused-source','publication-recovery',
+    'recovery-pause','recovery-pause-nested-self-cancel','recovery-persistence','service']) {
+    assert.ok(pools.serial.includes(`test/temporal/${file}.test.mjs`), `${file} owns its server lifecycle`);
+  }
 
   const timings = Object.fromEntries(files.filter((_, index) => index % 4 === 0)
     .map((file, index) => [file, index * 3 + 1]));
@@ -95,15 +99,20 @@ for(const {fast,shard,stem,timings} of [
   writeFileSync(join(directory,'test','ci-test-durations.json'),'{}');
   writeFileSync(join(directory,'test','report.test.ts'),'');
   writeFileSync(join(directory,'test','run-tests.ts'),"console.log('not ok 1 - report fixture'); process.exitCode = 1;");
-  process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory};
-  delete process.env.CRUCIBLE_MACHINE_LEASES;
+  const flakes=join(directory,'flakes.json');
+  process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'true',
+    CRUCIBLE_MACHINE_LEASES:'off',CRUCIBLE_TEST_FLAKE_REPORT:flakes};
+  delete process.env.GITHUB_STEP_SUMMARY;
   delete process.env.HERDR_FACTORY_TEST_FILES;
   const output=t.mock.method(console,'log',()=>{});
   assert.equal(await suite.runFullSuite(directory,{fast,shard}),1);
   const reports=join(directory,'herdr-factory-tests','reports'),failure=join(reports,stem+'.log');
   assert.deepEqual(readdirSync(reports).sort(),[stem,stem+'.log',...timings].sort());
-  assert.deepEqual(readdirSync(join(reports,stem)),['test_report.test.ts.log']);
-  assert.match(readFileSync(failure,'utf8'),/not ok 1 - report fixture/);
+  assert.deepEqual(readdirSync(join(reports,stem)).sort(),['test_report.test.ts.log','test_report.test.ts.retry.log']);
+  const failures=readFileSync(failure,'utf8');
+  assert.match(failures,/===== test\/report\.test\.ts \(FAIL, exit 1\)\r?\nnot ok 1 - report fixture/);
+  assert.match(failures,/===== test\/report\.test\.ts retry \(FAIL, exit 1\)\r?\nnot ok 1 - report fixture/);
+  assert.deepEqual(JSON.parse(readFileSync(flakes,'utf8')),{flakes:[]});
   assert.ok(output.mock.calls.some(call=>call.arguments[0]==='Failing file output: '+failure));
 });
 

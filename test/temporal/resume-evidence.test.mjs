@@ -25,7 +25,7 @@ async function proveResumeDispatch(root,invocation,binding){
   try{
     connection=await NativeConnection.connect({address:server.address});
     let attempts=0;
-    const worker=await createFactoryWorker({connection,taskQueue,workflowsPath,activities:{acquireDispatchSlot,prepareResume,releaseDispatchSlot,
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,workflowsPath,activities:{acquireDispatchSlot,prepareResume,releaseDispatchSlot,
       async executeInvocation(spec){
         if(++attempts===1){
           assert.deepEqual(spec,invocation);
@@ -41,7 +41,7 @@ async function proveResumeDispatch(root,invocation,binding){
     }});
     const workflowId=randomUUID();
     await worker.runUntil(async()=>{
-      const client=new Client({connection:server.connection});
+      const client=new Client({connection:server.connection, namespace: server.namespace});
       const run=await client.workflow.start('invocationProof',{workflowId,taskQueue,args:[invocation]});
       const result=await server.connection.withDeadline(Date.now()+20_000,()=>run.result());
       assert.equal(result.state,'completed');

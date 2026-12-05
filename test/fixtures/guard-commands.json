@@ -1,0 +1,11 @@
+[
+  {"mode":"change","cwd":".","command":"git add README.md \"new file.txt\""},
+  {"mode":"change","cwd":".","command":"git status --short"},
+  {"mode":"change","cwd":".","command":"git diff --cached --stat"},
+  {"mode":"change","cwd":".","command":"git commit -q -m \"Finish assignment\" -m \"Keep checks green; preserve tracked files\""},
+  {"mode":"change","cwd":".","command":"git add README.md; git commit -m \"Finish assignment\"; git rev-parse HEAD"},
+  {"mode":"change","cwd":".","command":"git add README.md && git commit -q -m \"Finish assignment\" && git rev-parse HEAD"},
+  {"mode":"review","cwd":".","command":"git --no-pager diff --no-ext-diff --no-textconv HEAD"},
+  {"mode":"review","cwd":".","command":"rg -n candidate README.md"},
+  {"mode":"answer","cwd":".","command":"git log --oneline"}
+]

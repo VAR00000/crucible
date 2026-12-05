@@ -77,7 +77,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
   let gateNotice=rulingCap,held,recheckWhileFiling;
   const server=await startTemporal();
   const connection=await connectTemporalWorker(server.address);t.after(()=>connection.close());
-  const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
     executeInvocation:executeFixtureCommand,stopInvocation:async()=> 'stopped',
     announceBlockedTicket:async(...args)=>{
       if(gateNotice){
@@ -118,7 +118,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       target:await git.target(project),fingerprint:'fixture',invocation:{id:identity,directory:join(root,identity),cwd:repo,
         executable:process.execPath,args:['-e','']}}),
     readAggregateGoalReview:async(_manifest,prepared)=>({pass:true,candidate:prepared.candidate,directory:prepared.invocation.directory,findings:[],evidence:['both candidates reviewed']})}});
-  const client=new Client({connection:server.connection});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   const state=join(root,'state');mkdirSync(state);
   const store=new FactoryStore(join(state,'factory.sqlite'));t.after(()=>store.close());
   ensureTemporalRoute(store,project);
@@ -132,7 +132,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
     const draft=store.createIntake(project.id,'Start one outcome and discuss another.',{project,backend:null,
       brief:{outcome:'Capture existing records',acceptance:['Capture records'],dependencies:[]}});
     parent=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,
-      temporalAdmission:{workflowId:'parent',runId:'retained',taskQueue:id,fingerprint:'fixture',namespace:'default',revision:0},
+      temporalAdmission:{workflowId:'parent',runId:'retained',taskQueue:id,fingerprint:'fixture',namespace:server.namespace,revision:0},
       messages:[...draft.messages,{role:'assistant',content:'What format should the next outcome use?'}]});
     const linked=store.continueIntakePlanning(parent.id,parent.revision,'Use JSON.',project,null);
     intake=store.updateIntake(linked.id,linked.revision,{ready:true,start:true,pending:false,brief:intake.brief,
@@ -149,7 +149,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
     assert.notEqual(linkedTicket.url,store.tickets(parent.id)[0].ticket.url);
   }
   const inputs=[{path:'fixture',sha256:'fixture'}],fingerprint=assignmentFingerprint(inputs);
-  const admission={revision:intake.revision,address:server.address,namespace:'default',taskQueue:id,workflowType:'goalWorkflow',fingerprint};
+  const admission={revision:intake.revision,address:server.address,namespace:server.namespace,taskQueue:id,workflowType:'goalWorkflow',fingerprint};
   const retained=store.recordTemporalAdmission(intake.id,admission);
   if(ticket)store.claimTicket({intake:intake.id,outcome:'first',title:'First ticket',ticket});
   store.claimTemporalStart(intake.id,retained.workflowId);
@@ -286,7 +286,9 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
         return workflow;
       });
       const previousAddress=process.env.HERDR_TEMPORAL_ADDRESS;
+      const previousNamespace=process.env.HERDR_TEMPORAL_NAMESPACE;
       process.env.HERDR_TEMPORAL_ADDRESS=server.address;
+      process.env.HERDR_TEMPORAL_NAMESPACE=server.namespace;
       try{
         const response=await performAction(state,{kind:'recheck',intake:intake.id,outcome:'first',hold:report.needs.id},{launch:async()=>{}});
         assert.equal(response.ok,false,'the dashboard must report the amendment won the race');
@@ -294,6 +296,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       }finally{
         hook.mock.restore();
         if(previousAddress===undefined)delete process.env.HERDR_TEMPORAL_ADDRESS;else process.env.HERDR_TEMPORAL_ADDRESS=previousAddress;
+        if(previousNamespace===undefined)delete process.env.HERDR_TEMPORAL_NAMESPACE;else process.env.HERDR_TEMPORAL_NAMESPACE=previousNamespace;
       }
     }else if(!amend&&!conflict){
       const request=await cli('recheck','--intake',intake.id,'first');

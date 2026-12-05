@@ -35,10 +35,10 @@ test('Temporal replays a recorded goal with release-era admission timers', {time
   try{
     connection=await NativeConnection.connect({address:server.address});
     const workflows=await factoryWorkflows(),id=randomUUID();
-    const client=new Client({connection:server.connection});
+    const client=new Client({connection:server.connection, namespace: server.namespace});
     const releasePatches=new Set(['goal-admission-activity','goal-hold-wakes-admission','dispatch-admission-activity','publication-retry-backoff']);
     let probes=0;
-    const worker=await createFactoryWorker({connection,taskQueue:id,...workflows,
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...workflows,
       patchActivationCallback:({patchId})=>!releasePatches.has(patchId),
       activities:{
         readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]}],
@@ -91,7 +91,7 @@ test('a full admission queue leaves execution and slot release free', {timeout:6
     return wait?waitForActivityAdmission(grant):grant();
   };
   const {workflowBundle}=await factoryWorkflows();
-  const worker=await createFactoryWorker({connection,taskQueue,workflowBundle,maxConcurrentActivityTaskExecutions:1,activities:{
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,workflowBundle,maxConcurrentActivityTaskExecutions:1,activities:{
     readGoalPlan:()=>[{key:'one',effect:'change',dependencies:[]}],readGoalConcurrency:()=>1,acquireGoalSlot,
     prepareGoalOutcome:manifest=>[{id:manifest.path,directory:manifest.path,cwd:'repo',executable:'node',args:[]},
       [],undefined,undefined,manifest.path==='first'],
@@ -102,7 +102,7 @@ test('a full admission queue leaves execution and slot release free', {timeout:6
     },
     releaseGoalSlot:()=>{claimed=false;notifySlotChange();},
   }},1);
-  const client=new Client({connection:server.connection});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   const begin=key=>client.workflow.start('goalWorkflow',{workflowId:taskQueue+'-'+key,taskQueue,args:[{path:key,sha256:'fixture'}]});
   await worker.runUntil(()=>server.connection.withAbortSignal(t.signal,async()=>{
     const first=await begin('first');
@@ -131,14 +131,14 @@ test('a final review before publication yields its ticket slot and Re-check resu
   let connection;
   try{
     connection=await NativeConnection.connect({address:server.address});
-    const taskQueue=randomUUID(),client=new Client({connection:server.connection});
+    const taskQueue=randomUUID(),client=new Client({connection:server.connection, namespace: server.namespace});
     const base='a'.repeat(40),candidate='b'.repeat(40),policyHash='fixture';
     const project={id:'fixture',repo:'repo',target:'main',checks:[]};
     const spec=(id,cwd=id)=>({id,cwd,directory:id,executable:'node',args:[]});
     const authors=[],reviews=[];
     const slotYielded=Promise.withResolvers();
     let published=0;
-    const worker=await createFactoryWorker({connection,taskQueue,...await factoryWorkflows(),activities:{
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...await factoryWorkflows(),activities:{
       readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']}],
       readGoalConcurrency:()=>1,
       acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},goalSlotYielded:()=>slotYielded.resolve(),
@@ -217,11 +217,11 @@ test('an unchanged last ticket still gets a final review, with CLI Re-check and 
   t.after(()=>server.close());
   const connection=await NativeConnection.connect({address:server.address});
   t.after(()=>connection.close());
-  const taskQueue=randomUUID(),client=new Client({connection:server.connection});
+  const taskQueue=randomUUID(),client=new Client({connection:server.connection, namespace: server.namespace});
   const base='a'.repeat(40),spec=(id,cwd=repo)=>({id,cwd,directory:id,executable:'node',args:[]});
   const reviews=new Map(),crashAttempts=[],stopped=[],preparations=[];
   let phase='external',reviewCount=0;
-  const worker=await createFactoryWorker({connection,taskQueue,...await factoryWorkflows(),activities:{
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...await factoryWorkflows(),activities:{
     readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']}],
     readGoalConcurrency:()=>1,acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},
     prepareGoalOutcome:(_manifest,{key})=>[spec(key),[],{invocation:spec(key+'-verifier'),base,project,deliver:true}],
@@ -255,7 +255,7 @@ test('an unchanged last ticket still gets a final review, with CLI Re-check and 
     const brief={outcome:'Deliver both tickets',acceptance:['Both present'],dependencies:[]};
     const intake=store.createIntake(project.id,brief.outcome,{project,brief});
     const args=[{path:'fixture',sha256:'fixture'}],fingerprint=assignmentFingerprint(args);
-    const admission={revision:intake.revision,address:server.address,namespace:'default',taskQueue,workflowType:'goalWorkflow',fingerprint};
+    const admission={revision:intake.revision,address:server.address,namespace:server.namespace,taskQueue,workflowType:'goalWorkflow',fingerprint};
     const retained=store.recordTemporalAdmission(intake.id,admission);
     assert.ok(store.claimTemporalStart(intake.id,retained.workflowId));
     const handle=await client.workflow.start('goalWorkflow',{workflowId:retained.workflowId,taskQueue,args,memo:{assignmentFingerprint:fingerprint}});

@@ -5,7 +5,7 @@ import {test,type TestContext} from 'node:test';
 import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
 import childProcess,{spawn,spawnSync} from 'node:child_process';
 import {createServer,request as httpRequest} from 'node:http';
-import {once} from 'node:events';
+import {on,once} from 'node:events';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -31,7 +31,7 @@ import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
 import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectTickets,releaseFooter,stepDuration,trackerLinks} from '../tools/dashboard/view.js';
-import {openTickets,settleTicket} from '../src/tickets.ts';
+import {openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle} from './dashboard-fixtures.ts';
 import {nextIssue} from '../src/issues.ts';
@@ -758,7 +758,8 @@ test('the dashboard shows the active release and retains the release each goal s
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-release-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const release={id:'2026.12.01',commit:'3fcb2e4'+'0'.repeat(33),activatedAt:'2026-12-01T19:40:00.000Z',previous:null,changes:['Fix delivery']};
-  const next={...release,id:'2026.12.01.2',version:'3.4.0-canary.20261202.2',channel:'canary',previous:release.id};
+  const next={...release,id:'2026.12.01.2',version:'3.4.0-canary.20261202.2',channel:'canary',previous:release.id,
+    activatedAt:'2026-12-02T19:40:00.000Z'};
   const file=join(state,'releases.json');
   writeFileSync(file,JSON.stringify([release]));
   const store=new FactoryStore(join(state,'factory.sqlite'));
@@ -773,10 +774,17 @@ test('the dashboard shows the active release and retains the release each goal s
     assert.equal(initial.versionLabel,`Crucible ${version} (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)`);
     assert.match(releaseFooter(initial.release,initial.versionLabel),/stable channel/);
     writeFileSync(file,JSON.stringify([release,next]));
+    const guard=join(state,'native','sample','mvp-guard');
+    mkdirSync(guard,{recursive:true});
+    writeFileSync(join(guard,'events.jsonl'),[release,next].map(({activatedAt},i)=>JSON.stringify({
+      type:'tool.guard_denied',invocation:'sample',at:activatedAt,reason:'fixture',observed:i===1,
+    })).join('\n'));
     const view=await data.refresh();
+    assert.ok(view.banners.includes('Worker guard for 2026.12.01 · 1 denied · 0 observed'));
+    assert.ok(view.banners.includes('Worker guard for 3.4.0-canary.20261202.2 · 0 denied · 1 observed'));
     assert.deepEqual(view.release,next);
     assert.equal(view.running[0]?.release,release.id);
-    assert.equal(view.versionLabel,'Crucible 3.4.0-canary.20261202.2 (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)');
+    assert.equal(view.versionLabel,'Crucible 3.4.0-canary.20261202.2 (commit 3fcb2e4, activated 2026-12-02 19:40 UTC)');
     assert.match(releaseFooter(view.release,view.versionLabel),/canary channel/);
     assert.match(releaseFooter(view.release,view.versionLabel,'3.4.0-canary.20261202.10'),
       /Crucible 3\.4\.0-canary\.20261202\.2 .*Update available 3\.4\.0-canary\.20261202\.10$/);
@@ -1172,6 +1180,28 @@ test('a satisfied ticket shows the tracker close failure and keeps its dispatch 
     assert.equal(ticket.pipeline[0]?.name,'Still needed?');
     assert.equal(ticket.pipeline[0]?.neutral,true);
     assert.ok(ticket.pipeline.some(step=>step.name==='Developer'));
+  }finally{store.close();}
+});
+
+test('the dashboard shows a delivered ticket closed after its tracker close is retried',async()=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-recovered-close-')),{env}=fakeTrackerTools(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    const project={id:'p',repo:state,target:'main',checks:[],tracker:{type:'github' as const,repo:'acme/widgets'}};
+    const draft=store.createIntake('p','Export CSV',{project});
+    const intake=store.updateIntake(draft.id,draft.revision,{pending:false,brief:{outcome:'Export CSV',acceptance:['CSV has a header'],dependencies:[]},
+      temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
+    const {tickets:[binding]}=await openTickets(store,intake.id,{env});
+    const data=new DashboardData(state,'http://localhost:8233/');
+    data.reports.set('run',{value:{runId:'run',status:'COMPLETED',closedAt:at(1),receipts:[{key:'outcome',status:'Delivered'}]},at:at(1)});
+    const observed={status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered'}]};
+    await settleObservedTickets(store,intake.id,observed,{env:{...env,FAKE_TRACKER_REJECT_CLOSE:binding?.ticket?.url}});
+    const before=goalView(await data.goalFacts(store,intake,'fixture'),NOW).outcomes[0]!;
+    assert.equal(before.ticket?.closed,undefined);
+    await settleObservedTickets(store,intake.id,observed,{env});
+    const after=goalView(await data.goalFacts(store,intake,'fixture'),NOW).outcomes[0]!;
+    assert.equal(after.ticket?.closed,true);
+    assert.equal(after.step,'Delivered');
   }finally{store.close();}
 });
 
@@ -1649,8 +1679,11 @@ test('a locked watcher drops its oldest dashboard observations and reports one o
   writeFileSync(join(state,'worker.log'),'');
   const preload=join(state,'poll.mjs');
   writeFileSync(preload,`import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
     let poll;
     DashboardData.prototype.observeTemporal=async function(){this.health={value:{runs:new Set()}};};
+    // Keep the durable SQLite observations and outbox writes. JSONL export is exercised separately.
+    WatchQueue.prototype.syncLog=function(){};
     const refresh=DashboardData.prototype.refresh;
     DashboardData.prototype.refresh=async function(...args){
       const view=await refresh.apply(this,args);
@@ -1708,7 +1741,9 @@ test('a locked watcher drops its oldest dashboard observations and reports one o
     assert.ok(locked.includes(`Fixture dashboard warning ${times.length}`),'Dashboard did not publish the final locked observation.');
     assert.equal(overflowCount(locked),1,'Dashboard must show one overflow banner while the watcher is locked.');
     db.exec('ROLLBACK');
-    for(let i=1;i<=5;i++)await poll(times.length+i);
+    // A poll drains 16 observations before refresh and 16 after; the next view sees the cleared flag.
+    await poll(times.length+1);
+    await poll(times.length+2);
     const retained=db.prepare(`SELECT json_extract(body,'$.time') AS time FROM watch_events
       WHERE kind='banner' AND time BETWEEN ? AND ? GROUP BY time ORDER BY min(seq)`)
       .all(times[0]!,times.at(-1)!).map(row=>row.time);
@@ -3636,8 +3671,7 @@ test('dashboard push settings and the VAPID public key require an owner session 
 test('slow phone pushes leave the dashboard and watcher responsive with a fixed number of active sends',async t=>{
   const scratch=mkdtempSync(join(tmpdir(),'hf-dashboard-slow-push-'));
   t.after(()=>rmSync(scratch,{recursive:true,force:true}));
-  const state=join(scratch,'state'),preload=join(scratch,'push-double.mjs'),started=join(scratch,'started'),
-    unblock=join(scratch,'unblock'),slowest=join(scratch,'slowest');
+  const state=join(scratch,'state'),preload=join(scratch,'push-double.mjs');
   mkdirSync(state);
   new FactoryStore(join(state,'factory.sqlite')).close();
   const queue=new WatchQueue(state),directory=dashboardCredentials(state,scratch);
@@ -3647,55 +3681,77 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
     for(let i=0;i<devices;i++)notifications.subscribe({endpoint:`https://fcm.googleapis.com/fcm/send/fixture-${i}`,
       keys:{auth:randomBytes(16).toString('base64url'),p256dh:point}});
   }finally{notifications.close();}
-  const wake=(kind:'banner'|'escalation')=>queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[
+  const now=Date.now();
+  const wake=(kind:'banner'|'escalation')=>queue.observe({time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:[
     {key:kind,event:{kind,project:null,goal:null,ticket:null,reason:'Fixture wake.'}},
   ]});
   wake('banner');
-  writeFileSync(started,'');
-  writeFileSync(preload,`import {appendFileSync,existsSync} from 'node:fs';
-    import {setTimeout as delay} from 'node:timers/promises';
+  writeFileSync(preload,`import {OwnerNotifications} from ${JSON.stringify(new URL('../src/owner-notifications.ts',import.meta.url).href)};
+    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    // Keep the per-device cooldown independent of the host's scheduling and the HTTP deadline.
+    Date.now=()=>${now};
+    DashboardData.prototype.observeTemporal=async function(){this.health={value:{runs:new Set()}};};
+    const release=Promise.withResolvers(),first=Promise.withResolvers();
+    const interval=globalThis.setInterval;
+    globalThis.setInterval=(callback,ms,...args)=>{
+      if(ms!==3000)return interval(callback,ms,...args);
+      process.on('message',async message=>{
+        if(message==='release')release.resolve();
+        if(message==='poll'){await callback(...args);process.send({poll:true});}
+      });
+      return interval(()=>{},60000);
+    };
+    const sendDelivery=OwnerNotifications.prototype.sendDelivery;
+    OwnerNotifications.prototype.sendDelivery=async function(...args){
+      try{return await sendDelivery.apply(this,args);}finally{process.send({settled:true});}
+    };
     let requests=0,inFlight=0;
     globalThis.fetch=async(endpoint,{signal}={})=>{
-      if(!String(endpoint).startsWith('https://fcm.googleapis.com/fcm/send/fixture-'))return new Response(null,{status:503});
+      if(!String(endpoint).startsWith('https://fcm.googleapis.com/fcm/send/fixture-'))throw Error('Unexpected request');
       if(!(signal instanceof AbortSignal))throw Error('Push request has no timeout signal.');
-      const gate=++requests===1?${JSON.stringify(slowest)}:${JSON.stringify(unblock)};
-      appendFileSync(${JSON.stringify(started)},(++inFlight)+'\\n');
+      const gate=++requests===1?first:release;
+      process.send({active:++inFlight});
       try{
-        while(!existsSync(gate))await delay(25,undefined,{signal});
+        await gate.promise;
         return new Response(null,{status:201});
       }finally{inFlight--;}
     };`);
   const entry=fileURLToPath(new URL('../src/dashboard.ts',import.meta.url));
   const child=spawn(process.execPath,[`--import=${pathToFileURL(preload).href}`,entry,'--state',state,'--port','0'],
     {env:{...process.env,LOCALAPPDATA:scratch,CRUCIBLE_CONFIG:join(scratch,'config.json'),HERDR_FACTORY_DASHBOARD:'off',
-      HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',HF_DASHBOARD_PREVIEW:undefined},stdio:['ignore','pipe','inherit'],windowsHide:true});
+      HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',HF_DASHBOARD_PREVIEW:undefined},stdio:['ignore','pipe','inherit','ipc'],windowsHide:true});
   const exited=once(child,'close');
-  const activeAtStart=()=>readFileSync(started,'utf8').trim().split('\n').filter(Boolean).map(Number);
+  const stopped=new AbortController();
+  void exited.then(()=>stopped.abort(Error('Dashboard fixture exited.')));
+  const activeAtStart:number[]=[];
+  child.on('message',(event:{active?:number})=>{if(event.active!==undefined)activeAtStart.push(event.active);});
   const db=new DatabaseSync(dashboardNotificationsFile(directory),{readOnly:true,timeout:1000});
   const count=(kind:string,status?:string)=>Number(db.prepare(`SELECT count(*) AS total FROM push_events
     WHERE kind=? AND (? IS NULL OR status=?)`).get(kind,status??null,status??null)?.total);
   const waitFor=async(condition:()=>boolean,message:string)=>{
-    const deadline=Date.now()+6500;
-    while(!condition()){
-      assert.ok(Date.now()<deadline&&child.exitCode===null,message);
-      await delay(30);
-    }
+    if(condition())return;
+    const signal=AbortSignal.any([stopped.signal,AbortSignal.timeout(10_000)]);
+    try{
+      for await(const _ of on(child,'message',{signal}))if(condition())return;
+    }catch(error){throw Error(message,{cause:error});}
   };
   try{
     const port=await Promise.race([dashboardFixturePort(child),exited.then(()=>{throw Error('Dashboard exited.');})]);
-    await waitFor(()=>activeAtStart().length>=4,'the phone sender did not fill four slots');
-    assert.deepEqual(activeAtStart(),[1,2,3,4],'a slow service must receive four requests at a time');
+    await waitFor(()=>activeAtStart.length>=4,'the phone sender did not fill four slots');
+    assert.deepEqual(activeAtStart,[1,2,3,4],'a slow service must receive four requests at a time');
     assert.equal(count('banner','sending'),4,'only requests that started have a claim');
     wake('escalation');
     const response=await fetch(`http://127.0.0.1:${port}/api/dashboard`,{signal:AbortSignal.timeout(3500)});
     assert.equal(response.status,200);
     assert.equal((await response.json()).snapshot.state,state);
+    child.send('poll');
     await waitFor(()=>count('escalation')===devices,'the watcher did not advance while all pushes were stalled');
-    assert.equal(activeAtStart().length,4);
-    writeFileSync(unblock,'');
-    await waitFor(()=>count('escalation','delivered')===devices-4,'the available slots did not drain the escalations');
+    assert.equal(activeAtStart.length,4);
+    child.send('release');
+    await waitFor(()=>count('escalation','delivered')>=devices-4,'the available slots did not drain the escalations');
+    assert.equal(count('escalation','delivered'),devices-4,'the four devices already claimed for banners stay in cooldown');
     assert.ok(count('banner','sending')>0,'the first push is still running');
-    assert.equal(Math.max(...activeAtStart()),4);
+    assert.equal(Math.max(...activeAtStart),4);
   }finally{
     db.close();
     if(child.exitCode===null&&child.signalCode===null)child.kill();

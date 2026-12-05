@@ -68,6 +68,8 @@ export interface Tracker {
   create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number}>>;
   /** Finds an exact body line on a ticket filed by the current account. */
   findByBodyMarker(marker:string,recordedAt:string):Promise<TrackerResult<TicketRef|undefined>>;
+  /** Finds an exact settlement marker in comments on the bound ticket. */
+  findCommentByBodyMarker(ref:TicketRef,marker:string,legacyText?:string):Promise<TrackerResult<boolean>>;
   /** Runs the optional write blocker after validating the destination, immediately before sending. */
   comment(ref:TicketRef,text:string,writeBlocker?:()=>string|undefined):Promise<TrackerResult<void>>;
   /** Closes the ticket, optionally posting a comment. */
@@ -81,6 +83,15 @@ export interface Tracker {
 
 const azureAcceptanceField='Microsoft.VSTS.Common.AcceptanceCriteria';
 const azureAcceptance=(items:AcceptanceItem[])=>'<ul>'+items.map(item=>`<li>${item.met?'&#9745;':'&#9744;'} ${azureHtml(item.text)}</li>`).join('')+'</ul>';
+const hasBodyMarker=(lines:string[],marker:string)=>lines.includes(marker);
+export function ticketAcceptanceRegistration(tracker:Tracker,body:string,acceptance:string[],acceptanceOffset:number){
+  if(!acceptance.length)return {};
+  if(tracker.config.type==='azure-devops'){
+    const html=azureAcceptance(acceptance.map(text=>({text,met:false})));
+    return {acceptanceHash:acceptanceHash(html)};
+  }
+  return body.startsWith(acceptanceSection(acceptance),acceptanceOffset)?{acceptanceHash:acceptanceBodyHash(body,acceptanceOffset),acceptanceOffset}:{};
+}
 export const checklist=(items:AcceptanceItem[])=>items.map(item=>`- [${item.met?'x':' '}] ${item.text}`).join('\n');
 export const backfillProjectClosed='The project is no longer open.';
 
@@ -185,15 +196,14 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       const created=await gh(['issue','create',...(config.repo?['--repo',config.repo]:[]),'--title',title,'--body-file','-'],body);
       if(!created.ok)return created;
       const ref=parseRef(/https:\/\/github\.com\/\S+\/issues\/\d+/.exec(created.value)?.[0]??'');
-      const written=acceptance?.length&&acceptanceOffset!==undefined&&body.startsWith(acceptanceSection(acceptance),acceptanceOffset)
-        ?{acceptanceHash:acceptanceBodyHash(body,acceptanceOffset),acceptanceOffset}:{};
+      const written=acceptance&&acceptanceOffset!==undefined?ticketAcceptanceRegistration(this,body,acceptance,acceptanceOffset):{};
       return ref?{ok:true,value:{...ref,...written}}
         :{ok:false,reason:'gh issue create did not return an issue URL.'};
     },
     async findByBodyMarker(marker,recordedAt){
       // GitHub timestamps have second precision. Its `since` filter is exclusive and uses update time.
       const cutoff=Math.floor(Date.parse(recordedAt)/1000)*1000;
-      if(!Number.isFinite(cutoff))return {ok:false,reason:'The split decision has no valid recorded timestamp.'};
+      if(!Number.isFinite(cutoff))return {ok:false,reason:'The ticket claim has no valid recorded timestamp.'};
       const since=new Date(cutoff-1000).toISOString();
       const account=await gh(['api','user','--hostname','github.com']);
       if(!account.ok)return account;
@@ -212,13 +222,30 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
             if(!Number.isFinite(createdAt))return {ok:false,reason:'GitHub did not return an issue creation timestamp.'};
             if(createdAt<cutoff)return {ok:true,value:undefined};
             if(issue.pull_request||issue.user?.id!==author||typeof issue.body!=='string'||
-              !issue.body.split(/\r?\n/).some((line:string)=>line===marker))continue;
+              !hasBodyMarker(issue.body.split(/\r?\n/),marker))continue;
             const ref=typeof issue.html_url==='string'?parseRef(issue.html_url):undefined;
             if(ref&&validatedTicketRef(this,ref))return {ok:true,value:ref};
           }
           if(issues.length<size)return {ok:true,value:undefined};
         }
-      }catch{return {ok:false,reason:'GitHub remainder lookup returned invalid JSON.'};}
+      }catch{return {ok:false,reason:'GitHub ticket lookup returned invalid JSON.'};}
+    },
+    async findCommentByBodyMarker(ref,marker,legacyText){
+      const repo=githubIssueUrl.exec(ref.url)?.[1];
+      if(!repo||!validatedTicketRef(this,ref))return {ok:false,reason:'The ticket binding no longer matches its tracker identity.'};
+      const size=100;
+      for(let page=1;;page++){
+        const listed=await gh(['api',`repos/${repo}/issues/${ref.id}/comments`,'--hostname','github.com','--method','GET',
+          '-f',`per_page=${size}`,'-f',`page=${page}`]);
+        if(!listed.ok)return listed;
+        try{
+          const comments:unknown=JSON.parse(listed.value);
+          if(!Array.isArray(comments))break;
+          if(comments.some(({body})=>typeof body==='string'&&(body===legacyText||hasBodyMarker(body.split(/\r?\n/),marker))))return {ok:true,value:true};
+          if(comments.length<size)return {ok:true,value:false};
+        }catch{break;}
+      }
+      return {ok:false,reason:'GitHub returned an invalid issue comment list.'};
     },
     async comment(ref,message,writeBlocker){
       const reason=writeBlocker?.();if(reason)return {ok:false,reason};
@@ -329,11 +356,30 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
         const body=item?.fields?.['System.Description'],project=item?.fields?.['System.TeamProject'];
         if(typeof body!=='string'||typeof project!=='string'||project.toLowerCase()!==config.project.toLowerCase())continue;
         const description=body.replace(/^<(div|p)>([\s\S]*)<\/\1>$/i,'$2');
-        if(!description.split(/<br\s*\/?>|\r?\n/i).some(line=>line===encodedMarker))continue;
+        if(!hasBodyMarker(description.split(/<br\s*\/?>|\r?\n/i),encodedMarker))continue;
         const ref=typeof item.url==='string'?parseRef(item.url):undefined;
         if(ref&&ref.id===itemId(String(item.id)))return {ok:true,value:ref};
       }
       return {ok:true,value:undefined};
+    },
+    async findCommentByBodyMarker(ref,marker,legacyText){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      let continuation:string|undefined;
+      do{
+        const listed=await az(['devops','invoke','--area','wit','--resource','comments','--route-parameters',
+          'project='+config.project,'workItemId='+ref.id,'--http-method','GET','--api-version','7.1-preview.4',
+          ...(continuation?['--query-parameters','continuationToken='+continuation]:[])]);
+        if(!listed.ok)return listed;
+        if(!Array.isArray(listed.value?.comments))return {ok:false,reason:'Azure DevOps returned an invalid work item comment list.'};
+        const legacyHtml=legacyText===undefined?undefined:azureHtml(legacyText);
+        for(const {text} of listed.value.comments){
+          if(typeof text!=='string')continue;
+          const body=text.replace(/^<(div|p)>([\s\S]*)<\/\1>$/i,'$2');
+          if(body===legacyHtml||hasBodyMarker(body.split(/<br\s*\/?>|<\/?(?:div|p)>|\r?\n/i),marker))return {ok:true,value:true};
+        }
+        continuation=listed.value.continuationToken;
+      }while(continuation);
+      return {ok:true,value:false};
     },
     async comment(ref,message,writeBlocker){
       const current=await readInScope(ref);if(!current.ok)return current;

@@ -41,7 +41,7 @@ try {
 
 const leaseSuffixes=['','-wal','-shm','-journal'];
 const refusal=(path:string,detail:string)=>Error(`Machine leases are unavailable at '${path}'. ${detail}`);
-const referenceTimeout=15_000;
+const referenceTimeout=45_000;
 
 function nativeLeaseReport(path:string):string|undefined {
   if(!nativeAclPath(path))return;

@@ -16,7 +16,7 @@ export async function worker(t,root,address,queue,name,workflowOnly=false){
   const bundle=await factoryWorkflowBundleFile();
   const logfile=openSync(join(root,name+'.log'),'a');
   const args=[fileURLToPath(new URL('./worker.mjs',import.meta.url)),address,queue,
-    '',workflowOnly?'workflow-only':'',bundle];
+    '',workflowOnly?'workflow-only':'',bundle,'',process.env.HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE??'default'];
   try{
     return ownWorker(t,spawn(process.execPath,args,{windowsHide:true,stdio:['ignore',logfile,logfile]}));
   }finally{closeSync(logfile);}

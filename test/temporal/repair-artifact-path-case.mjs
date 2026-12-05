@@ -122,10 +122,10 @@ test(recoveryCases.get(scenario), { skip: herdrCoreSkip || process.platform !== 
   });
   const server = await startTemporal();
   const connection = await NativeConnection.connect({ address: server.address });
-  const client = new Client({ connection: server.connection });
+  const client = new Client({ connection: server.connection, namespace: server.namespace });
   const workflows = await factoryWorkflows();
   const workerWith = executeInvocation => createFactoryWorker({
-    connection, taskQueue: queue, ...workflows,
+    connection, namespace: server.namespace, taskQueue: queue, ...workflows,
     activities: { ...activities, executeInvocation, async stopInvocation(spec, ...args) {
       try {
         if (overlappingPause && spec.id === verifier.id && args[0] === true) {
@@ -382,7 +382,7 @@ test(recoveryCases.get(scenario), { skip: herdrCoreSkip || process.platform !== 
               t.diagnostic(`Exact directory-failure hold on ${child.workflowId}/${blocked.runId}/${pending[0].activityId}; outcome is Pausing with zero role starts`);
               const cli = temporalFixtureCli(fileURLToPath(new URL('../../', import.meta.url)), process.cwd());
               const output = execFileSync(cli, ['activity', 'unpause', '--address', server.address,
-                '--namespace', 'default', '--workflow-id', child.workflowId, '--run-id', blocked.runId,
+                '--namespace', server.namespace, '--workflow-id', child.workflowId, '--run-id', blocked.runId,
                 '--activity-id', pending[0].activityId], {
                 encoding: 'utf8', timeout: 5_000, windowsHide: true,
               });
@@ -601,11 +601,11 @@ test(longPrefix
   const attempts = [];
   const server = await startTemporal();
   const connection = await NativeConnection.connect({ address: server.address });
-  const client = new Client({ connection: server.connection }).workflow;
+  const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
   try {
     const workflows = await factoryWorkflows();
     const worker = await createFactoryWorker({
-      connection, taskQueue: queue, ...workflows,
+      connection, namespace: server.namespace, taskQueue: queue, ...workflows,
       activities: {
         acquireDispatchSlot: activities.acquireDispatchSlot,
         releaseDispatchSlot: activities.releaseDispatchSlot,

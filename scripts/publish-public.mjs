@@ -5,12 +5,14 @@ import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {parseChangelog} from '../src/changelog.ts';
 import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
+import {hasSmokeDelivery,recordReleaseSmoke,releaseSmoke} from '../src/release-smoke.ts';
+import {defaultStateDirectory} from '../src/state-home.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
 
 const main = 'refs/heads/main';
 const nextRef = 'refs/heads/next';
 const marker = 'PUBLISHED';
-const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--urgent-canary <one-line reason>] [--message <one line>] [--stage | --merge | --tag [--json]] [--wait] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
+const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--urgent-canary <one-line reason>] [--override-smoke <one-line reason>] [--message <one line>] [--stage | --merge | --tag [--json]] [--wait] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
 
 function options([ref, ...args]) {
   const parsed = {ref};
@@ -28,6 +30,7 @@ function options([ref, ...args]) {
     else if (option === '--channel' && !parsed.channel) parsed.channel = args.shift() ?? '';
     else if (option === '--hotfix' && !parsed.hotfix) parsed.hotfix = args.shift() ?? '';
     else if (option === '--urgent-canary' && parsed.urgentCanary === undefined) parsed.urgentCanary = args.shift() ?? '';
+    else if (option === '--override-smoke' && parsed.overrideSmoke === undefined) parsed.overrideSmoke = args.shift() ?? '';
     else if (option === '--message' && parsed.message === undefined) parsed.message = args.shift() ?? '';
     else throw Error(usage);
   }
@@ -41,6 +44,9 @@ function options([ref, ...args]) {
   if (parsed.message !== undefined && (!parsed.message.trim() || /[\r\n\x00]/.test(parsed.message))) {
     throw Error('--message must contain one nonempty line.');
   }
+  if (parsed.overrideSmoke !== undefined && (parsed.stage || !parsed.overrideSmoke.trim() ||
+      parsed.overrideSmoke.startsWith('--') || /[\r\n\x00]/.test(parsed.overrideSmoke)))
+    throw Error('--override-smoke requires publication and one nonempty line.');
   if (parsed.urgentCanary !== undefined) {
     if (parsed.channel !== 'canary') throw Error('--urgent-canary requires --channel canary.');
     if (!parsed.urgentCanary.trim() || parsed.urgentCanary.startsWith('--') || /[\r\n\x00]/.test(parsed.urgentCanary))
@@ -240,6 +246,9 @@ function publish(settings, scratch, createScratch) {
   const commonDirectory = git => realpathSync(git(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
   const commit = source(['rev-parse', '--verify', '--end-of-options', settings.ref + '^{commit}']).trim();
   if (!ancestor(source, commit, main)) throw Error('The selected commit must be reachable from main.');
+  const smokeState = defaultStateDirectory();
+  if (!settings.stage && !hasSmokeDelivery(commit,smokeState) && !settings.overrideSmoke)
+    throw Error('No recorded smoke delivery for '+commit+'. Run the release smoke or pass --override-smoke with a reason.');
   const algorithm = source(['rev-parse', '--show-object-format']).trim();
   const tracked = treeEntries(source, commit);
   if (tracked.some(({path}) => path.split('/')[0].toUpperCase() === marker)) {
@@ -319,11 +328,18 @@ function publish(settings, scratch, createScratch) {
   const hits = scan.scanFiles(entries.map(entry => entry.path));
   hits.push(...scan.scanText('git-name', name), ...scan.scanText('git-email', email));
   const urgentNote = settings.urgentCanary && 'Urgent canary, published a day early: '+settings.urgentCanary;
+  const smokeNote = settings.overrideSmoke && 'Release smoke override: '+settings.overrideSmoke;
   if (settings.message) hits.push(...scan.scanText('release-message', settings.message));
   if (urgentNote) hits.push(...scan.scanText('release-notes', urgentNote));
+  if (smokeNote) hits.push(...scan.scanText('release-notes', smokeNote));
   if (hits.length) {
     reportHits(hits);
     throw Error('Public scan rejected the release.');
+  }
+  if (smokeNote) {
+    if (!settings.dryRun) recordReleaseSmoke(smokeState,{commit,at:new Date().toISOString(),
+      override:settings.overrideSmoke,channel:settings.channel});
+    print(smokeNote);
   }
   const publishedText = path => entries.some(entry=>entry.path===path && entry.mode!=='120000')
     ? readBlob ? readBlob(path).bytes.toString('utf8') : readFileSync(join(exported,path),'utf8') : undefined;
@@ -393,6 +409,7 @@ function publish(settings, scratch, createScratch) {
       print('Would verify the matching published canary tree and its release age before promotion.');
       return;
     }
+    let aged = false;
     if (tags.length) {
       fetchHistory('refs/heads/canary');
       const tip = history(['rev-parse','FETCH_HEAD']).trim();
@@ -403,10 +420,18 @@ function publish(settings, scratch, createScratch) {
           publicRoot,{allowFailure:true});
         if (!info) continue;
         const release = JSON.parse(info);
-        if (release.tagName===tag && release.isDraft===false && release.isPrerelease===true &&
-            Date.now()-Date.parse(release.publishedAt)>=86_400_000) return;
+        const publishedAt = Date.parse(release.publishedAt);
+        if (release.tagName!==tag || release.isDraft!==false || release.isPrerelease!==true ||
+            !Number.isFinite(publishedAt) || Date.now()-publishedAt<86_400_000) continue;
+        aged = true;
+        const usage = releaseSmoke(smokeState,id).filter(entry=>Date.parse(entry.at)>=publishedAt);
+        if (settings.overrideSmoke || (usage.some(entry=>entry.status==='delivered') && usage.every(entry=>entry.crucibleFaults===0))) {
+          requireStagedCi(id,'published canary',false);
+          return;
+        }
       }
     }
+    if (aged) throw Error('Stable promotion requires a recorded delivery on the published canary with zero Crucible fault stops.');
     throw Error('Stable promotion requires the same tree in a published canary at least one day old.');
   }
   function matchesCanaryTree(tip,id) {
@@ -430,7 +455,7 @@ function publish(settings, scratch, createScratch) {
     if (!settings.json) print('Verified '+name+' for '+targetCommit+'.');
     return runInfo;
   }
-  function requireStagedCi(staged) {
+  function requireStagedCi(staged, subject = 'staged commit', wait = settings.wait) {
     const list = () => {
       const listed = run('gh',['run','list',...repo,'--workflow','ci.yml','--commit',staged,'--limit','100',
         '--json','databaseId,event,headBranch,headSha,status,conclusion,url'],publicRoot,{write:true});
@@ -443,26 +468,26 @@ function publish(settings, scratch, createScratch) {
     let runs = list();
     if (settings.dryRun) return null;
     const waiting = runs.find(pending);
-    if (settings.wait && waiting && !runs.some(success)) {
-      print('Waiting for CI run '+waiting.databaseId+' ('+waiting.url+') for staged commit '+staged+'.');
+    if (wait && waiting && !runs.some(success)) {
+      print('Waiting for CI run '+waiting.databaseId+' ('+waiting.url+') for '+subject+' '+staged+'.');
       run('gh',['run','watch',String(waiting.databaseId),...repo,'--exit-status'],publicRoot,{write:true,allowFailure:true});
       runs = list();
     }
     const green = runs.find(success);
     if (green) {
-      if (!settings.json) print('Verified CI run '+green.databaseId+' ('+green.url+') for staged commit '+staged+'.');
+      if (!settings.json) print('Verified CI run '+green.databaseId+' ('+green.url+') for '+subject+' '+staged+'.');
       return green;
     }
     const info = runs.find(pending) ?? runs[0];
-    if (!info) throw Error('No CI (ci.yml) run found for staged commit '+staged+'. Retry after GitHub starts the run.');
+    if (!info) throw Error('No CI (ci.yml) run found for '+subject+' '+staged+'. Retry after GitHub starts the run.');
     const state = pending(info) ? info.status : info.conclusion || 'completed without a conclusion';
     const retry = pending(info) ? ' Retry with --wait to watch the run.' : ' Retry after CI succeeds.';
-    throw Object.assign(Error('CI run '+info.databaseId+' ('+info.url+') for staged commit '+staged+' is '+state+'.'+retry),
+    throw Object.assign(Error('CI run '+info.databaseId+' ('+info.url+') for '+subject+' '+staged+' is '+state+'.'+retry),
       {ciRun:info});
   }
   function verifiedReleaseNotes(markdown) {
     const summary = settings.message ?? ('Crucible '+version+(canary ? ' canary (pre-release of '+version+')' : ''));
-    const notes = [summary, urgentNote, '## Changelog\n\n'+changelogSection(markdown, version)].filter(Boolean).join('\n\n');
+    const notes = [summary, urgentNote, smokeNote, '## Changelog\n\n'+changelogSection(markdown, version)].filter(Boolean).join('\n\n');
     const noteHits = scan.scanText('release-notes', notes);
     if (noteHits.length) {
       reportHits(noteHits);

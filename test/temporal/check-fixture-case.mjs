@@ -164,7 +164,7 @@ test(scenario==='deadline'
   let retryFailure;
   let waiting;
   const workflows = await factoryWorkflows();
-  const worker = await createFactoryWorker({ connection, taskQueue: id,
+  const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: id,
     ...workflows, activities: { ...activities,
       async executeInvocation(spec) {
         launches.push(spec.id);
@@ -186,7 +186,7 @@ test(scenario==='deadline'
       },
     } });
   const result = await worker.runUntil(async () => {
-    const client = new Client({ connection: server.connection });
+    const client = new Client({ connection: server.connection, namespace: server.namespace });
     const handle = await client.workflow.start('invocationProof', { workflowId: id, taskQueue: id,
       args: [owner, [], { invocation: verifier, base, project, deliver: true, repair: !live }] });
     try {
@@ -204,7 +204,7 @@ test(scenario==='deadline'
             store.registerProject({ id: 'fixture', repo, target: 'main', checks: [] });
             const intake = store.createNativeIntake('fixture', { session: id, owner: { pid: process.pid, identity: 'fixture', token: id } });
             store.updateIntake(intake.id, intake.revision, { temporalAdmission: { workflowType: 'goalWorkflow',
-              workflowId: id, runId, namespace: 'default', taskQueue: id, fingerprint: id, revision: 0 } });
+              workflowId: id, runId, namespace: server.namespace, taskQueue: id, fingerprint: id, revision: 0 } });
             const messages = [];
             const read = async () => ({
               runId, receipts: [], status: (await handle.describe()).status.name,

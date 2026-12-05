@@ -52,9 +52,9 @@ for (const fixtureRetry of [false, true]) test(
       finally { await server.close(); }
     }, { timeout: 30_000 });
     connection = await NativeConnection.connect({ address: server.address });
-    const client = new Client({ connection: server.connection });
+    const client = new Client({ connection: server.connection, namespace: server.namespace });
     const workflows = await factoryWorkflows();
-    const worker = await createFactoryWorker({ connection, taskQueue: queue, ...workflows, activities: {
+    const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: queue, ...workflows, activities: {
       acquireDispatchSlot: acquireFixtureDispatchSlot, releaseDispatchSlot,
       async executeInvocation(spec) {
         attempts.push(spec);

@@ -42,7 +42,7 @@ test('a held ticket gives its slot to an independent sibling and takes it back o
   const server=await service(root);t.after(()=>server.close());
   const connection=await connectTemporalWorker(server.address);t.after(()=>connection.close());
   let firstRequests=0;
-  const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
     readGoalPlan:async()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:[]}],
     readGoalConcurrency:async()=>1,
     // The real repository slots: concurrency 1 for the project, with the held-ticket discount.
@@ -56,7 +56,7 @@ test('a held ticket gives its slot to an independent sibling and takes it back o
     },releaseGoalSlot:async(_manifest,owner)=>releaseSourceSlot(project,undefined,owner),
     prepareGoalOutcome:async(_manifest,item)=>({first,second})[item.key],
     prepareAggregateGoalReview:async()=>{throw ApplicationFailure.nonRetryable('no aggregate in this fixture');}}});
-  const client=new Client({connection:server.connection});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   await worker.runUntil(async()=>{
     const handle=await client.workflow.start('goalWorkflow',{workflowId:id,taskQueue:id,args:[{path:'fixture',sha256:'fixture'}]});
     const held=client.workflow.getHandle(id+'/outcome/first');
