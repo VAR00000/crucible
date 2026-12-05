@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {inspectWindowsProcesses} from '../../src/installation-processes.ts';
 import {latestPublishedRelease, releaseRepository} from '../../src/public-releases.ts';
 import {compareReleaseVersions, releaseVersion} from '../../src/release-version.ts';
-import {readPackageVersion, releaseDatabaseManifest} from '../../src/release.ts';
+import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema} from '../../src/release.ts';
 
 const script = fileURLToPath(import.meta.url);
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -17,6 +18,34 @@ const skip = reason => console.log('SKIP | '+reason);
 
 function timing(label, started) {
   console.log('TIME | '+label+' | '+((performance.now() - started) / 1000).toFixed(1)+' s');
+}
+
+function queueEvidence(file) {
+  if (!existsSync(file)) return null;
+  try {
+    const hash = releaseDatabaseSchema(file);
+    using db = new DatabaseSync(file, {readOnly: true});
+    const objects = db.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name").all();
+    const heartbeat = objects.some(({name}) => name === 'watch_meta')
+      ? db.prepare("SELECT value FROM watch_meta WHERE key = 'detector'").get()?.value : undefined;
+    return {hash, heartbeat, objects};
+  } catch (error) {
+    return {error: error.message};
+  }
+}
+
+function reportQueueEvidence(phase, state) {
+  try {
+    const at = new Date().toISOString();
+    const releases = readReleaseHistory(state).map(({id, previous, commit, version, channel, activatedAt, updatedFrom, databases, databaseBackup}) =>
+      ({id, previous, commit, version, channel, activatedAt, updatedFrom, databases, databaseBackup}));
+    const directory = join(state, 'backups');
+    const backups = existsSync(directory) ? readdirSync(directory).filter(name => /^queue-before-.*\.sqlite$/.test(name))
+      .map(name => ({name, ...queueEvidence(join(directory, name))})) : [];
+    console.log('QUEUE | '+phase+' | '+JSON.stringify({at, releases, live: queueEvidence(join(state, 'watcher', 'queue.sqlite')), backups}));
+  } catch (error) {
+    console.log('QUEUE | '+phase+' | '+error.message);
+  }
 }
 
 export function command(program, args, {cwd = workspace, env = process.env, capture = true, label} = {}) {
@@ -152,13 +181,20 @@ function exercise(scratch, stableTag, candidate, commit) {
     fixture('setup', 'stable setup', '--use-existing', '--answers', answers);
     verify(stableTag.slice(1), base, 'stable');
     const before = releaseDatabaseManifest([state]);
+    reportQueueEvidence('before canary', state);
     console.log('Update to '+candidate.tag+' at '+commit);
     fixture('update', 'candidate activation', candidate.tag, '--channel', 'canary');
     verify(candidate.version, commit, 'canary');
     console.log('Return to '+stableTag);
     const selected = JSON.parse(cli(['update', '--channel', 'stable', '--check', '--json', '--install', checkout], true));
     assert.equal(selected.tag, stableTag, 'The public stable release changed during verification');
-    fixture('update', 'stable activation', '--channel', 'stable');
+    reportQueueEvidence('before return to stable', state);
+    try {
+      fixture('update', 'stable activation', '--channel', 'stable');
+    } catch (error) {
+      reportQueueEvidence('failed return to stable', state);
+      throw error;
+    }
     verify(stableTag.slice(1), base, 'stable');
     assert.deepEqual(releaseDatabaseManifest([state]), before);
   } finally {
@@ -176,6 +212,7 @@ export async function main() {
   const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-upgrade-'));
   const commit = command('git', ['rev-parse','--verify','HEAD']);
   assert.equal(commit, process.env.GITHUB_SHA, 'Expected the exact CI candidate commit');
+  console.log('Candidate '+process.env.GITHUB_EVENT_NAME+' '+process.env.GITHUB_REF+' tree '+command('git', ['rev-parse', 'HEAD^{tree}']));
   const stable = await latestPublishedRelease('stable');
   assert.ok(compareReleaseVersions(stable, '1.3.0') >= 0, 'Stable must support release channels');
   const packageVersion = readPackageVersion(workspace);
