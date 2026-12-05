@@ -123,13 +123,16 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
       if(role==='developer'){
         assert.match(prompt,/project checks through the supplied `checkScheduler`/i);
         assert.match(prompt,/copy its complete command string/i);
+        assert.match(prompt,/wait and retry.*never report .* as a finding/i);
       }else{
         assert.match(prompt,/Runner owns command execution for required checks/i);
         assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`/i);
+        assert.match(prompt,/If a shared resource is busy, wait and retry/i);
+        assert.match(prompt,/Report environment or pipeline problems[^\r\n]*busy ports[^\r\n]*outside `findings`/i);
+        assert.match(prompt,/The Runner enforces violations and requires `changesDecision` plus an updated record for a changed rule/);
+        assert.match(prompt,/Cite the invariant number and short title, using `existing-contract` for a structured blocker/);
       }
-      assert.ok(/wait and retry.*never report .* as a finding/i.test(prompt),`${role} waits for shared resources`);
     }
-    assert.match(copilotCommand('verifier',job,project).stdin!,/breaks a recorded invariant or decision[^\r\n]*Earlier violations set no precedent/);
     assert.match(copilotCommand('developer',job,project).stdin!,/supplies `architecture`, read it first/);
   }finally{store.close();}
 });
