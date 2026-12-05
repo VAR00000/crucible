@@ -48,6 +48,28 @@ test('the route suggestion is due once, on the first message of an undelegated r
   assert.match(auto.line,/without asking/);
 });
 
+test('an explicit no-confirmation instruction settles this turn like project skip',()=>{
+  const project={};
+  const first={messages:[user('Add CSV export')]};
+  const skip=routeSuggestion(first,{intake:{workflow:'skip'}});
+  for(const instruction of ['please start the work without further questions','Proceed without questions.',
+    'GO AHEAD WITHOUT ASKING FOR CONFIRMATION!','No need to confirm.','No need to ask for confirmation.',
+    'No confirmation needed.']){
+    const message=`Add CSV export. ${instruction}`;
+    assert.deepEqual(routeSuggestion({messages:[user(message)]},project),skip,message);
+    assert.deepEqual(routeSuggestion({messages:[]},project,message),skip,message);
+  }
+  const waived='Add CSV export, then proceed without further questions.';
+  const followup={messages:[...first.messages,assistant('Which format?')]};
+  assert.deepEqual(routeSuggestion(followup,{intake:{workflow:'auto'}},waived),skip);
+  assert.equal(routeSuggestion({messages:[user(waived)]},project,'Also include headers.').workflow,'suggest');
+  for(const message of ['Add CSV export.','Add CSV export and proceed.',
+    'Add CSV export. Do not proceed without further questions.',
+    'Add a label that says "No confirmation needed."'])
+    assert.equal(routeSuggestion({messages:[user(message)]},project).due,true,message);
+  assert.match(skip.line,/asking only a question that blocks it/);
+});
+
 test('intake and coordination guard admit supplied sources without granting adjacent state',()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-intake-guard-'));
   const repo=join(root,'repo'),issueDirectory=join(root,'issue'),coordinationDirectory=join(root,'coordination');
@@ -125,12 +147,43 @@ test('the shared intake guidance carries the route table once and reaches the na
     assert.match(prompt,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/);
     assert.match(prompt,/intakeWorkflow: suggest; if this is new work beyond a question or a trivial stated fix, reply with the one-line route suggestion/);
     assert.match(prompt,/first reply.*ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);
-    const later=store.createIntake('p','Add CSV export');
-    assert.doesNotMatch(command({...later,instructions:snapshot},project,undefined,undefined,store).stdin!,/Missing steering documents/);
+    const later=store.createIntake('p','Add CSV export. Please start the work without further questions.');
+    const direct=command({...later,instructions:snapshot},project,undefined,undefined,store).stdin!;
+    assert.doesNotMatch(direct,/Missing steering documents/);
+    assert.match(direct,/intakeWorkflow: skip; no route suggestion on this turn; settle the ticket without a suggestion or scope line, asking only a question that blocks it/);
     assert.match(prompt,/"ticket":\{"title"/);
     const skipped=copilotIntakeCommand({...intake,instructions:snapshot},{...project,intake:{workflow:'skip' as const}}).stdin!;
     assert.match(skipped,/intakeWorkflow: skip; no route suggestion/);
     assert.match(readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8'),/Under `skip`, make neither a suggestion nor a scope line/);
+  }finally{store.close();}
+});
+
+test('planning prompts describe the controlled hand-off once and leave open decisions with the owner',()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-intake-handoff-'));
+  const instructions=captureInstructions(root);
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo:root,target:'main',checks:[],intake:{workflow:'skip' as const}};
+    store.registerProject(project);
+    const intake={...store.createIntake('p','Implement CSV export'),instructions};
+    const job=store.accept({project:'p',outcome:'Implement CSV export',acceptance:['Exports CSV'],dependencies:[]});
+    const controlled=copilotIntakeCommand(intake,project).stdin!.split('\nContext:\n')[0]!;
+    const active=copilotIntakeCommand(intake,project,job).stdin!.split('\nContext:\n')[0]!;
+    const native=nativeAgentPrompt(instructions);
+    const handoff=/returning ready:true and start:true/g;
+    for(const prompt of [controlled,active,native]){
+      assert.doesNotMatch(prompt,/explicit implementation (?:command|delegation)|explicit delegation|ask the owner for a go-ahead when the plan is ready|the human starts it explicitly/i);
+      assert.match(prompt,/ownerPending:true.*open question/);
+    }
+    assert.equal([...controlled.matchAll(handoff)].length,1);
+    const contract=controlled.split('Factory intake interface:\n')[1]!;
+    assert.match(contract,/returning ready:true and start:true with a brief is the hand-off\. No tool or command is needed\. The runner files the ticket and starts the Developer\./);
+    assert.match(contract,/ready and start in context show the previous turn's state/);
+    assert.match(contract,/Ask the owner any unresolved material question in message/);
+    assert.doesNotMatch(active,handoff);
+    assert.doesNotMatch(native,handoff);
+    assert.match(native,/The runner starts a settled goal automatically/);
+    assert.match(native,/`discussionOnly:true`.*persists across turns/);
   }finally{store.close();}
 });
 

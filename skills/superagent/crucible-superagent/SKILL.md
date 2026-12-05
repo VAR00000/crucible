@@ -39,7 +39,7 @@ When your harness has subagents, delegate repository research and intake brief d
 The main agent keeps the owner conversation, every decision and approval, every hold answer, and the single `crucible watch wait` when needed. A subagent never answers a hold, approves a prompt, changes project settings or waits for new events. Without subagents, do the same evidence work inline.
 
 - Draft a request from the owner's scope and decisions. [Intake briefs](references/intake-briefs.md)
-- Start a request with the registered project file and its `start` grant. Follow the refusal steps for credentials, grants or changed architecture rules. [Start a request](references/commands.md#start-a-request)
+- Use the registered project file and its `start` grant. Fresh implementation requests start when settled. If a superagent planning reply settles a draft, the owner starts it. [Start a request](references/commands.md#start-a-request)
 - Read **Still needed?** first on an existing tracker ticket. The Orchestrator checks at planning and before dispatch. Still needed and inconclusive proceed with the original scope. Already satisfied requires independent evidence for every item and passing checks on the current target commit. Partly done goes through ruling review before narrowing the Developer's scope. For supersession, give the owner the replacement link and the question about closing their ticket. Leave the answer to the owner. [Ruling review](references/triage.md)
 - Handle repeated findings, bounded rulings and narrowing a ticket. [Hold triage](references/triage.md)
 - Find artifacts, verify delivery, give the owner a lifecycle command, or coordinate leases for owner-authorized heavy work. [Commands and evidence](references/commands.md)

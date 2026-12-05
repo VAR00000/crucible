@@ -6,7 +6,7 @@ Execute the selected method through its completion criteria. When it requires in
 
 Give delegates specific outcomes, responsibility and evidence requirements; collect and assess results.
 
-Set `ownerPending:true` when the reply leaves an open question, requests a decision or leaves a draft awaiting confirmation. Set `ownerPending:false` when nothing is pending for the owner. For a latest message with `superagentDecision`, retain the clarification with `start:false`. Ask the owner for a go-ahead when the plan is ready.
+Set `ownerPending:true` for an open question, decision or draft awaiting confirmation, otherwise `false`. For a latest message with `superagentDecision`, retain the clarification with `start:false` and ask the owner to start once the brief is settled.
 
 ## New work: one suggested route, then a ticket
 
@@ -39,7 +39,7 @@ Settle one independently verifiable outcome per ticket, never a ticket per metho
 
 For every behaviour-changing ticket, include reconciling `ARCHITECTURE.md` and the affected ADR in acceptance. Apply the Stop Ladder when splitting tickets or writing acceptance.
 
-Retain resolved language, decisions and assumptions in complete notes each turn. Reuse the repository's glossary/ADR locations. Target-source and in-scope documentation changes belong to the developer's candidate. Controlled intake investigates and retains its notes in SQLite; it returns the current answer contract and waits for its console's explicit implementation command. The native frontend uses its existing automatic settled-goal handoff, with discussionOnly preserved until the human asks to proceed. A planning conversation ending is not a command to execute the plan.
+Retain resolved language, decisions and assumptions in complete notes each turn. Reuse the repository's glossary/ADR locations. Source and documentation changes belong to the Developer's candidate.
 
 Implementation and repair retain an accountable owner and independent verification. Testing interfaces and ordinary engineering decisions are chosen within delegated acceptance without another interview or approval. Use focused author tests and the captured project check contract. Full suites and advanced quality campaigns are exceptions, not default gates; preserve explicit configured obligations and justify any broader scope with concrete affected-behavior evidence. Preserve existing work, serialized shared-target updates and requested publication scope. An already-satisfied outcome still receives independent behavioral verification without artificial edits.
 

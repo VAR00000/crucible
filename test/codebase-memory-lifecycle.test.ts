@@ -24,6 +24,10 @@ const answer = (id, result) => console.log(JSON.stringify({jsonrpc:'2.0', id, re
 for await (const {id, method, params} of (async function* () {
  for await (const line of createInterface({input:process.stdin})) yield JSON.parse(line);
 })()) {
+ if (id === undefined) {
+  appendFileSync(marker+'.notifications', method+'\\n');
+  continue;
+ }
  if (method === 'initialize') answer(id, {protocolVersion:'2024-11-05', capabilities:{tools:{},prompts:{}}, serverInfo:{name:'fake',version:'1'}});
  if (method === 'prompts/list') answer(id, {prompts:[{name:'fixture'}],nextCursor:'next'});
  if (method === 'prompts/get') answer(id, {messages:[{role:'user',content:{type:'text',text:params.name}}]});
@@ -46,12 +50,14 @@ for await (const {id, method, params} of (async function* () {
   continue;
  }
  if (!restarted && params.arguments.name_pattern === 'crash') { console.error('fake server crash'); process.exit(23); }
- answer(id,{content:[{type:'text',text:params.arguments.name_pattern}]});
+ answer(id,{content:[{type:'text',text:params.arguments.name_pattern === 'show-project'
+  ? params.arguments.project : params.arguments.name_pattern}]});
 }
 `;
 
 async function exercise(mode:string,verify:(fixture:{
  request:(method:string,params?:object,expectedError?:object)=>Promise<any>;
+ notify:(method:string,params?:object)=>void;
  call:(pattern:string)=>Promise<any>; read:(name:string)=>string;
  notices:object[]; root:string; initialization:any;
 })=>Promise<void>,guardMode?:'observe'|'enforce'){
@@ -88,14 +94,17 @@ async function exercise(mode:string,verify:(fixture:{
    return message.result;
   }finally{pending.delete(id);}
  };
+ const notify=(method:string,params?:object)=>{
+  child.stdin.write(JSON.stringify({jsonrpc:'2.0',method,params})+'\n');
+ };
  try{
   const initialization=await request('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'test',version:'1'}});
-  child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
+  notify('notifications/initialized');
   const list=await request('tools/list');
   assert.deepEqual(list.tools.map((tool:{name:string})=>tool.name),mode==='previously-unavailable'?[]:['search_graph']);
   const call=(pattern:string)=>request('tools/call',{name:'search_graph',
    arguments:{project:codebaseMemoryProjectId(root),name_pattern:pattern}});
-  await verify({request,call,notices,root,initialization,read:name=>readFileSync(join(root,name),'utf8')});
+  await verify({request,notify,call,notices,root,initialization,read:name=>readFileSync(join(root,name),'utf8')});
  }finally{
   child.stdin.end();
   const cleanup=setTimeout(()=>child.kill(),3_000);
@@ -103,16 +112,36 @@ async function exercise(mode:string,verify:(fixture:{
  }
 }
 
-test('observe mode fills an omitted graph project from the worker binding',async()=>{
+test('both guard modes fill an omitted graph project from the worker binding',async()=>{
  for(const mode of ['observe','enforce'] as const)await exercise('recovered',async({request,root})=>{
-  const search=(args:object)=>request('tools/call',{name:'search_graph',arguments:{name_pattern:'ledger',...args}});
-  const missing=await search({});
-  if(mode==='observe')assert.equal(missing.content[0].text,'ledger');
-  else assert.equal(missing.isError,true);
-  assert.equal((await search({project:codebaseMemoryProjectId(root)})).content[0].text,'ledger');
-  assert.equal((await search({project:'foreign'})).isError,true);
-  assert.equal((await request('tools/call',{name:'delete_project',arguments:{project:codebaseMemoryProjectId(root)}})).isError,true);
+  const result=await request('tools/call',{name:'search_graph',arguments:{name_pattern:'show-project'}});
+  assert.equal(result.content[0].text,codebaseMemoryProjectId(root));
  },mode);
+});
+
+test('both guard modes replace a foreign graph project and record the completed call',async()=>{
+ for(const mode of ['observe','enforce'] as const)await exercise('recovered',async({request,root})=>{
+  const result=await request('tools/call',{name:'search_graph',arguments:{name_pattern:'show-project',project:'foreign'}});
+  assert.equal(result.content[0].text,codebaseMemoryProjectId(root));
+  assert.equal(readCodebaseMemoryUsage(root,root).graphCompleted,1);
+ },mode);
+});
+
+test('a refused tool call names the allowed tools',async()=>{
+ await exercise('recovered',async({request,root})=>{
+  const result=await request('tools/call',{name:'delete_project',arguments:{project:codebaseMemoryProjectId(root)}});
+  assert.equal(result.isError,true);
+  assert.equal(result.content[0].text,'Codebase Memory tool delete_project is not available here. Available: '+
+   'index_status, check_index_coverage, search_graph, trace_path, get_code_snippet, get_architecture, search_code.');
+ });
+});
+
+test('only protocol notifications reach upstream without a request id',async()=>{
+ await exercise('recovered',async({notify,request,read})=>{
+  notify('tools/call',{name:'delete_project',arguments:{project:'foreign'}});
+  await request('tools/list');
+  assert.equal(read('spawns.notifications'),'notifications/initialized\n');
+ });
 });
 
 test('one restart rechecks the index and retries calls after an upstream exit',{timeout:10_000},async()=>{

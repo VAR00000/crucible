@@ -4,6 +4,7 @@
 
 ### What changed
 
+- Controlled intake tells the Orchestrator to hand off a settled implementation request in its final reply. It still asks the owner to resolve open questions.
 - Developers can stage, commit, and inspect Git changes in their assigned worktrees. The read guard observes by default. The dashboard and Doctor report observed and enforced denials by release. Set `CRUCIBLE_READ_GUARD=enforce` to try experimental enforcement. A recorded enforced denial that blocks delivery appears as a Crucible fault with the denied command and rule.
 - Publication checks for a real smoke delivery on the release revision. Stable promotion also checks for a delivery on the published canary without recorded Crucible-fault stops. The native hook regression test replays a seed corpus of legitimate worker commands.
 - Hosted CI retries failed test files once in isolation and records recovered files in the job summary and artifacts. The aggregate check blocks files recorded as flaky in three or more runs in a week, with an exception for changes to the test or its source. Local retries are opt-in with `--retry-failed`.
