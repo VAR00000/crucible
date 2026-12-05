@@ -58,7 +58,12 @@ export function ticketLabel(outcome) {
 
 /** Tracker links explicitly listed on a request, or the selected ticket's own link. */
 export function trackerLinks(goal, outcome) {
-  if (outcome) return outcome.ticket ? [{...outcome.ticket,text:ticketLabel(outcome)}] : [];
+  if (outcome) {
+    const followUp = outcome.narrowed?.followUp;
+    return [...outcome.ticket?[{...outcome.ticket,text:ticketLabel(outcome)}]:[],
+      ...outcome.replacement?[{url:outcome.replacement,text:'Replacement #'+outcome.replacement.split('/').at(-1)}]:[],
+      ...followUp?[{label:'Follow-up',text:'Narrowed · Follow-up',title:followUp.outcome,url:followUp.url}]:[]];
+  }
   return list(goal.tickets).filter(Boolean).map(ticket=>({...ticket,text:ticket.label}));
 }
 
@@ -73,6 +78,7 @@ export function releaseFooter(release, versionLabel, updateAvailable, selectedCh
 
 /** The status every goal and outcome shows: a word, an icon that reads without colour, and a tone. */
 function baseStatus(item, needsYou) {
+  if (item.step==='Superseded') return {label:'Superseded',icon:'✓',tone:'done'};
   if ('key' in item) {
     const phase = phaseOf(item);
     if (['needs-owner','repairing','in-progress'].includes(phase)) return {icon:PHASES[phase].icon,label:PHASES[phase].word,tone:phase==='in-progress'?'waiting':'attention'};
@@ -143,7 +149,7 @@ function statusFor(item={}, card) {
   currentText = card?.content?.ruleCard?.summary[0] ?? currentText;
   const phase = 'key' in item ? phaseOf(item) : item.state==='waiting'?'external-wait':item.state==='planning'?'running':item.state;
   const graph = PHASES[phase]??PHASES.running;
-  const graphStatus = owner||card&&graph.word==='Needs you';
+  const graphStatus = owner||item.step==='Superseded'||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
     graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
@@ -346,6 +352,7 @@ export function pipelineLanes(item={}, card) {
   let current = waitingForOwner
     ? reached.findLast(step=>step.owner&&step.state==='waiting')
     : currentLabel ? undefined
+    : item.step==='Waiting for CI' ? reached.findLast(step=>step.name==='Waiting for CI'&&step.state==='waiting')
     : isLive ? reached.findLast(step=>step.state==='current'&&(value.label!=='Ruling review'||step.name==='Ruling review'))
     : isDelivered ? reached.findLast(step=>['Merged','Final review'].includes(step.name)&&step.state==='done')
     : item.state==='blocked' ? reached.findLast(step=>step.state==='failed') : undefined;
@@ -568,6 +575,9 @@ export function figure(goal, now=Date.now()) {
   const single = outcomes.length===1 ? outcomes[0] : undefined;
   const rounds = single?.rounds ?? goal.rounds;
   const repairs = rounds+' repair'+(rounds===1?'':'s');
+  const superseded = outcomes.filter(item=>item.step==='Superseded').length;
+  const delivered = outcomes.filter(item=>item.state==='delivered').length-superseded;
+  const tally = superseded ? `${delivered} delivered, ${superseded} superseded` : `${delivered} of ${outcomes.length} delivered`;
   if (goal.state==='question') return list(goal.actions).includes('start') ? 'plan ready' : 'waits for your answer';
   if (goal.draft) return 'draft · '+ago(goal.since,now);
   // Between the checks and the merge a split request says where it is: "3 of 3 checked · final review running".
@@ -581,10 +591,9 @@ export function figure(goal, now=Date.now()) {
     const waits = outcomes.filter(item=>phaseOf(item)==='waits-for-ticket');
     const blockers = [...new Set(waits.flatMap(item=>(item.dependsOn??[]).map(key=>outcomes.find(other=>other.key===key))
       .filter(other=>other && other.state!=='delivered').map(ticketLabel)))];
-    const delivered = outcomes.filter(item=>item.state==='delivered').length+' of '+outcomes.length+' delivered';
-    return delivered+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
+    return tally+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
   }
-  if (outcomes.length>1 && goal.state!=='planning') return outcomes.filter(item=>item.state==='delivered').length+' of '+outcomes.length+' delivered';
+  if (outcomes.length>1 && goal.state!=='planning') return tally;
   if (goal.state==='planning') return 'planning';
   if (goal.state==='running') return single && phaseOf(single)==='repairing' ? 'repairing, round '+single.rounds : lower(single?outcomeStatus(single).stepStatus:goalStatus(goal).stepStatus);
   if (goal.state==='waiting') return lower(goalStatus(goal).stepStatus);

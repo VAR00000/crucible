@@ -115,7 +115,12 @@ function powershellRead(scope:ReadScope,cwd:string,name:string,tokens:Token[]){
  checkPaths(scope,cwd,paths.length?paths:[{value:'.',quoted:false}],recursive?'tree':'literal',literal);
 }
 
-export interface GitReadBinding {branch:string;base?:string}
+export interface GitReadBinding {branch:string;base?:string;pinnedFiles?:true}
+
+export function ticketEvidencePath(value:unknown):value is string{
+ return typeof value==='string'&&value.length<=260&&!/[\\:\p{Cc}]/u.test(value)&&
+  value.split('/').every(part=>part&&part!=='.'&&part!=='..'&&part.toLowerCase()!=='.git');
+}
 
 const objectId=/^[a-f0-9]{7,64}$/i;
 const fullObjectId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -337,6 +342,8 @@ function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,bin
  if(tokens[0]?.value==='--no-pager')tokens=tokens.slice(1);
  const noReplace=tokens[0]?.value==='--no-replace-objects';
  if(noReplace)tokens=tokens.slice(1);
+ const noLazyFetch=binding?.pinnedFiles&&tokens[0]?.value==='--no-lazy-fetch';
+ if(noLazyFetch)tokens=tokens.slice(1);
  const operation=tokens.shift()?.value;
  const values=tokens.map(token=>token.value);
  const separator=values.indexOf('--');
@@ -347,6 +354,16 @@ function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,bin
   throw new ReadScopeError(cwd,'must be the assigned worktree for Git commands');
  let lookup:ReturnType<typeof gitProbe>|undefined;
  const git:ReturnType<typeof gitProbe>=(args,input)=>(lookup??=gitProbe(cwd))(args,input);
+ if(operation==='show'&&noLazyFetch&&noReplace&&binding?.base&&fullObjectId.test(binding.base)&&separator===-1&&
+   values.length===3&&values[0]==='--no-ext-diff'&&values[1]==='--no-textconv'){
+  const object=values[2]!;
+  if(object.startsWith(binding.base+':')){
+   if(!ticketEvidencePath(object.slice(binding.base.length+1)))return unexpected('a literal path in the pinned target commit');
+   checkGitHistory(scope,cwd,[binding.base],binding,true,git);
+   return 'read';
+  }
+ }
+ if(binding?.pinnedFiles)return unexpected('a blob read at the pinned target commit');
  if(change){
   if(!lstatSync(resolve(cwd,'.git'),{throwIfNoEntry:false}))return unexpected('Git at the assigned worktree root');
   if(tokens.some(token=>token.comma||!token.value||token.value.includes('"')))
@@ -508,6 +525,8 @@ export function hasShellWrite(script:string,isWrite:(command:string)=>boolean):b
   const [program,...args]=[...command.matchAll(shellToken)].map(([word])=>word.replace(/^(['"])(.*)\1$/,'$2'));
   if(!program)return false;
   const name=basename(program).toLowerCase().replace(/\.(?:exe|cmd|bat)$/,'');
+  // Package scripts can write build outputs or run lifecycle hooks.
+  if(['npm','pnpm','yarn'].includes(name)&&/^(?:run|run-script|build|test|start|stop|restart|exec|dlx)$/.test(args[0]??''))return true;
   if(name!=='git')return isWrite(command)||isWrite(name);
   // Keep the write policy even when Git is invoked with a repository or config override.
   let index=0;

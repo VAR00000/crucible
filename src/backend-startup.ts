@@ -38,11 +38,11 @@ export function retainedIntakeBackend(intake:Pick<Intake,'pending'|'temporalBack
  return selected;
 }
 
-export async function resolveAdmissionBackend(store:FactoryStore,project:Project,intake:Intake,projectFile:string|undefined,
+export async function resolveAdmissionBackend(store:FactoryStore,project:Project,intake:Pick<Intake,'temporalBackend'>,projectFile:string|undefined,
  snapshot:ReturnType<typeof captureInstructions>,yolo?:boolean,
- {inspect,verifyProject}:Pick<StartupBackendOptions,'inspect'>&{verifyProject?:boolean}={}):Promise<BackendSelection>{
+ {inspect,verifyProject,admission}:Pick<StartupBackendOptions,'inspect'>&{verifyProject?:boolean;admission?:ReturnType<typeof readAdmissionConfiguration>}={}):Promise<BackendSelection>{
  const app=process.env.LOCALAPPDATA!;
- const {configuration,permissions}=readAdmissionConfiguration(app,projectFile,yolo,verifyProject?project:undefined);
+ const {configuration,permissions}=admission??readAdmissionConfiguration(app,projectFile,yolo,verifyProject?project:undefined);
  const active=store.selection();
  const registered=store.project(project.id);
  const fromProject=active.active===project.id&&!active.requested&&registered.repo===project.repo&&registered.target===project.target;

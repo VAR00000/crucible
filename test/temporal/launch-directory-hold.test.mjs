@@ -24,7 +24,7 @@ test('Windows holds a proven launch directory failure on the exact Activity unti
   { skip: herdrCoreSkip || process.platform !== 'win32' }, async t => {
     const root = mkdtempSync(join(tmpdir(), 'hf-launch-hold-')), queue = randomUUID();
     const server = await service(root), connection = await NativeConnection.connect({ address: server.address });
-    const client = new Client({ connection: server.connection });
+    const client = new Client({ connection: server.connection, namespace: server.namespace });
     const attempts = new Map(), handles = [];
     function spec(directory) {
       const id = randomUUID(), marker = join(root, id);
@@ -50,7 +50,7 @@ test('Windows holds a proven launch directory failure on the exact Activity unti
     }
     const owner = spec(join(root, 'v'.repeat(256)));
     const impossible = spec(join(root, 'a'.repeat(256), 'review'));
-    const createWorker = (installMapping = false) => createFactoryWorker({ connection, taskQueue: queue, workflowsPath, activities: {
+    const createWorker = (installMapping = false) => createFactoryWorker({ connection, namespace: server.namespace, taskQueue: queue, workflowsPath, activities: {
       ...activities, async executeInvocation(input) {
         const info = Context.current().info;
         attempts.set(input.id, [...(attempts.get(input.id) ?? []), info.attempt]);
@@ -113,7 +113,7 @@ test('Windows holds a proven launch directory failure on the exact Activity unti
       });
       await (await createWorker(true)).runUntil(async () => {
         await client.connection.workflowService.unpauseActivity({
-          namespace: 'default', execution: { workflowId: owner.id, runId: workflow.firstExecutionRunId },
+          namespace: server.namespace, execution: { workflowId: owner.id, runId: workflow.firstExecutionRunId },
           id: paused.activityId, noWait: true, identity: 'test-owner',
         });
         assert.equal((await workflow.result()).exitCode, 0);

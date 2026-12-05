@@ -90,9 +90,9 @@ test(`independent source delivery: ${kind}`, {skip:herdrCoreSkip,timeout:kind===
   }
   try{
   server=await startTemporal();native=await NativeConnection.connect({address:server.address});
-  const connection=server.connection,client=new Client({connection});
+  const connection=server.connection,client=new Client({connection, namespace: server.namespace});
   let writers=0,maximumWriters=0;
-  const workflowOptions={connection:native,taskQueue:id,shutdownForceTime:10_000,...await factoryWorkflows(),
+  const workflowOptions={connection:native,namespace:server.namespace,taskQueue:id,shutdownForceTime:10_000,...await factoryWorkflows(),
     activities:{...activities,
       acquireDispatchSlot:acquireFixtureDispatchSlot,
       // Keep native Developers and publishers. The canned checks and reviews only need their command receipts.

@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
+import {probeTokens,type TicketCheckTokenBudget} from './ticket-need-budget.ts';
 
 export const nativeWorkerJournalPath=(session:string)=>join(process.env.COPILOT_HOME??join(homedir(),'.copilot'),'session-state',session,'events.jsonl');
 export type ObservedNativeJournal={path:string;bytes:number;sha256:string};
@@ -30,6 +31,7 @@ export class NativeWorkerJournal {
   private expectedPrompt?:string;
   private replaying=false;
   private identity:string|undefined;
+  private budget?:TicketCheckTokenBudget;
   sessionInfo:{session:string;path:string;version?:string;cwd?:string}|undefined;
   complete=false;
   error:string|undefined;
@@ -40,8 +42,9 @@ export class NativeWorkerJournal {
       return {path,bytes:this.offset,sha256:this.observed.copy().digest('hex')};
     return;
   }
-  constructor(session:string,output:number,options:{resume?:boolean;expectedPrompt?:string}={}){
+  constructor(session:string,output:number,options:{resume?:boolean;expectedPrompt?:string;budget?:TicketCheckTokenBudget}={}){
     this.session=session;this.output=output;this.expectedPrompt=options.expectedPrompt;
+    this.budget=options.budget;
     if(options.resume){
       const file=nativeWorkerJournalPath(session),length=statSync(file).size;this.replaying=true;
       while(this.offset<length){const before=this.offset;this.capture();if(this.offset<=before)throw Error('Retained native worker journal is unavailable; attachment made no progress');}
@@ -77,6 +80,13 @@ export class NativeWorkerJournal {
       const lines=this.partial.slice(0,end+1);this.partial=this.partial.slice(end+1);
       for(const line of lines.split('\n').filter(Boolean)){
         const event=JSON.parse(line);
+        if(this.budget&&this.identified&&this.requested){
+          if(event.agentId)throw Error('A ticket check delegated to another agent');
+          if(event.type==='session.usage_record'){
+            const usage=event.data?.usage;
+            this.budget.observe(usage?.apiCallId,probeTokens(usage?.inputTokens,probeTokens(usage?.outputTokens),usage?.cacheReadTokens));
+          }
+        }
         const matches=event.type==='user.message'&&!event.agentId&&(!this.expectedPrompt||event.data?.content===this.expectedPrompt);
         if(!this.replaying&&(!this.expectedPrompt||this.requested||matches))writeSync(this.output,line+'\n');
         if(event.type==='tool.execution_start'&&event.data?.toolName==='task'&&event.data.toolCallId)

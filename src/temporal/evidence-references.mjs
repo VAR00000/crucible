@@ -66,7 +66,7 @@ function repairAttempt(attempt, superseded, artifact) {
 // Read the existing outcome without interpreting stored claims as fresh evidence.
 export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoot, revision } = {}) {
   const readArtifact = artifactRoot ? scopedArtifacts(artifactRoot) : artifact;
-  const { verification, delivery, repairHistory, aggregate } = outcome;
+  const { verification, delivery, repairHistory, aggregate, ticketIntegration } = outcome;
   const matchesRevision = ({ candidate, base, policyHash }) =>
     candidate === revision.candidate && base === revision.base && policyHash === revision.policyHash;
   const matchesVerification = check => !!verification?.candidate &&
@@ -84,7 +84,7 @@ export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoo
     ...(revision ? { matchesRevision: matchesRevision(attempt) } : {}),
   }));
   if (revision) attempts?.sort((a, b) => Number(b.matchesRevision) - Number(a.matchesRevision) || b.sequence - a.sequence);
-  const finalPolicy = delivery?.status === 'delivered' && delivery.commit === verification?.candidate &&
+  const finalPolicy = delivery?.status === 'delivered' && (delivery.commit === verification?.candidate || ticketIntegration?.state === 'delivered') &&
     delivery.base === verification?.base ? delivery.policyHash : verification?.transportPolicyHash;
   const transportFailures = new Map([
     ...(repairHistory?.attempts.flatMap(attempt => attempt.verifierTransportFailures ?? []) ?? []),
@@ -127,6 +127,10 @@ export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoo
       status: delivery.status, commit: delivery.commit, base: delivery.base, policyHash: delivery.policyHash,
       ...(delivery.unchanged ? { unchanged: true } : {}),
     } } : {}),
+    ...(ticketIntegration?{ticketIntegration:{state:ticketIntegration.state,workflowId:ticketIntegration.workflowId,
+      artifact:readArtifact(ticketIntegration.directory),
+      ...(ticketIntegration.verificationDirectory?{verification:readArtifact(ticketIntegration.verificationDirectory)}:{}),
+      ...(ticketIntegration.reason?{reason:ticketIntegration.reason}:{})}}:{}),
   };
 }
 

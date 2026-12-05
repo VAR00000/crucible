@@ -1,0 +1,144 @@
+import {createHash} from 'node:crypto';
+import {join,relative} from 'node:path';
+import {captureArchitectureRules,type ArchitectureRuleSnapshot} from './architecture.ts';
+import {readProjectAdmission,repositoryProjectFile,triageBindings,type BackendSelection} from './backend-config.ts';
+import {resolveAdmissionBackend} from './backend-startup.ts';
+import {containsDashboardOwnerKey} from './dashboard-auth.ts';
+import {captureInstructions} from './engineering-skills.ts';
+import {canonicalPath,samePath} from './path-identity.ts';
+import type {Project} from './project.ts';
+import {nativeOwnerTokens} from './report-output.ts';
+import {FactoryStore,type Intake} from './store.ts';
+import type {SuperagentActor} from './superagent-queue.ts';
+import {invocationTimeouts} from './timeouts.ts';
+import {projectTracker} from './tracker.ts';
+import {containsRegisteredSuperagentToken,WatchQueue} from './watch-queue.ts';
+
+export interface ProjectStartGrant {
+  project:string;
+  repo:string;
+  target:string;
+  checksHash:string;
+  permissionsHash:string;
+}
+
+type ProjectAdmission=ReturnType<typeof readProjectAdmission>;
+
+function contentHash(content:unknown):string {
+  const json=JSON.stringify(content,(_key,value:unknown)=>{
+    if(!value||typeof value!=='object'||Array.isArray(value))return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key=>[key,(value as Record<string,unknown>)[key]]));
+  });
+  return createHash('sha256').update(json).digest('hex');
+}
+
+function snapshot({project,permissions}:ProjectAdmission,backend:BackendSelection,rules:ArchitectureRuleSnapshot):ProjectStartGrant {
+  const {id,repo,target,configFile,checks,bootstrap,cleanChecks,checkBudget,timeouts,...policy}=project;
+  const {check,...roleTimeouts}=invocationTimeouts({timeouts});
+  const {yolo,network,approvalWaitMinutes}=permissions;
+  const {configuration,commands}=backend;
+  const roles=configuration?{...configuration.roles,...triageBindings(configuration)}:undefined;
+  return {project:id,repo:canonicalPath(repo),target,
+    checksHash:contentHash({checks,bootstrap,cleanChecks:cleanChecks!==false,timeout:check,checkBudget}),
+    permissionsHash:contentHash({configFile:canonicalPath(configFile!),policy,roleTimeouts,rules,yolo,network,approvalWaitMinutes,roles,commands})};
+}
+
+const registeredFile=(project:Project)=>project.configFile??repositoryProjectFile(project.repo);
+
+async function captureStartPolicy(store:FactoryStore,state:string,registered:Project,file:string){
+  const admission=readProjectAdmission(process.env.LOCALAPPDATA!,file),project=admission.project;
+  if(project.id!==registered.id||!samePath(project.repo,registered.repo)||project.target!==registered.target)
+    throw Error(`The project file must match the registered project ${registered.id}, its repository and target.`);
+  if(project.bootstrap)throw Error('Configure the project checks before granting start. Bootstrap checks come from the delivery candidate.');
+  const tracker=projectTracker(project);
+  if(tracker.type==='github'&&!tracker.repo)throw Error('Set tracker.repo or a GitHub origin to bind the ticket destination.');
+  const captured:ProjectAdmission={...admission,project:{...project,repo:registered.repo,tracker,
+    triage:{...project.triage,autoApply:admission.triageAutoApply}}};
+  const instructions=captureInstructions(state);
+  const backend=await resolveAdmissionBackend(store,captured.project,{},file,instructions,undefined,{admission:captured});
+  if(Object.values(backend.configuration?.roles??{}).some(binding=>binding.cli==='codex')){
+    const native=backend.commands.codex?.codexPermissions;
+    if(!native||!samePath(native.cwd,captured.project.repo)||!/^[a-f0-9]{64}$/.test(native.fingerprint))
+      throw Error('Qualify the native Codex worker permissions for this repository before granting or using start.');
+  }
+  const rules=captureArchitectureRules(captured.project);
+  return {project:captured.project,instructions,backend,rules,grant:snapshot(captured,backend,rules)};
+}
+
+export async function grantProjectStart(state:string,id:string):Promise<ProjectStartGrant> {
+  const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+  try{
+    const registered=store.project(id),file=registeredFile(registered);
+    if(!file)throw Error(`Project ${id} needs a project file with configured checks before granting start.`);
+    return (await captureStartPolicy(store,state,registered,file)).grant;
+  }finally{store.close();}
+}
+
+export class SuperagentStartRefused extends Error {}
+
+export function assertSuperagentStartText(state:string,token:string,text:string):void{
+  if(text.includes(token)||containsRegisteredSuperagentToken(state,text)||
+    nativeOwnerTokens(state).some(owner=>text.includes(owner))||containsDashboardOwnerKey(state,text))
+    throw new SuperagentStartRefused('Remove the credential from the request or brief before retrying.');
+}
+
+const quote=(value:string)=>"'"+value.replaceAll("'","''")+"'";
+const approvalCommand=(state:string,name:string,project:string)=>
+  `crucible superagent permissions ${name} --grant start --project ${quote(project)} --state ${quote(state)}`;
+
+function requireStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,project:string){
+  queue.superagents.assertActor(actor);
+  const scope=queue.list().find(item=>item.name===actor.name)!;
+  if(scope.goal||scope.project&&scope.project!==project)
+    throw new SuperagentStartRefused(`Project ${project} is outside this superagent’s start scope.`);
+  const grant=queue.superagents.get(actor.name).startGrants?.find(item=>item.project===project);
+  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can run ${approvalCommand(state,actor.name,project)}`);
+  return grant;
+}
+
+function assertStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,captured:ProjectStartGrant){
+  const grant=requireStartGrant(queue,state,actor,captured.project);
+  const changes=[];
+  if(grant.repo!==captured.repo||grant.target!==captured.target)changes.push('repository or target');
+  if(grant.checksHash!==captured.checksHash)changes.push('checks');
+  if(grant.permissionsHash!==captured.permissionsHash)changes.push('worker permissions');
+  if(changes.length)throw new SuperagentStartRefused(
+    `${changes.join(' and ')} changed for project ${captured.project}. After reviewing the project configuration, `+
+    `the owner can re-approve with ${approvalCommand(state,actor.name,captured.project)}`);
+}
+
+export async function captureSuperagentStart(store:FactoryStore,state:string,actor:SuperagentActor,file:string){
+  // The operand selects a registered path. All policy reads use the path from the registered project.
+  const selected=store.projects().map(project=>({project,filename:registeredFile(project)}))
+    .find(({filename})=>filename!==undefined&&relative(file,filename)==='');
+  if(!selected?.filename)throw new SuperagentStartRefused('Use the registered project file to start a request.');
+  const {project,filename}=selected;
+  const queue=new WatchQueue(state,{busyMs:750});
+  try{
+    requireStartGrant(queue,state,actor,project.id);
+    let captured:Awaited<ReturnType<typeof captureStartPolicy>>;
+    try{captured=await captureStartPolicy(store,state,project,filename);}
+    catch(error){
+      throw new SuperagentStartRefused(`Cannot verify the project configuration and worker permissions. ${error instanceof Error?error.message:String(error)} `+
+        `The owner can review the configuration and re-approve with ${approvalCommand(state,actor.name,project.id)}`);
+    }
+    assertStartGrant(queue,state,actor,captured.grant);
+    return {...captured,actor};
+  }finally{queue.close();}
+}
+
+export function retainSuperagentStart(store:FactoryStore,state:string,captured:Awaited<ReturnType<typeof captureSuperagentStart>>,
+  message:string,brief?:NonNullable<Intake['brief']>):Intake{
+  const {actor,project,grant,instructions,backend,rules}=captured;
+  const queue=new WatchQueue(state,{busyMs:750});
+  try{
+    // Repository setup and validation can wait. Recheck the grant and scope before retaining the request.
+    assertStartGrant(queue,state,actor,grant);
+    if(!store.temporalRouteForRepository(project.repo))throw Error('The Temporal repository route changed during admission');
+    const intake=store.createIntake(project.id,message,{project,brief,instructions,backend:{...backend,frozenPermissions:true},
+      planningArchitectureRules:rules});
+    queue.superagents.record({superagent:actor.name,action:brief?'submit':'intake',goal:intake.id,reason:`Project ${project.id}`,
+      decision:`Checks ${grant.checksHash}\nWorker permissions ${grant.permissionsHash}`,result:'admitted'});
+    return intake;
+  }finally{queue.close();}
+}

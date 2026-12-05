@@ -1,12 +1,15 @@
+import {createHash} from 'node:crypto';
 import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import type {Project} from './project.ts';
 import {listInvariants,type Invariant} from './invariant-verdict.ts';
 import {LESSONS_FILE,readLessons} from './lessons.ts';
+import {canonicalPath} from './path-identity.ts';
 import {factoryHome} from './state-home.ts';
 
 /** crucible.json `architecture`: `rules` names the project's house-rules file instead of .factory/architecture.md. */
 export interface ArchitectureSettings {rules?:string}
+export type ArchitectureRuleSnapshot=readonly (readonly [path:string,sha256:string])[];
 
 export function parseArchitectureSettings(value:unknown):ArchitectureSettings{
   const item=value as Record<string,unknown>;
@@ -24,9 +27,35 @@ export function architectureRules(project:Pick<Project,'repo'|'architecture'>,en
   return candidates.filter(path=>{try{return statSync(path).isFile();}catch{return false;}});
 }
 
+const ruleHash=(path:string)=>createHash('sha256').update(readFileSync(path)).digest('hex');
+
+export function captureArchitectureRules(project:Pick<Project,'repo'|'architecture'>):ArchitectureRuleSnapshot{
+  return architectureRules(project).map(file=>{
+    const path=canonicalPath(file);
+    return [path,ruleHash(path)];
+  });
+}
+
+export class ArchitectureRulesChanged extends Error {}
+
+export function assertArchitectureRules(project:Pick<Project,'repo'|'architecture'>,snapshot:ArchitectureRuleSnapshot):void{
+  const current=architectureRules(project).map(file=>({file,path:canonicalPath(file)}));
+  const changes:string[]=[];
+  for(const [path,hash] of snapshot){
+    const index=current.findIndex(rule=>rule.path===path);
+    if(index<0){changes.push(`removed ${path}`);continue;}
+    const {file}=current.splice(index,1)[0]!;
+    try{if(ruleHash(path)!==hash)changes.push(`changed ${file}`);}
+    catch{changes.push(`could not read ${file}`);}
+  }
+  for(const {file} of current)changes.push(`added ${file}`);
+  if(changes.length)throw new ArchitectureRulesChanged(`Architecture house rules differ from the start snapshot. ${changes.join(', ')}. `+
+    'Restore the approved files or ask the owner to review the changes and re-approve a new request.');
+}
+
 /** The line the Orchestrator receives so the architecture skill reads the house rules. */
-export function architectureRulesLine(project:Pick<Project,'repo'|'architecture'>,env:NodeJS.ProcessEnv=process.env):string{
-  const rules=architectureRules(project,env);
+export function architectureRulesLine(project:Pick<Project,'repo'|'architecture'>,env:NodeJS.ProcessEnv=process.env,
+  rules:readonly string[]=architectureRules(project,env)):string{
   return rules.length?`Architecture house rules (project first, they outrank your defaults): ${rules.join('; ')}.`:'Architecture house rules: none.';
 }
 

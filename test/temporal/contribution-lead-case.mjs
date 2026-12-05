@@ -135,12 +135,19 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
       return {context,invocation:{...role('triage',`console.log(${JSON.stringify(JSON.stringify(ruling))});`),
         id:request.id,directory:request.directory}};
     },
+    prepareRulingReview:async request=>({invocation:{...role('ruling-review',''),id:request.id,directory:request.directory}}),
+    readRulingReview:async(directory,_context,_independent,{proposed,reviewed})=>{
+      assert.ok(reviewed);
+      assert.equal(directory,reviewed.directory);
+      assert.notEqual(proposed.id,reviewed.id);
+      return {verdict:'no-conflict',cleared:true,conflicts:[],citations:[],overrules:[]};
+    },
   };
   const server=await startTemporal();
   const connection=await NativeConnection.connect({address:server.address});
   try{
-      const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:customized});
-      const client=new Client({connection:server.connection});
+      const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:customized});
+      const client=new Client({connection:server.connection, namespace: server.namespace});
       await worker.runUntil(async()=>{
         const handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,[],{
           invocation:verifier,base,project,repair:true,team:{id:'lead',outcome:'Assemble the projections',acceptance:['Preserve published values'],

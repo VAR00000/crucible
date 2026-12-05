@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError, type WorkflowClient, type WorkflowStartOptions } from '@temporalio/client';
 import { matchesTemporalAssignment, temporalClientAddress } from '../temporal-assignment-status.ts';
-import type { FactoryStore } from '../store.ts';
+import { TEMPORAL_WORKER_PROTOCOL, type FactoryStore } from '../store.ts';
 import type { TemporalAdmission } from '../store.ts';
 import type { BackendSelection } from '../backend-config.ts';
-import { captureGoalManifest } from './goal-preparation.ts';
+import { captureGoalManifest, readGoal } from './goal-preparation.ts';
 import type { goalWorkflow, intakeTurnWorkflow, invocationProof } from './workflows.ts';
 import { temporalReadbackRpc } from '../temporal-rpc.ts';
 import { activationInProgress, lockInstallationStartup } from '../worker-ownership.ts';
@@ -71,6 +71,12 @@ export async function startRoutedGoal(
   const gate = await lockInstallationStartup();
   try {
     if (activationInProgress()) throw Error('Factory activation is in progress');
+    if(readGoal(manifest).project.ciChecks?.length){
+      const owner=store.runnerOwner(),worker=owner?.temporal;
+      if(!worker||(owner.protocol??0)<TEMPORAL_WORKER_PROTOCOL||!store.runnerIsAlive()||
+        worker.taskQueue!==taskQueue||worker.namespace!==client.options.namespace||worker.address!==temporalClientAddress(client))
+        throw Error(`Remote CI requires worker protocol ${TEMPORAL_WORKER_PROTOCOL} or later on the selected Temporal route. Start a current worker and retry admission.`);
+    }
     return await startRoutedWorkflow<typeof goalWorkflow>(client, store, intake, revision, taskQueue, 'goalWorkflow', [manifest]);
   } finally { gate?.close(); }
 }

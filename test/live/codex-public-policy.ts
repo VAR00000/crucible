@@ -73,7 +73,14 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
  const template=new URL(import.meta.url.endsWith('.ts')?'./codex-public-policy.cs':'../../../test/live/codex-public-policy.cs',import.meta.url);
  writeFileSync(join(source,'Program.cs'),readFileSync(template,'utf8').replace('__MANIFEST__',Buffer.from(JSON.stringify(manifest)).toString('base64')));
  const project=join(source,'codex.csproj');writeFileSync(project,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>codex</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>');
- await promisify(execFile)('dotnet',['build',project,'--nologo','--verbosity','quiet','--disable-build-servers','-o',output],{windowsHide:true,timeout:120000,maxBuffer:2*1024*1024});
+ // The launcher needs only the local SDK. Feed discovery and workload checks make its build host-dependent.
+ const restore=join(source,'NuGet.Config');
+ writeFileSync(restore,'<configuration><packageSources><clear /></packageSources></configuration>');
+ await promisify(execFile)('dotnet',['build',project,'--nologo','--verbosity','quiet','--disable-build-servers',
+  '-p:RestoreConfigFile='+restore,'-p:DisableImplicitLibraryPacksFolder=true','-p:NuGetAudit=false','-o',output],{cwd:source,
+  env:{...process.env,DOTNET_CLI_HOME:join(root,'dotnet-home'),NUGET_PACKAGES:join(root,'nuget-packages'),
+   DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true'},
+  windowsHide:true,timeout:120000,maxBuffer:2*1024*1024});
  const validator={executable:join(output,'codex.exe'),args:[]};
  const guarded={command:direct?{executable:native.executable,args:[...nativeTestPolicyArgs(policy.catalog)]}:validator,
   ...(direct?{validator}:{}),files:readdirSync(output).map(name=>({path:join(output,name),sha256:hash(join(output,name))})),

@@ -97,11 +97,22 @@ export function checkCredentialPath(path:string,createDirectory=false):void{
 
 export const checkCredentialDirectory=(path:string)=>verifyCredentialPath(path,'check-directory');
 
-const VALID_KEY=/^[A-Za-z0-9_-]{43}$/;
+const KEY_TEXT=/[A-Za-z0-9_-]{43}/;
+const VALID_KEY=new RegExp(`^${KEY_TEXT.source}$`);
 function readOwnerKey(file:string):string{
  const key=readFileSync(file,'utf8').trim();
  if(!VALID_KEY.test(key))throw Error(`The dashboard owner key ${file} is invalid.`);
  return key;
+}
+
+/** Detect the selected state's owner key without creating dashboard credentials. */
+export function containsDashboardOwnerKey(state:string,text:string):boolean{
+ if(!KEY_TEXT.test(text))return false;
+ const directory=dashboardCredentials(state),file=keyFile(directory);
+ if(!lstatSync(file,{throwIfNoEntry:false}))return false;
+ checkCredentialDirectory(directory);
+ checkCredentialPath(file);
+ return text.includes(readOwnerKey(file));
 }
 
 /** Exercise the dashboard's permission check and verify any existing credentials without creating files. */

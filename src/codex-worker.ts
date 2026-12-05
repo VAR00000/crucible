@@ -17,6 +17,7 @@ import {prepareMvpHooks} from './mvp-native-hooks.ts';
 import {NativeCommandApprovals} from './native-command-approvals.ts';
 import {roleReminder} from './role-result.ts';
 import {authorizeProviderRetry,providerLimitWait,PROVIDER_CONTINUE_PROMPT} from './claude-worker.ts';
+import {TicketCheckTokenBudget} from './ticket-need-budget.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProviderArgs,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,nativeMcpStartupStatus,type NativeMcpStartupObservation} from './codebase-memory.ts';
 
 export function codexRoleCommand(invocation:Invocation){
@@ -30,7 +31,7 @@ export function codexRoleCommand(invocation:Invocation){
  const extension=import.meta.url.endsWith('.ts')?'ts':'js',module=fileURLToPath(new URL('./codex-instruction-mcp.'+extension,import.meta.url));
  // Replace transport keys while retaining native per-server policy, including enabled=false.
  return {...command,args:[...command.args,
-  ...(invocation.agent?.role==='verifier'?['-c','features.multi_agent=false']:[]),
+  ...(invocation.agent?.role==='verifier'||invocation.ticketCheckTokenLimit!==undefined?['-c','features.multi_agent=false']:[]),
   ...(invocation.codebaseMemoryStatus?.status==='ready'?invocation.codebaseMemoryLaunchArgs??codebaseMemoryProviderArgs('codex',invocation.cwd,invocation.codebaseMemoryStatus.executable!,true,process.env,invocation.directory):[]),
   '-c','mcp_servers.herdr_factory.command='+JSON.stringify(process.execPath),
   '-c','mcp_servers.herdr_factory.args='+JSON.stringify([module,join(invocation.directory,'invocation.json')])]};
@@ -49,6 +50,7 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
  }
  let source:CodexInstructionSource|undefined;
  let events:CodexRoleEvents|undefined;
+ const budget=invocation.ticketCheckTokenLimit===undefined?undefined:new TicketCheckTokenBudget(invocation.ticketCheckTokenLimit);
  const mvp=prepareMvpHooks(invocation);
  const approvals=new NativeCommandApprovals(invocation,record);
  const mcpStartup:NativeMcpStartupObservation[]=[];
@@ -107,22 +109,23 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
     })]);
    }
   }
-  events=new CodexRoleEvents(session.thread,value=>writeSync(stdout,JSON.stringify(value)+'\n'),invocation.decisionRole==='rulingReview');
+  events=new CodexRoleEvents(session.thread,value=>writeSync(stdout,JSON.stringify(value)+'\n'),invocation.decisionRole==='rulingReview',budget);
   if(invocation.instructions)events.observeResources({invocation:invocation.id,snapshot:invocation.instructions});
   if(!source)throw Error('Native Codex role instruction source is unavailable');
   await Promise.race([collectCodexRole(session.connection,session.thread,invocation.backend,events,record,{id:invocation.id,prompt:rolePrompt,source,resumed:!!resuming},
-   {input:invocation.stdin,decisionRole:invocation.decisionRole,authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
+   {input:invocation.stdin,decisionRole:invocation.decisionRole,singleTurn:!!budget,authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
    observeCodexWorkerModel(session.connection,session.thread,invocation.directory,record,modelObservation.signal),
    session.closed.then(end=>{throw end.error??Error(`Native Codex ${end.component} exited before role completion (${end.code})`);}),
    session.connection.ended.then(end=>{throw end.reason;})]);
- }finally{modelObservation.abort();session.close();}
+ }catch(error){throw budget?.failure??error;}
+ finally{modelObservation.abort();session.close();}
 }
 
 
 /** The request boundary is native app-server RPC; events remain bound to its acknowledged root turn. */
 export async function collectCodexRole(connection:Pick<CodexConnection,'request'>,thread:string,backend:BackendBinding,events:CodexRoleEvents,
  record:(name:string,value:unknown)=>void,instructions?:{id:string;prompt:string;source:CodexInstructionSource;resumed?:boolean},
- followUp:{input?:string;decisionRole?:Invocation['decisionRole'];sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
+ followUp:{input?:string;decisionRole?:Invocation['decisionRole'];singleTurn?:boolean;sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
  const asked=new Set<string>();let waits=0,reminded=false;
  const expected=instructions?.prompt.trim(),sha256=instructions?createHash('sha256').update(instructions.prompt).digest('hex'):undefined;
  const observation=instructions?codexInstructionJournal(instructions.source,{applicationAssignment:instructions.resumed,validate:()=>{
@@ -168,6 +171,7 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
    .finally(()=>{if(sentAt)observeDispatch('settled');});
   first=false;events.bindTurn(turn.turn?.id);observe(turn.turn.id);observedTurn=turn.turn.id;await events.settled;
   if(events.error){
+   if(followUp.singleTurn)throw Error(events.error);
    // A usage limit is a wait, not a failure: the same thread continues after the reset.
    const wait=providerLimitWait(events.error,++waits);
    if(!wait)throw Error(events.error);
@@ -181,6 +185,7 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
   const targets=new Map<string,string>();
   for(;;){
    const revision=events.activityRevision,family=await readCodexFamily(connection,thread);
+   if(followUp.singleTurn&&family.threads.length)throw Error('A ticket check delegated to another agent');
    const receipts=events.complete&&!family.outstanding.length?await auditCodexResultReceipts(connection,thread,turn.turn.id,events.resultText!,family.threads):undefined;
    if(events.error)throw Error(events.error);
    if(events.familyChanged(revision,family.threads))continue;
@@ -193,7 +198,7 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
     events.requireCollection(receipts.outstanding);
     if(events.complete){
      // A final answer without the JSON result (or a verdict without every invariant) gets one reminder each in the same thread.
-     const reminder=followUp.input===undefined?undefined:roleReminder(events.resultText!,followUp.input,asked,followUp.decisionRole);
+     const reminder=followUp.singleTurn||followUp.input===undefined?undefined:roleReminder(events.resultText!,followUp.input,asked,followUp.decisionRole);
      if(reminder){record('codex-format-retry',{id:instructions?.id,thread,reminder,requestedAt:new Date().toISOString()});events.beginFollowUp();text=reminder;reminded=true;break;}
      const resources=events.resourceEvidence(family.threads);if(resources)record('native-resource-evidence',resources);
      observe(turn.turn.id);events.publish(receipts.receipts);return;
@@ -202,6 +207,7 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
    break;
   }
   if(reminded){reminded=false;continue;}
+  if(followUp.singleTurn)throw Error('A ticket check did not complete in one turn');
   const children=events.beginCollection(),conversations=children.flatMap(id=>targets.has(id)?[{id,path:targets.get(id)}]:[]);record('native-collection',{thread,previousTurn:turn.turn.id,children,conversations});
   text=`Continue the same factory assignment. These existing native children still need collection: ${JSON.stringify(children)}. Existing native conversation paths: ${JSON.stringify(conversations)}. Collect their results and follow up in their existing conversations as needed. Retain unfinished responsibility and return your required structured result only after the delegated work is resolved.`;
  }

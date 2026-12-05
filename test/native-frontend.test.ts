@@ -1,11 +1,11 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFile,spawn} from 'node:child_process';
+import {spawn} from 'node:child_process';
+import {executeFixture,fixtureProcessTimeoutMs} from './fixture-process.ts';
 import {once} from 'node:events';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {promisify} from 'node:util';
 import {randomUUID} from 'node:crypto';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
@@ -21,7 +21,7 @@ import {claimTestRunner as claimRunnerFor} from './runner-fixture.ts';
 import {currentSkillBundleIdentity,skillFreshnessDirectory} from '../src/skill-freshness.ts';
 import {MachineLeases} from '../src/machine-leases.ts';
 
-const execute=promisify(execFile),bridge=resolve('src/native-bridge.ts');
+const bridge=resolve('src/native-bridge.ts');
 
 for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground uses its global tuple and owned lifetime after ${previousCli}`,async()=>{
  const f=await fixture(false),home=join(f.root,'copilot'),environment={COPILOT_HOME:home,COPILOT_EXECUTABLE:'must-not-use-env',HC_TERMINAL_ID:'owned-test-terminal',HERDR_APP_PATH:join(f.root,'no-desktop.exe')},release=claimRunnerFor(f.store,environment);
@@ -43,7 +43,7 @@ for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground
    const spawn=childProcess.spawn;childProcess.spawn=(executable,args,options)=>{writeFileSync(${JSON.stringify(launched)},JSON.stringify({executable,args}));return spawn(process.execPath,['--version'],options);};syncBuiltinESMExports();
    const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});
    await nativeChat(store,${JSON.stringify(f.project)},${JSON.stringify(f.root)},'unused-cli',${JSON.stringify(f.intake.id)},${JSON.stringify(startup)});store.close();`;
-  await execute(process.execPath,['--input-type=module','-e',script],{windowsHide:true,timeout:10000,
+  await executeFixture(process.execPath,['--input-type=module','-e',script],{
    env:{...process.env,...environment}});
   const launch=JSON.parse(readFileSync(launched,'utf8')),native=f.store.intake(f.intake.id).native!;
   assert.equal(launch.executable,'qualified-copilot.exe');assert.equal(launch.args[0],'qualified-prefix');
@@ -84,16 +84,16 @@ test('an open Orchestrator can await delivery while an exclusive suite runs befo
  writeFileSync(checkManifest,JSON.stringify({id:randomUUID(),directory:check,cwd:check,checkName:'delivery',executable:process.execPath,timeoutMs:8_000,
   args:['-e',`require('node:fs').writeFileSync(${JSON.stringify(ran)},'passed')`]}));
  const until=async(condition:()=>boolean)=>{
-  const deadline=Date.now()+6_000;
+  const deadline=Date.now()+fixtureProcessTimeoutMs;
   while(!condition()&&Date.now()<deadline)await setTimeout(30);
-  assert.ok(condition());
+  assert.ok(condition(),`The fixture condition was not reached within ${fixtureProcessTimeoutMs} ms. ${sessionError}`);
  };
  let worker:ReturnType<typeof spawn>|undefined,workerClosed:Promise<unknown[]>|undefined;
  const controller=new AbortController();
  let suite:ReturnType<MachineLeases['acquire']>|undefined;
  try{
   await Promise.race([until(()=>existsSync(ready)),sessionClosed.then(()=>{throw Error('Orchestrator exited before delivery: '+sessionError);})]);
-  suite=table.acquire({kind:'suite',exclusive:true,waitMs:3_000,signal:controller.signal});
+  suite=table.acquire({kind:'suite',exclusive:true,waitMs:fixtureProcessTimeoutMs,signal:controller.signal});
   void suite.catch(()=>{});
   worker=spawn(process.execPath,['src/invocation-worker.ts',checkManifest],{env:{...process.env,...environment},stdio:'ignore',windowsHide:true});
   workerClosed=once(worker,'close');
@@ -135,7 +135,7 @@ for(const cli of ['copilot','codex'] as const)test(`a delayed ${cli} producer ca
     ?`await nativeChat(store,${JSON.stringify(stale)},${JSON.stringify(f.root)},'unused',${JSON.stringify(f.intake.id)},${JSON.stringify(startup)},${revision});`
     :`await nativeCodexChat(store,${JSON.stringify(stale)},${JSON.stringify(f.root)},${JSON.stringify(command)},${JSON.stringify(configuration)},${JSON.stringify(f.intake.id)},${JSON.stringify(startup)},${revision});`}
     throw Error('Stale launch unexpectedly succeeded');}catch(error){if(!/superseded/.test(String(error)))throw error;}finally{store.close();}`;
-  await execute(process.execPath,['--input-type=module','-e',script],{windowsHide:true,timeout:5000,
+  await executeFixture(process.execPath,['--input-type=module','-e',script],{
    env:{...process.env,HC_TERMINAL_ID:'owned-test-terminal',HERDR_APP_PATH:join(f.root,'no-desktop.exe')}});
   assert.deepEqual(f.store.selection(),selection);assert.deepEqual(f.store.project(f.project.id),project);
  }finally{f.store.close();}
@@ -184,7 +184,7 @@ test('factory context can read current skill freshness without presenting a stal
 });
 
 async function prompt(binding:string,sessionId:string,cwd:string,text:string){
-  const child=execute(process.execPath,[bridge,'hook',binding],{windowsHide:true,timeout:15000});child.child.stdin!.end(JSON.stringify({sessionId,cwd,prompt:text}));await child;
+  const child=executeFixture(process.execPath,[bridge,'hook',binding]);child.child.stdin!.end(JSON.stringify({sessionId,cwd,prompt:text}));await child;
 }
 
 test('native tools require captured human delegation, retain the settled brief and reject fabricated approval',async()=>{

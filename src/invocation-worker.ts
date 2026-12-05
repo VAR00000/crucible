@@ -30,6 +30,7 @@ import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory} from './codeba
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {holdMachineWork} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
+import {TicketCheckTokenBudget} from './ticket-need-budget.ts';
 
 // A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
 const invocation = applyBackendRebind(JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Invocation);
@@ -57,7 +58,7 @@ const stdout = openSync(join(invocation.directory, 'stdout.log'), 'wx');
 const stderr = openSync(join(invocation.directory, 'stderr.log'), 'wx');
 const timeoutMs = invocation.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
 const startedAt = new Date().toISOString();
-const leasesEnabled=machineLeasesEnabled();
+const leasesEnabled=invocation.ticketCheckTokenLimit===undefined&&machineLeasesEnabled();
 let deadlineAt=leasesEnabled||timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt)+timeoutMs;
 const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs,
   deadlineAt,...(leasesEnabled?{machineLeasePending:true}:{}),
@@ -82,6 +83,9 @@ async function admitInvocationStartup(): Promise<void> {
     jobScope: readWorkerJobScope() });
   // Cancellation and the wrapper compete before the command can access its worktree.
   if(!claimInvocationStartup(invocation,'launch'))throw Error('Invocation startup was cancelled');
+  if(invocation.readOnlyTicketCheck&&invocation.decisionRole&&invocation.ticketCheckTokenLimit===undefined)
+    throw Error('This retained ticket check has no isolated token budget');
+  if(invocation.ticketCheckTokenLimit!==undefined)Object.assign(process.env,{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'});
   await admitVerifierTransportStartup(invocation);
   if(invocation.agent){
     // Role workers commit candidates. Providers inherit a command-scoped identity when needed.
@@ -124,7 +128,7 @@ async function verifyCheckAdmission():Promise<void>{
 }
 let deadline=commandDeadline(deadlineAt);
 async function admitMachineWork(work:'agent'|'local'):Promise<void>{
-  const release=await holdMachineWork(work,timeoutMs,message=>{
+  const release=await holdMachineWork(work,invocation.id,message=>{
     try{record('machine-lease-error',{id:invocation.id,message});}catch{/* Preserve the invocation result. */}
   },message=>{
     try{writeSync(stderr,message+'\n');}catch{/* Preserve the invocation result. */}
@@ -245,6 +249,8 @@ const observeCheck=()=>{
   if(key&&started.wrapperIdentity)finishSharedCheck=observeSharedCheck(key,
     {pid:process.pid,identity:started.wrapperIdentity,job:invocation.id});
 };
+const nativeBudget=invocation.nativeCopilot&&invocation.ticketCheckTokenLimit!==undefined
+  ?new TicketCheckTokenBudget(invocation.ticketCheckTokenLimit):undefined;
 try{
   await admitInvocationStartup();
   if(leasesEnabled&&(invocation.agent||invocation.nativeCopilot)&&!invocation.verificationSlot)await admitMachineWork('agent');
@@ -262,14 +268,14 @@ try{
     if(resume?.required&&!resuming)throw Error('Required native Copilot resume journal is unavailable');
     if(resuming&&realpathSync.native(resume.path).toLowerCase()!==realpathSync.native(nativeWorkerJournalPath(session)).toLowerCase())throw Error('Native Copilot resume journal location changed');
     const prompt=nativeWorkerPrompt(invocation.directory);
-    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt});
+    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt,budget:nativeBudget});
     if(resume?.required&&(!validBackendVersion(journal.sessionInfo?.version)||!journal.sessionInfo?.cwd||
       realpathSync.native(journal.sessionInfo.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase()))
       throw Error('Required native Copilot resume journal workspace or version is invalid');
     const mvp=prepareMvpHooks(invocation);
     const sessionName=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
     args=[...invocation.args,...(invocation.codebaseMemoryLaunchArgs??[]),
-      ...(invocation.agent?.role==='verifier'?['--excluded-tools','task','write_agent']:[]),
+      ...(invocation.agent?.role==='verifier'||nativeBudget?['--excluded-tools','task','write_agent']:[]),
       ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions),'--experimental','--session-id',session,
       ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];
   }else if(invocation.mvpMode==='answer'&&!invocation.backend){
@@ -336,6 +342,7 @@ if(nativeJournal)process.on('SIGINT',ignoreInterrupt);
 const observeCompletion=()=>{
   const source=nativeJournal?.completionSource;
   if(!source)return;
+  nativeBudget?.finish();
   const info=nativeJournal.sessionInfo;
   if(!info?.cwd||realpathSync.native(info.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase())
     throw Error('Native completion workspace changed');
@@ -343,14 +350,14 @@ const observeCompletion=()=>{
 };
 const capture=nativeJournal?setInterval(()=>{
   if(closed)return;
-  try{captureJournal();}catch(error){failure=String(error);}
+  try{captureJournal();}catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
   if((!nativeJournal.complete&&!nativeJournal.error&&!failure)||exitRequested)return;
   if(!nativeJournal.error&&!failure){
     try{
       const staged=observeCompletion();
       if(!staged)return;
       record('native-completion',staged);
-    }catch(error){failure=String(error);}
+    }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }
   report('idle');
   // Cleanup must never paste into a native composer. Latch before the effect:
@@ -361,7 +368,11 @@ const capture=nativeJournal?setInterval(()=>{
       throw Error('Native child identity is unavailable or changed before shutdown');
     record('native-stop-request',{id:invocation.id,pid:child.pid,identity:ownedChildIdentity});
     if(!child.kill())throw Error('Owned native child stop was not accepted');
-  }catch(error){failure=String(error);record('native-stop-error',{id:invocation.id,error:failure});}
+  }catch(error){
+    const stopError=String(error);
+    failure??=nativeJournal.error??stopError;
+    record('native-stop-error',{id:invocation.id,error:stopError});
+  }
 },500):undefined;
 child.once('error', (error: NodeJS.ErrnoException) => { failure = error.message; failureCode = error.code; });
 record('child', {
@@ -373,7 +384,7 @@ child.once('close', async (exitCode, signal) => {
     try{
       captureJournal('settled');
       failure??=nativeJournal.error??(!observeCompletion()?'Native worker exited before completing its assigned turn':undefined);
-    }catch(error){failure=String(error);}
+    }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }
   clearTimeout(deadline);
   if(nativeJournal&&!failure&&invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();

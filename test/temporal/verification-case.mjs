@@ -25,7 +25,7 @@ test(`Temporal independently assesses ${outcome} verdict against the committed c
   await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
   const base=await git.target({repo,target:'main'}),workspace=await git.create({repo,target:'main'},randomUUID(),join(root,'owner'));
   const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address});
-  const client=new Client({connection:server.connection}),id=randomUUID();
+  const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID();
   const contribution={id:randomUUID(),directory:join(root,'contribution'),cwd:workspace.path,executable:process.execPath,
     args:['-e',"console.log('Retained documentation review context')"]};
   const author={id,directory:join(root,'author'),cwd:workspace.path,executable:process.execPath,timeoutMs:15000,
@@ -54,7 +54,7 @@ test(`Temporal independently assesses ${outcome} verdict against the committed c
         findings:${JSON.stringify(outcome==='reject'?['Required usage example is missing']:[])},
         evidence:${JSON.stringify(outcome==='no-evidence'?[]:['Inspected README.md at supplied candidate'])}}));`]};
   try{
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),
       activities:outcome==='slow-read'?{...activities,reviewCandidate:async(...args)=>{
         await new Promise(resolve=>setTimeout(resolve,6500));return activities.reviewCandidate(...args);
       }}:activities});

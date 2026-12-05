@@ -47,9 +47,9 @@ test('unignored generated files are a repair round and a contribution the owner 
       ?"for(const dir of ['.runtime','.tools']){fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'generated.bin'),'generated');}"
       :"fs.appendFileSync('README.md','Edited and never committed.\\n');"}
     console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`;
-  const server=await service(root),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection}),prepared=[];
+  const server=await service(root),connection=await NativeConnection.connect({address:server.address}),client=new Client({connection:server.connection, namespace: server.namespace}),prepared=[];
   try{
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
       prepareAssignments:async(...args)=>{
         const children=await activities.prepareAssignments(...args);prepared.push(...children);
         return children.map(child=>({...child,invocation:{...child.invocation,nativeCopilot:false,executable:process.execPath,args:['-e',contributor(child.key)]},

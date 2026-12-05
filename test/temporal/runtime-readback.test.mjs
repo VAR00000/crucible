@@ -34,12 +34,15 @@ const execute = promisify(execFile);
 const lostResponse = () => Object.assign(new Error('4 DEADLINE_EXCEEDED: injected lost response'),
   { code: 4, details: 'injected lost response', metadata: new Metadata() });
 
-function selectEndpoint(t, address) {
-  const configured = process.env.HERDR_TEMPORAL_ADDRESS;
+function selectEndpoint(t, address, namespace = 'default') {
+  const configured = process.env.HERDR_TEMPORAL_ADDRESS, configuredNamespace = process.env.HERDR_TEMPORAL_NAMESPACE;
   process.env.HERDR_TEMPORAL_ADDRESS = address;
+  process.env.HERDR_TEMPORAL_NAMESPACE = namespace;
   t.after(() => {
     if (configured === undefined) delete process.env.HERDR_TEMPORAL_ADDRESS;
     else process.env.HERDR_TEMPORAL_ADDRESS = configured;
+    if (configuredNamespace === undefined) delete process.env.HERDR_TEMPORAL_NAMESPACE;
+    else process.env.HERDR_TEMPORAL_NAMESPACE = configuredNamespace;
   });
 }
 
@@ -61,7 +64,7 @@ async function fixtureService(root) {
   const address = process.env.HERDR_TEMPORAL_REPAIR_PROOF_ADDRESS;
   if (!address) return service(root);
   const connection = await connectFixture(address);
-  return { address, connection, close: () => connection.close() };
+  return { address, namespace: 'default', connection, close: () => connection.close() };
 }
 
 function observeEffect(promise, description) {
@@ -97,7 +100,7 @@ test('startup waits for namespace readiness without requiring visibility', { tim
     describeNamespace: async rpc => { if (++namespaces === 1) await delay(5_200); return rpc(); },
   });
   try {
-    const connection = await connectWorker(server.address, 'default');
+    const connection = await connectWorker(server.address, server.namespace);
     await connection.close();
     await assert.rejects(connectWorker(server.address, 'unknown-' + randomUUID()), /DescribeNamespace.*(unknown|not found)/i);
     assert.equal(namespaces, 2);
@@ -122,7 +125,7 @@ test('unavailable retained endpoint reports its connection failure when Docker i
 test('pause readback survives a slow describe and reuses the exact update after a lost response', { timeout: 120_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-temporal-control-'));
   const server = await fixtureService(root);
-  selectEndpoint(t, server.address);
+  selectEndpoint(t, server.address, server.namespace);
   const store = new FactoryStore(join(root, 'factory.sqlite'));
   const arrived = Promise.withResolvers(), priorityArrived = Promise.withResolvers(), finished = Promise.withResolvers();
   const releaseFile = join(root, 'release');
@@ -142,10 +145,10 @@ test('pause readback survives a slow describe and reuses the exact update after 
       brief: { outcome: 'Continue priority work', acceptance: ['Leave the writer live'], dependencies: [] }, backend: null,
     });
     const queue = 'factory-control-proof-' + randomUUID();
-    const client = new Client({ connection: server.connection }).workflow;
+    const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
     native = await NativeConnection.connect({ address: server.address });
     let invocations = 0;
-    const worker = await createFactoryWorker({ connection: native, taskQueue: queue, shutdownForceTime: 15_000,
+    const worker = await createFactoryWorker({ connection: native, namespace: server.namespace, taskQueue: queue, shutdownForceTime: 15_000,
       ...await factoryWorkflows(),
       activities: { acquireDispatchSlot, releaseDispatchSlot, executeInvocation: async invocation => {
         invocations++;
@@ -279,11 +282,12 @@ test('native delegation retains the ready brief through unavailability and recon
       const opened = store.setTemporalAdmissionControl(intake.id, held.attempt, held.revision, false);
 
       process.env.HERDR_TEMPORAL_ADDRESS = server.address;
+      process.env.HERDR_TEMPORAL_NAMESPACE = server.namespace;
       const queue = factoryTaskQueue(store.temporalRouteForIntake(intake.id).state);
       const workerIdentity = randomUUID();
       native = await NativeConnection.connect({ address: server.address });
       let developers = 0;
-      const worker = await createFactoryWorker({ connection: native, taskQueue: queue, identity: workerIdentity, shutdownForceTime: 15_000,
+      const worker = await createFactoryWorker({ connection: native, namespace: server.namespace, taskQueue: queue, identity: workerIdentity, shutdownForceTime: 15_000,
         ...await factoryWorkflows(),
         activities: {
           acquireDispatchSlot, releaseDispatchSlot,
@@ -303,7 +307,7 @@ test('native delegation retains the ready brief through unavailability and recon
         },
       });
       workerRun = worker.runUntil(stop.promise);
-      releaseOwner = store.claimRunner({ address: server.address, namespace: 'default', taskQueue: queue, identity: workerIdentity });
+      releaseOwner = store.claimRunner({ address: server.address, namespace: server.namespace, taskQueue: queue, identity: workerIdentity });
       let starts = 0;
       const observed = observeConnections(t, {
         startWorkflowExecution: async rpc => { starts++; await rpc(); throw lostResponse(); },
@@ -317,7 +321,7 @@ test('native delegation retains the ready brief through unavailability and recon
         assert.equal(issued.runId, undefined);
         assert.equal(issued.address, server.address);
         const readbackHold = store.setTemporalAdmissionControl(intake.id, opened.attempt, opened.revision, true);
-        const client = new Client({ connection: server.connection }).workflow;
+        const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
         // Reopening may advance the conversation revision while the request's
         // admission revision and manifest remain bound to the original start.
         const current = store.intake(intake.id);

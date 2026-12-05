@@ -52,7 +52,7 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
   if(identities.length!==request.assignments.length)throw Error('Assignment identities do not cover the admitted contributions');
   if(await new GitDelivery().candidate(owner.cwd)!==request.base)throw Error('Owner source changed before assignment preparation');
   const deadlines=invocationTimeouts(team.project);
-  const commandForRole=backendAgentCommand(team.backend?.configuration,team.backend?.commands??{},team.backend?.admitted);
+  const commandForRole=backendAgentCommand(team.backend?.configuration,team.backend?.commands??{},team.backend?.admitted,team.backend?.frozenPermissions);
   const children=[];
   for(const [index,assignment]of request.assignments.entries()){
     const identity=identities[index],directory=join(team.directory,identity.job),artifactDirectory=join(directory,'artifacts');

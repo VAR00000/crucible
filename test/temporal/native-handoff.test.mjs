@@ -39,10 +39,12 @@ test('an idle native foreground sees the prior goal advance through verification
   const database = join(root, 'factory.sqlite'), store = new FactoryStore(database);
   const address = process.env.HERDR_HANDOFF_TEMPORAL_ADDRESS;
   const external = address ? await connectFixture(address) : undefined;
-  const server = external ? { address, connection: external, close: () => external.close() }
+  const server = external ? { address, namespace: 'default', connection: external, close: () => external.close() }
     : await service(root, { readinessTimeoutMs: 90_000 });
   const savedAddress = process.env.HERDR_TEMPORAL_ADDRESS, savedState = process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  const savedNamespace = process.env.HERDR_TEMPORAL_NAMESPACE;
   process.env.HERDR_TEMPORAL_ADDRESS = server.address;
+  process.env.HERDR_TEMPORAL_NAMESPACE = server.namespace;
   // As run-worker.mjs does: clean check checkouts live under the Factory state, not beside deep artifact directories.
   process.env.HERDR_TEMPORAL_FACTORY_STATE = root;
   const connection = await connectTemporalWorker(server.address);
@@ -74,7 +76,7 @@ test('an idle native foreground sees the prior goal advance through verification
     const bind=intake=>writeFileSync(file,JSON.stringify({state:root,project:project.id,intake:intake.id,session:intake.native.session,backend,...owner}));
     bind(intake);
     factory=openNativeFactory(file);
-    const workerOptions = { connection, taskQueue: queue, shutdownForceTime: 10_000, ...await factoryWorkflows(),
+    const workerOptions = { connection, namespace: server.namespace, taskQueue: queue, shutdownForceTime: 10_000, ...await factoryWorkflows(),
       activities: { ...activities, acquireDispatchSlot: acquireFixtureDispatchSlot,
         async prepareGoalOutcome(...args) {
           const [{ backend, backendCommand, nativeCopilot, nativeResume, ...author }, children, review] = await activities.prepareGoalOutcome(...args);
@@ -152,9 +154,9 @@ test('an idle native foreground sees the prior goal advance through verification
     };
     try {
       await server.connection.withAbortSignal(t.signal, async () => {
-        const client = new Client({ connection: server.connection }).workflow;
+        const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
         const start=item=>delegateTemporalIntake(store,root,item.id,item.revision,
-          async()=>({address:server.address,namespace:'default',taskQueue:queue}));
+          async()=>({address:server.address,namespace:server.namespace,taskQueue:queue}));
         const admitted = await start(intake);
         mark('admitted');
         handle = client.getHandle(admitted.workflowId, admitted.runId);
@@ -315,6 +317,8 @@ test('an idle native foreground sees the prior goal advance through verification
     factory?.close();
     if (savedAddress === undefined) delete process.env.HERDR_TEMPORAL_ADDRESS;
     else process.env.HERDR_TEMPORAL_ADDRESS = savedAddress;
+    if (savedNamespace === undefined) delete process.env.HERDR_TEMPORAL_NAMESPACE;
+    else process.env.HERDR_TEMPORAL_NAMESPACE = savedNamespace;
     if (savedState === undefined) delete process.env.HERDR_TEMPORAL_FACTORY_STATE;
     else process.env.HERDR_TEMPORAL_FACTORY_STATE = savedState;
     store.close();

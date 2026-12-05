@@ -35,6 +35,13 @@ export function suppliedAssignment(input:string|undefined):Record<string,unknown
   }catch{return;}
 }
 
+export function withAssignmentAcceptance(input:string,acceptance:string[]):string{
+  const task=suppliedAssignment(input);
+  if(!task)throw Error('The retained role input has no assignment');
+  const end=input.lastIndexOf(ROLE_EVIDENCE),start=input.lastIndexOf(ROLE_ASSIGNMENT,end)+ROLE_ASSIGNMENT.length;
+  return input.slice(0,start)+JSON.stringify({...task,acceptance},null,2)+input.slice(end);
+}
+
 /** The invariants supplied in an assignment's `architecture`, and the decisions its ticket explicitly changes. */
 export function suppliedInvariants(assignment:Record<string,unknown>|undefined):{invariants:Invariant[];changesDecision:number[];reference?:string}{
   const architecture=assignment?.architecture as {invariants?:unknown}|undefined;

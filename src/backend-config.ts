@@ -2,12 +2,12 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
-import {projectFileCandidates,type Project} from './project.ts';
+import {loadProject,projectFileCandidates,type Project} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {permissionsSection,resolvePermissionLayers,resolvePermissions} from './permissions.ts';
 import {parseDashboardOrigins} from './dashboard-auth.ts';
 import {globalConfigFile} from './state-home.ts';
-import {parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
+import {DEFAULT_NARROWING_ROUNDS,parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 
 export type CliBackend='copilot'|'codex'|'claude';
@@ -43,6 +43,8 @@ export interface BackendSelection {
  configuration?:BackendConfiguration;
  commands:Partial<Record<CliBackend,import('./cli-runtime.ts').CliCommand>>;
  admitted?:true;
+ /** A superagent start grant binds the policy before the turn or goal is retained. */
+ frozenPermissions?:true;
 }
 
 export function sameBackendBinding(a:BackendBinding|undefined,b:BackendBinding|undefined):boolean{
@@ -90,6 +92,10 @@ export function readGlobalBackendLayer(localAppData:string):BackendLayer|undefin
 
 export function readTriageAutoApply(localAppData:string|undefined,project?:TriageSettings):boolean{
  return project?.autoApply??(localAppData?readGlobalConfiguration(localAppData)?.triage?.autoApply:undefined)??false;
+}
+
+export function resolveNarrowingRounds(localAppData:string|undefined,project?:TriageSettings):number{
+ return project?.narrowingRounds??(localAppData?readGlobalConfiguration(localAppData)?.triage?.narrowingRounds:undefined)??DEFAULT_NARROWING_ROUNDS;
 }
 
 export function resolveOwnerTimeoutHours(localAppData:string|undefined,project?:HoldSettings):number{
@@ -185,11 +191,23 @@ export function readBackendConfiguration(localAppData:string,project?:BackendLay
 
 /** One read per file so a concurrent edit cannot mix backend and permission settings at admission. */
 export function readAdmissionConfiguration(localAppData:string,projectFile?:string,yolo?:boolean,expected?:Pick<Project,'id'|'repo'|'target'>){
- const global=readGlobalConfiguration(localAppData);
  const project=projectFile?readProjectConfiguration(projectFile,true):undefined;
  if(expected&&(!projectFile||project?.id!==expected.id||project.target!==expected.target||
    typeof project.repo!=='string'||resolve(dirname(projectFile),project.repo)!==resolve(expected.repo)))
   throw Error(`Recorded project file ${projectFile} does not match the intake project ID, repository and target`);
+ return admissionConfiguration(readGlobalConfiguration(localAppData),projectFile,project,yolo);
+}
+
+/** Use the same project bytes for the checks, backend binding and effective worker permissions. */
+export function readProjectAdmission(localAppData:string,file:string){
+ const text=readFileSync(file,'utf8');
+ const project=loadProject(file,text);
+ const global=readGlobalConfiguration(localAppData);
+ return {project,...admissionConfiguration(global,file,JSON.parse(text)),
+  triageAutoApply:project.triage?.autoApply??global?.triage?.autoApply??false};
+}
+
+function admissionConfiguration(global:ReturnType<typeof readGlobalConfiguration>,projectFile:string|undefined,project:ReturnType<typeof readProjectConfiguration>,yolo?:boolean){
  const {configuration}=resolveBackendConfiguration(global?.backend,projectFile?projectLayer(project,projectFile):undefined);
  const permissions=resolvePermissionLayers(global?permissionsSection(global.value,global.file):undefined,
   projectFile?permissionsSection(project,projectFile):undefined,yolo);

@@ -70,10 +70,10 @@ export function selectAffected<T extends {paths:readonly string[]}>(changed:read
   return {selected:rules.filter(rule=>selected.has(rule)),unmapped};
 }
 
-// A change no component owns (documentation, new files) never blocks: it runs the default commands, else every component.
-export function planAffectedCheck(cwd:string,configuration:string,base?:string,candidate?:string):FallbackCommand[]{
+export function planAffectedCheck(cwd:string,configuration:string,base?:string,candidate?:string){
   const {components,sharedPaths,default:fallback}=parseAffectedCheck(JSON.parse(configuration));
   const {selected,unmapped}=selectAffected(readAffectedPaths(cwd,base,candidate),components,sharedPaths);
-  if(!unmapped.length)return selected;
-  return fallback?[...selected,...fallback]:components;
+  if(!unmapped.length)return {commands:selected,unmapped};
+  if(fallback)return {commands:[...selected,...fallback],unmapped,fallbackReason:'running the configured default'};
+  return {commands:components,unmapped,fallbackReason:'running every component because no default is configured'};
 }

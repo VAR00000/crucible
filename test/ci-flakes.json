@@ -1,0 +1,10 @@
+{
+  "sources": {
+    "test/codex-public-policy.test.ts": ["src/codex-catalog.ts", "src/codex-worker.ts", "scripts/windows-job.cs", "test/live/codex-public-policy.ts"],
+    "test/copilot-worker-resume.test.ts": ["src/invocation-worker.ts", "src/native-worker.ts", "src/native-worker-completion.ts", "src/copilot.ts", "src/windows-job.ts", "scripts/windows-job.cs"],
+    "test/dashboard.test.ts": ["src/dashboard.ts", "src/watch-delivery.ts", "src/watch-queue.ts", "src/web-push.ts"],
+    "test/temporal/derived-artifact-path.test.mjs": ["src/temporal/invocation-workflow.ts", "src/temporal/activities.mjs", "src/temporal-planning-artifact.ts"],
+    "test/temporal/goal-history-replay.test.mjs": ["src/temporal/goal-workflow.ts", "src/temporal/goal-admission.ts"]
+  },
+  "occurrences": []
+}

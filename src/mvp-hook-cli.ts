@@ -3,6 +3,7 @@ import {dirname,join,resolve} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
 import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
+import {guardCommandShape} from './guard-command-corpus.ts';
 import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
 
 const provider=process.argv[2],path=process.argv[3];
@@ -55,7 +56,7 @@ try{
     type:decision.readDenial?'tool.read_denied':'tool.guard_denied',at,invocation:policy.invocation,provider,
     role:policy.role??({change:'developer',review:'verifier',answer:'orchestrator'} as const)[policy.mode],
     tool,toolUseId:payload.tool_use_id??payload.toolCallId,observed:decision.allowed,
-    rule:decision.readDenial?.rule??decision.classification,path:decision.readDenial?.path,
+    rule:decision.readDenial?.rule??decision.classification??'INVOCATION_SCOPE',path:decision.readDenial?.path,
     reason:decision.reason,command:command??called?.slice(0,4096)??tool,
    })+'\n');
    if(!decision.allowed&&policy.mode==='change'&&decision.reason&&command)
@@ -63,6 +64,12 @@ try{
   }catch(error){process.stderr.write('Could not record the guard event: '+String(error)+'\n');}
   response=mvpHookResponse(provider,decision);
   if(decision.allowed){
+   const call=nativeHookToolCall(payload);
+   if(call?.command&&(payload.cwd===undefined||typeof payload.cwd==='string'&&samePath(payload.cwd,policy.cwd))&&
+    (call.args.workdir===undefined||typeof call.args.workdir==='string'&&samePath(call.args.workdir,policy.cwd)))try{
+    const shape=guardCommandShape(policy.mode,call.name,call.command);
+    if(shape)appendFileSync(join(directory,'admitted-commands.jsonl'),JSON.stringify(shape)+'\n');
+   }catch(error){process.stderr.write('Could not retain the guard command shape: '+String(error)+'\n');}
    try{recordCodebaseMemoryUsage(directory,payload);}catch(error){process.stderr.write(String(error)+'\n');}
    if(memory&&provider!=='copilot')response=await upstreamCodebaseMemoryContext(memory,provider,'PreToolUse',payload);
   }

@@ -2,10 +2,11 @@ import {createHash,randomUUID,timingSafeEqual} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {reportOutput} from './report-output.ts';
 import {firstScheduleTime,nextCronTime,type SuperagentSchedule,type ScheduleInput} from './superagent-schedule.ts';
+import type {ProjectStartGrant} from './superagent-start.ts';
 import type {WatchCandidate,WatchEvent,WatchKind} from './watch-events.ts';
 
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
-export const superagentPermissions=[...defaultSuperagentPermissions,'cancel','discard','dismiss','pause','resume','schedule'] as const;
+export const superagentPermissions=[...defaultSuperagentPermissions,'cancel','discard','dismiss','pause','resume','schedule','start'] as const;
 export type SuperagentPermission=typeof superagentPermissions[number];
 export type SuperagentTool='codex'|'claude'|'copilot';
 export type SuperagentActor={name:string;run?:string;credential?:string};
@@ -19,7 +20,7 @@ export type SuperagentInstall={name:string;tool:SuperagentTool;tokenHash:string;
 type Waking={limits:WakeLimits;session:string|null;pausedReason:string|null;cooldownUntil:string|null;
   run?:{event:string;started:string;deadline:string}};
 export type SuperagentIdentity={name:string;tool:SuperagentTool;createdBy:'owner';createdAt:string;
-  permissions:SuperagentPermission[];listening:boolean;lastHeartbeat:string|null;adopted?:true;waking?:Waking}&Limits;
+  permissions:SuperagentPermission[];startGrants?:ProjectStartGrant[];listening:boolean;lastHeartbeat:string|null;adopted?:true;waking?:Waking}&Limits;
 export type SuperagentAction={id:number;time:string;superagent:string;event:string|null;action:string;decision:string|null;reason:string|null;
   result:string;goal?:string;outcome?:string};
 export type SuperagentRegistration={name:string;project?:string;goal?:string;events:WatchKind[];method:'wait'|'command'|'webhook'|'superagent';paused:boolean;
@@ -32,7 +33,7 @@ export type SuperagentEscalation=(event:WatchEvent,superagent:string,reason:stri
 export type Decision={action:'answer'|'recheck';decision:string;reason:string;answer?:string};
 
 type Row={name:string;tool:SuperagentTool;created:number;token_hash:string;credential:string;skill:string|null;skill_digest:string|null;
-  heartbeat:number|null;permissions:string;pickup:number;handling:number;lease:number;listening:number;adopted_pause:number|null};
+  heartbeat:number|null;permissions:string;start_grants?:string;pickup:number;handling:number;lease:number;listening:number;adopted_pause:number|null};
 type Work={seq:number;claim_name:string|null;claim_run:string|null;claimed:number|null;lease_until:number|null;handling_due:number|null;
   handled:number|null;escalated:number|null;escalation:string|null;intent:string|null;intent_by:string|null;attempt:string|null;applied:number|null};
 type EventRow={seq:number;body:string;hold:string|null;outcome:string|null;hold_type:WatchCandidate['holdType']|null;recipient:string|null};
@@ -51,8 +52,18 @@ const time=(value:number|null|undefined)=>value==null?null:iso(value);
 export const superagentName=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 export const superagentRun=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const hashSuperagentToken=(token:string)=>createHash('sha256').update(token).digest('hex');
-export const containsSuperagentToken=(text:string)=>/sa_[A-Za-z0-9_-]{43}/.test(text);
-const bearerPattern=/^sa_[A-Za-z0-9_-]{43}$/;
+const bearerText=/sa_[A-Za-z0-9_-]{43}/;
+export const containsSuperagentToken=(text:string)=>bearerText.test(text);
+const bearerPattern=new RegExp(`^${bearerText.source}$`);
+
+export function hasRegisteredSuperagentToken(db:DatabaseSync,text:string):boolean{
+  const hashes=new Set(db.prepare('SELECT token_hash FROM watch_superagents').all().map(row=>row.token_hash));
+  // A registered token can start inside another candidate, such as a pasted prefix beginning with sa_.
+  for(const [,token] of text.matchAll(new RegExp(`(?=(${bearerText.source}))`,'g'))){
+    if(hashes.has(hashSuperagentToken(token!)))return true;
+  }
+  return false;
+}
 const retentionBytes=512*1024,retentionCount=256,noteCount=32;
 const hour=3_600_000,day=24*hour;
 const wakeFailureLimit=3;
@@ -74,7 +85,7 @@ export function initializeSuperagentSchema(db:DatabaseSync){
       tool TEXT NOT NULL, created INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE,
       credential TEXT NOT NULL, skill TEXT, skill_digest TEXT, permissions TEXT NOT NULL,
       heartbeat INTEGER, pickup INTEGER NOT NULL, handling INTEGER NOT NULL, lease INTEGER NOT NULL, listening INTEGER NOT NULL,
-      adopted_pause INTEGER
+      adopted_pause INTEGER, start_grants TEXT NOT NULL DEFAULT '[]'
     );
     CREATE TABLE IF NOT EXISTS watch_listeners (
       name TEXT PRIMARY KEY REFERENCES watch_registrations(name) ON DELETE CASCADE,
@@ -130,6 +141,8 @@ export function initializeSuperagentSchema(db:DatabaseSync){
         WHERE r.name=a.name AND r.created<>strftime('%Y-%m-%dT%H:%M:%fZ',a.created/1000.0,'unixepoch')
       );`);
   }
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='start_grants'").get())
+    db.exec("ALTER TABLE watch_superagents ADD COLUMN start_grants TEXT NOT NULL DEFAULT '[]'");
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_work') WHERE name='intent_by'").get()){
     db.exec(`ALTER TABLE watch_superagent_work ADD COLUMN intent_by TEXT;
       UPDATE watch_superagent_work AS w SET intent_by=coalesce((
@@ -141,8 +154,12 @@ export function initializeSuperagentSchema(db:DatabaseSync){
 }
 
 function identity(row:Row,now:number,paused=false):SuperagentIdentity {
-  const permissions=(JSON.parse(row.permissions) as SuperagentPermission[]).filter(permission=>superagentPermissions.includes(permission));
+  const permissions:SuperagentPermission[]=(JSON.parse(row.permissions) as SuperagentPermission[])
+    .filter(permission=>permission!=='start'&&superagentPermissions.includes(permission));
+  const startGrants=JSON.parse(row.start_grants??'[]') as ProjectStartGrant[];
+  if(startGrants.length)permissions.push('start');
   return {name:row.name,tool:row.tool,createdBy:'owner',createdAt:iso(row.created),permissions,
+    ...(startGrants.length?{startGrants}:{}),
     ...(row.adopted_pause!=null?{adopted:true}:{}),
     listening:!paused&&row.heartbeat!==null&&now>=row.heartbeat&&now-row.heartbeat<row.listening,lastHeartbeat:time(row.heartbeat),
     pickupMs:row.pickup,handlingMs:row.handling,leaseMs:row.lease,listeningMs:row.listening};
@@ -219,16 +236,34 @@ export class SuperagentQueue {
     return current;
   }
 
-  permissions(name:string,grant:SuperagentPermission[],revoke:SuperagentPermission[],now=Date.now()){
+  permissions(name:string,grant:SuperagentPermission[],revoke:SuperagentPermission[],
+    start?:{project:string;snapshot?:ProjectStartGrant},now=Date.now()):SuperagentPermission[]{
     if([...grant,...revoke].some(p=>!superagentPermissions.includes(p)))
       throw Error('Choose permissions from '+superagentPermissions.join(', ')+'.');
+    const grantStart=grant.includes('start')&&!revoke.includes('start'),changeStart=grantStart||revoke.includes('start');
+    if(changeStart&&!start?.project)throw Error('Choose --project <id> when changing the start grant.');
+    if(grantStart&&start?.snapshot?.project!==start?.project)throw Error('The start grant needs the approved project configuration.');
     return this.transact(()=>{
-      const current=this.get(name,now).permissions;
-      if(!grant.length&&!revoke.length)return current;
-      const next=[...new Set([...current,...grant])].filter(permission=>!revoke.includes(permission));
-      this.db.prepare('UPDATE watch_superagents SET permissions=? WHERE name=?').run(JSON.stringify(next),name);
-      this.append({superagent:'owner',action:'change superagent permissions',reason:name,decision:next.join(', '),result:'ok'},now);
-      return next;
+      const current=identity(this.credential(name),now);
+      if(!grant.length&&!revoke.length)return current.permissions;
+      const next=[...new Set([...current.permissions,...grant])].filter(permission=>permission!=='start'&&!revoke.includes(permission));
+      let startGrants=current.startGrants??[];
+      if(changeStart&&start){
+        const {project,snapshot}=start;
+        startGrants=startGrants.filter(item=>item.project!==project);
+        if(grantStart&&snapshot){
+          const row=this.db.prepare('SELECT document FROM watch_registrations WHERE name=?').get(name)!;
+          const scope=JSON.parse(String(row.document));
+          if(scope.goal||scope.project&&scope.project!==project)throw Error('That project is outside this superagent’s start scope.');
+          startGrants.push(snapshot);
+        }
+        this.append({superagent:'owner',action:grantStart?'grant start':'revoke start',reason:`${name} · ${project}`,
+          decision:grantStart?`Checks ${snapshot!.checksHash}\nWorker permissions ${snapshot!.permissionsHash}`:undefined,result:'ok'},now);
+      }
+      this.db.prepare('UPDATE watch_superagents SET permissions=?,start_grants=? WHERE name=?').run(JSON.stringify(next),JSON.stringify(startGrants),name);
+      if([...grant,...revoke].some(permission=>permission!=='start'))
+        this.append({superagent:'owner',action:'change superagent permissions',reason:name,decision:next.join(', '),result:'ok'},now);
+      return startGrants.length?[...next,'start']:next;
     });
   }
 

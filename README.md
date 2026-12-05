@@ -4,7 +4,7 @@ Crucible is a local software factory. Give it a written request or links to exis
 
 ## Use it through your agent (recommended)
 
-A **superagent** is your own AI coding agent, such as Claude Code or Codex, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You start new requests and can override a hold answer.
+A **superagent** is your own AI coding agent, such as Claude Code or Codex, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
 
 Use Crucible through a superagent (recommended), through the dashboard on a phone or desktop, or directly through the CLI.
 
@@ -220,7 +220,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `id` | Stable project identifier. |
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
 | Project | `target` | Local branch that receives delivery. |
-| Project | `checks` | Required commands with `fast` or `full` tiers. |
+| Project | `checks` | Required local commands and opt-in [remote CI checks](docs/REFERENCE.md#remote-ci-checks). |
 | Project | `bootstrap` | Lets a new repository start with empty checks and declare them in its first delivery. |
 | Project | `backend` | Default and `roles` bindings for `orchestrator`, `developer`, `verifier`, `triage` and `rulingReview`. |
 | Project | `permissions` | Per-project overrides for access, network hosts and approval wait. |

@@ -20,6 +20,7 @@ import {readQuestions} from '../src/installer-questions.ts';
 import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
 import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {FactoryStore} from '../src/store.ts';
+import type {CiBranchCleanup} from '../src/ci-check.ts';
 import {readReleaseHistory} from '../src/release.ts';
 import {dailyReleaseNotice} from '../src/public-releases.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
@@ -760,6 +761,31 @@ test('offline doctor checks temporary configuration and state without live prere
   writeFileSync(f.config, '{"default":');
   assert.equal(await f.run(['doctor', '--offline']), 1);
   assert.match(f.output.join('\n'), /^FAIL \| Configuration \|/m);
+});
+
+test('offline doctor gives the owner the saved remote and name of a leftover CI branch',async t=>{
+  const f=fixture(t);
+  mkdirSync(f.root);
+  mkdirSync(f.state);
+  cpSync(new URL('./fixtures/ci-install-config.json',import.meta.url),f.config);
+  const state=join(f.state,'factory.sqlite'),identity='00000000-0000-4000-8000-000000000001';
+  const repo=join(f.base,'target'),candidate='a'.repeat(40);
+  const entry:CiBranchCleanup={request:{repo,cwd:repo,target:'main',identity,candidate,base:candidate,state,
+    directory:join(f.base,'ci'),policyHash:'policy',check:{kind:'ci',name:'CI',provider:'github-actions',
+      remote:'former-origin',branchPrefix:'crucible/old-ci',workflow:'ci.yml'}},
+    destination:{url:'https://github.com/acme/former.git',repository:'acme/former'}};
+  const store=new FactoryStore(state);
+  f.cleanup.push(()=>store.close());
+  store.rememberCiBranch(entry);
+
+  assert.equal(await f.run(['doctor','--offline','--json']),0,f.output.join('\n'));
+  const warning=JSON.parse(f.output.join('\n')).checks.find((check:{name:string})=>check.name==='Remote CI cleanup');
+  assert.equal(warning.status,'WARN');
+  assert.ok(warning.detail.includes(`crucible/old-ci/${identity}`),warning.detail);
+  assert.match(warning.detail,/acme\/former/);
+  assert.match(warning.detail,/former-origin/);
+  assert.match(warning.detail,/repository owner/);
+  assert.deepEqual(store.pendingCiBranches(),[entry]);
 });
 
 test('doctor reports a missing or replaced Windows job helper in the selected checkout', async t => {
@@ -1938,12 +1964,22 @@ test('npm builds a Git-source package pinned by an annotated version tag', t => 
   const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
   const consumer = join(f.base, 'consumer');
   mkdirSync(consumer);
+  // Model the harness scratch directory living below another npm package.
+  const packageName = 'fixture-parent';
+  writeFileSync(join(f.base, 'package.json'), JSON.stringify({name: packageName}));
+  writeFileSync(join(f.base, 'package-lock.json'), JSON.stringify({name: packageName, lockfileVersion: 3, packages: {'': {name: packageName}}}));
+  const manifests = [source, f.base].flatMap(root => ['package.json', 'package-lock.json'].map(name => {
+    const file = join(root, name);
+    return {file, before: readFileSync(file)};
+  }));
+  writeFileSync(join(consumer, 'package.json'), JSON.stringify({name: 'fixture-consumer', private: true}));
   // npm-package-arg expects two slashes before a Windows drive in a git+file specifier.
   const gitSource = pathToFileURL(f.root).href.replace(/^file:\/\/\/(?=[a-z]:)/i, 'file://');
   const result = spawnSync(process.execPath, [npm, 'install', '--offline', '--no-audit', '--no-fund',
     `git+${gitSource}#${tag}`], {cwd: consumer, encoding: 'utf8', windowsHide: true,
     env: {...process.env, npm_config_cache: join(f.base, 'npm-cache'), _PACOTE_NO_PREPARE_: ''}});
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  for (const {file, before} of manifests) assert.ok(readFileSync(file).equals(before), `npm changed ${file}`);
   const dist = join(consumer, 'node_modules', name, 'dist');
   assert.equal(JSON.parse(readFileSync(join(dist, 'release.json'), 'utf8')).release, head);
   assert.equal(readFileSync(join(dist, 'entry.mjs'), 'utf8'), 'export default "built";');

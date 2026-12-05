@@ -2,19 +2,25 @@ import type {FactoryStore} from './store.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
 import type {TriageAutoApplyDecision} from './orchestrator-triage.ts';
+import type {TicketNeedCheck,TicketSupersessionHold} from './ticket-need.ts';
 import {readPendingNativeApprovals} from './native-command-approvals.ts';
 import {readScopedInvocationArtifact} from './invocation-input.ts';
 import {join} from 'node:path';
+import type {CiReceipt} from './ci-check.ts';
+import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
 
 export interface TemporalLifecycleEvent {
  sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;detail?:string;
  at?:string;check?:{position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
  /** A provider usage limit's reset time, when the provider stated one. */
  resumeAt?:string;
+ ci?:{name:string;url?:string;conclusion?:string};
 }
 export interface TemporalProgress {
  key:string;workflowId:string;runId:string;revision:number;controlRevision:number;paused:boolean;
  events:TemporalLifecycleEvent[];invocation?:{id:string;directory:string};
+ ticketIntegration?:TicketIntegrationStep;
+ pausing?:true;
  /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
  needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;
   ask?:import('./dashboard-model.ts').OwnerAsk;autoApply?:TriageAutoApplyDecision};
@@ -31,6 +37,8 @@ export interface TemporalReportSnapshot {
  runId:string;status:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;paused?:boolean;progress?:TemporalProgress[];
  aggregateFinding?:string;
  aggregateUnavailable?:string;aggregateFindings?:string[];aggregateHold?:FinalReviewHold;
+ ticketChecks?:Record<string,TicketNeedCheck[]>;
+ ticketHolds?:Record<string,TicketSupersessionHold>;
  progressUnavailable?:boolean;
  invocations?:{id:string;directory:string}[];
  startedAt?:string;closedAt?:string;pausedByUser?:boolean;controlPhase?:string;
@@ -74,7 +82,8 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
 interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;checkWorkspace?:'clean'|'developer';
  contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
-interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;verification?:{status:string;directory?:string};checks?:TerminalCheck[]}
+interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;verification?:{status:string;directory?:string};checks?:TerminalCheck[];
+ ciChecks?:CiReceipt[];ciReview?:{status:'passed';directory:string}}
 interface TerminalContribution {
  directory:string;contribution?:{key:string};assignment?:{integrated?:true};contributionClosedAt?:string;
 }
@@ -84,18 +93,21 @@ interface TerminalContribution {
  */
 export function terminalEvents(result:{directory?:string;verification?:{status:string;directory?:string;candidate?:string};
  checks?:TerminalCheck[];integrationChecks?:TerminalCheck[];delivery?:{status?:string;commit?:string};repairHistory?:{attempts?:TerminalAttempt[]};
- contributions?:TerminalContribution[]}):TemporalLifecycleEvent[]{
+ contributions?:TerminalContribution[];ciChecks?:CiReceipt[];ciReview?:TerminalAttempt['ciReview'];targetSatisfaction?:true}):TemporalLifecycleEvent[]{
  const attempts:TerminalAttempt[]=result.repairHistory?.attempts?.length?result.repairHistory.attempts
-  :[{directory:result.directory,candidate:result.verification?.candidate,verification:result.verification,checks:result.checks}];
+  :[{directory:result.directory,candidate:result.verification?.candidate,verification:result.verification,checks:result.checks,
+    ciChecks:result.ciChecks,ciReview:result.ciReview}];
  const events:TemporalLifecycleEvent[]=[];
  const push=(stage:string,directory:string|undefined,extra:Partial<TemporalLifecycleEvent>={})=>{
   if(directory)events.push({sequence:events.length+1,revision:0,stage,invocation:'',directory,...extra});
  };
  const finalChecks=[...result.checks??[],...(result.integrationChecks??[]).map(check=>({...check,stage:'integration'}))];
  for(const [number,attempt] of attempts.entries()){
-  push('Working',attempt.directory,{invocation:attempt.invocation??''});
-  if(attempt.candidate||attempt.verification)push('Submitted',attempt.directory,{invocation:attempt.invocation??'',...(attempt.candidate?{candidate:attempt.candidate}:{})});
-  const verdict=attempt.verification;
+  if(!result.targetSatisfaction){
+   push('Working',attempt.directory,{invocation:attempt.invocation??''});
+   if(attempt.candidate||attempt.verification)push('Submitted',attempt.directory,{invocation:attempt.invocation??'',...(attempt.candidate?{candidate:attempt.candidate}:{})});
+  }
+  const verdict=attempt.ciReview??attempt.verification;
   if(verdict){
    push('Verifying',verdict.directory);
    push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory);
@@ -115,6 +127,12 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
     push(passed?'CheckPassed':'CheckFailed',check.directory,{invocation:check.invocation,...(end?{at:end}:{}),check:position,
      ...(passed?{}:{detail:check.failure??`Exit code ${check.exitCode??'unavailable'}`})});
    }
+  }
+  for(const receipt of (number===attempts.length-1?result.ciChecks??attempt.ciChecks:attempt.ciChecks)??[]){
+   const ci={name:receipt.check.name,url:receipt.run?.url};
+   push('Waiting for CI',receipt.directory,{invocation:receipt.identity,at:receipt.startedAt,ci});
+   push(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',receipt.directory,
+    {invocation:receipt.identity,at:receipt.completedAt,detail:receipt.reason,ci:{...ci,conclusion:receipt.conclusion}});
   }
  }
  const lastDirectory=attempts.at(-1)?.directory;

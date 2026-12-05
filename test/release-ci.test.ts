@@ -1,9 +1,11 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {readFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {parse} from 'yaml';
 
 type Job = {
@@ -14,10 +16,11 @@ const workflow = parse(readFileSync(new URL('../.github/workflows/ci.yml', impor
   on: {push: {branches: string[]}}; jobs: Record<string, Job>;
 };
 
-test('public CI runs after merges to main and canary and guards every job', () => {
-  assert.deepEqual(new Set(workflow.on.push.branches), new Set(['main', 'canary']));
+test('public CI runs on main, canary and next, guards every job, and runs fast repetitions only on dispatch', () => {
+  assert.deepEqual(new Set(workflow.on.push.branches), new Set(['main', 'canary', 'next']));
   for (const [name, job] of Object.entries(workflow.jobs))
     assert.match(job.if, /github\.repository == 'VAR00000\/crucible'/, name);
+  assert.match(workflow.jobs.fast!.if, /github\.event_name == 'workflow_dispatch'/);
 });
 
 test('ci runs after all required jobs and fails for every non-success result', () => {
@@ -25,7 +28,7 @@ test('ci runs after all required jobs and fails for every non-success result', (
   assert.ok(ci, 'Expected one aggregate job with job ID ci');
   assert.equal(ci.name, 'ci');
   assert.match(ci.if, /always\(\)/);
-  assert.deepEqual(new Set(ci.needs), new Set(['check', 'fast', 'suite', 'install', 'upgrade']));
+  assert.deepEqual(new Set(ci.needs), new Set(['check', 'suite', 'install', 'upgrade']));
   const step = ci.steps.find(step => step.env?.CI_NEEDS === '$'+'{{ toJSON(needs) }}');
   assert.ok(step?.run);
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -49,5 +52,99 @@ test('the upgrade job has the tested commit and public release history on its Wi
   assert.equal(job['runs-on'], 'windows-latest');
   const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
   assert.equal(checkout?.with?.['fetch-depth'], 0);
+  assert.ok(job.steps.some(step => step.with?.cache === 'npm'));
+  assert.ok(!job.steps.some(step => step.run === 'npm ci'), 'the fixture installs the stable and candidate dependencies');
   assert.ok(job.steps.some(step => step.run?.includes('node test/fixtures/ci-release-upgrade.mjs')));
+});
+
+test('upgrade bootstrap runs without workspace dependencies and refuses an ordinary host', () => {
+  const script = new URL('./fixtures/ci-release-upgrade.mjs', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import {registerHooks, isBuiltin} from 'node:module';
+    registerHooks({resolve(id, context, next) {
+      if (!id.startsWith('.') && !id.startsWith('file:') && !isBuiltin(id))
+        throw Error('Unexpected workspace dependency: ' + id);
+      return next(id, context);
+    }});
+    const {fileURLToPath} = await import('node:url');
+    const [fixture] = process.argv.slice(1);
+    process.argv[1] = fileURLToPath(fixture);
+    await (await import(fixture)).main();
+  `, script], {encoding: 'utf8', env: {...process.env, GITHUB_ACTIONS: 'false'}});
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /disposable Windows Actions runner/);
+});
+
+test('upgrade command failures report both captured output streams', () => {
+  const script = new URL('./fixtures/ci-release-upgrade.mjs', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    const {command} = await import(process.argv[1]);
+    command(process.execPath, ['-e',
+      "console.log('child stdout'); console.error('child stderr'); process.exitCode = 7;"]);
+  `, script], {encoding: 'utf8'});
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /^child stdout\s*$/);
+  assert.match(run.stderr, /^child stderr\s*$/m);
+  assert.match(run.stderr, /Command failed \(7\)/);
+});
+
+test('upgrade fixture reuses setup dependencies and leaves the updater in charge of installs, builds and restore', () => {
+  const checkout = mkdtempSync(join(tmpdir(), 'upgrade-double-'));
+  const source = join(checkout, 'src'), built = join(checkout, 'dist', 'src');
+  mkdirSync(source);
+  mkdirSync(built, {recursive: true});
+  writeFileSync(join(checkout, 'package.json'), '{"type":"module"}');
+  const native = `
+    export function createInstallerSystem(overrides) {
+      if (typeof overrides.processes !== 'function') throw Error('Expected the CI process inventory');
+      return {
+        run(program, args) {
+          if (program !== 'npm') throw Error('Unexpected command');
+          console.log('NATIVE ' + args.join(' '));
+          return {ok:true};
+        },
+        async startDashboard() { return {started:true}; },
+      };
+    }
+  `;
+  writeFileSync(join(source, 'installer-system.ts'), native);
+  writeFileSync(join(built, 'installer-system.js'), native);
+  writeFileSync(join(source, 'installer.ts'), `
+    import assert from 'node:assert/strict';
+    export async function installer(args, system) {
+      assert.equal(typeof system.processes, 'function');
+      assert.deepEqual(args.slice(0, -2), ['setup', '--use-existing', '--answers', 'answers.json']);
+      const checkout = args.at(-1);
+      assert.equal(system.run('npm', ['ci'], checkout).ok, true);
+      assert.equal(system.run('npm', ['run', 'build'], checkout).ok, true);
+      assert.equal((await system.startDashboard({})).started, true);
+      return 0;
+    }
+  `);
+  writeFileSync(join(built, 'installer.js'), `
+    import assert from 'node:assert/strict';
+    export async function installer(args, system) {
+      assert.equal(typeof system.processes, 'function');
+      assert.equal(args[0], 'update');
+      assert.equal(system.run('npm', ['ci'], args.at(-1)).ok, true);
+      assert.equal(system.run('npm', ['run', 'build'], args.at(-1)).ok, true);
+      const answer = system.ask('Returning to stable requires restoring the upgrade backup.');
+      if (args[2] === 'stable') assert.equal(await answer, 'yes');
+      else await assert.rejects(answer);
+      return 0;
+    }
+  `);
+  const script = fileURLToPath(new URL('./fixtures/ci-release-upgrade.mjs', import.meta.url));
+  const run = (action: string, ...args: string[]) => spawnSync(process.execPath,
+    [script, '--installed', action, checkout, ...args], {encoding: 'utf8', windowsHide: true,
+      env: {...process.env, GITHUB_ACTIONS: 'true', RUNNER_TEMP: tmpdir()}});
+  const setup = run('setup', '--use-existing', '--answers', 'answers.json');
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.deepEqual(setup.stdout.match(/^NATIVE .*$/gm), ['NATIVE run build']);
+  assert.match(setup.stdout, /TIME \| dashboard listener readiness/);
+  for (const args of [['--channel', 'stable'], ['v1.4.1-canary.20261204', '--channel', 'canary']]) {
+    const update = run('update', ...args);
+    assert.equal(update.status, 0, update.stderr);
+    assert.deepEqual(update.stdout.match(/^NATIVE .*$/gm), ['NATIVE ci', 'NATIVE run build']);
+  }
 });

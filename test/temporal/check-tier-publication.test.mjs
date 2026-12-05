@@ -5,7 +5,7 @@ import {once} from 'node:events';
 import fs,{existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
@@ -18,7 +18,8 @@ import {checkLocation,inCheckCheckout} from '../../src/check-stages.ts';
 import {temporalPublicationProcess} from '../../src/repository-ownership.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {reservePublication} from '../../src/temporal/publication-ownership.mjs';
-import {carryCheckReceipt,deliverCandidate,prepareCheckWorkspace,preparePolicy,readVerification,removeCheckWorkspace} from '../../src/temporal/activities.mjs';
+import {carryCheckReceipt,deliverCandidate,prepareCheckWorkspace,preparePolicy,readVerification,removeCheckWorkspace,
+  settleIntegrationPublication} from '../../src/temporal/activities.mjs';
 
 const publicationWorker=fileURLToPath(new URL('../../src/temporal/publication-worker.mjs',import.meta.url));
 
@@ -85,10 +86,74 @@ async function fixture(t,tier,legacy=false){
     retain(invocation,execFileSync(invocation.executable,invocation.args,{cwd:repo,encoding:'utf8',windowsHide:true}));
     return invocation;
   });
-  const deliver=()=>asyncLocalStorage.run({info:{attempt:1},heartbeat(){},cancellationSignal:new AbortController().signal},
-    ()=>deliverCandidate(owner,review,evidence,policy,verifier,undefined,checkout?.path));
+  const deliver=(details={},context={})=>asyncLocalStorage.run({info:{attempt:1},heartbeat(){},cancellationSignal:new AbortController().signal,...context},
+    ()=>deliverCandidate(owner,{...review,...details},evidence,policy,verifier,undefined,checkout?.path));
   return {owner,repo,checkout,evidence,review,receipt,deliver,base,candidate,policy,git,project,target:()=>git.target(project)};
 }
+
+test('an interrupted joint publisher releases its reservation before individual delivery',async t=>{
+  const {deliver,repo,base,candidate,target}=await fixture(t,'fast');
+  t.mock.method(HerdrAdapter.prototype,'launch',async spec=>{
+    mkdirSync(spec.directory,{recursive:true});
+    return spec;
+  },{times:1});
+  t.mock.method(HerdrAdapter.prototype,'observe',async handle=>handle.id.endsWith('-publication')&&!existsSync(join(handle.directory,'result.json'))
+    ?{state:'interrupted',directory:handle.directory}:readInvocationResult(handle));
+  const joint=await deliver({integrationMembers:[]});
+  assert.equal(joint.status,'unavailable');
+  assert.equal(await target(),base);
+  {
+    using db=new DatabaseSync(join(repo,'.git','herdr-factory-owner.sqlite'));
+    assert.equal(Boolean(db.prepare('SELECT document FROM ownership WHERE id=1').get()),false,'the interrupted group left its reservation behind');
+  }
+  assert.equal((await deliver()).status,'delivered');
+  assert.equal(await target(),candidate);
+});
+
+test('individual delivery can recover a joint reservation with a reused PID or an expired lease',async t=>{
+  const {deliver,repo,base,candidate,target}=await fixture(t,'fast');
+  using db=new DatabaseSync(join(repo,'.git','herdr-factory-owner.sqlite'));
+  db.exec('CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)');
+  const identity=processIdentity(process.pid);
+  const reservation={state:join(dirname(repo),'departed joint author'),owner:{pid:process.pid,identity},
+    effect:{kind:'temporal-delivery',invocation:'other',base,candidate:'c'.repeat(40),publication:{id:'other-publication'}},
+    integration:{workflowId:'goal/integration/other',expiresAt:Date.now()+60_000}};
+  const retain=value=>db.prepare('INSERT OR REPLACE INTO ownership VALUES (1, ?)').run(JSON.stringify(value));
+  retain(reservation);
+  assert.equal((await deliver()).status,'busy','the live reservation still owns publication');
+  retain({...reservation,owner:{...reservation.owner,identity:'1'}});
+  assert.equal((await deliver()).status,'delivered','the PID now belongs to a different process');
+  assert.equal(await target(),candidate);
+
+  retain({...reservation,state:join(dirname(repo),'expired joint author'),
+    integration:{workflowId:'goal/integration/expired',expiresAt:Date.now()-1}});
+  assert.equal((await deliver()).status,'delivered','the joint lease expired even though its former owner is still live');
+});
+
+test('a ticket withdrawn after reservation and before native dispatch fences the joint publication',async t=>{
+  const {deliver,owner,review,target,base,candidate}=await fixture(t,'fast');
+  const integrationGroup={workflowId:'goal/integration/group',expiresAt:Date.now()+60_000};
+  const joint={integrationGroup,ticket:{intake:'fixture',key:'alpha'},
+    integrationMembers:[{key:'alpha',workflowId:'goal/outcome/alpha',offerId:'offer'}]};
+  let admission='offer';
+  const client={withDeadline:(_deadline,read)=>read(),workflow:{getHandle:()=>({query:async()=>admission,
+    describe:async()=>({status:{name:'RUNNING'}})})}};
+  const context={info:{attempt:1,workflowExecution:{workflowId:integrationGroup.workflowId}},client};
+  const launch=HerdrAdapter.prototype.launch;
+  t.mock.method(HerdrAdapter.prototype,'launch',async function(spec,beforeStart){
+    admission=null;
+    await beforeStart?.();
+    return launch.call(this,spec);
+  },{times:1});
+
+  assert.equal((await deliver(joint,context)).status,'unavailable');
+  assert.equal(await target(),base);
+  assert.equal(await settleIntegrationPublication(owner,{...review,...joint}),undefined);
+  admission='offer';
+  assert.equal((await deliver(joint,context)).status,'unavailable','the settled group cannot reserve again');
+  assert.equal((await deliver()).status,'delivered');
+  assert.equal(await target(),candidate);
+});
 
 test('a partial checkout cleanup can leave locked files without stranding the next attempt',async t=>{
   const root=mkdtempSync(join(tmpdir(),'tier-')),repo=join(root,'repo'),git=new GitDelivery();

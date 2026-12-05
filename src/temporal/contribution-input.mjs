@@ -19,7 +19,9 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
     const bound=sourceMvp?bindSourceMvpReview(original??'',sourceMvp.binding,sourceMvp.acceptance):original;
     const instructions=repairReview?repairReviewInstructions:context.reconciledReview?
       'Use reconciledReview as prior independent evidence. Inspect the target and candidate deltas and their effect on the accepted requirements. Return a current verdict for the bound candidate and base.':undefined;
-    const guidance=[instructions,contribution?'For each finding, cite where the fix belongs as a repository-relative file:line. Put supporting locations in evidence.':undefined].filter(Boolean);
+    const guidance=[instructions,
+      context.narrowedAcceptance?'Use narrowedAcceptance as the current acceptance. For each item, in order, report met and a note with evidence from this candidate.':undefined,
+      contribution?'For each finding, cite where the fix belongs as a repository-relative file:line. Put supporting locations in evidence.':undefined].filter(Boolean);
     const stdin=sourceVerificationInput(guidance.length?(bound??'')+'\n\n'+guidance.join('\n\n'):bound,
       contributions,{...current,contributions,...(repairReview?{repairReview}:{})});
     return retainInvocationInput({...launch,stdin});

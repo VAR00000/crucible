@@ -51,9 +51,9 @@ test('Temporal uses the admitted launch and status reads its live Developer mode
     server = await service(state);
     process.env.LOCALAPPDATA = app;
     connection = await NativeConnection.connect({ address: server.address });
-    const client = new Client({ connection: server.connection }).workflow, taskQueue = randomUUID();
+    const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow, taskQueue = randomUUID();
     const launched = Promise.withResolvers(), finish = Promise.withResolvers();
-    const worker = await createFactoryWorker({ connection, taskQueue, ...await factoryWorkflows(), activities: {
+    const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue, ...await factoryWorkflows(), activities: {
       acquireDispatchSlot, releaseDispatchSlot,
       prepareGoalOutcome, readGoalPlan, readGoalConcurrency, acquireGoalSlot: async () => true, releaseGoalSlot: async () => {},
       executeInvocation: async invocation => {
@@ -71,7 +71,7 @@ test('Temporal uses the admitted launch and status reads its live Developer mode
       let handle;
       try {
         const receipt = await delegateTemporalIntake(store, state, intake.id, intake.revision,
-          async () => ({ address: server.address, namespace: 'default', taskQueue }), client);
+          async () => ({ address: server.address, namespace: server.namespace, taskQueue }), client);
         handle = client.getHandle(receipt.workflowId, receipt.runId);
         const invocation = await Promise.race([launched.promise, delay(20_000, undefined, { ref: false }).then(() => {
           throw new Error('The Developer activity did not start');

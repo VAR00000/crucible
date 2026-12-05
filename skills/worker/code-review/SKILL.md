@@ -15,18 +15,18 @@ For a standalone review, resolve the requested fixed point, candidate and spec f
 
 ## Standards
 
-Inspect applicable repository instructions and coding conventions, including CODING_STANDARDS.md and CONTRIBUTING.md when present. For standalone review, read the applicable architecture document and ADRs. A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate. A decision change requires explicit authorization and an updated record. Cite the rule, location and consequence. Reuse tooling evidence for mechanically enforced rules.
+Inspect applicable repository instructions and coding conventions, including CODING_STANDARDS.md and CONTRIBUTING.md when present. For standalone review, read the applicable architecture document and ADRs. A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate in standalone review. A decision change requires explicit authorization and an updated record. Cite the rule, location and consequence. Reuse tooling evidence for mechanically enforced rules.
 
-Pocock's smell baseline is advisory: mysterious names, duplicated code, feature envy, data clumps, primitive obsession, repeated switches, shotgun surgery, divergent change, speculative generality, message chains, middle men and refused bequests. Repository standards take precedence. Label a smell as a judgment call; it becomes a blocker only when evidence establishes a violation, defect or material risk under the supplied review contract.
+Pocock's smell baseline is advisory: mysterious names, duplicated code, feature envy, data clumps, primitive obsession, repeated switches, shotgun surgery, divergent change, speculative generality, message chains, middle men and refused bequests. Repository standards take precedence. Label a smell as a judgment call.
 
 ## Spec
 
-Assess every current acceptance criterion, including regressions and unrequested behavior. Inspect author RED/GREEN where required. RED on the pre-fix commit or with only the fix reverted is valid. A test that passes without its fix is a defect. Treat scheduled Runner checks as pending.
+Assess every current acceptance criterion and inspect regressions and unrequested behavior. Inspect author RED/GREEN where required. RED on the pre-fix commit or with only the fix reverted is valid. Treat scheduled Runner checks as pending.
 
 ## Return one verdict
 
-Reject unmet acceptance, violated invariants and defects. State for each blocker whether the candidate can fix it. For missing required evidence, request evidence that can still be produced. Mark an irrecoverable historical evidence gap historical-unavailable, not a follow-up: as the only blocker it goes to an owner decision instead of repair. If acceptance is impossible, reject with the unmet criterion and one decision question.
+Apply the caller's rejection and output rules. Use the supplied identity bindings. For assigned review, apply the Verifier's rejection bar.
 
-On re-review, compare every supplied prior finding and findings-ledger entry with current behavior and identify the round compared. Follow the Verifier's contract for settled points. If a new finding is another instance of an earlier one, name the class and root cause and request one fix and test for the class. If a generated class test leaves an uncovered shape within the rule's scope, make the finding against the generator. Reuse valid evidence for unchanged obligations.
+**Recorded rule.** The candidate violates a supplied architecture invariant or a project decision record this ticket adopts or that governs the changed behaviour, as shown by quoting the exact rule and naming the ordinary case in which the candidate breaks it.
 
-Lead with the one-sentence outcome and the evidence that differs from the last round. Cite an invariant by number and short title. Consolidate blockers with axis, location, requirement or defect, and evidence that resolves each finding. Use the caller's existing output contract and supplied identity bindings. Return a pass when bound acceptance and review obligations are established. The Runner combines it with required check receipts.
+On re-review, compare every supplied prior finding and findings-ledger entry with current behavior and identify the round compared. Follow the Verifier's contract for settled points. Reuse valid evidence for unchanged obligations.

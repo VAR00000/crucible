@@ -6,29 +6,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { StringDecoder } from 'node:string_decoder';
 import { processIdentity } from './process-identity.ts';
 import { inspectWorkerJob } from './windows-job.ts';
+import {legacyBusyCheckLine,maxDiagnosticLength} from './check-resource-output.ts';
+export {legacyBusyCheckOutput as busyCheckOutput} from './check-resource-output.ts';
 
 export interface SharedCheckOwner {pid:number;identity:string;job?:string}
 export interface CheckContention {peers?:SharedCheckOwner[];suggestExclusive?:true}
 
 export function sharedCheckActive(owner:SharedCheckOwner):boolean{
   return processIdentity(owner.pid)===owner.identity||!!owner.job&&inspectWorkerJob(owner.job)>0;
-}
-
-const maxDiagnosticLength=4096;
-const errorPrefix=/^(?:(?:error|fatal|oserror|socketexception|ioexception)(?: [\w.-]+)?:\s*|npm (?:error|ERR!)\s+)/i;
-const resourceError=/\b(?:only one usage of each socket address|(?:address|port|endpoint) (?:is )?(?:already )?in use|(?:could not|cannot|failed to|unable to) bind|bind(?:ing)? (?:failed|error)|(?:resource )?(?:lock|mutex) (?:is )?(?:already )?(?:held|busy)|(?:database|file) is locked)\b/i;
-const addressCode=/\b(?:wsa)?eaddrinuse\b/i;
-const addressDiagnostic=/^(?:(?:listen|bind) )?(?:wsa)?eaddrinuse(?:\s*:|$)/i;
-
-function busyCheckLine(line:string):boolean{
-  if(line.length>maxDiagnosticLength)return false;
-  const message=line.trim();
-  if(errorPrefix.test(message))return addressCode.test(message)||resourceError.test(message);
-  return addressDiagnostic.test(message)||resourceError.exec(message)?.index===0;
-}
-
-export function busyCheckOutput(output:string):boolean{
-  return output.split('\n').some(busyCheckLine);
 }
 
 export function retainedBusyCheckOutput(directory:string):boolean{
@@ -46,9 +31,9 @@ export function retainedBusyCheckOutput(directory:string):boolean{
         offset+=length;
         const lines=(tail+decoder.write(buffer.subarray(0,length))).split('\n');
         tail=lines.pop()!.slice(0,maxDiagnosticLength+1);
-        if(lines.some(busyCheckLine))return true;
+        if(lines.some(legacyBusyCheckLine))return true;
       }
-      return busyCheckLine(tail+decoder.end());
+      return legacyBusyCheckLine(tail+decoder.end());
     }finally{closeSync(file);}
   });
 }

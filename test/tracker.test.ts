@@ -119,6 +119,10 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   const refused=await closing.close(ref,'Delivered in abc123');
   assert.equal(refused.ok,false);assert.match(!refused.ok?refused.reason:'',/Commented, but could not set state 'Closed'/);
   assert.equal(option(calls().at(-1)!.args,'--discussion'),'Delivered in abc123','A refused state change still leaves the delivery comment');
+  const beforeRetry=calls().length;
+  assert.equal((await closing.close(ref,undefined)).ok,false);
+  assert.deepEqual(calls().slice(beforeRetry).map(call=>call.args[2]),['show','update']);
+  assert.equal(calls().at(-1)!.args.includes('--discussion'),false);
 });
 
 test('Azure remainder lookup supplies the organisation, project and filing identity to WIQL',async()=>{

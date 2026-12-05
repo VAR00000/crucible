@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
@@ -18,9 +18,10 @@ import { refreshInstalledSuperagentSkills } from '../src/superagent-install.ts';
 import { recordMissingWorkerExit, workerLogger } from '../src/worker-log.ts';
 import { workerStartCommand } from '../src/worker-supervision.ts';
 import { activationMarker, lockInstallationStartup } from '../src/worker-ownership.ts';
-import { checkReleaseLocations, formatVersion, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
+import { activatedReleaseDatabaseManifest, checkReleaseLocations, formatVersion, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
   readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/release.ts';
 import { compareReleaseVersions, releaseVersion } from '../src/release-version.ts';
+import { hasSmokeDelivery } from '../src/release-smoke.ts';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const releaseBranch = 'main';
@@ -155,37 +156,59 @@ export const restartsWorkers = true;
 export const supportsBeforeStop = true;
 export const supportsReleaseSelection = true;
 
-function checkStateCompatibility(defaultState, next, states, channel) {
+const emptySchema = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const stable130WatcherSchema = '15bf0200ec86c7c84c479c4cf58e6c2169b3c28b58d8b45896d1470172599b5c';
+
+function checkStateCompatibility(defaultState, previous, next, states, channel) {
   const history = readReleaseHistory(defaultState);
   const target = history.findLast(release=>release.commit===next);
   const current = new Map(releaseDatabaseManifest(states).map(({path,schema})=>[path,schema]));
-  if (target?.databases || channel !== 'stable') {
-    const expected = new Map(target?.databases?.map(({path,schema})=>[path,schema]));
-    for (const [path,schema] of current) {
-      if (expected.get(path) !== schema)
-        throw Error('A state migration or missing schema record prevents this downgrade for '+path+'.');
-    }
-    return [];
-  }
+  const paths = states.flatMap(releaseDatabasePaths);
+  const expected = new Map(target?.databases?.map(({path,schema})=>[path,schema]));
+  const mismatch = paths.map(pathKey).find(path=>expected.get(path)!==current.get(path));
+  if ((target?.databases || channel !== 'stable') && !mismatch) return [];
+  const incompatible = () => Error('A state migration or missing schema record prevents this downgrade for '+mismatch+'.');
+  if (channel !== 'stable') throw incompatible();
 
   const index = history.findLastIndex((release,index)=>release.commit!==next &&
     (release.databaseBackup?.from===next || history[index-1]?.commit===next));
   const departure = history[index], prior = history[index-1];
   const snapshot = departure?.databaseBackup ?? (departure && prior?.commit===next ? legacyReleaseBackup(prior,departure,states) : undefined);
-  if (snapshot?.from !== next || !snapshot.files.some(file=>file.present))
+  if (snapshot?.from !== next || !snapshot.files.some(file=>file.present)) {
+    if (target?.databases) throw incompatible();
     throw Error('Cannot downgrade to this stable release. It has no recorded schemas and no verified upgrade backup.');
-  const backedUp = new Map(snapshot.files.map(({path,present})=>[path,present]));
+  }
+  // A stale target schema can be overridden by a backup verified against the running release's record.
+  const recordedDeparture = departure === history.at(-1) && departure.commit === previous && departure.databaseBackup === snapshot;
+  const upgradedFrom130 = recordedDeparture && target?.version === '1.3.0' && departure.previous === target.id;
+  const backedUp = new Map(snapshot.files.map(file=>[file.path,file]));
   const restore = [];
   let changed = false;
-  for (const path of states.flatMap(releaseDatabasePaths)) {
+  for (const path of paths) {
     const id = pathKey(path), schema = current.get(id);
-    const present = backedUp.get(id);
-    if (present === undefined && schema === undefined) continue;
+    const recorded = backedUp.get(id);
+    const present = recorded?.present;
+    if (present === undefined && schema === undefined && !expected.has(id)) continue;
     const saved = releaseBackupPath(path,snapshot.stamp);
     const backup = present ? saved : undefined;
     if (present === undefined || (backup && !lstatSync(backup,{throwIfNoEntry:false})?.isFile()))
       throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
-    const savedSchema = backup ? releaseDatabaseSchema(backup) : undefined;
+    let savedSchema;
+    if (backup) {
+      try { savedSchema = releaseDatabaseSchema(backup,{checkIntegrity:true,copied:true}); }
+      catch (error) {
+        throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'. The SQLite integrity check failed.',{cause:error});
+      }
+      if (recorded.schema !== undefined && savedSchema !== recorded.schema)
+        throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
+    }
+    // The 1.3.0 updater recorded backup presence only. Recognize its finished watcher schema
+    // when the stable record captured the empty queue. The backup has already passed integrity_check.
+    const verifiedLegacyWatcher = upgradedFrom130 && basename(path) === 'queue.sqlite' &&
+      expected.get(id) === emptySchema && recorded?.schema === undefined && savedSchema === stable130WatcherSchema;
+    if (expected.has(id) && savedSchema !== expected.get(id) && !verifiedLegacyWatcher &&
+        !(backup && recordedDeparture && savedSchema === recorded.schema))
+      throw Error('Cannot downgrade. There is no upgrade backup matching the recorded schema for '+path+'.');
     changed ||= savedSchema !== schema;
     if (backup || schema !== undefined) restore.push({path,backup,savedSchema,backupDirectory:dirname(saved)});
   }
@@ -288,7 +311,7 @@ export async function activate(root, target, {
     if (cleanRelease(git) !== previous) throw Error('The checkout changed during activation preflight.');
     checkReleaseLocations(root,knownStates);
     for (const state of knownStates) moveLegacyReleaseBackups(state);
-    const restoreApproved = goingBack && checkStateCompatibility(defaultState,next,knownStates,selection.channel).length > 0;
+    const restoreApproved = goingBack && checkStateCompatibility(defaultState,previous,next,knownStates,selection.channel).length > 0;
     if (restoreApproved) {
       const notice = 'Returning to stable requires restoring the upgrade backup. Work done since the upgrade will be lost.';
       if (!await selection.confirmRestore?.(notice+' Restore the backup and continue? [no]'))
@@ -321,7 +344,7 @@ export async function activate(root, target, {
     }
     if (goingBack) {
       step = 'state compatibility check';
-      const restore = checkStateCompatibility(defaultState,next,knownStates,selection.channel);
+      const restore = checkStateCompatibility(defaultState,previous,next,knownStates,selection.channel);
       if (restore.length && !restoreApproved) throw Error('The state changed during activation. Retry downgrade to review the backup.');
       step = 'database restore';
       for (const {path,backup,savedSchema,backupDirectory} of restore) {
@@ -331,7 +354,8 @@ export async function activate(root, target, {
         const restored = join(directory,'restored.sqlite');
         if (backup) {
           copyFileSync(backup, restored);
-          if (releaseDatabaseSchema(restored) !== savedSchema) throw Error('The saved database schema for '+path+' changed during the restore.');
+          if (releaseDatabaseSchema(restored,{checkIntegrity:true,copied:true}) !== savedSchema)
+            throw Error('The saved database schema for '+path+' changed during the restore.');
         }
         for (const suffix of ['', '-wal', '-shm', '-journal']) save(path+suffix,join(directory,'previous.sqlite'+suffix));
         if (backup) renameSync(restored,path);
@@ -413,7 +437,7 @@ export async function activate(root, target, {
     } else {
       const version=selection?.version ?? readPackageVersion(root);
       let databases;
-      try { databases = releaseDatabaseManifest(knownStates); }
+      try { databases = activatedReleaseDatabaseManifest(root,knownStates); }
       catch (error) { restartErrors.push('The installed database schemas could not be recorded. '+error.message); }
       const release = recordRelease(defaultState, {version, channel:selection?.channel, updatedFrom:selection?.previousVersion, databases,databaseBackup,
         commit:next, now, print, changes:prior=>{
@@ -437,6 +461,10 @@ export async function activate(root, target, {
     // Update refreshes copies itself so it also works with older activators.
     if (!selection) refreshInstalledSuperagentSkills(root, skillEnvironment, print);
     print('Activated ' + installed);
+    let delivery;
+    try { delivery=hasSmokeDelivery(next,defaultState)?'delivery recorded':'no delivery recorded'; }
+    catch { delivery='record unreadable'; }
+    print('Release smoke for '+next+' · '+delivery);
     print('Dashboard ' + address);
   } finally {
     try {

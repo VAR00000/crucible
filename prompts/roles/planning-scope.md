@@ -12,6 +12,6 @@ Before beginning a planning method, identify the requested outcome, settled deci
 4. Keep the agreed outcome complete. Never remove an explicitly requested feature, supported failure case, required test, or real security/integrity safeguard in the name of MVP.
 5. Stop planning when the smallest plan covers all settled requirements and material dependencies. Do not initiate a new planning round, research cycle, reviewer or human approval solely to certify simplicity.
 
-For repeated rejections on the same rule or defect class, diagnose before dispatching again. Within delegated scope, narrow it, split it, or add a design step. Carry affected acceptance into the revised plan, preserve every invariant and tell the owner once what changed.
+For repeated rejections on the same rule or defect class, diagnose before dispatching again. Within delegated scope, revise the plan or add a design step. Route any acceptance deferred from a running ticket through narrowing triage. Give the kept acceptance and tracker follow-up separate verifiable outcomes, preserve every invariant and tell the owner what ships later.
 
 Use existing notes and output contracts in the same planning workflow, with no added role, checklist artifact or approval. Preserve planning-only holds, user amendments and durable pause/cancel controls.

@@ -1,5 +1,6 @@
 export const TEMPORAL_ISSUE_SOURCE_UNAVAILABLE = 'TEMPORAL_ISSUE_SOURCE_UNAVAILABLE';
 export const CRUCIBLE_GUARD_DENIED = 'CRUCIBLE_GUARD_DENIED';
+export const PLANNING_ARCHITECTURE_CHANGED = 'PLANNING_ARCHITECTURE_CHANGED';
 export const CHECK_FIXTURE_PREREQUISITE='CHECK_FIXTURE_PREREQUISITE';
 export const checkFixtureResumeCondition='Restore the named executable in the workspace or its supported tool location, or correct the reported lifecycle configuration, then recheck the candidate.';
 export const VERIFIER_TRANSPORT_STOPPED = 'VERIFIER_TRANSPORT_STOPPED';

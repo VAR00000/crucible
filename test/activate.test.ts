@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter,dirname,join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import {backup as sqliteBackup,DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
@@ -21,7 +21,8 @@ import {checkoutProcesses,inspectWindowsProcesses,workerRestartCommand} from '..
 import {samePath} from '../src/installation-profile.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {captureWorkerRuntime} from '../src/activation-worker.ts';
-import {readReleaseHistory,recordStartedRelease} from '../src/release.ts';
+import {readReleaseHistory,recordStartedRelease,releaseBackupPath,releaseDatabaseManifest,releaseDatabaseSchema} from '../src/release.ts';
+import {initializedReleaseDatabaseManifest} from '../src/release-database-recording.ts';
 import {dashboardCredentials} from '../src/dashboard-auth.ts';
 import {readDashboardRecord} from '../src/dashboard-launch.ts';
 import {installSuperagent} from '../src/superagent-install.ts';
@@ -373,8 +374,120 @@ test('a downgrade checks the recorded schemas of factory and watcher databases b
   assert.equal(f.must('rev-parse','HEAD'),f.previous);
 });
 
-for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous', 'restore', 'missing', 'failed build'] as const) {
-  test(`legacy stable downgrade uses the upgrade backup (${scenario})`, async t => {
+test('candidate restores the 1.3.0 queue after an upgrade that recorded only backup presence', async t => {
+  const {activate} = await script();
+  const f = releaseFixture(t);
+  const queue = join(f.active, 'watcher', 'queue.sqlite');
+  mkdirSync(dirname(queue), {recursive:true});
+  const change = (file:string, sql:string) => {
+    using db = new DatabaseSync(file);
+    db.exec(sql);
+  };
+  const stable = '1.3.0', canary = '2.0.0-canary.20261205';
+  const options = {...f.options, inspect:()=>[], smoke:()=>{},
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+  change(queue, 'PRAGMA user_version=1');
+  await activate(f.root, f.previous, {...options, selection:{
+    expectedHead:f.previous, channel:'stable', version:stable,
+  }});
+  assert.equal(readReleaseHistory(f.active).at(-1)?.databases?.[0]?.schema,
+    '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945');
+  const ddl = readFileSync(new URL('watch-schema.sql', predecessorRoot('predecessor-1.3.0')), 'utf8').replaceAll('\r\n', '\n');
+  change(queue, ddl + '\nINSERT INTO watch_meta VALUES (\'tail\', \'1\');');
+  const stamp = '2026-12-05T00-00-00.000Z-12345678';
+  const saved = releaseBackupPath(queue, stamp);
+  const originalSchema = releaseDatabaseSchema(queue, {checkIntegrity:true});
+  assert.equal(originalSchema, '15bf0200ec86c7c84c479c4cf58e6c2169b3c28b58d8b45896d1470172599b5c');
+  await activate(f.root, f.next, {...options, selection:{
+    expectedHead:f.previous, previousChannel:'stable', previousVersion:stable, channel:'canary', version:canary,
+  }, beforeStop:async()=>{
+    mkdirSync(dirname(saved), {recursive:true});
+    using db = new DatabaseSync(queue, {readOnly:true});
+    await sqliteBackup(db, saved);
+    return {from:f.previous, stamp, files:[{path:canonicalPath(queue), present:true}]};
+  }, dashboard:async()=>{
+    change(queue, "CREATE INDEX canary_only ON watch_meta(value); UPDATE watch_meta SET value='2';");
+    return 'http://fixture.invalid';
+  }});
+  const candidateSchema = releaseDatabaseSchema(queue);
+  const original = readFileSync(saved);
+  let confirmations = 0;
+  const downgrade = () => activate(f.root, f.previous, {...options, selection:{
+    expectedHead:f.next, previousChannel:'canary', previousVersion:canary, channel:'stable', version:stable,
+    confirmRestore:async()=>{confirmations++; return true;},
+  }});
+  rmSync(saved);
+  await assert.rejects(downgrade(), /no verified upgrade backup.*queue\.sqlite/i);
+  writeFileSync(saved, 'damaged');
+  await assert.rejects(downgrade(), /no verified upgrade backup.*integrity check/i);
+  writeFileSync(saved, original);
+  change(saved, 'CREATE INDEX unexpected ON watch_meta(value);');
+  await assert.rejects(downgrade(), /no upgrade backup matching the recorded schema.*queue\.sqlite/i);
+  writeFileSync(saved, original);
+  const historyPath = join(f.active, 'releases.json');
+  const originalHistory = readFileSync(historyPath);
+  const history = readReleaseHistory(f.active);
+  const recorded = history.at(-1)?.databaseBackup?.files[0];
+  assert.ok(recorded);
+  assert.deepEqual(recorded, {path:canonicalPath(queue), present:true});
+  recorded.schema = candidateSchema;
+  writeFileSync(historyPath, JSON.stringify(history));
+  await assert.rejects(downgrade(), /no verified upgrade backup.*queue\.sqlite/i);
+  assert.equal(confirmations, 0);
+  assert.equal(f.must('rev-parse', 'HEAD'), f.next);
+  assert.equal(releaseDatabaseSchema(queue), candidateSchema);
+
+  writeFileSync(historyPath, originalHistory);
+  await downgrade();
+  assert.equal(confirmations, 1);
+  assert.equal(f.must('rev-parse', 'HEAD'), f.previous);
+  assert.equal(releaseDatabaseSchema(queue), originalSchema);
+  using db = new DatabaseSync(queue, {readOnly:true});
+  assert.equal(db.prepare("SELECT value FROM watch_meta WHERE key='tail'").get()?.value, '1');
+});
+
+for (const target of ['stale target hash', 'missing target entry'] as const) {
+  test(`downgrade refuses a backup with a mismatched stored hash (${target})`, async t => {
+    const {activate} = await script();
+    const f = releaseFixture(t);
+    f.must('merge', '--ff-only', f.next);
+    const factory = join(f.active, 'factory.sqlite');
+    const stamp = '2024-01-02T00-00-00.000Z-12345678';
+    const backup = releaseBackupPath(factory, stamp);
+    mkdirSync(dirname(backup), {recursive:true});
+    {
+      using database = new DatabaseSync(factory);
+      database.exec('CREATE TABLE work (id INTEGER PRIMARY KEY);');
+    }
+    const staleManifest = releaseDatabaseManifest([f.active]);
+    {
+      using database = new DatabaseSync(factory);
+      database.exec('CREATE INDEX before_upgrade ON work (id);');
+    }
+    copyFileSync(factory, backup);
+    const departureManifest = releaseDatabaseManifest([f.active]);
+    {
+      using database = new DatabaseSync(backup);
+      database.exec('DROP INDEX before_upgrade;');
+    }
+    const stable = {id:'stable', commit:f.previous, version:'1.0.0', activatedAt:'2024-01-01T00:00:00.000Z',
+      previous:null, changes:[], channel:'stable', databases:target === 'stale target hash' ? staleManifest : []};
+    const canary = {...stable, id:'canary', commit:f.next, version:'2.0.0-canary.20261202', previous:stable.id,
+      channel:'canary', databases:departureManifest, databaseBackup:{from:f.previous, stamp,
+        files:departureManifest.map(database=>({...database, present:true}))}};
+    writeFileSync(join(f.active, 'releases.json'), JSON.stringify([stable, canary]));
+    await assert.rejects(activate(f.root, f.previous, {...f.options, inspect:()=>[], selection:{
+      expectedHead:f.next, previousChannel:'canary', previousVersion:canary.version, channel:'stable', version:stable.version,
+    }}), /no verified upgrade backup.*factory\.sqlite/i);
+    assert.equal(f.must('rev-parse', 'HEAD'), f.next);
+  });
+}
+
+for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous', 'restore', 'recorded restore',
+  'recorded stale hash', 'recorded swapped backups', 'recorded backup without hash',
+  'recorded missing backup', 'recorded corrupt backup', 'recorded earlier backup',
+  'inferred wrong schema', 'missing', 'failed build'] as const) {
+  test(`stable downgrade uses the upgrade backup (${scenario})`, async t => {
     const {activate} = await script();
     const f = releaseFixture(t, (root, phase) => {
       if (phase === 'previous') {
@@ -394,11 +507,20 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
       using database = new DatabaseSync(file, {readOnly: true});
       return database.prepare('SELECT id FROM work ORDER BY id').all().map(row => row.id);
     };
+    const stale = ['recorded stale hash','recorded swapped backups','recorded backup without hash',
+      'recorded missing backup','recorded corrupt backup','recorded earlier backup'].includes(scenario);
+    if (stale) new DatabaseSync(queue).close();
+    const staleSchema = stale ? releaseDatabaseSchema(queue) : undefined;
+    const swapped = scenario === 'recorded swapped backups';
     for (const file of [factory, queue]) change(file,
       'PRAGMA journal_mode = WAL; CREATE TABLE work (id INTEGER PRIMARY KEY); INSERT INTO work VALUES (1);');
+    if (swapped) change(queue, 'CREATE TABLE queue_only (id INTEGER PRIMARY KEY);');
     if (scenario !== 'match') {
+      const schemas = releaseDatabaseManifest([f.active]).map(database => staleSchema && (swapped || database.path.endsWith('queue.sqlite'))
+        ? {...database, schema: staleSchema} : database);
       writeFileSync(join(f.active, 'releases.json'), JSON.stringify([{
-        id: 'legacy', commit: f.previous, version: '1.0.0', activatedAt: '2024-01-01T00:00:00.000Z', previous: null, changes: [],
+        id: 'stable', commit: f.previous, version: '1.0.0', activatedAt: '2024-01-01T00:00:00.000Z', previous: null, changes: [],
+        ...(scenario.startsWith('recorded ') || scenario === 'inferred wrong schema' ? {databases: schemas} : {}),
       }]));
     }
     const output: string[] = [], prompts: string[] = [];
@@ -436,30 +558,78 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
     assert.equal(await run('canary'), 0, output.join('\n'));
     const backup = readdirSync(backups).find(file => /^queue-before-.*\.sqlite$/.test(file));
     assert.ok(backup);
+    if (scenario === 'recorded stale hash') {
+      const snapshot = readReleaseHistory(f.active).at(-1)?.databaseBackup;
+      assert.ok(snapshot);
+      assert.equal(snapshot.files.length, 2);
+      for (const {path,present,schema} of snapshot.files) {
+        assert.ok(present);
+        assert.equal(schema, releaseDatabaseSchema(releaseBackupPath(path,snapshot.stamp)));
+      }
+    }
+    if (scenario === 'recorded swapped backups') {
+      const queueBackup = join(backups, backup), factoryBackup = join(backups, backup.replace(/^queue-/, 'factory-'));
+      const swapping = join(backups, 'swapping.sqlite');
+      fs.renameSync(queueBackup, swapping);
+      fs.renameSync(factoryBackup, queueBackup);
+      fs.renameSync(swapping, factoryBackup);
+    }
+    if (scenario === 'recorded backup without hash') {
+      const history = readReleaseHistory(f.active);
+      const snapshot = history.at(-1)?.databaseBackup;
+      assert.ok(snapshot);
+      snapshot.files = snapshot.files.map(({path,present}) => ({path,present}));
+      writeFileSync(join(f.active, 'releases.json'), JSON.stringify(history));
+    }
     if (scenario === 'older backup' || scenario === 'adjacent backup') {
       fs.renameSync(join(backups,backup),join(dirname(queue),backup));
       const factoryBackup = backup.replace(/^queue-/, 'factory-');
       fs.renameSync(join(backups,factoryBackup),join(f.active,factoryBackup));
     }
-    if (scenario === 'older backup' || scenario === 'ambiguous') {
+    if (scenario === 'older backup' || scenario === 'ambiguous' || scenario === 'inferred wrong schema') {
       const history = readReleaseHistory(f.active).map(({databaseBackup, ...release}) => release);
       writeFileSync(join(f.active, 'releases.json'), JSON.stringify(history));
       if (scenario === 'ambiguous') copyFileSync(join(backups, backup),
         join(backups, 'queue-before-2024-01-02T00-00-00.000Z-12345678.sqlite'));
     }
+    if (scenario === 'recorded earlier backup') {
+      const history = readReleaseHistory(f.active);
+      const {databaseBackup, ...departure} = history.at(-1)!;
+      assert.ok(databaseBackup);
+      history.push({...departure, id:'later-canary', previous:departure.id});
+      writeFileSync(join(f.active, 'releases.json'), JSON.stringify(history));
+    }
     for (const file of [factory, queue]) change(file, 'INSERT INTO work VALUES (2);');
-    if (scenario === 'restore' || scenario === 'adjacent backup' || scenario === 'failed build')
+    if (scenario === 'restore' || scenario === 'adjacent backup' || scenario === 'failed build' || scenario.startsWith('recorded ') ||
+        scenario === 'inferred wrong schema' || scenario === 'missing')
       change(queue, 'CREATE INDEX newer ON work (id);');
-    if (scenario === 'missing') {
+    if (scenario === 'inferred wrong schema')
+      change(join(backups, backup), 'CREATE INDEX wrong ON work (id);');
+    if (scenario === 'recorded corrupt backup') {
+      const file = join(backups, backup);
+      {
+        using db = new DatabaseSync(file,{defensive:false});
+        db.exec(`CREATE INDEX damaged ON work (id);
+          PRAGMA writable_schema=ON;
+          UPDATE sqlite_schema SET sql='CREATE INDEX damaged ON work (id + 1)' WHERE name='damaged';`);
+      }
+      using db = new DatabaseSync(file,{readOnly:true});
+      assert.doesNotThrow(()=>releaseDatabaseSchema(file));
+      assert.notEqual(db.prepare('PRAGMA integrity_check').get()?.integrity_check,'ok');
+    }
+    if (scenario === 'missing' || scenario === 'recorded missing backup') {
       rmSync(join(backups, backup));
       copyFileSync(queue, join(backups, 'queue-before-unrelated.sqlite'));
     }
     remote = f.previous;
     f.calls.length = 0;
     output.length = 0;
-    if (scenario === 'missing' || scenario === 'ambiguous') {
+    if (['missing', 'ambiguous', 'inferred wrong schema', 'recorded missing backup', 'recorded corrupt backup',
+      'recorded earlier backup', 'recorded swapped backups', 'recorded backup without hash'].includes(scenario)) {
       assert.equal(await run('stable'), 1);
-      assert.match(output.join('\n'), scenario === 'missing' ? /no .*upgrade backup.*queue\.sqlite/is : /no verified upgrade backup/i);
+      assert.match(output.join('\n'), scenario === 'ambiguous' ? /no verified upgrade backup/i :
+        scenario === 'recorded swapped backups' ? /no .*upgrade backup.*factory\.sqlite/is : /no .*upgrade backup.*queue\.sqlite/is);
+      if (scenario === 'recorded corrupt backup') assert.match(output.join('\n'), /integrity check/i);
       assert.deepEqual(prompts, []);
       assert.equal(f.must('rev-parse', 'HEAD'), f.next);
     } else if (scenario === 'match' || scenario === 'older backup') {
@@ -535,6 +705,9 @@ test('activation records the package version, UTC IDs, commit subjects and the p
   const {activate} = await script();
   const {root,next,options,active,calls}=releaseFixture(t);
   const history=()=>JSON.parse(readFileSync(join(active,'releases.json'),'utf8'));
+  mkdirSync(active,{recursive:true});
+  writeFileSync(join(active,'release-smoke.jsonl'),JSON.stringify({commit:next,at:'2026-12-01T19:00:00Z',
+    status:'delivered',durationMs:500,agents:{developer:'fixture'},crucibleFaults:0})+'\n');
   for(const time of ['2026-12-01T19:40:00Z','2026-12-01T22:15:00Z','2026-12-01T23:59:00Z','2026-12-02T00:01:00Z']){
     await activate(root,next,{...options,force:true,now:()=>new Date(time),npm:(args:string[],cwd:string)=>{
       if(args[0]==='ci')mkdirSync(join(cwd,'node_modules'));
@@ -548,6 +721,7 @@ test('activation records the package version, UTC IDs, commit subjects and the p
     {id:'2026.12.02',version:'2.0.0',commit:next,activatedAt:'2026-12-02T00:01:00.000Z',previous:'2026.12.01.3',changes:[],databases:[]},
   ]);
   assert.ok(calls.includes(`Activated Crucible 2.0.0 (commit ${next.slice(0,7)}, activated 2026-12-01 22:15 UTC)`));
+  assert.ok(calls.includes(`Release smoke for ${next} · delivery recorded`));
   await assert.rejects(activate(root,next,{...options,force:true,now:()=>new Date('2026-12-02T00:02Z'),
     npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist')),smoke:()=>{},
     dashboard:async()=>{throw Error('test dashboard failure');}}),/previous release was preserved/);
@@ -696,6 +870,67 @@ test('a dashboard retries failed release history writes on the next poll',t=>{
     syncBuiltinESMExports();
     if(prior===undefined)delete process.env.CRUCIBLE_DEFAULT_STATE;
     else process.env.CRUCIBLE_DEFAULT_STATE=prior;
+  }
+});
+
+for(const entry of ['dashboard','activation'] as const)test(`${entry} release history records initialized schemas when database creation has only just started`,async t=>{
+  const {root,active,next,options}=releaseFixture(t,(checkout,phase)=>{
+    if(phase===(entry==='activation'?'next':'previous'))writeFileSync(join(checkout,'src','release-database-recording.ts'),
+      `export {initializedReleaseDatabaseManifest} from ${JSON.stringify(new URL('src/release-database-recording.ts',sourceRoot).href)};`);
+  });
+  const reference=join(dirname(active),'initialized state');
+  for(const state of [active,reference]){
+    mkdirSync(join(state,'watcher'),{recursive:true});
+    new DatabaseSync(join(state,'factory.sqlite')).close();
+    using queue=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+    queue.exec('CREATE TABLE watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  }
+  new FactoryStore(join(reference,'factory.sqlite')).close();
+  new WatchQueue(reference).close();
+  const paths=releaseDatabaseManifest([active]).map(({path})=>path);
+  const schemas=releaseDatabaseManifest([reference]).map(({schema})=>schema);
+  assert.notDeepEqual(releaseDatabaseManifest([active]).map(({schema})=>schema),schemas);
+  const prior=process.env.CRUCIBLE_DEFAULT_STATE;
+  process.env.CRUCIBLE_DEFAULT_STATE=active;
+  try{
+    if(entry==='activation'){
+      const {activate}=await script();
+      await activate(root,next,{...options,inspect:()=>[]});
+    }else assert.equal(recordStartedRelease(root,active,()=>{}),true);
+    assert.deepEqual(readReleaseHistory(active).at(-1)?.databases,paths.map((path,index)=>({path,schema:schemas[index]})));
+  }finally{
+    if(prior===undefined)delete process.env.CRUCIBLE_DEFAULT_STATE;
+    else process.env.CRUCIBLE_DEFAULT_STATE=prior;
+  }
+});
+
+test('release history records a complete queue when it could first appear during hashing',t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-release-schema-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const reference=join(state,'reference');
+  new WatchQueue(reference).close();
+  const queue=join(state,'watcher','queue.sqlite');
+  mkdirSync(dirname(queue),{recursive:true});
+  const stat=fs.statSync;
+  const scan=t.mock.method(fs,'statSync',(...args:Parameters<typeof stat>)=>{
+    if(args[0]===queue&&!existsSync(queue)){
+      using partial=new DatabaseSync(queue);
+      partial.exec('CREATE TABLE watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    }
+    return stat(...args);
+  });
+  syncBuiltinESMExports();
+  try{
+    const empty=join(state,'empty state');
+    const manifest=initializedReleaseDatabaseManifest([state,empty]);
+    assert.equal(manifest.length,1);
+    const [recorded]=manifest;
+    assert.equal(recorded?.schema,releaseDatabaseSchema(join(reference,'watcher','queue.sqlite')));
+    assert.ok(!existsSync(join(state,'factory.sqlite')));
+    assert.ok(!existsSync(empty));
+  }finally{
+    scan.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 

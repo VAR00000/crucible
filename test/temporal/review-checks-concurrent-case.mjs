@@ -23,7 +23,7 @@ const common=`const fs=require('node:fs'),git=(...args)=>require('node:child_pro
 
 async function review(id,author,verifier,base,project,checkGate){
   const server=await startTemporal();
-  const client=new Client({connection:server.connection});
+  const client=new Client({connection:server.connection, namespace: server.namespace});
   return server.run(async()=>{
     const handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:server.taskQueue,
       args:[author,[],{invocation:verifier,base,project,repair:true}]});

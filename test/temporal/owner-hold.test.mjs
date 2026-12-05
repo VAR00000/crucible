@@ -33,8 +33,8 @@ for(const mode of ['ticket owner','contribution']){
         :{candidate:head,pass:false,findings:['The original RED run was never captured'],ledger:[{finding:1,historicalUnavailable:true,class:'AC7 | history | RED'}],evidence:['read the transcript']}));`);
     const server=await service(root);t.after(()=>server.close());
     const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
-    const worker=await createFactoryWorker({connection,taskQueue:id,...await factoryWorkflows(),activities});
-    const client=new Client({connection:server.connection});
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities});
+    const client=new Client({connection:server.connection, namespace: server.namespace});
     const review={invocation:verifier,base,project,repair:true,...(mode==='contribution'?{sourceContribution:true}:{})};
     await worker.runUntil(async()=>{
       const handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,[],review]});

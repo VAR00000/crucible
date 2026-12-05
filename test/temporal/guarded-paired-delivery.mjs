@@ -115,10 +115,10 @@ try {
   server = await service(root);
   process.env.HERDR_TEMPORAL_ADDRESS = server.address;
   connection = await connectTemporalWorker(server.address);
-  const client = new Client({ connection: server.connection });
+  const client = new Client({ connection: server.connection, namespace: server.namespace });
   const taskQueue = randomUUID();
   const admitted = await delegateTemporalIntake(store, root, intake.id, intake.revision,
-    async () => ({ address: server.address, namespace: 'default', taskQueue }));
+    async () => ({ address: server.address, namespace: server.namespace, taskQueue }));
   handle = client.workflow.getHandle(admitted.workflowId, admitted.runId);
   const runGuardedRole = async (spec, signal) => {
     const previousAdmission = nextAdmission, admitted = Promise.withResolvers();
@@ -200,7 +200,7 @@ try {
       throw ApplicationFailure.nonRetryable(`Guarded role ${spec.agent.task} failed: ${error.message}`);
     } finally { admitted.resolve(); }
   };
-  const worker = await createFactoryWorker({ connection, taskQueue, maxHeartbeatThrottleInterval: '1s',
+  const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue, maxHeartbeatThrottleInterval: '1s',
     ...await factoryWorkflows(), activities: {
       ...activities,
       async executeInvocation(spec) {

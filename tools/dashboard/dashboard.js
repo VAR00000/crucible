@@ -78,6 +78,7 @@ export const HELP = {
   Developer:'An AI Developer implements the ticket in its own copy of the repository and commits a candidate.',
   Verifier:'An independent AI Verifier reviews the candidate against the ticket and the recorded architecture. It passes or rejects with findings.',
   Checks:'Your project\'s own check commands (tests, type checks) run on the candidate.',
+  'Waiting for CI':'The configured remote pipeline runs on the reviewed candidate after its local checks pass.',
   Merged:'The verified candidate is merged into the target branch; the ticket is closed.',
   Tickets:'Each ticket runs its own Developer, Verifier, checks and merge, in dependency order.',
   'Final review':'After the last ticket, the Verifier reviews all tickets together against the whole request.',
@@ -127,6 +128,7 @@ function stepper(item, owner, compact=false, talk, card) {
         title:[helpFor(step.name),step.at?clock(step.at)+(step.end&&step.end!==step.at?' – '+clock(step.end):''):''].filter(Boolean).join('\n')},
         h('span',{class:'dot','aria-hidden':'true'},glyph),
         anchor?h('a',{href:'#'+anchor,class:'step-link',onclick:()=>reveal(anchor)},name):name,
+        step.runUrl?external('CI run',step.runUrl):null,
         step.currentStatus?h('span',{class:'step-current'},step.currentStatus):null,
         h('span',{class:'step-meta'},elapsed?live(step.at):time),
         rejection ?? (step.note?h('span',{class:'step-note'},step.note):null));
@@ -199,10 +201,12 @@ function reviewList(item, owner) {
     ...(item.rules??[]).map(rule=>kept(owner+':rule:'+rule.index,{class:'method rule'},h('summary',null,'Full text of Invariant '+rule.index+': '+rule.title),h('p',{class:'message'},rule.text)))];
 }
 function repairBadge(item, owner) {
-  const label = repairLabel(item);
+  const reviews = item.reviewRounds ? item.reviewRounds+' review round'+(item.reviewRounds===1?'':'s') : '';
+  const repairs = repairLabel(item);
+  const label = [reviews,repairs].filter(Boolean).join(' · ');
   if (!label) return null;
   const failing = (item.pipeline??[]).find(step=>step.state==='failed'&&(step.findings?.length||step.contribution&&step.verdict));
-  const explain = 'Repair: an attempt was rejected (by the Verifier or a check), the same Developer got the findings and fixed them. Click to see what was rejected.';
+  const explain = repairs ? HELP.repair : 'Completed Verifier review rounds.';
   return failing ? h('a',{href:'#'+stepAnchor(owner,failing),class:'badge',title:explain,onclick:event=>{event.stopPropagation();reveal(stepAnchor(owner,failing));}},label)
     : h('span',{class:'badge',title:explain},label);
 }
@@ -211,7 +215,7 @@ function acceptanceList(list, at) {
   if (!list?.length) return null;
   return h('div',{class:'acceptance'},h('p',{class:'who'},'Acceptance'+asOf(at)),h('ul',null,list.map(item=>h('li',{class:item.met===true?'met':item.met===false?'unmet':'open'},
     h('span',{class:'mark','aria-hidden':'true'},item.met===true?'✓':item.met===false?'✕':'○'),
-    h('span',{class:'visually-hidden'},item.met===true?'met: ':item.met===false?'not met: ':'not judged yet: '),item.text))));
+    item.deferred?h('span',{class:'muted'},'Deferred · '):h('span',{class:'visually-hidden'},item.met===true?'met: ':item.met===false?'not met: ':'not judged yet: '),item.text))));
 }
 const INVARIANT = {held:['✓','held','met'],violated:['✕','violated','unmet'],changed:['↻','changed','unmet']};
 /** A details element whose open state survives the live refresh. */
@@ -578,6 +582,7 @@ function guardObservationLine(count) {
 }
 function ticketBody(item, owner, {strip=true,compact=true,reason=true,live=true,card}={}) {
   return [verdictBanner(item),
+    item.narrowed?h('p',{class:'reason'},item.narrowed.loss):null,
     strip?stepper(item,owner,compact,undefined,card):null,live?tail(item.tail):null,
     reason&&item.reason&&!outcomeStatus(item).headlineText&&item.state!=='delivered'?h('p',{class:'reason'},item.reason):null,
     ticketEvidence('Worker output',finishedWorkerBlock(item)),

@@ -87,6 +87,61 @@ test('a settled brief becomes one ticket before dispatch and is bound to its out
   }finally{store.close();}
 });
 
+test('interrupted ticket claims and close attempts converge to one ticket and one comment over 20 runs',async t=>{
+  for(let run=0;run<20;run++)await t.test(`run ${run+1}`,async()=>{
+    const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+    try{
+      const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[]}});
+      const claim=t.mock.method(store,'claimTicket',(...args:Parameters<FactoryStore['claimTicket']>)=>{
+        FactoryStore.prototype.claimTicket.call(store,...args);
+        throw Error('Stopped after the ticket claim');
+      });
+      await openTickets(store,intake.id,{env});
+      claim.mock.restore();
+      assert.equal(calls().length,0);
+      assert.equal(store.tickets(intake.id)[0]?.pending,true);
+
+      const save=t.mock.method(store,'saveTicket',()=>{throw Error('Stopped after remote creation');});
+      await openTickets(store,intake.id,{env});
+      save.mock.restore();
+      assert.equal(store.tickets(intake.id)[0]?.pending,true);
+      const {tickets}=await openTickets(store,intake.id,{env});
+      assert.equal(tickets[0]?.ticket?.id,'41');
+      assert.match(tickets[0]?.acceptanceHash??'',/^[a-f0-9]{64}$/);
+
+      const goal={status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered'}]};
+      const settle=t.mock.method(store,'claimTicketSettlement',(...args:Parameters<FactoryStore['claimTicketSettlement']>)=>{
+        FactoryStore.prototype.claimTicketSettlement.call(store,...args);
+        throw Error('Stopped after the settlement claim');
+      });
+      await settleObservedTickets(store,intake.id,goal,{env});
+      settle.mock.restore();
+      assert.equal(store.tickets(intake.id)[0]?.settlement?.pending,true);
+      assert.equal(calls().filter(call=>call.args[1]==='comment').length,0);
+
+      const finish=t.mock.method(store,'finishTicketSettlement',(...args:Parameters<FactoryStore['finishTicketSettlement']>)=>{
+        if(args[3]?.pending)FactoryStore.prototype.finishTicketSettlement.call(store,...args);
+        else throw Error('Stopped after posting the comment');
+      });
+      const reject={...env,FAKE_TRACKER_REJECT_CLOSE:tickets[0]!.ticket!.url};
+      await settleObservedTickets(store,intake.id,goal,{env:reject});
+      finish.mock.restore();
+      assert.equal(store.tickets(intake.id)[0]?.settlement?.pending,true);
+      assert.equal(calls().filter(call=>call.args[1]==='comment').length,1);
+
+      const failed=await settleObservedTickets(store,intake.id,goal,{env:reject});
+      assert.equal(failed[0]?.settlement?.closed,false);
+      assert.match(failed[0]?.settlement?.error??'',/close rejected/);
+      const done=await settleObservedTickets(store,intake.id,goal,{env});
+      assert.equal(done[0]?.settlement?.closed,true);
+      assert.equal(done[0]?.settlement?.pending,undefined);
+      assert.equal(calls().filter(call=>call.args[1]==='create').length,1);
+      assert.equal(calls().filter(call=>call.args[1]==='comment').length,1);
+      assert.equal(readFileSync(join(root,'calls.jsonl.closed'),'utf8'),tickets[0]?.ticket?.url);
+    }finally{store.close();}
+  });
+});
+
 test('a bootstrap check requirement added by the factory leaves the planned criteria eligible',async()=>{
   const {store,env,root,project}=fixture({type:'github',repo:'acme/widgets'});
   try{
@@ -288,13 +343,40 @@ test('observed goal receipts settle tickets the delivery activity did not, and a
     const failed=await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered'}]},
       {env:{...env,FAKE_TRACKER_FAIL:'HTTP 502'}});
     assert.equal(failed[0]!.settlement?.closed,false);assert.match(failed[0]!.settlement!.error!,/HTTP 502/);
+    const goal={status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered'}]};
+    const retried=await settleObservedTickets(store,intake.id,goal,{env});
+    assert.equal(retried[0]!.settlement?.closed,true);
+    assert.equal(retried[0]!.settlement?.error,undefined);
     const count=calls().length;
-    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered'}]},{env});
-    assert.equal(calls().length,count,'A recorded failure is not retried on every status read');
+    await settleObservedTickets(store,intake.id,goal,{env});
+    assert.equal(calls().length,count);
     const running=settledIntake(store,{brief:{outcome:'Other',acceptance:['x'],dependencies:[]}});
     await openTickets(store,running.id,{env});
     assert.deepEqual((await settleObservedTickets(store,running.id,{status:'RUNNING'},{env})).map(item=>item.settlement),[undefined]);
   }finally{store.close();}
+});
+
+test('Azure settlement retries a rejected state change without repeating the discussion comment',async()=>{
+  const {store,env,calls}=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    const goal={status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered'}]};
+    await settleObservedTickets(store,intake.id,goal,{env:{...env,FAKE_AZ_STATE_FAIL:'1'}});
+    assert.match(store.tickets(intake.id)[0]?.settlement?.error??'',/Commented, but could not set state/);
+    const settled=await settleObservedTickets(store,intake.id,goal,{env});
+    assert.equal(settled[0]?.settlement?.closed,true);
+    const writes=calls().filter(call=>call.args.includes('--discussion'));
+    assert.equal(writes.length,2,'A failed combined state and discussion write fell back to a single discussion write');
+    assert.equal(writes[1]?.args.includes('--state'),false);
+    assert.equal(calls().at(-1)?.args.includes('--discussion'),false);
+  }finally{store.close();}
+});
+
+test('the reference explains the hard probe deadline and delayed usage reports',()=>{
+  const budget=readFileSync(new URL('../docs/REFERENCE.md',import.meta.url),'utf8').split(/\r?\n/).find(line=>line.includes('32,000'))??'';
+  assert.match(budget,/hard 60-second deadline/);
+  assert.match(budget,/32,000.*usage as the provider reports it.*overshoot.*one delayed report/);
 });
 
 test('a ticket that never started because a prerequisite stopped says so and names the stopped ticket, not Blocked',async()=>{
@@ -318,7 +400,8 @@ test('a ticket that never started because a prerequisite stopped says so and nam
     assert.match(comments[0]!,/^Crucible stopped this outcome \(Blocked\)/);
     assert.match(comments[0]!,/expired waiting for the owner[\s\S]*Run again/);
     assert.equal(store.tickets(intake.id).find(item=>item.outcome==='registry')?.settlement?.reason,reason);
-    for(const comment of comments.slice(1)){
+    for(const body of comments.slice(1)){
+      const comment=body.split('\n\n<!-- Crucible settlement ')[0]!;
       assert.match(comment,/^Not started: this ticket waits for #41, which Crucible stopped \(Invariant 3 \(Availability controls every decision\) violated: replay backdates a value\. \(Stopped after 5 repair rounds\)\)\. Nothing is wrong with this ticket; it stays open\.$/);
       assert.doesNotMatch(comment,/\*\*|Blocked\)/);
     }
@@ -531,19 +614,86 @@ function runBackfill(root:string,env:NodeJS.ProcessEnv,...options:string[]){
   return run.stdout;
 }
 
-test('a delivered goal receipt supplies per-criterion evidence when it settles the ticket',async()=>{
+for(const integrated of [false,true])test(integrated?'a joint delivery settles at the merge commit and retains the ticket’s own acceptance':
+  'a delivered goal receipt supplies per-criterion evidence when it settles the ticket',async()=>{
   const {store,env,root}=fixture({type:'github',repo:'acme/widgets'});
   try{
     const acceptance=['CSV includes a header','The report records when it ran'];
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
     await openTickets(store,intake.id,{env});
-    const candidate='a'.repeat(40);
+    const bodyFile=join(root,'calls.jsonl.body'),opened=readFileSync(bodyFile,'utf8');
+    const candidate='a'.repeat(40),deliveredCommit=integrated?'b'.repeat(40):candidate;
     const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true,false],candidate);
-    const receipt={key:'outcome',status:'Delivered',evidenceDirectory};
+    const receipt={key:'outcome',status:'Delivered',evidenceDirectory,...(integrated?{deliveredCommit,verifiedCandidate:candidate}:{})};
     await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:[receipt]},{env});
-    assert.match(readFileSync(join(root,'calls.jsonl.body'),'utf8'),/- \[x\] CSV includes a header\n- \[ \] The report records when it ran/);
-    assert.equal(store.tickets(intake.id)[0]?.settlement?.commit,candidate);
+    assert.match(readFileSync(bodyFile,'utf8'),/- \[x\] CSV includes a header\n- \[ \] The report records when it ran/);
+    assert.equal(store.tickets(intake.id)[0]?.settlement?.commit,deliveredCommit);
     assert.equal(store.tickets(intake.id)[0]?.settlement?.evidenceDirectory,evidenceDirectory);
+    if(integrated){
+      assert.equal(store.tickets(intake.id)[0]?.settlement?.verifiedCandidate,candidate);
+      writeFileSync(bodyFile,opened);
+      assert.match(runBackfill(root,env),/Would tick CSV includes a header/);
+    }
+  }finally{store.close();}
+});
+
+for(const scenario of ['no criteria','file existence only','target moved','external ticket'])test(`delayed satisfaction settlement (${scenario})`,async()=>{
+  const {store,env,calls,repo,project}=fixture({type:'github',repo:'acme/widgets'});
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:repo,windowsHide:true,encoding:'utf8'}).trim();
+  const save=(value:string)=>{
+    writeFileSync(join(repo,'export.txt'),value);
+    git('add','export.txt');
+    git('-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m',value);
+    return git('rev-parse','HEAD');
+  };
+  try{
+    store.registerProject({...project,checks:[{name:'header',kind:'test',executable:process.execPath,args:['-e','process.exit(0)']}]});
+    const acceptance=['The export includes a header'];
+    const ticket=scenario==='external ticket'?{ref:'#41'}:{title:'Export',body:'Export reports'};
+    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[],ticket}});
+    await openTickets(store,intake.id,{env});
+    const commit=save('header'),criteria=[{path:'export.txt',excerpt:'header',note:'The export starts with the header'}];
+    const evidenceDirectory=retainedVerifier(store,intake,acceptance,scenario==='no criteria'?undefined:[true],commit);
+    const retainProof=()=>writeFileSync(join(evidenceDirectory,'stdout.log'),JSON.stringify({candidate:commit,pass:true,
+      criteria:criteria.map(({note,path,excerpt})=>({met:true,note,evidence:{path,excerpt}}))}));
+    if(scenario==='file existence only')writeFileSync(join(evidenceDirectory,'stdout.log'),JSON.stringify({candidate:commit,pass:true,
+      criteria:[{met:true,note:'export.txt exists'}]}));
+    if(scenario==='target moved'){
+      retainProof();
+      assert.notEqual(save('no heading'),commit);
+    }
+    if(scenario==='external ticket')retainProof();
+    const receipt={key:'outcome',status:'Delivered',evidenceDirectory,satisfaction:{commit,checks:['header'],criteria}};
+    const goal={status:'COMPLETED',outcomeReceipts:[receipt]};
+    await settleObservedTickets(store,intake.id,goal,{env});
+    assert.equal(store.tickets(intake.id)[0]?.settlement,undefined);
+    assert.ok(!calls().some(call=>call.args[1]==='close'));
+    if(scenario==='external ticket')return;
+    retainProof();
+    git('update-ref','refs/heads/main',commit);
+    await settleObservedTickets(store,intake.id,goal,{env});
+    assert.equal(store.tickets(intake.id)[0]?.settlement?.closed,true);
+  }finally{store.close();}
+});
+
+test('settling a delivered rerun uses its receipt instead of an earlier narrowing in the ticket ledger',async()=>{
+  const {store,env,root,calls}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const acceptance=['Export CSV','Export JSON','Report failed exports'];
+    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
+    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
+    const candidate='a'.repeat(40),evidenceDirectory=retainedVerifier(store,intake,acceptance,[true,true,true],candidate);
+    const followUp='https://github.com/acme/widgets/issues/39';
+    const ledger=createHash('sha256').update(binding.ticket!.url).digest('hex').slice(0,32)+'.json';
+    mkdirSync(join(root,'ledgers'));
+    writeFileSync(join(root,'ledgers',ledger),JSON.stringify({version:1,entries:[],decisions:[{
+      id:'D-01234567',kind:'narrow',status:'active',by:'owner',at:'2026-12-01T10:00:00Z',title:'Export CSV only',
+      text:'This ticket\'s acceptance is now:\n- Export CSV\nThe remainder is a separate ticket',
+      narrowing:{loss:'JSON is deferred.',acceptance:[acceptance[0]]},remainder:{outcome:'Export JSON',acceptance:[acceptance[1]],url:followUp},
+    }]}));
+    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered',evidenceDirectory}]},{env});
+    assert.doesNotMatch(calls().find(call=>call.args[1]==='comment')!.stdin,/Narrowed|issues\/39/);
+    for(const criterion of acceptance)assert.ok(readFileSync(join(root,'calls.jsonl.body'),'utf8').includes('- [x] '+criterion));
   }finally{store.close();}
 });
 

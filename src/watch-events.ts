@@ -49,7 +49,7 @@ function banner(line:string):WatchCandidate {
 }
 
 const goalReasons:Readonly<Record<GoalResult,string>>={
-  delivered:'Goal delivered.',blocked:'Goal blocked.',cancelled:'Goal cancelled.',terminated:'Goal terminated.',failed:'Goal failed.','timed-out':'Goal timed out.'
+  delivered:'Goal delivered.',superseded:'Goal superseded.',blocked:'Goal blocked.',cancelled:'Goal cancelled.',terminated:'Goal terminated.',failed:'Goal failed.','timed-out':'Goal timed out.'
 };
 
 /** Use the dashboard's state and identifiers. Questions, command lines, titles, and diagnostics never become wake text. */
@@ -97,6 +97,10 @@ export function watchObservation(view?:DashboardView,problem?:string):WatchObser
     }
     for(const outcome of goal.outcomes)if(outcome.state==='delivered'&&outcome.step==='Delivered'&&outcome.ticket) {
       candidates.push({key:identity(run,'progress',outcome.key),event:goalEvent('progress','Ticket delivered.',outcome.ticket.label),
+        stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
+    }
+    for(const outcome of goal.outcomes)if(outcome.state==='blocked'&&outcome.ciFailed){
+      candidates.push({key:identity(run,'ci-failed',outcome.key),event:goalEvent('progress','Ticket stopped after a remote CI failure.',outcome.ticket?.label),
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
     if(goal.result)candidates.push({key:identity(run,'end',goal.result),event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},

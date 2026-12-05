@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {closeSync,existsSync,linkSync,openSync,realpathSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {closeSync,existsSync,linkSync,openSync,readFileSync,realpathSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
+import {join,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -11,21 +11,22 @@ import {testScratchRegistries} from '../src/test-leftovers.ts';
 import {createSuiteScratch,finishSuiteScratch,reapStoppedSuites,reportBytes} from './suite-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
-import {parseSuiteShard,runFullSuite} from './full-suite.ts';
+import {isTemporalScenario,parseSuiteShard,runFullSuite,suiteFiles} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
-import {testLeaseKind,withTestLease} from './test-lease.ts';
+import {testLeaseAdmitted,testLeaseKind,withTestLease} from './test-lease.ts';
 
 if(process.platform!=='win32')throw Error('Test scratch containment requires native Windows');
 const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
 const args=(affected?options.slice(1):options).filter(arg=>arg!=='--fast');
 const root=realpathSync.native(fileURLToPath(new URL('../',import.meta.url)));
 const valueOptions=new Set(['--test-name-pattern','--test-skip-pattern','--test-reporter','--test-reporter-destination','--test-concurrency','--test-timeout','--test-shard','--test-rerun-failures','--test-global-setup','--test-coverage-include','--test-coverage-exclude','--test-coverage-lines','--test-coverage-functions','--test-coverage-branches']);
-const files:string[]=[];
-let filtered=false;
+const files:string[]=[],nodeOptions:string[]=[];
+let filtered=false,retryFailed=false;
 let shard:ReturnType<typeof parseSuiteShard>|undefined;
 for(let n=0;n<args.length;n++){
  const arg=args[n]!;
  if(arg==='--'){files.push(...args.slice(n+1));break;}
+ if(arg==='--retry-failed'){retryFailed=true;args.splice(n--,1);continue;}
  if(arg==='--shard'||arg.startsWith('--shard=')){
   if(shard)throw Error('Use --shard once per suite run');
   shard=parseSuiteShard(arg==='--shard'?args.splice(n,2)[1]??'':args.splice(n,1)[0]!.slice('--shard='.length));
@@ -33,8 +34,10 @@ for(let n=0;n<args.length;n++){
   continue;
  }
  if(/^--test-name-pattern(?:=|$)/.test(arg))filtered=true;
- if(valueOptions.has(arg)){n++;continue;}
- if(!arg.startsWith('-'))files.push(arg);
+ if(arg.startsWith('-')){
+  nodeOptions.push(arg);
+  if(valueOptions.has(arg)&&args[n+1]!==undefined)nodeOptions.push(args[++n]!);
+ }else files.push(arg);
 }
 const atRoot=realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase();
 const full=!files.length&&!filtered&&atRoot;
@@ -45,14 +48,30 @@ if(options[0]==='--reap'){
  if(options.length!==1)throw Error('Use --reap without test arguments');
  await reap();
 }else{
- // Borrowed dependencies make executable receipts resolve into another checkout.
- await checkLocalDependencies(root);
- if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
- process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
-  await reap();
-  if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,shard,suiteLease});
-  return runFocused();
- });
+ const manifests=['package.json','package-lock.json'].map(name=>join(root,name));
+ const before=manifests.map(file=>readFileSync(file));
+ try{
+  // Borrowed dependencies make executable receipts resolve into another checkout.
+  await checkLocalDependencies(root);
+  if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
+  process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
+   if(suiteLease&&process.env.HERDR_FACTORY_TEST_SUITE_LEASE&&process.connected)process.send?.(testLeaseAdmitted);
+   await reap();
+   if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,
+    shard,suiteLease,retryFailed:retryFailed||undefined});
+   const focusedFiles=files.length?files.map(file=>relative(root,resolve(file)).replaceAll('\\','/')):suiteFiles(root,true);
+   const managedTemporal=process.env.HERDR_FACTORY_TEST_SUITE_CHILD!=='1'&&focusedFiles.some(isTemporalScenario);
+   if(retryFailed||managedTemporal){
+    return runFullSuite(root,{focusedFiles:[...new Set(focusedFiles)],passThrough:nodeOptions,suiteLease,retryFailed});
+   }
+   return runFocused();
+  });
+ }finally{
+  for(const [index,file] of manifests.entries())if(!existsSync(file)||!readFileSync(file).equals(before[index]!)){
+   console.error(`Tests changed the repository manifest ${file}. Keep npm installs inside their fixtures.`);
+   process.exitCode=1;
+  }
+ }
 }
 
 async function runFocused():Promise<number>{

@@ -4,7 +4,8 @@ import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {execFileSync,spawnSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
+import {executeFixtureSync,launchFixtureSync} from './fixture-process.ts';
 import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import type {MvpHookPolicy} from '../src/mvp-hook.ts';
@@ -15,6 +16,7 @@ import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
 import {serializedCheckShell} from '../src/serialized-check.ts';
 import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidence.ts';
 import {blockedByMvpGuard} from '../src/mvp-guard-denial.ts';
+import {isGuardCommand} from '../src/guard-command-corpus.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -23,8 +25,8 @@ const invocation:MvpHookPolicy={version:1,invocation:'cli-test',mode:'review',cw
 writeFileSync(policy,JSON.stringify(invocation));
 writeFileSync(join(directory,'README.md'),'fixture');
 const cli=fileURLToPath(new URL('../src/mvp-hook-cli.ts',import.meta.url));
-const call=(provider:string,input:unknown)=>spawnSync(process.execPath,[cli,provider,policy],{
- input:JSON.stringify(input),encoding:'utf8',timeout:15000});
+const call=(provider:string,input:unknown)=>launchFixtureSync(process.execPath,[cli,provider,policy],{
+ input:JSON.stringify(input)});
 
 const nativeShells=[
  ['claude','PowerShell', (cwd:string,command:string)=>({cwd,hook_event_name:'PreToolUse',tool_name:'PowerShell',tool_input:{command}})],
@@ -32,6 +34,43 @@ const nativeShells=[
  ['copilot','powershell', (cwd:string,command:string)=>({cwd,toolName:'powershell',toolArgs:JSON.stringify({command})})],
  ['codex','exec_command', (cwd:string,cmd:string)=>({cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{cmd}})],
 ] as const;
+
+test('the release corpus replays change, review and answer calls through the native hook CLI',()=>{
+ const fixture=developerWorktree();
+ const corpus=JSON.parse(readFileSync(new URL('./fixtures/guard-commands.json',import.meta.url),'utf8')) as
+  {mode:MvpHookPolicy['mode'];command:string;cwd:string;tool?:string}[];
+ assert.deepEqual(new Set(corpus.map(row=>row.mode)),new Set(['change','review','answer']));
+ const privateCorpus=process.env.CRUCIBLE_GUARD_CORPUS;
+ if(privateCorpus){
+  const rows:unknown[]=JSON.parse(readFileSync(privateCorpus,'utf8'));
+  assert.ok(rows.every(isGuardCommand));
+  corpus.push(...rows);
+ }
+ const change=readMvpHookPolicy(fixture.policy);
+ const refusals=[];
+ for(const {mode,command,cwd,tool:only} of corpus){
+  writeFileSync(fixture.policy,JSON.stringify({...change,mode,codeOnlyReview:mode==='review'}));
+  for(const [provider,tool,payload] of nativeShells.filter(([,tool])=>!only||only===tool)){
+   const run=launchFixtureSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,
+    input:JSON.stringify(payload(join(fixture.cwd,cwd),command))});
+   assert.ifError(run.error);assert.equal(run.status,0,run.diagnostic);
+   if(run.stdout.trim())refusals.push({mode,tool,command,decision:JSON.parse(run.stdout)});
+  }
+ }
+ assert.deepEqual(refusals,[]);
+});
+
+test('extraction retains Git tool syntax and strips project literals from the private corpus',()=>{
+ const fixture=developerWorktree();
+ writeFileSync(join(fixture.cwd,'private customer.txt'),'fixture');
+ const command='git add "private customer.txt"; git commit -q -m "Customer name; ticket #42"';
+ assert.equal(observeCall(fixture,'exec_command',{cmd:command}), '');
+ const output=join(fixture.root,'guard-corpus.json');
+ executeFixtureSync(process.execPath,[fileURLToPath(new URL('../scripts/extract-guard-commands.mjs',import.meta.url)),
+  fixture.directory,output]);
+ assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),[{mode:'change',cwd:'.',tool:'exec_command',
+  command:'git add "new file.txt" ; git commit -q -m "Finish assignment; keep checks green"'}]);
+});
 
 const diffReads=['git diff','git diff --cached','git diff --stat','git diff --cached --stat','git show HEAD','git log -p','git log --patch'];
 
@@ -57,12 +96,12 @@ function developerWorktree(role:'developer'|'verifier'='developer'){
   id,directory,agent,executable:process.execPath,args:[]};
 }
 
-function observeCall(fixture:ReturnType<typeof developerWorktree>,tool_name:string,tool_input:object,provider='codex'){
+function observeCall(fixture:ReturnType<typeof developerWorktree>,tool_name:string,tool_input:object,provider='codex',enforce=false){
  const {CRUCIBLE_READ_GUARD:_,...env}=process.env;
- const run=spawnSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,
-  input:JSON.stringify({cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name,tool_input}),env,
-  encoding:'utf8',windowsHide:true,timeout:15000});
- assert.ifError(run.error);assert.equal(run.status,0,run.stderr);
+ if(enforce)env.CRUCIBLE_READ_GUARD='enforce';
+ const run=launchFixtureSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,
+  input:JSON.stringify({cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name,tool_input}),env});
+ assert.ifError(run.error);assert.equal(run.status,0,run.diagnostic);
  return run.stdout.trim();
 }
 
@@ -135,6 +174,17 @@ test('native read tools observe scope refusals across providers',()=>{
  ]);
 });
 
+test('the same rule records the command in observe and enforce modes',()=>{
+ const fixture=developerWorktree();
+ const command='Get-Content ../repo/private.txt';
+ assert.equal(observeCall(fixture,'exec_command',{cmd:command}), '');
+ assert.match(observeCall(fixture,'exec_command',{cmd:command},'codex',true),/deny/);
+ const rows=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.deepEqual(rows.map(row=>[row.command,row.observed]),[[command,true],[command,false]]);
+ assert.ok(rows[0].rule);
+ assert.equal(rows[1].rule,rows[0].rule);
+});
+
 test('a read observation before an authorized Git write leaves the call allowed',()=>{
  const fixture=developerWorktree();
  const command='Get-Content README.md | Select-Object -First 1; git add README.md';
@@ -153,9 +203,8 @@ for(const [provider,tool,payload] of nativeShells)test(`${tool} hook CLI admits 
   `git add README.md "new file.txt"; ${two}; git rev-parse HEAD`,
   `git add README.md "new file.txt" && ${two} && git rev-parse HEAD`];
  const refusals=commands.flatMap(command=>{
-  const run=spawnSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,input:JSON.stringify(payload(fixture.cwd,command)),
-   encoding:'utf8',windowsHide:true,timeout:15000});
-  assert.ifError(run.error);assert.equal(run.status,0,run.stderr);
+  const run=launchFixtureSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,input:JSON.stringify(payload(fixture.cwd,command))});
+  assert.ifError(run.error);assert.equal(run.status,0,run.diagnostic);
   return run.stdout.trim()?[{command,decision:JSON.parse(run.stdout)}]:[];
  });
  assert.deepEqual(refusals,[]);
@@ -311,7 +360,7 @@ test('change-mode Git keeps write and read boundaries for every command in a cha
 test('Codex entrypoint emits a native pre-tool denial for a forbidden patch',()=>{
  const run=call('codex',{hook_event_name:'PreToolUse',tool_name:'apply_patch',
   tool_input:{patch:'*** Begin Patch\n*** Add File: forbidden.txt\n+data\n*** End Patch'}});
- assert.equal(run.status,0,run.stderr);
+ assert.equal(run.status,0,run.diagnostic);
  assert.equal(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision,'deny');
 });
 
@@ -321,8 +370,8 @@ test('usage receipt counts admitted graph calls and shell reads across native ho
  writeFileSync(hookPolicy,JSON.stringify({...invocation,cwd:root,codebaseMemory:{server:CODEBASE_MEMORY_SERVER,project,workspace:root,
   executable:join(root,'cbm.exe'),cache:join(root,'cache'),runtime:join(root,'runtime'),providerArgs:['--bound']}}));
  const send=(provider:string,payload:unknown)=>{
-  const child=spawnSync(process.execPath,[cli,provider,hookPolicy],{input:JSON.stringify(payload),encoding:'utf8',timeout:15000});
-  assert.equal(child.status,0,child.stderr);return child.stdout;
+  const child=launchFixtureSync(process.execPath,[cli,provider,hookPolicy],{input:JSON.stringify(payload)});
+  assert.equal(child.status,0,child.diagnostic);return child.stdout;
  };
  const graph={hook_event_name:'PreToolUse',tool_name:'mcp__'+CODEBASE_MEMORY_SERVER+'__search_graph'};
  assert.equal(send('codex',{...graph,tool_input:{project}}),'');
@@ -342,27 +391,27 @@ test('session hooks report the recorded index when upstream cannot supply contex
   executable:join(root,'missing-cbm.exe'),cache:join(root,'cache'),runtime:join(root,'runtime'),providerArgs:['--bound']}}));
  writeFileSync(join(root,'codebase-memory-index.json'),JSON.stringify({status:'indexed',project,workspace}));
  for(const provider of ['codex','claude','copilot']){
-  const launch=(cwd:string)=>spawnSync(process.execPath,[cli,provider,hookPolicy,...(provider==='copilot'?['SessionStart']:[])],
-   {input:JSON.stringify({cwd,...(provider==='copilot'?{}:{hook_event_name:'SessionStart'})}),encoding:'utf8',timeout:15000});
-  const started=launch(workspace);assert.equal(started.status,0,started.stderr);
+  const launch=(cwd:string)=>launchFixtureSync(process.execPath,[cli,provider,hookPolicy,...(provider==='copilot'?['SessionStart']:[])],
+   {input:JSON.stringify({cwd,...(provider==='copilot'?{}:{hook_event_name:'SessionStart'})})});
+  const started=launch(workspace);assert.equal(started.status,0,started.diagnostic);
   const context=JSON.parse(started.stdout);
   assert.match(provider==='copilot'?context.additionalContext:context.hookSpecificOutput.additionalContext,new RegExp(project));
-  const wrongRoot=launch(root);assert.equal(wrongRoot.status,0,wrongRoot.stderr);assert.equal(wrongRoot.stdout,'');
+  const wrongRoot=launch(root);assert.equal(wrongRoot.status,0,wrongRoot.diagnostic);assert.equal(wrongRoot.stdout,'');
  }
 });
 
 test('Copilot entrypoint emits a native pre-tool denial but permits reads',()=>{
  const denied=call('copilot',{toolName:'edit',toolArgs:JSON.stringify({path:'forbidden.txt'})});
- assert.equal(denied.status,0,denied.stderr);
+ assert.equal(denied.status,0,denied.diagnostic);
  assert.equal(JSON.parse(denied.stdout).permissionDecision,'deny');
  const allowed=call('copilot',{toolName:'view',toolArgs:{path:'README.md'}});
- assert.equal(allowed.status,0,allowed.stderr);
+ assert.equal(allowed.status,0,allowed.diagnostic);
  assert.equal(allowed.stdout.trim(),'');
 });
 
 test('missing and damaged input is denied rather than silently accepted',()=>{
- const run=spawnSync(process.execPath,[cli,'codex',policy],{input:'not json',encoding:'utf8',timeout:15000});
- assert.equal(run.status,0,run.stderr);
+ const run=launchFixtureSync(process.execPath,[cli,'codex',policy],{input:'not json'});
+ assert.equal(run.status,0,run.diagnostic);
  assert.equal(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision,'deny');
 });
 
@@ -372,7 +421,7 @@ test('native raw patch CLI allows developer edits but denies review and locked p
   for(const mode of ['change','review','answer'] as const){
    writeFileSync(policy,JSON.stringify({...invocation,mode}));
    const run=call('copilot',{toolName:'apply_patch',toolArgs:patch});
-   assert.equal(run.status,0,run.stderr);
+   assert.equal(run.status,0,run.diagnostic);
    if(mode==='change')assert.equal(run.stdout.trim(),'');
    else assert.equal(JSON.parse(run.stdout).permissionDecision,'deny');
   }
@@ -391,7 +440,7 @@ test('native command patch envelopes preserve allowed writes and non-mutating ro
   for(const mode of ['change','review','answer'] as const){
    writeFileSync(policy,JSON.stringify({...invocation,mode,allowedPaths:['allowed.txt']}));
    const run=call('codex',{hook_event_name:'PreToolUse',tool_name:'apply_patch',tool_input:{command:patch}});
-   assert.equal(run.status,0,run.stderr);
+   assert.equal(run.status,0,run.diagnostic);
    if(mode==='change')assert.equal(run.stdout.trim(),'');
    else{const denied=JSON.parse(run.stdout).hookSpecificOutput;assert.equal(denied.permissionDecision,'deny');assert.doesNotMatch(denied.permissionDecisionReason,/cannot be classified/);}
   }

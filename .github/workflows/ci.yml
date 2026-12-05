@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, canary]
+    branches: [main, canary, next]
   workflow_dispatch:
     inputs:
       repeat:
@@ -40,7 +40,7 @@ jobs:
       - run: npx --no-install tsc -p src/temporal/tsconfig.json --noEmit
 
   fast:
-    if: github.repository == 'VAR00000/crucible'
+    if: github.repository == 'VAR00000/crucible' && github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -64,9 +64,16 @@ jobs:
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - run: npm run test:fast
+        id: tests
         env:
           TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: test-flakes-fast-${{ matrix.attempt }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flakes.json
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -80,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - name: Enable long paths on the disposable runner
         run: |
@@ -104,16 +111,29 @@ jobs:
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - name: Run full suite shard
+        id: tests
         env:
           TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
           SUITE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: node test/run-tests.ts --shard $env:SUITE_SHARD
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: test-flakes-suite-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flakes.json
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: suite-failures-${{ matrix.shard }}
           path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest.log
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: suite-timings-${{ matrix.shard }}
+          path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest-file-seconds.json
+          if-no-files-found: error
           overwrite: true
 
   install:
@@ -150,6 +170,10 @@ jobs:
   upgrade:
     if: github.repository == 'VAR00000/crucible'
     runs-on: windows-latest
+    env:
+      npm_config_prefer_offline: 'true'
+      npm_config_audit: 'false'
+      npm_config_fund: 'false'
     steps:
       - name: Enable long paths on the disposable runner
         run: |
@@ -163,14 +187,21 @@ jobs:
         with:
           node-version: '>=24.12.0 <25'
           cache: npm
-      - run: npm ci
       - name: Install, upgrade and return to stable
-        run: node test/fixtures/ci-release-upgrade.mjs
+        run: |
+          node test/fixtures/ci-release-upgrade.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-upgrade.log')
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: upgrade-failures
+          path: ${{ runner.temp }}/crucible-upgrade.log
+          overwrite: true
 
   ci:
     name: ci
     if: ${{ always() && github.repository == 'VAR00000/crucible' }}
-    needs: [check, fast, suite, install, upgrade]
+    needs: [check, suite, install, upgrade]
     runs-on: windows-latest
     steps:
       - name: Require each CI job to succeed
@@ -181,3 +212,12 @@ jobs:
             Where-Object { $_.Value.result -ne 'success' } |
             ForEach-Object { "$($_.Name) ($($_.Value.result))" })
           if ($failedJobs.Count) { throw "Required CI jobs did not succeed. $($failedJobs -join ', ')" }
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+      - name: Enforce the weekly flake limit
+        run: node scripts/check-ci-flakes.mjs

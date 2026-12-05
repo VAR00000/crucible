@@ -12,6 +12,16 @@ import {readCodexFamily} from '../src/codex-family.ts';
 import {receiptFixture} from './codex-receipt-fixture.ts';
 import {codexInstructionBoundary,readCodexResumeRollout} from '../src/codex-instructions.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
+import {TicketCheckTokenBudget} from '../src/ticket-need-budget.ts';
+
+test('a Codex probe aborts on the active thread’s token update before its answer',()=>{
+ const events=new CodexRoleEvents('probe',()=>assert.fail('The probe exceeded its budget'),false,new TicketCheckTokenBudget(32));
+ events.bindTurn('turn');
+ const usage=(threadId:string,totalTokens:number)=>events.accept({method:'thread/tokenUsage/updated',params:{threadId,tokenUsage:{total:{totalTokens}}}});
+ usage('other',50);usage('probe',16);usage('probe',20);
+ assert.throws(()=>usage('probe',33),/token budget/);
+ assert.equal(events.complete,false);
+});
 
 test('required Codex resume refuses a missing or changed rollout before starting the provider',async()=>{
  const cwd=mkdtempSync(join(tmpdir(),'hf-required-codex-resume-')),id=randomUUID();

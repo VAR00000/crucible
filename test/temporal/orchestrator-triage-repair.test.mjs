@@ -2,7 +2,7 @@ import '../require-harness.ts';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {acceptance,answerOnce,ruling,triageScenario} from './orchestrator-triage-case.mjs';
+import {acceptance,answerOnce,fixtureTriageCommands,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 
 test('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner',{skip:herdrCoreSkip,timeout:300_000},async t=>{
   let revoked=false,answered=false;
@@ -32,26 +32,22 @@ test('orchestrator triage: Override revokes the decision by id, restores the bri
   assert.match(developer.at(-1),/Owner: keep the acceptance as written\./);
 });
 
-test('orchestrator triage: the first rejection after a rule returns its history for a scope decision',{skip:herdrCoreSkip,timeout:300_000},async t=>{
-  const scopeAnswer={decision:'ask-owner',question:'Which date formats should we support?',suggestions:[
-    {label:'Keep the current formats',consequence:'The supported formats stay the same.',recommended:true,why:'It keeps the limits explicit.',amendment:'Owner: keep the existing date formats.'},
-    {label:'Separate the other dates',consequence:'Review the other formats separately.',amendment:'Owner: separate the other date formats.'}]};
-  const {result,triages,seen,verifier}=await triageScenario(t,{passWhen:'Owner: keep the existing date formats',contradict:true,
-    decision:context=>context.afterRuling?scopeAnswer:ruling,drive:answerOnce(suggestions=>suggestions.find(item=>item.recommended))});
+test('a contradiction after a ruling goes directly to the owner without a second triage turn',{timeout:300_000},async t=>{
+  const {result,triages,seen,verifier}=await triageScenario(t,{...fixtureTriageCommands,
+    passWhen:'stands; judge its class by it.',contradict:true,
+    drive:answerOnce(suggestions=>suggestions.find(item=>item.label==='Keep the decision'))});
   assert.ok(verifier.some(input=>/Settled by Orchestrator/.test(input)),'the Verifier reviewed under the ruling');
-  assert.equal(triages.length,2);
-  assert.equal(triages[1].afterRuling,true);
-  assert.match(triages[1].ledger,/Z timestamps are refused/);
-  assert.equal(triages[1].contradiction?.cites,acceptance[0]);
-  assert.match(triages[1].priorRules[0],/Out of scope, not a finding/);
+  assert.equal(triages.length,1);
   const asked=seen.find(reports=>reports.needs?.ask).needs;
-  assert.match(asked.reason,/same problem returned after a rule was applied/);
+  assert.equal(asked.kind,'decision');
+  assert.ok(asked.reason.includes(acceptance[0]));
+  assert.match(asked.ask.question,/Keep or revoke decision/);
   assert.equal(result.reports.decided.length,1);
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,800));
 });
 
-test('orchestrator triage: an undefined term skips repair and one malformed answer is corrected',{skip:herdrCoreSkip,timeout:300_000},async t=>{
-  const {result,triages,developer}=await triageScenario(t,{undefinedTerm:true,
+test('orchestrator triage: an undefined term skips repair and one malformed answer is corrected',{timeout:120_000},async t=>{
+  const {result,triages,developer}=await triageScenario(t,{...fixtureTriageCommands,undefinedTerm:true,
     decision:context=>context.previousError?ruling:{...ruling,nowAccepted:'nothing'}});
   assert.equal(result.verification.pass,true);
   assert.equal(developer.length,2,'initial implementation followed by scoped repair');

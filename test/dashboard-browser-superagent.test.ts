@@ -7,6 +7,9 @@ import {now,open,overflow,recorded,recordedAction,shot,skip,states} from './dash
 for(const width of [390,1440])test(`Superagent page and hold decision at ${width}px`,async t=>{
   if(skip())return t.skip(skip() as string);
   const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
+  const identity=snapshot.superagent!.registrations[0]!.superagent!;
+  identity.permissions.push('start');
+  identity.startGrants=[{project:'approved-project',repo:'repo',target:'main',checksHash:'a'.repeat(64),permissionsHash:'b'.repeat(64)}];
   const page=await open('phone-hold-after-replan',{width,snapshot});
   try{
     await page.getByText('Superagent event unhandled: A ticket needs an owner decision.',{exact:false}).first().waitFor({timeout:5000});
@@ -24,7 +27,8 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
     await section.getByText('Not listening',{exact:true}).waitFor();
     await section.getByText('Daily check',{exact:true}).waitFor();
     await section.getByText('Claimed by lookout',{exact:false}).waitFor();
-    await section.getByText('Only the owner can start new work.',{exact:true}).waitFor({timeout:5000});
+    await section.getByText('Start grants',{exact:true}).waitFor({timeout:5000});
+    await section.getByText('approved-project',{exact:true}).waitFor({timeout:5000});
     assert.equal(await overflow(page),0);
     await shot(page,`superagent-${width}`);
     await section.getByRole('button',{name:'Resume lookout',exact:true}).click();

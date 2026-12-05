@@ -18,7 +18,7 @@ The Orchestrator can propose an engineering route or ask a question, such as whi
 
 ## 2. Check the plan
 
-Suppose the Orchestrator proposes two tickets. The first covers CSV generation, including escaping and authorization. The second exposes the download and depends on the first ticket's export interface. The runtime checks that the plan covers the brief and that the dependencies are valid. Use the returned next command if intake reports a ready plan that still needs a start.
+Suppose the Orchestrator proposes two tickets. The first covers CSV generation, including escaping and authorization. The second exposes the download and depends on the first ticket's export interface. The runtime checks coverage and dependencies, then starts the settled implementation request. If you asked for planning only, use the returned `next` command when you want to start.
 
 Open **Projects** to see the dependency edge. The second ticket waits for its prerequisite. That wait is visible even while another ticket is running.
 

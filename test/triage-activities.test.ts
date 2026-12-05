@@ -1,6 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -8,11 +9,12 @@ import {applyBackendRebind,recordBackendRebind} from '../src/backend-rebind.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {GitDelivery} from '../src/git.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
-import {readBackendConfiguration,type BackendSelection} from '../src/backend-config.ts';
+import {readBackendConfiguration,resolveNarrowingRounds,type BackendSelection} from '../src/backend-config.ts';
 import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
 import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
 import type {TriageContext} from '../src/orchestrator-triage.ts';
 import {loadProject} from '../src/project.ts';
+import {readGoalTicketCheck,recordGoalTicketChecks} from '../src/temporal/goal-preparation.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
 
@@ -33,6 +35,60 @@ function scratch(t:TestContext){
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   return directory;
 }
+
+test('a ticket check can read only the bound target blob through the native guard',async t=>{
+  const root=scratch(t),repo=join(root,'repo'),git=new GitDelivery();
+  mkdirSync(repo);
+  const command=(...args:string[])=>git.command(repo,...args);
+  await command('init','-b','main');
+  writeFileSync(join(repo,'existing.txt'),'Committed evidence');
+  await command('add','existing.txt');
+  await command('-c','user.name=Proof','-c','user.email=proof@example.invalid','commit','-m','base');
+  const base=await command('rev-parse','HEAD');
+  const index=join(repo,'.git','index'),before={bytes:readFileSync(index),mtime:statSync(index).mtimeMs};
+  const checkout=await git.prepareDetachedWorktree(repo,join(root,'probe'),base,root,true);
+  assert.equal(await git.command(checkout.path,'rev-parse','HEAD'),base);
+  await assert.rejects(git.command(checkout.path,'symbolic-ref','-q','HEAD'));
+  assert.equal(existsSync(join(checkout.path,'existing.txt')),false);
+  assert.equal(await git.command(checkout.path,'--no-replace-objects','--no-lazy-fetch','show','--no-ext-diff','--no-textconv',`${base}:existing.txt`),'Committed evidence');
+  const mvpGit={branch:'main',base,pinnedFiles:true as const};
+  const guard=prepareMvpHooks({id:'ticket-check',directory:join(root,'turn'),cwd:checkout.path,executable:process.execPath,args:[],
+    mvpMode:'answer',readOnlyTicketCheck:true,instructions:captureInstructions(root),mvpGit})!;
+  const policy=readMvpHookPolicy(guard.policy);
+  const read=(object:string)=>evaluateMvpHook(policy,'claude',{hook_event_name:'PreToolUse',tool_name:'Bash',
+    tool_input:{command:`git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv ${object}`}},guard.policy).allowed;
+  assert.equal(read(`${base}:existing.txt`),true);
+  assert.equal(read('HEAD:existing.txt'),false);
+  assert.equal(read(`${base}:../outside.txt`),false);
+  assert.equal(evaluateMvpHook(policy,'claude',{hook_event_name:'PreToolUse',tool_name:'Bash',
+    tool_input:{command:'git status --short'}},guard.policy).allowed,false,'A probe cannot refresh an index');
+  await git.removeDetachedWorktree(repo,checkout.path,checkout.owner,root);
+  assert.equal(existsSync(checkout.path),false);
+  assert.deepEqual({bytes:readFileSync(index),mtime:statSync(index).mtimeMs},before);
+});
+
+test('a ticket observation reports a failed save when its SQLite store is unavailable',async t=>{
+  const root=scratch(t),path=join(root,'goal.json'),state=join(root,'unavailable.sqlite');
+  mkdirSync(state);
+  const bytes=JSON.stringify({intake:{id:'fixture'},route:{state}});
+  writeFileSync(path,bytes);
+  const saved=await recordGoalTicketChecks({path,sha256:createHash('sha256').update(bytes).digest('hex')},'outcome',[
+    {phase:'planning',outcome:'unchecked',at:'2026-01-01T00:00:00Z',covered:[],remaining:['Export CSV']},
+  ],true);
+  assert.equal(saved,false);
+});
+
+test('a ticket probe recognizes an explicit replacement in the captured tracker links',async t=>{
+  const root=scratch(t),target='a'.repeat(40),url='https://github.com/acme/widgets/issues/42';
+  const quote='Superseded by #42. Use the replacement instead.';
+  const ticket={url:'https://github.com/acme/widgets/issues/41',body:quote};
+  writeFileSync(join(root,'stdout.log'),JSON.stringify({ticketCheck:{target,superseded:{url,quote}}}));
+  const inspect=(links:{url:string;body:string}[])=>readGoalTicketCheck(root,root,target,['Export CSV'],'dispatch','2026-01-01T00:00:00Z',{ticket,links});
+  assert.equal((await inspect([])).outcome,'unchecked','An unbound tracker reference cannot replace a ticket');
+  const result=await inspect([{url,body:'The new CSV request'}]);
+  assert.equal(result.outcome,'superseded');
+  assert.deepEqual(result.replacement,{url,quote});
+});
 
 test('Copilot cannot attribute an interim clearance to the model that issued the final objection',async t=>{
   const root=scratch(t);
@@ -201,15 +257,19 @@ test('the project triage switch overrides the global switch in both directions',
     return prepared.context.autoApply;
   };
   assert.equal(await prepare(),false,'default with no configuration');
+  assert.equal(resolveNarrowingRounds(app),2);
   for(const autoApply of [false,true]){
-    writeFileSync(config,JSON.stringify({version:1,triage:{autoApply}}));
+    writeFileSync(config,JSON.stringify({version:1,triage:{autoApply,narrowingRounds:4}}));
     assert.equal(readBackendConfiguration(app),undefined,'triage alone leaves the built-in backend in force');
     assert.equal(await prepare(),autoApply);
     assert.equal(await prepare(!autoApply),!autoApply);
+    assert.equal(resolveNarrowingRounds(app),4);
+    assert.equal(resolveNarrowingRounds(app,{narrowingRounds:3}),3);
   }
   writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:'yes'}}));
   assert.throws(()=>readBackendConfiguration(app),/triage\.autoApply/);
   assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{autoApply:'yes'}})),/triage\.autoApply/);
+  assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{narrowingRounds:0}})),/triage\.narrowingRounds/);
 });
 
 test('a later Codex turn cannot establish independence from the launch model or session selection',async t=>{

@@ -8,12 +8,13 @@ import {basename,dirname,isAbsolute,join,relative} from 'node:path';
 import {promisify} from 'node:util';
 import {codexLog,roleLog} from './dashboard-activity.ts';
 import {roleResult} from './role-result.ts';
-import {guardDenials} from './mvp-guard-denial.ts';
+import {guardDenials,guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {readableText} from './outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
 import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
 import {RepositoryOwnership} from './repository-ownership.ts';
-import type {TicketBinding} from './tickets.ts';
+import {ticketCloseFailure,type TicketBinding} from './tickets.ts';
+import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {ticketDecisions} from './ticket-verdict.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {projectFile} from './dashboard-actions.ts';
@@ -32,7 +33,7 @@ import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import {dependentOffers,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
-import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
+import {installationRelease,formatVersion,installedCommit,readPackageVersion,readReleaseHistory} from './release.ts';
 import {pendingWhatsNew} from './dashboard-release.ts';
 import {namesCandidate} from './source-verdict.ts';
 
@@ -245,6 +246,7 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
       ...(reviewPassed?{reviewPassed:true}:{}),...(observedGuardDenials?{observedGuardDenials}:{}),
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
       ...(event.candidate?{candidate:event.candidate}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
+      ...(event.ci?{ci:event.ci}:{}),
       ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
   });
   // A hold for the owner starts when the rejection that caused it came back, not when its Developer started.
@@ -455,6 +457,7 @@ export class DashboardData {
   readonly build:string;
   private readonly version=readPackageVersion();
   private fallbackVersionLabel?:string;
+  private guardSummary?:{release:string|undefined;expires:number;banners:string[]};
   readonly longPathWarning:string|undefined;
   /** A preview of a copied state reads, read-only, the live state its workflows name: the Temporal route its repositories record
    * and the invocation artifacts (receipts with every step's start and end) under that state's paths. */
@@ -670,7 +673,16 @@ export class DashboardData {
       let machineLeases:MachineLeaseSnapshot|undefined;
       const leasesEnabled=machineLeasesEnabled();
       if(leasesEnabled)try{machineLeases=new MachineLeases().list();}catch{/* Keep the rest of the snapshot available. */}
-      return dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+      const currentRelease=release?.id;
+      if(!this.guardSummary||this.guardSummary.release!==currentRelease||Date.now()>=this.guardSummary.expires){
+        let history:ReturnType<typeof readReleaseHistory>=[];
+        try { history=readReleaseHistory(this.state); } catch { /* The active release may still be available. */ }
+        const banners=guardDenialsByRelease([this.state],history.length?history:release?[release]:[])
+          .filter(row=>row.enforced||row.observed)
+          .map(row=>`Worker guard for ${row.version??row.release} · ${row.enforced} denied · ${row.observed} observed`);
+        this.guardSummary={release:currentRelease,expires:Date.now()+30_000,banners};
+      }
+      const view=dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:pendingWhatsNew(this.state,release),
         projects:await Promise.all(projects.map(async project=>{
@@ -684,6 +696,8 @@ export class DashboardData {
           return {id:project.id,name:names.get(project.id)!,canStart:!!file,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
             ...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
         }))});
+      view.banners.push(...this.guardSummary.banners);
+      return view;
     } finally {store.close();}
   }
 
@@ -723,8 +737,12 @@ export class DashboardData {
     const outcomes:OutcomeFacts[] = await Promise.all(keys.map(async key=>{
       const item = plan.find(entry=>entry.key===key);
       const child = children.find(entry=>entry.key===key);
-      const receipt = report?.receipts.find(entry=>entry.key===key);
       const binding = bindings.find(entry=>entry.outcome===key);
+      const closeFailure=ticketCloseFailure(binding);
+      const receipt:GoalOutcomeReceipt|undefined = report?.receipts.find(entry=>entry.key===key)??(binding?.settlement?.outcome==='Superseded'&&binding.settlement.closed
+        ?{key,status:'Superseded',replacement:binding.settlement.replacement}:undefined);
+      const ticketHold = report?.ticketHolds&&Object.hasOwn(report.ticketHolds,key)?report.ticketHolds[key]:undefined;
+      const liveChecks = report?.ticketChecks&&Object.hasOwn(report.ticketChecks,key)?report.ticketChecks[key]:undefined;
       const ticket = binding ? titled(binding) : undefined;
       const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
       const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
@@ -775,17 +793,27 @@ export class DashboardData {
           return verdictView(raw,false,Array.isArray(raw.invariants)&&raw.invariants.length?reviewedInvariants(reviewDirectory,typeof raw.candidate==='string'?raw.candidate:undefined,project?.repo):[]);} catch {return undefined;}})():undefined)
           ?? {pass:aggregate.pass,summary:aggregate.pass?'Passed: the delivered tickets together meet the goal.'
             :aggregate.findings?.[0]??'The final review rejected the goal.',points:aggregate.findings?.map(detail=>readableText(detail))??[],followUps:[],details:[]}} : undefined;
+      const decided=child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)?.filter(decision=>
+        decision.kind!=='narrow'||(receipt?!!receipt.narrowed&&decision.remainder?.url===receipt.narrowed.followUp.url
+          :!!child&&decision.approvedFor?.run===child.runId));
       return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
         ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
+        ...(item&&'dependencyReasons' in item&&item.dependencyReasons?{dependencyReasons:item.dependencyReasons}:{}),
+        ...(child?.ticketIntegration?{integration:child.ticketIntegration}:{}),
         relatedSteps:ticketRelatedSteps(native,[...events,...contributionEvents],workers,report?.closedAt,project?.repo),
+        needChecks:liveChecks??receipt?.needChecks??binding?.needChecks,
+        ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,
+          satisfied:binding.settlement.alreadySatisfied===true||binding.settlement.outcome==='Delivered'}}:{}),
         workerActive:workers.length>0,
         ...(workerOutput?.length?{workerOutput}:{}),
         ...(receipt?{receipt:{status:receipt.status,failureCode:receipt.failureCode,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
+          ...(receipt.replacement?{replacement:receipt.replacement}:{}),
+          ...(receipt.narrowed?{narrowed:receipt.narrowed}:{}),
           ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
-        paused:child?.paused,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
-        ...(child?{needs:child.needs??null}:{}),...(team.length?{team}:{}),
+        paused:child?.paused,pausing:child?.pausing,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
+        ...(ticketHold?{needs:ticketHold}:child?{needs:child.needs??null}:{}),...(team.length?{team}:{}),
         ...(machinePause?{queued:'machine pressure' as const,machinePausedAt:machinePause.at}:queued?{queued:'machine limit' as const}:{}),
-        ...((child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key))?.length?{decided:child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)}:{}),
+        ...(decided?.length?{decided}:{}),
         ...(stop?{stop:{findings:stop.verification?.findings?.map(trimFinding).slice(0,8),failure:stop.failure??stop.checkFailure??stop.deliveryFailure,
           status:stop.verification?.status,resumeCondition:stop.verification?.resumeCondition}}:{}),
         repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at})}:{}),

@@ -13,6 +13,7 @@ import {workerModelRequest} from './worker-model-observation.ts';
 import {codebaseMemoryProviderArgs} from './codebase-memory.ts';
 import {isNativeSessionUuid} from './native-model.ts';
 import {FORMAT_REMINDER,roleReminder} from './role-result.ts';
+import {probeTokens,TicketCheckTokenBudget} from './ticket-need-budget.ts';
 
 export {FORMAT_REMINDER};
 
@@ -165,7 +166,8 @@ export function claudeWorkerArgs(invocation:Invocation,plugin:string,options:{re
   '--plugin-dir',plugin,'--add-dir',invocation.directory,...memory,
   // Only Factory-supplied MCP servers: the user's claude.ai connectors and personal servers stay out of workers.
   '--strict-mcp-config',
-  ...(invocation.agent?.role==='verifier'?['--disallowedTools','Agent']:[]),
+  ...(invocation.agent?.role==='verifier'||invocation.ticketCheckTokenLimit!==undefined?['--disallowedTools','Agent']:[]),
+  ...(invocation.ticketCheckTokenLimit!==undefined?['--include-partial-messages']:[]),
   '--name',name];
 }
 
@@ -261,6 +263,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  const resuming=!!resume&&existsSync(resume.path);
  if(resume?.required&&!resuming)throw Error('Required native Claude resume transcript is unavailable');
  const session=resuming?resume!.session:invocation.id;
+ const budget=invocation.ticketCheckTokenLimit===undefined?undefined:new TicketCheckTokenBudget(invocation.ticketCheckTokenLimit);
  const plugin=prepareClaudePlugin(invocation);
  let transcript:ClaudeTranscript|undefined,lastSelection:string|undefined,checkpointed=false;
  const observe=()=>{
@@ -282,6 +285,21 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  const turn=async(resumeSession:string|undefined,prompt:string,attempt:number):Promise<string>=>{
  const args=claudeWorkerArgs(invocation,plugin,resumeSession?{resume:resumeSession}:{});
  const stream=new ClaudeStream(session),raw=openSync(join(invocation.directory,'claude-stream.jsonl'),'a');
+ let request:{id:string;input:number}|undefined;
+ const observeUsage=(line:string)=>{
+  const row=JSON.parse(line),event=row.event;
+  if(row.session_id!==session||row.type!=='stream_event')return;
+  if(row.parent_tool_use_id)throw Error('A ticket check delegated to another agent');
+  if(event?.type==='message_start'){
+   const {id,usage}=event.message;
+   const input=probeTokens(usage?.input_tokens,usage?.cache_creation_input_tokens,usage?.cache_read_input_tokens);
+   request={id,input};
+   budget!.observe(id,input+probeTokens(usage?.output_tokens));
+  }else if(event?.type==='message_delta'&&event.usage?.output_tokens!==undefined){
+   if(!request)throw Error('Ticket check token usage has no request');
+   budget!.observe(request.id,request.input+probeTokens(event.usage.output_tokens));
+  }
+ };
  const watch=()=>{
   if(!stream.init)return;
   transcript??=new ClaudeTranscript(resuming?resume!.path:claudeTranscriptPath(session,invocation.cwd),session);
@@ -290,10 +308,10 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  const child=spawn(invocation.executable,args,{cwd:invocation.cwd,windowsHide:true,stdio:['pipe','pipe','pipe']});
  const identity=child.pid?processIdentity(child.pid):undefined;
  record(attempt?`claude-child-${attempt}`:'claude-child',{id:invocation.id,childPid:child.pid,childIdentity:identity,provider:'claude',session,resumed:!!resumeSession});
- let failure:string|undefined;
+ let failure:Error|undefined;
  const fail=(error:unknown)=>{
-  failure??=String(error instanceof Error?error.message:error);
-  if(child.exitCode===null&&!child.killed){record('claude-stop-request',{id:invocation.id,pid:child.pid,identity,reason:failure});child.kill();}
+  failure??=error instanceof Error?error:Error(String(error));
+  if(child.exitCode===null&&!child.killed){record('claude-stop-request',{id:invocation.id,pid:child.pid,identity,reason:failure.message});child.kill();}
  };
  const decoder=new StringDecoder('utf8');let partial='';
  child.stdout!.on('data',(data:Buffer)=>{
@@ -302,6 +320,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
   const lines=partial.slice(0,end);partial=partial.slice(end+1);
   for(const line of lines.split('\n')){
    if(!line.trim())continue;
+   if(budget)try{observeUsage(line);}catch(error){fail(error);break;}
    const wasInitialized=!!stream.init;
    for(const event of stream.accept(line)){
     writeSync(stdout,JSON.stringify(event)+'\n');
@@ -325,12 +344,13 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
   child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
  }).finally(()=>{clearInterval(observer);closeSync(raw);});
  if(partial.trim())for(const event of stream.accept(partial))writeSync(stdout,JSON.stringify(event)+'\n');
- try{watch();}catch(error){failure??=String(error);}
- if(failure)throw Error(failure);
+ try{watch();}catch(error){failure??=error instanceof Error?error:Error(String(error));}
+ if(failure)throw failure;
  const limit=stream.result?.isError?providerLimit(stream.result.text):undefined;
  if(limit)throw new ProviderLimit(limit.reason,limit.resumeAt);
  const answer=stream.completion();
  if(exit.code!==0)throw Error(`Claude worker exited with ${exit.code??exit.signal} after its final answer`);
+ budget?.finish();
  return answer;
  };
  let launches=0,waits=0;
@@ -340,7 +360,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
   for(;;){
    try{return await turn(resumeSession,prompt,launches++);}
    catch(error){
-    if(!(error instanceof ProviderLimit)||waits>=MAX_PROVIDER_WAITS)throw error;
+    if(budget||!(error instanceof ProviderLimit)||waits>=MAX_PROVIDER_WAITS)throw error;
     waits++;
     const stated=error.resumeAt?Date.parse(error.resumeAt)-Date.now():NaN;
     const ms=Number.isFinite(stated)?Math.min(Math.max(stated,0)+60_000,6*3600_000):Math.min(15*60_000*2**(waits-1),2*3600_000);
@@ -356,7 +376,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  let answer=await attempt(resuming?session:undefined,invocation.stdin);
  // A final answer without the required JSON (or a verdict without every invariant) gets one reminder each in the same session.
  const asked=new Set<string>();
- const nextReminder=()=>roleReminder(answer,invocation.stdin,asked,invocation.decisionRole);
+ const nextReminder=()=>budget?undefined:roleReminder(answer,invocation.stdin,asked,invocation.decisionRole);
  for(let reminder=nextReminder();reminder;reminder=nextReminder()){
   record('claude-format-retry',{id:invocation.id,session,reminder,requestedAt:new Date().toISOString()});
   answer=await attempt(session,reminder);

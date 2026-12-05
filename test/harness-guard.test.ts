@@ -37,7 +37,7 @@ test('test entry points that can start services import the harness guard first',
  const launch=/(?:node:child_process|dashboard-browser-fixture\.ts|['"\\/]dashboard\.[jt]s\b|\b(?:HerdrAdapter|herdrCoreExecutable|ensureDashboard|startDashboardPreview|sharedTemporalService|localTemporalDeployment|TestWorkflowEnvironment|runTemporalWorker|createFactoryWorker)\b)/;
  const guarded=files.map(file=>({file,source:readFileSync(file,'utf8')})).filter(({file,source})=>
   /\.test\.[cm]?[jt]s$/.test(file)||
-  (/['"]node:test['"]/.test(source)&&/\b(?:test|it|describe|suite)(?:\.(?:only|skip|todo))?\s*\(/.test(source))||
+  (/['"]node:test['"]/.test(source)&&/(?<!\.)\b(?:test|it|describe|suite)(?:\.(?:only|skip|todo))?\s*\(/.test(source))||
   /^Runtime\.install\(/m.test(source)
  ).filter(({file,source})=>
   relative(tree,file).startsWith('temporal'+sep)||source.includes('require-harness.ts')||launch.test(source));

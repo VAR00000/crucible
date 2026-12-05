@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, Connection } from '@temporalio/client';
+import { ArchitectureRulesChanged, assertArchitectureRules } from '../architecture.ts';
 import { backendIntakeCommand } from '../backend-command.ts';
 import { captureInstructions } from '../engineering-skills.ts';
 import { assertTemporalIssueSources, githubIssueArgs, nextIssue } from '../issues.ts';
@@ -12,11 +13,19 @@ import { startRoutedIntakeTurn } from './assignment-client.ts';
 import { reconcileIntakeTurn } from './intake-turn-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
 
-function assertPlanningSources(turn, sourceOnly) {
-  if (sourceOnly || turn.temporalTurn?.startIssued || turn.temporalTurn?.runId) return;
+function verifyPlanningInputs(store, turn, sourceOnly) {
+  if (sourceOnly || turn.temporalTurn?.startIssued || turn.temporalTurn?.runId) return turn;
   const issue = turn.temporalTurnInvocation ? turn.temporalTurnIssue : nextIssue(turn);
-  if (issue) return;
+  if (issue) return turn;
   assertTemporalIssueSources(turn.sources, 'planning');
+  if (turn.planningArchitectureRules) {
+    try { assertArchitectureRules(intakeProject(store, turn), turn.planningArchitectureRules); }
+    catch (error) {
+      if (!(error instanceof ArchitectureRulesChanged)) throw error;
+      return store.updateIntake(turn.id, turn.revision, { pending: false, ready: false, lastError: error.message });
+    }
+  }
+  return turn;
 }
 
 function reserveConsoleInvocation(store, state, turn) {
@@ -35,7 +44,7 @@ function reserveConsoleInvocation(store, state, turn) {
   }
   const instructions = turn.instructions ?? captureInstructions(state);
   const backend = turn.temporalBackend === undefined ? selection.backend : turn.temporalBackend ?? undefined;
-  const command = backendIntakeCommand(backend?.configuration, backend?.commands ?? {});
+  const command = backendIntakeCommand(backend?.configuration, backend?.commands ?? {}, backend?.frozenPermissions);
   const spec = { ...identity, ...command({ ...turn, instructions }, project, undefined, undefined, store),
     ...(turn.sources?.length ? { temporalIssueSources: turn.sources } : {}),
     modelObservation: 1, timeoutMs: invocationTimeouts(project).verifier };
@@ -73,7 +82,8 @@ async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = 
     signal.throwIfAborted();
   }
   store.assertTemporalDispatchOpen(id, 'temporalTurn');
-  assertPlanningSources(turn, sourceOnly);
+  turn = verifyPlanningInputs(store, turn, sourceOnly);
+  if (!shouldProcess(turn)) return turn;
   worker ??= await ensureWorker(store, state, id);
   const connection = await Connection.connect({ address: worker.address, connectTimeout: 5_000 });
   try {
@@ -81,7 +91,8 @@ async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = 
     while (shouldProcess(turn)) {
       signal.throwIfAborted();
       store.assertTemporalDispatchOpen(id, 'temporalTurn');
-      assertPlanningSources(turn, sourceOnly);
+      turn = verifyPlanningInputs(store, turn, sourceOnly);
+      if (!shouldProcess(turn)) return turn;
       turn = reserveConsoleInvocation(store, state, turn);
       await connection.withDeadline(Date.now() + 10_000, () => startRoutedIntakeTurn(
         client.workflow, store, id, turn.temporalTurn?.revision ?? turn.revision, worker.taskQueue,

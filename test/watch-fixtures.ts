@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import {dashboardView,goalView,type GoalFacts,type Health} from '../src/dashboard-model.ts';
 import {watchObservation} from '../src/watch-events.ts';
-import {execFile,execFileSync} from 'node:child_process';
+import {executeFixture,executeFixtureSync} from './fixture-process.ts';
 import {chmodSync,existsSync,mkdtempSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {promisify} from 'node:util';
 import type {TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {WatchQueue} from '../src/watch-queue.ts';
@@ -64,12 +63,12 @@ export function watchHookState(t:TestContext) {
 }
 
 function powershell(path:string,script:string,env:NodeJS.ProcessEnv={}) {
-  return execFileSync(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+  return executeFixtureSync(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
     ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(`$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $path = $env:WATCH_ACL_TEST_PATH
 ${script}`,'utf16le').toString('base64')],
-    {env:windowsPowerShellEnvironment({...process.env,...env,WATCH_ACL_TEST_PATH:path}),encoding:'utf8',windowsHide:true,timeout:10_000}).trim();
+    {env:windowsPowerShellEnvironment({...process.env,...env,WATCH_ACL_TEST_PATH:path})}).stdout.trim();
 }
 
 type AclOptions={reset?:'private'|'windows';owner?:string;grant?:string;principal?:string;inherit?:'children'|'file-template'};
@@ -150,9 +149,9 @@ export const hold=(id:string)=>goal('g','p',{outcomes:[{...goal('g','p').outcome
   needs:{id,kind:'decision',reason:'private hold text'}}]});
 
 export const database=(directory:string)=>join(directory,'watcher','queue.sqlite');
-export const watchCli=(directory:string,...args:string[])=>promisify(execFile)(process.execPath,[
+export const watchCli=(directory:string,...args:string[])=>executeFixture(process.execPath,[
   '--no-warnings',fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
-  'watch','register','--state',directory,...args],{cwd:directory,windowsHide:true,timeout:15_000});
+  'watch','register','--state',directory,...args],{cwd:directory});
 
 export function assertProtectedWatcher(directory:string) {
   const path=database(directory);

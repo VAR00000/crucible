@@ -23,6 +23,44 @@ const boundedRule = {
   changesPublicBehavior:false,
 };
 
+const narrowingContext=context({bounded:true,canNarrow:true,narrowing:{rounds:2,findings:[{
+  id:'F2',summary:'A dated item was not requested',acceptance:brief.acceptance[0]!,
+}]}});
+const narrowingProposal={decision:'narrow',title:'Preserve availability decisions',acceptance:[brief.acceptance[1]],
+  remainder:{outcome:'Request releases',acceptance:[brief.acceptance[0]]},separable:'Availability can be verified independently.',
+  loss:'Release requests are deferred.'};
+
+test('a scope change in triage must be an explicit, validated narrowing',()=>{
+  const settle=(proposal:unknown)=>settleTriage(parseTriageDecision(proposal,true,narrowingContext.narrowing),narrowingContext);
+  const amendment={decision:'ask-owner',question:'Ship availability now?',suggestions:[
+    {label:'Ship availability',consequence:'Release requests ship later',amendment:'Ship availability now. Handle release requests in a future ticket.'},
+    {label:'Keep working',consequence:'Ship both later',amendment:'Keep the brief as written.'},
+  ]};
+  assert.equal(settle(amendment).kind,'invalid');
+  const {loss:_,...split}=narrowingProposal;
+  assert.equal(settle({...split,decision:'split'}).kind,'narrow');
+  assert.equal(settle({...narrowingProposal,remainder:{...narrowingProposal.remainder,acceptance:['Write documentation']}}).kind,'invalid');
+  assert.equal(settle({...rule,...boundedRule,amendsAcceptance:[0]}).kind,'invalid');
+  const untracked=context({bounded:true,canNarrow:false});
+  assert.equal(settleTriage(parseTriageDecision(amendment),untracked).kind,'invalid');
+  assert.equal(settleTriage(parseTriageDecision({...narrowingProposal,decision:'split'}),untracked).kind,'invalid');
+});
+
+test('the owner can select a narrowing only when its independent review clears it',()=>{
+  const proposal=parseTriageDecision(narrowingProposal,true,narrowingContext.narrowing) as Split;
+  const cleared={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes',
+    citations:brief.acceptance,cases:[{finding:'F2',decided:'The follow-up checks a release request for a dated item.'}]};
+  assert.equal(reviewedRuling(proposal,judgeRulingReview(cleared,narrowingContext),narrowingContext).kind,'narrow');
+  for(const raw of [undefined,{...cleared,verdict:'conflict'},{...cleared,settles:'does-not-settle'}]){
+    const review=judgeRulingReview(raw,narrowingContext);
+    const question=reviewedRuling(proposal,review,narrowingContext);
+    assert.equal(question.kind,'ask-owner');
+    assert.ok(question.suggestions.every(option=>!option.decision));
+    assert.equal(question.suggestions.find(option=>option.recommended)?.label,'Keep the acceptance');
+    assert.equal(question.why,review.objection);
+  }
+});
+
 test('the prompt carries the brief, the ledger, the verdicts, the architecture and the decision contract', () => {
   const prompt = triagePrompt(context({ checkTail: 'exit 1: port in use' }));
   for (const part of [brief.acceptance[1]!, 'boundary: Feed pubDate parsing', 'two-digit year pivot', 'ADR 0002', 'exit 1: port in use', '"decision"', 'ask-owner'])
@@ -57,6 +95,31 @@ test('a change to existing behavior, a non-conservative ruling, or an exhausted 
   const asked = settleTriage(parseTriageDecision(rule), context({ autonomy: 'ask' }));
   assert.equal(asked.kind, 'ask-owner', 'autonomy ask turns the ruling into the recommended suggestion');
   if (asked.kind === 'ask-owner') assert.match(asked.suggestions.find(item => item.recommended)!.amendment, /One accepted pubDate format/);
+});
+
+test('narrowing keeps every obligation and independently accounts for the open findings',()=>{
+  const kept='Capture each release',deferred='Publish each captured release';
+  const narrowing={rounds:2,findings:[{id:'F2',summary:'The retry publishes twice.',acceptance:deferred}]};
+  const ctx=context({stop:'narrowing',bounded:true,recurringClass:undefined,narrowing,autonomy:'ask',brief:{outcome:'Capture and publish',acceptance:[kept,deferred]}});
+  const proposal={decision:'narrow',title:'Keep release capture',acceptance:[kept],loss:'Publishing is deferred.',
+    remainder:{outcome:'Publish safely',acceptance:[deferred,'Retrying a release publishes it once']},separable:'Capture works locally.'};
+  const settle=(input:unknown)=>settleTriage(parseTriageDecision(input,true,narrowing),ctx);
+  const settled=settle(proposal);
+  assert.equal(settled.kind,'narrow','owner-only policy still sends the proposal through independent review');
+  if(settled.kind!=='narrow')return;
+  assert.deepEqual(settled.remainder.findings,narrowing.findings);
+  assert.equal(settle({...proposal,loss:''}).kind,'invalid');
+  assert.equal(settle({...proposal,acceptance:[kept,deferred]}).kind,'invalid');
+  assert.equal(settle({...proposal,acceptance:[deferred],remainder:{...proposal.remainder,acceptance:[kept]}}).kind,'invalid');
+  const verdict={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes',citations:[kept,deferred]};
+  const missing=judgeRulingReview(verdict,ctx,{ruling:settled});
+  assert.match(missing.objection??'',/F2/);
+  const question=reviewedRuling(settled,missing,ctx);
+  assert.equal(question.kind,'ask-owner');
+  assert.ok(question.kind==='ask-owner'&&question.why.includes('F2'));
+  const proof={...verdict,cases:[{finding:'F2',decided:'The follow-up verifies retries produce one publication.'}]};
+  assert.equal(judgeRulingReview(proof,ctx,{ruling:settled}).cleared,true);
+  assert.equal(judgeRulingReview(proof,ctx,{ruling:settled,independent:false}).cleared,false);
 });
 
 test('split, recheck and ask-owner decisions are validated; anything unusable is a finding', () => {

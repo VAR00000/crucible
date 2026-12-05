@@ -18,14 +18,14 @@ import {service,factoryWorkflows} from './service.mjs';
 test('graceful Temporal worker replacement preserves the authorized native writer and reuses its result',{skip: herdrCoreSkip},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-worker-shutdown-')),server=await service(root);
   const connection=await NativeConnection.connect({address:server.address});
-  const client=new Client({connection:server.connection}),adapter=new HerdrAdapter(),id=randomUUID();
+  const client=new Client({connection:server.connection, namespace: server.namespace}),adapter=new HerdrAdapter(),id=randomUUID();
   const ready=join(root,'ready'),release=join(root,'release'),completed=join(root,'completed');
   const invocation={id,directory:join(root,'invocation'),cwd:root,executable:process.execPath,timeoutMs:90000,
     args:['-e',`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(ready)},'one writer');
       const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);fs.writeFileSync(${JSON.stringify(completed)},'finished');}},100);`]};
   let first,firstRun,firstStopped=false,handle,workflow;
   try{
-    const options={connection,taskQueue:id,...await factoryWorkflows(),activities};
+    const options={connection,namespace:server.namespace,taskQueue:id,...await factoryWorkflows(),activities};
     first=await createFactoryWorker(options);firstRun=first.run();
     workflow=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[invocation]});
     const deadline=Date.now()+40000;

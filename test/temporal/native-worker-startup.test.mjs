@@ -63,7 +63,7 @@ test('CLI recovery starts, reuses and replaces the owned native Temporal worker'
     });
     const route = store.temporalRouteForIntake(intake.id);
     server = await service(root);
-    const client = new Client({ connection: server.connection });
+    const client = new Client({ connection: server.connection, namespace: server.namespace });
     const marker = join(root, 'unexpected-role-launch');
     const invocation = { id: randomUUID(), directory: join(root, 'invocation'), cwd: repo, executable: process.execPath,
       args: ['-e', 'require("node:fs").writeFileSync(process.argv[1], "unexpected");', marker] };

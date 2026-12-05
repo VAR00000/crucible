@@ -32,23 +32,24 @@ test('Triage rejects an open-ended credential rule twice before holding for the 
   assert.ok(developer.every(input=>!input.includes('Inspect any representation')));
 });
 
-test('Triage sends a credential follow-up that permits new inputs to owner approval',{skip:herdrCoreSkip,timeout:120_000},async t=>{
-  const {result,triages,reviews,seen}=await triageScenario(t,{boundRoles:true,undefinedTerm:true,...credentialTicket,
+test('a repeated credential finding after a ruling uses the remaining rounds before asking the owner',{skip:herdrCoreSkip,timeout:120_000},async t=>{
+  let answered=false;
+  const {result,triages,reviews,verifier}=await triageScenario(t,{boundRoles:true,undefinedTerm:true,...credentialTicket,
     decision:context=>context.afterRuling?{...credential,scopeDecision:true,nowAccepted:['CSV quote doubling'],
       rule:'Inspect plain text, escaped JSON, UTF-32 and CSV with doubled quotation marks.',
       scope:{...credential.scope,forms:[...credential.scope.forms,'CSV quote doubling']}}:credential,
     passWhen:'Owner: keep the acceptance as written.',drive:async(handle,reports)=>{
       const needs=reports.needs;
-      if(!needs)return false;
-      assert.match(needs.ask?.why??'',/newly accepts/);
-      assert.equal(needs.ask.suggestions.find(option=>option.decision)?.recommended,undefined);
-      const answer=needs.ask.suggestions.find(option=>!option.decision);
-      await handle.executeUpdate('answerHold',{args:[{hold:needs.id,answer:answer.id,expectedRevision:reports.controlRevision}]});
+      if(!needs||answered)return false;
+      assert.equal(needs.kind,'replan');
+      assert.equal(needs.ask,undefined);
+      answered=true;
+      await handle.signal('amend','Owner: keep the acceptance as written.');
       return true;
     }});
   assert.equal(result.verification.pass,true);
-  assert.deepEqual(triages.map(ctx=>ctx.afterRuling===true),[false,true]);
+  assert.deepEqual(triages.map(ctx=>ctx.afterRuling===true),[false]);
+  assert.equal(verifier.length,6,'five rejections and a pass under the owner amendment');
   assert.equal(reviews.length,1);
-  assert.ok(seen.some(reports=>reports.needs?.ask?.ruleCard));
   assert.equal(result.reports.decided.length,1);
 });

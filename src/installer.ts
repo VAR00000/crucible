@@ -24,10 +24,11 @@ import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
 import {FactoryStore} from './store.ts';
+import {ciBranch} from './ci-check.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
-  recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,releaseDatabaseManifest,releaseDatabasePaths,type ReleaseBackup} from './release.ts';
+  recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {releaseVersion,type ReleaseChannel} from './release-version.ts';
 import {inspectOwnerNotifications} from './owner-notifications.ts';
@@ -509,12 +510,27 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   rows.push(row('Configuration', configValid, configValid ? profile.config : `Run setup or repair ${profile.config}.`));
   rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
   const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
+  let knownStates=[profile.state];
   try{
-    const known=[profile.state,...knownInstallationStates(profile.root)];
-    for(const note of inspectDashboardRuntimes(system.env.LOCALAPPDATA!,known))
+    knownStates=[...new Set([...knownStates,...knownInstallationStates(profile.root)])];
+    for(const note of inspectDashboardRuntimes(system.env.LOCALAPPDATA!,knownStates))
       rows.push({...row('Dashboard runtime',false,note,false),warning:true});
   }catch(error){
     rows.push({...row('Dashboard runtime',false,`Could not inspect runtime folders. ${(error as Error).message}`,false),warning:true});
+  }
+  for(const state of knownStates){
+    const database=join(state,'factory.sqlite');
+    if(!existsSync(database))continue;
+    try{
+      const store=new FactoryStore(database,{readOnly:true});
+      try{
+        for(const {request,destination} of store.pendingCiBranches())
+          rows.push({...row('Remote CI cleanup',false,`Temporary branch ${ciBranch(request.check,request.identity)} on ${destination.repository} `+
+            `(saved Git remote ${request.check.remote}) is awaiting removal. The repository owner can remove it.`,false),warning:true});
+      }finally{store.close();}
+    }catch(error){
+      rows.push({...row('Remote CI cleanup',false,`Could not inspect pending removals in ${state}. ${(error as Error).message}`,false),warning:true});
+    }
   }
   try{
     const notes:string[]=[];
@@ -828,6 +844,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
       checkReleaseLocations(profile.root, states);
       const stamp = backupStamp();
       const sources = checkBackupSpace(system, states);
+      const schemas = new Map<string,string>();
       for (const state of states) moveLegacyReleaseBackups(state);
       for (const source of sources) {
         const destination = releaseBackupPath(source, stamp);
@@ -838,12 +855,13 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
           backups.push(destination);
           await backup(database, destination);
         } finally { database.close(); }
+        schemas.set(pathKey(source), releaseDatabaseSchema(destination,{copied:true}));
         system.print(`Database backup ${destination}`);
       }
-      const present = new Set(sources.map(pathKey));
       databaseBackup = {from: before, stamp, files: states.flatMap(releaseDatabasePaths).map(file => {
         const path = pathKey(file);
-        return {path, present: present.has(path)};
+        const schema = schemas.get(path);
+        return schema === undefined ? {path, present: false} : {path, present: true, schema};
       })};
       return databaseBackup;
     }, {expectedHead:before, previousChannel, previousVersion, channel, version,
@@ -863,7 +881,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     throw error;
   }
   const release=recorded ? activeRelease(profile.state,profile.state) : recordInstalledRelease(profile.state,
-    {version,channel,updatedFrom:previousVersion,commit:next,databases:releaseDatabaseManifest(states),databaseBackup,
+    {version,channel,updatedFrom:previousVersion,commit:next,databases:()=>activatedReleaseDatabaseManifest(profile.root,states,system.env),databaseBackup,
       now:()=>new Date(),print:system.print,changes:prior=>{
     const log=system.run('git',['log','-10','--format=%s',(prior?.commit??before)+'..'+next],profile.root);
     return log.ok?log.text.split(/\r?\n/).filter(Boolean):[];
@@ -1130,7 +1148,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   }
   const version=readPackageVersion(profile.root);
   const release=recordInstalledRelease(profile.state,{version,commit:releaseCommit,now:()=>new Date(),
-    databases:releaseDatabaseManifest([profile.state,...knownInstallationStates(profile.root)]),print:system.print,changes:()=>[]});
+    databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
   const checked = await doctor(system, profile);
   if (checked) return checked;
   if (answers.Q13) {

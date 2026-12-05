@@ -466,9 +466,21 @@ export function readLiveProcessIdentity(pid:number):string|undefined {
   return result;
 }
 
-export function readLeaseCallerIdentity(pid:number):string|undefined {
-  const result=invoke(['lease-caller',String(process.pid),String(process.ppid),String(pid)],{timeout:5_000});
-  return /^\d+$/.test(result)?result:undefined;
+export function readLeaseCaller(pid?:number):WorkerProcessIdentity|undefined {
+  if(pid!==undefined&&(!Number.isInteger(pid)||pid<=0||pid>0x7fffffff))return;
+  const result=invoke(['lease-caller',String(process.pid),String(process.ppid),String(pid??0)],{timeout:5_000});
+  if(result==='unrelated')return;
+  const receipt=/^([1-9]\d*) ([1-9]\d*)$/.exec(result);
+  if(!receipt)throw Error('Invalid machine lease owner receipt');
+  return {pid:Number(receipt[1]),identity:receipt[2]!};
+}
+
+export function leaseAncestry(requester:WorkerProcessIdentity,owner:WorkerProcessIdentity):'inside'|'unrelated'|'unverified' {
+  try{
+    const result=invoke(['lease-ancestry',String(requester.pid),requester.identity,String(owner.pid),owner.identity],{timeout:5_000});
+    if(result==='inside'||result==='unrelated')return result;
+  }catch{/* An unavailable ancestry probe cannot establish that the requester is outside the lease. */}
+  return 'unverified';
 }
 
 export function bindSuperagentWake(id:string,pid:number,identity:string){

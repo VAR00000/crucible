@@ -1,9 +1,9 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {copyFileSync,cpSync,existsSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {setTimeout} from 'node:timers/promises';
+import {promisify} from 'node:util';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -99,7 +99,7 @@ test('Codex catalog inspection completes the handshake and pagination without st
  ]);
 });
 
-test('a missing Windows helper prevents the catalog worker from launching Codex',async t=>{
+test('a missing Windows helper prevents the catalog worker from launching Codex',{timeout:30_000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-identity-')),script=join(root,'cli.mjs');
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const source=fileURLToPath(new URL('../',import.meta.url));
@@ -111,20 +111,12 @@ test('a missing Windows helper prevents the catalog worker from launching Codex'
   import {writeFileSync} from 'node:fs';
   writeFileSync(${JSON.stringify(pidFile)},JSON.stringify({pid:process.pid}));
   if(process.argv.includes('--version')){console.log('codex-cli 0.167.0');process.exit(0);}
-  process.stdin.resume();setInterval(()=>{},1000);
  `);
  const worker=join(root,'src','backend-inspection-worker.ts');
  const request={cli:'codex',command:{executable:process.execPath,args:[script]},timeoutMs:5000};
- let owned:{pid:number;identity?:string}|undefined;
- try{
-  const result=spawnSync(process.execPath,[worker,randomUUID(),JSON.stringify(request)],{cwd:root,encoding:'utf8',windowsHide:true,timeout:5000});
-  await setTimeout(250);
-  if(existsSync(pidFile)){const {pid}=JSON.parse(readFileSync(pidFile,'utf8'));owned={pid,identity:processIdentity(pid)};}
-  assert.ifError(result.error);
-  assert.equal(result.status,1,result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout),{error:{code:'unavailable'}});
-  assert.equal(existsSync(pidFile),false,'Native CLI must not launch before verified probe containment');
- }finally{if(owned?.identity&&processIdentity(owned.pid)===owned.identity)process.kill(owned.pid);}
+ await assert.rejects(promisify(execFile)(process.execPath,[worker,randomUUID(),JSON.stringify(request)],
+  {cwd:root,windowsHide:true,signal:t.signal}),{code:1,stdout:JSON.stringify({error:{code:'unavailable'}})});
+ assert.equal(existsSync(pidFile),false,'Native CLI must not launch before verified probe containment');
 });
 
 test('a catalog timeout stops the owned probe and leaves no native process behind',async()=>{

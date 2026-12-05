@@ -52,9 +52,9 @@ for (const inherited of [false, true]) test(
     const workflows = await factoryWorkflows();
     const server = await startTemporal();
     const connection = await NativeConnection.connect({ address: server.address });
-    const client = new Client({ connection: server.connection });
+    const client = new Client({ connection: server.connection, namespace: server.namespace });
     let workflow, parent;
-    const worker = await createFactoryWorker({ connection, taskQueue: queue, ...workflows, activities: {
+    const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: queue, ...workflows, activities: {
       acquireDispatchSlot: async () => ({ admitted: true }),
       releaseDispatchSlot: async () => {},
       async executeInvocation(spec) {

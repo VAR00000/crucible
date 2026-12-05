@@ -339,7 +339,7 @@ test(liveMixedRepair ? 'native Copilot repairs a failed check and native Codex v
     safeToClean = false;
     const server = await service(root);
     const adapter = new HerdrAdapter(core);
-    const client = new Client({ connection: server.connection });
+    const client = new Client({ connection: server.connection, namespace: server.namespace });
     const deadline = (callback, ms = 10_000) => server.connection.withDeadline(Date.now() + ms, callback);
     let connection, assignmentOwner, reviewed, context, rejected, workflow, nativeReview, nativeRepair, copilotReady;
     const released = new Set(), activeStages = new Map();
@@ -350,7 +350,7 @@ test(liveMixedRepair ? 'native Copilot repairs a failed check and native Codex v
       const listing = await exec(held.command, ['ls', '--all', '--json'], { windowsHide: true, timeout: 10_000 });
       assert.deepEqual(JSON.parse(listing.stdout).terminals, []);
       connection = await NativeConnection.connect({ address: server.address });
-      const worker = await createFactoryWorker({ connection, taskQueue: id, workflowsPath, activities: { ...activities,
+      const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: id, workflowsPath, activities: { ...activities,
         async deliverCandidate(owner, reviewSpec, outcome, policySpec, actualVerifier, sourceMvp) {
           assert.ok(live, 'Publication cannot proceed without the live admission');
           assert.equal(actualVerifier.id, reviewed.id);

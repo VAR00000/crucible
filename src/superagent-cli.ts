@@ -6,6 +6,7 @@ import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from './super
 import {findCliExecutable} from './cli-runtime.ts';
 import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
 import {reportOutput} from './report-output.ts';
+import {grantProjectStart} from './superagent-start.ts';
 import {containsSuperagentToken,superagentDefaults,superagentPermissions,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from './store.ts';
@@ -18,6 +19,7 @@ export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{proj
 const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
   status:'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
   cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume',
+  submit:'start',intake:'start',
   'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
   'superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
   'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
@@ -38,7 +40,12 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(command==='notify escalate')queue.superagents.refuse(name,command,
       'The dashboard escalates unhandled events automatically. Ask the owner to send a manual escalation while it is down.',event);
     if(!grant)queue.superagents.refuse(name,command,'Missing permission \'owner\'. Ask the owner to run this command.',event);
-    if(grant!=='identity')queue.superagents.require(name,grant!,command,event);
+    if(grant==='start'){
+      if(fields.has('yolo')||fields.has('no-yolo'))
+        queue.superagents.refuse(name,command,'Use the approved worker permissions. Permission flags require the owner.');
+      if(command==='intake'&&(operands.length>1||fields.has('retry-from')||fields.has('retry-report')))
+        queue.superagents.refuse(name,command,'The start grant opens a fresh intake. Ask the owner to continue or retry an existing request.');
+    }else if(grant!=='identity')queue.superagents.require(name,grant!,command,event);
     const watcher=queue.list().find(item=>item.name===name)!;
     if(command.startsWith('watch ')&&fields.get('name')!==undefined&&fields.get('name')!==name)
       queue.superagents.refuse(name,command,'Missing permission \'owner\'. Use the registration matching your superagent name.',event);
@@ -196,8 +203,12 @@ export async function superagentCommand(command:string,state:string,root:string,
         break;
       }
       case 'permissions': {
-        const list=superagents.permissions(name,permissionList(fields.get('grant')),permissionList(fields.get('revoke')));
-        print(list,`${name} permissions: ${list.join(', ')||'none'}\nOnly the owner can start new work.`);
+        const grant=permissionList(fields.get('grant')),revoke=permissionList(fields.get('revoke')),project=fields.get('project');
+        const snapshot=project&&grant.includes('start')&&!revoke.includes('start')?await grantProjectStart(state,project):undefined;
+        const list=superagents.permissions(name,grant,revoke,project?{project,snapshot}:undefined);
+        const starts=superagents.get(name).startGrants?.map(item=>
+          `start for ${item.project}\n  Checks SHA-256 ${item.checksHash}\n  Worker permissions SHA-256 ${item.permissionsHash}`);
+        print(list,[`${name} permissions: ${list.join(', ')||'none'}`,...starts??[]].join('\n'));
         break;
       }
       case 'limits': {

@@ -19,12 +19,14 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
       const declared=await bootstrapChecks(git,author.cwd,candidate,project);
       if(typeof declared==='string')return {repairRequired:true,finding:declared};
       effective=declared;
-    }else effective=retainedPolicyHash===verificationPolicyHash(project)?project:
+    }else effective=retainedPolicyHash===true||retainedPolicyHash===verificationPolicyHash(project)?project:
       await affectedChecksForCandidate(project,author.cwd,base,candidate,git);
     const timeouts=invocationTimeouts(effective),policyHash=verificationPolicyHash(effective);
     const impact=await changeImpact(git,author.cwd,base,candidate);
     const scheduled=verificationSlot?{verificationSlot:true}:{};
     const required=requiredProjectChecks(effective,admitChecks==='contribution');
+    const ciChecks=admitChecks==='contribution'?[]:project.ciChecks??[];
+    if(ciChecks.length&&!required.length)throw Error('A CI check requires at least one local check');
     scheduled.reuseOnIntegration=required.map(check=>check.tier!=='full'&&!check.runOnIntegration);
     const checkAdmission=admitChecks?{candidate,base,...(admitChecks==='target'?{target:{repo:project.repo,target:project.target}}:{})}:undefined;
     const checkOwner=effective===project?author:{...author,id:author.id+'-affected',directory:join(author.directory,'affected-checks')};
@@ -42,7 +44,7 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
       const over=lessonsOverCap(lessons);
       if(over)return {checks,impact,policyHash,repairRequired:true,finding:over};
     }
-    return {checks,impact,policyHash,...scheduled};
+    return {checks,impact,policyHash,...scheduled,...(ciChecks.length?{ciChecks}:{})};
   }catch(error){return {finding:`Project policy is unresolved: ${error.message}`};}
 }
 
@@ -66,6 +68,7 @@ async function bootstrapChecks(git,workspace,candidate,project){
   try{
     const declared=loadProject(join(project.repo,file),text);
     if(!declared.checks.length)throw Error('`checks` is still empty');
+    if(declared.ciChecks?.length)throw Error('Complete bootstrap with local checks before enabling remote CI in the project configuration');
     const {bootstrap:_bootstrap,...rest}=project;
     return {...rest,checks:declared.checks};
   }catch(error){

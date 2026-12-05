@@ -7,7 +7,7 @@ const tokenShape=/sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|xox[bapr
 const secretFields=new Set(['token','ownerToken','tokenHash','token_hash','credential','bootstrap']);
 export const redactCredentials=(text:string)=>text.replace(tokenShape,hidden);
 
-function nativeOwnerTokens(state:string,copiedState:boolean){
+export function nativeOwnerTokens(state:string,copiedState=false){
   const file=join(state,'factory.sqlite');
   if(!existsSync(file))return [];
   const db=openReadOnlyDatabase(file,copiedState);

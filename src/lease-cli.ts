@@ -2,7 +2,7 @@ import {fork} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {MachineLeases,defaultLeaseWaitMs,leaseWaitMessage,type LeaseKind,type LeaseOwner,type MachineLease} from './machine-leases.ts';
-import {attachWorkerJob,inspectWorkerJob,readLeaseCallerIdentity} from './windows-job.ts';
+import {attachWorkerJob,inspectWorkerJob,readLeaseCaller} from './windows-job.ts';
 
 export type LeaseCommand = 'acquire'|'release'|'run'|'list';
 
@@ -13,9 +13,9 @@ const report=(value:string)=>{
 };
 
 function leaseCaller(options:Map<string,string>):LeaseOwner {
-  const pid=Number(options.get('owner-pid')??process.ppid),identity=readLeaseCallerIdentity(pid);
-  if(!identity)throw Error('The lease owner PID must be the caller or a live descendant of the caller.');
-  return {pid,identity};
+  const caller=readLeaseCaller(options.has('owner-pid')?Number(options.get('owner-pid')):undefined);
+  if(!caller)throw Error('The lease owner PID must be the caller or a live descendant of the caller.');
+  return caller;
 }
 
 export async function leaseCommand(command:LeaseCommand,options:Map<string,string>,operand?:string,args?:string[]):Promise<number> {
@@ -25,17 +25,19 @@ export async function leaseCommand(command:LeaseCommand,options:Map<string,strin
     const snapshot=table.list();
     if(json)print(JSON.stringify(snapshot));
     else {
-      for(const row of snapshot.held)print(`Held    ${describe(row)} since ${row.acquiredAt}  ${row.id}`);
-      for(const row of snapshot.waiting)print(`Waiting ${describe(row)} since ${row.requestedAt} · ${row.waitReason}  ${row.id}`);
+      for(const row of snapshot.held)print(`${row.staleSince?'Stale':'Held '}   ${describe(row)} since ${row.staleSince??row.acquiredAt}  ${row.id}`);
+      for(const row of snapshot.waiting)print(`Waiting ${describe(row)} since ${row.requestedAt} · ${row.priority} · ${row.waitReason}  ${row.id}`);
       for(const row of snapshot.expired)print(`Expired ${describe(row)} at ${row.expiredAt} · ${row.expiryReason}  ${row.id}`);
       if(!snapshot.held.length&&!snapshot.waiting.length&&!snapshot.expired.length)print('No machine leases held or waiting.');
     }
     return 0;
   }
   if(command==='release'){
-    const released=table.release(operand!,leaseCaller(options),true);
+    const stale=options.has('stale');
+    const released=stale?table.overrideStale(operand!):table.release(operand!,leaseCaller(options),true);
     if(json)print(JSON.stringify({id:operand,released}));
-    else print(released?'Released '+operand:'Release requires the process binding from lease acquire.');
+    else print(released?'Released '+operand:stale?'No stale process-bound lease with that ID.':
+      'Release requires the process binding from lease acquire.');
     return released?0:1;
   }
   const controller=new AbortController();
@@ -50,7 +52,7 @@ export async function leaseCommand(command:LeaseCommand,options:Map<string,strin
   try {
     const caller=command==='acquire'?leaseCaller(options):undefined;
     const kind=options.get('kind') as LeaseKind;
-    const lease=await table.acquire({kind,exclusive:options.has('exclusive'),processBound:command==='run',
+    const lease=await table.acquire({kind,priority:options.has('urgent')?'urgent':'normal',exclusive:options.has('exclusive'),processBound:command==='run',
       pid:caller?.pid,ownerIdentity:caller?.identity,
       waitMs:options.has('max-wait')?Number(options.get('max-wait'))*1000:command==='run'?Infinity:defaultLeaseWaitMs,
       onWait:wait=>report(leaseWaitMessage(kind,wait)),
@@ -76,7 +78,7 @@ export async function leaseCommand(command:LeaseCommand,options:Map<string,strin
         job=lease.id;
         await table.transferRun(lease.id,lease,receiver,controller.signal);
         owner=receiver;
-        await new Promise<void>((resolve,reject)=>child.send(args!,error=>error?reject(error):resolve()));
+        await new Promise<void>((resolve,reject)=>child.send({args,lease},error=>error?reject(error):resolve()));
         const code=await closed;
         return interrupted||code;
       }catch(error){

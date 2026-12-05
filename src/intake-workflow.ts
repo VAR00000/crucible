@@ -10,6 +10,8 @@ import {retainedTicketReports} from './ticket-verdict.ts';
 export const intakeRoutes=['grill-with-docs','grilling','to-spec','to-tickets','architecture','research','prototype','diagnosing-bugs',
   'codebase-design','improve-codebase-architecture','writing-for-agents'];
 const optOut=/\b(?:skip|just do it|no route)\b/i;
+// Match explicit instructions at clause boundaries. Keep the forms in docs/REFERENCE.md in sync.
+const skipConfirmation=/(?:^|[.!?,;\n])\s*(?:then\s+)?(?:please\s+)?(?:(?:start(?: the work)?|proceed|go ahead) without (?:(?:any )?(?:further |more |additional )?questions|(?:asking for )?confirmation)|no need to (?:confirm|ask for confirmation)|no confirmation (?:is )?(?:needed|required|necessary))(?=\s*(?:[.!;\n]|$))/i;
 
 export interface RouteSuggestion {workflow:IntakeWorkflow;due:boolean;line:string}
 
@@ -18,12 +20,13 @@ export interface RouteSuggestion {workflow:IntakeWorkflow;due:boolean;line:strin
  * opts out nor names a route. `pending` is a captured human message not yet recorded in the intake.
  */
 export function routeSuggestion(intake:Pick<Intake,'messages'|'job'|'jobs'|'temporalAdmission'>,project:Pick<Project,'intake'>,pending?:string):RouteSuggestion{
-  const workflow=project.intake?.workflow??'suggest';
   const human=[...intake.messages.filter(message=>message.role==='user').map(message=>message.content),...(pending?[pending]:[])];
+  const undelegated=!intake.job&&!intake.jobs?.length&&!intake.temporalAdmission;
+  const workflow=undelegated&&skipConfirmation.test(human.at(-1)??'')?'skip':project.intake?.workflow??'suggest';
   const request=human[0]??'';
   const named=intakeRoutes.some(route=>new RegExp(`(?<![\\w-])${route}(?![\\w-])`,'i').test(request));
-  const due=workflow!=='skip'&&human.length===1&&!intake.job&&!intake.jobs?.length&&!intake.temporalAdmission&&!optOut.test(request)&&!named;
-  const line=!due?`intakeWorkflow: ${workflow}; no route suggestion on this turn${workflow==='skip'?'; the project skips routes, so settle the ticket without a suggestion or scope line':''}.`
+  const due=workflow!=='skip'&&human.length===1&&undelegated&&!optOut.test(request)&&!named;
+  const line=!due?`intakeWorkflow: ${workflow}; no route suggestion on this turn${workflow==='skip'?'; settle the ticket without a suggestion or scope line, asking only a question that blocks it':''}.`
     :workflow==='auto'?'intakeWorkflow: auto; if this is new work, run its most appropriate route now without asking which one.'
     :'intakeWorkflow: suggest; if this is new work beyond a question or a trivial stated fix, reply with the one-line route suggestion and wait with ready:false.';
   return {workflow,due,line};

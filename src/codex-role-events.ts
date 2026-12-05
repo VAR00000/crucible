@@ -4,6 +4,7 @@ import type {InstructionSnapshot} from './engineering-skills.ts';
 import type {CodexFamilyThread} from './codex-family.ts';
 import type {CodexResultReceipt} from './codex-receipts.ts';
 import {isAbsolute} from 'node:path';
+import type {TicketCheckTokenBudget} from './ticket-need-budget.ts';
 
 export class CodexRoleEvents {
  complete=false;
@@ -25,8 +26,10 @@ export class CodexRoleEvents {
  private nativeParents=new Map<string,string>();
  private resources?:ReturnType<typeof codexResourceReads>;
  private progressObserver?: (turn:string)=>void;
- constructor(thread:string,emit:(value:Record<string,unknown>)=>void,rulingReview=false){
+ private budget?:TicketCheckTokenBudget;
+ constructor(thread:string,emit:(value:Record<string,unknown>)=>void,rulingReview=false,budget?:TicketCheckTokenBudget){
   this.thread=thread;this.emit=emit;this.settled=new Promise(resolve=>{this.settle=resolve;});
+  this.budget=budget;
   if(rulingReview)this.reviewMessages=[];
  }
  observeResources(binding:{invocation:string;snapshot:InstructionSnapshot}):void{
@@ -49,6 +52,7 @@ export class CodexRoleEvents {
   if(this.published)return;
   if(!this.complete||this.error||!this.answer||!this.turn)throw Error('Codex role result is not ready for publication');
   const collected=receipts.filter(receipt=>receipt.state==='collected'),seen=new Set<string>();
+  this.budget?.finish();
   for(const receipt of receipts){
    if(receipt.state==='uncollected')throw Error('Codex child result still requires collection');
    if(receipt.state!=='collected')continue;
@@ -106,6 +110,7 @@ export class CodexRoleEvents {
    }
   }
   if(params?.threadId!==this.thread)return;
+  if(event.method==='thread/tokenUsage/updated')this.budget?.observe(this.thread,params.tokenUsage?.total?.totalTokens);
   if(!this.published&&!this.error&&this.turn&&(this.complete||this.collectionNeeded)&&event.method==='turn/started'
    &&typeof params.turn?.id==='string'&&params.turn.id!==this.turn&&!this.previousTurns.has(params.turn.id)){
    this.complete=false;this.error='Native owner activity changed before result publication';this.settle();return;

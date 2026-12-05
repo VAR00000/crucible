@@ -6,23 +6,19 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {test,type TestContext} from 'node:test';
+import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {loadProject} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
+import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
 import {readWatchAcl,requireHookFixtureRoot,sandboxGroup,watchAcl,watchState} from './watch-fixtures.ts';
 
 const start=Date.UTC(2026,0,15,12);
-const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
-function fixture(t:TestContext,root=tmpdir()){
-  const state=mkdtempSync(join(root,'crucible-superagent-'));
-  const queue=new WatchQueue(state);
-  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
-  return {state,queue,superagents:queue.superagents};
-}
 function hold(queue:WatchQueue,time=start,key='hold',goal='t1',project='sample') {
   queue.observe({time:new Date(time).toISOString(),complete:true,active:[goal],uncertain:[],candidates:[{
     key,stable:true,hold:'H2',outcome:'capture',holdType:'ticket',
@@ -34,45 +30,12 @@ function install(queue:WatchQueue,name:string,opts:{project?:string}={}) {
   return queue.installSuperagent({name,tool:'codex',tokenHash:hashSuperagentToken(name),credential:randomUUID(),...limits,...opts},start);
 }
 
-function cliDouble(state:string,modules:Record<string,string>,token:string,checkedQueue?:string){
-  const preload=join(state,'cli-double.mjs'),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
-  const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
-  const run=randomUUID();
-  // The report matrix reuses the already checked scratch ACL. Each command still authenticates and checks its grants.
-  const queueFixture=checkedQueue?`import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
-    WatchQueue.prototype.requirePrivateSuperagentQueue=async function(){
-      if(this.state!==${JSON.stringify(checkedQueue)})throw Error('The scratch watcher queue changed.');
-    };`:'';
-  writeFileSync(preload,`import {registerHooks} from 'node:module';
-    ${queueFixture}
-    const urls=${JSON.stringify(urls)};
-    registerHooks({resolve(specifier,context,next){
-      if(Object.hasOwn(urls,specifier)&&/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL))
-        return {url:urls[specifier],shortCircuit:true};
-      return next(specifier,context);
-    }});`);
-  return (args:string[],name?:string)=>spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,
-    '--state',state,...(name?['--as',name]:[])],{cwd:state,encoding:'utf8',windowsHide:true,timeout:15_000,
-    env:{...process.env,LOCALAPPDATA:state,USERPROFILE:state,CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:name?run:undefined,
-      HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'}});
-}
+const fixtureRepository=(state:string)=>fixtureGit(state).repo;
 
-function fixtureRepository(state:string){
-  const repo=join(state,'repo');
-  mkdirSync(repo);
-  const git=(...args:string[])=>{
-    const result=spawnSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd:repo,encoding:'utf8',windowsHide:true});
-    assert.equal(result.status,0,result.stderr);
-  };
-  git('init','-b','main');
-  git('commit','--allow-empty','-m','Initial');
-  return repo;
-}
-
-test('only the owner can start work, even with old start and configure grants saved',t=>{
-  const {state,queue}=fixture(t),repo=fixtureRepository(state),message="Starting work is the owner's; ask the owner.";
+test('bare legacy start grants confer no authority and delegation still requires the owner',t=>{
+  const {state,queue}=fixture(t),repo=fixtureRepository(state);
   const config=join(repo,'crucible.json'),brief=join(state,'brief.json'),request=join(state,'request.txt');
-  const project={id:'sample',repo,target:'main',checks:[],permissions:{yolo:false}};
+  const project={id:'sample',repo,target:'main',checks:[{name:'check',executable:process.execPath,args:['-v'],kind:'test' as const}],permissions:{yolo:false}};
   writeFileSync(config,JSON.stringify(project));
   writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
   writeFileSync(request,'Use JSON.');
@@ -86,15 +49,128 @@ test('only the owner can start work, even with old start and configure grants sa
     legacy.prepare('UPDATE watch_superagents SET permissions=? WHERE name=?')
       .run(JSON.stringify([...queue.superagents.get('lookout').permissions,'start','configure']),'lookout');
   }finally{legacy.close();}
-  const run=cliDouble(state,{'./temporal-delegation.ts':`export async function delegateSelectedTemporalIntake(){ return {started:true}; }`},token);
-  for(const args of [['submit','sample',brief],['submit',config,brief,'--yolo'],['intake',config,request],['delegate','saved','0']]){
+  const run=cliDouble(state,{'./temporal-delegation.ts':`
+    export function processTemporalConsoleTurn(){ throw Error('Unauthorized planning dispatch'); }
+    export function delegateSelectedTemporalIntake(){ throw Error('Unauthorized goal dispatch'); }`},token,state);
+  for(const args of [['submit',config,brief],['intake',config,request],['delegate','saved','0']]){
     const refused=run(args,'lookout');
     assert.equal(refused.status,1,refused.stdout);
-    assert.equal(refused.stderr.trim(),message);
+    assert.match(refused.stderr,args[0]==='delegate'?/Missing permission 'owner'/ : /Missing permission 'start'.*sample/s);
   }
   const reader=new FactoryStore(file,{readOnly:true});
   try {assert.deepEqual(reader.intakes(),[]);}
   finally {reader.close();}
+});
+
+test('a project start grant fences branch switches before admission and pins the policy passed to Temporal',t=>{
+  const {state,queue}=fixture(t),{repo,git}=fixtureGit(state);
+  const config=join(repo,'crucible.json'),brief=join(state,'brief.json'),request=join(state,'request.txt');
+  const global=join(state,'crucible','config.json');
+  mkdirSync(join(state,'crucible'));
+  writeFileSync(global,JSON.stringify({version:1,permissions:{approvalWaitMinutes:12}}));
+  const binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const original={id:'sample',repo:'.',target:'main',checks:[{name:'check',executable:process.execPath,args:['-v']}],
+    permissions:{yolo:false,network:['example.invalid']},backend:{default:binding}};
+  const changed={...original,checks:[{...original.checks[0],args:['--help']}],permissions:{yolo:true,network:[]}};
+  writeFileSync(config,JSON.stringify(original));
+  git('add','crucible.json');git('commit','-m','Approved configuration');git('switch','-c','drift');
+  writeFileSync(config,JSON.stringify(changed));
+  git('commit','-am','Change checks and permissions');git('switch','main');
+  writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
+  writeFileSync(request,'Use JSON.');
+  const file=join(state,'factory.sqlite'),store=new FactoryStore(file);
+  const project=loadProject(config);
+  const codexPermissions={cwd:repo,fingerprint:codexPermissionFingerprint({sandbox_mode:'workspace-write'})};
+  const active=store.requestSelection(project,{configuration:{version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},
+    commands:{codex:{executable:process.execPath,args:['--yolo'],network:['old.invalid'],approvalWaitMinutes:1,codexPermissions}}});
+  store.completeSelection(active.revision,project.id);
+  store.close();
+  const token='sa_'+randomBytes(32).toString('base64url'),name='lookout';
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  const mark=join(state,'dispatch.json'),switchAfterCapture=join(state,'switch-after-capture');
+  const run=cliDouble(state,{
+    './backend-model-inspection.ts':`export async function inspectBackendModels(){ throw Error('Unexpected provider probe'); }`,
+    './temporal-delegation.ts':`
+      import assert from 'node:assert/strict';
+      import {execFileSync} from 'node:child_process';
+      import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+      import {delegateTemporalIntake} from ${JSON.stringify(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href)};
+      const output=${JSON.stringify(mark)}, worker={address:'127.0.0.1:1',namespace:'fixture',taskQueue:'fixture'};
+      export async function refreshStaleTemporalWorker(){ throw Error('Unexpected Worker startup'); }
+      export async function processTemporalConsoleTurn(store,_state,id){
+        const intake=store.intake(id);
+        writeFileSync(output,JSON.stringify({project:intake.temporalProject,backend:intake.temporalBackend}));
+        return store.updateIntake(id,intake.revision,{pending:false});
+      }
+      export function delegateSelectedTemporalIntake(store,state,id,revision,yolo){
+        const client={options:{namespace:worker.namespace},connection:{options:{address:worker.address}},
+          start:async (type,{args,memo,taskQueue,workflowId})=>{
+            assert.equal(type,'goalWorkflow');
+            writeFileSync(output,readFileSync(args[0].path));
+            return {describe:async()=>({type,memo,taskQueue,workflowId,runId:'fixture-run'})};
+          },getHandle:()=>({})};
+        return delegateTemporalIntake(store,state,id,revision,async()=>{
+          if(existsSync(${JSON.stringify(switchAfterCapture)}))
+            execFileSync('git',['switch','drift'],{cwd:${JSON.stringify(repo)},windowsHide:true});
+          return worker;
+        },client,yolo);
+      }`,
+  },token,state);
+  const grant=['superagent','permissions',name,'--grant','start','--project',project.id];
+  const submit=['submit',config,brief],intake=['intake',config,request,'--json'];
+  const accept=(args:string[],actor?:string)=>{
+    const result=run(args,actor);
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return result.stdout;
+  };
+  const refuse=(args:string[],reason:RegExp,actor=name)=>{
+    const result=run(args,actor);
+    assert.equal(result.status,1,result.stdout);
+    assert.match(result.stderr,reason);
+  };
+  assert.ok(!queue.superagents.get(name).permissions.includes('start'));
+  refuse(grant,/Missing permission 'owner'/);
+  accept(['superagent','permissions',name,'--revoke',queue.superagents.get(name).permissions.join(',')]);
+  assert.match(accept(grant),/start.*sample/s);
+  assert.deepEqual(JSON.parse(accept(['superagent','permissions',name,'--json'])),['start']);
+  const other=join(repo,'other.json');
+  writeFileSync(other,JSON.stringify({...original,id:'other'}));
+  refuse(['submit',other,brief],/registered project file/i);
+  refuse(['intake',config,request,'existing'],/fresh intake/i);
+
+  git('switch','drift');
+  for(const args of [submit,intake])
+    refuse(args,/checks and worker permissions changed.*owner.*--grant start --project.*sample/is);
+  assert.equal(existsSync(mark),false,'no dispatch before re-approval');
+  const reader=new FactoryStore(file,{readOnly:true});
+  try{assert.deepEqual(reader.intakes(),[]);}finally{reader.close();}
+  assert.equal(queue.superagents.log(name).filter(row=>row.result==='refused'&&/checks and worker permissions changed/i.test(row.reason??'')).length,2);
+
+  accept(grant);
+  accept(intake,name);
+  const admitted=()=>JSON.parse(readFileSync(mark,'utf8'));
+  assert.deepEqual(admitted().project.checks[0].args,changed.checks[0]!.args);
+  assert.deepEqual(admitted().backend.commands.codex,{executable:process.execPath,args:['--yolo'],approvalWaitMinutes:12,codexPermissions});
+  git('switch','main');
+  accept(grant);
+  writeFileSync(config,JSON.stringify({...original,checks:changed.checks}));
+  refuse(intake,/checks changed/i);
+  writeFileSync(config,JSON.stringify(original));
+  refuse([...submit,'--yolo'],/permission flags/i);
+  writeFileSync(switchAfterCapture,'');
+  accept(submit,name);
+  assert.deepEqual(JSON.parse(readFileSync(config,'utf8')).permissions,changed.permissions);
+  assert.deepEqual(admitted().project.checks[0].args,original.checks[0]!.args);
+  assert.deepEqual(admitted().backend.commands.codex,{executable:process.execPath,args:[],network:['example.invalid'],approvalWaitMinutes:12,codexPermissions});
+  git('switch','main');
+  writeFileSync(global,JSON.stringify({version:1,permissions:{approvalWaitMinutes:20}}));
+  refuse(submit,/worker permissions changed/i);
+  accept(['superagent','permissions',name,'--revoke','start','--project',project.id]);
+  refuse(intake,/Missing permission 'start'/);
+  const log=queue.superagents.log();
+  assert.ok(log.some(row=>row.superagent==='owner'&&row.action==='grant start'&&/sample/.test(row.reason??'')&&/[0-9a-f]{64}/.test(row.decision??'')));
+  assert.ok(log.some(row=>row.action==='revoke start'&&/sample/.test(row.reason??'')));
+  assert.deepEqual(log.filter(row=>row.superagent===name&&row.result==='admitted').map(row=>row.action),['submit','intake']);
 });
 
 test('superagent credentials cannot dispatch owner lease commands',t=>{
@@ -137,23 +213,26 @@ test('superagent queue refusal names a foreign-owned ancestor and explains how t
   }finally{queue.close();}
 });
 
-test('retired start and configure grants are absent from permission listings and cannot be granted',t=>{
+test('permission listings ignore old start and configure entries and granting start requires a project',t=>{
   const {state,queue}=fixture(t);
   install(queue,'lookout');
   const legacy=new DatabaseSync(join(state,'watcher','queue.sqlite'));
-  try{legacy.prepare('UPDATE watch_superagents SET permissions=?').run('["watch","start","configure"]');}
+  try{
+    legacy.exec('ALTER TABLE watch_superagents DROP COLUMN start_grants');
+    legacy.prepare('UPDATE watch_superagents SET permissions=?').run('["watch","start","configure"]');
+  }
   finally{legacy.close();}
   const run=cliDouble(state,{},'');
   assert.deepEqual(JSON.parse(run(['superagent','permissions','lookout','--json']).stdout),['watch']);
-  assert.match(run(['superagent','permissions','lookout']).stdout,/Only the owner can start new work\./);
   const snapshot=queue.superagents.snapshot();
   assert.deepEqual(snapshot.registrations[0]?.superagent?.permissions,['watch']);
-  for(const permission of ['start','configure']){
-    const refused=run(['superagent','permissions','lookout','--grant',permission]);
-    assert.equal(refused.status,1,refused.stdout);
-    assert.match(refused.stderr,/Choose permissions from/);
-    assert.ok(!snapshot.permissions?.some(name=>name===permission));
-  }
+  const start=run(['superagent','permissions','lookout','--grant','start']);
+  assert.equal(start.status,1,start.stdout);
+  assert.match(start.stderr,/--project/);
+  const configure=run(['superagent','permissions','lookout','--grant','configure']);
+  assert.equal(configure.status,1,configure.stdout);
+  assert.match(configure.stderr,/Choose permissions from/);
+  assert.ok(!snapshot.permissions?.some(name=>String(name)==='configure'));
 });
 
 test('every superagent JSON report redacts planted credentials while keeping event and goal IDs',async t=>{
@@ -254,7 +333,7 @@ test('superagent skill discovery includes the cru alias',()=>{
 
 test('the conversation documentation explains pasted secrets',()=>{
   const reference=readFileSync(new URL('../docs/REFERENCE.md',import.meta.url),'utf8');
-  assert.ok(reference.includes('Pasted secrets are not detected.'));
+  assert.match(reference,/Other pasted secrets may appear in conversation reports/);
 });
 
 test('superagent CLI protects and revokes identity, denies missing grants, and never prints credentials',async t=>{

@@ -3,16 +3,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ApplicationFailure} from '@temporalio/common';
 import {WorkflowUpdateStage} from '@temporalio/client';
-import {acceptance,answerOnce,invariant,mechanism,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
+import {acceptance,answerOnce,fixtureTriageCommands as fixtureCommands,invariant,mechanism,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 import {recordTicketDecision} from '../../src/temporal/triage-activities.mjs';
-import {executeFixtureCommand} from './service.mjs';
-
-const fixtureCommands={executeCheck:executeFixtureCommand,prepareResume:invocation=>{
-  // The controlled Node role exited without leaving a Core terminal to reconcile.
-  assert.equal(invocation.executable,process.execPath);
-  assert.equal(invocation.args[0],'-e');
-  return {};
-}};
 
 test('orchestrator triage: a conservative ruling the reviewer clears is applied without the owner',{timeout:300_000},async t=>{
   const {result,triages,reviews,seen,developer}=await triageScenario(t,fixtureCommands);
@@ -43,7 +35,7 @@ test('orchestrator triage: a weakening ruling becomes one owner question, answer
     decision:{...ruling,nowAccepted:['Release requests missing a previously required date']},
     passWhen:'Settled by the owner, ruling 1',drive:answerOnce(suggestions=>suggestions.find(item=>item.recommended))});
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
-  assert.equal(reviews.length,0,'a ruling the validator refuses is never offered for automatic review');
+  assert.equal(reviews.length,1,'an independent review comes before the owner can apply the change');
   const asked=seen.find(reports=>reports.needs?.ask).needs;
   assert.equal(asked.kind,'replan');
   assert.match(asked.ask.why,/newly accepts/);
@@ -126,7 +118,7 @@ test('a waiting owner retry uses the same split decision after the filing was un
   const requests=[],url='https://github.com/acme/widgets/issues/41';
   let answered=false;
   const {result}=await triageScenario(t,{...fixtureCommands,autoApply:false,
-    decision:{decision:'split',title:'Keep capture separate',acceptance:[acceptance[0]],
+    decision:{decision:'split',title:'Keep capture separate',acceptance,
       remainder:{outcome:'Document availability',acceptance:[acceptance[1]]},separable:'The documentation can be delivered separately.'},
     passWhen:'Settled by the owner: split',
     bindRemainder:async(_location,request)=>{

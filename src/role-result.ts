@@ -77,7 +77,7 @@ export function roleReminder(answer: string, input: string | undefined, asked: S
   return reminder;
 }
 
-export function roleResult(directory: string, decisionField?:'decision'): Record<string, unknown> {
+export function roleResult(directory: string, decisionField?:'decision'|'ticketCheck'): Record<string, unknown> {
   const lines = readFileSync(join(directory, 'stdout.log'), 'utf8').trim().split(/\r?\n/);
   let response: Record<string, unknown> | undefined;
   let reply:string|undefined;

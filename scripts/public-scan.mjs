@@ -58,19 +58,27 @@ function readOptional(path) {
   }
 }
 
-export function createPublicScan(root, info = console.log, exclusions = [], readEntry = path => {
+export function loadPublicDenylist({required = false} = {}) {
+  const path = resolve(process.env.CRUCIBLE_PUBLIC_DENYLIST ?? join(homedir(), '.crucible', 'public-denylist.txt'));
+  const content = readOptional(path);
+  const entries = (content ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (!entries.length) {
+    const problem = content === undefined ? 'was not found' : 'is empty';
+    if (required) throw Error('Private deny-list '+problem+' at '+path+'.');
+    console.log('Private deny-list '+problem+'. Running generic rules only.');
+  }
+  return entries;
+}
+
+export function createPublicScan(root, exclusions = [], readEntry = path => {
   const file = join(root,path), stat = lstatSync(file,{throwIfNoEntry:false});
   if (!stat) return;
   if (stat.isSymbolicLink()) return {link:true,bytes:readlinkSync(file,{encoding:'buffer'})};
   if (!stat.isFile()) throw Error(path+':1: unsupported file type');
   return {bytes:readFileSync(file)};
-}) {
-  const denylistPath = process.env.CRUCIBLE_PUBLIC_DENYLIST ?? join(homedir(), '.crucible', 'public-denylist.txt');
-  const denylist = readOptional(resolve(denylistPath));
-  if (denylist === undefined) info('Private deny-list was not found. Running generic rules only.');
-  const entries = (denylist ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const active = entries.length ? [...rules, {
-    id: 'private-denylist', pattern: new RegExp(entries.map(escapeRegex).join('|'), 'gi'),
+}, denylist = loadPublicDenylist()) {
+  const active = denylist.length ? [...rules, {
+    id: 'private-denylist', pattern: new RegExp(denylist.map(escapeRegex).join('|'), 'gi'),
   }] : rules;
   const exceptions = new Map();
   const allowlist = readEntry('public-scan-allowlist.json');
@@ -205,7 +213,7 @@ function main() {
   const exclusions = parsePublishExclusions(readOptional(manifest));
   const paths = [...new Set(git('-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
     .split('\0').filter(Boolean))].filter(path => isPublishedPath(path, exclusions));
-  const hits = createPublicScan(root, console.log, exclusions).scanFiles(paths);
+  const hits = createPublicScan(root, exclusions).scanFiles(paths);
   reportHits(hits);
   if (hits.length) process.exitCode = 1;
   else console.log('Public scan passed (' + paths.length + ' paths).');

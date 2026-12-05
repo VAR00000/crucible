@@ -91,7 +91,7 @@ $Reply.messages | Select-Object -Last 1
 $Reply.next
 ```
 
-Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means a plan can be delegated, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. For a normal delivery request, write the approved change and its acceptance criteria in the request file. After the human approves any plan, pass the arguments shown in `next` to `& $CrucibleCommand`. Open `& $CrucibleCommand dashboard` and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human and submit their answer in **Needs you** and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
+Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means the plan is settled, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. When the human wants to start the draft, pass the arguments shown in `next` to `& $CrucibleCommand`. A normal implementation request starts once the brief is settled. Open `& $CrucibleCommand dashboard` and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human, submit their answer in **Needs you**, and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
 
 ## Update
 
