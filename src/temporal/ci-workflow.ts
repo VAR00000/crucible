@@ -1,4 +1,4 @@
-import {CancellationScope,isCancellation,patched,proxyActivities,sleep} from '@temporalio/workflow';
+import {CancellationScope,isCancellation,proxyActivities,sleep} from '@temporalio/workflow';
 import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../ci-check.ts';
 
 export interface CiTicket {state:string; intake:string; key:string}
@@ -25,7 +25,6 @@ export async function retainRemoteCheck(receipt:CiReceipt,verifierDirectory:stri
 export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,ticket:CiTicket|undefined,ownerTimeoutMs:number,
   onWait:(reason:string,run?:CiRun)=>void,boundary?:()=>Promise<void>):Promise<CiReceipt> {
   const {check,candidate,base,policyHash,directory,identity}=request;
-  const queueWait=patched('remote-ci-queued-wait');
   const startedAt=new Date().toISOString(),deadline=Date.now()+Math.min(check.timeoutMs??DEFAULT_CI_TIMEOUT_MS,ownerTimeoutMs);
   const branch=ciBranch(check,identity);
   let destination:CiDestination|undefined, pushAttempted=false, pushed=false, run:CiRun|undefined;
@@ -61,7 +60,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
         if (observation.status==='passed'||observation.status==='failed') break;
       }
       display(observation.status==='unavailable'?observation.reason:
-        queueWait&&observation.status==='pending'&&observation.queued?'The configured pipeline is waiting for a runner.':
+        observation.status==='pending'&&observation.queued?'The configured pipeline is waiting for a runner.':
         run?'The configured pipeline is running.':'Waiting for the matching push run.');
       const remaining=deadline-Date.now();
       if (remaining>0) await sleep(Math.min(delay,remaining));
@@ -85,7 +84,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
       }
     }
   }
-  const queued=queueWait&&observation.status==='pending'&&observation.queued;
+  const queued=observation.status==='pending'&&observation.queued;
   const deadlineResult=queued
     ?{status:'unavailable' as const,conclusion:'queued',reason:'The configured pipeline was still waiting for a runner at the CI wait deadline.'}
     :observation.status==='pending'&&run

@@ -141,6 +141,8 @@ test('graph guidance tells workers to locate code with the Factory-built graph f
  const status={status:'ready' as const,version:'0.12.1',executable:'codebase-memory-mcp.exe',workspace:root};
  const indexed=codebaseMemoryGuidance(status,project,true);
  assert.match(indexed,/search_graph.*get_code_snippet.*trace_path.*callers and callees.*before.*rg.*cat.*line range/);
+ assert.match(indexed,/graph tools are absent, fail or return nothing useful, read current source directly[^.]*and continue. Missing graph tools are never a reason to stop, wait or stay unready./);
+ assert.doesNotMatch(indexed,/required|must/i,'the graph is a first step, not a precondition');
  assert.ok(indexed.includes(project));
  assert.doesNotMatch(indexed,/index_repository\(/,'workers never start indexing themselves');
  assert.match(codebaseMemoryGuidance(status,project,false),/may be missing or stale/);

@@ -296,7 +296,7 @@ export function codebaseMemoryGuidance(status:CodebaseMemoryStatus,project?:stri
  if(status.status!=='ready')return `Codebase Memory capability is ${status.status}: ${status.reason??'unavailable'}. Continue with current-source investigation; do not claim graph use.`;
  const projectId=project??codebaseMemoryProjectId(status.workspace!);
  const state=indexed?'Factory-indexed graph project':'Graph may be missing or stale for project';
- return `Codebase Memory. ${state} ${projectId}. Find the symbol with search_graph, open its exact definition with get_code_snippet, and use trace_path in both directions for callers and callees before using Grep, Glob, rg or cat. Read only the returned line range. If the graph has no useful result, search current source. See the codebase-memory skill for arguments and coverage checks.`;
+ return `Codebase Memory. ${state} ${projectId}. When the graph tools are available, start there: find the symbol with search_graph, open its exact definition with get_code_snippet, and use trace_path in both directions for callers and callees before using Grep, Glob, rg or cat. Read only the returned line range. If the graph tools are absent, fail or return nothing useful, read current source directly with the ordinary search, read or shell tools and continue. Missing graph tools are never a reason to stop, wait or stay unready. See the codebase-memory skill for arguments and coverage checks.`;
 }
 
 type RunCommand=(executable:string,args:string[],options?:Record<string,unknown>)=>Promise<{stdout:string}>;

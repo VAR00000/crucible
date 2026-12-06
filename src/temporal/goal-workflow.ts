@@ -1,11 +1,11 @@
-import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,TimeoutFailure,
+import {ActivityFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,proxyActivities,setHandler,TimeoutFailure,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import {CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
 import type {GoalRoleInvocationIds} from '../native-model.ts';
 import type {GoalOutcomeReceipt} from '../assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
 import {expiredOwnerResponse,type RecheckRequest,type RecheckResult} from '../owner-hold.ts';
-import type {FinalReviewHold,FinalReviewResult,GoalAggregate} from '../final-review.ts';
+import type {FinalReviewHold,FinalReviewResult} from '../final-review.ts';
 import type {AggregateOutcomeEvidence,prepareGoalIntegration} from './goal-preparation.ts';
 import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
@@ -13,14 +13,13 @@ import {admissionActivityOptions} from './admission-activity-options.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
   overlappingTickets,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationUpdate,
   type TicketIntegrationGroup,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
-import {acknowledgeGoalPause,aggregateReviewActivities,aggregateReviewBinding,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
-  invocationProof,prepareAggregateReview,retainedAggregateLaunchFailure,runFinalGoalReview,setAssignmentPaused,
+import {acknowledgeGoalPause,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
+  invocationProof,runFinalGoalReview,setAssignmentPaused,
   type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-workflow.ts';
 
 const goalPreparation=proxyActivities<{
   readGoalPlan(manifest:GoalManifest,includeTrackerTickets?:true):Promise<GoalOutcome[]>;
   readGoalConcurrency(manifest:GoalManifest):Promise<number|undefined>;
-  acquireGoalSlot(manifest:GoalManifest,owner:string):Promise<boolean>;
   releaseGoalSlot(manifest:GoalManifest,owner:string):Promise<void>;
   goalSlotYielded():Promise<void>;
   prepareGoalOutcome(manifest:GoalManifest,outcome:GoalOutcome,identity:string,roleIds?:GoalRoleInvocationIds,check?:TicketNeedCheck):Promise<Parameters<typeof invocationProof>>;
@@ -28,14 +27,10 @@ const goalPreparation=proxyActivities<{
 const ownerExpiry=proxyActivities<{
   settleExpiredOwnerHold(state:string,intake:string,key:string,reason:string):Promise<void>;
 }>({startToCloseTimeout:'30 seconds',scheduleToCloseTimeout:'30 seconds'});
-const integrationPreparation=proxyActivities<{
-  prepareGoalIntegration:typeof prepareGoalIntegration;
-}>({startToCloseTimeout:'2 minutes',retry:{maximumAttempts:1},cancellationType:'WAIT_CANCELLATION_COMPLETED'});
-const boundedIntegrationPreparation=proxyActivities<Pick<typeof integrationPreparation,'prepareGoalIntegration'>>({
+const integrationPreparation=proxyActivities<{prepareGoalIntegration:typeof prepareGoalIntegration}>({
   startToCloseTimeout:'2 minutes',scheduleToCloseTimeout:'2 minutes',retry:{maximumAttempts:1},cancellationType:'TRY_CANCEL'});
-type PreparedSettlement=[owner:Parameters<typeof invocationProof>[0],review:NonNullable<Parameters<typeof invocationProof>[2]>];
 const integrationSettlement=proxyActivities<{
-  settleIntegrationPublication(...args:PreparedSettlement|[{manifest:GoalManifest;identity:string;group:TicketIntegrationGroup;members:TicketIntegrationMember[]}]):Promise<IntegratedDelivery|undefined>;
+  settleIntegrationPublication(request:{manifest:GoalManifest;identity:string;group:TicketIntegrationGroup;members:TicketIntegrationMember[]}):Promise<IntegratedDelivery|undefined>;
 }>({startToCloseTimeout:'5 seconds',scheduleToCloseTimeout:integrationSettlementMs,retry:{maximumInterval:'2 seconds'}});
 const waitForAdmission=()=>proxyActivities<{
   acquireGoalSlot(manifest:GoalManifest,owner:string,wait:true):Promise<boolean>;
@@ -52,14 +47,6 @@ function dependsOnWholeGoal(item:GoalOutcome,plan:GoalOutcome[]):boolean{
 }
 
 export async function goalWorkflow(manifest:GoalManifest) {
-  // Select before the first activity so a goal replayed from release C keeps its original commands, even after it catches up.
-  const finalReviewEvidence=patched('final-review-evidence');
-  const boundedFinalReview=finalReviewEvidence&&patched('bounded-final-review');
-  const requireFinalReview=boundedFinalReview&&patched('require-final-review-verdict');
-  const integrateTickets=patched('same-goal-ticket-integration');
-  const boundedIntegration=integrateTickets&&patched('bounded-ticket-integration');
-  const reconcileIntegration=boundedIntegration&&patched('reconcile-ticket-integration-by-commit');
-  const finalReviewMode=requireFinalReview?'required':boundedFinalReview||undefined;
   let pausedByUser=false,controlRevision=0,activeStages=0,unconfirmedVerifierStop=false;
   let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false;
   let admissionScope:CancellationScope|undefined;
@@ -88,10 +75,10 @@ export async function goalWorkflow(manifest:GoalManifest) {
       ...(aggregateHold?{aggregateHold}:{})};
   });
   const recheckUnavailable=(hold?:string)=>{
-    if(boundedFinalReview&&(!aggregateHold||hold!==aggregateHold.id))return 'That final review hold is no longer open.';
-    if(!aggregateHold||pausedByUser||recheckRequested)return 'There is no final review ready for Re-check.';
+    if(!aggregateHold||hold!==aggregateHold.id)return 'That final review hold is no longer open.';
+    if(pausedByUser||recheckRequested)return 'There is no final review ready for Re-check.';
   };
-  if(finalReviewEvidence)setHandler(defineUpdate<RecheckResult,[RecheckRequest?]>('recheck'),(request?:RecheckRequest):RecheckResult=>{
+  setHandler(defineUpdate<RecheckResult,[RecheckRequest?]>('recheck'),(request?:RecheckRequest):RecheckResult=>{
     const reason=recheckUnavailable(request?.hold);
     if(reason)return {status:'not-applicable',reason};
     recheckRequested=true;
@@ -108,7 +95,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
     pausedByUser=request.paused;
     if(pausedByUser){
       admissionScope?.cancel();
-      if(boundedIntegration&&integrationRun){
+      if(integrationRun){
         integrationRun.reason='The goal paused before joint publication.';
         integrationRun.scope.cancel();
       }
@@ -136,20 +123,15 @@ export async function goalWorkflow(manifest:GoalManifest) {
     receipts.set(receipt.key,receipt);
     return receipt;
   };
-  const checkTickets=patched('tracker-ticket-need-check');
-  // The earlier ticket check used the standard outcome child for its verification-only attempt.
-  const reliableTicketChecks=checkTickets&&patched('tracker-ticket-need-check-fallback');
-  const ticketCloseDecisions=reliableTicketChecks&&patched('tracker-ticket-close-decisions');
-  if(reliableTicketChecks)setHandler(defineUpdate<void,[{key:string;hold:string;answer:TicketSupersessionAnswer}]>('answerTicketSupersession'),request=>{
+  setHandler(defineUpdate<void,[{key:string;hold:string;answer:TicketSupersessionAnswer}]>('answerTicketSupersession'),request=>{
     ticketAnswers.set(request.key,request.answer);
   },{validator:request=>{
     const hold=ticketHolds.get(request?.key);
     if(!hold||hold.id!==request.hold||ticketAnswers.has(request.key)||pausedByUser)throw Error('This ticket is no longer waiting for that answer');
     if(request.answer!=='close'&&request.answer!=='dispatch')throw Error('Choose whether to close or dispatch the ticket');
   }});
-  const plan=checkTickets?await goalPreparation.readGoalPlan(manifest,true):await goalPreparation.readGoalPlan(manifest);
+  const plan=await goalPreparation.readGoalPlan(manifest,true);
   const concurrency=await goalPreparation.readGoalConcurrency(manifest);
-  const fifoAdmission=patched('fifo-goal-slot-admission');
   const readyForSlot=new Set<string>();
   const resumingOutcomes=new Set<string>();
   let activeOutcomes=0;
@@ -158,25 +140,20 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const hasCapacity=()=>concurrency===undefined||activeOutcomes-heldOutcomes.size<concurrency;
   setHandler(outcomeHold,async request=>{
     const {workflowId}=request;
-    if(fifoAdmission&&!children.has(workflowId))return;
+    if(!children.has(workflowId))return;
     if(request.held){
       const changed=!heldOutcomes.has(workflowId);
       heldOutcomes.add(workflowId);
-      if(changed&&patched('goal-hold-wakes-admission'))await goalPreparation.goalSlotYielded();
+      if(changed)await goalPreparation.goalSlotYielded();
       return;
     }
     if(heldOutcomes.has(workflowId)){
-      if(fifoAdmission){
-        resumingOutcomes.add(workflowId);
-        const canResume=()=>!pausedByUser&&hasCapacity()&&resumingOutcomes.values().next().value===workflowId;
-        try{
-          while(heldOutcomes.has(workflowId)&&!canResume())await condition(()=>!heldOutcomes.has(workflowId)||canResume());
-          if(!heldOutcomes.delete(workflowId))return;
-        }finally{resumingOutcomes.delete(workflowId);}
-      }else{
-        await condition(hasCapacity);
-        heldOutcomes.delete(workflowId);
-      }
+      resumingOutcomes.add(workflowId);
+      const canResume=()=>!pausedByUser&&hasCapacity()&&resumingOutcomes.values().next().value===workflowId;
+      try{
+        while(heldOutcomes.has(workflowId)&&!canResume())await condition(()=>!heldOutcomes.has(workflowId)||canResume());
+        if(!heldOutcomes.delete(workflowId))return;
+      }finally{resumingOutcomes.delete(workflowId);}
     }
     await getExternalWorkflowHandle(workflowId).signal(holdResumeGranted);
   });
@@ -194,9 +171,8 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const recordNeed=async(key:string,check:TicketNeedCheck,acceptance?:string[]):Promise<boolean>=>{
     const planning=planningChecks.get(key);
     const checks=planning?[planning,check]:[check];
-    if(!reliableTicketChecks){await ticketCheckActivities.recordGoalTicketChecks(manifest,key,checks);return true;}
     try{
-      if(await ticketCheckActivities.recordGoalTicketChecks(manifest,key,checks,true)){
+      if(await ticketCheckActivities.recordGoalTicketChecks(manifest,key,checks)){
         ticketChecks.set(key,checks);
         return true;
       }
@@ -206,12 +182,12 @@ export async function goalWorkflow(manifest:GoalManifest) {
     ticketChecks.set(key,planning?[planning,fallback]:[fallback]);
     return false;
   };
-  if(checkTickets)for(const item of plan){
+  for(const item of plan){
     if(!item.trackerTicket)continue;
     if(pausedByUser)await condition(()=>!pausedByUser);
     activeStages++;
     try{
-      const {check,acceptance}=await checkGoalTicket(manifest,item.key,'planning',[],reliableTicketChecks||undefined);
+      const {check,acceptance}=await checkGoalTicket(manifest,item.key,'planning',[]);
       if(!await recordNeed(item.key,check,acceptance))unsavedPlanning.add(item.key);
       planningChecks.set(item.key,ticketChecks.get(item.key)?.at(-1)??check);
     }finally{activeStages--;}
@@ -219,22 +195,15 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const eligible=new Set<string>();
   const offers=new Map<string,TicketIntegrationMember>();
   const published=new Map<string,{delivery:IntegratedDelivery;candidate:string;step?:TicketIntegrationStep}>();
-  let collecting=false,attemptedIntegration=false;
+  let collecting=false;
   const reply=async(member:Pick<TicketIntegrationMember,'key'|'workflowId'|'offerId'>,update:IntegrationUpdate)=>{
     const child=children.get(member.workflowId);
     if(!child)return;
-    const send=async()=>await (await child).signal(ticketIntegrationUpdate,boundedIntegration?{...update,offerId:member.offerId}:update);
     try{
-      if(boundedIntegration)await CancellationScope.withTimeout(integrationMessageMs,send);
-      else await send();
-    }
-    catch(error){
-      if(boundedIntegration){
-        if(CancellationScope.current().consideredCancelled)throw error;
-        if(!update.finished)withdraw(member.key,member.offerId,'A participating ticket could not confirm its integration.');
-      }else if(error instanceof ApplicationFailure&&error.message==='Unable to signal external workflow because it was not found'){
-        withdraw(member.key);
-      }else if(children.has(member.workflowId))throw error;
+      await CancellationScope.withTimeout(integrationMessageMs,async()=>await (await child).signal(ticketIntegrationUpdate,{...update,offerId:member.offerId}));
+    }catch(error){
+      if(CancellationScope.current().consideredCancelled)throw error;
+      if(!update.finished)withdraw(member.key,member.offerId,'A participating ticket could not confirm its integration.');
     }
   };
   const withdraw=(key:string,offerId?:string,reason?:string)=>{
@@ -252,34 +221,23 @@ export async function goalWorkflow(manifest:GoalManifest) {
   };
   const integrate=async(members:TicketIntegrationMember[])=>{
     const identity=uuid4(),workflowId=`${workflowInfo().workflowId}/integration/${identity}`;
-    const group:TicketIntegrationGroup|undefined=boundedIntegration?{workflowId,expiresAt:Date.now()+integrationRunMs}:undefined;
-    const scope=new CancellationScope(group?{cancellable:true,timeout:integrationRunMs}:undefined);
+    const group:TicketIntegrationGroup={workflowId,expiresAt:Date.now()+integrationRunMs};
+    const scope=new CancellationScope({cancellable:true,timeout:integrationRunMs});
     const run=integrationRun={members,scope,reason:undefined};
     activeStages++;
     let step:TicketIntegrationStep|undefined,delivery:IntegratedDelivery|undefined,reason:string|undefined;
-    let settlement:PreparedSettlement|undefined;
     try{
       await scope.run(async()=>{
-        const preparation=group?boundedIntegrationPreparation:integrationPreparation;
-        const prepared=await preparation.prepareGoalIntegration(manifest,members,identity,{developer:uuid4(),verifier:uuid4()});
+        const prepared=await integrationPreparation.prepareGoalIntegration(manifest,members,identity,{developer:uuid4(),verifier:uuid4()});
         if('finding' in prepared){reason=prepared.finding;return;}
         const [owner,team,review]=prepared.args;
-        if(group&&review){
-          if(reconcileIntegration)group.settlementDirectory=owner.directory;
-          settlement=[owner,{...review,integrationGroup:group}];
-        }
+        if(review)group.settlementDirectory=owner.directory;
         step={workflowId,keys:members.map(member=>member.key),files:prepared.files,conflicts:prepared.conflicts,state:'integrating',
-          directory:owner.directory,startedAt:new Date().toISOString(),...(group?{deadlineAt:new Date(group.expiresAt).toISOString()}:{})};
+          directory:owner.directory,startedAt:new Date().toISOString(),deadlineAt:new Date(group.expiresAt).toISOString()};
         await Promise.all(members.map(member=>reply(member,{finished:false,step})));
-        if(group&&scope.consideredCancelled)return await scope.cancelRequested;
-        if(pausedByUser&&!group){
-          activeStages--;
-          try{await condition(()=>!pausedByUser);}
-          finally{activeStages++;}
-        }
-        const child=startChild(invocationProof,{workflowId,args:[owner,team,settlement?.[1]??review,undefined,false,undefined,false,true],
-          ...(group?{workflowExecutionTimeout:Math.max(1,group.expiresAt-Date.now()),cancellationType:'WAIT_CANCELLATION_REQUESTED' as const}:
-            {cancellationType:'WAIT_CANCELLATION_COMPLETED' as const})});
+        if(scope.consideredCancelled)return await scope.cancelRequested;
+        const child=startChild(invocationProof,{workflowId,args:[owner,team,review&&{...review,integrationGroup:group},undefined,false,undefined,false,true],
+          workflowExecutionTimeout:Math.max(1,group.expiresAt-Date.now()),cancellationType:'WAIT_CANCELLATION_REQUESTED'});
         children.set(workflowId,child);
         const result=await (await child).result();
         const verdict=result.verification,landed=result.delivery;
@@ -293,27 +251,19 @@ export async function goalWorkflow(manifest:GoalManifest) {
     }catch(error){
       if(CancellationScope.current().consideredCancelled)throw error;
       if(!(error instanceof ActivityFailure||error instanceof ChildWorkflowFailure||isCancellation(error)))throw error;
-      reason=scope.consideredCancelled?run.reason??(group&&Date.now()>=group.expiresAt?'Joint integration timed out.':'A participating ticket stopped during integration.'):
+      reason=scope.consideredCancelled?run.reason??(Date.now()>=group.expiresAt?'Joint integration timed out.':'A participating ticket stopped during integration.'):
         error instanceof Error?(error.cause instanceof Error?error.cause.message:error.message):String(error);
     }finally{
       try{
-        if(reconcileIntegration&&group){
-          // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
-          while(!delivery){
-            try{
-              delivery=await integrationSettlement.settleIntegrationPublication({manifest,identity,group,members});
-              break;
-            }catch(error){
-              if(!(error instanceof ActivityFailure)||CancellationScope.current().consideredCancelled)throw error;
-              await sleep('2 seconds');
-            }
+        // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
+        while(!delivery){
+          try{
+            delivery=await integrationSettlement.settleIntegrationPublication({manifest,identity,group,members});
+            break;
+          }catch(error){
+            if(!(error instanceof ActivityFailure)||CancellationScope.current().consideredCancelled)throw error;
+            await sleep('2 seconds');
           }
-        }else if(settlement){
-          const landed=await CancellationScope.nonCancellable(()=>integrationSettlement.settleIntegrationPublication(...settlement!)).catch(error=>{
-            if(!(error instanceof ActivityFailure))throw error;
-            reason??='The joint publication could not be reconciled before its settlement deadline.';
-          });
-          if(landed)delivery=landed;
         }
       }finally{
         activeStages--;
@@ -328,84 +278,52 @@ export async function goalWorkflow(manifest:GoalManifest) {
     if(delivery)for(const member of members)published.set(member.key,{delivery,candidate:member.candidate,step:finished});
     return {finished:true,step:finished,...(delivery?{delivery}:{})};
   };
-  if(boundedIntegration){
-    setHandler(withdrawTicketIntegration,async request=>{
-      const {key,workflowId,offerId,reason,candidate}=request;
-      if(outcomeExecutions.get(key)!==workflowId||!offerId)return;
-      const member=withdraw(key,offerId,reason);
-      if(reconcileIntegration){
-        const landed=published.get(key);
-        if(landed&&landed.candidate===candidate)await reply(request,{finished:true,step:landed.step,delivery:landed.delivery});
-        else if(!integrationRun?.members.some(item=>item.key===key&&item.offerId===offerId))await reply(request,{finished:true});
-      }else if(member)await reply(member,{finished:true});
-    });
-    setHandler(offerTicketIntegration,async member=>{
-      const {key,workflowId,offerId}=member;
-      if(outcomeExecutions.get(key)!==workflowId||!children.has(workflowId)||!offerId)return;
-      const landed=published.get(key);
-      if(landed?.candidate===member.candidate){await reply(member,{finished:true,step:landed.step,delivery:landed.delivery});return;}
-      if(integrationRun?.members.some(item=>item.key===key&&item.offerId===offerId))return;
-      if(pausedByUser||!collecting&&![...eligible].some(other=>other!==key)){
-        eligible.delete(key);
-        await reply(member,{finished:true});
-        return;
-      }
-      eligible.add(key);
-      offers.set(key,member);
-      if(collecting)return;
-      collecting=true;
-      let updates:[TicketIntegrationMember,IntegrationUpdate][];
-      try{
-        await condition(()=>pausedByUser||!offers.size||[...eligible].every(key=>
-          offers.has(key)||heldOutcomes.has(outcomeExecutions.get(key)??'')),integrationCollectionMs);
-        const ready=plan.flatMap(({key})=>{const offer=offers.get(key);return offer?[offer]:[];});
-        const members=pausedByUser?[]:overlappingTickets(ready);
-        for(const offer of ready){eligible.delete(offer.key);offers.delete(offer.key);}
-        const result=members.length?await integrate(members):undefined;
-        const late=[...offers.values()];
-        for(const offer of late)eligible.delete(offer.key);
-        offers.clear();
-        updates=[...ready,...late].map(member=>[member,members.includes(member)?result!:{finished:true}]);
-      }finally{collecting=false;}
-      // Keep individual publishers off the common base until the group settles.
-      await Promise.all(updates.map(([member,update])=>reply(member,update)));
-    });
-  }else if(integrateTickets){
-    setHandler(withdrawTicketIntegration,({key,workflowId})=>{
-      if(outcomeExecutions.get(key)===workflowId)withdraw(key);
-    });
-    setHandler(offerTicketIntegration,async member=>{
-      if(!eligible.has(member.key)||outcomeExecutions.get(member.key)!==member.workflowId)return;
-      if(!collecting&&(attemptedIntegration||eligible.size<2)){eligible.delete(member.key);await reply(member,{finished:true});return;}
-      offers.set(member.key,member);
-      if(collecting)return;
-      collecting=true;
-      let updates:[TicketIntegrationMember,IntegrationUpdate][];
-      try{
-        // A ready candidate can wait briefly for active siblings. Queued and owner-held work cannot hold up delivery.
-        await condition(()=>[...eligible].every(key=>offers.has(key)||heldOutcomes.has(outcomeExecutions.get(key)??'')),'15 seconds');
-        if(pausedByUser)await condition(()=>!pausedByUser);
-        const ready=plan.flatMap(({key})=>{const offer=offers.get(key);return offer?[offer]:[];});
-        const members=overlappingTickets(ready);
-        for(const offer of ready){eligible.delete(offer.key);offers.delete(offer.key);}
-        attemptedIntegration=members.length>0;
-        const result=attemptedIntegration?await integrate(members):undefined;
-        // Let this round publish before an unrelated ready sibling advances the same target.
-        for(const key of offers.keys())eligible.delete(key);
-        const late=[...offers.values()];
-        offers.clear();
-        updates=[...ready,...late].map(offer=>[offer,members.includes(offer)?result!:{finished:true}]);
-      }finally{collecting=false;}
-      await Promise.all(updates.map(([offer,update])=>reply(offer,update)));
-    });
-  }
+  setHandler(withdrawTicketIntegration,async request=>{
+    const {key,workflowId,offerId,reason,candidate}=request;
+    if(outcomeExecutions.get(key)!==workflowId||!offerId)return;
+    withdraw(key,offerId,reason);
+    const landed=published.get(key);
+    if(landed&&landed.candidate===candidate)await reply(request,{finished:true,step:landed.step,delivery:landed.delivery});
+    else if(!integrationRun?.members.some(item=>item.key===key&&item.offerId===offerId))await reply(request,{finished:true});
+  });
+  setHandler(offerTicketIntegration,async member=>{
+    const {key,workflowId,offerId}=member;
+    if(outcomeExecutions.get(key)!==workflowId||!children.has(workflowId)||!offerId)return;
+    const landed=published.get(key);
+    if(landed?.candidate===member.candidate){await reply(member,{finished:true,step:landed.step,delivery:landed.delivery});return;}
+    if(integrationRun?.members.some(item=>item.key===key&&item.offerId===offerId))return;
+    if(pausedByUser||!collecting&&![...eligible].some(other=>other!==key)){
+      eligible.delete(key);
+      await reply(member,{finished:true});
+      return;
+    }
+    eligible.add(key);
+    offers.set(key,member);
+    if(collecting)return;
+    collecting=true;
+    let updates:[TicketIntegrationMember,IntegrationUpdate][];
+    try{
+      await condition(()=>pausedByUser||!offers.size||[...eligible].every(key=>
+        offers.has(key)||heldOutcomes.has(outcomeExecutions.get(key)??'')),integrationCollectionMs);
+      const ready=plan.flatMap(({key})=>{const offer=offers.get(key);return offer?[offer]:[];});
+      const members=pausedByUser?[]:overlappingTickets(ready);
+      for(const offer of ready){eligible.delete(offer.key);offers.delete(offer.key);}
+      const result=members.length?await integrate(members):undefined;
+      const late=[...offers.values()];
+      for(const offer of late)eligible.delete(offer.key);
+      offers.clear();
+      updates=[...ready,...late].map(member=>[member,members.includes(member)?result!:{finished:true}]);
+    }finally{collecting=false;}
+    // Keep individual publishers off the common base until the group settles.
+    await Promise.all(updates.map(([member,update])=>reply(member,update)));
+  });
   const scheduled=new Map<string,Promise<GoalOutcomeReceipt>>();
   const dispatch=(item:GoalOutcome):Promise<GoalOutcomeReceipt>=>{
     const existing=scheduled.get(item.key);
     if(existing)return existing;
     const work=(async():Promise<GoalOutcomeReceipt>=>{
       // Register the plan in order before following dependencies, including forward references.
-      if(fifoAdmission)await Promise.resolve();
+      await Promise.resolve();
       const prerequisites=item===finalChange&&concurrency===1?plan.filter(other=>other!==item).map(other=>other.key):item.dependencies;
       const wait=item===finalChange?{kind:'aggregate' as const,keys:plan.filter(other=>other!==item).map(other=>other.key)}
         :{kind:'dependency' as const,keys:prerequisites};
@@ -437,7 +355,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         const {check}=proposal;
         const workflowId=`${workflowInfo().workflowId}/ticket-satisfaction/${item.key}`;
         try{
-          const args=await ticketCheckActivities.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()},check,true);
+          const args=await ticketCheckActivities.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()},check);
           const review=args[2];
           if(!review?.targetSatisfaction){
             prepared=args;
@@ -462,32 +380,29 @@ export async function goalWorkflow(manifest:GoalManifest) {
             satisfaction:{commit,checks:[...new Set(checkNames)],criteria:verification.ticketCriteria}};
           const covered=verification.ticketCriteria.map(({path,note},index)=>({index,path,reason:note}));
           const verified={...check,covered};
-          if(ticketCloseDecisions){
-            if(!await recordNeed(item.key,verified,proposal.acceptance))return;
-            if(pausedByUser)await condition(()=>!pausedByUser);
-            if(!await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt,'observe')){
-              await unchecked(proposal,'The target or settlement evidence could not be confirmed.');
-              return;
-            }
-            const question='This ticket is already satisfied. Close it or run it anyway?';
-            const clearHold=openTicketHold({kind:'decision',id:`satisfaction-${uuid4()}`,reason:question,ask:{question,
-              why:`The independent Verifier confirmed the acceptance and required checks at ${commit.slice(0,12)}.`,suggestions:[
-                {id:'close',label:'Close ticket',consequence:'Closes the verified ticket on the tracker.',amendment:'Close the satisfied ticket.'},
-                {id:'dispatch',label:'Run anyway',consequence:'Dispatches the original acceptance.',amendment:'Run the original ticket.'},
-              ]}});
-            let answer:TicketSupersessionAnswer|undefined;
-            try{
-              if(await condition(()=>ticketAnswers.has(item.key),proposal.ownerTimeoutMs??0))answer=ticketAnswers.get(item.key);
-            }finally{clearHold();}
-            if(answer!=='close'){
-              await recordNeed(item.key,{...verified,detail:answer?'The owner chose to run the original ticket.':'The question expired. The original ticket proceeds.'},proposal.acceptance);
-              return;
-            }
+          if(!await recordNeed(item.key,verified,proposal.acceptance))return;
+          if(pausedByUser)await condition(()=>!pausedByUser);
+          if(!await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt,'observe')){
+            await unchecked(proposal,'The target or settlement evidence could not be confirmed.');
+            return;
+          }
+          const question='This ticket is already satisfied. Close it or run it anyway?';
+          const clearHold=openTicketHold({kind:'decision',id:`satisfaction-${uuid4()}`,reason:question,ask:{question,
+            why:`The independent Verifier confirmed the acceptance and required checks at ${commit.slice(0,12)}.`,suggestions:[
+              {id:'close',label:'Close ticket',consequence:'Closes the verified ticket on the tracker.',amendment:'Close the satisfied ticket.'},
+              {id:'dispatch',label:'Run anyway',consequence:'Dispatches the original acceptance.',amendment:'Run the original ticket.'},
+            ]}});
+          let answer:TicketSupersessionAnswer|undefined;
+          try{
+            if(await condition(()=>ticketAnswers.has(item.key),proposal.ownerTimeoutMs??0))answer=ticketAnswers.get(item.key);
+          }finally{clearHold();}
+          if(answer!=='close'){
+            await recordNeed(item.key,{...verified,detail:answer?'The owner chose to run the original ticket.':'The question expired. The original ticket proceeds.'},proposal.acceptance);
+            return;
           }
           if(!await recordNeed(item.key,{...verified,applied:true},proposal.acceptance))return;
           if(pausedByUser)await condition(()=>!pausedByUser);
-          const closed=ticketCloseDecisions?await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt,'close')
-            :await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt);
+          const closed=await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt,'close');
           if(closed==='close-failed'){
             await recordNeed(item.key,verified,proposal.acceptance);
             return;
@@ -500,8 +415,8 @@ export async function goalWorkflow(manifest:GoalManifest) {
           evidence.set(item.key,{...receipt,candidate:commit,briefRevision:1});
           return settle(receipt);
         }catch(error){
-          if(CancellationScope.current().consideredCancelled||isCancellation(error)&&(!ticketCloseDecisions||!(error instanceof ChildWorkflowFailure)))throw error;
-          const detail=ticketCloseDecisions&&error instanceof ChildWorkflowFailure
+          if(CancellationScope.current().consideredCancelled||isCancellation(error)&&!(error instanceof ChildWorkflowFailure))throw error;
+          const detail=error instanceof ChildWorkflowFailure
             ?`Independent verification ${isCancellation(error)?'was cancelled':error.cause instanceof TimeoutFailure?'timed out':'failed'}.`
             :'Independent verification or settlement could not be completed.';
           await unchecked(proposal,detail);
@@ -532,57 +447,46 @@ export async function goalWorkflow(manifest:GoalManifest) {
         }catch(error){if(isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;}
         await unchecked(proposal,'The confirmed supersession could not be recorded.');
       };
-      const invoke=async(onlySatisfied=false):Promise<GoalOutcomeReceipt|undefined>=>{
+      const invoke=async():Promise<GoalOutcomeReceipt>=>{
         if(pausedByUser)await condition(()=>!pausedByUser);
         activeStages++;
         try{
           if(!prepared){
             const identity=uuid4(),roles={developer:uuid4(),verifier:uuid4()};
-            prepared=scope&&(scope.decision||scope.check.outcome==='already-done')
-              ?await goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,scope.decision?{...scope.check,applied:true}:scope.check)
+            prepared=scope?.decision
+              ?await goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,{...scope.check,applied:true})
               :await goalPreparation.prepareGoalOutcome(manifest,item,identity,roles);
           }
-          if(scope&&(scope.decision||onlySatisfied)&&prepared[2]?.base!==scope.check.commit){
+          if(scope?.decision&&prepared[2]?.base!==scope.check.commit){
             await recordNeed(item.key,{...scope.check,outcome:'unchecked',covered:[],remaining:prepared[2]?.team?.acceptance??[],
               detail:'The target moved after the ticket check. The original implementation scope remains.'});
             scope=undefined;
           }
-          if(onlySatisfied&&!prepared[2]?.targetSatisfaction)return;
-          if(onlySatisfied&&scope)await recordNeed(item.key,{...scope.check,applied:true});
           if(scope?.decision&&prepared[2]){
             const {location,record}=scope.decision;
-            if(reliableTicketChecks){
-              let applied=false;
-              if(await recordNeed(item.key,{...scope.check,applied:true},scope.acceptance))try{
-                await ticketCheckActivities.recordTicketDecision(location,record);
-                applied=true;
-              }catch(error){
-                if(isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
-                await unchecked(scope,'The ruling could not be recorded.');
-              }
-              if(applied)prepared[2]={...prepared[2],preflightDecision:record};
-              else prepared=await goalPreparation.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()});
-            }else{
+            let applied=false;
+            if(await recordNeed(item.key,{...scope.check,applied:true},scope.acceptance))try{
               await ticketCheckActivities.recordTicketDecision(location,record);
-              await recordNeed(item.key,{...scope.check,applied:true});
-              prepared[2]={...prepared[2],preflightDecision:record};
+              applied=true;
+            }catch(error){
+              if(isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
+              await unchecked(scope,'The ruling could not be recorded.');
             }
+            if(applied)prepared[2]={...prepared[2],preflightDecision:record};
+            else prepared=await goalPreparation.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()});
           }
         }
         finally{activeStages--;}
         const args=prepared;
         if(args[2])args[2]={...args[2],concurrentDelivery:true};
         reviewOwnerTimeoutMs??=args[2]?.ownerResponseTimeoutMs;
-        if(item===finalChange&&args[2])args[2]={...args[2],goalPublication:true,...(finalReviewEvidence?{finalReview:true}:{}),
-          ...(finalReviewMode?{boundedFinalReview:finalReviewMode}:{})};
+        if(item===finalChange&&args[2])args[2]={...args[2],goalPublication:true};
         if(pausedByUser)await condition(()=>!pausedByUser);
         const workflowId=`${workflowInfo().workflowId}/outcome/${item.key}`;
         outcomeExecutions.set(item.key,workflowId);
-        if(integrateTickets&&(boundedIntegration||!attemptedIntegration)&&item!==finalChange&&args[2]?.ticket&&args[2].team&&args[2].deliver&&
+        if(item!==finalChange&&args[2]?.ticket&&args[2].team&&args[2].deliver&&
           args[2].project&&!args[2].project.bootstrap&&!args[2].checks?.length&&plan.length>1){
           args[2].integrationTicket=item.key;
-          if(boundedIntegration)args[2].integrationOfferV2=true;
-          if(reconcileIntegration)args[2].reconcileIntegration=true;
           eligible.add(item.key);
         }
         let result:InvocationOutcome;
@@ -619,7 +523,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
           return settle({key:item.key,workflowId,status:'Blocked',reason:`The outcome's workflow failed: ${cause}`.slice(0,2000)});
         } finally{
           activeStages--;children.delete(workflowId);held.delete(workflowId);
-          if(integrateTickets)withdraw(item.key);
+          withdraw(item.key);
         }
         unconfirmedVerifierStop||=result.unconfirmedVerifierStop===true;
         if(item===finalChange)publicationAggregate=result.aggregate;
@@ -651,17 +555,13 @@ export async function goalWorkflow(manifest:GoalManifest) {
           receipt.reason=reason.slice(0,2000);
         }
         if(receipt.status!=='Blocked'&&result.verification?.candidate&&receipt.evidenceDirectory){
-          if(result.targetSatisfaction)receipt.satisfaction={commit:result.verification.candidate,
-            checks:[...new Set([...result.checks??[],...result.integrationChecks??[]].flatMap(check=>check.name?[check.name]:[]))]};
           evidence.set(item.key,{...receipt,candidate:result.verification.candidate,
               briefRevision:1+(result.amendment?.revision??0),amendments:result.amendment?.instructions,
               ...(result.ciChecks?.length?{ciChecks:result.ciChecks}:{})});
-          if(receipt.satisfaction)try{await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt);}
-          catch(error){if(CancellationScope.current().consideredCancelled)throw error;}
         }
         settle(receipt);
         const binding=args[2]?.ticket,state=args[2]?.temporalRoute?.state;
-        if(binding&&state&&receipt.waiting?.resumeCondition===expiredOwnerResponse&&patched('settle-expired-owner-hold')){
+        if(binding&&state&&receipt.waiting?.resumeCondition===expiredOwnerResponse){
           try{await ownerExpiry.settleExpiredOwnerHold(state,binding.intake,binding.key,receipt.waiting.reason);}
           catch(error){if(CancellationScope.current().consideredCancelled)throw error;}
         }
@@ -673,98 +573,68 @@ export async function goalWorkflow(manifest:GoalManifest) {
         await condition(()=>dispatchFailure!==undefined||plan.every(other=>other===item||receipts.has(other.key)||admitted.has(other.key)));
         if(dispatchFailure)throw dispatchFailure.error;
       }
-      if(fifoAdmission)readyForSlot.add(item.key);
-      else{
-        await condition(()=>!pausedByUser&&hasCapacity());
-        activeOutcomes++;
-      }
-      let active=!fifoAdmission,requested=false,workerAdmission=false;
+      readyForSlot.add(item.key);
+      let active=false,requested=false;
       const canAcquire=()=>!pausedByUser&&hasCapacity()&&!resumingOutcomes.size&&readyForSlot.values().next().value===item.key;
       const slot=`${workflowInfo().workflowId}/${workflowInfo().runId}/${item.key}`;
       try{
-        if(!fifoAdmission)queuedForSlot.add(item.key);
         try{
           for(;;){
             if(pausedByUser){
-              if(!fifoAdmission||requested){
+              if(requested){
                 await goalPreparation.releaseGoalSlot(manifest,slot);
-                if(workerAdmission)requested=false;
+                requested=false;
               }
               await condition(()=>!pausedByUser);
             }
-            if(fifoAdmission){
-              await condition(()=>pausedByUser||canAcquire());
-              if(!canAcquire())continue;
-              if(reliableTicketChecks&&item.trackerTicket&&!dispatchChecked){
-                dispatchChecked=true;
-                activeStages++;
-                try{
-                  const proposal=await checkGoalTicket(manifest,item.key,'dispatch',[...evidence.values()],true);
-                  if(unsavedPlanning.has(item.key))await unchecked(proposal,'The planning observation could not be saved.');
-                  else if(await recordNeed(item.key,proposal.check,proposal.acceptance)){
-                    if(pausedByUser)await condition(()=>!pausedByUser);
-                    const settled=proposal.check.outcome==='already-done'?await verifyTarget(proposal)
-                      :proposal.check.replacement?await confirmSupersession(proposal):undefined;
-                    if(settled)return settled;
-                    if(proposal.decision)scope=proposal;
-                  }
-                }finally{activeStages--;}
-                if(!canAcquire())continue;
-              }else if(!reliableTicketChecks&&checkTickets&&item.trackerTicket&&!scope){
-                activeStages++;
-                try{
-                  scope=await checkGoalTicket(manifest,item.key,'dispatch',[...evidence.values()]);
-                  await recordNeed(item.key,scope.check);
-                }finally{activeStages--;}
-                if(scope.check.outcome==='already-done'){
-                  const settled=await invoke(true);
+            await condition(()=>pausedByUser||canAcquire());
+            if(!canAcquire())continue;
+            if(item.trackerTicket&&!dispatchChecked){
+              dispatchChecked=true;
+              activeStages++;
+              try{
+                const proposal=await checkGoalTicket(manifest,item.key,'dispatch',[...evidence.values()]);
+                if(unsavedPlanning.has(item.key))await unchecked(proposal,'The planning observation could not be saved.');
+                else if(await recordNeed(item.key,proposal.check,proposal.acceptance)){
+                  if(pausedByUser)await condition(()=>!pausedByUser);
+                  const settled=proposal.check.outcome==='already-done'?await verifyTarget(proposal)
+                    :proposal.check.replacement?await confirmSupersession(proposal):undefined;
                   if(settled)return settled;
+                  if(proposal.decision)scope=proposal;
                 }
-                if(!canAcquire())continue;
-              }
-              queuedForSlot.add(item.key);
+              }finally{activeStages--;}
+              if(!canAcquire())continue;
             }
+            queuedForSlot.add(item.key);
             requested=true;
-            if(fifoAdmission&&patched('goal-admission-activity')){
-              workerAdmission=true;
-              const scope=admissionScope=new CancellationScope();
-              let granted=false;
-              try{granted=await scope.run(()=>waitForAdmission().acquireGoalSlot(manifest,slot,true));}
-              catch(error){
-                if(!isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
-              }finally{admissionScope=undefined;}
-              if(scope.consideredCancelled){
-                await goalPreparation.releaseGoalSlot(manifest,slot);
-                requested=false;
-                continue;
-              }
-              // A worker from before the upgrade can still acknowledge a single refused probe.
-              if(!granted){await condition(()=>pausedByUser,'5 seconds');continue;}
-              await condition(()=>pausedByUser||canAcquire());
-              if(pausedByUser)continue;
-              activeOutcomes++;
-              active=true;
-              break;
+            const admission=admissionScope=new CancellationScope();
+            let granted=false;
+            try{granted=await admission.run(()=>waitForAdmission().acquireGoalSlot(manifest,slot,true));}
+            catch(error){
+              if(!isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
+            }finally{admissionScope=undefined;}
+            if(admission.consideredCancelled){
+              await goalPreparation.releaseGoalSlot(manifest,slot);
+              requested=false;
+              continue;
             }
-            if(fifoAdmission){activeOutcomes++;active=true;}
-            if(await goalPreparation.acquireGoalSlot(manifest,slot))break;
-            // Keep the queue position while retrying, and make the slot available to a resuming outcome.
-            if(fifoAdmission){activeOutcomes--;active=false;}
-            await sleep('1 second');
+            if(!granted){await condition(()=>pausedByUser,'5 seconds');continue;}
+            await condition(()=>pausedByUser||canAcquire());
+            if(pausedByUser)continue;
+            activeOutcomes++;
+            active=true;
+            break;
           }
         }finally{queuedForSlot.delete(item.key);readyForSlot.delete(item.key);}
         if(finalChange)admitted.add(item.key);
-        return (await invoke())!;
+        return await invoke();
       }finally{
         try{
-          if(!fifoAdmission||requested)await CancellationScope.nonCancellable(()=>goalPreparation.releaseGoalSlot(manifest,slot));
+          if(requested)await CancellationScope.nonCancellable(()=>goalPreparation.releaseGoalSlot(manifest,slot));
         }finally{
-          if(fifoAdmission){
-            if(active)activeOutcomes--;
-            heldOutcomes.delete(`${workflowInfo().workflowId}/outcome/${item.key}`);
-          }
+          if(active)activeOutcomes--;
+          heldOutcomes.delete(`${workflowInfo().workflowId}/outcome/${item.key}`);
         }
-        if(!fifoAdmission)activeOutcomes--;
       }
     })();
     const dispatched=finalChange?work.catch(error=>{
@@ -779,86 +649,48 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const order=finalChange?[...plan.filter(item=>item!==finalChange),finalChange]:plan;
   const work=order.map(dispatch);
   const settled=await Promise.allSettled(work);
-  if(integrateTickets&&collecting){
-    if(boundedIntegration)await condition(()=>!collecting,integrationCollectionMs+integrationRunMs+integrationSettlementMs);
-    else await condition(()=>!collecting);
-  }
+  if(collecting)await condition(()=>!collecting,integrationCollectionMs+integrationRunMs+integrationSettlementMs);
   const failure=settled.find(result=>result.status==='rejected');
   if(failure?.status==='rejected')throw failure.reason;
   const outcomes=plan.map(item=>receipts.get(item.key)!);
   if(pausedByUser)await condition(()=>!pausedByUser);
-  if(reliableTicketChecks&&outcomes.every(outcome=>outcome.status==='Superseded'))return outcomes;
+  if(outcomes.every(outcome=>outcome.status==='Superseded'))return outcomes;
   const blocked=outcomes.filter(outcome=>outcome.status==='Blocked').map(outcome=>
     `${outcome.key}: ${outcome.waiting?.reason??outcome.reason??(outcome.blockedBy?.length?'waits for blocked '+outcome.blockedBy.join(', '):'blocked without a recorded reason')}`);
   const blockedFinding=`Aggregate review needs every outcome delivered; blocked: ${blocked.join('; ')}`;
-  const unavailable=(reason:string):GoalAggregate=>finalReviewEvidence?{status:'unavailable',reason}:{pass:false,finding:reason};
-  if(finalChange&&(!boundedFinalReview||blocked.length||publicationAggregate&&(!requireFinalReview||'pass' in publicationAggregate)))
-    return {outcomes,aggregate:publicationAggregate??(blocked.length?{pass:false,finding:blockedFinding}:
-    unavailable('Final publication did not produce an aggregate verdict'))};
+  if(finalChange&&(blocked.length||publicationAggregate&&'pass' in publicationAggregate))
+    return {outcomes,aggregate:publicationAggregate??{pass:false,finding:blockedFinding}};
   if(terminalChange&&blocked.length)return {outcomes,aggregate:{pass:false,finding:blockedFinding}};
   if(outcomes.length>1&&outcomes.every(outcome=>outcome.status!=='Blocked')){
-    if(!requireFinalReview&&evidence.size!==outcomes.length)return {outcomes,aggregate:boundedFinalReview
-      ?{status:'blocked',reason:'Aggregate evidence is incomplete'}:unavailable('Aggregate evidence is incomplete')};
-    if(finalReviewEvidence){
-      const awaitEvidence:AwaitFinalReviewEvidence=async (waiting,deadline)=>{
-        activeStages--;
-        aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition};
-        try{
-          const remaining=deadline-Date.now();
-          return remaining>0&&await condition(()=>recheckRequested,remaining)?'recheck':'expired';
-        }finally{aggregateHold=undefined;recheckRequested=false;activeStages++;}
-      };
-      const boundary=async()=>{
-        if(!pausedByUser)return;
-        activeStages--;
-        try{await condition(()=>!pausedByUser);}
-        finally{activeStages++;}
-      };
-      const executeVerifier=async(invocation:Parameters<typeof invocationProof>[0])=>{
-        const workflowId=`${workflowInfo().workflowId}/aggregate-verifier/${invocation.id}`;
-        const child=startChild(invocationProof,{workflowId,args:[invocation,[],undefined,undefined,false,undefined,false,true],
-          cancellationType:'WAIT_CANCELLATION_COMPLETED'});
-        children.set(workflowId,child);
-        try{return await (await child).result();}
-        finally{children.delete(workflowId);held.delete(workflowId);}
-      };
-      let aggregate:FinalReviewResult;
-      activeStages++;
-      try{aggregate=await runFinalGoalReview(manifest,outcomes.flatMap(outcome=>evidence.get(outcome.key)??[]),executeVerifier,awaitEvidence,boundary,
-        undefined,finalReviewMode,reviewOwnerTimeoutMs);}
-      finally{activeStages--;}
-      if(pausedByUser)await condition(()=>!pausedByUser);
-      return {outcomes,aggregate};
-    }
-    try{
-      activeStages++;
-      let prepared;
-      try{prepared=await prepareAggregateReview(manifest,outcomes.map(outcome=>evidence.get(outcome.key)!),uuid4());}
-      finally{activeStages--;}
-      if(pausedByUser)await condition(()=>!pausedByUser);
-      const workflowId=workflowInfo().workflowId+'/aggregate-verifier';
-      activeStages++;
-      let result;
+    const awaitEvidence:AwaitFinalReviewEvidence=async (waiting,deadline)=>{
+      activeStages--;
+      aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition};
       try{
-        const child=startChild(invocationProof,{workflowId,args:[prepared.invocation,[],undefined,undefined,false,undefined,false,true],
-          cancellationType:'WAIT_CANCELLATION_COMPLETED'});
-        children.set(workflowId,child);
-        result=await (await child).result();
-      }finally{activeStages--;children.delete(workflowId);held.delete(workflowId);}
-      if(pausedByUser)await condition(()=>!pausedByUser);
-      if(result.state!=='completed'||result.exitCode!==0||result.failure||result.failureCode){
-        return {outcomes,aggregate:retainedAggregateLaunchFailure(result,prepared)??{pass:false,finding:'Aggregate verifier did not complete'}};
-      }
-      activeStages++;
-      let aggregate;
-      try{aggregate=await aggregateReviewActivities.readAggregateGoalReview(manifest,aggregateReviewBinding(prepared),result.directory);}
-      finally{activeStages--;}
-      if(pausedByUser)await condition(()=>!pausedByUser);
-      return {outcomes,aggregate};
-    }catch(error){
-      if(CancellationScope.current().consideredCancelled)throw error;
-      return {outcomes,aggregate:{pass:false,finding:'Aggregate review could not be reconciled'}};
-    }
+        const remaining=deadline-Date.now();
+        return remaining>0&&await condition(()=>recheckRequested,remaining)?'recheck':'expired';
+      }finally{aggregateHold=undefined;recheckRequested=false;activeStages++;}
+    };
+    const boundary=async()=>{
+      if(!pausedByUser)return;
+      activeStages--;
+      try{await condition(()=>!pausedByUser);}
+      finally{activeStages++;}
+    };
+    const executeVerifier=async(invocation:Parameters<typeof invocationProof>[0])=>{
+      const workflowId=`${workflowInfo().workflowId}/aggregate-verifier/${invocation.id}`;
+      const child=startChild(invocationProof,{workflowId,args:[invocation,[],undefined,undefined,false,undefined,false,true],
+        cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+      children.set(workflowId,child);
+      try{return await (await child).result();}
+      finally{children.delete(workflowId);held.delete(workflowId);}
+    };
+    let aggregate:FinalReviewResult;
+    activeStages++;
+    try{aggregate=await runFinalGoalReview(manifest,outcomes.flatMap(outcome=>evidence.get(outcome.key)??[]),executeVerifier,awaitEvidence,boundary,
+      undefined,reviewOwnerTimeoutMs);}
+    finally{activeStages--;}
+    if(pausedByUser)await condition(()=>!pausedByUser);
+    return {outcomes,aggregate};
   }
   return outcomes;
 }

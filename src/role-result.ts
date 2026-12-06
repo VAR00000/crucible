@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DecisionRole} from './backend-config.ts';
-import {invariantsReminder} from './invariant-verdict.ts';
+import {criteriaReminder,invariantsReminder} from './invariant-verdict.ts';
 
 export class RoleFormatError extends Error {
   reply?:string;
@@ -71,9 +71,12 @@ export function roleReminder(answer: string, input: string | undefined, asked: S
   // The workflow corrects a malformed proposal once. The reviewer's final answer stands.
   if(decisionRole)return;
   const reply = structuredReply(answer);
-  const reminder = reply ? invariantsReminder(reply, input) : FORMAT_REMINDER;
-  if (!reminder || asked.has(reminder)) return undefined;
-  asked.add(reminder);
+  // A verdict that skips invariants or misaligns its criteria is malformed the same way: each gap is asked once.
+  // The criteria reminder names the counts, so it is remembered by kind: another wrong count is not asked again.
+  const [key, reminder] = (reply ? [['invariants', invariantsReminder(reply, input)], ['criteria', criteriaReminder(reply, input)]] : [['format', FORMAT_REMINDER]])
+    .find(([kind, item]) => item && !asked.has(kind!) && !asked.has(item)) ?? [];
+  if (!key || !reminder) return undefined;
+  asked.add(key).add(reminder);
   return reminder;
 }
 

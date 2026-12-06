@@ -8,6 +8,7 @@ import {readScopedInvocationArtifact} from './invocation-input.ts';
 import {join} from 'node:path';
 import type {CiReceipt} from './ci-check.ts';
 import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
+import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 
 export interface TemporalLifecycleEvent {
  sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;detail?:string;
@@ -82,7 +83,7 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
 interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;checkWorkspace?:'clean'|'developer';
  contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
-interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;verification?:{status:string;directory?:string};checks?:TerminalCheck[];
+interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;kind?:string;verification?:{status:string;directory?:string};checks?:TerminalCheck[];
  ciChecks?:CiReceipt[];ciReview?:{status:'passed';directory:string}}
 interface TerminalContribution {
  directory:string;contribution?:{key:string};assignment?:{integrated?:true};contributionClosedAt?:string;
@@ -108,7 +109,9 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
    if(attempt.candidate||attempt.verification)push('Submitted',attempt.directory,{invocation:attempt.invocation??'',...(attempt.candidate?{candidate:attempt.candidate}:{})});
   }
   const verdict=attempt.ciReview??attempt.verification;
-  if(verdict){
+  // An attempt that ended in a merge conflict with the target was never reviewed.
+  if(attempt.kind==='merge'&&verdict===attempt.verification)push(MERGE_CONFLICT_STAGE,attempt.directory);
+  else if(verdict){
    push('Verifying',verdict.directory);
    push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory);
   }
@@ -238,7 +241,7 @@ export async function collectTemporalWorkflowReports(store:FactoryStore,id:strin
      `outcome ${clean(progress.key)} ${event.stage}${event.candidate?' at '+clean(event.candidate):''}.`+
       (event.detail?' '+event.detail.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,1000):''),
      {outcome:progress.key,workflowId:progress.workflowId,childRunId:progress.runId,...event},
-     ['Rejected','Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
+     ['Rejected',MERGE_CONFLICT_STAGE,'Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
    }
   }
   for(const receipt of snapshot.receipts){

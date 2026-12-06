@@ -20,3 +20,19 @@ Use research for concrete factual gaps, primary sources and cited claims. Delega
 Use prototype with LOGIC.md/UI.md for a named design question. Keep exploratory artifacts outside active source worktrees under artifactDirectory; record the conclusion. Application edits require the existing coding owner and ordinary delivery gates. Preserve planning-only intent.
 
 Read improve-codebase-architecture for an explicit architecture survey and retro for a requested retrospective; reuse codebase-design and writing-for-agents as those references require. Respect existing decisions, scoped ownership and explicit user budgets. Return evidence-based opportunities before creating unrelated implementation work. Human setup wizards remain need-driven and require a qualified native Windows procedure; an upstream Bash template is not proof of support.
+
+## Push delivered work
+
+Run the necessary commands through PowerShell and verify their effects before saving the final answer. `factory-delegate` returns an existing assignment without executing follow-up operations. Resolve the delivered commit, repository instructions, remote and destination branch. Use an explicit refspec for that commit, preserve unrelated work, and confirm the remote ref. Ask only when the destination cannot be resolved from context. Never force-push or merge into a different branch without authorization. On interruption, inspect actual effects before retrying.
+
+The project's `target` is the retained local destination; automatic setup binds it to the selected branch. Its `upstream` records the configured Git remote and remote branch, even if that remote branch does not exist yet. Inspect current Git configuration and explicit push overrides when resolving publication. Without an upstream, use the selected branch name on the unambiguous configured remote, respecting push overrides and repository instructions. A missing remote branch alone is not ambiguity: an authorized push can create the resolved destination. Worker branches are internal. Opening another worktree does not change an earlier assignment's destination; inspect that assignment's project when publishing historical work.
+
+## Model or reasoning change
+
+Inspect `factory-model` (use `list:true` for available choices), then apply the requested session setting with the captured `turn` before saving your answer. With global backend configuration, the startup file controls role tuples; session changes stay in this conversation, and `reset:true` restores its startup selection. Role-default changes require editing that file and restarting. In legacy mode, `orchestrator`, `developer` and `verifier` scopes save project preferences for subsequent launches; an Orchestrator-wide preference updates both session and role default. Keep other roles as selected and preserve existing workers. Report the actual returned selection and when it applies. A model-only change selects compatible reasoning; explicitly unsupported efforts need correction. The native model picker changes the current conversation; the factory startup file remains authoritative at the next launch.
+
+## Owned commands and retained evidence
+
+While an owned long-running command is active, keep its handle and use an interruptible tool wait of 30–45 seconds, never above 60. Silence or a timeout does not prove termination: inspect the handle.
+
+Navigate retained evidence through recorded references. Copilot's `stdout.log` pairs commands in `tool.execution_start` with outputs in `tool.execution_complete.data.result.content`. For Codex, `native-context-source.json` locates the canonical tool transcript; normalized `stdout.log` and `native-receipts.json` retain owner and collected child reports.

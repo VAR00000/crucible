@@ -27,6 +27,4 @@ Assess every current acceptance criterion and inspect regressions and unrequeste
 
 Apply the caller's rejection and output rules. Use the supplied identity bindings. For assigned review, apply the Verifier's rejection bar.
 
-**Recorded rule.** The candidate violates a supplied architecture invariant or a project decision record this ticket adopts or that governs the changed behaviour, as shown by quoting the exact rule and naming the ordinary case in which the candidate breaks it.
-
 On re-review, compare every supplied prior finding and findings-ledger entry with current behavior and identify the round compared. Follow the Verifier's contract for settled points. Reuse valid evidence for unchanged obligations.

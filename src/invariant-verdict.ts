@@ -77,6 +77,31 @@ export function invariantsReminder(verdict:Record<string,unknown>|undefined,inpu
   return invariants.length&&missingInvariants(invariants,verdict.invariants).length?INVARIANTS_REMINDER:undefined;
 }
 
+const CANDIDATE_MARKER='\n\nVerification candidate:\n';
+/** The acceptance a Verifier judges: the narrowed list beside its candidate when one was supplied, else the assignment's. */
+function reviewedAcceptance(input:string|undefined,assignment:Record<string,unknown>):unknown{
+  const start=input?.lastIndexOf(CANDIDATE_MARKER)??-1;
+  if(input&&start>=0)try{
+    const {narrowedAcceptance}=JSON.parse(input.slice(start+CANDIDATE_MARKER.length)) as {narrowedAcceptance?:unknown};
+    if(narrowedAcceptance!==undefined)return narrowedAcceptance;
+  }catch{/* The assignment's acceptance applies. */}
+  return assignment.acceptance;
+}
+
+/**
+ * The follow-up for a ticket verdict whose `criteria` do not match the current acceptance one to one: its met flags
+ * would be read against the wrong lines. Asked once, like a verdict that skips supplied invariants.
+ */
+export function criteriaReminder(verdict:Record<string,unknown>|undefined,input:string|undefined):string|undefined{
+  const assignment=suppliedAssignment(input);
+  if(!verdict||assignment?.role!=='verifier'||assignment.goalReview||verdict.waiting||typeof verdict.pass!=='boolean')return;
+  const acceptance=reviewedAcceptance(input,assignment);
+  if(!Array.isArray(acceptance)||!acceptance.length)return;
+  const reported=Array.isArray(verdict.criteria)?verdict.criteria.length:0;
+  if(reported===acceptance.length)return;
+  return `Your verdict reports ${reported} "criteria" ${reported===1?'entry':'entries'} for ${acceptance.length} current acceptance criteria. Reply again with only the complete JSON verdict, with exactly one {"met","note"} entry per criterion, in the order given.`;
+}
+
 /**
  * The factory's reading of the invariants verdict: any violation rejects; a change is accepted only when the ticket
  * names that decision in changesDecision and the candidate updates ARCHITECTURE.md or a decision record; an

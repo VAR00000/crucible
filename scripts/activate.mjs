@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
@@ -156,6 +156,9 @@ export const restartsWorkers = true;
 export const supportsBeforeStop = true;
 export const supportsReleaseSelection = true;
 
+const emptySchema = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const stable130WatcherSchema = '15bf0200ec86c7c84c479c4cf58e6c2169b3c28b58d8b45896d1470172599b5c';
+
 function checkStateCompatibility(defaultState, previous, next, states, channel) {
   const history = readReleaseHistory(defaultState);
   const target = history.findLast(release=>release.commit===next);
@@ -177,6 +180,7 @@ function checkStateCompatibility(defaultState, previous, next, states, channel) 
   }
   // A stale target schema can be overridden by a backup verified against the running release's record.
   const recordedDeparture = departure === history.at(-1) && departure.commit === previous && departure.databaseBackup === snapshot;
+  const upgradedFrom130 = recordedDeparture && target?.version === '1.3.0' && departure.previous === target.id;
   const backedUp = new Map(snapshot.files.map(file=>[file.path,file]));
   const restore = [];
   let changed = false;
@@ -198,7 +202,12 @@ function checkStateCompatibility(defaultState, previous, next, states, channel) 
       if (recorded.schema !== undefined && savedSchema !== recorded.schema)
         throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
     }
-    if (expected.has(id) && savedSchema !== expected.get(id) && !(backup && recordedDeparture && savedSchema === recorded.schema))
+    // The 1.3.0 updater recorded backup presence only. Recognize its finished watcher schema
+    // when the stable record captured the empty queue. The backup has already passed integrity_check.
+    const verifiedLegacyWatcher = upgradedFrom130 && basename(path) === 'queue.sqlite' &&
+      expected.get(id) === emptySchema && recorded?.schema === undefined && savedSchema === stable130WatcherSchema;
+    if (expected.has(id) && savedSchema !== expected.get(id) && !verifiedLegacyWatcher &&
+        !(backup && recordedDeparture && savedSchema === recorded.schema))
       throw Error('Cannot downgrade. There is no upgrade backup matching the recorded schema for '+path+'.');
     changed ||= savedSchema !== schema;
     if (backup || schema !== undefined) restore.push({path,backup,savedSchema,backupDirectory:dirname(saved)});
@@ -282,15 +291,21 @@ export async function activate(root, target, {
     const targetProtocol = next === previous ? TEMPORAL_WORKER_PROTOCOL :
       (protocolSource?.status === 0 ? /^export const TEMPORAL_WORKER_PROTOCOL\s*=\s*(\d+)\s*;/m.exec(protocolSource.stdout)?.[1] : undefined);
     const olderProtocol = Number(targetProtocol ?? 0) < TEMPORAL_WORKER_PROTOCOL;
-    const goals = await running(knownStates, undefined, {ownerHolds:!force&&!olderProtocol,uncertainStarts:olderProtocol});
+    const goals = await running(knownStates, undefined, {uncertainStarts:true});
     for (const goal of goals) print(goal.runId ? 'Running goal ' + goal.workflowId + ' (' + goal.runId + ') in ' + goal.state :
       'Unconfirmed goal start ' + goal.workflowId + ' in ' + goal.state);
-    if (olderProtocol && goals.some(goal=>goal.workflowType==='goalWorkflow'))
-      throw Error(`Cannot activate worker protocol ${targetProtocol??'unknown'} while there are running goals or unconfirmed goal starts. Drain them before activation.`);
-    if (goals.length && !force) {
-      const blocked=goals.flatMap(goal=>(goal.blockedTickets??[]).map(ticket=>
-        `Goal ${goal.title?`"${goal.title}" (${goal.workflowId})`:goal.workflowId} is waiting on ${ticket.url}. Answer or Re-check it, or close the goal with \`crucible cancel --intake ${goal.intake} --state "${goal.state}"\`.`));
-      throw Error(blocked.length?blocked.join('\n'):'Wait for running goals to finish before activating or pass --force.');
+    if (goals.length) {
+      const notice = olderProtocol
+        ? `Cannot activate worker protocol ${targetProtocol??'unknown'} while there are running goals or unconfirmed goal starts.`
+        : 'Cannot activate while goals are open or goal starts are unconfirmed.';
+      const open = goals.map(goal => {
+        const label = goal.title ? `"${goal.title}" (${goal.workflowId})` : goal.workflowId;
+        const tickets = goal.blockedTickets?.map(ticket => ticket.url).join(', ');
+        return tickets
+          ? `Goal ${label} is waiting on ${tickets}. Answer or Re-check it, or close the goal with \`crucible cancel --intake ${goal.intake} --state "${goal.state}"\`.`
+          : `Goal ${label} in ${goal.state}`;
+      });
+      throw Error([notice, 'Finish or cancel these goals first.', ...open].join('\n'));
     }
     const foregrounds = processes.filter(process => process.kind === 'orchestrator');
     const name = process => process.name + ' (PID ' + process.pid + ')';
@@ -298,7 +313,6 @@ export async function activate(root, target, {
       throw Error('Close ' + foregrounds.map(name).join(', ') + ' before activating an older worker protocol.');
     if (foregrounds.length && !force) throw Error('Close ' + foregrounds.map(name).join(', ') + ' before activating or pass --force.');
     for (const process of foregrounds) print('Warning: ' + name(process) + ' keeps the old code until reopened.');
-    const busy = new Set(goals.map(goal => key(goal.state)));
     if (cleanRelease(git) !== previous) throw Error('The checkout changed during activation preflight.');
     checkReleaseLocations(root,knownStates);
     for (const state of knownStates) moveLegacyReleaseBackups(state);
@@ -314,7 +328,7 @@ export async function activate(root, target, {
     scratch = mkdtempSync(join(factory, 'activate-'));
     step = 'process stop';
     for (const process of processes) {
-      if (process.kind === 'orchestrator' || (process.kind === 'worker' && busy.has(key(process.state)))) continue;
+      if (process.kind === 'orchestrator') continue;
       const file=join(process.state,'factory.sqlite');
       const worker=process.kind==='worker';
       if (worker && !workerLogger(process.state)('stop-request',{pid:process.pid,identity:process.identity,reason:'activation'}))

@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {lstatSync,readFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {readInvocationResult,type Invocation} from './herdr.ts';
+import {verdictFindings} from './findings-ledger.ts';
 import {suppliedAssignment} from './invariant-verdict.ts';
 import {readInvocationInput,readScopedInvocationArtifact} from './invocation-input.ts';
 import type {DecisionRecord} from './orchestrator-triage.ts';
@@ -94,7 +95,7 @@ function readVerdict(directory:string,commit:string|undefined,decisions:Decision
     }
     const verdict=roleResult(directory);
     if(verdict.pass!==true||!namesCandidate(verdict.candidate,candidate)||
-      Array.isArray(verdict.findings)&&verdict.findings.some(item=>typeof item==='string'&&item.trim()))return;
+      verdictFindings(verdict.findings).length)return;
     const met=Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')
       ?verdict.criteria.map(item=>item.met):undefined;
     const criteria=verdict.candidate===candidate?ticketCriterionEvidence(verdict.criteria,acceptance.length):undefined;

@@ -27,7 +27,6 @@ export interface FinalReviewBlocked extends Partial<ReviewLocation> {
 }
 
 export type FinalReviewResult = FinalReviewVerdict | FinalReviewUnavailable | FinalReviewBlocked;
-export type FinalReviewRead = FinalReviewVerdict | FinalReviewUnavailable | (ReviewLocation & {waiting:AssignmentWait});
 export type BoundedFinalReviewRead = FinalReviewVerdict | (ReviewLocation & ({status:'invalid'} | {waiting:AssignmentWait}));
 export type FinalReviewHold = Pick<AssignmentWait,'reason'|'resumeCondition'> & {id:string;kind:'recheck'};
 

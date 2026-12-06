@@ -349,11 +349,11 @@ test('root preparation captures both qualified roles and preserves the reserved 
   const verdictPath = join(aggregate.invocation.directory, 'stdout.log');
   const verdict = { candidate: aggregate.candidate, pass: true, findings: [], evidence: ['Observed structure'] };
   writeFileSync(verdictPath, JSON.stringify(verdict));
-  assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).pass, false);
+  assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).status, 'invalid');
   writeFileSync(verdictPath, JSON.stringify({ ...verdict, goalEvidence: ['Both criteria are independently checked'] }));
   assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).pass, true);
   await git.command(repo, 'commit', '--allow-empty', '-m', 'new target');
-  assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).pass, false);
+  assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).status, 'invalid');
   const targetBeforePublication = await git.target(project);
   const finalWork = await git.create(project, 'final-source', join(directory, 'unpublished-source'), targetBeforePublication);
   await git.command(finalWork.path, 'commit', '--allow-empty', '-m', 'unpublished candidate');
@@ -376,7 +376,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
   writeFileSync(aggregateOutput, JSON.stringify({ ...rejected, repairOutcome: 'usage' }));
   assert.equal((await readAggregateGoalReview(manifest, bound, bound.invocation.directory)).repairable, true);
   await git.command(repo, 'commit', '--allow-empty', '-m', 'concurrent target movement');
-  assert.equal((await readAggregateGoalReview(manifest, bound, bound.invocation.directory)).pass, false);
+  assert.equal((await readAggregateGoalReview(manifest, bound, bound.invocation.directory)).status, 'invalid');
   writeFileSync(path, retained + ' ');
   await assert.rejects(prepareGoalOutcome(manifest, plan[1], 'goal-work'), /manifest changed/);
 

@@ -26,9 +26,19 @@ test('complete English upstream skill is pinned and supplied in captured guidanc
  const text=readFileSync(join(snapshot.directory,'vendor/stop-that-shit/skills/stop-that-shit/SKILL.md'),'utf8');
  assert.match(text,/## Follow the Stop Ladder/);
  assert.doesNotMatch(text,/\p{Script=Han}/u);
- const prompt=engineeringGuidance('developer',snapshot).prompt;
+ // A profile without its own rules embeds the pinned text; the Orchestrator profiles carry the planning contract's adapted scope rules.
+ const prompt=engineeringGuidance('verifier',snapshot).prompt;
  assert.ok(prompt.includes(text));
  assert.match(prompt,/Pinned Stop That Shit skill/);
+ for(const role of ['intake','native'] as const){
+  const orchestrator=engineeringGuidance(role,snapshot).prompt;
+  assert.ok(!orchestrator.includes(text));
+  assert.match(orchestrator,/## Scope\n\nCheck the plan once:/);
+ }
+ // The Developer contract adapts the ladder; the pinned skill is its exact reference.
+ const developer=engineeringGuidance('developer',snapshot).prompt;
+ assert.match(developer,/Pinned Stop That Shit skill/);
+ assert.ok(developer.includes(join(snapshot.directory,'vendor/stop-that-shit/skills/stop-that-shit/SKILL.md').replaceAll('\\','/')));
 });
 
 test('Copilot pre-tool hook rejects source edits under verifier mode and permits a read',()=>{

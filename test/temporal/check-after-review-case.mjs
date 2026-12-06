@@ -36,14 +36,14 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       :`!fs.existsSync(${JSON.stringify(freed)})&&fs.existsSync('change.txt')`;
     // The candidate stage gets the same treatment as integration: a fast check that fails after a clean review.
     const developerCheckout=mode==='environmental fast check in the Developer checkout';
+    const goal=mode.startsWith('environmental');
     const tier=mode==='environmental fast check in a goal'||developerCheckout?'fast':'full';
     const checks=(mode==='two flaky full checks'?['system','journal']:['system']).map(name=>({name,kind:'test',tier,executable:process.execPath,
       args:['-e',common+`fs.appendFileSync(${JSON.stringify(runs)},JSON.stringify([${JSON.stringify(name)},git('rev-parse','HEAD')])+'\\n');`+
-        `if(${failure(name)}){console.error(${JSON.stringify(mode==='environmental fast check in a goal'?'AssertionError: expected 2 records, got 1':'port 7233 is already in use')});process.exit(17);}`]}));
+        `if(${failure(name)}){console.error(${JSON.stringify(goal?'port 7233 is already in use':'AssertionError: expected 2 records, got 1')});process.exit(17);}`]}));
     const project={id:'after-review',repo,target:'main',checks,maxRepairRounds:1,...(developerCheckout?{cleanChecks:false}:{})};
     const base=await git.target(project);
     const id=randomUUID();
-    const goal=mode.startsWith('environmental');
     const outcome=async(name,script)=>{
       const workspace=await git.create(project,randomUUID(),join(root,name+'-workspace'));
       const role=(role,body)=>({id:id+'-'+name+'-'+role,directory:join(root,name+'-'+role),cwd:workspace.path,executable:process.execPath,args:['-e',common+body],timeoutMs:15000});
@@ -93,8 +93,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       }
       assert.equal(reports?.needs?.kind,'recheck',JSON.stringify(reports?.events?.slice(-3)));
       assert.match(reports.needs.reason,/system.*exit code 17/);
-      assert.ok(reports.needs.reason.includes(mode==='environmental fast check in a goal'
-        ?'Last output: AssertionError: expected 2 records, got 1':'Last output: port 7233 is already in use'));
+      assert.match(reports.needs.reason,/Last output: port 7233 is already in use/);
       assert.doesNotMatch(reports.needs.reason,/unchanged/);
       assert.equal(reports.events.at(-1).stage,'NeedsOwner');
       // The dependent waits in the same goal; nothing of it has run.
@@ -130,8 +129,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.verification));
       assert.equal(repairInputs.length,1);
       assert.match(repairInputs[0],/Check failed after a passed review, and again on a re-run of the same candidate and base/);
-      assert.match(repairInputs[0],/port 7233 is already in use/);
-      assert.match(repairInputs[0],/If the failure is environmental and needs no source change, return the same candidate/);
+      assert.match(repairInputs[0],/AssertionError: expected 2 records, got 1/);
       assert.deepEqual(result.repairKinds,{verifier:0,check:1,merge:0});
       return;
     }
@@ -139,12 +137,9 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     const [firstReceipt,secondReceipt]=result.outcomes;
     assert.equal(firstReceipt.status,'Delivered',JSON.stringify(firstReceipt));
     assert.equal(secondReceipt.status,'Delivered',JSON.stringify(secondReceipt));
-    // Two or more environmental answers (one more when the third outcome moved the target first) within maxRepairRounds 1:
-    // check failures and the Runner's merge consumed no source-repair budget.
-    assert.ok(repairInputs.length>=2,String(repairInputs.length));
-    assert.match(repairInputs[0],/Check failed after a passed review/);
+    assert.deepEqual(repairInputs,[],'environmental failures never enter Developer repair');
     const firstResult=await client.workflow.getHandle(firstReceipt.workflowId).result();
-    assert.equal(firstResult.repairKinds.verifier,0);assert.equal(firstResult.repairKinds.check,repairInputs.length);
+    assert.equal(firstResult.repairKinds?.verifier??0,0);assert.equal(firstResult.repairKinds?.check??0,0);
     if(developerCheckout)assert.equal(firstResult.checks[0].checkWorkspace,'developer');
     assert.equal(readFileSync(join(repo,'second.txt'),'utf8'),'second');
     assert.equal(readFileSync(join(repo,'change.txt'),'utf8'),'submitted');

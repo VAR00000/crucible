@@ -1069,6 +1069,13 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   const teamOnly = goalView(goal({outcomes:[{...owner,events:[events[0]!,events.at(-1)!]}]}),now);
   assert.equal(teamOnly.outcomes[0]!.rounds,0);
   assert.equal(graphNode(teamOnly.outcomes[0]!,teamOnly).round,'rejected by Verifier 3');
+  const directReason='Contribution dashboard-projections: The original RED evidence is unavailable.';
+  const direct=goalView(goal({outcomes:[{...owner,needs:{id:'H1',kind:'decision',reason:directReason},
+    events:[events[0]!,{...events.at(-1)!,detail:directReason}]}]}),now);
+  assert.equal(direct.outcomes[0]!.phase,'needs-owner');
+  assert.equal(direct.outcomes[0]!.step,'Waiting for your decision');
+  assert.equal(needOf(direct)?.ticket,'#33');
+  assert.ok(!direct.actions.includes('recheck'));
 });
 
 test('the dashboard labels graph calls as attempted and compares them with shell reads',()=>{
@@ -1907,6 +1914,48 @@ test('the code identity changes with the checkout',()=>{
   } finally {rmSync(root,{recursive:true,force:true});}
 });
 
+test('a repair that ended in a merge conflict with the target is not shown or counted as a Verifier review',()=>{
+  // Review 1 rejected, repairs 1 and 2 ended in a merge conflict before any review, review 2 rejected.
+  const verdict=(summary:string)=>({pass:false,summary,points:[summary],followUps:[],details:[],findings:[summary]});
+  const conflict='Reconcile the candidate with the current target; the retained Git merge needs repair';
+  const events=[event('Working',60),event('Submitted',55),event('Verifying',54,'a/verifier'),
+    event('Rejected',50,'a/verifier',{verdict:verdict('`--total-only` omits the Gaps section.')}),
+    event('Working',49,'a/developer-repair-1'),event('Submitted',45,'a/developer-repair-1'),event('Merge conflict',44,'a/developer-repair-1',{detail:conflict}),
+    event('Working',43,'a/developer-repair-2'),event('Submitted',40,'a/developer-repair-2'),event('Merge conflict',39,'a/developer-repair-2',{detail:conflict}),
+    event('Working',38,'a/developer-repair-3'),event('Submitted',30,'a/developer-repair-3'),event('Verifying',29,'a/verifier-repair-1-repair-2-repair-3'),
+    event('Rejected',25,'a/verifier-repair-1-repair-2-repair-3',{verdict:verdict('With `--top` the Gaps section is printed before the list.')}),
+    event('Working',24,'a/developer-repair-4')];
+  const view=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('7'),events,repairs:[
+    {round:1,cause:'Verifier',findings:['`--total-only` omits the Gaps section.']},{round:2,cause:'Merge',findings:[conflict]},{round:3,cause:'Merge',findings:[conflict]},
+    {round:4,cause:'Verifier',findings:['With `--top` the Gaps section is printed before the list.']}]})]}),NOW).outcomes[0]!;
+  assert.deepEqual(view.reviews!.map(review=>[review.by,review.pass,review.summary]),
+    [['Verifier',false,'`--total-only` omits the Gaps section.'],['Verifier',false,'With `--top` the Gaps section is printed before the list.']]);
+  assert.equal(view.reviewRounds,2);
+  assert.deepEqual(view.repairKinds,{verifier:2,check:0,merge:2});
+  assert.deepEqual(view.pipeline.filter(step=>/^Repair [12]$/.test(step.name)).map(step=>step.note),['merge conflict with the target','merge conflict with the target']);
+  const resolving=goalView(goal({outcomes:[outcome({key:'a',events:events.slice(0,7)})]}),NOW).outcomes[0]!;
+  assert.equal(resolving.step,'Merge conflict with the target; the Developer resolves it');
+  // A finished outcome's history says the same: the attempt of kind merge has no review.
+  const rebuilt=terminalEvents({checks:[],repairHistory:{attempts:[
+    {invocation:'dev',directory:'x/developer',candidate:'c1',verification:{status:'rejected',directory:'x/verifier'}},
+    {invocation:'dev-repair-1',directory:'x/developer-repair-1',kind:'merge',verification:{status:'rejected',directory:'x/developer-repair-1/reconcile-1'}},
+    {invocation:'dev-repair-2',directory:'x/developer-repair-2',candidate:'c3',verification:{status:'rejected',directory:'x/verifier-repair-1-repair-2'}}]}});
+  assert.deepEqual(rebuilt.map(item=>item.stage),['Working','Submitted','Verifying','Rejected','Working','Submitted','Merge conflict',
+    'Working','Submitted','Verifying','Rejected']);
+});
+
+test('a merge conflict rebuilt without its own time is stamped when its attempt ended, not when it started',()=>{
+  const native=mkdtempSync(join(tmpdir(),'hf-merge-conflict-time-'));
+  try{
+    const directory=join(native,'developer-repair-1');mkdirSync(directory);
+    writeFileSync(join(directory,'started.json'),JSON.stringify({id:'d1',startedAt:at(9)}));
+    writeFileSync(join(directory,'result.json'),JSON.stringify({id:'d1',completedAt:at(4)}));
+    const timed=timedEvents(native,[{stage:'Working',directory},{stage:'Merge conflict',directory}].map((entry,sequence)=>({sequence,revision:0,invocation:'',...entry})));
+    assert.deepEqual(timed.map(item=>[item.stage,item.at]),[['Working',at(9)],['Merge conflict',at(4)]]);
+    assert.equal(timed[1]!.verdict,undefined,'it carries no verdict');
+  }finally{rmSync(native,{recursive:true,force:true});}
+});
+
 test('a finished outcome is rebuilt from its result: attempts, verdicts, candidate checks and the delivery',()=>{
   const events = terminalEvents({
     checks:[],delivery:{status:'delivered',commit:'c2'},
@@ -2098,6 +2147,10 @@ test('verdicts read summary first, then criteria and follow-ups, with method det
   assert.equal(structured.summary,'Rejected: README sample duplicates a row.');
   assert.deepEqual(structured.met,[true,false]);
   assert.deepEqual(structured.points,['README sample duplicates the Mean transaction row.','Not met: README out of sync']);
+  // A finding the Verifier wrote as an object is shown with its own text, never as a rejection without a reason.
+  const objectFinding = verdictView({pass:false,findings:[{kind:'undefined-term',term:'after the report',input:'With --top the Gaps section is printed before the list.'}],evidence:[]})!;
+  assert.match(objectFinding.summary,/^Rejected: With --top the Gaps section is printed before the list/);
+  assert.match(objectFinding.findings![0]!,/Undefined term: "after the report"/);
   const prose = verdictView({pass:true,findings:[],evidence:['Method applied: code-review (pinned 4ae2317d). I read the exact diff.','Criterion 1: the row is placed right.',
     'I did not run any checks. The Runner owns npm test.','Non-blocking follow-up: -0.00 for tiny negatives.']})!;
   assert.equal(prose.summary,'Passed: the change meets its acceptance.');
@@ -2107,6 +2160,14 @@ test('verdicts read summary first, then criteria and follow-ups, with method det
   const view = goalView(goal({status:'COMPLETED',closedAt:at(0),outcomes:[outcome({receipt:{status:'Delivered'},acceptance:['row placed','README in sync'],
     events:[event('Working',9),event('Submitted',5),event('Verified',3,'a/verifier',{verdict:{...structured,pass:true,met:[true,true]}}),event('Delivered',1)]})]}),NOW);
   assert.deepEqual(view.outcomes[0]!.checklist,[{text:'row placed',met:true},{text:'README in sync',met:true}]);
+  // Three criteria for five acceptance lines are not aligned, so no line is ticked or crossed from them.
+  const five = ['validates DAYS','rejects CSV','appends a Gaps section','tests cover each case','README and help document it'];
+  const misaligned = goalView(goal({outcomes:[outcome({acceptance:five,
+    events:[event('Working',9),event('Submitted',5),event('Rejected',3,'a/verifier',{verdict:{...structured,met:[true,false,true]}})]})]}),NOW).outcomes[0]!;
+  assert.deepEqual(misaligned.checklist,five.map(text=>({text})));
+  const aligned = goalView(goal({outcomes:[outcome({acceptance:five,
+    events:[event('Working',9),event('Submitted',5),event('Rejected',3,'a/verifier',{verdict:{...structured,met:[true,true,false,true,true]}})]})]}),NOW).outcomes[0]!;
+  assert.deepEqual(aligned.checklist!.map(item=>item.met),[true,true,false,true,true]);
   // A sequencing line the Verifier could not find met before delivery is done by the factory once merged.
   const ordered = (receipt:string,factoryObligations?:number[])=>goalView(goal({status:'COMPLETED',closedAt:at(0),outcomes:[outcome({receipt:{status:receipt},acceptance:['row placed','Deliver to main before starting another ticket.'],...(factoryObligations?{factoryObligations}:{}),
     events:[event('Working',9),event('Submitted',5),event('Verified',3,'a/verifier',{verdict:{...structured,pass:true,met:[true,false]}}),...(receipt==='Delivered'?[event('Delivered',1)]:[])]})]}),NOW).outcomes[0]!.checklist;
@@ -3487,6 +3548,31 @@ test('a narrowed ticket shows its follow-up and counts source reviews while it r
   assert.deepEqual(trackerLinks(finished,delivered).map(({text,url})=>[text,url]),[['#24',ticket('24').url],['Narrowed · Follow-up',ticket('25').url]]);
 });
 
+test('a hold for an undefined term asks the current question and never makes "keep the acceptance" the primary answer',async()=>{
+  const {needOf} = await import('../src/dashboard-model.ts');
+  // The acceptance leaves "after the report" undefined. The triage turn asked the owner; the Factory adds only the unrecommended fallback.
+  const reason='The ticket does not define "after the report" for text output modes that append more output, including --top.';
+  const question='Does "after the report" mean after all text output, including the --top list?';
+  const asked=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'replan',id:'H1',reason,class:'format: after the report',
+    ask:{question,why:'The acceptance names no order for --top.',suggestions:[{id:'A1',label:'Keep the acceptance',
+      consequence:'Repairs continue under the current acceptance.',amendment:'Owner: keep the acceptance as written. Continue the repairs with the latest findings.'}]}},
+    events:[event('Working',10),event('Triage',2),event('NeedsOwner',1)]})]}),NOW);
+  const need=needOf(asked)!;
+  assert.equal(need.kind,'re-planning');
+  assert.match(need.summary,/the Orchestrator asks: Does "after the report" mean after all text output, including the --top list\?/);
+  assert.deepEqual(need.suggestions.map(item=>[item.label,item.primary]),[['Keep the acceptance',undefined],['Ask the Orchestrator',undefined]]);
+  // Without a triage question the card states the undefined term itself, not a repeated class.
+  const plainHold=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'replan',id:'H2',reason,class:'format: after the report'},
+    events:[event('Working',10),event('NeedsOwner',1)]})]}),NOW);
+  const definition=needOf(plainHold)!;
+  assert.equal(definition.kind,'re-planning');
+  assert.equal(definition.summary,'#24 needs a definition: '+reason);
+  assert.doesNotMatch(definition.summary,/rejected|same class/);
+  assert.deepEqual(definition.suggestions.map(item=>[item.label,item.action,item.primary]),[['Define it','compose',true],['Ask the Orchestrator','compose',undefined]]);
+  assert.match(definition.suggestions[0]!.text!,/does not define "after the report"/);
+  assert.ok(definition.suggestions.every(item=>!/keep the acceptance/i.test(item.text??'')));
+});
+
 test('a narrowing review that cannot clear the follow-up shows its objection and only offers continued repair',()=>{
   const objection='The reviewer did not confirm how the follow-up verifies publication.';
   const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'decision',id:'H4',
@@ -3497,6 +3583,29 @@ test('a narrowing review that cannot clear the follow-up shows its objection and
   assert.ok(need);
   assert.ok(need.summary.includes(objection));
   assert.deepEqual(need.suggestions.filter(item=>item.answer).map(item=>item.label),['Keep the acceptance']);
+});
+
+test('a ticket that spends its two repairs after an owner answer shows its new decision hold',()=>{
+  const reason='Stopped after 2 repair rounds; the last findings remain.';
+  const findings=['The amended input still fails validation.'];
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),
+    needs:{kind:'decision',id:'H2',reason,findings},events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.need;
+  assert.equal(need?.kind,'owner-decision');
+  assert.equal(need?.id,'H2');
+  assert.ok(need?.summary.includes(reason));
+  assert.deepEqual(need?.findings,findings);
+});
+
+test('a narrowing option remains visible when the ticket has used triage',()=>{
+  const reason='Narrowing option: defer "Publish captured releases" to a follow-up ticket.\nThe Verifier found new defects within acceptance in 2 successive reviews.';
+  const findings=['Publication uses the wrong destination'];
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),
+    needs:{kind:'decision',id:'H2',reason,findings},events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.need;
+  assert.equal(need?.kind,'owner-decision');
+  assert.match(need?.summary??'',/Narrowing option: defer "Publish captured releases"/);
+  assert.deepEqual(need?.findings,findings);
 });
 
 test('a failed owner ruling shows the recording error with the answer on the reopened hold',()=>{
@@ -3618,6 +3727,15 @@ test('a Re-check question keeps the actual failed command and owner action visib
   const need=dashboardView([held],context).needsYou[0]?.outcomes[0]?.need;
   assert.equal(need?.recheckReason,reason);
   assert.match(need!.summary,/restore the lint tool/);
+  assert.deepEqual(need?.suggestions.filter(item=>item.action==='recheck').map(item=>[item.outcome,item.hold]),[['source','H1']]);
+});
+
+test('an automatic re-check followed by an environmental hold preserves dashboard evidence',()=>{
+  const reason='Required check system failed in a clean checkout (exit code 17). Last output: port 7233 is already in use.\nChoose Re-check to rerun the recorded command.';
+  const held=goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('CheckFailed',1),event('NeedsOwner',2)],
+    needs:{kind:'recheck',id:'H1',reason,findings:['Its output ends:\nport 7233 is already in use.']}})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.outcomes[0]?.need;
+  assert.match(need?.summary??'',/system.*exit code 17.*Last output: port 7233 is already in use/);
   assert.deepEqual(need?.suggestions.filter(item=>item.action==='recheck').map(item=>[item.outcome,item.hold]),[['source','H1']]);
 });
 

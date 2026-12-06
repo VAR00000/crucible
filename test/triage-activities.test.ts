@@ -74,7 +74,7 @@ test('a ticket observation reports a failed save when its SQLite store is unavai
   writeFileSync(path,bytes);
   const saved=await recordGoalTicketChecks({path,sha256:createHash('sha256').update(bytes).digest('hex')},'outcome',[
     {phase:'planning',outcome:'unchecked',at:'2026-01-01T00:00:00Z',covered:[],remaining:['Export CSV']},
-  ],true);
+  ]);
   assert.equal(saved,false);
 });
 

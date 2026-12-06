@@ -227,7 +227,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `concurrency` | Optional model-capacity setting used by worker and interactive startup. |
 | Project | `parallelism` | `"auto"` or explicit caps for parallel tickets, agents per ticket and local jobs. |
 | Project | `review` | `firstPassVerifiers` sets the number of independent first-review passes. |
-| Project | `maxRepairRounds` | Repair budget per assignment. |
+| Project | `maxRepairRounds` | Verifier rejection limit for the ticket ladder. |
 | Project | `autonomy` | `"conservative"` allows validated autonomous decisions. `"ask"` routes proposed decisions to the owner. |
 | Project | `timeouts` | Developer, Verifier and check deadlines. |
 | Project | `checkBudget` | Advisory check time budgets for the fast and full tiers. |

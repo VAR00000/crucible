@@ -34,8 +34,9 @@ export const instructionResourceTool={name:'read_instructions',readOnly:true,
   inputSchema:{type:'object',properties:{path:{type:'string'}},required:['path'],additionalProperties:false}};
 
 export function nativeAgentPrompt(snapshot:InstructionSnapshot):string{
-  return 'Bundled intake workflow:\n'+engineeringGuidance('native',snapshot).prompt+'\n\n'
-    +readFileSync(join(instructionRoot(snapshot),'roles/native-orchestrator.md'),'utf8');
+  const guidance=engineeringGuidance('native',snapshot),role=readFileSync(join(instructionRoot(snapshot),'roles/native-orchestrator.md'),'utf8');
+  // The role contract opens the prompt; a capture taken before the short contract keeps its original order.
+  return guidance.contractFirst?role.trimEnd()+'\n\n'+guidance.prompt:'Bundled intake workflow:\n'+guidance.prompt+'\n\n'+role;
 }
 type SnapshotFile={path:string;sha256:string};
 const digest=(content:string)=>createHash('sha256').update(content).digest('hex');
@@ -122,7 +123,7 @@ export function captureInstructions(state:string):InstructionSnapshot{
   const delegation=JSON.parse(retain('roles/native-delegation-policy.json'));
   if(!Array.isArray(delegation.exclusions)||!delegation.exclusions.every((rule:unknown)=>typeof rule==='string'&&rule.trim())
     ||typeof delegation.content!=='string'||!delegation.content.trim())throw Error('Invalid native delegation policy');
-  for(const role of ['developer','verifier','orchestrator','native-orchestrator'])
+  for(const role of ['developer','verifier','orchestrator','planning','native-orchestrator'])
     if(!files.has(`roles/${role}.md`))throw Error(`Required factory role unavailable: ${role}.md`);
   files.set('profiles.json',JSON.stringify(profiles));
   const manifest={files:[...files].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,content])=>({path,sha256:digest(content)}))};
@@ -166,11 +167,17 @@ export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot):
 }
 const intake=['grill-with-docs','grilling','domain-modeling'];
 const profiles={
-  // Every intake route in prompts/roles/engineering-intake.md is an exact bundled reference for both Orchestrator paths.
-  // architecture is embedded: as a reference the model skipped it and drafted from memory.
-  intake:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','improve-codebase-architecture','writing-for-agents'],adaptations:'intake'},
-  native:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','code-review','pr','improve-codebase-architecture','retro','writing-for-agents'],adaptations:'intake'},
-  developer:{embedded:['implement','tdd'],references:['diagnosing-bugs','codebase-design','domain-modeling','writing-for-agents'],adaptations:'developer',delegation:true},
+  // Every intake route in prompts/roles/planning.md is an exact bundled reference for both Orchestrator paths.
+  // architecture is embedded where a route can run: as a reference the model skipped it and drafted from memory.
+  // planning: the named sections of prompts/roles/planning.md, so the planning turn and these profiles share one wording.
+  intake:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','improve-codebase-architecture','writing-for-agents'],adaptations:'intake',
+    ownRules:true,planning:['Scope','Notes and communication']},
+  native:{embedded:['architecture'],references:[...intake,'to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','code-review','pr','improve-codebase-architecture','retro','writing-for-agents'],adaptations:'intake',
+    ownRules:true,planning:['When to ask instead','Reading','Route','Invariants','Brief and plan','Scope','Notes and communication']},
+  // ownRules: the role contract states its own scope, project-memory, wait and evidence rules, so the shared files
+  // and the full Stop That Shit text are not embedded; for the Developer the pinned skill stays an exact reference.
+  // A capture taken before this key keeps every shared file, as its retained contract expects.
+  developer:{embedded:['implement','tdd'],references:['diagnosing-bugs','codebase-design','domain-modeling','writing-for-agents'],adaptations:'developer',delegation:true,ownRules:true},
   verifier:{embedded:['code-review'],references:[],adaptations:'verifier'},
 };
 
@@ -185,7 +192,8 @@ function readPinned(path:string,revision:string,expected:string):string{
 
 // Read the installed bundle, never personal skill discovery or moving upstream.
 // The retained invocation receives the revision and explicit reference paths.
-export function engineeringMethods(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean}={}){
+// `embed` narrows the profile's embedded methods for one turn; the others stay exact references in the catalog.
+export function engineeringMethods(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean;embed?:readonly string[]}={}){
   const root=instructionRoot(snapshot);
   const resolveResource=(path:string)=>join(root,snapshot?path:installationResource(path));
   const bundle=JSON.parse(readFileSync(resolveResource(`${matt}/bundle.json`),'utf8')) as Bundle;
@@ -209,15 +217,37 @@ export function engineeringMethods(role:keyof typeof profiles,snapshot?:Instruct
       }
     }
   }
-  const embedded=profile.embedded.map(name=>options.referencesOnly?`### Required complete method: ${name}\nRead the entire assigned source before applying it: ${paths.get(name)}`:`### ${name}\nSource: ${paths.get(name)}\nSHA-256: ${digest(contents.get(name)!)}\n${contents.get(name)}`).join('\n\n');
-  const catalog=names.map(name=>`- [${name}](${paths.get(name)})`).join('\n');
+  const embedded=profile.embedded.filter(name=>!options.embed||options.embed.includes(name)).map(name=>options.referencesOnly?`### Required complete method: ${name}\nRead the entire assigned source before applying it: ${paths.get(name)}`:`### ${name}\nSource: ${paths.get(name)}\nSHA-256: ${digest(contents.get(name)!)}\n${contents.get(name)}`).join('\n\n');
+  const catalog=names.filter(name=>!options.embed||!options.embed.includes(name)).map(name=>`- [${name}](${paths.get(name)})`).join('\n');
   return {directory:root,profile,prompt:`${snapshot?`Captured instruction revision: ${snapshot.revision}\n\n`:''}Pinned engineering skills: ${bundle.revision}\nFactory method adaptations, when supplied, are included in the assigned source.\n\n${embedded}\n\nBundled references (read these exact paths; resolve relative links beside each source file):\n${catalog}`};
 }
 
-export function engineeringGuidance(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean}={}):{directory:string;prompt:string}{
-  const methods=engineeringMethods(role,snapshot,options),root=methods.directory,profile=methods.profile;
+const planningSections=(contract:string,names:readonly string[])=>names.map(name=>{
+  const section=contract.split(/\n(?=## )/).find(part=>part.startsWith(`## ${name}\n`));
+  if(!section)throw Error(`Planning contract section is unavailable: ${name}`);
+  return section.trimEnd();
+}).join('\n\n');
+
+// `embed` applies only to an Orchestrator profile with its own rules; an older capture keeps its embedded methods.
+export function engineeringGuidance(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean;embed?:readonly string[]}={}):{directory:string;prompt:string;contractFirst?:true}{
+  const captured=engineeringMethods(role,snapshot,{referencesOnly:options.referencesOnly}),root=captured.directory,profile=captured.profile;
+  const ownRules='ownRules' in profile&&profile.ownRules===true;
   const resolveResource=(path:string)=>join(root,snapshot?path:installationResource(path));
   const roleResource=(resource:string)=>{const path=resolveResource(resource),content=readFileSync(path,'utf8');return options.referencesOnly?`Required complete factory contract: ${path} (read in full before acting)` :content;};
+  const shared='planning' in profile&&Array.isArray(profile.planning)?profile.planning as readonly string[]:undefined;
+  if(ownRules&&shared){
+    // Naming the embedded methods keeps them out of the reference catalog.
+    const methods=engineeringMethods(role,snapshot,{...options,embed:options.embed??profile.embedded});
+    // Orchestrator profiles: the role contract comes first (see contractFirst), then the planning sections in the
+    // planning turn's own wording, the running-goal rules and, last, the methods and their catalog.
+    const operations=resolveResource('roles/engineering-operations.md').replaceAll('\\','/');
+    return {directory:root,contractFirst:true,prompt:[
+      options.referencesOnly?roleResource('roles/planning.md'):planningSections(readText(resolveResource('roles/planning.md')),shared),
+      roleResource(`roles/engineering-${profile.adaptations}.md`).trimEnd(),
+      ...(role==='native'?[`Requested operations reference: ${operations}`]:[]),
+      methods.prompt].join('\n\n')};
+  }
+  const methods=captured;
   const adaptations=roleResource(`roles/engineering-${profile.adaptations}.md`)
     +(role==='native'?'\n\n'+readFileSync(resolveResource('roles/engineering-operations.md'),'utf8'):'');
   const stsPin=JSON.parse(readFileSync(resolveResource(`${sts}/pin.json`),'utf8')) as {commit:string;files:{path:string;blob:string}[]};
@@ -231,6 +261,9 @@ export function engineeringGuidance(role:keyof typeof profiles,snapshot?:Instruc
   const delegation='delegation' in profile&&profile.delegation?roleResource('roles/engineering-delegation.md'):'';
   const memory=existsSync(resolveResource('roles/project-memory.md'))?roleResource('roles/project-memory.md'):'';
   const waits=snapshot&&!readInstructionManifest(snapshot).files.some(file=>file.path==='roles/execution-waits.md')?'':roleResource('roles/execution-waits.md');
+  if(ownRules)return {directory:root,prompt:[methods.prompt,
+    `Pinned Stop That Shit skill: ${stsPin.commit}\nReference; the scope rules of the role contract adapt it: ${stsPath.replaceAll('\\','/')}`,
+    adaptations,delegation].filter(Boolean).join('\n\n')};
   const stop=options.referencesOnly?`Required complete Stop That Shit skill: ${stsPin.commit}\nRead the entire pinned source before planning or editing: ${stsPath}\n`:stsPrompt;
   // Retained assignments keep their original contract until a safe new capture.
   // Only a validated historical manifest can select the retired guidance.

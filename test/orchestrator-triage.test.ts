@@ -336,8 +336,10 @@ test('both parts of a bounded split may only carry obligations from the original
 
 test('pre-patch triage retains main’s weakening guard and does not divide compound criteria', () => {
   const ctx=context();
-  for (const proposal of [{...rule,narrows:'Skip the approval requirement for imported reports'},
-    {...rule,acceptanceLinesTouched:[brief.acceptance[0]]},{...rule,invariantsTouched:['Invariant 13']}]) {
+  const weakened=settleTriage(parseTriageDecision({...rule,narrows:'Skip the approval requirement for imported reports'}),ctx);
+  assert.equal(weakened.kind,'ask-owner');
+  assert.match(weakened.why,/would weaken a requirement/);
+  for (const proposal of [{...rule,acceptanceLinesTouched:[brief.acceptance[0]]},{...rule,invariantsTouched:['Invariant 13']}]) {
     assert.equal(settleTriage(parseTriageDecision(proposal),ctx).kind,'ask-owner');
   }
   assert.equal(settleTriage(parseTriageDecision({decision:'split',title:'Import first',acceptance:['Require approval'],
@@ -393,4 +395,17 @@ test('a clean verdict cannot clear a citation that changes token YES to yes', ()
   const review={verdict:'no-conflict',permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes',citations:['Accept only token yes']};
   assert.equal(judgeRulingReview(review,ctx).cleared,false);
   assert.equal(judgeRulingReview({...review,citations:ctx.brief.acceptance},ctx).cleared,true);
+});
+
+test('an owner question of the Orchestrator recommends no answer, so "keep the acceptance" is never its primary answer',()=>{
+  // The acceptance leaves "after the report" undefined and the triage turn asks the owner which reading holds.
+  const undefinedTerm=context({bounded:true,canNarrow:true,reason:'The ticket does not define "after the report" for text output modes that append more output.',
+    recurringClass:'format: after the report',verdicts:['With `--top` the Gaps section is printed before the top transaction list.']});
+  const question='Does "after the report" mean after all text output, including the `--top` list, or directly after the summary?';
+  const asked=settleTriage(parseTriageDecision({decision:'ask-owner',question,why:'The acceptance names no order for `--top`.'},true,undefined,true),undefinedTerm);
+  assert.equal(asked.kind,'ask-owner');
+  if(asked.kind!=='ask-owner')return;
+  assert.equal(asked.question,question,'the question shown is the question of the triage turn about the current finding');
+  assert.deepEqual(asked.suggestions.map(item=>[item.id,item.label,item.recommended]),[['A1','Keep the acceptance',undefined]]);
+  assert.match(triagePrompt(undefinedTerm),/Stop: replan\. The ticket does not define "after the report"[\s\S]*Last verdicts:\n- With `--top` the Gaps section is printed before the top transaction list\./);
 });

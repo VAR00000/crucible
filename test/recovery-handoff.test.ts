@@ -45,7 +45,7 @@ test('recovery handoff is concise while current authority and complete evidence 
   const binding=command.mvpEvidenceReader!;let offset=0,parts:Buffer[]=[];
   while(true){const read=readRecoveryEvidence(binding,{id:'assignment',offset,limit:16384});assert.ok(read.kind==='slice');parts.push(Buffer.from(read.base64,'base64'));if(read.eof)break;assert.ok(read.nextCommand);offset=read.nextOffset;}
   const original=JSON.parse(Buffer.concat(parts).toString('utf8'));assert.equal(original.development[0].evidence[0],f.job.development![0]!.evidence[0]);assert.deepEqual(original.acceptance,f.job.acceptance);assert.equal(original.controls.controlRevision,4);
-  for(const resource of ['roles/developer.md','roles/engineering-developer.md','roles/planning-scope.md','roles/engineering-delegation.md','roles/project-memory.md','roles/engineering-quality.md','vendor/stop-that-shit/skills/stop-that-shit/SKILL.md','skills/implement/SKILL.md','skills/tdd/SKILL.md']){
+  for(const resource of ['roles/developer.md','roles/engineering-developer.md','roles/engineering-delegation.md','vendor/stop-that-shit/skills/stop-that-shit/SKILL.md','skills/implement/SKILL.md','skills/tdd/SKILL.md']){
    const full=readInstructionResource(f.job.instructions!,resource);assert.equal(full.content,readFileSync(full.path,'utf8'));assert.ok(prompt.replaceAll('\\','/').includes(full.path.replaceAll('\\','/')));
   }
   assert.ok(readFileSync(f.log).length>15*1024*1024);assert.equal(await new GitDelivery().command(f.repo,'status','--porcelain'),'');

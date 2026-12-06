@@ -61,7 +61,7 @@ The captured `checks` are the project's delivery policy. Coverage, mutation test
 Mark slower integration commands `full` and focused commands `fast`. The runtime checks the candidate and makes sure the candidate that reaches the target still has valid evidence. See [project checks](REFERENCE.md#project-checks) and [local verification](REFERENCE.md#local-verification).
 
 Export a Temporal history with `temporal workflow show --workflow-id <id> --output json` and save it outside the repository.
-Run `node scripts/replay-history.mjs <history.json> [...]` to replay the files using the current worker workflows.
+Run `node scripts/replay-history.mjs <history.json> [...]` with the worker version that recorded the histories to check determinism.
 Each file reports its workflow type, event count and replay result. Any failure sets a nonzero exit code.
 
 ## Continuous integration

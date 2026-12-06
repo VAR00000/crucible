@@ -138,7 +138,7 @@ class IssueFixture {
   const directory=first.invocation.directory;
   mkdirSync(directory);
   const reply=(value:object)=>writeFileSync(join(directory,'stdout.log'),JSON.stringify(value));
-  const read=()=>readAggregateGoalReview(manifest,first,directory,'bounded');
+  const read=()=>readAggregateGoalReview(manifest,first,directory);
   const waiting={kind:'external',reason:'The staging service is down.',resumeCondition:'Staging responds again.',evidence:['Connection refused']};
   reply({waiting});
   const held=await read();
@@ -187,7 +187,7 @@ class IssueFixture {
     writeFileSync(join(prepared.invocation.directory,'stdout.log'),JSON.stringify({
       candidate:delivered,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],
     }));
-    const verdict=await readAggregateGoalReview(manifest,prepared,prepared.invocation.directory,'bounded');
+    const verdict=await readAggregateGoalReview(manifest,prepared,prepared.invocation.directory);
     assert.ok('pass' in verdict && verdict.pass);
     assert.equal(await git.target(project),next);
   });

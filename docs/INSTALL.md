@@ -103,7 +103,9 @@ Use the full command, checkout and state paths recorded during setup.
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState
 ```
 
-List the states first. Drain their goals and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
+An update or activation requires every goal to finish or be cancelled, including goals with tickets held for the owner. Workflows start and finish under the same version.
+
+List the states first and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
 
 Use `--channel canary` to switch to the latest daily build. Use `--channel stable` to return to the last stable release. For an older stable release with no recorded schemas, update compares the databases with the backup made when leaving that release. If the schemas differ, update asks before restoring the backup. Restoring it discards database work done since the upgrade. To pin a published version, add its tag as the first argument after `update`.
 

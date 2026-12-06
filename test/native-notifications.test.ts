@@ -12,7 +12,7 @@ import {relayWorkerReports,observeFactory} from '../src/native-notifications.ts'
 import {processIdentity} from '../src/process-identity.ts';
 import {nativeHelperHooks,type NativeDelegationEvent} from '../src/native-helpers.ts';
 import {wakeCopilotReports} from '../src/copilot-reports.ts';
-import {captureInstructions,engineeringGuidance} from '../src/engineering-skills.ts';
+import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
 import {fromJsonSchema,type JsonSchemaType} from '@modelcontextprotocol/server';
 
 test('the Copilot extension publishes the Factory answer brief and plan at session registration',async()=>{
@@ -133,8 +133,7 @@ test('foreground records loaded instruction identity only from its complete nati
     const suppliedInstructions=captureInstructions(root),owner={pid:process.pid,identity:'fixture',token:'owner'};
     const intake=store.createNativeIntake('p',{session:'foreground',owner,suppliedInstructions});
     const observer=nativeHelperHooks(store,()=>({intake:store.intake(intake.id)}));
-    const content='Bundled intake workflow:\n'+engineeringGuidance('native',suppliedInstructions).prompt+'\n\n'
-      +readFileSync(join(suppliedInstructions.directory,'roles/native-orchestrator.md'),'utf8');
+    const content=nativeAgentPrompt(suppliedInstructions);
     const policy=JSON.parse(readFileSync(join(suppliedInstructions.directory,'roles/native-delegation-policy.json'),'utf8')).content;
     const event={type:'system.message',id:'loaded-event',timestamp:'2026-11-05T03:00:00Z',sessionId:'foreground',data:{content:'Native context before\n'+content+'\n'+policy+'\nNative context after'}};
     for(const invalid of [{...event,sessionId:'old-session'},{...event,agentId:'child'},{...event,id:'partial',timestamp:'2026-11-05T02:59:59Z',data:{content:content.slice(0,100)}},

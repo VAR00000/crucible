@@ -59,7 +59,7 @@ The named remote must have one GitHub push URL. Give the worker Git credentials 
 
 Goal admission requires a current Temporal worker for projects with CI checks. The Verifier reviews the candidate and the check plan. The Runner uses the later passing run for any acceptance that requires observed green CI. After the source verdict and local integration checks pass, Crucible pushes the exact candidate to `<branchPrefix>/<unique ID>` and waits durably for its matching push run. Each configured check gets one temporary branch per attempt. A source repair with a new commit needs its own passing run. Internal contributions and already-satisfied deliveries skip CI.
 
-**Waiting for CI** links to the run when available. `timeoutMs` is a positive wait in milliseconds, up to 24 hours, with a default of one hour. The configured owner timeout can shorten it. Crucible retries an unavailable service within that window. If the run is still queued at the deadline, Crucible waits for Re-check on the same candidate and preserves the repair budget. A failed run or a pipeline that started and exceeded the deadline sends evidence to the Developer under the check repair cap.
+**Waiting for CI** links to the run when available. `timeoutMs` is a positive wait in milliseconds, up to 24 hours, with a default of one hour. The configured owner timeout can shorten it. Crucible retries an unavailable service within that window. If the run is still queued at the deadline, Crucible waits for Re-check on the same candidate. A failed run or a pipeline that started and exceeded the deadline sends evidence to the Developer for repair.
 
 Crucible retains the conclusion, run URL, failed jobs and bounded, redacted log tails. It retries failed tracker comments with that evidence. Crucible records unconfirmed branch removals and retries them on a later CI attempt only when the Git remote name, push URL and branch prefix match the saved values. Entries with changed settings stay pending. `crucible doctor --offline` lists the saved remote, repository and branch name for manual removal by the repository owner. The repository owner controls remote merges and auto-merge settings.
 
@@ -134,7 +134,19 @@ Use one `--check "<name>=<command line>"` per explicit check. Without those flag
 
 ## Repair rounds, re-checks and the findings ledger
 
-`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. `maxRepairRounds` defaults to 5. The budget charges a Verifier rejection or a source change made in response to a failed check. Merge failures have a separate bound. A material amendment renews the allowance. The dashboard keeps lifetime counts by cause.
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. `maxRepairRounds` sets the Verifier rejection limit (N, default 5).
+
+| Rung | When it applies |
+|---|---|
+| Repair | The first rejection sends findings to the Developer. |
+| Focused repair | From the second rejection, or earlier when recurring findings, a rebuttal, or check evidence supplies focused guidance. |
+| Triage | At rejection N−2, or earlier for repeated findings, a rejection after a ruling, an undefined term, a Developer ruling request, or new in-scope defects. One Orchestrator turn per rejection and brief revision considers all applicable signals. It can answer with a split or narrowing, using any narrowing evidence from the ledger. An applied ruling preserves the remaining rounds. A required check can be triaged once per candidate. |
+| Environmental re-check | The first environmental check failure on a candidate retries automatically using the retained Developer result. Retrying locally after a busy peer clears uses that allowance. A changed candidate starts a new allowance. |
+| Environmental owner hold | A second environmental failure on the same candidate opens a Re-check hold with the required check and its observed evidence. Neither failure consumes a Developer repair round. An explicit Re-check grants a fresh attempt. |
+| Owner hold | At rejection N, when triage needs the owner or cannot proceed, or when the evidence requires a direct owner decision. If narrowing qualifies after the triage turn is used, the hold shows the option and its findings. An approved scope change applies before the next Developer attempt. Other owner answers allow two Developer attempts before the next hold. |
+| End | The owner deadline expires or the rounds run out without an eligible owner. A contribution sends its hold to the parent. |
+
+An accepted split or narrowing starts a new brief and resets the ladder. The dashboard keeps lifetime repair counts by cause.
 
 The Developer receives actionable findings and check failure evidence. Crucible retains findings and decisions with the ticket. The ledger gives findings stable IDs and tracks repeats and resolved findings across runs of the ticket. A Developer rebuttal can get a fresh assessment of the same candidate. Matching evidence can carry forward when the runtime verifies that it still applies.
 
@@ -174,7 +186,7 @@ Each group has up to 30 minutes for preparation, review, checks and publication.
 | `intake.workflow` | `suggest` (default) proposes one route when applicable. `skip` settles the brief directly without a suggestion or scope line. `auto` applies a route without asking which one to use. |
 | `architecture.rules` | Repository-relative path to project house rules. Defaults to `.factory/architecture.md`. The global `%LOCALAPPDATA%\crucible\architecture.md` is also read when present. |
 
-Before delegation, the owner's latest message can select `skip` for that turn. Use a separate clause such as “start the work without further questions,” “proceed without confirmation,” “go ahead without asking for confirmation,” “no need to confirm,” “no need to ask for confirmation,” or “no confirmation needed.” The Orchestrator still asks any question that blocks settling the brief.
+Before delegation, the owner's latest message can select `skip` for that turn. Use a separate clause such as “start the work without further questions,” “proceed without confirmation,” “go ahead without asking for confirmation,” “no need to confirm,” “no need to ask for confirmation,” or “no confirmation needed.” The Orchestrator then starts with stated assumptions and asks only when it cannot write an outcome at all.
 
 File intake can read GitHub issue URLs through `gh`. The plan can bind an outcome to an existing issue or create a ticket through the configured tracker. Tracker failures are reported with the binding. Local delivery can continue.
 
@@ -426,7 +438,7 @@ Automatic checks are shared by doctor and the dashboard. They make at most one u
 
 ### Activation and migration
 
-`npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Drain goals and close Orchestrators first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. `--force` leaves busy workers and open Orchestrators running. A release with an older worker protocol requires drained goals and resolved starts, including with `--force`, because versions share the state task queue. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
+`npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Finish or cancel all goals and resolve unconfirmed starts first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. Close Orchestrators before activation, or use `--force` to leave them open during a fast-forward to a release with a compatible worker protocol. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
 
 Activation restarts the idle workers and dashboards it stopped and starts the default dashboard. Rollback restores the previous checkout, dependencies and build, then attempts to restart the stopped workers and dashboards. If a restart fails, use the printed recovery command. Use [`crucible update`](INSTALL.md#update) for backups and restart handling when the previous release runs the activator.
 

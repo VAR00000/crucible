@@ -28,6 +28,8 @@ import {archivedProjects} from './dashboard-archive.ts';
 import {documentInvariants,invariantExcerpt} from './architecture.ts';
 import type {Invocation} from './herdr.ts';
 import {readInvocationInput} from './invocation-input.ts';
+import {verdictFindings} from './findings-ledger.ts';
+import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
@@ -204,7 +206,7 @@ const hasBrokenInvariant = (raw:Record<string,unknown>) => Array.isArray(raw.inv
 function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'candidate'>):boolean {
   const raw = contained(native,event.directory,'stdout.log') ? roleOutcome(event.directory) : undefined;
   return raw?.pass===true && !raw.waiting && (!event.candidate||namesCandidate(raw.candidate,event.candidate)) &&
-    !(Array.isArray(raw.findings)&&raw.findings.some(finding=>typeof finding==='string'&&finding.trim())) && !hasBrokenInvariant(raw);
+    !verdictFindings(raw.findings).length && !hasBrokenInvariant(raw);
 }
 
 /** Event times come from the invocation receipts when the workflow did not stamp them. */
@@ -238,7 +240,7 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
     }
     const observedGuardDenials=guardEvents.filter(row=>row.observed===true&&
       (!event.invocation||row.invocation===event.invocation)).length;
-    const at = event.at ?? (['Submitted','Verified','Rejected','Unavailable','CheckPassed','CheckFailed','CheckSuperseded'].includes(event.stage) ? end :
+    const at = event.at ?? (['Submitted','Verified','Rejected',MERGE_CONFLICT_STAGE,'Unavailable','CheckPassed','CheckFailed','CheckSuperseded'].includes(event.stage) ? end :
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),

@@ -2,6 +2,8 @@
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
 import type {Invariant} from './invariant-verdict.ts';
+import {verdictFindings} from './findings-ledger.ts';
+import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import type {NarrowedTicket,OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
 import type {Release} from './release.ts';
@@ -418,13 +420,13 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
     const view = verdictView({...raw,pass:false,summary:undefined,
       findings:[...broken.map(item=>given.has(item.index)
         ? `Architecture invariant ${item.index} ("${given.get(item.index)}") is ${item.status}.${item.evidence?' Evidence: '+item.evidence:''}`
-        : `Architecture invariant ${item.index} ${item.status}${item.evidence?': '+item.evidence:''}`),...strings(raw.findings)]},false,supplied)!;
+        : `Architecture invariant ${item.index} ${item.status}${item.evidence?': '+item.evidence:''}`),...verdictFindings(raw.findings)]},false,supplied)!;
     return {...view,summary:broken.length
       ? `Rejected by the Factory: architecture invariant ${broken.map(item=>item.index).join(', ')} ${broken.every(item=>item.status==='changed')?'changed without a recorded decision change':'violated'}`
       : 'Rejected by the Factory: the verdict did not account for every architecture invariant'};
   }
   // A cited rule reads by number and short title; its full text is shown once, beside the reviews.
-  const findings = strings(raw.findings).map(readableFinding), evidence = strings(raw.evidence);
+  const findings = verdictFindings(raw.findings).map(readableFinding), evidence = strings(raw.evidence);
   // A review's own findings, as far as they are well formed: a malformed list never stops the dashboard.
   const listedFindings = (raw.mvpReview && typeof raw.mvpReview==='object' ? (raw.mvpReview as {findings?:unknown}).findings : undefined);
   const review = (Array.isArray(listedFindings) ? listedFindings : []).filter((item):item is {classification?:unknown;summary:string}=>
@@ -576,6 +578,8 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
   // The run ended but left no submission the dashboard can read.
   const ended = find('Ended').at(-1);
   if (ended && !submitted) Object.assign(developer,{state:'failed',end:ended.at,note:'result unavailable'});
+  // The attempt ended in a merge conflict with the moved target: no review ran, and the next repair resolves it.
+  if (find(MERGE_CONFLICT_STAGE).length && developer.state==='done') developer.note = 'merge conflict with the target';
   // A new submission within the same round can trigger a fresh review and checks against a new base.
   const submittedEvents = round.slice(submitted ? round.lastIndexOf(submitted)+1 : 0);
   const verifier = verifierStep(submittedEvents);
@@ -669,6 +673,7 @@ function currentStep(event:TimedEvent|undefined, round:number, target:string):{s
     case 'Triage': return {step:'Orchestrator triage',since};
     case 'Verified': return {step:'Checks starting',since};
     case 'Rejected': return {step:'Verifier rejected; findings go to the Developer',since};
+    case MERGE_CONFLICT_STAGE: return {step:'Merge conflict with the target; the Developer resolves it',since};
     case 'Unavailable': return {step:'No valid verdict; Factory is deciding the next step',since};
     case 'Integrating': return {step:`Integrating into ${target}`,since};
     case 'Waiting': return {step:'Waiting: '+(event.detail?shortTitle(event.detail,120):'a prerequisite'),since};
@@ -849,11 +854,13 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   // Delivery, merge, closing and ordering happen after the review; once delivered the factory has done them.
   const original = facts.acceptance??[];
   const criteria = narrowed ? [...new Set([...original,...narrowed.acceptance])] : original;
+  // Per-criterion results apply only when the verdict reports exactly the reviewed criteria: a shorter or longer list is not aligned.
+  const met = lastVerdict?.met?.length===(narrowed?narrowed.acceptance.length:original.length) ? lastVerdict.met : undefined;
   const checklist = criteria.map((text,index)=>{
     const reviewedIndex=narrowed?narrowed.acceptance.indexOf(text):index;
     if(reviewedIndex<0)return {text,deferred:true as const};
     if(delivered&&facts.factoryObligations?.includes(index))return {text,met:true,byFactory:true as const};
-    return {text,...(lastVerdict?.met?{met:lastVerdict.met[reviewedIndex]===true}:lastVerdict?.pass||delivered?{met:true}:{})};
+    return {text,...(met?{met:met[reviewedIndex]===true}:lastVerdict?.pass||delivered?{met:true}:{})};
   });
   Object.assign(base,checklist?.length?{checklist}:{},lastVerdict?.invariants?{invariants:lastVerdict.invariants}:{},facts.checkTime?{checkTime:facts.checkTime}:{});
   if(receipt==='Superseded')return {...base,state:'delivered',step:'Superseded',since:check?.at,pipeline,
@@ -1345,6 +1352,12 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const recurring = /rejected (\d+) rounds for one class of finding \((.+?)\)\. Source repair/.exec(owed.reason??'');
     const cls = owed.holdClass ?? recurring?.[2] ?? owed.repeated?.rule ?? 'one class of finding', count = recurring?.[1] ?? String(owed.repeated?.times ?? '');
     const findings = holdFindings ?? findingsOf(owed), rounds = count ? count+' rounds' : 'repeatedly';
+    // The acceptance leaves a term undefined: the card asks for that definition, not for a re-plan of a repeated class.
+    if (/The ticket does not define "/.test(owed.reason??'')) return {kind:'re-planning',...hold,ticket:label(owed),outcome:owed.key,findings,
+      summary:`${label(owed) ?? 'The ticket'} needs a definition: ${sentence(owed.reason!,300)}`,
+      suggestions:ordered([{label:'Define it',action:'compose',primary:true,why:'Amend the ticket with the definition; it continues in this goal.',
+        text:`Define for ${named(owed)}: ${plain(owed.reason!)}${findings.length?' Latest findings: '+findings.join(' '):''}`},
+        ask(`${named(owed)} needs a definition: ${plain(owed.reason!)}`)])};
     return {kind:'re-planning',...hold,ticket:label(owed),outcome:owed.key,findings,
       summary:`${label(owed) ?? 'The ticket'} needs re-planning: the Verifier rejected ${rounds} for the same class: ${clip(cls,140)}.`,
       suggestions:ordered([{label:'Re-plan',action:'compose',primary:true,why:'Add a design step or narrow the ticket; it continues in this goal.',

@@ -20,7 +20,7 @@ import {performAction} from '../../src/dashboard-actions.ts';
 import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
 import {finalReviewTestOptions,withWorkflowProgress,workflowTimeoutMs} from './goal-history-progress.mjs';
 
-test('Temporal replays a recorded goal with release-era admission timers', {timeout:60_000}, async t=>{
+test('Temporal replays current goals while waiting for admission and after completion', {timeout:60_000}, async t=>{
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
   let sdk;
   try{sdk=[await import('@temporalio/client'),await import('@temporalio/worker'),await import('./service.mjs'),await import('../../src/temporal/create-worker.mjs')];}
@@ -36,27 +36,34 @@ test('Temporal replays a recorded goal with release-era admission timers', {time
     connection=await NativeConnection.connect({address:server.address});
     const workflows=await factoryWorkflows(),id=randomUUID();
     const client=new Client({connection:server.connection, namespace: server.namespace});
-    const releasePatches=new Set(['goal-admission-activity','goal-hold-wakes-admission','dispatch-admission-activity','publication-retry-backoff']);
-    let probes=0;
+    const entered=Promise.withResolvers(),grant=Promise.withResolvers();
     const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...workflows,
-      patchActivationCallback:({patchId})=>!releasePatches.has(patchId),
       activities:{
         readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]}],
         readGoalConcurrency:()=>1,
-        acquireGoalSlot:()=>++probes>2,
+        acquireGoalSlot:async()=>{entered.resolve();await grant.promise;return true;},
         releaseGoalSlot:()=>{},
         prepareGoalOutcome:()=>[{id:'author',directory:'author',cwd:'repo',executable:'node',args:[]},[],
           undefined,{state:'completed',exitCode:0,directory:'author'}],
       },
     });
-    const history=await worker.runUntil(async()=>{
+    const histories=await worker.runUntil(async()=>{
       const handle=await client.workflow.start('goalWorkflow',{workflowId:id,taskQueue:id,args:[{path:'fixture',sha256:'fixture'}]});
+      let waiting;
+      try{
+        await entered.promise;
+        waiting=await handle.fetchHistory();
+      }finally{grant.resolve();}
       await handle.result();
-      return handle.fetchHistory();
+      return [waiting,await handle.fetchHistory()];
     });
-    assert.equal(history.events.filter(event=>event.timerStartedEventAttributes).length,2);
-    assert.equal(history.events.filter(event=>event.activityTaskScheduledEventAttributes?.activityType?.name==='acquireGoalSlot').length,3);
-    await Worker.runReplayHistory(workflows,history,id);
+    for(const history of histories){
+      const admission=history.events.filter(event=>event.activityTaskScheduledEventAttributes?.activityType?.name==='acquireGoalSlot');
+      assert.equal(admission.length,1);
+      assert.equal(admission[0].activityTaskScheduledEventAttributes.taskQueue.name,id+'-waiting');
+      assert.ok(!history.events.some(event=>event.timerStartedEventAttributes));
+      await Worker.runReplayHistory(workflows,history,id);
+    }
   }finally{
     try{await connection?.close();}
     finally{await server.close();}

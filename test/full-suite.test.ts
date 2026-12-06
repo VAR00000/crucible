@@ -66,7 +66,7 @@ test('the CI shards cover the full inventory exactly once, including every fast 
     assert.deepEqual(assigned.find(shard => shard.includes(file)), [file]);
   }
   const formerlyOverloaded = ['test/publish-public.test.ts', 'test/publish-public-promotion.test.ts',
-    'test/temporal/goal-history-replay.test.mjs', 'test/temporal/goal-history-protocols.test.mjs'];
+    'test/temporal/goal-history-replay.test.mjs', 'test/temporal/goal-history-stages.test.mjs'];
   assert.equal(assigned.filter(shard => shard.some(file => formerlyOverloaded.includes(file))).length, formerlyOverloaded.length);
 });
 

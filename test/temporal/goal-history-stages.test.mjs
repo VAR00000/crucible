@@ -8,12 +8,12 @@ import {test} from 'node:test';
 import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
 import {finalReviewTestOptions,withWorkflowProgress} from './goal-history-progress.mjs';
 
-for(const protocol of [101,102,103])test(`protocol ${protocol} histories replay while running, waiting for the owner, and in final review`, finalReviewTestOptions, async t=>{
+test('current histories replay while running, waiting for the owner, in final review and after completion', finalReviewTestOptions, async t=>{
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
   const [{Client},{NativeConnection,Worker},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
     import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
   ]);
-  const server=await service(mkdtempSync(join(tmpdir(),'hf-review-101-')));
+  const server=await service(mkdtempSync(join(tmpdir(),'hf-review-replay-')));
   t.after(()=>server.close());
   const connection=await NativeConnection.connect({address:server.address});
   t.after(()=>connection.close());
@@ -24,9 +24,7 @@ for(const protocol of [101,102,103])test(`protocol ${protocol} histories replay 
   const spec=id=>({id,cwd:'repo',directory:id,executable:'node',args:[]});
   const external={kind:'external',reason:'The owner report is missing.',resumeCondition:'The owner uploads the report.',evidence:['Report absent']};
   let reviewCount=0;
-  const nextPatch={101:'final-review-evidence',102:'bounded-final-review',103:'require-final-review-verdict'}[protocol];
   const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...workflows,
-    patchActivationCallback:({patchId})=>patchId!==nextPatch,
     activities:{
       readGoalPlan:()=>['first','second'].map(key=>({key,effect:'change',dependencies:[]})),
       readGoalConcurrency:()=>1,acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},goalSlotYielded:()=>{},
@@ -45,20 +43,14 @@ for(const protocol of [101,102,103])test(`protocol ${protocol} histories replay 
       },
       prepareAggregateGoalReview:(_manifest,_outcomes,_identity,_unpublished,_retained,id)=>
         ({invocation:{...spec(id),cwd:'aggregate'},candidate:base,target:base,fingerprint:id}),
-      readAggregateGoalReview:(_manifest,prepared,directory)=>protocol>=102&&++reviewCount===1?{waiting:external}
-        :{pass:true,repairable:false,candidate:base,fingerprint:prepared.fingerprint,directory,findings:[],evidence:['Checked the goal']},
+      readAggregateGoalReview:(_manifest,prepared,directory)=>++reviewCount===1?{waiting:external}
+        :{status:'passed',pass:true,repairable:false,candidate:base,fingerprint:prepared.fingerprint,directory,findings:[],evidence:['Checked the goal']},
     },
   });
   const histories=[];
   const record=async handle=>{
     const history=await handle.fetchHistory();
-    const markers=history.events.flatMap(event=>event.markerRecordedEventAttributes?.details?.['patch-data']?.payloads??[])
-      .map(payload=>Buffer.from(payload.data).toString());
-    assert.ok(markers.every(marker=>!marker.includes('require-final-review-verdict')));
-    if(handle.workflowId===taskQueue){
-      assert.equal(markers.some(marker=>marker.includes('final-review-evidence')),protocol>=102);
-      assert.equal(markers.some(marker=>marker.includes('bounded-final-review')),protocol>=103);
-    }
+    assert.ok(!history.events.some(event=>event.markerRecordedEventAttributes?.details?.['patch-data']));
     histories.push({history,workflowId:handle.workflowId});
   };
   await worker.runUntil(async()=>{
@@ -94,16 +86,14 @@ for(const protocol of [101,102,103])test(`protocol ${protocol} histories replay 
         await record(handle);
         await record(review);
         aggregateGate.resolve();
-        if(protocol>=102){
-          const hold=await until(async()=>(await handle.query('controlState')).aggregateHold);
-          observe(`final review owner hold ${hold.id}`);
-          assert.equal(hold.id,'H1');
-          await record(handle);
-          const request=protocol===103?{args:[{hold:'H1'}]}:undefined;
-          assert.equal((await handle.executeUpdate('recheck',request)).status,'recheck-requested');
-          observe('final review Re-check accepted');
-        }
+        const hold=await until(async()=>(await handle.query('controlState')).aggregateHold);
+        observe(`final review owner hold ${hold.id}`);
+        assert.equal(hold.id,'H1');
+        await record(handle);
+        assert.equal((await handle.executeUpdate('recheck',{args:[{hold:hold.id}]})).status,'recheck-requested');
+        observe('final review Re-check accepted');
         assert.equal((await handle.result()).aggregate.pass,true);
+        await record(handle);
       });
     }finally{authorGate.resolve();aggregateGate.resolve();}
   });

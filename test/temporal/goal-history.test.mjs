@@ -114,7 +114,7 @@ async function offerVerifiedTicket(t){
   const workflow=await execution(t,invocationProof,{workflowId:outcomeId('alpha'),parent:{workflowId:'fixture-goal',runId:'parent'}});
   const invocation={id:'author',directory:'author',cwd:'fixture',executable:'node',args:[]};
   const verifier={...invocation,id:'verifier',directory:'verifier'};
-  const review={invocation:verifier,base:'base',integrationTicket:'alpha',integrationOfferV2:true,deliver:true,
+  const review={invocation:verifier,base:'base',integrationTicket:'alpha',deliver:true,
     team:{outcome:'Alpha',acceptance:['alpha']},project:{repo:'fixture',checks:[]}};
   const responses={readAssignments:{},reviewCandidate:{candidate:'alpha'},
     preparePolicy:{checks:[],policyHash:'policy',impact:{files:[{path:'shared.txt'}]}},
@@ -145,7 +145,7 @@ test('a dashboard pause withdraws an offered candidate before the integration wo
   assert.ok(withdrawal,'the offered candidate is withdrawn by the dashboard pause');
 });
 
-test('a missing joint reply and withdrawal acknowledgement time out into individual delivery',async t=>{
+test('a joint reply timeout waits for withdrawal settlement before individual delivery',async t=>{
   const {workflow,waiting}=await offerVerifiedTicket(t);
   const timer=waiting.find(command=>command.startTimer)?.startTimer;
   assert.ok(timer,'the offer has a reply deadline');
@@ -157,7 +157,14 @@ test('a missing joint reply and withdrawal acknowledgement time out into individ
   const settleTimer=settling.find(command=>command.startTimer)?.startTimer;
   assert.ok(settleTimer,'withdrawal has a settlement deadline');
   assert.equal((await workflow.query('workflowReports')).ticketIntegration.state,'withdrawing');
-  const fallback=await workflow.activate([{fireTimer:{seq:settleTimer.seq}}]);
+  const retry=await workflow.activate([{fireTimer:{seq:settleTimer.seq}}]);
+  assert.equal(scheduled(retry,'deliverCandidate'),undefined);
+  const resend=retry.find(command=>command.signalExternalWorkflowExecution?.signalName==='withdrawTicketIntegration')?.signalExternalWorkflowExecution;
+  assert.ok(resend,'the ticket retries an unconfirmed withdrawal');
+  const {offerId,candidate}=decode(resend.args[0]);
+  assert.equal(candidate,'alpha');
+  const fallback=await workflow.activate([{resolveSignalExternalWorkflow:{seq:resend.seq}},
+    signal('ticketIntegrationUpdate',{offerId,finished:true,step:{keys:['alpha'],state:'fallback',reason:'The joint integration reply timed out.'}})]);
   assert.ok(scheduled(fallback,'deliverCandidate'));
   assert.match((await workflow.query('workflowReports')).ticketIntegration.reason,/reply timed out/);
 });
@@ -236,25 +243,6 @@ test('an owner hold wakes the pending admission when it frees capacity',async t=
   assert.deepEqual(await workflow.activate([held]),[]);
 });
 
-test('replays the release goal admission commands and switches at the live frontier',async t=>{
-  const workflow=await execution(t),replay={isReplaying:true};
-  const planRead=scheduled(await workflow.activate([initialize(manifest)],replay),'readGoalPlan');
-  const concurrencyRead=scheduled(await workflow.activate([resolveActivity(planRead.seq,plan('queued'))],replay),'readGoalConcurrency');
-  let commands=await workflow.activate([{notifyHasPatch:{patchId:'fifo-goal-slot-admission'}},resolveActivity(concurrencyRead.seq,1)],replay);
-  const first=scheduled(commands,'acquireGoalSlot');
-  assert.equal(first.arguments.length,2);
-  commands=await workflow.activate([resolveActivity(first.seq,false)],replay);
-  const timer=commands.find(command=>command.startTimer).startTimer;
-  assert.equal(Number(timer.startToFireTimeout.seconds),1);
-  commands=await workflow.activate([{fireTimer:{seq:timer.seq}}],replay);
-  const second=scheduled(commands,'acquireGoalSlot');
-  assert.equal(second.arguments.length,2);
-  commands=await workflow.activate([resolveActivity(second.seq,false)],replay);
-  const existingTimer=commands.find(command=>command.startTimer).startTimer;
-  commands=await workflow.activate([{fireTimer:{seq:existingTimer.seq}}]);
-  assert.equal(decode(scheduled(commands,'acquireGoalSlot').arguments[2]),true);
-});
-
 const externalEvidence={kind:'external',reason:'The staging service is down.',resumeCondition:'Staging responds again.',evidence:['Connection refused']};
 
 async function settleDeliveredGoal(workflow,items=plan('first','second')){
@@ -297,7 +285,7 @@ async function startReview(workflow,prepare,id){
 async function reviewedGoal(workflow,prepare,id){
   const child=await startReview(workflow,prepare,id);
   const read=scheduled(await workflow.activate([finished(child.seq,{state:'completed',exitCode:0,directory:id})]),'readAggregateGoalReview');
-  assert.equal(decode(read.arguments[3]),'bounded');
+  assert.equal(read.arguments.length,3);
   return read;
 }
 

@@ -10,7 +10,7 @@ import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import * as activities from '../../src/temporal/activities.mjs';
-import {factoryWorkflows,service} from './service.mjs';
+import {executeFixtureCommand,factoryWorkflows,service} from './service.mjs';
 import {reconcileIntakeTurn,recordedPlanningDirectory} from '../../src/temporal/intake-turn-client.ts';
 import {assignmentFingerprint,startRoutedIntakeTurn} from '../../src/temporal/assignment-client.ts';
 import {retainInvocationInput} from '../../src/invocation-input.ts';
@@ -27,7 +27,7 @@ async function fixtureService(t,root){
 }
 
 // A planning turn that returns no structured result is asked once more before the owner sees a failure.
-test('planning turn without a structured result is retried once',{skip: herdrCoreSkip, timeout:120_000},async t=>{
+test('planning turn without a structured result is retried once',{timeout:120_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-planning-retry-')),id=randomUUID(),turns=join(root,'turns.txt');
   // The first turn ends in prose; the reminder turn answers with the intake JSON.
   const script=`const fs=require('node:fs'),input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(turns)},'turn\\n');
@@ -37,11 +37,18 @@ test('planning turn without a structured result is retried once',{skip: herdrCor
   const server=await fixtureService(t,root);if(!server)return;
   t.after(()=>server.close());
   const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
-  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities});
+  const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),
+    activities:{...activities,executeInvocation:executeFixtureCommand,
+      acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{}}});
   const client=new Client({connection:server.connection, namespace: server.namespace});
   const {result,directory}=await worker.runUntil(async()=>{
     const handle=await client.workflow.start('intakeTurnWorkflow',{workflowId:id,taskQueue:id,args:[invocation]});
     const result=await handle.result();
+    const history=await handle.fetchHistory();
+    const patches=history.events.flatMap(event=>event.markerRecordedEventAttributes?.details?.['patch-data']?.payloads??[])
+      .map(payload=>JSON.parse(Buffer.from(payload.data).toString()).id);
+    for(const retired of ['planning-structured-retry','planning-validation-corrections'])
+      assert.ok(!patches.includes(retired), `Retired patch ${retired} recorded in current history`);
     // Readback binds the reply to the retry's recorded execution.
     return {result,directory:await recordedPlanningDirectory(handle,{runId:handle.firstExecutionRunId,fingerprint:assignmentFingerprint([invocation])})};
   });
@@ -83,7 +90,7 @@ test('planning correction and reply retention work with a fake Orchestrator and 
       writeFileSync(join(directory,'stdout.log'),JSON.stringify(answers[index]??{
         type:'assistant.message',data:{content:'I have no structured result.'},
       }));
-      return activities.retainIntakeReply(directory,true);
+      return activities.retainIntakeReply(directory);
     };
     const reply=await correctPlanningReply(await orchestrator(),orchestrator);
     assert.equal(attempt,3);

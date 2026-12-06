@@ -13,7 +13,7 @@ export interface Invocation {
   planningArchitectureRules?: { files:import('./architecture.ts').ArchitectureRuleSnapshot; settings?:import('./architecture.ts').ArchitectureSettings };
   timeoutMs?: number;
   /** Bounds Temporal recovery for a final goal reviewer. */
-  finalReviewAttempt?:true|'single';
+  finalReviewAttempt?:'single';
   /** A ticket scope or existing-target verification turn with scoped read tools. */
   readOnlyTicketCheck?:true;
   /** Stop this read-only turn when the provider reports this much token usage. */

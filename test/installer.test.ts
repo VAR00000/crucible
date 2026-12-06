@@ -1379,10 +1379,17 @@ test('full setup uses fake commands on PATH with an answers file and stores the 
 test('update names in-flight goals and backs up SQLite before activating a version tag', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
-  f.system.active = async () => [{workflowId: 'goal-123', state: f.state}];
-  assert.equal(await f.run(['update']), 1);
-  assert.match(f.output.join('\n'), /goal-123/);
-  assert.ok(!f.calls.includes('activate'));
+  const held = {workflowId: 'goal-held', state: f.state, title: 'Held for owner',
+    blockedTickets: [{key: 'export', url: 'https://github.com/acme/widgets/issues/13'}]};
+  for (const goal of [{workflowId: 'goal-running', state: f.state}, held]) {
+    f.system.active = async () => [goal];
+    const calls = f.calls.length;
+    const output = f.output.length;
+    assert.equal(await f.run(['update']), 1);
+    assert.match(f.output.slice(output).join('\n'), /Drain these goals/);
+    assert.ok(f.output.slice(output).some(line => line.includes(goal.workflowId)));
+    assert.ok(!f.calls.slice(calls).some(call => /^(?:activate|git fetch )/.test(call)));
+  }
   f.system.active = async () => [];
   const nextVersion = '4.6.0';
   const backups = join(f.state, 'backups');

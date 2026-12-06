@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,openSync,closeSync,renameSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
-import {isAbsolute,join} from 'node:path';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
@@ -30,8 +30,6 @@ async function until(check){
   while(Date.now()<deadline){if(await check())return;await setTimeout(100);}
   assert.fail('Expected publication effect was not observed');
 }
-
-const priorWorkflows=process.env.HERDR_TEMPORAL_PREVIOUS_WORKFLOWS;
 
 export function publicationHeartbeatCase(){
 test('delivery heartbeat reports the owned publication throughout native observation',async t=>{
@@ -87,7 +85,7 @@ test('delivery heartbeat reports the owned publication throughout native observa
 
 export function publicationRecoveryCase(mode){
 test(`an unfinished Git publication handles ${mode} without replaying an effect`,{
-  skip:herdrCoreSkip||mode==='postgres-replacement'&&dockerCiSkip||mode==='worker-upgrade'&&!priorWorkflows&&'opt-in: set HERDR_TEMPORAL_PREVIOUS_WORKFLOWS to the absolute path of the prior Workflow source'
+  skip:herdrCoreSkip||mode==='postgres-replacement'&&dockerCiSkip
     ||mode==='postgres-replacement'&&process.env.HERDR_TEMPORAL_NATIVE_POSTGRES!=='1'&&'opt-in: replaces a private PostgreSQL service; set HERDR_TEMPORAL_NATIVE_POSTGRES=1',
 },async t=>{
   const resume=mode.startsWith('pause-resume'),retryAmendment=mode.startsWith('amend-retry');
@@ -109,33 +107,23 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
   await git.command(repo,'config','core.hooksPath',hooks);
   const id=randomUUID(),workflowsPath=fileURLToPath(new URL('../../src/temporal/workflows.ts',import.meta.url));
   const postgres=mode==='postgres-replacement'?postgresService(root,`herdr-temporal-publication-${id}`):undefined;
-  const upgrade=mode==='worker-upgrade';
-  const serviceReplacement=upgrade||mode==='service-replacement'||Boolean(postgres);
-  const bundle=upgrade?undefined:await factoryWorkflowBundleFile();
-  let previousWorkflowHash;
-  if(upgrade){
-    assert.ok(isAbsolute(priorWorkflows),'Supply the absolute path to the prior Workflow source');
-    const previous=readFileSync(priorWorkflows);
-    assert.notDeepEqual(previous,readFileSync(workflowsPath),'The prior Workflow must differ from the replacement');
-    previousWorkflowHash=createHash('sha256').update(previous).digest('hex');
-  }
-  const legacyInput='Original Workflow publication input';
+  const serviceReplacement=mode==='service-replacement'||Boolean(postgres);
+  const bundle=await factoryWorkflowBundleFile();
   const adapter=new HerdrAdapter();
   const owner={id,directory:join(root,'author'),cwd:workspace.path,executable:process.execPath,timeoutMs:15000,
-    ...(upgrade?{stdin:legacyInput}:{}),
     args:['-e',`const fs=require('node:fs'),cp=require('node:child_process'),input=fs.readFileSync(0,'utf8');
       const revised=input.includes('Use revised wording');
       fs.writeFileSync('README.md',revised?'Revised':'Updated');
       cp.execFileSync('git',['add','.']);cp.execFileSync('git',['commit','-m','candidate']);`]};
   const verifier={...owner,id:randomUUID(),directory:join(root,'verifier'),args:['-e',
     "const cp=require('node:child_process'),fs=require('node:fs'),input=fs.readFileSync(0,'utf8');require('node:assert/strict').equal(fs.readFileSync('README.md','utf8'),input.includes('Use revised wording')?'Revised':'Updated');console.log(JSON.stringify({candidate:cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),pass:true,findings:[],evidence:['Checked requested documentation wording']}));"]};
-  const worker=(name,workflowOnly=false,workflowSource=workflowsPath)=>{
+  const worker=(name,workflowOnly=false)=>{
     const log=openSync(join(root,name+'.log'),'a');
     const configured=workflowOnly?'workflow-only':retryAmendment?'retry-amend-reconciliation':lostPublicationAck?'delay-publication-ack':
       ({'slow-cleanup':'slow-cleanup','amend-second-pause':'pause-after-reconciliation'}[mode]);
     try{
       return ownWorker(t,spawn(process.execPath,[fileURLToPath(new URL('./worker.mjs',import.meta.url)),server.address,id,
-        workflowSource,configured??'',bundle??'',bundle?'fixture-commands':'',server.namespace],{windowsHide:true,stdio:['ignore',log,log,'ipc']}));
+        workflowsPath,configured??'',bundle,'fixture-commands',server.namespace],{windowsHide:true,stdio:['ignore',log,log,'ipc']}));
     }finally{closeSync(log);}
   };
   const publicationLocation=temporalPublicationProcess(owner);
@@ -143,7 +131,7 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
   const resultWithin=()=>server.connection.withDeadline(Date.now()+60_000,()=>workflow.result());
   try{
     server=await (postgres?.start()??(serviceReplacement?privateTemporalService(root):startTemporal()));
-    first=worker('first',false,upgrade?priorWorkflows:workflowsPath);
+    first=worker('first');
     const client=new Client({connection:server.connection, namespace: server.namespace}).workflow;
     const args=[owner,[],{invocation:verifier,base,project,deliver:true}];
     workflow=await client.start('invocationProof',{workflowId:id,taskQueue:id,args});
@@ -318,13 +306,6 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
       assert.equal(unfinished.status.name,'RUNNING');
       assert.ok(unfinished.raw.pendingActivities?.some(activity=>activity.activityType?.name==='deliverCandidate'));
       const history=await workflow.fetchHistory();
-      if(upgrade){
-        const scheduled=history.events.find(event=>event.activityTaskScheduledEventAttributes?.activityType?.name==='deliverCandidate');
-        const input=scheduled?.activityTaskScheduledEventAttributes?.input?.payloads?.[0];
-        assert.ok(input);
-        assert.equal(defaultPayloadConverter.fromPayload(input).stdin,legacyInput,
-          'The run must retain the original non-compacted publication input');
-      }
       await Worker.runReplayHistory(await factoryWorkflows(),history,id);
       assert.equal(processIdentity(pid),identity);
       assert.equal(readFileSync(join(publication.directory,'child.json'),'utf8'),nativeIdentity);
@@ -366,7 +347,7 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
       assert.equal(schedules[0].activityTaskScheduledEventAttributes.activityId,initialActivity.activityId);
       assert.equal(history.events.filter(event=>String(event.activityTaskCompletedEventAttributes?.scheduledEventId)===String(schedules[0].eventId)).length,1);
       await Worker.runReplayHistory(await factoryWorkflows(),history,id);
-      t.diagnostic(JSON.stringify({runId,base,candidate,publication:publication.id,storage:postgres?'postgresql':'sqlite',previousWorkflowHash,replayed:['unfinished','completed'],targetUpdates:1}));
+      t.diagnostic(JSON.stringify({runId,base,candidate,publication:publication.id,storage:postgres?'postgresql':'sqlite',replayed:['unfinished','completed'],targetUpdates:1}));
     }
   }finally{
     try{

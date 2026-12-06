@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { roleResult } from './role-result.ts';
-import { ledgerNotes } from './findings-ledger.ts';
+import { ledgerNotes, verdictLedger } from './findings-ledger.ts';
 
 export const exceedsInlineSourceVerdict = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) > 8 * 1024;
 export const retainedSourceFindings = 'Independent verification rejected the source. Exact findings are retained in the verifier invocation.';
@@ -25,7 +25,7 @@ export function sourceVerdict(invocation: { directory: string }, candidate: stri
   findings: string[], result: Record<string, unknown>, compact: boolean, structuredBlockers = false) {
   const evidence = Array.isArray(result.evidence) ? result.evidence : [];
   // The Verifier's class and repeat notes feed the ticket's findings ledger; a pass has none.
-  const ledger = pass ? [] : ledgerNotes(result.ledger, findings.length);
+  const ledger = pass ? [] : ledgerNotes(verdictLedger(result.ledger, result.findings), findings.length);
   const verdict = { candidate, base, pass, status: pass ? 'passed' : 'rejected', findings, evidence,
     directory: invocation.directory, ...(ledger.length ? { ledger } : {}) };
   if (!compact || !exceedsInlineSourceVerdict([findings, evidence])) return verdict;

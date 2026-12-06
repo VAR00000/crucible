@@ -32,7 +32,10 @@ test('a held ticket gives its slot to an independent sibling and takes it back o
   const outcome=async(name,verifierScript)=>{
     const workspace=await git.create(project,randomUUID(),join(root,name+'-workspace'));
     const role=(role,script)=>({id:id+'-'+name+'-'+role,directory:join(root,name+'-'+role),cwd:workspace.path,executable:process.execPath,args:['-e',common+script],timeoutMs:15000});
-    return [role('developer',`fs.appendFileSync('${name}.txt','x');git('add','.');git('commit','-m','work');`),[],{invocation:role('verifier',verifierScript),base,project,repair:true}];
+    return [role('developer',`fs.appendFileSync('${name}.txt','x');git('add','.');git('commit','-m','work');`),[],{
+      invocation:role('verifier',verifierScript),base,project,repair:true,
+      temporalRoute:{state:root,admission:'temporal',attempt:'fixture'},
+    }];
   };
   // The first ticket's only finding is evidence no change can produce: it waits for the owner.
   const first=await outcome('first',`const input=fs.readFileSync(0,'utf8'),head=git('rev-parse','HEAD');

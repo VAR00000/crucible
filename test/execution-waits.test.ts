@@ -7,7 +7,9 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {captureInstructions,engineeringGuidance,readInstructionResource} from '../src/engineering-skills.ts';
 
-const roles=['intake','native','developer','verifier'] as const;
+// The Developer contract states its own wait rule and the native Orchestrator's operations reference repeats it;
+// the shared file goes to the remaining profile.
+const roles=['verifier'] as const;
 test('fresh role bundles expose their captured command-wait guidance inline and through exact references',t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-waits-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const snapshot=captureInstructions(root),resource=readInstructionResource(snapshot,'roles/execution-waits.md');
@@ -15,6 +17,11 @@ test('fresh role bundles expose their captured command-wait guidance inline and 
   assert.ok(engineeringGuidance(role,snapshot).prompt.includes(resource.content),`${role} receives the captured shared guidance`);
   assert.ok(engineeringGuidance(role,snapshot,{referencesOnly:true}).prompt.includes(resource.path),`${role} can read the exact captured resource`);
  }
+ for(const role of ['developer','intake','native'] as const)assert.ok(!engineeringGuidance(role,snapshot).prompt.includes(resource.content));
+ const operations=readInstructionResource(snapshot,'roles/engineering-operations.md');
+ assert.match(operations.content,/interruptible tool wait of 30–45 seconds, never above 60\. Silence or a timeout does not prove termination: inspect the handle/);
+ assert.ok(engineeringGuidance('native',snapshot).prompt.includes('Requested operations reference: '+operations.path.replaceAll('\\','/')),'The native Orchestrator is given the exact reference');
+ assert.match(readInstructionResource(snapshot,'roles/developer.md').content,/interruptible tool wait of 30–45 seconds, never above 60[^\r\n]*Silence or a timeout does not prove termination: inspect the handle/);
 });
 
 test('an older retained instruction bundle stays usable without importing newly installed wait guidance',t=>{

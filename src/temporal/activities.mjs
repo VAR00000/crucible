@@ -9,7 +9,7 @@ import {nativeWorkerJournalPath} from '../native-worker.ts';
 import {ApplicationFailure,Context} from '@temporalio/activity';
 import {setTimeout} from 'node:timers/promises';
 import {closeSync,existsSync,openSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync,mkdirSync} from 'node:fs';
-import {ledgerForRun,recordRejection,recordRulings,rulingsView} from '../findings-ledger.ts';
+import {ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../findings-ledger.ts';
 import {dirname,join} from 'node:path';
 import {stateLocation} from '../path-identity.ts';
 import {fileURLToPath} from 'node:url';
@@ -296,8 +296,9 @@ export async function readVerification(invocation,candidate,base,sourceMvp,compa
   return readBoundVerification(invocation,candidate,base,sourceMvp,compactLargeEvidence,true,contribution,criteriaRequirement);
 }
 
+// A finding the Verifier wrote as an object is still a blocking finding: it is carried as text, never dropped.
 function verifierFindings(result){
-  return Array.isArray(result.findings)?result.findings.filter(item=>typeof item==='string'&&item.trim()):[];
+  return verdictFindings(result.findings);
 }
 
 const unspecifiedSourceFinding='The independent Verifier rejected the candidate without a specific finding; read its evidence and report.';
@@ -615,26 +616,20 @@ async function sealIntegrationPublication(lock,git,project,directory,workflowId,
   return delivery;
 }
 
-export async function settleIntegrationPublication(owner,review){
-  let directory=owner.directory;
-  if(!review){
-    const {manifest,identity,group,members}=owner;
-    const goal=readGoal(manifest);
-    directory=join(goal.directory,identity,'developer');
-    review={project:goal.project,temporalRoute:goal.route,ticket:{intake:goal.intake.id},integrationGroup:group,integrationMembers:members};
-  }
-  const {project,integrationGroup:group}=review,git=new GitDelivery();
-  directory=group.settlementDirectory??directory;
+export async function settleIntegrationPublication({manifest,identity,group,members}){
+  const {project,route,intake,directory:goalDirectory}=readGoal(manifest),git=new GitDelivery();
+  const directory=group.settlementDirectory??join(goalDirectory,identity,'developer');
   const common=realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
   using lock=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
   lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
   const retained=JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
-  const {reservation}=publicationOwnership(retained,review.temporalRoute);
+  const {reservation}=publicationOwnership(retained,route);
   const own=reservation?.effect?.kind==='temporal-delivery'&&reservation.integration?.workflowId===group.workflowId&&
     reservation.integration.expiresAt===group.expiresAt;
-  const delivery=await sealIntegrationPublication(lock,git,project,directory,group.workflowId,own?reservation:undefined,review.integrationMembers);
+  const delivery=await sealIntegrationPublication(lock,git,project,directory,group.workflowId,own?reservation:undefined,members);
   lock.exec('COMMIT');
-  if(delivery)closePublishedTickets(review,delivery.commit,undefined,{directory});
+  if(delivery)closePublishedTickets({project,temporalRoute:route,ticket:{intake:intake.id},integrationMembers:members},
+    delivery.commit,undefined,{directory});
   return delivery;
 }
 
@@ -1419,22 +1414,19 @@ export function retainIntakeIssue(issue, invocation, directory, outcome) {
   return retainIssue(issue, invocation, directory, outcome, { retainDigest: true });
 }
 
-export async function retainIntakeReply(directory, correctable = false) {
-  let result, reply;
+export async function retainIntakeReply(directory) {
+  let result;
   try {
     result = roleResult(directory);
   } catch (error) {
-    if (correctable && error instanceof RoleFormatError) return { finding: error.message, correction: true };
-    if (!(error instanceof RoleFormatError) || !error.reply) return { finding: String(error.message ?? error) };
-    reply = { message: error.reply, ready: false };
+    return { finding: String(error.message ?? error), ...(error instanceof RoleFormatError ? { correction: true } : {}) };
   }
-  if (result) {
-    try {
-      if (result.action != null || result.actions?.length) throw Error('A planning turn cannot change assignment controls');
-      reply = validateIntakeReply(result, false, { version: correctable ? 3 : 2 });
-    } catch (error) {
-      return { finding: String(error.message ?? error), ...(correctable ? { correction: true } : {}) };
-    }
+  let reply;
+  try {
+    if (result.action != null || result.actions?.length) throw Error('A planning turn cannot change assignment controls');
+    reply = validateIntakeReply(result, false, { version: 3 });
+  } catch (error) {
+    return { finding: String(error.message ?? error), correction: true };
   }
   const path = join(directory, 'intake-reply.json');
   const bytes = JSON.stringify(reply);
@@ -1447,8 +1439,8 @@ export async function retainIntakeReply(directory, correctable = false) {
 }
 
 /** Appends one Verifier rejection, idempotent per run and round, and returns the bounded view. */
-export async function recordFindingsRejection(location,rejection,algorithm){
-  return updateFindingsLedger(location,ledger=>recordRejection(ledger,rejection,algorithm,location.decisionRun));
+export async function recordFindingsRejection(location,rejection){
+  return updateFindingsLedger(location,ledger=>recordRejection(ledger,rejection,location.decisionRun));
 }
 
 /** Records amendments as settled entries, idempotent per run and brief revision; `settles`, `by` and `decision` name the class, who ruled and the decision record. */

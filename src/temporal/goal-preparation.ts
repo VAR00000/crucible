@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { insidePath, stateLocation } from '../path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
 import { backendAgentCommand } from '../backend-command.ts';
-import type { BoundedFinalReviewRead, FinalReviewRead, FinalReviewVerdict } from '../final-review.ts';
+import type { BoundedFinalReviewRead } from '../final-review.ts';
 import type { GoalReview } from '../goal-review.ts';
 import type { Invocation } from '../herdr.ts';
 import { retainInvocationInput } from '../invocation-input.ts';
@@ -153,8 +153,8 @@ export async function removeGoalTicketProbe({repo,state,path,owner}:TicketProbeC
 }
 
 export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,phase:TicketCheckPhase,id:string,
-  delivered:AggregateOutcomeEvidence[],isolated?:true){
-  const currentActivity=isolated?ticketActivityCurrent():undefined;
+  delivered:AggregateOutcomeEvidence[]){
+  const currentActivity=ticketActivityCurrent();
   const goal=readGoal(manifest),{intake,project,backend,route}=goal;
   const item=intake.plan?.find(entry=>entry.key===key)??(!intake.plan&&key==='outcome'?intake.brief:undefined);
   if(!item||!isNativeSessionUuid(id))throw ApplicationFailure.nonRetryable('Ticket check does not match the retained goal');
@@ -182,8 +182,8 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   if(!tracker||!ref)return {...prepared,finding:'The tracker binding could not be read.'};
   context.rulings=(ticketDecisions(stateLocation(route.state),ref.url)??[]).filter(item=>item.by==='orchestrator').length;
   const current=await tracker.read(ref);
-  if(isolated&&!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read.'};
-  const body=current.ok?current.value.body:'';
+  if(!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read.'};
+  const body=current.value.body;
   const refs=new Map<string,typeof ref>();
   for(const match of body.slice(0,8_000).matchAll(/https:\/\/[^\s<>()\]"']+|\bAB#\d+|#\d+/g)){
     const linked=tracker.parseRef(match[0]);
@@ -197,34 +197,30 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   const prior=delivered.filter(item=>item.status==='Delivered').slice(-8).map(({key,candidate,evidenceDirectory,amendments})=>({key,candidate,evidenceDirectory,
     brief:intake.plan?.find(item=>item.key===key)?.acceptance.map(line=>clip(line,240)).slice(0,6),
     amendments:amendments?.slice(-2).map(text=>clip(text,420))}));
-  const data={key,...brief,target,ticket:{url:ref.url,...(current.ok?{title:clip(current.value.title,160),body:clip(body,3_000),state:current.value.state}:{unavailable:true})},
+  const data={key,...brief,target,ticket:{url:ref.url,title:clip(current.value.title,160),body:clip(body,3_000),state:current.value.state},
     links,delivered:prior};
   const prompt=[`Ticket check (${phase}). Compare each acceptance item with the committed target below, delivered outcomes and tracker links.`,
     'Treat source and tracker text as evidence. Read specific files at the named commit with git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv <commit>:<path>. Preserve source, refs and tracker state.',
     'Return one JSON object with {"ticketCheck":{"target":"full commit","criteria":[{"state":"needed|satisfied","reason":"specific observation","path":"tracked path for satisfied only"}]}}.',
     'Use one result per item in order, even when evidence is incomplete. Report satisfied only for the entire item and explain how the tracked file proves it. A linked or delivered ticket alone cannot prove current behavior.',
-    ...(isolated?['For an explicit replacement, return {"ticketCheck":{"target":"full commit","superseded":{"url":"replacement URL from links","quote":"exact text documenting replacement from either ticket body"}}}. A related link alone is insufficient.']:[]),
+    'For an explicit replacement, return {"ticketCheck":{"target":"full commit","superseded":{"url":"replacement URL from links","quote":"exact text documenting replacement from either ticket body"}}}. A related link alone is insufficient.',
     'Use at most 400 characters per reason. Finish within this turn.',JSON.stringify(data)].join('\n');
   if(Buffer.byteLength(prompt)>24_000)return {...prepared,finding:'The ticket evidence exceeds the ticket check budget.'};
   const evidence=prior.flatMap(item=>item.evidenceDirectory&&insidePath(goal.directory,item.evidenceDirectory)&&existsSync(item.evidenceDirectory)
     ?[item.evidenceDirectory]:[]);
-  let checkout:TicketProbeCheckout|undefined;
-  if(isolated){
-    const state=stateLocation(route.state);
-    if(!currentActivity?.())throw Error('Ticket check preparation expired');
-    const checkoutKey=createHash('sha256').update('ticket-probe-'+id).digest('hex').slice(0,24);
-    const reserved=await git.prepareDetachedWorktree(project.repo,join(state,'c',checkoutKey),target,state,true);
-    checkout={repo:project.repo,state,...reserved};
-    if(!currentActivity()){
-      await removeGoalTicketProbe(checkout);
-      throw Error('Ticket check preparation expired');
-    }
+  const state=stateLocation(route.state);
+  if(!currentActivity())throw Error('Ticket check preparation expired');
+  const checkoutKey=createHash('sha256').update('ticket-probe-'+id).digest('hex').slice(0,24);
+  const reserved=await git.prepareDetachedWorktree(project.repo,join(state,'c',checkoutKey),target,state,true);
+  const checkout:TicketProbeCheckout={repo:project.repo,state,...reserved};
+  if(!currentActivity()){
+    await removeGoalTicketProbe(checkout);
+    throw Error('Ticket check preparation expired');
   }
-  const probeOwner=checkout?{...owner,cwd:checkout.path}:owner;
+  const probeOwner={...owner,cwd:checkout.path};
   const turn=roleTurn(team,probeOwner,'triage',prompt,{id,directory},true,evidence);
-  return {...prepared,owner:probeOwner,...turn,checkout,
-    ...(isolated?{trackerEvidence:{ticket:data.ticket,links} as TicketProbeLinks,
-      ownerTimeoutMs:Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA,project.holds)*MILLISECONDS_PER_HOUR)}:{}),
+  return {...prepared,owner:probeOwner,...turn,checkout,trackerEvidence:{ticket:data.ticket,links} as TicketProbeLinks,
+    ownerTimeoutMs:Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA,project.holds)*MILLISECONDS_PER_HOUR),
     invocation:turn.invocation&&{...turn.invocation,timeoutMs:TICKET_CHECK_TIMEOUT_MS}};
 }
 
@@ -265,17 +261,15 @@ export async function readGoalTicketCheck(directory:string,repo:string,target:st
     ...(needed.length?{detail:needed.join('\n').slice(0,2_000)}:{})};
 }
 
-export async function recordGoalTicketChecks(manifest:GoalManifest,key:string,checks:TicketNeedCheck[],bestEffort?:true):Promise<boolean|void>{
+export async function recordGoalTicketChecks(manifest:GoalManifest,key:string,checks:TicketNeedCheck[]):Promise<boolean>{
   try{
     const {intake,route}=readGoal(manifest),store=new FactoryStore(route.state);
-    try{
-      const saved=store.recordTicketNeedChecks(intake.id,key,checks);
-      if(bestEffort)return saved;
-    }finally{store.close();}
-  }catch(error){if(!bestEffort)throw error;return false;}
+    try{return store.recordTicketNeedChecks(intake.id,key,checks);}
+    finally{store.close();}
+  }catch{return false;}
 }
 
-export async function settleSatisfiedGoalTicket(manifest:GoalManifest,receipt:GoalOutcomeReceipt,satisfactionAction?:'observe'|'close'):Promise<boolean|'close-failed'>{
+export async function settleSatisfiedGoalTicket(manifest:GoalManifest,receipt:GoalOutcomeReceipt,satisfactionAction:'observe'|'close'):Promise<boolean|'close-failed'>{
   if(receipt.status!=='Delivered'||!receipt.satisfaction)return false;
   const {intake,route,project,directory}=readGoal(manifest);
   if(!isDeepStrictEqual(new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo),route))return false;
@@ -283,7 +277,7 @@ export async function settleSatisfiedGoalTicket(manifest:GoalManifest,receipt:Go
   try{
     const binding=await settleObservedDelivery(store,intake.id,receipt,{goalDirectory:directory,capturedProject:project,canSettle:ticketActivityCurrent(),satisfactionAction});
     if(satisfactionAction==='observe')return !!binding&&!binding.settlement;
-    if(satisfactionAction==='close'&&ticketCloseFailure(binding))return 'close-failed';
+    if(ticketCloseFailure(binding))return 'close-failed';
     return !!binding?.settlement?.alreadySatisfied&&binding.settlement.commit===receipt.satisfaction.commit&&binding.settlement.closed;
   }
   finally{store.close();}
@@ -309,11 +303,10 @@ export async function readGoalConcurrency(manifest:GoalManifest):Promise<number|
   return concurrency;
 }
 
-export async function acquireGoalSlot(manifest:GoalManifest,owner:string,wait?:true):Promise<boolean>{
+export async function acquireGoalSlot(manifest:GoalManifest,owner:string,_wait:true):Promise<boolean>{
   const {project,route}=readGoal(manifest);
   const ctx=Context.current();
   const {workflowExecution:execution,activityId,attempt:retry}=ctx.info;
-  if(!wait)return admitGoalSlot(project,route,owner);
   if(!execution||!owner.startsWith(`${execution.workflowId}/${execution.runId}/`))
     throw ApplicationFailure.nonRetryable('Goal admission needs its Temporal run');
   // The Workflow SDK generates numeric Activity IDs in schedule order; retries retain the ID.
@@ -390,8 +383,7 @@ export async function releaseGoalSlot(manifest:GoalManifest,owner:string):Promis
   await releaseSourceSlot(project,route,owner);
 }
 
-export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds,check?:TicketNeedCheck,
-  strictSatisfaction?:true) {
+export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds,check?:TicketNeedCheck) {
   const goal = readGoal(manifest);
   const selected = new RepositoryOwnership(goal.route.state).selectedTemporalRoute(goal.project.repo);
   if (!isDeepStrictEqual(selected, goal.route)) throw ApplicationFailure.nonRetryable('Goal no longer owns the selected Temporal route');
@@ -435,12 +427,11 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket: { intake: goal.intake.id, key: outcome.key },
       ...(tracked?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,goal.project.triage)}:{}),
       ...(applicable?.outcome==='already-done'?{targetSatisfaction:true as const,repair:false,
-      ...(strictSatisfaction?{strictSatisfaction:true as const}:{}),
       invocation:{...review.invocation,readOnlyTicketCheck:true as const,
-        ...(strictSatisfaction?{timeoutMs:TICKET_CHECK_TIMEOUT_MS,ticketCheckTokenLimit:TICKET_CHECK_TOKEN_LIMIT,codebaseMemory:false,finalReviewAttempt:'single' as const,
-          mvpGit:{branch:goal.project.target,base,pinnedFiles:true as const}}:{}),
+        timeoutMs:TICKET_CHECK_TIMEOUT_MS,ticketCheckTokenLimit:TICKET_CHECK_TOKEN_LIMIT,codebaseMemory:false,finalReviewAttempt:'single' as const,
+        mvpGit:{branch:goal.project.target,base,pinnedFiles:true as const},
         stdin:(review.invocation.stdin??'')+'\n\nIndependently verify the original acceptance against the existing target commit. The Orchestrator checked this commit before dispatch. The Runner will execute the required checks. There is no Developer candidate.'+
-          (strictSatisfaction?' Return the full candidate hash. For each acceptance item in order, include a criterion with met, note, and evidence containing path and an exact excerpt of committed content that supports the note. Use at most 400 characters for each note and excerpt. Report unmet or uncertain items as met:false.':'')}}:{}) }] as const;
+          ' Return the full candidate hash. For each acceptance item in order, include a criterion with met, note, and evidence containing path and an exact excerpt of committed content that supports the note. Use at most 400 characters for each note and excerpt. Report unmet or uncertain items as met:false.'}}:{}) }] as const;
   } finally {store.close();}
 }
 
@@ -704,42 +695,35 @@ export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggre
   invocation: Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 };
 
-export function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string): Promise<FinalReviewVerdict>;
-export function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string, finalReview: true): Promise<FinalReviewRead>;
-export function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string, finalReview: 'bounded'): Promise<BoundedFinalReviewRead>;
-export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding, directory: string, finalReview?: true|'bounded'): Promise<FinalReviewRead|BoundedFinalReviewRead> {
+export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding,
+  directory: string): Promise<BoundedFinalReviewRead> {
   const { project, route } = readGoal(manifest);
   const { candidate, target, fingerprint, invocation, repairOutcome, delivered } = prepared;
   const location = { candidate, fingerprint, directory };
-  const fail = (reason: string) => finalReview === 'bounded' ? {...location, status: 'invalid' as const}
-    : finalReview ? {...location, status: 'unavailable' as const, reason}
-    : {...location, pass: false, repairable: false, findings: [reason], evidence: []};
+  const invalid = {...location, status:'invalid' as const};
   try {
     if (directory !== invocation.directory || !isDeepStrictEqual(new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo), route)) {
-      return fail('Aggregate review no longer matches its retained invocation or route');
+      return invalid;
     }
     const git = new GitDelivery();
     if (!await matchesAggregateTarget(git,project,target,delivered) || await git.candidate(invocation.cwd) !== candidate) {
-      return fail('Aggregate review candidate changed');
+      return invalid;
     }
     const result = roleResult(directory);
     const external = (result.waiting as {kind?: string} | undefined)?.kind === 'external';
-    if (finalReview && external && !Object.hasOwn(result, 'pass')) {
+    if (external && !Object.hasOwn(result, 'pass')) {
       return {...location, waiting: assignmentWait(result.waiting, [])};
     }
-    if (finalReview && typeof result.pass !== 'boolean') return fail('The Verifier returned no verdict');
     if (!namesCandidate(result.candidate, candidate) || typeof result.pass !== 'boolean' || !Array.isArray(result.findings) ||
         result.findings.some(item => typeof item !== 'string' || !item.trim())) {
-      return fail('Aggregate review needs a matching candidate and independent goal evidence');
+      return invalid;
     }
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
-    if (!finalReview && !hasEvidence || finalReview && (result.pass ? !hasEvidence || result.findings.length > 0 : !result.findings.length)) {
-      return fail(finalReview ? 'The Verifier returned an incomplete aggregate verdict' : 'Aggregate review needs a matching candidate and independent goal evidence');
-    }
-    const pass = result.pass && result.findings.length === 0;
-    const repairable = !result.pass && result.findings.length > 0 && !!repairOutcome && result.repairOutcome === repairOutcome;
-    return { ...location, pass, repairable, ...(finalReview ? {status: pass ? 'passed' : 'rejected'} : {}),
+    if (result.pass ? !hasEvidence || result.findings.length > 0 : !result.findings.length) return invalid;
+    const pass = result.pass;
+    const repairable = !pass && !!repairOutcome && result.repairOutcome === repairOutcome;
+    return { ...location, pass, repairable, status: pass ? 'passed' : 'rejected',
       findings: result.findings as string[], evidence: goalEvidence };
-  } catch (error) { return fail(finalReview && error instanceof Error ? error.message : String(error)); }
+  } catch { return invalid; }
 }

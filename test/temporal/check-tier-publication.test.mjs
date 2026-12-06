@@ -1,6 +1,7 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import fs,{existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
@@ -131,7 +132,7 @@ test('individual delivery can recover a joint reservation with a reused PID or a
 });
 
 test('a ticket withdrawn after reservation and before native dispatch fences the joint publication',async t=>{
-  const {deliver,owner,review,target,base,candidate}=await fixture(t,'fast');
+  const {deliver,owner,project,target,base,candidate}=await fixture(t,'fast');
   const integrationGroup={workflowId:'goal/integration/group',expiresAt:Date.now()+60_000};
   const joint={integrationGroup,ticket:{intake:'fixture',key:'alpha'},
     integrationMembers:[{key:'alpha',workflowId:'goal/outcome/alpha',offerId:'offer'}]};
@@ -148,7 +149,11 @@ test('a ticket withdrawn after reservation and before native dispatch fences the
 
   assert.equal((await deliver(joint,context)).status,'unavailable');
   assert.equal(await target(),base);
-  assert.equal(await settleIntegrationPublication(owner,{...review,...joint}),undefined);
+  const directory=dirname(owner.directory),path=join(directory,'goal.json');
+  const goal=JSON.stringify({directory,project,intake:{id:'fixture'}});
+  writeFileSync(path,goal);
+  assert.equal(await settleIntegrationPublication({manifest:{path,sha256:createHash('sha256').update(goal).digest('hex')},
+    identity:'group',group:{...integrationGroup,settlementDirectory:owner.directory},members:joint.integrationMembers}),undefined);
   admission='offer';
   assert.equal((await deliver(joint,context)).status,'unavailable','the settled group cannot reserve again');
   assert.equal((await deliver()).status,'delivered');

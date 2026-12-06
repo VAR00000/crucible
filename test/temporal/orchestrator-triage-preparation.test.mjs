@@ -25,14 +25,3 @@ for(const [name,options,problem] of [
   assert.ok(seen.some(reports=>reports.needs));
   assert.equal(result.verification.pass,true);
 });
-
-test('a main workflow replays and continues its live repair with legacy triage rules',{skip:herdrCoreSkip,timeout:120_000},async t=>{
-  const {result,repairAdmissions,triages}=await triageScenario(t,{upgrade:true,roundFindings:[
-    {finding:'Date reader accepts invalid dates',readingPoint:'readDate'},
-  ],drive:(_handle,_reports,_root,{repairAdmissions})=>{
-    assert.deepEqual(repairAdmissions.filter(Boolean),[],'a replayed legacy workflow enabled rulingRequest in a live repair');
-  }});
-  assert.ok(repairAdmissions.length);
-  assert.equal(result.verification.pass,true);
-  assert.equal(triages.length,0);
-});

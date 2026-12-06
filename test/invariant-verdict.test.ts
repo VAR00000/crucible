@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {GitDelivery} from '../src/git.ts';
-import {invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/invariant-verdict.ts';
+import {criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/invariant-verdict.ts';
 import {roleReminder,FORMAT_REMINDER} from '../src/role-result.ts';
 import {validateIntakeReply} from '../src/planning.ts';
 
@@ -91,4 +91,43 @@ test('a verdict is rejected for a violated, unflagged, unrecorded or missing inv
   const missing=await read('missing',floats,{pass:true,findings:[],invariants:[held[0]]});
   assert.equal(missing.status,'rejected');assert.match(missing.findings[0]!,/invariant 6/);
   assert.equal((await read('none-supplied',floats,{pass:true,findings:[]},{role:'verifier'})).status,'passed','without recorded invariants nothing changes');
+});
+
+test('a verdict whose criteria do not match the current acceptance one to one is re-asked once, like a malformed verdict',()=>{
+  // Five acceptance lines, three criteria entries, so the met flags sat on the wrong lines.
+  const acceptance=['validates DAYS','rejects CSV','appends a Gaps section','tests cover each case','README and help document it'];
+  const candidate=String.fromCharCode(10,10)+'Verification candidate:'+String.fromCharCode(10);
+  const verifier=input({role:'verifier',acceptance})+candidate+JSON.stringify({candidate:'abc1234'});
+  const verdict=(criteria:unknown)=>JSON.stringify({candidate:'abc1234',pass:false,findings:['Gaps precede the top list'],criteria});
+  const three=verdict([{met:true,note:'a'},{met:false,note:'b'},{met:true,note:'c'}]),asked=new Set<string>();
+  const reminder=roleReminder(three,verifier,asked)!;
+  assert.match(reminder,/reports 3 "criteria" entries for 5 current acceptance criteria/);
+  assert.match(reminder,/exactly one {"met","note"} entry per criterion, in the order given/);
+  assert.equal(roleReminder(three,verifier,asked),undefined,'the criteria reminder is sent once');
+  assert.match(roleReminder(verdict(undefined),verifier,new Set())!,/reports 0 "criteria" entries for 5/);
+  const five=verdict(acceptance.map(()=>({met:true,note:'observed'})));
+  assert.equal(roleReminder(five,verifier,new Set()),undefined);
+  assert.equal(criteriaReminder(JSON.parse(five),verifier),undefined);
+  // A narrowed review judges the narrowed list supplied beside its candidate.
+  const narrowed=input({role:'verifier',acceptance})+candidate+JSON.stringify({candidate:'abc1234',narrowedAcceptance:acceptance.slice(0,3)});
+  assert.equal(roleReminder(three,narrowed,new Set()),undefined);
+  assert.match(roleReminder(five,narrowed,new Set())!,/reports 5 "criteria" entries for 3/);
+  // Invariants first, then criteria: each gap of the same verdict is asked once.
+  const both=input({role:'verifier',acceptance,architecture:{invariants}})+candidate+JSON.stringify({candidate:'abc1234'}),sent=new Set<string>();
+  assert.match(roleReminder(three,both,sent)!,/every supplied architecture invariant/);
+  assert.match(roleReminder(three,both,sent)!,/reports 3 "criteria" entries/);
+  assert.equal(roleReminder(three,both,sent),undefined);
+  // Other roles, waits, the whole-goal review and inputs without acceptance are left alone.
+  assert.equal(roleReminder(three,input({role:'developer',acceptance}),new Set()),undefined);
+  assert.equal(roleReminder(three,input({role:'verifier',acceptance,goalReview:{outcomes:[]}}),new Set()),undefined);
+  assert.equal(roleReminder(three,input({role:'verifier'}),new Set()),undefined);
+  assert.equal(roleReminder('{"waiting":{"kind":"external","reason":"registry down"}}',verifier,new Set()),undefined);
+});
+
+test('the criteria reminder is sent once per turn even when the next answer has another wrong count',()=>{
+  const acceptance=['a','b','c','d','e'],verifier=input({role:'verifier',acceptance}),asked=new Set<string>();
+  const verdict=(count:number)=>JSON.stringify({candidate:'abc1234',pass:false,findings:['x'],criteria:Array.from({length:count},()=>({met:true,note:'n'}))});
+  assert.match(roleReminder(verdict(3),verifier,asked)!,/reports 3 "criteria" entries for 5/);
+  assert.equal(roleReminder(verdict(4),verifier,asked),undefined);
+  assert.equal(roleReminder(verdict(0),verifier,asked),undefined);
 });

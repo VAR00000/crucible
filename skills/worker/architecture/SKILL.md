@@ -9,7 +9,7 @@ Factory-owned method. Run it in the intake conversation after the material produ
 
 ## 1. Understand first
 
-- **Mode.** New project (empty or bootstrap repository): design from the workload. Existing code: first record what is there (components, stack, data, entry points, check commands) from the source, then propose only the change the work needs. An `ARCHITECTURE.md` exists: update it in place and supersede affected decision records; never write a second document.
+- **Mode.** New project (empty or bootstrap repository): design from the workload. Existing code: first record what is there (components, stack, data, entry points, check commands) from the source, then propose only the change the work needs. An `ARCHITECTURE.md` exists: draft the updated text of that document and supersede affected decision records; never draft a second document.
 - **Purpose and workload.** What is being built and for whom; triggers and inputs; state and long-running steps; data and its volume; integrations; scale; hosting and organizational constraints; team conventions. Ask only what the request and repository do not answer, in one round with recommendations.
 - **House rules.** Read the owner's house-rules files named in your context, if any. They are standing preferences that outrank your defaults; still verify their version-sensitive items.
 
@@ -60,4 +60,4 @@ Record test strategy and non-functional requirements with the relevant decision 
 
 ## 7. Tickets
 
-When to-tickets splits the work, the first ticket is the foundation. Include only what its dependents need, such as the skeleton, shared interfaces, check commands and budgets, agreed invariant checks and 3 to 5 observable validation scenarios. Its acceptance asks for RED evidence that each invariant check fails on a deliberate break. Every other ticket depends on the foundation. Anything provable independently is its own ticket (for example a load proof for a later-stage library). In existing code without a new skeleton, carry updated `documents` on the first outcome. For bootstrap, write the real `checks` into the project config (`crucible.json`, or `herdr-factory.json` where the repository has that) in the foundation.
+When to-tickets splits the work, the first ticket is the foundation. Include only what its dependents need, such as the skeleton, shared interfaces, check commands and budgets, agreed invariant checks and 3 to 5 observable validation scenarios. Its acceptance asks for RED evidence that each invariant check fails on a deliberate break. Every other ticket depends on the foundation. Anything provable independently is its own ticket (for example a load proof for a later-stage library). In existing code without a new skeleton, carry updated `documents` on the first outcome. For bootstrap, the foundation ticket writes the real `checks` into the project config (`crucible.json`, or `herdr-factory.json` where the repository has that).

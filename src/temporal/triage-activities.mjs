@@ -86,6 +86,7 @@ export async function prepareOrchestratorTriage(request){
     ...(request.checkTail?{checkTail:request.checkTail}:{}),...(request.recurringClass?{recurringClass:request.recurringClass}:{}),
     ...(request.checkSetup?{checkSetup:true}:{}),
     ...(request.narrowing?{narrowing:request.narrowing}:{}),
+    ...(request.narrowingRequest?{narrowingRequest:request.narrowingRequest}:{}),
     ...(request.canNarrow!==undefined?{canNarrow:request.canNarrow}:{}),
     ...(request.bounded?{bounded:true,
       ...(request.afterRuling?{afterRuling:true,priorRules:priorRules()}:{}),
@@ -214,7 +215,7 @@ export async function readOrchestratorTriage(directory,context){
     if(error instanceof RoleFormatError)return {kind:'invalid',finding:error.message,...(error.reply?{previousAnswer:error.reply.slice(0,10_000)}:{})};
   }
   if(!raw)return {kind:'invalid',finding:'The Orchestrator returned no decision'};
-  const decision=settleTriage(parseTriageDecision(raw,context.bounded===true,context.narrowing,context.canNarrow),context);
+  const decision=settleTriage(parseTriageDecision(raw,context.bounded===true,context.narrowing,context.canNarrow,!!context.narrowingRequest),context);
   return decision.kind==='invalid'&&context.bounded?{...decision,previousAnswer:JSON.stringify(raw).slice(0,10_000)}:decision;
 }
 

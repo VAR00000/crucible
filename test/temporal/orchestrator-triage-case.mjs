@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@temporalio/client';
-import {bundleWorkflowCode,NativeConnection} from '@temporalio/worker';
+import {NativeConnection} from '@temporalio/worker';
 import {fileURLToPath} from 'node:url';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {GitDelivery} from '../../src/git.ts';
@@ -52,9 +52,11 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   triageScript,drive,contradict=false,undefinedTerm=false,developerAsks=false,boundRoles=false,
   ticketOutcome='Capture Feed releases inside the window',ticketAcceptance=acceptance,
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
-  autoApply=true,upgrade=false,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
+  autoApply=true,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
   recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation,
-  seedTicket,passingCriteria}={}){
+  seedTicket,passingCriteria,contributionFinding,unchangedDuringRepair=false,
+  environmentalCheck=false,recordRejection=activities.recordFindingsRejection,maxRepairRounds=5,
+  checkTimeoutMs,sharedChecksRunning=activities.sharedChecksRunning,changedFailedCheckInputs=activities.changedFailedCheckInputs}={}){
   const root=mkdtempSync(join(tmpdir(),'hf-triage-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
   const command=(...args)=>git.command(repo,...args);
@@ -66,8 +68,13 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     writeFileSync(join(repo,'docs','adr','oversized.md'),Buffer.alloc(8*1024*1024+1,65));
   }
   await command('add','.');await command('commit','-m','base');
-  const project={id:'triage',repo,target:'main',checks:[{name:exclusiveFull?'full':'unit',kind:'test',executable:process.execPath,args:['-e',''],
-    ...(exclusiveFull?{tier:'full',exclusive:true}:{})}],maxRepairRounds:5,
+  const project={id:'triage',repo,target:'main',checks:[{name:exclusiveFull?'full':'unit',kind:'test',executable:process.execPath,
+    args:['-e',environmentalCheck?`if (!require('node:fs').existsSync(${JSON.stringify(join(root,'environment-ready'))})) {
+      console.error(${JSON.stringify(typeof environmentalCheck==='string'?environmentalCheck:'port is busy')}); process.exit(17);
+    }`:''],
+    ...(environmentalCheck?{tier:'full'}:{}),
+    ...(checkTimeoutMs?{timeoutMs:checkTimeoutMs}:{}),
+    ...(exclusiveFull?{tier:'full',exclusive:true}:{})}],maxRepairRounds,
     ...(autoApply===null?{}:{triage:{autoApply,...(narrowingRounds===undefined?{}:{narrowingRounds})}}),
     ...(trackedGoal?{tracker:{type:'github',repo:'acme/widgets'}}:{}),...(missingRules?{architecture:{rules:missingRules}}:{})};
   const tracker=trackedGoal?fakeTrackerTools(root):undefined;
@@ -85,11 +92,12 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       console.log(JSON.stringify({rulingRequest:{class:${JSON.stringify(className)},term:${JSON.stringify(term)},inputClass:'dates with uncertain zone or year format'}}));
       process.exit(0);
     }
-    fs.appendFileSync('feed.py','# corner\\n');
+    if(!${unchangedDuringRepair}||!input.includes('Repair attempt')){
+      fs.appendFileSync('feed.py','# corner\\n');
     ${trackedGoal?`fs.writeFileSync('publish_releases',input.includes('narrow this ticket')?'off\\n':'on\\n');git('add','publish_releases');`:''}
-    git('add','feed.py');git('commit','-m','repair');
-    console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),summary:'done',evidence:['ran'],
-      ...(${upgrade}&&input.includes('Repair attempt')?{rulingRequest:{class:'boundary: validation',term:'dated item',inputClass:'dates'}}:{})}));`);
+      git('add','feed.py');git('commit','-m','repair');
+    }
+    console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),summary:'done',evidence:['ran']}));`);
   author.stdin='Capture Feed releases.';
   // Every review finds a new corner of the same mechanism until the expected ruling text arrives.
   // With `contradict`, the first review under the Orchestrator's ruling cites the acceptance line the decision contradicts.
@@ -106,6 +114,22 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
           ...(current?.acceptance?{acceptance:current.acceptance}:{}),
           ...(current?.repeatOf?{repeatOf:current.repeatOf}:{}),...(${undefinedTerm}?{kind:'undefined-term',term:${JSON.stringify(term)},inputClass:${JSON.stringify(finding)}}:{}),
           ...(decision?{contradicts:{decision,cites:${JSON.stringify(acceptance[0])}}}:{})}],evidence:['read feed.py']}));`);
+  const children=[];
+  if(contributionFinding){
+    const childProject={...project,maxRepairRounds:2,
+      ...(contributionFinding.checkTier?{checks:project.checks.map(check=>({...check,tier:contributionFinding.checkTier}))}:{})};
+    const child=await git.create(childProject,randomUUID(),join(root,'contribution'));
+    const invocation={...role('contributor',`
+      fs.appendFileSync('helper.txt','helper\\n');
+      git('add','helper.txt');git('commit','-m','Update helper');
+      console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`),cwd:child.path};
+    const childVerifier={...role('contribution-verifier',`
+      const pass=${!!contributionFinding.pass}||fs.readFileSync(0,'utf8').includes(${JSON.stringify(passWhen)});
+      console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,
+        findings:pass?[]:[${JSON.stringify(contributionFinding.finding)}],ledger:pass?[]:[${JSON.stringify(contributionFinding.note)}],
+        evidence:['Reviewed helper.txt']}));`),cwd:child.path};
+    children.push({key:'helper',invocation,review:{invocation:childVerifier,base,project:childProject,repair:true,sourceContribution:true}});
+  }
   const triages=[],reviews=[];
   const receipts=(id,directory,cli,model)=>{
     const path=join(directory,'rollout.jsonl');
@@ -165,13 +189,13 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       const ticker=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)}))clearInterval(ticker);},25);`),
       cwd:holdingWorkspace.path,checkName:'full',checkTier:'full',verificationSlot:true,exclusiveCheck:exclusiveCheckKey(repo,'full')};
   }
-  let oldWorker,upgraded=false,prepareAttempts=0,remainderBindings=0;
-  const repairAdmissions=[],deliveryBriefs=[];
+  let prepareAttempts=0,remainderBindings=0;
+  const deliveryBriefs=[];
   const workerOptions={connection,namespace:server.namespace,taskQueue:id,shutdownForceTime:10_000,activities:{...activities,
     ...(trackedGoal?{
       readGoalPlan:async()=>[{key:'feed',effect:'change',dependencies:[]}],readGoalConcurrency:async()=>1,
       acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},goalSlotYielded:async()=>{},
-      prepareGoalOutcome:async()=>[author,[],reviewSpec],acquireDispatchSlot:acquireFixtureDispatchSlot,
+      prepareGoalOutcome:async()=>[author,children,reviewSpec],acquireDispatchSlot:acquireFixtureDispatchSlot,
       deliverCandidate:async(owner,review,outcome,policy)=>{
         // The workflow and real assessment gate delivery. Publish the exact candidate without a Core terminal.
         deliveryBriefs.push(review.team.acceptance);
@@ -184,32 +208,29 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       },
     }:{}),
     executeInvocation:async invocation=>{
-      if(oldWorker&&!upgraded&&invocation.stdin?.includes('Repair attempt')){
-        upgraded=true;
-        oldWorker.shutdown();
-      }
       if(preparedAnswers.has(invocation.id))return runDecisionFixture(invocation);
       if(invocation.checkName&&checkRuntime)return checkRuntime.executeInvocation(invocation);
-      if(exclusiveFull||upgrade||triageScript)return activities.executeInvocation(invocation);
-      return (invocation.checkName?executeCheck:executeFixtureCommand)(invocation);
+      if(exclusiveFull||triageScript)return activities.executeInvocation(invocation);
+      return invocation.checkName
+        ?executeCheck===activities.executeInvocation?executeCheck(invocation):executeCheck(invocation,{command})
+        :executeFixtureCommand(invocation);
     },
+    sharedChecksRunning,
+    changedFailedCheckInputs,
     stopInvocation:(spec,...args)=>(spec.checkName&&checkRuntime?checkRuntime:activities).stopInvocation(spec,...args),
-    readAssignments:(...args)=>{
-      if(args[0].stdin?.includes('Repair attempt'))repairAdmissions.push(args[5]);
-      return activities.readAssignments(...args);
-    },
     bindSplitRemainder:(...args)=>{
       remainderBindings++;
       return bindRemainder(...args);
     },
     recordTicketDecision:recordDecision,
+    recordFindingsRejection:recordRejection,
     prepareResume,
     prepareOrchestratorTriage:async request=>{
       prepareAttempts++;
       const real=await activities.prepareOrchestratorTriage(request);
       triages.push(real.context);
       if(oversizedAdr||missingRules&&real.finding?.includes(missingRules))return real;
-      const output=typeof decision==='function'?decision(real.context):decision;
+      const output=typeof decision==='function'?await decision(real.context):decision;
       if(boundRoles){preparedAnswers.set(request.id,output);return real;}
       return {context:real.context,invocation:fixture(request,triageScript?.(root)??print(output),'claude','claude-haiku-5-5')};
     },
@@ -256,29 +277,6 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     ...(exclusiveFull||trackedGoal?{deliver:true}:{})};
   const seen=[];
   let handle,goal;
-  if(upgrade){
-    const source=join(root,'pre-upgrade'),archive=join(root,'main.tar');
-    const checkout=fileURLToPath(new URL('../../',import.meta.url));
-    mkdirSync(source);
-    execFileSync('git',['archive','-o',archive,'05da125c','src','experiments/temporal','tsconfig.json','package.json'],{cwd:checkout});
-    execFileSync('tar',['-xf','main.tar','-C','pre-upgrade'],{cwd:root});
-    symlinkSync(join(checkout,'node_modules'),join(source,'node_modules'),'junction');
-    const logger=Object.fromEntries(['log','trace','debug','info','warn','error'].map(name=>[name,()=>{}]));
-    const workflowBundle=await bundleWorkflowCode({workflowsPath:join(source,'experiments','temporal','workflows.ts'),logger});
-    oldWorker=await createFactoryWorker({...workerOptions,workflowBundle,shutdownGraceTime:'20 seconds',shutdownForceTime:30_000});
-    pollingWorker=oldWorker;
-    polling=oldWorker.run();void polling.catch(()=>{});
-    const deadline=new AbortController();
-    try{
-      handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,[],reviewSpec]});
-      await Promise.race([polling,delay(60_000,undefined,{signal:deadline.signal}).then(()=>assert.fail('the main repair did not start'))]);
-    }finally{
-      deadline.abort();
-      if(oldWorker.getState()==='RUNNING')oldWorker.shutdown();
-      await polling;
-    }
-    assert.ok(upgraded,'the main worker reached a live repair before replacement');
-  }
   pollingWorker=await createFactoryWorker({...workerOptions,...await factoryWorkflows()});
   polling=pollingWorker.runUntil(async()=>{
     let sibling;
@@ -294,14 +292,14 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
         try{store.recordTemporalAdmission(intake,admission,goal.firstExecutionRunId);}finally{store.close();}
         handle=client.workflow.getHandle(goalId+'/outcome/feed');
       }
-      handle??=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,[],reviewSpec]});
+      handle??=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,children,reviewSpec]});
       const ended=(goal??handle).result().then(value=>({value}),error=>({error}));
       for(let attempt=0;attempt<2000;attempt++){
         let reports;
         try{reports=await handle.query('workflowReports');}catch{/* Starting. */}
         if(reports)seen.push(reports);
         if(reports&&drive&&await server.connection.withAbortSignal(t.signal,
-          ()=>drive(handle,reports,root,{prepareAttempts,triages,repairAdmissions,ended,intake,address:server.address})))continue;
+          ()=>drive(handle,reports,root,{prepareAttempts,triages,ended,intake,address:server.address})))continue;
         const done=await Promise.race([ended,delay(200).then(()=>undefined)]);
         if(done){
           if('error' in done)throw done.error;
@@ -329,7 +327,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     }finally{store.close();}
   }
   const lines=file=>existsSync(file)?readFileSync(file,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
-  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),root,launched,repairAdmissions,prepareAttempts,remainderBindings,
+  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),root,launched,prepareAttempts,remainderBindings,
     trackerCalls:tracker?.calls(),deliveryBriefs};
 }
 

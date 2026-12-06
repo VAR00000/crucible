@@ -64,14 +64,61 @@ const classKey=(value:string)=>clip(value,200).toLowerCase();
 /** A ruling, by the owner or the Orchestrator: decided, never raised again. */
 export const isRuling=(entry:Pick<LedgerEntry,'status'>)=>entry.status==='settled-by-owner'||entry.status==='settled-by-orchestrator';
 /** A bare kind names no mechanism: every input edge of a ticket would land in it, so it is not counted as one class. */
-const coarse=(value:string)=>/^(criterion|boundary|consequence)s?$/i.test(value.trim());
 const namedMechanism=(value:string)=>/^[^:|]+[:|]\s*[^:|\s]/.test(value);
 const RULING_CLASS='owner ruling';
 
-function samePoint(left:Pick<LedgerEntry,'readingPoint'|'term'|'undefinedTerm'>,right:LedgerNote|LedgerEntry):boolean{
-  const term=left.term??left.undefinedTerm?.term;
-  return !!(left.readingPoint&&left.readingPoint===right.readingPoint||
-    term&&term===(right.term??('undefinedTerm' in right?right.undefinedTerm?.term:undefined)));
+type Point=Pick<LedgerEntry,'readingPoint'|'term'|'undefinedTerm'>|LedgerNote;
+const pointTerm=(point:Point)=>point.term??('undefinedTerm' in point?point.undefinedTerm?.term:undefined);
+const leavesUndefined=(point:Point)=>'undefinedTerm' in point?!!point.undefinedTerm:'kind' in point&&point.kind==='undefined-term';
+/**
+ * The same point of one class: the same named term when both name one, else the same reading point. A finding about an
+ * undefined term is the same point only as an entry that names that term, so a reused class label alone is no repeat.
+ */
+function samePoint(left:Point,right:Point):boolean{
+  const first=pointTerm(left),second=pointTerm(right);
+  if(first&&second)return first===second;
+  if((first||second)&&(leavesUndefined(left)||leavesUndefined(right)))return false;
+  return !!left.readingPoint&&left.readingPoint===right.readingPoint;
+}
+
+const findingLead=['summary','finding','text','description','message','title','problem','issue','input','evidence','detail','details','reason'];
+/** One blocking finding as text. A Verifier that returns an object instead of a sentence still reported a finding. */
+function findingText(item:unknown):string|undefined{
+  if(typeof item==='string')return item.trim()||undefined;
+  if(!item||typeof item!=='object'||Array.isArray(item))return;
+  const fields=item as Record<string,unknown>,said=(key:string)=>typeof fields[key]==='string'&&(fields[key] as string).trim()?(fields[key] as string).trim():undefined;
+  const lead=findingLead.map(said).find(Boolean),term=said('term'),inputClass=said('inputClass'),acceptance=said('acceptance');
+  const parts=[lead,term?`Undefined term: "${term}"${inputClass?` for ${inputClass}`:''}.`:undefined,acceptance?`Acceptance: ${acceptance}`:undefined].filter(Boolean);
+  if(parts.length)return parts.join(' ');
+  const rest=Object.entries(fields).flatMap(([key,value])=>typeof value==='string'&&value.trim()?[`${key}: ${value.trim()}`]:[]);
+  return rest.length?rest.join('; '):undefined;
+}
+/** Every blocking finding of a verdict as text, in order: sentences as given, objects by their own fields. */
+export function verdictFindings(value:unknown):string[]{
+  return Array.isArray(value)?value.flatMap(item=>findingText(item)??[]):[];
+}
+/**
+ * The verdict's ledger notes completed from findings given as objects: what such a finding says about itself (its
+ * criterion, an undefined term, a class) belongs to its note, and a finding without a note gets one.
+ */
+export function verdictLedger(ledger:unknown,findings:unknown):unknown[]{
+  const notes=(Array.isArray(ledger)?ledger:[]).map(note=>note&&typeof note==='object'?{...note as Record<string,unknown>}:note) as unknown[];
+  let index=0;
+  for(const item of Array.isArray(findings)?findings:[]){
+    if(findingText(item)===undefined)continue;
+    index++;
+    if(typeof item!=='object')continue;
+    const said=item as Record<string,unknown>;
+    let note=notes.find(entry=>!!entry&&typeof entry==='object'&&(entry as Record<string,unknown>).finding===index) as Record<string,unknown>|undefined;
+    if(!note)notes.push(note={finding:index});
+    for(const key of ['class','readingPoint','repeatOf','acceptance','whyNotEarlier','term','inputClass'])
+      if(note[key]===undefined&&typeof said[key]==='string')note[key]=said[key];
+    if(said.kind==='undefined-term'&&note.kind!=='undefined-term'){
+      note.kind='undefined-term';
+      for(const key of ['term','inputClass'])if(typeof said[key]==='string')note[key]=said[key];
+    }
+  }
+  return notes;
 }
 
 /** The Verifier's notes as given, keeping only well-formed ones. */
@@ -87,8 +134,9 @@ export function ledgerNotes(value:unknown,findings:number):LedgerNote[]{
     const said=note.contradicts as Record<string,unknown>|undefined,decision=text(said?.decision,40),cites=text(said?.cites,500);
     return [{finding:note.finding as number,...(summary?{summary}:{}),...(cls?{class:cls}:{}),...(repeatOf?{repeatOf}:{}),
       ...(note.historicalUnavailable===true?{historicalUnavailable:true as const}:{}),...(whyNotEarlier?{whyNotEarlier}:{}),...(acceptance?{acceptance}:{}),
-      ...(readingPoint?{readingPoint}:{}),...(term&&(note.kind!=='undefined-term'||inputClass)?{term}:{}),
-      ...(note.kind==='undefined-term'&&term&&inputClass?{kind:'undefined-term' as const,inputClass}:{}),
+      ...(readingPoint?{readingPoint}:{}),...(term?{term}:{}),
+      // An undefined term without its input family is still an undefined term; the finding itself says what it affects.
+      ...(note.kind==='undefined-term'&&term?{kind:'undefined-term' as const,inputClass:inputClass??'the inputs its finding names'}:{}),
       ...(decision&&cites?{contradicts:{decision,cites}}:{})}];
   });
 }
@@ -156,8 +204,7 @@ function narrowingEvidence(entries:LedgerEntry[],rejection:LedgerRejection):Narr
  * Records one Verifier rejection: new entries for its findings, earlier open ones fixed when the candidate changed.
  * Idempotent per run, brief revision and round, so a retried activity or replay never counts a rejection twice.
  */
-/** Algorithms 1 and 2 retain the counting rules of earlier workflows; 3 also returns the class to triage. */
-export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,algorithm:1|2|3=2,decisionRun?:string):{ledger:FindingsLedger;view:LedgerView}{
+export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,decisionRun?:string):{ledger:FindingsLedger;view:LedgerView}{
   // One rejection is its run, brief revision and round: after an owner decision amends the brief, the same round number is a new rejection.
   const same=(entry:LedgerEntry)=>entry.run===rejection.run&&entry.briefRevision===rejection.briefRevision&&entry.round===rejection.round&&!isRuling(entry);
   const recorded=ledger.entries.some(same);
@@ -166,7 +213,7 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
     const known=new Map(ledger.entries.map(entry=>[entry.id,entry]));
     const repeatOrigin=(note?:LedgerNote)=>{
       const origin=note?.repeatOf?known.get(note.repeatOf):undefined;
-      if(algorithm!==3||origin&&note?.class&&classKey(note.class)===classKey(origin.class)&&samePoint(origin,note))return origin;
+      if(origin&&note?.class&&classKey(note.class)===classKey(origin.class)&&samePoint(origin,note))return origin;
     };
     const repeated=new Set(rejection.notes.flatMap(note=>repeatOrigin(note)?.id??[]));
     const entries=ledger.entries.map(entry=>(entry.status==='open'||entry.status==='repeat-of')&&!repeated.has(entry.id)&&
@@ -175,15 +222,19 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
       const note=rejection.notes.find(item=>item.finding===index+1);
       const origin=repeatOrigin(note);
       const summary=note?.summary??clip(finding,300);
-      const undefinedTerm=algorithm===3&&note?.kind==='undefined-term'&&note.term&&note.inputClass?{term:note.term,inputClass:note.inputClass}:undefined;
-      const named=origin?.class??(undefinedTerm&&(!note?.class||!namedMechanism(note.class))?`format: ${undefinedTerm.term}`:note?.class);
-      const specific=named&&(algorithm===3?namedMechanism(named):algorithm===1||!coarse(named));
+      const undefinedTerm=note?.kind==='undefined-term'&&note.term&&note.inputClass?{term:note.term,inputClass:note.inputClass}:undefined;
+      // An undefined term under a label that already belongs to another finding is its own class, named by its term.
+      const reused=undefinedTerm&&note?.class&&ledger.entries.some(entry=>!isRuling(entry)&&classKey(entry.class)===classKey(note.class!)&&
+        (entry.term??entry.undefinedTerm?.term)!==undefinedTerm.term);
+      const named=origin?.class??(reused?`undefined term: ${undefinedTerm.term}`:
+        undefinedTerm&&(!note?.class||!namedMechanism(note.class))?`format: ${undefinedTerm.term}`:note?.class);
+      const specific=named&&namedMechanism(named);
       entries.push({id:`F${entries.length+1}`,class:specific?named:`unclassified: ${named?named+': ':''}${clip(summary,80)}`,summary,
         status:note?.historicalUnavailable?'historical-unavailable':origin?'repeat-of':'open',
         ...(note?.acceptance&&rejection.acceptance?.includes(note.acceptance)?{acceptance:note.acceptance}:{}),
         ...(origin?{repeatOf:origin.id}:{}),...(undefinedTerm?{undefinedTerm}:{}),
-        ...(algorithm===3&&note?.readingPoint?{readingPoint:note.readingPoint}:{}),
-        ...(algorithm===3&&note?.term&&!undefinedTerm?{term:note.term}:{}),run:rejection.run,round:rejection.round,briefRevision:rejection.briefRevision,
+        ...(note?.readingPoint?{readingPoint:note.readingPoint}:{}),
+        ...(note?.term&&!undefinedTerm?{term:note.term}:{}),run:rejection.run,round:rejection.round,briefRevision:rejection.briefRevision,
         ...(rejection.candidate?{candidate:rejection.candidate}:{}),...(note?.whyNotEarlier?{whyNotEarlier:note.whyNotEarlier}:{})});
     }
     all=entries;
@@ -196,14 +247,14 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
   let firstUndefined:LedgerView['triage'],afterRuling:LedgerView['triage'];
   for(const entry of added){
     if(entry.status==='historical-unavailable'||entry.class.startsWith('unclassified: '))continue;
-    if(algorithm===3&&!namedMechanism(entry.class))continue;
+    if(!namedMechanism(entry.class))continue;
     // One rejection counts once per class and reading point or term, including across ticket reruns.
     const key=classKey(entry.class);
-    const count=new Set((algorithm===1?applicable:sinceRuling(applicable,key)).filter(other=>!isRuling(other)&&classKey(other.class)===key&&
-      (algorithm!==3||!['historical-unavailable','revoked'].includes(other.status)&&(other===entry||samePoint(other,entry))))
+    const count=new Set(sinceRuling(applicable,key).filter(other=>!isRuling(other)&&classKey(other.class)===key&&
+      !['historical-unavailable','revoked'].includes(other.status)&&(other===entry||samePoint(other,entry)))
       .map(other=>other.run+'#'+other.briefRevision+'#'+other.round)).size;
     if(!recurring||count>recurring.count)recurring={class:entry.class,count};
-    const ruled=algorithm===3?applicable.slice(0,applicable.indexOf(entry)).findLastIndex(other=>isRuling(other)&&classKey(other.class)===key):-1;
+    const ruled=applicable.slice(0,applicable.indexOf(entry)).findLastIndex(other=>isRuling(other)&&classKey(other.class)===key);
     if(ruled>=0&&applicable.slice(0,ruled).some(other=>!isRuling(other)&&classKey(other.class)===key&&samePoint(other,entry)))
       afterRuling??={kind:'after-ruling',class:entry.class,reason:`The same problem returned after a rule was applied: ${entry.summary}`};
     if(entry.undefinedTerm)
@@ -212,10 +263,10 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
   const historicalOnly=added.length>0&&added.every(entry=>entry.status==='historical-unavailable');
   // A settled point re-raised with a cited contradiction goes to the owner, never to another automatic ruling.
   const active=new Set((current.decisions??[]).filter(record=>record.status==='active').map(record=>record.id));
-  const said=algorithm!==1?rejection.notes.find(note=>note.contradicts&&active.has(note.contradicts.decision)):undefined;
+  const said=rejection.notes.find(note=>note.contradicts&&active.has(note.contradicts.decision));
   const contradicted=said?{...said.contradicts!,finding:rejection.findings[said.finding-1]??''}:undefined;
-  const triage=algorithm===3?(afterRuling??firstUndefined??(recurring&&recurring.count>=2?
-    {kind:'recurring' as const,class:recurring.class,reason:replanReason(recurring)}:undefined)):undefined;
+  const triage=afterRuling??firstUndefined??(recurring&&recurring.count>=2?
+    {kind:'recurring' as const,class:recurring.class,reason:replanReason(recurring)}:undefined);
   const narrowing=triage||contradicted?undefined:narrowingEvidence(applicable,rejection);
   return {ledger:result,view:{text:ledgerText(current),...(recurring?{recurring}:{}),historicalOnly,...(contradicted?{contradicted}:{}),...(triage?{triage}:{}),
     ...(historicalOnly?{decision:decisionReason(current)}:{}),...(narrowing?{narrowing}:{}),rulings:applicable.some(isRuling)}};
@@ -237,7 +288,7 @@ export function rulingsView(ledger:FindingsLedger):LedgerView{
 
 /** The repair rule once a class recurs. */
 export function classRepairInstruction(recurring:{class:string;count:number}):string{
-  return `This is the ${recurring.count===2?'second':'repeated'} round with a finding of the class "${recurring.class}". Repair the class, not the instance: find the shared parser, boundary or state transition, fix it once, and add generated cases through the real entry point (source bytes, routing fields, collection shape and output serialization) that would have caught every instance. If the class needs a design decision the brief does not settle, return requirements waiting with what is missing. `;
+  return `This is the ${recurring.count===2?'second':'repeated'} round with a finding of the class "${recurring.class}". Repair the class, not the instance: find the shared parser, boundary or state transition, fix it once, and add generated cases through the real entry point (source bytes, routing fields, collection shape and output serialization) that would have caught every instance. If the class needs a decision the ticket does not settle, return a rulingRequest that names the undefined term. `;
 }
 
 export function replanReason(recurring:{class:string;count:number}):string{

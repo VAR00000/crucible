@@ -4,9 +4,13 @@
 
 ### What changed
 
+- Ticket workflows use one Verifier rejection ladder with focused repairs, one automatic Orchestrator triage turn, and two Developer attempts after an owner answer.
+- Required checks retry an environmental failure once per candidate, then offer the owner Re-check with the failed check’s evidence without consuming a Developer repair round.
 - The Verifier rejects only unmet ticket acceptance, regressions, or defects in ordinary use of changed behavior. It records other concerns as nonblocking notes and reports environment and pipeline problems separately.
-- Activation records fully initialized database schemas, and returning from canary to stable can use the verified upgrade backup when an older release recorded a stale watcher schema.
-- Controlled intake tells the Orchestrator to hand off a settled implementation request in its final reply. It still asks the owner to resolve open questions.
+- Activation records fully initialized database schemas. Returning to 1.3.0 can restore a verified watcher backup when that release recorded the empty queue schema.
+- Controlled intake gives the planning turn one short contract that states the start condition first. The Orchestrator hands off a settled request in its final reply, asks only what the owner must answer, and starts with stated assumptions when the owner says to proceed without further questions.
+- The native Orchestrator and the follow-up turn on a running goal each get one short contract. The native Orchestrator's opens with how work starts and shares the planning turn's rules for questions, routes, briefs and scope word for word. Both describe the review loop as the Runner runs it and leave holds, scope changes and re-checks to the owner. Push, pull request and model-change procedures are a reference the native Orchestrator reads on request.
+- The Developer gets one short contract that opens with what a finished ticket is and states one rule for checks: the Developer runs focused checks, runs a configured project check only through `checkScheduler`, and leaves the required checks to the Runner. It no longer describes result shapes that nothing reads.
 - Developers can stage, commit, and inspect Git changes in their assigned worktrees. The read guard observes by default. The dashboard and Doctor report observed and enforced denials by release. Set `CRUCIBLE_READ_GUARD=enforce` to try experimental enforcement. A recorded enforced denial that blocks delivery appears as a Crucible fault with the denied command and rule.
 - Publication checks for a real smoke delivery on the release revision. Stable promotion also checks for a delivery on the published canary without recorded Crucible-fault stops. The native hook regression test replays a seed corpus of legitimate worker commands.
 - Hosted CI retries failed test files once in isolation and records recovered files in the job summary and artifacts. The aggregate check blocks files recorded as flaky in three or more runs in a week, with an exception for changes to the test or its source. Local retries are opt-in with `--retry-failed`.
@@ -37,7 +41,7 @@
 
 ### What to do after updating
 
-- A busy worker left running by `activate --force` keeps using the old Windows helper until it restarts.
+- Finish or cancel all goals, including owner-held tickets, before updating or activating, even with `activate --force`.
 - Run `crucible superagent install <name> --tool <tool>` to install the identity and current skill. Choose the [automatic launcher](docs/REFERENCE.md#automatic-superagent-waking) or let the agent wait manually. Check the listener in `crucible doctor` and use **Superagent** to inspect and manage it. <!-- doctor: superagent-listeners -->
 - If an agent reads the superagent skill directly from the checkout, point it to `skills/superagent/crucible-superagent/SKILL.md`.
 - Re-approve existing project `start` grants after reviewing the expanded worker policy.

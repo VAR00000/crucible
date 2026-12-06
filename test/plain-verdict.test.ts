@@ -5,8 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {GitDelivery} from '../src/git.ts';
+import {ticketVerdictInGoal} from '../src/ticket-verdict.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 
-type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];outsideContribution?:true};
+type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string}[]};
 type ReadVerification=(invocation:{id:string;cwd:string;directory:string},candidate:string,base:string,
   sourceMvp?:{binding:{candidate:string;base:string;briefRevision:number;policyHash:string};acceptance:string[]},compact?:boolean,contribution?:true)=>Promise<Verdict>;
 const activities:string='../src/temporal/activities.mjs';
@@ -69,4 +71,48 @@ test('a plain bound verdict from a Claude Verifier is accepted without extra rev
   claudeVerdict(join(root,'stale-base'),{candidate,base:candidate,pass:true,findings:[],evidence:[]});
   const staleBase=await readVerification(verifier('stale-base'),candidate,base,undefined,true,true);
   assert.equal(staleBase.status,'unavailable','The contribution verdict stays bound to the reconciled base');
+});
+
+test('a rejection whose findings are objects keeps every finding and is never read as having none',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-object-finding-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
+  await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','T');await git.command(repo,'config','user.email','t@example.invalid');
+  writeFileSync(join(repo,'README.md'),'a');await git.command(repo,'add','.');await git.command(repo,'commit','-m','base');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  writeFileSync(join(repo,'README.md'),'b');await git.command(repo,'commit','-am','candidate');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  const criterion='For text output, the CLI appends a `Gaps` section after the report.';
+  // A second review that returns its finding as an object and misuses the note fields.
+  claudeVerdict(join(root,'verifier'),{candidate,pass:false,summary:'The Gaps section is printed before the top transaction list.',criteria:[],invariants:[],followUps:[],
+    findings:[{acceptance:criterion,kind:'undefined-term',term:'after the report',inputClass:'text output modes that append more output, including `--top`',
+      input:'An ordinary call combining `--min-date-gap DAYS` and `--top N` prints the `Gaps` section before the top transaction list.'}],
+    ledger:[{finding:1,class:'consequence: --total-only omits requested gap section',readingPoint:'text output after report',
+      kind:'boundary: Gaps section placement relative to later --top output',acceptance:criterion}],evidence:[]});
+  const rejected=await readVerification({id:'verifier',cwd:repo,directory:join(root,'verifier')},candidate,base,undefined,true);
+  assert.equal(rejected.status,'rejected');
+  assert.equal(rejected.findings.length,1);
+  assert.match(rejected.findings[0]!,/--top N` prints the `Gaps` section before the top transaction list/);
+  assert.doesNotMatch(rejected.findings.join(' '),/without a specific finding/);
+  assert.deepEqual(rejected.ledger?.map(note=>[note.finding,note.kind,note.term]),[[1,'undefined-term','after the report']]);
+
+  claudeVerdict(join(root,'object-pass'),{candidate,pass:true,findings:[{evidence:'README.md lost its title'}],evidence:[]});
+  assert.equal((await readVerification({id:'object-pass',cwd:repo,directory:join(root,'object-pass')},candidate,base,undefined,true)).status,'rejected',
+    'a pass that still lists a finding is not a pass');
+});
+
+test('a retained pass that still lists an object finding is not read as the delivering verdict',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-ticket-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const candidate='a'.repeat(40),NL=String.fromCharCode(10);
+  const retained=(name:string,findings:unknown[])=>{
+    const directory=join(root,name,'verifier');
+    claudeVerdict(directory,{candidate,pass:true,findings,criteria:[{met:true,note:'observed'}],evidence:[]});
+    writeFileSync(join(root,name,'outcome-key.txt'),'k');
+    const stdin=ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',acceptance:['Docs updated']})+ROLE_EVIDENCE+NL+NL+'Verification candidate:'+NL+JSON.stringify({candidate});
+    writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:name,agent:{role:'verifier'},directory,stdin}));
+    writeFileSync(join(directory,'result.json'),JSON.stringify({id:name,state:'completed',exitCode:0}));
+    return ticketVerdictInGoal(root,'k',[],{directory});
+  };
+  assert.deepEqual(retained('clean',[])?.met,[true]);
+  assert.equal(retained('string',['README.md lost its title']),undefined);
+  assert.equal(retained('object',[{evidence:'README.md lost its title'}]),undefined,'the same reading as the activity that rejects it');
 });
