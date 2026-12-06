@@ -2873,6 +2873,14 @@ test('every waiting goal carries a need: what happened in one sentence and the w
   // Plainly blocked: run it again, or ask the Orchestrator; Dismiss behind More.
   const blocked = states.blocked!.needsYou[0]!.need!;shape(blocked);
   assert.deepEqual(labels(blocked),['Run again','Ask the Orchestrator','Dismiss']);
+  for(const [reason,verifier] of [['The model returned an incomplete response twice.',true],
+    ['The model returned an incomplete response after changing files.',false]] as const){
+    const incomplete=needOf(goalView(goal({status:'COMPLETED',outcomes:[outcome({ticket:ticket('8'),
+      receipt:{status:'Blocked',reason},...(verifier?{stop:{status:'unavailable',findings:[reason]}}:{})})]}),NOW))!;
+    assert.equal(incomplete.kind,'blocked');
+    assert.equal(incomplete.summary,reason);
+    assert.deepEqual(labels(incomplete),['Run again','Ask the Orchestrator','Dismiss']);
+  }
   assert.equal(states['split-blocked']!.needsYou[0]!.need!.ticket,'#31','a split request names the ticket that stopped');
   // A provider limit waits outside the Factory: it says so and offers nothing to press.
   const limit = states.limit!.running[0]!.need!;

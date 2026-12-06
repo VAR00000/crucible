@@ -1,7 +1,7 @@
 import type {AggregateOutcomeEvidence,AggregateReviewBinding,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
 import type {IssueRequest,IssueSource} from '../issues.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
-import {ActivityFailure,ApplicationFailure,CancellationScope,TimeoutFailure,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
+import {ActivityFailure,ApplicationFailure,CancellationScope,TimeoutFailure,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import type {Invocation,VerificationTiming} from '../herdr.ts';
 import type {Project} from '../project.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,type CheckCheckout} from '../check-stages.ts';
@@ -46,7 +46,7 @@ import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedR
 
 interface InvocationActivities {
   executeInvocation(invocation:Invocation):Promise<Pick<InvocationOutcome,
-    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'model'|'verificationTiming'|'execution'|'checkContention'>>;
+    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'>>;
   stopInvocation(invocation:Invocation,holdRecoveredVerifier?:true):Promise<void|'unstarted'|'stopped'>;
 }
 const invocationOptions={startToCloseTimeout:'4 hours',heartbeatTimeout:'5 seconds',cancellationType:'WAIT_CANCELLATION_COMPLETED',
@@ -95,6 +95,7 @@ function derivedArtifactDirectory(directory:string,suffix:string):string {
 const assessmentOptions={startToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED',
   retry:{initialInterval:'1 second',maximumInterval:'10 seconds'}} as const;
 const assessment=proxyActivities<{
+  readModelRetryWorktree(cwd:string):Promise<{head:string;clean:boolean}|null>;
   reviewCandidate(invocation:Invocation,base:string,publishedRecovery?:{candidate:string;target:Pick<Project,'repo'|'target'>}):Promise<{candidate:string;untracked?:string[]}|{finding:string;repairable?:true}>;
   containedContributions(owner:Invocation,contributions:{directory:string;base:string}[],base:string):Promise<{directory:string;contained:'ancestor'|'patch-equivalent'|'empty'|false;head?:string;error?:string;ownerUnavailable?:true}[]>;
   assessVerifierTransport(verifier:Invocation,cause:TransportCause,scope:{owner:InvocationLocation;candidate:string;base:string;
@@ -246,6 +247,7 @@ function contributionFinding(child:InvocationOutcome):string{
   return specificFinding(child.verification?.findings)??child.failure??child.delivery?.finding??`observed ${child.state}, exit code ${child.exitCode??'unavailable'}`;
 }
 export interface InvocationOutcome {
+  stopRequested?:true;
   ciChecks?:CiReceipt[];
   ciReview?:RepairAttempt['ciReview'];
   targetSatisfaction?:true;
@@ -1506,7 +1508,7 @@ async function proposeTriage(run:TicketRun,outcome:InvocationOutcome,reason:stri
   if(!prepared.invocation)return {finding:prepared.finding??'The Orchestrator triage turn could not be prepared'};
   observeStage(run,'Triage',prepared.invocation,outcome.verification?.candidate,outcome.verification?.base,reason);
   const ran=await runDecision(run,'triage',prepared.invocation);
-  if(ran)return {invocation:{...prepared.invocation,directory:ran.directory},context:prepared.context,
+  if(ran)return {invocation:ran.execution??{...prepared.invocation,directory:ran.directory},context:prepared.context,
     decision:await decisionActivities.readOrchestratorTriage(ran.directory,prepared.context)};
 }
 
@@ -1574,7 +1576,7 @@ async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:TriageS
     if(reviewer.invocation)observeStage(run,'Reviewing ruling',reviewer.invocation,outcome.verification?.candidate,outcome.verification?.base,decision.title);
     const reviewed=await runDecision(run,'ruling-review',reviewer.invocation);
     checked=await decisionActivities.readRulingReview(reviewed?.directory,context,false,{proposed:proposal.invocation,
-      ...(reviewed&&reviewer.invocation?{reviewed:{...reviewer.invocation,directory:reviewed.directory}}:{}),ruling:decision});
+      ...(reviewed&&reviewer.invocation?{reviewed:reviewed.execution??{...reviewer.invocation,directory:reviewed.directory}}:{}),ruling:decision});
     decision=reviewedRuling(decision,checked,context);
   }
   const dryRun=context.canNarrow!==undefined?context.autoApply!==true:context.autoApply===false;
@@ -2047,6 +2049,21 @@ function verifierTransportCause(verifier:Invocation,observed:InvocationOutcome):
   if(observed.failure==='Error: Codex connection closed')return 'Codex connection closed';
 }
 
+const incompleteTwice='The model returned an incomplete response twice.';
+const incompleteWithChanges='The model returned an incomplete response after changing files.';
+const incompleteWithoutCleanWorktree='The model returned an incomplete response and the worktree could not be confirmed unchanged and clean.';
+const guardModelRetryWorktree='guard-incomplete-model-retry-worktree';
+
+function incompleteModelTurn(observed:InvocationOutcome):boolean{
+  if(observed.state!=='completed'||!observed.failure||observed.failureCode||observed.stopRequested)return false;
+  return /^(?:Error: )?(?:incomplete response(?: returned)?|response[._ ]incomplete|max_output_tokens|max_tokens|error_max_turns)(?:[,:.]|$)/i.test(observed.failure)||
+    /^(?:Error: )?(?:Codex role turn incomplete$|Claude worker turn failed \((?:max_output_tokens|max_tokens|error_max_turns)\):)/.test(observed.failure);
+}
+
+function retryModelInvocation(spec:Invocation):Invocation{
+  return {...spec,id:uuid4(),directory:derivedArtifactDirectory(spec.directory,'-model-retry'),nativeResume:undefined};
+}
+
 interface CheckReuse {policyHash:string;previous?:CheckObservation[];eligible?:boolean[];origins?:Array<CheckReceiptOrigin|undefined>}
 
 // The activity confirms the exact scoped suite and its selector before any reuse.
@@ -2434,7 +2451,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
     if(review?.contributionLead&&observation?.unconfirmedVerifierStop)return observation;
     let result=review?.contributionLead&&observation?contributionExecution(observation):observation;
     if(review?.targetSatisfaction)result={state:'completed',exitCode:0,directory:invocation.directory,targetSatisfaction:true};
-    if(!result){
+    let writingRetry:{head:string;previous:InvocationOutcome}|undefined;
+    for(let retried=false;!result;){
       // The machine admits this invocation as it starts: agents per ticket, all agents and local jobs.
       const slot=`${workflowInfo().workflowId}/${executing.id}`;
       const gated=!executing.readOnlyTicketCheck;
@@ -2452,14 +2470,21 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         if(executing.decisionRole)throw Error(admission.reason??'Decision turn could not acquire a dispatch slot');
         await sleep(delayMs);
       }
-      observeStage?.('Working',executing);
-      view?.(executing);
+      const developerTurn=executing.agent?.role==='developer'&&!executing.decisionRole&&!executing.finalReviewAttempt;
+      let before:Awaited<ReturnType<typeof assessment.readModelRetryWorktree>>=null;
       try{
+        if(developerTurn&&patched(guardModelRetryWorktree))before=await assessment.readModelRetryWorktree(executing.cwd);
+        if(writingRetry&&(!before?.clean||before.head!==writingRetry.head)){
+          result={...writingRetry.previous,state:'unavailable',failure:before?incompleteWithChanges:incompleteWithoutCleanWorktree};
+          break;
+        }
+        observeStage?.('Working',executing);
+        view?.(executing);
         const execution=executing.ticketCheckTokenLimit!==undefined?ticketCheckExecution:
           executing.finalReviewAttempt?finalReviewExecution:
           executing.decisionRole?replacementExecution:activities;
         result=await execution.executeInvocation(executing);
-        const retainExecution=executing.nativeCopilot||
+        const retainExecution=retried||executing.nativeCopilot||
           executing.nativeResume?.provider==='codex'&&executing.nativeResume.required;
         if(retainExecution&&!result.execution)result={...result,execution:executing};
       }
@@ -2467,6 +2492,26 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         view?.();
         if(gated)await CancellationScope.nonCancellable(()=>dispatch.releaseDispatchSlot(executing,slot));
       }
+      // Ticket Verifiers and final goal reviewers are retried by their callers.
+      if(!developerTurn||!incompleteModelTurn(result)||!patched('retry-incomplete-model-turn'))break;
+      if(patched(guardModelRetryWorktree)){
+        const after=before&&await assessment.readModelRetryWorktree(executing.cwd);
+        if(!before?.clean||!after?.clean||after.head!==before.head){
+          const changed=before&&after&&(after.head!==before.head||before.clean!==after.clean);
+          result={...result,state:'unavailable',failure:changed?incompleteWithChanges:incompleteWithoutCleanWorktree};
+          break;
+        }
+        writingRetry={head:before.head,previous:result};
+      }
+      if(retried){
+        result={...result,state:'unavailable',failure:incompleteTwice};
+        break;
+      }
+      if(boundary)await boundary();
+      executing=retryModelInvocation(executing);
+      invocation=executing;
+      result=undefined;
+      retried=true;
     }
     if(review&&result.state==='completed'&&result.exitCode===0&&!(result.failure||result.failureCode)){
       if(boundary)await boundary();
@@ -2573,6 +2618,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           const reconciliation=await assessment.prepareSourceReconciliation(invocation,review.project,lead.head,uuid4(),true);
           const merged=await runAssignmentChild(`${workflowInfo().workflowId}/reconcile/${reconciliation.id}`,[reconciliation],startNested);
           if(merged.state!=='completed'||merged.exitCode!==0||merged.failure||merged.failureCode){
+            if(merged.failure===incompleteTwice)return {...result,contributions,verification:{base:review.base,pass:false,status:'unavailable',
+              directory:merged.directory,findings:[incompleteTwice],evidence:[]}};
             const conflict=await assessment.contributionHasMerge(invocation.cwd,lead.head);
             return {...result,contributions,verification:{base:lead.head,pass:false,status:conflict?'rejected':'unavailable',
               ...(conflict?{reconciliation:true as const}:{}),directory:merged.directory,
@@ -2612,8 +2659,9 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
             ?await captureCandidate():undefined;
           if(!publishedScope||'finding' in publishedScope||publishedScope.candidate!==target)review.base=target;
           if(merged.state!=='completed'||merged.exitCode!==0||merged.failure||merged.failureCode)
-            return {...result,contributions,verification:{base:target,pass:false,status:'rejected',reconciliation:true,directory:merged.directory,
-              findings:['Reconcile the candidate with the current target; the retained Git merge needs repair'],evidence:[merged.directory]}};
+            return {...result,contributions,verification:{base:target,pass:false,directory:merged.directory,evidence:[merged.directory],
+              ...(merged.failure===incompleteTwice?{status:'unavailable' as const,findings:[incompleteTwice]}:
+                {status:'rejected' as const,reconciliation:true,findings:['Reconcile the candidate with the current target; the retained Git merge needs repair']})}};
           const renew=(spec:Invocation):Invocation=>({...spec,id:uuid4(),directory:derivedArtifactDirectory(spec.directory,'-base-'+reconciliation.id)});
           invocation=renew(invocation);
           review.validationOwner=invocationLocation(invocation);
@@ -2851,13 +2899,24 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         ?holdResult(Promise.all(Array.from({length:passCount-1},(_,index)=>secondOpinion(index+2)))):undefined;
       let observed=await runVerifier();
       let transportHold:string|undefined,secondOpinionNote:string|undefined;
-      let deferredAdmission=false;
+      let deferredAdmission=false,retriedIncomplete=false,modelFailure:string|undefined;
       while(observed){
         // A retry can recover an overlong directory from the immutable Activity input.
         if(observed.execution?.id===verifier.id&&verifier.directory!==observed.directory&&observed.execution.directory===observed.directory)
           verifier=observed.execution;
         const cause=verifierTransportCause(verifier,observed);
-        if(!cause)break;
+        if(!cause){
+          if(!incompleteModelTurn(observed)||!patched('retry-incomplete-model-turn'))break;
+          if(retriedIncomplete){
+            modelFailure=incompleteTwice;
+            break;
+          }
+          if(transportFailures.length)break;
+          retriedIncomplete=true;
+          verifier=retryModelInvocation(verifier);
+          observed=await runVerifier();
+          continue;
+        }
         if(transportRecovery)transportRecovery.active=true;
         if(boundary)await boundary();
         const assess=()=>assessment.assessVerifierTransport(verifier,cause,{
@@ -2878,7 +2937,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
         }
         if(!deferredAdmission)transportFailures.push(assessed.failure);
-        transportHold=assessed.reason??(transportFailures.length===2?'Restore the native Codex connection after the replacement verifier also lost transport':undefined);
+        transportHold=assessed.reason??(transportFailures.length===2?'Restore the native Codex connection after the replacement verifier also lost transport':
+          retriedIncomplete?'Restore the native Codex connection after the replacement verifier lost transport':undefined);
         if(transportHold)break;
         const id=uuid4(),predecessor=verifier;
         const lost=observed;
@@ -2909,7 +2969,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const reportedFailure=completed&&Boolean(observed?.failure||observed?.failureCode);
       const verdict:Verification=retainedReview?.verification??(completed&&!reportedFailure
         ?await readVerdict(verifier)
-        :{candidate,base:review.base,pass:false,status:'unavailable',findings:['Independent verifier did not complete successfully'],
+        :{candidate,base:review.base,pass:false,status:'unavailable',findings:[modelFailure??'Independent verifier did not complete successfully'],
           evidence:[`Observed ${observed!.state}, exit code ${observed!.exitCode??'unavailable'}${reportedFailure?', with a recorded failure':''}`],directory:verifier.directory,
           ...retainedVerifierLaunchFailure(observed!,verifier.directory)});
       let reviewed=verdict;
@@ -3236,11 +3296,13 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
     return false;
   };
   const attempt=async ():Promise<FinalReviewResult|{waiting:AssignmentWait}|undefined>=>{
+    let retryIncomplete=false;
     for(let n=0;n<2;n++){
       if(boundary)await boundary();
       failureCode=undefined;
       try{
-        prepared=await boundedFinalReviewActivities.prepareAggregateGoalReview(manifest,outcomes,uuid4(),unpublished,true,uuid4(),
+        prepared=retryIncomplete&&prepared?{...prepared,invocation:retryModelInvocation(prepared.invocation)}:
+          await boundedFinalReviewActivities.prepareAggregateGoalReview(manifest,outcomes,uuid4(),unpublished,true,uuid4(),
           {expectedTarget:prepared?.target,...(!unpublished?{delivered:true}:{})});
       }catch(error){
         if(CancellationScope.current().consideredCancelled||isCancellation(error))throw error;
@@ -3260,7 +3322,9 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
         if(observed.state==='completed')stopPending=undefined;
         if(stopPending||observed.exitCode!==0||observed.failure||observed.failureCode){
           const detail=observed.failure??observed.failureCode??(observed.exitCode!==undefined?`exit code ${observed.exitCode}`:observed.state);
-          failureReason=`The Verifier did not complete (${detail}).`;
+          const incomplete=incompleteModelTurn(observed)&&patched('retry-incomplete-model-turn');
+          failureReason=retryIncomplete&&incomplete?incompleteTwice:`The Verifier did not complete (${detail}).`;
+          retryIncomplete=incomplete;
           if(stopPending&&!await stop())return;
           continue;
         }

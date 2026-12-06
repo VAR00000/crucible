@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import { waitingTaskQueue } from './waiting-queue.ts';
+import { readModelRetryWorktree } from './activities.mjs';
 
 export function factoryWorkerOptions(options, admissionConcurrency = 20) {
   const identity = options.identity ?? `${process.pid}@${hostname()}`;
@@ -23,7 +24,7 @@ export function factoryWorkerOptions(options, admissionConcurrency = 20) {
 /** Every worker serving admission activities also polls their isolated queue. */
 export async function createFactoryWorker(options, admissionConcurrency = 20) {
   const { Worker } = await import('@temporalio/worker');
-  const queues = factoryWorkerOptions(options, admissionConcurrency);
+  const queues = factoryWorkerOptions({ ...options, activities: { readModelRetryWorktree, ...options.activities } }, admissionConcurrency);
   if (!queues.admission) return Worker.create(queues.main);
 
   const admission = await Worker.create(queues.admission);

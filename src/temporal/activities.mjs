@@ -925,6 +925,18 @@ if(rebase.status!==0){
 
 export async function readDeliveryBase(project){return new GitDelivery().target(project);}
 
+export async function readModelRetryWorktree(cwd){
+  const git=new GitDelivery();
+  try{
+    const [head,status]=await Promise.all([
+      git.command(cwd,'rev-parse','--verify','HEAD^{commit}'),
+      git.command(cwd,'--no-optional-locks','-c','core.fsmonitor=false','status','--porcelain=v1',
+        '--untracked-files=all','--ignore-submodules=none'),
+    ]);
+    return {head,clean:status===''};
+  }catch{return null;}
+}
+
 export async function readContributionLead(cwd){
   try{return {head:await new GitDelivery().command(cwd,'rev-parse','--verify','HEAD^{commit}')};}
   catch(error){return {finding:`The contribution's lead head is unreadable: ${error.message}`};}
@@ -1176,6 +1188,8 @@ export async function executeInvocation(scheduled,beforeStart){
         }
       }
       if(observed.state!=='running')return {...observed,directory:invocation.directory,...execution,...(output?{output}:{}),
+        ...((invocation.agent||invocation.decisionRole||invocation.nativeCopilot)&&
+          (observed.state!=='completed'||observed.exitCode!==0||observed.failure)&&verifierStopRecorded(invocation)?{stopRequested:true}:{}),
         ...(invocation.nativeCopilot?{model:observedCopilotModel(invocation)}:{})};
       await setTimeout(100,undefined,{signal:context.cancellationSignal});
     }
