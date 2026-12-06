@@ -1,8 +1,13 @@
-import {activitySummary,ago,clock,goalStatus,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,stepDuration,ticketLabel,ticketStatusItem,trackerLinks,working} from './view.js';
+import {activitySummary,ago,clock,figure,goalStatus,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,splitProgress,stepDuration,ticketLabel,ticketStatusItem,trackerLinks,working} from './view.js';
 import {superagentDecisionLink} from './superagent-view.js';
 
 const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
 const columns = [['ticket','Ticket'],['status','Status'],['role','Current role'],['activity','Latest activity'],['updated','Updated']];
+const permissions = {
+  yolo:['full access','Workers run with full access and no approval prompts.'],
+  mixed:['mixed','Some live workers have full access and others run in the Codex sandbox.'],
+  sandboxed:['sandboxed','Codex workers ask for approval before working outside their sandbox.'],
+};
 const icons = {
   pulse:'M2 12h4l3-7 4 14 3-7h6', inbox:'M4 5h16l2 9v5H2v-5l2-9ZM2 14h6l2 2h4l2-2h6',
   graph:'M2 9h5v6H2zM17 2h5v6h-5zM17 16h5v6h-5zM7 12h5m5-7h-5v14h5',
@@ -25,10 +30,11 @@ function rowOf(goal, outcome, live) {
   const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
   const ticket = live?.ticket ?? ticketLabel(outcome);
   const tail = live?.tail ?? item.tail;
-  const activity = tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? goalStatus(goal).headlineText ?? chip.stepStatus;
+  const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
+    : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,
     project:goal.project,projectName:goal.projectName,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
-    role:live?.role??'',activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
+    role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
     active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
     waiting:card?.attention ? card.answered : outcome ? ['external-wait','waits-for-ticket','not-started','paused'].includes(phaseOf(outcome)) : goal.state==='waiting',
     ...(live?.sub?{sub:true}:{})};
@@ -38,7 +44,7 @@ export function desktopDashboard(root, ui) {
   const {h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,replaceKeepingScroll,disposeGraphs} = ui;
   const rail = root.querySelector('.desk-rail'), content = root.querySelector('.desk-content');
   const filters = {search:'',project:'',status:'',sort:'updated',descending:true};
-  let page, blocks, snapshot, selected, signature, railSignature, rows = [], projectId = '', hideDelivered;
+  let page, blocks, snapshot, selected, signature, railSignature, rows = [], projectId = '', hideDelivered, sending = [];
   let detailKey, detailTab = 'pipeline';
   const button = (text,click,{className='secondary',glyph,focus,...attrs}={}) => h('button',
     {type:'button',class:className,onclick:click,'data-desk-focus':focus,...attrs},glyph?icon(glyph):null,text);
@@ -54,7 +60,8 @@ export function desktopDashboard(root, ui) {
   const count = value => h('span',{class:'desk-count'},String(value));
   const projectSelect = change => select('Filter by project',[['','All projects'],...blocks.map(block=>[block.id,block.name])],filters.project,change);
   const navigate = (next, project, status='') => {
-    if (next!==page || project!==undefined) filters.status = status;
+    if (next==='needs') filters.project = filters.status = '';
+    else if (next!==page || project!==undefined) filters.status = status;
     if (project!==undefined && next!=='projects') filters.project = project;
     ui.navigate(next,project);
   };
@@ -94,27 +101,29 @@ export function desktopDashboard(root, ui) {
       },{className:'desk-metric '+tone,focus:'metric:'+label})));
   }
   function queueTable() {
-    return h('table',{class:'desk-table','aria-label':'Tickets'},h('colgroup',null,columns.map(([key])=>h('col',{class:'desk-col-'+key}))),
-      h('thead',null,h('tr',null,columns.map(([key,label])=>h('th',{scope:'col','data-sort':key},
+    return h('table',{class:'desk-table',role:'table','aria-label':'Tickets'},h('colgroup',null,columns.map(([key])=>h('col',{class:'desk-col-'+key}))),
+      h('thead',{role:'rowgroup'},h('tr',{role:'row'},columns.map(([key,label])=>h('th',{scope:'col',role:'columnheader','aria-label':label,'data-sort':key},
         button([label,h('span',{'aria-hidden':'true'})],()=>{
           filters.descending = key===filters.sort ? !filters.descending : key==='updated';
           filters.sort = key;refreshQueue('sort:'+key);
         },{className:'desk-sort',focus:'sort:'+key}))))));
   }
   function createGroup(block) {
-    return h('tbody',{'data-project':block.id},h('tr',{class:'desk-group'},h('th',{scope:'rowgroup',colSpan:5},
+    return h('tbody',{role:'rowgroup','data-project':block.id},h('tr',{class:'desk-group',role:'row'},h('th',{scope:'rowgroup',role:'rowheader',colSpan:5},
       h('div',null,mark(block),h('strong'),h('span',{class:'muted'}),
         button('Project graph',()=>navigate('projects',block.id),{className:'desk-link',glyph:'graph',focus:'group:'+block.id})))));
   }
   function createRow(row) {
-    return h('tr',{'data-desk-row':row.id,class:row.sub?'desk-contributor':undefined,
+    const ticket = button([h('span',{class:'desk-ticket-number'}),h('strong')],()=>openRow(row),
+      {className:'desk-ticket',focus:'row:'+row.id});
+    return h('tr',{role:'row','data-desk-row':row.id,class:row.sub?'desk-contributor':undefined,
       onclick:event=>{if (!event.target.closest('button,a')) {event.currentTarget.querySelector('button').focus();openRow(row);}}},
-      h('td',null,button([h('span',{class:'desk-ticket-number'}),h('strong')],()=>openRow(row),
-        {className:'desk-ticket',focus:'row:'+row.id})),
-      h('td'),h('td'),h('td',{class:'desk-activity-cell'}),h('td'));
+      columns.map(([key,label])=>h('td',{role:'cell',class:'desk-cell-'+key},
+        h('span',{class:'desk-field-label','aria-hidden':'true'},label),
+        h('div',{class:key==='activity'?'desk-cell-value desk-activity-cell':'desk-cell-value'},key==='ticket'?ticket:null))));
   }
   function updateRow(node, row) {
-    const [ticket,status,role,activity,updated] = node.cells;
+    const [ticket,status,role,activity,updated] = [...node.cells].map(cell=>cell.lastElementChild);
     const link = ticket.firstElementChild;
     setText(link.firstElementChild,row.ticket||'—');
     setText(link.lastElementChild,row.title);
@@ -130,8 +139,12 @@ export function desktopDashboard(root, ui) {
       status.dataset.chip = statusKey;
       status.replaceChildren(chip(row.chip));
     }
-    if (role.title!==row.role) role.title = row.role;
-    setText(role,row.role||'—');
+    const roleKey = JSON.stringify([row.role,row.doing,row.since]);
+    if (role.dataset.role!==roleKey) {
+      role.dataset.role = roleKey;
+      role.title = [row.role,row.doing].filter(Boolean).join(' · ');
+      role.replaceChildren(role.title||'—',row.since?ui.live(row.since,' · '):'');
+    }
     const activityKey = JSON.stringify([row.active,row.activity]);
     if (activity.dataset.activity!==activityKey) {
       activity.dataset.activity = activityKey;
@@ -201,6 +214,7 @@ export function desktopDashboard(root, ui) {
       else mount.append(empty(text));
     }
     setText(content.querySelector('.desk-queue-total'),total+(total===1?' entry':' entries'));
+    content.querySelector('.desk-sort-select').value = filters.sort+':'+filters.descending;
     if (focus || (focused && document.activeElement!==focused)) restoreFocus(mount,focus??focused.dataset.deskFocus);
   }
   function queueStatuses() {
@@ -221,19 +235,26 @@ export function desktopDashboard(root, ui) {
       history:['History','Finished runs and earlier attempts across your projects.'],drafts:['Drafts','Planning conversations saved for later.']}[page];
     const search = h('input',{type:'search',placeholder:'Search tickets…','aria-label':'Search tickets',value:filters.search,
       'data-desk-focus':'search',oninput:event=>{filters.search=event.currentTarget.value;refreshQueue();}});
+    const sortOptions = columns.flatMap(([key,name])=>[[key+':false',name+' ↑'],[key+':true',name+' ↓']]);
+    const sort = select('Sort tickets',sortOptions,filters.sort+':'+filters.descending,value=>{
+      const [key,descending] = value.split(':');
+      filters.sort = key;filters.descending = descending==='true';refreshQueue();
+    });
+    sort.className = 'desk-sort-select';
     return [title(label,description,start()),page==='now'?metrics(needs):null,
+      page==='now'?h('div',{class:'desk-sending',role:'status'}):null,
       h('section',{class:'desk-queue','aria-label':'Ticket queue'},h('div',{class:'desk-filters'},
         h('label',{class:'desk-search'},icon('search'),search,h('kbd',{'aria-hidden':'true'},'/')),
         projectSelect(value=>{filters.project=value;refreshQueue();}),
         page==='drafts'?null:select('Filter by status',queueStatuses(),filters.status,value=>{filters.status=value;refreshQueue();}),
+        sort,
         h('span',{class:'desk-queue-total muted','aria-live':'polite'})),
       h('div',{class:'desk-table-wrap'},queueTable())),
       h('p',{class:'desk-queue-foot'},h('span',null,'Snapshot ',h('time',null,clock(snapshot.at))),h('span',{class:'desk-shortcuts'},h('kbd',null,'J'),h('kbd',null,'K'),' Move ',h('kbd',null,'Enter'),' Open'))];
   }
   function attentionData() {
-    const scope = blocks.filter(block=>!filters.project||block.id===filters.project);
-    const cases = scope.flatMap(block=>block.attention.map(entry=>({...entry,block})));
-    const decisions = scope.flatMap(block=>block.running.flatMap(goal=>goal.outcomes.filter(outcome=>outcome.decided)
+    const cases = blocks.flatMap(block=>block.attention.map(entry=>({...entry,block})));
+    const decisions = blocks.flatMap(block=>block.running.flatMap(goal=>goal.outcomes.filter(outcome=>outcome.decided)
       .map(outcome=>({block,goal,outcome}))));
     return {cases,decisions};
   }
@@ -252,14 +273,14 @@ export function desktopDashboard(root, ui) {
       h('article',{class:'desk-case'},mark(block),button([...new Set([ticketLabel(outcome),outcome.title])].join(' '),
         ()=>openSheet({detail:goal.id,ticket:outcome.key}),{className:'desk-link',focus:'decision:'+goal.id+'/'+outcome.key}),
       decidedLine({goal,outcome,decided:outcome.decided})));
-    return [title('Needs you','Resolve questions and holds so work can continue.',start()),
-      h('div',{class:'desk-attention'},h('section',{'aria-label':'Action required'},h('header',{class:'desk-section-heading'},h('h2',null,'Action required ',count(cards.length)),
-        projectSelect(value=>{filters.project=value;ui.render();restoreFocus(content,'Filter by project');})),
+    return [title('Needs you','Resolve questions and holds so work can continue.',start('')),
+      h('div',{class:'desk-attention'},h('section',{'aria-label':'Action required'},h('header',{class:'desk-section-heading'},h('h2',null,'Action required ',count(cards.length))),
       cards.length?cards:empty('Nothing needs you right now.')),
       h('aside',{'aria-label':'Applied decisions'},h('h2',null,'Applied decisions'),decisions.length?decisions:h('p',{class:'muted'},'No active decisions.')))];
   }
   function projectsPage(block) {
-    if (!block) return [title('Projects','',start()),empty('No projects are registered yet.')];
+    if (!block) return [title('Projects','',start()),h('div',{class:'desk-project-archive'},archivedLink()),
+      empty('No projects are registered yet.')];
     const {tickets,requests} = projectTickets(snapshot,block.id);
     const shown = hideDelivered ? tickets.filter(entry=>phaseOf(entry.outcome)!=='delivered') : tickets;
     const params = hashParams(), chosen = params.get('detail')+'~'+(params.get('ticket')??'');
@@ -267,19 +288,19 @@ export function desktopDashboard(root, ui) {
       h('section',{class:'desk-project-summary'},mark(block),h('div',null,h('h2',null,block.name),h('p',null,block.line),
         block.details?h('p',null,block.details):null),
         select('Project',blocks.map(item=>[item.id,item.name]),block.id,id=>navigate('projects',id)),
-        projectMenu(block,()=>navigate('projects',block.id))),
+        projectMenu(block,()=>navigate('projects',block.id)),h('div',{class:'desk-project-archive'},archivedLink())),
       h('section',{class:'desk-graph-section','aria-label':'Project dependency graph'},
         h('header',{class:'desk-section-heading'},h('h2',null,'Dependency graph'),
           h('label',{class:'desk-graph-toggle'},h('input',{type:'checkbox',checked:hideDelivered,'data-desk-focus':'hide-delivered',
             onchange:event=>{ui.hideDelivered(event.currentTarget.checked);restoreFocus(content,'hide-delivered');}}),' Hide delivered')),
-        shown.length ? graphPanel(block,shown,false,chosen,requests,true) : empty(tickets.length?'Every ticket of this project is delivered.':'This project has no tickets yet.'))];
+        shown.length ? graphPanel(block,shown,innerWidth<1024&&innerHeight>innerWidth,chosen,requests) : empty(tickets.length?'Every ticket of this project is delivered.':'This project has no tickets yet.'))];
   }
-  function render(view, next, nextBlocks) {
+  function render(view, next, nextBlocks, outgoing) {
     const samePage = root.dataset.view===next;
     document.addEventListener('keydown',queueKeys);
-    snapshot = view;page = next;blocks = nextBlocks;
+    snapshot = view;page = next;blocks = nextBlocks;sending = outgoing;
     if (!blocks.some(block=>block.id===filters.project)) filters.project = '';
-    const block = blocks.find(block=>block.id===ui.query().get('project')) ?? blocks[0];
+    const block = blocks.find(block=>block.id===ui.query().get('project')) ?? blocks.find(block=>block.id===filters.project) ?? blocks[0];
     projectId = block?.id??'';
     const needs = blocks.reduce((sum,block)=>sum+block.needsCount,0);
     hideDelivered = ui.query().get('delivered')==='hide';
@@ -289,11 +310,11 @@ export function desktopDashboard(root, ui) {
     const options = blocks.map(({id,name,mark})=>[id,name,mark]);
     const key = JSON.stringify(page==='projects'
       ? [page,block,blocks.map(({id,name})=>[id,name]),hideDelivered,full,innerWidth,innerHeight]
-      : attention ? [page,options,filters.project,
+      : attention ? [page,options,
         attention.cases.map(({goal,outcome,block,...card})=>[card.key,card,goal.id,goal.title,goal.project,goal.revision,goal.reason,goal.recheck,
           goal.actions,outcome?.key]),
         attention.decisions.map(({goal,outcome})=>[goal.id,goal.revision,outcome.key,outcome.title,ticketLabel(outcome),outcome.decisions,outcome.decided])]
-        : [page,blocks,filters]);
+        : [page,blocks,filters,sending]);
     if (key===signature) {
       const params = hashParams();
       content.querySelector('.desk-graph')?.selectDetail(params.get('detail')+'~'+(params.get('ticket')??''));
@@ -302,7 +323,8 @@ export function desktopDashboard(root, ui) {
     signature = key;
     root.dataset.view = page;
     const focused = content.contains(document.activeElement) ? document.activeElement : null;
-    const focus = focused?.dataset.deskFocus, selection = focus==='search' ? [focused.selectionStart,focused.selectionEnd] : undefined;
+    const focus = focused?.dataset.deskFocus;
+    const selection = focused?.selectionStart!=null ? [focused.selectionStart,focused.selectionEnd,focused.selectionDirection] : undefined;
     if (page==='now') rows = blocks.flatMap(block=>block.running.flatMap(goal=>{
       const live = liveRows(goal);
       const shown = new Set(live.map(row=>row.outcome?.key));
@@ -321,14 +343,20 @@ export function desktopDashboard(root, ui) {
       updateOptions('Filter by project',[['','All projects'],...blocks.map(block=>[block.id,block.name])],filters.project);
       updateOptions('Filter by status',queueStatuses(),filters.status);
       setText(content.querySelector('.desk-queue-foot time'),clock(snapshot.at));
+      updateSending();
       refreshQueue();
       return;
     }
     const section = page==='projects'?projectsPage(block):attention?needsPage(attention):tablePage(needs);
     disposeGraphs(content);
     replaceKeepingScroll(content,section.filter(Boolean));
+    updateSending();
     if (content.querySelector('.desk-table-wrap')) refreshQueue();
     if (focus) restoreFocus(content,focus,selection);
+  }
+  function updateSending() {
+    const notice = content.querySelector('.desk-sending');
+    if (notice) setText(notice,sending.map(sent=>'Handing the goal to the Orchestrator… '+sent.text).join('\n'));
   }
   function queueKeys(event) {
     if (root.hidden||!document.getElementById('sheet').hidden||event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||
@@ -367,10 +395,12 @@ export function desktopDashboard(root, ui) {
     },
     invalidate() {signature=undefined;},
     initialProject(id) {filters.project=id??'';},
-    get detailTab() {return detailTab;},
-    detail(goal,outcome,presentation) {
+    selectDetail(goal,outcome) {
       const key = goal.id+'/'+(outcome?.key??'');
       if (detailKey!==key) {detailKey=key;detailTab='pipeline';}
+      return detailTab;
+    },
+    detail(goal,outcome,presentation) {
       return ticketDetail(ui,{goal,outcome,...presentation,tab:detailTab,setTab(value) {detailTab=value;ui.render();}});
     },
     focusedRow() {return [...content.querySelectorAll('.desk-ticket')].find(button=>button.closest('tr').dataset.deskRow===selected);},
@@ -378,42 +408,71 @@ export function desktopDashboard(root, ui) {
 }
 
 function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
-  const {h,external,openSheet,controls,note,needBlock,activityBlock,decidedLine,decisionDetail,
-    reviewList,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,withEarlier,commitLink,live} = ui;
+  const {h,external,openSheet,controls,note,needBlock,activityBlock,decidedLine,decisionDetail,requestTickets,splitLine,helpFor,
+    reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,withEarlier,commitLink,live} = ui;
   const item = outcome??(goal.outcomes.length===1 ? goal.outcomes[0] : goal);
   const statusItem = ticketStatusItem(goal,outcome);
   const value = statusItem===goal?goalStatus(goal,card):outcomeStatus(statusItem,card);
   const owner = 'desk:'+goal.id+'/'+(outcome?.key??'');
   const pipeline = (goal.outcomes.length===1 ? goal.pipeline : item.pipeline)??[];
   const flow = pipelineLanes({...statusItem,pipeline,rulingSteps:item.rulingSteps},card);
+  const evidenceSteps = flow.flatMap(group=>group.steps).filter(step=>step.verdict||step.findings?.length);
+  const reviewAnchors = new Set(item.reviews?.map(review=>review.anchor).filter(Boolean));
   const current = flow.flatMap(group=>group.steps).find(step=>step.current);
   const currentText = value.currentText;
   const button = (text,click,attrs={}) => h('button',{type:'button',class:'desk-link',onclick:click,...attrs},text);
   const open = (other,ticket) => openSheet({detail:other.id,ticket:ticket?.key});
   const links = entry => h('div',{class:'desk-detail-links'},entry);
-  const label = outcome ? ticketLabel(outcome) : '';
+  const label = item===goal?'':ticketLabel(item);
   const decisions = item.decisions??[];
   const dependencies = (item.dependsOn??[]).map(key=>goal.outcomes.find(ticket=>ticket.key===key)).filter(Boolean);
-  const context = (heading, ...children) => h('section',{class:'desk-context-section'},h('h3',null,heading),...children);
+  const context = (heading, ...children) => ui.kept(owner+':context:'+heading,{class:'desk-context-section',open:true},
+    h('summary',null,heading),...children);
   const recent = activityBlock(item) ?? (item!==goal && goal.outcomes.length===1 ? activityBlock(goal) : null);
   const tabs = [['pipeline','Pipeline'],['events','Event history'],['evidence','Evidence']];
   const showTab = (next, focus=true) => {
     setTab(next);
     if (focus) queueMicrotask(()=>document.querySelector(`#desk-detail [data-detail-tab="${next}"]`)?.focus());
   };
-  const control = controls(scoped,true,cases);
+  const showEvidence = (event, anchor) => {
+    event.preventDefault();
+    showTab('evidence',false);
+    const target = document.getElementById(anchor);
+    if (target) {
+      target.open = true;
+      target.scrollIntoView({block:'center'});
+      target.querySelector('summary')?.focus({preventScroll:true});
+    }
+  };
+  const control = controls(scoped,cases);
   const temporal = external('Temporal workflow ↗',item.temporal??goal.temporal,'secondary desk-workflow');
-  const tracker = value.wholeGoalHold?[]:trackerLinks(goal,outcome);
+  const tracker = value.wholeGoalHold?[]:trackerLinks(goal,outcome??(goal.outcomes.length===1?item:undefined));
   const workers = goal.workers??[];
+  const permission = goal.active&&permissions[goal.permission];
+  const requests = !outcome&&!value.wholeGoalHold&&goal.outcomes.length>1 ? requestTickets(goal,
+    h('ul',null,goal.outcomes.map(ticket=>{
+      const state = outcomeStatus(ticket,outcomeCase(goal,ticket,cases));
+      return h('li',null,
+        button([h('span',{class:'desk-ticket-number'},ticketLabel(ticket)),ticket.ticket?' '+ticket.title:''],()=>open(goal,ticket)),
+        h('span',{class:'desk-chip '+state.tone,'data-phase':phaseOf(ticket)},state.label),
+        h('span',{class:'order'},ticket.after?.length?'after '+ticket.after.join(' and '):'runs first'),
+        h('p',{class:'muted'},state.currentText));
+    }))) : null;
   return h('article',{id:'desk-detail',class:'desk-detail','aria-label':item.title??goal.title},
     h('header',{class:'desk-detail-heading'},h('div',null,
-      h('div',{class:'desk-detail-meta'},h('span',{class:'desk-ticket-number'},label),
+      h('div',{class:'desk-detail-meta'},label?h('span',{class:'desk-ticket-number'},label):null,
         h('span',{class:'desk-chip '+value.tone},h('i',{'aria-hidden':'true'}),value.label),
-        current?.at&&current.marker==='running'?live(current.at):null),
+        current?.at&&current.marker==='running'?live(current.at):null,
+        permission?h('span',{class:'mode '+goal.permission,title:permission[1]},permission[0]):null),
       h('h2',null,scoped.title),
       h('p',{class:'desk-current'},currentText),
+      item.next&&!cases.length&&item.state!=='delivered'?h('p',{class:'muted desk-next'},item.next):null,
       guardObservationLine(item.observedGuardDenials),
-      outcome&&goal.outcomes.length>1 ? button('Open the whole request',()=>open(goal)) : null),
+      outcome&&goal.outcomes.length>1
+        ? h('p',{class:'in-request'},'In request: ',h('strong',null,goal.title),' ',button('Open the whole request',()=>open(goal)))
+        : !outcome&&goal.outcomes.length>1
+          ? h('div',{class:'desk-request-progress'},goal.split?splitLine(goal):h('p',{class:'muted'},splitProgress(goal)))
+          : null),
     control||temporal?h('div',{class:'desk-run-controls'},control,temporal):null),
     superagentDecisionLink(h,(outcome??goal).superagentAnswer),note(scoped),
     h('div',{class:'desk-detail-body'},
@@ -422,7 +481,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
           const index = tabs.findIndex(([key])=>key===tab);
           const next = {ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2}[event.key];
           if (next!==undefined) {event.preventDefault();showTab(tabs[next][0]);}
-        }},tabs.map(([key,name])=>button(name,()=>showTab(key),{id:'desk-tab-'+key,'data-detail-tab':key,role:'tab',
+        }},tabs.map(([key,name])=>button(name,()=>showTab(key),{id:'desk-tab-'+key,'data-detail-tab':key,'data-keep':'tab:'+key,role:'tab',
           'aria-selected':String(tab===key),'aria-controls':'desk-ticket-panel',tabIndex:tab===key?0:-1}))),
       cases.length ? h('section',{class:'desk-ticket-owner','aria-label':'Owner action'},cases.map(entry=>needBlock(entry,true))) : null,
       h('div',{id:'desk-ticket-panel',role:'tabpanel','aria-labelledby':'desk-tab-'+tab,tabIndex:0},
@@ -431,27 +490,39 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
             const [mark,state] = markers[step.marker];
             const time = stepDuration(step);
             const details = [step.verdict?.summary,...step.verdict?.points??[],...step.findings??[],step.note].filter(Boolean);
-            return h('li',{class:'desk-step'+(step.connected?' connected':''),'data-marker':step.marker,'aria-current':step.current?'step':undefined},
+            const anchor = step.verdict||step.findings?.length ? stepAnchor(owner,step) : undefined;
+            return h('li',{class:'desk-step'+(step.connected?' connected':''),'data-marker':step.marker,'aria-current':step.current?'step':undefined,
+              title:helpFor(step.name)||helpFor(step.role)||undefined},
               h('span',{class:'desk-marker','aria-hidden':'true'},mark),
-              h('div',{class:'desk-step-content'},h('div',{class:'desk-step-line'},h('strong',null,step.name),h('span',{class:'visually-hidden'},' ('+state+')'),
+              h('div',{class:'desk-step-content'},h('div',{class:'desk-step-line'},h('strong',null,anchor
+                ? h('a',{href:'#'+anchor,class:'desk-step-evidence',onclick:event=>showEvidence(event,anchor)},step.name) : step.name),
+                step.name==='Planning'&&goal.conversation?.length?button('What was asked and agreed',()=>{
+                  showTab('evidence',false);
+                  queueMicrotask(()=>{
+                    const talk = document.querySelector('#desk-detail .talk');
+                    if (talk) {talk.open = true;talk.querySelector('summary')?.focus();}
+                  });
+                }):null,
+                h('span',{class:'visually-hidden'},' ('+state+')'),
                 step.runUrl?external('CI run',step.runUrl,'desk-link'):null,
                 step.currentStatus?h('span',{class:'desk-step-current'},step.currentStatus):null,
-                time?h('span',{class:'desk-step-time'},step.marker==='running'?live(step.at):time):null),
+                time?h('span',{class:'desk-step-time'},!step.end&&(step.marker==='running'||step.current)?live(step.at):time):null),
               step.reason ? ui.kept(owner+':lane:'+step.id+':'+step.name,{class:'desk-rejection'},h('summary',null,step.reason),
                 h('div',null,[...new Set(details)].map(text=>h('p',null,text)))) : step.note?h('p',{class:'muted'},step.note):null));
           }))))) : null,
         tab==='events' ? eventHistory(ui,{...item,pipeline}) : null,
         tab==='evidence' ? h('div',{class:'desk-evidence'},
-          reviewList(item,owner),acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),
+          value.headlineText?h('p',{class:'desk-evidence-result '+value.tone},value.headlineText):null,
+          item.next&&item.state!=='delivered'?h('p',null,h('strong',null,'Next: '),item.next):null,
+          reviewList({...item,pipeline:evidenceSteps},owner),
+          item.reviews?.length?story(evidenceSteps.filter(step=>!reviewAnchors.has(step.id)),owner):null,
+          acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),
           item.verdict?h('p',null,item.verdict):null,
           memoryUsageLine(item.codebaseMemoryUsage),
           conversation(goal),!goal.active?withEarlier(goal).earlier?.map(earlier=>button('Earlier run · '+earlier.title,()=>open(earlier))):null,
-          links([...tracker.map(link=>external('Open '+link.text+' ↗',link.url)),commitLink(item.commit)]),
+          links([...tracker.map(link=>external('Open '+link.text+' ↗',link.url,'link desk-tracker-link')),commitLink(item.commit)]),
           !item.pipeline?.some(step=>step.verdict||step.findings?.length)&&!item.checklist?.length&&!goal.conversation?.length?h('p',{class:'muted'},'No review evidence recorded yet.'):null) : null),
-      !outcome&&!value.wholeGoalHold&&goal.outcomes.length>1?h('section',{class:'desk-request-tickets'},h('h3',null,'Tickets in this request'),
-        h('ul',null,goal.outcomes.map(ticket=>h('li',null,
-          button([h('span',{class:'desk-ticket-number'},ticketLabel(ticket)),ticket.ticket?' '+ticket.title:''],()=>open(goal,ticket)),
-          h('span',{class:'muted'},outcomeStatus(ticket,outcomeCase(goal,ticket,cases)).label))))):null),
+      requests),
       h('aside',{class:'desk-context','aria-label':'Ticket context'},
         h('h3',{class:'desk-context-heading'},'Context'),
         context('Worker output',finishedWorkerBlock(item)??recent??h('p',{class:'muted'},'No worker output recorded.'),

@@ -11,6 +11,7 @@ import {insidePath,samePath} from './path-identity.ts';
 import {checkoutManifest,guardedWindowsWorktreeRemove,ownedDirectoryIdentity,withCheckoutRemovalLock,type CheckoutRemoval} from './remove-owned-directory.ts';
 import {HerdrAdapter} from './herdr.ts';
 import {installedGit} from './windows-long-paths.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 
 const execute = promisify(execFile);
 const checkLock = (owner:string) => `herdr-factory-check-${owner}`;
@@ -54,7 +55,7 @@ export class KeepWorktreeError extends Error {}
 export class GitDelivery {
   async command(cwd: string, ...args: string[]): Promise<string> {
     const command=process.platform==='win32'?['-c','core.longpaths=true',...args]:args;
-    const {stdout}=await execute(installedGit(cwd), command, { cwd, windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    const {stdout}=await execute(installedGit(cwd), command, { cwd, env:projectGitEnvironment(), windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
     return args.includes('-z')?stdout:stdout.trim();
   }
 
@@ -67,11 +68,13 @@ export class GitDelivery {
   async changedPath(cwd:string,base:string|undefined,candidate:string|undefined,path:string,signal:AbortSignal){
     const commit=(id:string|undefined):id is string=>typeof id==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id);
     if(!commit(base)||!commit(candidate))return 'unavailable';
-    const args=['--no-replace-objects','diff','--no-ext-diff','--no-textconv','--name-status','-z','--find-renames','-l500',base,candidate,'--'];
+    // The sandboxed evidence reader can run as another Windows user. Trust its bound repository for this read.
+    const args=['-c',`safe.directory=${resolve(cwd).replaceAll('\\','/')}`,'--no-replace-objects',
+      'diff','--no-ext-diff','--no-textconv','--name-status','-z','--find-renames','-l500',base,candidate,'--'];
     if(process.platform==='win32')args.unshift('-c','core.longpaths=true');
     try{
       const {stdout,stderr}=await execute(installedGit(cwd),args,{cwd,signal,windowsHide:true,maxBuffer:1024*1024,
-        env:{...process.env,GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0'}});
+        env:projectGitEnvironment(process.env,{GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0'})});
       const fields=stdout.split('\0');
       for(let index=0; index<fields.length-1;){
         const state=fields[index++]!,original=fields[index++]!;
@@ -424,7 +427,7 @@ export class GitDelivery {
       // Prove ancestry from commit objects without replacement refs, grafts or the commit-graph cache.
       await execute(installedGit(cwd), ['--no-lazy-fetch', '--no-replace-objects', '-c', 'core.commitGraph=false',
         'merge-base', '--is-ancestor', ancestor, descendant], {
-        cwd, windowsHide: true, timeout: 60000, env: { ...process.env, GIT_GRAFT_FILE: devNull },
+        cwd, windowsHide: true, timeout: 60000, env: projectGitEnvironment(process.env,{GIT_GRAFT_FILE:devNull}),
       });
       return true;
     } catch (error) {
@@ -532,7 +535,7 @@ export class GitDelivery {
   private async refTransaction(path:string,message:string,action:(send:(commands:string,expected:string)=>Promise<void>)=>Promise<void>){
     const args = ['update-ref', '-m', message, '--stdin'];
     if (process.platform === 'win32') args.unshift('-c', 'core.longpaths=true');
-    const transaction = spawn(installedGit(path), args, { cwd: path, windowsHide: true });
+    const transaction = spawn(installedGit(path), args, { cwd: path, env:projectGitEnvironment(), windowsHide: true });
     const lines = createInterface({ input: transaction.stdout })[Symbol.asyncIterator]();
     let failure = '';
     transaction.stderr.setEncoding('utf8').on('data', (chunk: string) => { failure += chunk; });

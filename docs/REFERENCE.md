@@ -126,7 +126,11 @@ Supported approval requests offer **Approve** and **Decline** in the dashboard. 
 
 ### New repositories and bootstrap
 
-Run `crucible init` at a target repository root or pass a new directory. It creates Git on `main` if needed and uses the current branch in an existing repository. It writes `crucible.json` and adds starter `AGENTS.md` if absent. It commits the setup files using your Git identity. It refuses a subdirectory of another repository and Crucible's own source.
+Run `crucible init` at a target repository root or pass a new directory. It creates Git on `main` if needed and uses the current branch in an existing repository. It writes `crucible.json` and adds starter `AGENTS.md` if absent. It commits the setup files using your Git identity. It refuses a subdirectory of another repository.
+
+Crucible refuses Factory clones by default. A separate builder installation can set `selfTarget` to one absolute clone path in its global `config.json` (`CRUCIBLE_CONFIG` when set). `crucible config` shows the configured path. The builder's running checkout and its linked worktrees are always ineligible as project roots. An eligible Factory clone and its Git metadata must be outside the builder's checkout and state directory. Crucible uses its own ticket worktrees for assignments bound to the named clone.
+
+The guard prevents accidental targeting of the live installation, with deeper deliberate constructions inside the clone's Git metadata and malicious workers outside its threat model.
 
 Use one `--check "<name>=<command line>"` per explicit check. Without those flags, `init` infers checks when possible. An empty repository or one with only placeholder files can start with `"bootstrap": true` and `"checks": []`. The first delivery must commit the real checks and remove `bootstrap`. Delivery verifies against that committed policy.
 

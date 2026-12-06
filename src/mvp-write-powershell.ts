@@ -2,8 +2,8 @@ import {spawnSync} from 'node:child_process';
 import {lstatSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename,join,resolve} from 'node:path';
-import {writeTargetInside,type ReadScope} from './mvp-read-scope.ts';
-import {checkPowerShellCommand,isPackageFile,type GitReadBinding,type ShellToken} from './mvp-read-shell.ts';
+import {writeTargetInside,ReadScopeError,type ReadScope} from './mvp-read-scope.ts';
+import {checkPowerShellCommand,EarlierPackageWriteError,isPackageFile,type GitReadBinding,type ShellToken} from './mvp-read-shell.ts';
 
 // The inbox parser handles here-strings, cmdlet argument mode and quoting. It
 // receives the worker text on stdin and returns syntax only. No shell profiles,
@@ -116,12 +116,15 @@ type Syntax={kind:string;value?:string;tag?:string;children?:Syntax[];redirects?
 type Text={text:string;temp?:true;numeric?:true};
 const dynamicText=Symbol('PowerShell text');
 type Value=Text|typeof dynamicText|undefined;
+const isText=(value:Value)=>value===dynamicText||value!==undefined&&!value.numeric;
 const childNodes=(node:Syntax)=>node.children??[];
 const quoted=(node:Syntax)=>node.tag!==undefined&&node.tag!=='BareWord';
 const variable=(node:Syntax|undefined)=>node?.kind==='VariableExpressionAst'?node.value?.toLowerCase():undefined;
 const localVariable=/^(?!ps|.*preference$)[a-z_][a-z_0-9]*$/i;
+const absoluteLocalPath=/^[a-z]:[\\/]/i;
 const expressionOperators=new Set(['Plus','Minus','DotDot','Ireplace','Creplace','Ieq','Ine','Igt','Ilt','Ige','Ile',
  'Ceq','Cne','Cgt','Clt','Cge','Cle','And','Or','Join','Format','Ilike','Imatch']);
+const stringEdits=new Set(['replace','substring','insert','remove']);
 const unsupported=()=>{throw Error('Unproven PowerShell write');};
 
 function parse(script:string):Syntax|undefined{
@@ -134,23 +137,31 @@ function parse(script:string):Syntax|undefined{
 }
 
 /** Recognize PowerShell edits and redirections only when every statement has a known effect. */
-export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,git?:GitReadBinding):'read'|'write'|undefined{
+export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,git?:GitReadBinding,
+ onDenial?:(error:ReadScopeError)=>void):'read'|'write'|undefined{
  // Ordinary Git and test commands use the in-process shell parser.
- if(!/[\r\n$>]|=\s*['"]|^\s*&\s*['"]|\b(?:new-item|set-content|remove-item)\b/i.test(script))return;
+ if(!/[\r\n$>]|=\s*['"]|^\s*&\s*['"]|\b(?:new-item|set-content|remove-item)\b|::\s*writealltext\b/i.test(script))return;
  let wrote=false,redirected=false;
- const packageFiles={changed:false};
+ const packageFiles={changed:false,onDenial};
  const bindings=new Map<string,Value>();
  const absoluteTemp=tmpdir();
  const pathValue=(value:Value):Text=>typeof value==='object'?value:unsupported();
- const writePath=(value:Value)=>{
+ const writePath=(value:Value,staticFile=false)=>{
   const {text,temp}=pathValue(value);
-  if(temp){
-   if(basename(text)!==text||!writeTargetInside(absoluteTemp,absoluteTemp,text))return unsupported();
-   const stat=lstatSync(join(absoluteTemp,text),{throwIfNoEntry:false});
+  if(staticFile&&temp)return unsupported();
+  const absolute=absoluteLocalPath.test(text);
+  if(temp||staticFile&&absolute&&!writeTargetInside(scope.assignedCwd,cwd,text)){
+   if(temp&&basename(text)!==text||!writeTargetInside(absoluteTemp,absoluteTemp,text))return unsupported();
+   const stat=lstatSync(resolve(absoluteTemp,text),{throwIfNoEntry:false});
    if(stat?.isSymbolicLink()||stat&&(!stat.isFile()||stat.nlink!==1))return unsupported();
   }else{
    const target=scope.target(cwd,text,'git-path');
    if(!writeTargetInside(scope.assignedCwd,cwd,text))return unsupported();
+   // .NET uses the process current directory, which can differ from the shell location.
+   if(staticFile&&!absolute){
+    if(!onDenial)return unsupported();
+    onDenial(new ReadScopeError(text,'must use an absolute destination for a .NET file write'));
+   }
    if(isPackageFile(target))packageFiles.changed=true;
   }
   if(isPackageFile(text))packageFiles.changed=true;
@@ -173,10 +184,13 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
     if(!bindings.has(name))return unsupported();
     return bindings.get(name);
    }
-   case 'BinaryExpressionAst':
+   case 'BinaryExpressionAst':{
     if(!expressionOperators.has(node.value!))return unsupported();
-    expression(first,true);expression(second,true);
-    return ['Ireplace','Creplace','Join','Format'].includes(node.value!)?dynamicText:undefined;
+    const left=expression(first,true),right=expression(second,true);
+    if(['Ireplace','Creplace','Join','Format'].includes(node.value!)||node.value==='Plus'&&isText(left)&&isText(right))
+     return dynamicText;
+    return;
+   }
    case 'UnaryExpressionAst':
     if(!['Not','Exclaim','Minus','Plus'].includes(node.value!))return unsupported();
     expression(first,true);return;
@@ -198,12 +212,12 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
    case 'InvokeMemberExpressionAst':{
     const method=second?.value?.toLowerCase(),type=first?.value?.toLowerCase();
     if(second?.kind!=='StringConstantExpressionAst')return unsupported();
-    if(node.tag==='instance'&&['contains','replace','trimend'].includes(method??'')){
-     const receiver=expression(first,true);
-     const textReceiver=receiver===dynamicText||receiver&&!receiver.numeric;
-     if(method==='replace'&&!textReceiver)return unsupported();
+    const editsText=stringEdits.has(method??'');
+    if(node.tag==='instance'&&(editsText||['contains','trimend','indexof'].includes(method??''))){
+     const textReceiver=isText(expression(first,true));
+     if((editsText||method==='indexof')&&!textReceiver)return unsupported();
      rest.forEach(item=>expression(item,true));
-     return textReceiver&&method!=='contains'?dynamicText:undefined;
+     return textReceiver&&(editsText||method==='trimend')?dynamicText:undefined;
     }
     if(node.tag!=='static'||first?.kind!=='TypeExpressionAst')return unsupported();
     if(type==='array'&&method==='indexof'){
@@ -217,17 +231,23 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
     }
     if(['regex','system.text.regularexpressions.regex'].includes(type??'')&&method==='replace'&&
      (rest.length===3||rest.length===4&&rest[3]?.kind==='StringConstantExpressionAst'&&rest[3].value==='Singleline')){
-     expression(rest[0],true);expression(rest[1],true);callback(rest[2]);return dynamicText;
+     expression(rest[0],true);expression(rest[1],true);
+     if(rest[2]?.kind==='ScriptBlockExpressionAst')callback(rest[2]);
+     else if(!isText(expression(rest[2],true)))return unsupported();
+     return dynamicText;
     }
     if(['io.file','system.io.file'].includes(type??'')&&method==='readalltext'&&rest.length===1){
      readPath(expression(rest[0],true));return dynamicText;
     }
-    if(!nested&&['io.file','system.io.file'].includes(type??'')&&method==='writealltext'&&rest.length===3){
-     const encoding=rest[2]!,[encodingType,constructor,flag]=childNodes(encoding);
-     if(encoding.kind!=='InvokeMemberExpressionAst'||encoding.tag!=='static'||encodingType?.kind!=='TypeExpressionAst'||
-      !/^(?:system\.)?text\.utf8encoding$/i.test(encodingType.value??'')||constructor?.value?.toLowerCase()!=='new'||
-      variable(flag)!=='false'||childNodes(encoding).length!==3)return unsupported();
-     expression(rest[1],true);writePath(expression(rest[0],true));return;
+    if(!nested&&['io.file','system.io.file'].includes(type??'')&&method==='writealltext'&&(rest.length===2||rest.length===3)){
+     const encoding=rest[2];
+     if(encoding){
+      const [encodingType,constructor,flag]=childNodes(encoding);
+      if(encoding.kind!=='InvokeMemberExpressionAst'||encoding.tag!=='static'||encodingType?.kind!=='TypeExpressionAst'||
+       !/^(?:system\.)?text\.utf8encoding$/i.test(encodingType.value??'')||constructor?.value?.toLowerCase()!=='new'||
+       variable(flag)!=='false'||childNodes(encoding).length!==3)return unsupported();
+     }
+     expression(rest[1],true);writePath(expression(rest[0],true),true);return;
     }
     return unsupported();
    }
@@ -287,8 +307,16 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
    }else if(redirect.kind!=='MergingRedirectionAst'||redirect.value!=='Output')return unsupported();
    else redirected=true;
   }
-  if(name==='join-path'&&!previous&&args.length===2&&variable(args[0])==='env:temp'&&args[1]?.kind==='StringConstantExpressionAst')
-   return {text:args[1].value!,temp:true};
+  if(name==='join-path'&&!previous&&args.length===2&&args[1]?.kind==='StringConstantExpressionAst'){
+   const [base,child]=args,leaf=child.value!;
+   if(variable(base)==='env:temp')return {text:leaf,temp:true};
+   if(base?.kind==='StringConstantExpressionAst'&&absoluteLocalPath.test(base.value!)&&!/^[\\/]/.test(leaf)){
+    scope.target(cwd,base.value!,'workdir');
+    const text=base.value!.replace(/[\\/]$/,'')+'\\'+leaf;
+    if(writeTargetInside(scope.assignedCwd,cwd,text))return {text};
+   }
+   return unsupported();
+  }
   if(name==='apply_patch'){
    if(nested||node.redirects?.length||args.length!==(previous?0:1))return unsupported();
    patch(pathValue(previous?previous.value:val(args[0])).text);return;
@@ -401,5 +429,8 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
   if(!tree)return;
   visit(tree);
   return wrote?'write':redirected?'read':undefined;
- }catch{return;}
+ }catch(error){
+  if(error instanceof EarlierPackageWriteError)throw error;
+  return;
+ }
 }

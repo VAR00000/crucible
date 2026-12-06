@@ -1,4 +1,5 @@
 import {execFileSync} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {existsSync,lstatSync,mkdirSync,readFileSync,realpathSync,renameSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {processIdentity} from './process-identity.ts';
 import {join,resolve,sep} from 'node:path';
@@ -25,7 +26,7 @@ export interface StateMigrationResult {
 
 const pathKey=(path:string)=>process.platform==='win32'?resolve(path).toLowerCase():resolve(path);
 const under=(path:string,root:string)=>pathKey(path)===pathKey(root)||pathKey(path).startsWith(pathKey(root)+sep);
-const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true,timeout:30_000,stdio:['ignore','pipe','pipe']});
+const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:30_000,stdio:['ignore','pipe','pipe']});
 
 /** Repositories registered in a state, read before it moves. */
 function registeredRepositories(state:string):string[]{

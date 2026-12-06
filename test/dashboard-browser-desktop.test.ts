@@ -43,9 +43,9 @@ for (const width of [390,1440]) {
     const page = await open('idle',{snapshot,width,mobile:!desktop});
     try {
       const row = page.getByRole('button',{name:new RegExp(title)});
-      const rowTitle = row.locator(desktop?'strong':'.row-title');
-      assert.equal(await (desktop?row:rowTitle).getAttribute('title'),title);
-      assert.ok(await rowTitle.evaluate(node=>getComputedStyle(node).whiteSpace==='nowrap'&&node.scrollWidth>node.clientWidth));
+      const rowTitle = row.locator('strong');
+      assert.equal(await row.getAttribute('title'),title);
+      assert.ok(await rowTitle.evaluate((node,wide)=>wide?node.scrollWidth>node.clientWidth:node.scrollWidth<=node.clientWidth,desktop));
       assert.equal(await overflow(page),0);
       await row.click();
       const body = page.locator('#sheet-body');
@@ -62,7 +62,7 @@ for (const width of [390,1440]) {
       assert.equal(await page.locator('#sheet-title').getAttribute('title'),title);
       assert.ok(await page.getByRole('dialog',{name:title,exact:true}).isVisible());
       const step = body.locator('[aria-label=Pipeline] [aria-current=step]');
-      assert.match(await step.locator(desktop?'.desk-step-line > strong':'.step-name').innerText(),/^Planning\b/);
+      assert.match(await step.locator('.desk-step-line > strong').innerText(),/^Planning\b/);
       assert.equal(await step.locator('.desk-step-current,.step-current').count(),0);
     } finally {await page.close();}
   });
@@ -104,18 +104,18 @@ for (const width of [1440,390]) {
     const desktop = width===1440;
     const page = await open('idle',{snapshot,width,mobile:!desktop,path:'/#detail='+request.id});
     try {
-      const panel = page.locator(desktop?'#desk-detail':'#sheet-body .sheet-detail');
+      const panel = page.locator('#desk-detail');
       await panel.waitFor();
       const steps = panel.locator('[aria-label=Pipeline] [data-marker]');
       await t.test('each completed delivery step shows the green tick',async()=>{
         for (const name of ['Developer','Verifier','Checks','Merged']) {
-          const step = steps.filter({has:page.locator(desktop?'.desk-step-line > strong':'.step-name',{hasText:new RegExp('^'+name+'(?: \\(|$)')})});
+          const step = steps.filter({has:page.locator('.desk-step-line > strong',{hasText:new RegExp('^'+name+'(?: \\(|$)')})});
           assert.equal(await step.getAttribute('data-marker'),'passed',name);
-          assert.equal(await step.locator(desktop?'.desk-marker':'.dot').innerText(),'✓');
+          assert.equal(await step.locator('.desk-marker').innerText(),'✓');
         }
       });
       await t.test('the headline reflects delivery',async()=>{
-        const headline = await panel.locator(desktop?'.desk-current':'.verdict-banner .banner-line').innerText();
+        const headline = await panel.locator('.desk-current').innerText();
         assert.match(headline,/Delivered to main\./);
         assert.doesNotMatch(headline,/still pending/i);
       });
@@ -190,9 +190,9 @@ test('a rejected whole-goal review shows the goal and its finding at 390px',asyn
   const summary = 'All 5 tickets were delivered. The final review of the whole goal did not pass: The reports use different totals.';
   try {
     await tab(page,'Needs you');
-    const card = page.locator('#panel-needs .need-item');
-    const row = card.locator('.row-line');
-    assert.match(await row.innerText(),/Needs you[\s\S]*Make reports consistent/);
+    const card = page.locator('.desk-case');
+    const row = card.locator('.desk-case-title button');
+    assert.match(await card.innerText(),/Needs you[\s\S]*Make reports consistent/);
     assert.equal(await card.locator('.need-summary').innerText(),summary);
     assert.doesNotMatch(await card.innerText(),/#[4-8]\b/);
     await row.click();
@@ -213,7 +213,7 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
     const page = await open('desktop',{width,height,errors});
     const desk = page.locator('#desktop'), grid = desk.getByRole('table',{name:'Tickets'});
     try {
-      await grid.waitFor();
+      await tab(page,'Now');
       assert.equal(await grid.locator('tbody').count(),2);
       assert.equal(await page.locator('#updated').innerText(),'Online');
       assert.equal(await overflow(page),0);
@@ -256,8 +256,8 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       await detail.getByRole('tab',{name:'Evidence'}).click();
       assert.ok(await context.isVisible());
       await page.setViewportSize({width:1023,height});
-      await page.locator('#sheet .sheet-detail').waitFor();
-      assert.ok(await page.locator('#panel-now').isVisible());
+      assert.equal((await page.getByRole('dialog').boundingBox())!.width,1023);
+      assert.ok((await context.boundingBox())!.y > (await detail.locator('.desk-detail-main').boundingBox())!.y);
       assert.match(page.url(),/#detail=r1/);
       await page.setViewportSize({width:1024,height});
       await detail.waitFor();
@@ -420,6 +420,7 @@ test('desktop run controls, Re-check and startup reconnect',async t=>{
     reconnect();
     await boot.waitFor({state:'hidden'});
     assert.equal(await page.locator('#updated').innerText(),'Online');
+    await tab(page,'Now');
     const queued = await desk.locator('[data-desk-row^="m1/"]').evaluateAll(items=>items.map(item=>item.getAttribute('data-desk-row')));
     assert.equal(queued.filter(id=>id==='m1/').length,1,'one request row before any of its tickets start');
     assert.equal(queued.length,4,'each of its three queued tickets has a row');

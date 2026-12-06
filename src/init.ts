@@ -7,6 +7,7 @@ import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './p
 import type {CheckCommand} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {inferChecks} from './startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
 import {resolvePermissions} from './permissions.ts';
@@ -14,6 +15,7 @@ import {globalConfigFile} from './state-home.ts';
 import type {ProjectDefaults} from './installation-profile.ts';
 
 export interface InitOptions {
+  state?:string;
   directory: string;
   id?: string;
   /** `name=command line` entries; they replace inference. */
@@ -92,7 +94,7 @@ const pathKey = (path: string) => {
 export async function initRepository(options: InitOptions): Promise<InitResult> {
   const env = options.env ?? process.env, repo = resolve(options.directory);
   const git = (cwd: string, ...args: string[]) => {
-    const result = spawnSync('git', ['-c', 'user.useConfigOnly=true', ...args], {cwd, env, encoding: 'utf8', windowsHide: true});
+    const result = spawnSync('git', ['-c', 'user.useConfigOnly=true', ...args], {cwd, env:projectGitEnvironment(env), encoding: 'utf8', windowsHide: true});
     if (result.error) throw result.error;
     return {ok: result.status === 0, out: (result.stdout ?? '').trim(), err: (result.stderr ?? '').trim()};
   };
@@ -101,7 +103,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     if (!result.ok) throw Error(`git ${args.join(' ')} failed: ${result.err}`);
     return result.out;
   };
-  assertNotFactoryRepository(repo);
+  assertNotFactoryRepository(repo,undefined,true,options.state);
   if (options.backend) parseBackendLayer({default: options.backend}, 'project');
   const explicit = options.checks?.map(parseCheckOption);
 
@@ -160,7 +162,8 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   messages.push(...projectCheckWarnings(file,config));
 
   if (options.github) {
-    const gh = spawnSync('gh', githubCreateArgs(config.id, options.github), {cwd: repo, env, encoding: 'utf8', windowsHide: true});
+    const gh = spawnSync('gh', githubCreateArgs(config.id, options.github),
+      {cwd: repo, env: projectGitEnvironment(env), encoding: 'utf8', windowsHide: true});
     if (gh.error || gh.status !== 0) throw Error(`gh repo create failed: ${gh.error?.message ?? (gh.stderr || gh.stdout).trim()}`);
     messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
   }
@@ -199,7 +202,7 @@ export function parseInitArguments(args: string[]): InitOptions {
 }
 
 /** `yolo` is the --yolo/--no-yolo flag; without one the project records the configured default (built-in on). */
-export async function initCommand(args: string[], localAppData: string, yolo?: boolean, json=false): Promise<void> {
+export async function initCommand(args: string[], localAppData: string, yolo?: boolean, json=false, state?:string): Promise<void> {
   const file = globalConfigFile(localAppData);
   let defaults: ProjectDefaults | undefined;
   if (existsSync(file)) {
@@ -213,8 +216,8 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       }
     } catch { throw Error(`Invalid global project defaults in ${file}. Repair the configuration or run crucible setup.`); }
   }
-  const result = await initRepository({...parseInitArguments(args), defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo});
-  const project = loadProject(result.file);
+  const result = await initRepository({...parseInitArguments(args), state, defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo});
+  const project = loadProject(result.file,undefined,state);
   const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
   const summary={project: {file: result.file, id: project.id, target: project.target,
     checks: project.bootstrap ? 'bootstrap: declared by the first goal' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),

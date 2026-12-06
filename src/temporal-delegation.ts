@@ -1,4 +1,5 @@
 import type { FactoryStore } from './store.ts';
+import {dirname} from 'node:path';
 import { assertNotFactoryRepository } from './self-target.ts';
 import type { ticketView } from './tickets.ts';
 
@@ -7,7 +8,7 @@ const factoryRoot = new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', 
 /** Intakes captured before the self-target guard must not reach a Developer either. */
 export function assertIntakeTarget(store: FactoryStore, intake: string): void {
   const current = store.intake(intake);
-  assertNotFactoryRepository(current.temporalProject?.repo ?? store.project(current.project).repo);
+  assertNotFactoryRepository(current.temporalProject?.repo ?? store.project(current.project).repo,undefined,false,dirname(store.filename));
 }
 
 /** Tickets are bound before dispatch; a tracker problem is reported in `ticketNotice` and never stops delivery. */

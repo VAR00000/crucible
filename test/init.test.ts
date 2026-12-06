@@ -1,9 +1,10 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import childProcess,{execFileSync,type SpawnSyncOptionsWithStringEncoding} from 'node:child_process';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
 import {githubCreateArgs,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
@@ -14,10 +15,10 @@ const installation=fileURLToPath(new URL('../',import.meta.url));
 function scratch(t:TestContext,identity=true){
   const root=mkdtempSync(join(tmpdir(),'hf-init-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const config=join(root,'gitconfig');
-  writeFileSync(config,identity?'[user]\n\tname = Init Test\n\temail = init@example.invalid\n':'');
-  const env:NodeJS.ProcessEnv={...process.env,GIT_CONFIG_GLOBAL:config,GIT_CONFIG_NOSYSTEM:'1'};
-  for(const key of ['GIT_AUTHOR_NAME','GIT_AUTHOR_EMAIL','GIT_COMMITTER_NAME','GIT_COMMITTER_EMAIL','EMAIL'])delete env[key];
+  const config=join(root,'.gitconfig');
+  writeFileSync(config,'[user]\n\tuseConfigOnly = true\n'+(identity?'\tname = Init Test\n\temail = init@example.invalid\n':''));
+  const env:NodeJS.ProcessEnv={...process.env,HOME:root,XDG_CONFIG_HOME:root};
+  for(const key of Object.keys(env))if(/^GIT_|^EMAIL$/i.test(key))delete env[key];
   const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,env,encoding:'utf8',windowsHide:true}).trim();
   return {root,env,git};
 }
@@ -194,6 +195,29 @@ test('GitHub creation is private by default and names the repository after the p
   assert.deepEqual(githubCreateArgs('my-tool',{}),['repo','create','my-tool','--private','--source','.','--remote','origin','--push']);
   assert.deepEqual(githubCreateArgs('my-tool',{repository:'acme/tool',visibility:'public'}),
     ['repo','create','acme/tool','--public','--source','.','--remote','origin','--push']);
+});
+
+test('GitHub creation keeps Git subprocesses in the initialized repository',async t=>{
+  const {root,env,git}=scratch(t),repo=join(root,'new-tool'),other=join(root,'other');
+  git(root,'init','-q','-b','main','other');
+  Object.assign(env,{GIT_DIR:join(other,'.git'),GIT_WORK_TREE:other,GIT_TERMINAL_PROMPT:'0',GH_HOST:'github.example.invalid'});
+  const spawn=childProcess.spawnSync;
+  const mock=t.mock.method(childProcess,'spawnSync',(command:string,args:string[],options:SpawnSyncOptionsWithStringEncoding)=>{
+    if(command!=='gh')return spawn(command,args,options);
+    assert.equal(options.cwd,repo);
+    assert.deepEqual(args,githubCreateArgs('new-tool',{}));
+    assert.equal(options.env?.GH_HOST,env.GH_HOST);
+    assert.equal(options.env?.GIT_TERMINAL_PROMPT,'0');
+    const result=spawn('git',['rev-parse','--show-toplevel'],options);
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(resolve(result.stdout.trim()),repo);
+    return result;
+  });
+  syncBuiltinESMExports();
+  try{
+    const result=await initRepository({directory:repo,env,github:{}});
+    assert.match(result.messages.join('\n'),/Created the GitHub repository new-tool/);
+  }finally{mock.mock.restore();syncBuiltinESMExports();}
 });
 
 test('init arguments: directory, repeated checks, backend and GitHub options',()=>{

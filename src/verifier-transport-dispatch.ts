@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { join } from 'node:path';
@@ -72,7 +73,7 @@ async function verifyStartupRefs(git: GitDelivery,cwd: string,target: GitProject
   // Prepare compares both refs under Git's locks. Abort releases them without
   // updating either ref. Skip repository hooks for this read-only check.
   execFileSync('git',['-c','core.longpaths=true','-c',`core.hooksPath=${devNull}`,'update-ref','--stdin'],{
-    cwd,windowsHide:true,timeout:5000,stdio:['pipe','pipe','pipe'],
+    cwd,env:projectGitEnvironment(),windowsHide:true,timeout:5000,stdio:['pipe','pipe','pipe'],
     input:`start\nverify HEAD ${candidate}\nverify refs/heads/${target.target} ${base}\nprepare\nabort\n`,
   });
 }

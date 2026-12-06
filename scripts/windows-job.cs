@@ -598,11 +598,28 @@ public static class FactoryProcessJob {
         }
         return manifest;
     }
-    static void CheckCheckoutRegistration(string repo, string expected) {
-        var start = new ProcessStartInfo("git.exe", "-c core.longpaths=true worktree list --porcelain -z") {
-            WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = new UTF8Encoding(false, true)
+    static ProcessStartInfo ProjectGit(string repo, string command) {
+        var start = new ProcessStartInfo("git.exe", "-c core.longpaths=true " + command) {
+            WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
         };
+        RestrictProjectGitEnvironment(start);
+        return start;
+    }
+
+    static void RestrictProjectGitEnvironment(ProcessStartInfo start) {
+        var variables = start.EnvironmentVariables;
+        var prompt = variables["GIT_TERMINAL_PROMPT"];
+        var keys = new string[variables.Count];
+        variables.Keys.CopyTo(keys, 0);
+        foreach (var key in keys)
+            if (key.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)) variables.Remove(key);
+        if (prompt == "0") variables["GIT_TERMINAL_PROMPT"] = prompt;
+    }
+
+    static void CheckCheckoutRegistration(string repo, string expected) {
+        var start = ProjectGit(repo, "worktree list --porcelain -z");
+        start.RedirectStandardOutput = true;
+        start.StandardOutputEncoding = new UTF8Encoding(false, true);
         var pathField = expected.Substring(0, expected.IndexOf('\0'));
         using (var git = Process.Start(start)) {
             var output = git.StandardOutput.ReadToEndAsync();
@@ -667,10 +684,7 @@ public static class FactoryProcessJob {
         } finally { foreach (var parent in held) parent.Dispose(); }
     }
     static int RunGuardedGitRemoval(string repo, string checkout, bool locked) {
-        var start = new ProcessStartInfo("git.exe", "-c core.longpaths=true worktree remove --force " +
-            (locked ? "--force " : "") + "-- " + Quote(checkout)) {
-            WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
-        };
+        var start = ProjectGit(repo, "worktree remove --force " + (locked ? "--force " : "") + "-- " + Quote(checkout));
         // Hold the backlink even if the Node process exits while Git is running.
         using (var git = Process.Start(start)) {
             git.ErrorDataReceived += (sender, line) => { if (line.Data != null) Console.Error.WriteLine(line.Data); };
@@ -973,6 +987,7 @@ public static class FactoryProcessJob {
                 if (File.Exists(record)) File.Replace(temporary, record, null); else File.Move(temporary, record);
                 var quoted = new StringBuilder(); for (int i = 4; i < args.Length; i++) { if (i > 4) quoted.Append(' '); quoted.Append(Quote(args[i])); }
                 var start = new ProcessStartInfo(executable, quoted.ToString()) { WorkingDirectory = cwd, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                RestrictProjectGitEnvironment(start);
                 start.EnvironmentVariables["HERDR_FACTORY_CHECK_OWNER"] = id + "|" + pid + "|" + identity;
                 using (var child = new Process { StartInfo = start }) {
                     child.Start();

@@ -16,7 +16,7 @@ import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {generateVapidKeys,sendWebPush,vapidAuthorization,type PushMessage} from '../src/web-push.ts';
 import type {WatchCandidate} from '../src/watch-events.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
-import {watchState} from './watch-fixtures.ts';
+import {database,watchState} from './watch-fixtures.ts';
 
 const subscription=(label:string)=>({endpoint:'https://fcm.googleapis.com/fcm/send/'+label,keys:{
   auth:randomBytes(16).toString('base64url'),p256dh:createECDH('prime256v1').generateKeys().toString('base64url'),
@@ -55,7 +55,7 @@ test('phone delivery follows real watcher events with device switches, rate limi
     assert.equal(store.settings().publicKey,publicKey);
     store.observe(queue);
     const first=queue.wakeEventsAfter(0).events.find(event=>event.kind==='needs-owner')!;
-    assert.equal((await store.escalate(first.id)).sent,0,'the delivered event is already deduplicated and the tablet muted escalations');
+    assert.equal((await store.escalate(first.id,queue)).sent,0,'the delivered event is already deduplicated and the tablet muted escalations');
     for(let i=0;i<4;i++){now+=60_000;await store.deliver();}
     assert.equal(sent.filter(row=>row.endpoint===phone.endpoint).length,4);
     assert.equal(sent.filter(row=>row.endpoint===tablet.endpoint).length,1);
@@ -64,8 +64,8 @@ test('phone delivery follows real watcher events with device switches, rate limi
       assert.equal(message.url,'/');
       assert.doesNotMatch(JSON.stringify(message),/Example|#12/);
     }
-    assert.equal((await store.escalate('superagent.example-outage')).sent,1);
-    assert.equal((await store.escalate('superagent.example-outage')).sent,0);
+    assert.equal((await store.escalate('superagent.example-outage',queue)).sent,1);
+    assert.equal((await store.escalate('superagent.example-outage',queue)).sent,0);
     assert.equal((await store.test()).sent,2,'a test reaches every device regardless of event switches');
     assert.equal((await store.test()).skipped,2);
     assert.deepEqual(inspectOwnerNotifications(directory).devices.map(item=>item.label).sort(),['Phone','Tablet']);
@@ -76,7 +76,7 @@ test('phone delivery follows real watcher events with device switches, rate limi
 });
 
 test('a failed or timed-out wake backs off from completion and can be retried after reopening',async t=>{
-  const state=watchState(t),directory=dashboardCredentials(state,state),id='superagent.retry';
+  const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state),id='superagent.retry';
   let now=Date.now(),attempts=0;
   const accepted=Promise.withResolvers<number>();
   const options={now:()=>now,send:async()=>{
@@ -89,35 +89,35 @@ test('a failed or timed-out wake backs off from completion and can be retried af
   let store=new OwnerNotifications(directory,options);
   try{
     store.subscribe(subscription('retry'));
-    assert.equal((await store.escalate(id)).failed,1);
+    assert.equal((await store.escalate(id,queue)).failed,1);
     assert.equal(inspectOwnerNotifications(directory).lastDelivery?.code,503);
     store.close();
     store=new OwnerNotifications(directory,options);
     now+=29_999;
-    assert.equal((await store.escalate(id)).queued,1,'backoff starts when the send fails');
+    assert.equal((await store.escalate(id,queue)).queued,1,'backoff starts when the send fails');
     now++;
-    assert.equal((await store.escalate(id)).failed,1,'a transient service failure leaves the event retryable');
+    assert.equal((await store.escalate(id,queue)).failed,1,'a transient service failure leaves the event retryable');
     now+=59_999;
-    assert.equal((await store.escalate('superagent.newer-hold')).queued,1,'consecutive failures delay other wakes for this device too');
+    assert.equal((await store.escalate('superagent.newer-hold',queue)).queued,1,'consecutive failures delay other wakes for this device too');
     now++;
-    const retry=store.escalate(id),other=new OwnerNotifications(directory,options);
+    const retry=store.escalate(id,queue),other=new OwnerNotifications(directory,options);
     try{
       assert.equal(inspectOwnerNotifications(directory).lastDelivery?.status,'unconfirmed');
-      const competing=other.escalate(id);
+      const competing=other.escalate(id,queue);
       accepted.resolve(201);
       assert.equal((await competing).queued,1,'a concurrent dispatch waits for the active claim');
     }finally{accepted.resolve(201);other.close();}
     assert.equal((await retry).sent,1,'a timeout also leaves the event retryable');
-    assert.equal((await store.escalate(id)).skipped,1,'an accepted event is deduplicated');
+    assert.equal((await store.escalate(id,queue)).skipped,1,'an accepted event is deduplicated');
     assert.equal(attempts,3);
-  }finally{store.close();}
+  }finally{store.close();queue.close();}
 });
 
 test('device backoff stops growing at ten minutes and resets after an accepted wake',async t=>{
-  const state=watchState(t),directory=dashboardCredentials(state,state);
+  const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   let now=Date.now(),code=503;
   const store=new OwnerNotifications(directory,{now:()=>now,send:async()=>code});
-  const wake=(index:number)=>store.escalate(`fixture.backoff-${index}`);
+  const wake=(index:number)=>store.escalate(`fixture.backoff-${index}`,queue);
   try{
     store.subscribe(subscription('backoff-cap'));
     const delays=[30_000,60_000,120_000,240_000,480_000,600_000,600_000];
@@ -135,7 +135,7 @@ test('device backoff stops growing at ten minutes and resets after an accepted w
     now+=30_000;
     code=201;
     assert.equal((await wake(delays.length+1)).sent,1);
-  }finally{store.close();}
+  }finally{store.close();queue.close();}
 });
 
 test('four stalled devices free a slot for an older hold on a healthy phone within one timeout',async t=>{
@@ -236,6 +236,117 @@ test('a new hold bypasses the wake backlog and stale wakes are counted and prune
       assert.equal(db.prepare('SELECT count(*) AS total FROM push_events').get()?.total,0);
       assert.equal(inspectOwnerNotifications(directory).dropped,24);
     }finally{db.close();}
+  }finally{store.close();queue.close();}
+});
+
+for(const closes of [false,true])test(closes?'a failed phone wake is dropped when its hold closes':
+  'a failed phone wake for an open hold can be delivered after five minutes',async t=>{
+  const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
+  let now=Date.now(),attempts=0;
+  const store=new OwnerNotifications(directory,{now:()=>now,send:async()=>++attempts===1?503:201});
+  const hold:WatchCandidate={key:'hold',event:{kind:'needs-owner',project:'p',goal:'g',ticket:null,reason:'Hold'}};
+  const observe=(open:boolean)=>{
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates:open?[hold]:[]});
+    store.observe(queue);
+  };
+  try{
+    store.subscribe(subscription('hold-retry'));
+    observe(true);
+    assert.equal((await store.deliver()).failed,1);
+    now+=29_999;
+    assert.equal((await store.deliver()).queued,1);
+    now+=5*60_000;
+    observe(!closes);
+    const result=await store.deliver();
+    assert.equal(result.dropped,0);
+    assert.equal(result.sent,closes?0:1);
+    assert.equal(result.queued,0);
+    assert.equal(attempts,closes?1:2);
+    const db=new DatabaseSync(dashboardNotificationsFile(directory),{readOnly:true});
+    try{assert.deepEqual(db.prepare('SELECT status FROM push_events').all().map(row=>row.status),closes?[]:['delivered']);}
+    finally{db.close();}
+  }finally{store.close();queue.close();}
+});
+
+test('direct escalation waits behind a queued open hold',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state);
+  let now=Date.now();
+  const messages:string[]=[];
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async(_subscription,message)=>{
+    messages.push(message.body);return 201;
+  }});
+  try{
+    store.subscribe(subscription('direct-priority'));
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates:[
+      {key:'hold',event:{kind:'needs-owner',project:'p',goal:'g',ticket:null,reason:'Hold'}},
+    ]});
+    store.observe(queue);
+    now++;
+    await store.escalate('fixture.direct',queue);
+    assert.deepEqual(messages,['Crucible needs your attention.']);
+    now+=10_000;
+    assert.equal((await store.deliver()).sent,1);
+    assert.deepEqual(messages,['Crucible needs your attention.','A Crucible event needs your attention.']);
+  }finally{store.close();queue.close();}
+});
+
+test('direct escalation skips both a resolved hold and its related escalation',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state);
+  let now=Date.now(),attempts=0;
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async()=>{attempts++;return 201;}});
+  const hold:WatchCandidate={key:'hold',event:{kind:'needs-owner',project:'p',goal:'g',ticket:null,reason:'Hold'}};
+  const observe=(candidates:WatchCandidate[])=>queue.observe({
+    time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates,
+  });
+  try{
+    store.subscribe(subscription('direct-resolved'));
+    observe([hold]);
+    const source=queue.wakeEventsAfter(0).events[0]!;
+    now++;
+    observe([hold,{key:'escalation',event:{...hold.event,kind:'escalation',relatedEvent:source.id}}]);
+    const escalation=queue.wakeEventsAfter(source.seq).events[0]!;
+    store.observe(queue);
+    now++;
+    observe([]);
+    for(const id of [source.id,escalation.id]){
+      const {sent,queued}=await store.escalate(id,queue);
+      assert.deepEqual({sent,queued},{sent:0,queued:0});
+      now+=10_000;
+    }
+    assert.equal((await store.deliver()).sent,0);
+    assert.equal(attempts,0);
+  }finally{store.close();queue.close();}
+});
+
+test('direct escalation skips pruned hold-related events and still sends a standalone wake',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state);
+  let now=Date.now(),attempts=0;
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async()=>{attempts++;return 201;}});
+  const hold:WatchCandidate={key:'hold',event:{kind:'needs-owner',project:'p',goal:'g',ticket:null,reason:'Hold'}};
+  const observe=(candidates:WatchCandidate[])=>queue.observe({
+    time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates,
+  });
+  try{
+    store.subscribe(subscription('pruned-hold'));
+    observe([hold]);
+    const source=queue.wakeEventsAfter(0).events[0]!;
+    now++;
+    observe([hold,{key:'escalation',event:{...hold.event,kind:'escalation',relatedEvent:source.id}}]);
+    const escalation=queue.wakeEventsAfter(source.seq).events[0]!;
+    now++;
+    observe([]);
+    now+=8*24*60*60_000;
+    observe([]);
+    observe([]);
+    const db=new DatabaseSync(database(state),{readOnly:true});
+    try{assert.deepEqual(db.prepare('SELECT id FROM watch_events').all(),[]);}
+    finally{db.close();}
+    for(const id of [source.id,escalation.id]){
+      const {sent,queued}=await store.escalate(id,queue);
+      assert.deepEqual({sent,queued},{sent:0,queued:0});
+    }
+    assert.equal(attempts,0);
+    assert.equal((await store.escalate(randomUUID(),queue)).sent,1);
   }finally{store.close();queue.close();}
 });
 
@@ -389,7 +500,9 @@ test('the first notification store is added beside the 1.4.0 credentials and sta
 
   const first=new OwnerNotifications(directory,{send:async()=>201});
   const device=first.subscribe(subscription('new-phone'));
-  try{assert.equal((await first.escalate('fixture.first-wake')).sent,1);}finally{first.close();}
+  const firstQueue=new WatchQueue(state);
+  try{assert.equal((await first.escalate('fixture.first-wake',firstQueue)).sent,1);}
+  finally{first.close();firstQueue.close();}
 
   checkDashboardCredentials(directory);
   assert.equal(ownerKey(directory),key);
@@ -448,7 +561,7 @@ test('a missed superagent pick-up sends a private escalation wake ahead of newer
     assert.equal((await store.deliver()).sent,2);
     assert.deepEqual(sent.get(phone.endpoint),{body:'A Crucible event needs your attention.',url:'/'});
     assert.deepEqual(sent.get(muted.endpoint),{body:'Crucible has a warning.',url:'/'});
-    assert.equal((await store.escalate(escalation.id)).sent,0);
+    assert.equal((await store.escalate(escalation.id,queue)).sent,0);
   }finally{store.close();queue.close();}
 });
 
@@ -490,7 +603,7 @@ test('real Web Push request construction encrypts the payload and authorizes onl
 });
 
 test('a stalled Web Push request is aborted and leaves its wake retryable',async t=>{
-  const state=watchState(t),directory=dashboardCredentials(state,state);
+  const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   const timeout=AbortSignal.timeout;
   const timer=t.mock.method(AbortSignal,'timeout',()=>timeout(25));
   let stalled=true;
@@ -506,13 +619,13 @@ test('a stalled Web Push request is aborted and leaves its wake retryable',async
   const keepAlive=setTimeout(()=>{},1000);
   try{
     store.subscribe(subscription('stalled'));
-    assert.equal((await store.escalate('fixture.timeout')).failed,1);
+    assert.equal((await store.escalate('fixture.timeout',queue)).failed,1);
     assert.deepEqual(timer.mock.calls[0]?.arguments,[10_000]);
     stalled=false;
-    assert.equal((await store.escalate('fixture.timeout')).queued,1);
+    assert.equal((await store.escalate('fixture.timeout',queue)).queued,1);
     now+=30_000;
-    assert.equal((await store.escalate('fixture.timeout')).sent,1);
-  }finally{clearTimeout(keepAlive);store.close();}
+    assert.equal((await store.escalate('fixture.timeout',queue)).sent,1);
+  }finally{clearTimeout(keepAlive);store.close();queue.close();}
 });
 
 test('successive sends through an Apple push origin reuse the VAPID token across restart',async t=>{

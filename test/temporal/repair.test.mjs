@@ -14,8 +14,8 @@ for(const mode of ['repair', 'bounded-repair-artifact'])repairCase(mode);
 
 for(const mode of ['missing','configured','conflict'])test('source reconciliation identity: '+mode,async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-reconcile-identity-')),repo=join(root,'repo'),cwd=join(root,'candidate');
-  const env={...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(root,'empty-config')};
-  for(const key of Object.keys(env))if(/^GIT_(AUTHOR|COMMITTER)_|^EMAIL$|^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/.test(key))delete env[key];
+  const env={...process.env,HOME:root,XDG_CONFIG_HOME:root};
+  for(const key of Object.keys(env))if(/^GIT_|^EMAIL$/i.test(key))delete env[key];
   const git=(dir,...args)=>execFileSync('git',args,{cwd:dir,env,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}).trim();
   try{
     mkdirSync(repo);git(repo,'init','-b','main');

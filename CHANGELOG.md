@@ -4,6 +4,7 @@
 
 ### What changed
 
+- A separate builder can opt in to one Crucible clone through its global `selfTarget` setting.
 - Ticket workflows use one Verifier rejection ladder with focused repairs, one automatic Orchestrator triage turn, and two Developer attempts after an owner answer.
 - Required checks retry an environmental failure once per candidate, then offer the owner Re-check with the failed check’s evidence without consuming a Developer repair round.
 - The Verifier rejects only for an unmet stated acceptance criterion, a regression, a defect in ordinary use of the changed behaviour, or violation of a recorded project rule such as an architecture invariant or decision record. It records other concerns as nonblocking notes and reports environment and pipeline problems separately.

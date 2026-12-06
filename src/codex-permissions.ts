@@ -1,6 +1,7 @@
 import type {CodexConnection} from './codex-connection.ts';
 import {win32} from 'node:path';
 import {execFile} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {existsSync,realpathSync} from 'node:fs';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
@@ -127,7 +128,7 @@ export async function codexWorkspacePermission(connection:Pick<CodexConnection,'
  }while(cursor);
  if(profiles.get(':workspace')!==true)return;
  const common=(await promisify(execFile)('git',['rev-parse','--path-format=absolute','--git-common-dir'],
-  {cwd,windowsHide:true,timeout:10000,maxBuffer:1024*1024})).stdout.trim();
+  {cwd,env:projectGitEnvironment(),windowsHide:true,timeout:10000,maxBuffer:1024*1024})).stdout.trim();
  if(!common||!win32.isAbsolute(common))throw Error('Native Codex workspace trust lineage is unavailable');
  if(untrusted(nativePath(win32.dirname(common))))return;
  return {id:':workspace' as const,projects:{[workspace]:{trust_level:'trusted'}}};

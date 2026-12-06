@@ -2,7 +2,7 @@
 
 ## Priorities and scope
 
-- The Factory never takes its own repository as a project. It refuses its running checkout, any worktree of it and any other clone; there is no override.
+- Crucible refuses Factory clones by default. A separate builder installation can target one clone named by `selfTarget` in its global config. Its running checkout, that checkout's worktrees and its state directory are always ineligible as projects.
 - Factory changes are made by a human or a directly driven coding agent in a separate worktree, verified with the test suite and merged to `main` by fast-forward.
 - Never edit the live installation checkout in place.
 - No automatic issue filing on the Factory's own repository, publication, self-update or self-restart of the Factory. Target-project tickets come only from the intake tracker binding.

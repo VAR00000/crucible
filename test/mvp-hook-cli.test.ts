@@ -27,6 +27,7 @@ writeFileSync(join(directory,'README.md'),'fixture');
 const cli=fileURLToPath(new URL('../src/mvp-hook-cli.ts',import.meta.url));
 const call=(provider:string,input:unknown)=>launchFixtureSync(process.execPath,[cli,provider,policy],{
  input:JSON.stringify(input)});
+const psLiteral=(path:string)=>"'"+path.replace(/'/g,"''")+"'";
 
 const nativeShells=[
  ['claude','PowerShell', (cwd:string,command:string)=>({cwd,hook_event_name:'PreToolUse',tool_name:'PowerShell',tool_input:{command}})],
@@ -209,7 +210,7 @@ test('Developer shell recognition covers scoped check, Git, edit, patch and redi
   "((Get-Content README.md) -replace 'fixture','sample') | Set-Content README.md",
   "$p='README.md'; $s=Get-Content -Raw $p; $s=$s -replace 'fixture','sample'; Set-Content -Path $p -Value $s -NoNewline; git add README.md; git status --short; git diff --cached --check",
   "$p='README.md'; $s=Get-Content -Raw $p; $s=$s -replace 'fixture','sample'; Set-Content -Path $p -Value $s -NoNewline; Get-Content README.md | Select-Object -Skip 2 -First 5",
-  "$p='README.md'; $s=[System.IO.File]::ReadAllText($p); if (-not $s.Contains('fixture')) { throw 'Missing fixture' }; $s=$s.Replace('fixture','sample'); [System.IO.File]::WriteAllText($p,$s,[System.Text.UTF8Encoding]::new($false)); git diff --check",
+  `$p=${psLiteral(join(cwd,'README.md'))}; $s=[System.IO.File]::ReadAllText($p); if (-not $s.Contains('fixture')) { throw 'Missing fixture' }; $s=$s.Replace('fixture','sample'); [System.IO.File]::WriteAllText($p,$s,[System.Text.UTF8Encoding]::new($false)); git diff --check`,
   "$p='README.md'; $s=Get-Content -Raw $p; $insert=@'\nfixture\n'@; $s=$s.Replace('sample',$insert); Set-Content $p $s -NoNewline; npm test -- --test-name-pattern='fixture case'",
   "$p='README.md'\n$s=Get-Content -Raw $p\n$section=@'\nsample\n'@\nSet-Content -LiteralPath $p -Value $s.Replace('fixture',$section) -NoNewline\n$lines=Get-Content -LiteralPath $p\n$i=[Array]::FindIndex($lines,[Predicate[string]]{param($line) $line -eq 'sample'})\n(Get-Content -LiteralPath $p | Select-Object -Skip $i -First ($i + 1))",
   "Remove-Item -LiteralPath scratch.txt -ErrorAction SilentlyContinue; node --test --test-name-pattern='fixture case' README.md",
@@ -299,18 +300,63 @@ test('PowerShell instance methods require a proven text receiver for Replace',()
  for(const method of [
   ".Replace('README.md','../repo/backup.txt')", ".Replace('README.md',$destination)",
   ".CopyTo('../repo/out.txt')", ".MoveTo('../repo/out.txt')", '.Delete()', '.Create()', '.OpenWrite()',
+  ".IndexOf('fixture')", '.Substring(0)', ".Insert(0,'fixture')", '.Remove(0,1)',
  ]){
   assert.equal(evaluate(`$file=Get-Item README.md; $destination='scratch.txt'; $result=$file${method}; ${edit}`),false,method);
  }
 });
 
-test('Developer npm test refuses earlier package file edits in the same chain',()=>{
+test('relative .NET write destinations are observed by default and refused in enforce mode',()=>{
+ const fixture=developerWorktree();
+ const commands=[
+  "[IO.File]::WriteAllText('README.md','sample')",
+  "$p='README.md'; [System.IO.File]::WriteAllText($p,'sample',[Text.UTF8Encoding]::new($false))",
+ ];
+ for(const command of commands){
+  assert.match(observeCall(fixture,'exec_command',{command},'codex',true),/deny/,command);
+  assert.equal(observeCall(fixture,'exec_command',{command}),'',command);
+ }
+ const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.deepEqual(events.filter(event=>event.observed).map(event=>[event.command,event.rule]),
+  commands.map(command=>[command,'must use an absolute destination for a .NET file write']));
+ assert.equal(observeCall(fixture,'exec_command',{command:'Set-Content README.md sample'},'codex',true),'');
+ const tempFile=join(tmpdir(),'scratch.txt');
+ assert.equal(observeCall(fixture,'exec_command',{
+  command:`[IO.File]::WriteAllText(${psLiteral(tempFile)},'sample')`,
+ },'codex',true),'');
+ assert.match(observeCall(fixture,'exec_command',{
+  command:`$p=Join-Path ${psLiteral(fixture.cwd)} '../repo/README.md'; [IO.File]::WriteAllText($p,'sample')`,
+ }),/deny/);
+});
+
+test('Developer admits scoped PowerShell text edits and executes a static write',()=>{
+ const fixture=developerWorktree(),{cwd,root}=fixture,readme=join(cwd,'README.md');
+ const initial='fixture\r\nstart\r\nkeep\r\nstart\r\ncandidate\r\nend\r\n';
+ writeFileSync(readme,initial);
+ writeLocalCheckFixtures(cwd);
+ const staticEdit=`$p=Join-Path ${psLiteral(cwd)} 'README.md'; $s=Get-Content -Raw $p; $s=$s.Insert($s.IndexOf('candidate'),'sample'); $s=$s -replace 'fixture','sample'; [IO.File]::WriteAllText($p,$s)`;
+ const commands=[
+  "$s=Get-Content README.md -Raw; $s=$s.Replace(\"fixture`r`n\",''); $s=$s.Replace('candidate','sample'); Set-Content -NoNewline README.md $s",
+  "$p='README.md'; $s=Get-Content $p -Raw; $a=$s.IndexOf('candidate'); $b=$s.IndexOf('end'); $insert=@'\nsample\n'@; $s=$s.Substring(0,$a)+$insert+$s.Substring($b); Set-Content $p $s; npm test -- --test-name-pattern='fixture case'",
+  "$p='README.md'; $s=Get-Content $p -Raw; $i=$s.IndexOf('start',$s.IndexOf('start')+1); $j=$s.IndexOf('end',$i); $s=$s.Remove($i,$j-$i); Set-Content $p $s; npm test -- --test-name-pattern='fixture case'",
+  "$p='README.md'; $s=Get-Content -LiteralPath $p -Raw; $s=[regex]::Replace($s,'(?s)start.*?(?=end)',''); $s=[regex]::Replace($s,'end','sample'); Set-Content -LiteralPath $p -Value $s -NoNewline; git diff --stat; rg -n 'sample|end' README.md",
+  `[IO.File]::WriteAllText(${psLiteral(readme)},'sample'.Insert(0,'fixture'))`,
+  staticEdit,
+ ];
+ for(const command of commands)assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
+ const script=`$ErrorActionPreference='Stop'\nSet-Location -LiteralPath ${psLiteral(cwd)}\n${staticEdit}`;
+ const powershell=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+ executeFixtureSync(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{cwd:root});
+ assert.equal(readFileSync(readme,'utf8'),initial.replace('fixture','sample').replace('candidate','samplecandidate'));
+});
+
+test('Developer npm test observes earlier package file edits and refuses them in enforce mode',()=>{
  const fixture=developerWorktree(),{cwd,git}=fixture;
  mkdirSync(join(cwd,'nested'));
  writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
  writeFileSync(join(cwd,'nested','.npmrc'),'ignore-scripts=false');
  git(cwd,'add','package.json','nested/.npmrc');
- for(const command of [
+ const commands=[
   'Set-Content package.json fixture; npm test',
   "Set-Content -LiteralPath 'nested/package-lock.json' -Value fixture; npm.cmd run test",
   "$p='nested/.npmrc'; Remove-Item -LiteralPath $p; npm test",
@@ -319,13 +365,23 @@ test('Developer npm test refuses earlier package file edits in the same chain',(
   'git mv nested/.npmrc nested/config.txt; npm test',
   'git restore -- package.json; npm test',
   'git restore -- nested; npm test',
- ])assert.match(observeCall(fixture,'exec_command',{command}),/deny/,command);
+ ];
+ for(const command of commands){
+  assert.equal(observeCall(fixture,'exec_command',{command}),'',command);
+  assert.match(observeCall(fixture,'exec_command',{command},'codex',true),/deny/,command);
+ }
+ const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.deepEqual(events.filter(event=>event.observed&&event.reason.includes('earlier package file writes'))
+  .map(event=>event.command),commands);
  for(const command of [
   'Get-Content package.json; npm test',
   'git restore --staged -- package.json; npm test',
   'Set-Content README.md package.json; npm test',
   'npm test; Set-Content package.json fixture',
  ])assert.equal(observeCall(fixture,'exec_command',{command}),'',command);
+ assert.match(observeCall(fixture,'exec_command',{
+  command:'Set-Content package.json fixture; npm test -- ../repo/README.md',
+ }),/deny/);
 });
 
 test('Developer npm test admits existing pretest and posttest scripts',()=>{
@@ -336,7 +392,7 @@ test('Developer npm test admits existing pretest and posttest scripts',()=>{
  assert.equal(observeCall(fixture,'exec_command',{command:'npm test'}),'');
 });
 
-test('Developer test runners use the assigned package and refuse other lifecycle commands in observe mode',()=>{
+test('Developer test runners use the assigned package and newly guarded writes follow read guard mode',()=>{
  const fixture=developerWorktree(),{cwd,repo,policy}=fixture,change=readMvpHookPolicy(policy);
  const evaluate=(command:string,workdir:string)=>evaluateMvpHook(change,'codex',
   {cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command,workdir}},policy).allowed;
@@ -348,13 +404,17 @@ test('Developer test runners use the assigned package and refuse other lifecycle
  assert.equal(evaluate('node --test','test'),true);
  assert.equal(evaluate('npm test -- ../repo/README.md','test'),false);
  for(const command of ['npm test','node --test','npx vitest'])assert.equal(evaluate(command,repo),false,command);
- for(const command of ['npm install','npx some-remote-package','npm run other-script','npm test --prefix ../repo'])
+ for(const command of ['npm install','npm run other-script','npm test --prefix ../repo'])
   assert.match(observeCall(fixture,'exec_command',{command}),/deny/,command);
- assert.match(observeCall(fixture,'exec_command',{command:'node --test',workdir:repo}),/deny/);
- assert.match(observeCall(fixture,'exec_command',{command:'cd ../repo; node --test'}),/deny/);
- assert.match(observeCall(fixture,'exec_command',{
-  command:'node --test --test-reporter-destination=../repo/output | Select-Object -First 1',
- }),/deny/);
+ for(const input of [
+  {command:'npm view fixture'}, {command:'npx some-remote-package'}, {command:'npx vitest',workdir:repo},
+  {command:'vitest run'}, {command:'node --test',workdir:repo}, {command:'cd ../repo; node --test'},
+  {command:'node --test --test-reporter-destination=../repo/output | Select-Object -First 1'},
+  {command:"$file=Get-Item README.md; $file.Delete()"},
+ ]){
+  assert.equal(observeCall(fixture,'exec_command',input),'',input.command);
+  assert.match(observeCall(fixture,'exec_command',input,'codex',true),/deny/,input.command);
+ }
  assert.equal(evaluate('npx vitest','.'),false);
  unlinkSync(join(cwd,'package.json'));
  assert.equal(evaluate('npm test','.'),false);

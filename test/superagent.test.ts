@@ -331,6 +331,12 @@ test('superagent skill discovery includes the cru alias',()=>{
   assert.match(read('skills/README.md'),/\bcru\b/);
 });
 
+test('the superagent skill pairs anticipating owner needs with stopping repeated failures',()=>{
+  const skill=readFileSync(new URL('../skills/superagent/crucible-superagent/SKILL.md',import.meta.url),'utf8');
+  assert.match(skill,/^\*\*Anticipate[^\r\n]*\r?\n[^\r\n]+\r?\n\r?\n\*\*Stop when it does not converge\*\*/m);
+  assert.ok(skill.includes("heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once;"));
+});
+
 test('the conversation documentation explains pasted secrets',()=>{
   const reference=readFileSync(new URL('../docs/REFERENCE.md',import.meta.url),'utf8');
   assert.match(reference,/Other pasted secrets may appear in conversation reports/);

@@ -111,7 +111,7 @@ function checkoutProject(project:Project,legacyId:string):boolean{
 async function resolveRepositoryProject(repo:string,key:string,git:GitDelivery,store:FactoryStore){
   for(const filename of projectFiles(repo)){
     if(!existsSync(filename))continue;
-    const project=loadProject(filename);
+    const project=loadProject(filename,undefined,dirname(store.filename));
     const common=await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir');
     if(pathKey(common)===key)return {kind:'file' as const,project};
   }
@@ -183,7 +183,7 @@ export async function rememberState(repo:string,state:string):Promise<void>{
 }
 
 export async function prepareProject(cwd:string,store:FactoryStore):Promise<Project>{
-  assertNotFactoryRepository(cwd);
+  assertNotFactoryRepository(cwd,undefined,false,dirname(store.filename));
   const git=new GitDelivery(),repo=resolve(await git.command(cwd,'rev-parse','--show-toplevel'));
   const common=await git.command(repo,'rev-parse','--path-format=absolute','--git-common-dir');
   const key=pathKey(common),selection=await resolveRepositoryProject(repo,key,git,store);

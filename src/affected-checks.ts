@@ -1,4 +1,5 @@
 import {execFileSync} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {fileURLToPath} from 'node:url';
 
 export const affectedCheckCli=fileURLToPath(new URL(import.meta.url.endsWith('.ts')
@@ -49,7 +50,7 @@ export function readAffectedPaths(cwd:string,base?:string,candidate?:string):str
   if(!base||!candidate||!revision.test(base)||!revision.test(candidate))
     throw Error('A valid check base and candidate are required.');
   const git=(args:string[],input?:string)=>execFileSync('git',['--no-replace-objects',...args],
-    {cwd,input,encoding:'utf8',windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore'],maxBuffer:16*1024*1024});
+    {cwd,input,env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore'],maxBuffer:16*1024*1024});
   const types=git(['cat-file','--batch-check=%(objecttype)'],`${base}\n${candidate}\n`).trim().split(/\r?\n/);
   if(types.length!==2||types.some(type=>type!=='commit'))throw Error('The check base and candidate must be Git commits.');
   // Treat a rename as a deletion and an addition, retaining both owners.

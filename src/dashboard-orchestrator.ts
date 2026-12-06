@@ -101,7 +101,7 @@ export async function openProjectOrchestrator(state:string,projectId:string,herd
   try {
     const project = store.projects().find(item=>item.id===projectId);
     if (!project) return {ok:false,message:'Choose a registered project.'};
-    try {assertNotFactoryRepository(project.repo);} catch (error) {return {ok:false,message:String((error as Error).message)};}
+    try {assertNotFactoryRepository(project.repo,undefined,false,state);} catch (error) {return {ok:false,message:String((error as Error).message)};}
     const name = basename(project.repo) || project.id;
     const running = await liveOrchestrator(store,project.id,herdr);
     if (running) {

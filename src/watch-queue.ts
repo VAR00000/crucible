@@ -107,6 +107,7 @@ const eventSource=`LEFT JOIN watch_events source ON e.kind='escalation' AND sour
 const eventHold=`CASE WHEN e.kind='needs-owner' OR e.kind='escalation' AND
   (source.kind='needs-owner' OR source.seq IS NULL AND json_extract(e.body,'$.relatedEvent') IS NOT NULL)
   THEN coalesce(h.seq,0) END`;
+const resolvedWakePrefix='resolved-wake:';
 const openEvents=`SELECT h.seq FROM watch_open_holds h
   UNION ALL
   SELECT e.seq FROM watch_open_holds h JOIN watch_events source ON source.seq=h.seq
@@ -626,6 +627,13 @@ export class WatchQueue {
 
   private tail() {return Number(this.meta('tail'));}
 
+  wakeHold(id:string):number|null {
+    const row=this.db.prepare(`SELECT ${eventHold} AS hold FROM watch_events e ${eventSource}
+      WHERE e.id=?`).get(id);
+    if(row)return row.hold as number|null;
+    return this.meta(resolvedWakePrefix+id)===undefined?null:0;
+  }
+
   /** Read the phone feed and the current status of hold-related wakes, including queued ones. */
   wakeEventsAfter(cursor:number,queuedHolds?:number[]){
     const tail=this.tail(),after=cursor>tail?0:cursor;
@@ -670,6 +678,10 @@ export class WatchQueue {
       ORDER BY e.seq LIMIT 128`).all(this.tail()-retentionCount,cutoff);
     if(!consumed.length)return;
     const seqs=JSON.stringify(consumed.map(row=>row.seq));
+    // Keep hold identity after pruning so a direct escalation cannot revive a resolved wake.
+    this.db.prepare(`INSERT OR IGNORE INTO watch_meta(key,value)
+      SELECT ?||e.id,'1' FROM watch_events e ${eventSource}
+      WHERE e.seq IN (SELECT value FROM json_each(?)) AND ${eventHold}=0`).run(resolvedWakePrefix,seqs);
     this.db.prepare('DELETE FROM watch_acknowledged WHERE seq IN (SELECT value FROM json_each(?))').run(seqs);
     this.db.prepare('DELETE FROM watch_events WHERE seq IN (SELECT value FROM json_each(?))').run(seqs);
   }

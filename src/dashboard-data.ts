@@ -3,6 +3,7 @@ import {readParallelism} from './machine-probe.ts';
 import {MachineLeases,type MachineLeaseSnapshot} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import {execFile,execFileSync} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,writeFileSync} from 'node:fs';
 import {basename,dirname,isAbsolute,join,relative} from 'node:path';
 import {promisify} from 'node:util';
@@ -145,7 +146,7 @@ export function reviewedInvariants(directory:string,candidate?:string,repo?:stri
   const key = repo+'\0'+candidate;
   if (!committed.has(key)) {
     let document = '';
-    try {document = execFileSync(installedGit(repo),['-C',repo,'show',candidate+':ARCHITECTURE.md'],{encoding:'utf8',windowsHide:true,timeout:5000,stdio:['ignore','pipe','ignore'],maxBuffer:4*1024*1024});}
+    try {document = execFileSync(installedGit(repo),['-C',repo,'show',candidate+':ARCHITECTURE.md'],{env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:5000,stdio:['ignore','pipe','ignore'],maxBuffer:4*1024*1024});}
     catch {/* No such commit or no architecture document there. */}
     committed.set(key,invariantExcerpt(documentInvariants(document).invariants));
   }
@@ -554,7 +555,7 @@ export class DashboardData {
     if (!base) return short;
     if (!this.pushed.has(sha)) {
       try {
-        const {stdout} = await run(installedGit(repo),['-C',repo,'branch','-r','--contains',sha],{windowsHide:true,timeout:5000});
+        const {stdout} = await run(installedGit(repo),['-C',repo,'branch','-r','--contains',sha],{env:projectGitEnvironment(),windowsHide:true,timeout:5000});
         this.pushed.set(sha,!!stdout.trim());
       } catch {this.pushed.set(sha,false);}
     }

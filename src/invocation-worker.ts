@@ -16,6 +16,7 @@ import {runClaudeWorker} from './claude-worker.ts';
 import {commandLaunch} from './windows-command.ts';
 import {applyBackendRebind} from './backend-rebind.ts';
 import {fallbackGitIdentity} from './git-identity.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {NativeWorkerJournal,nativeWorkerJournalPath,nativeWorkerPrompt} from './native-worker.ts';
 import {validBackendVersion} from './backend-preflight.ts';
 import {nativeModelPlugin} from './native-worker-model.ts';
@@ -85,6 +86,11 @@ async function admitInvocationStartup(): Promise<void> {
   if(!claimInvocationStartup(invocation,'launch'))throw Error('Invocation startup was cancelled');
   if(invocation.readOnlyTicketCheck&&invocation.decisionRole&&invocation.ticketCheckTokenLimit===undefined)
     throw Error('This retained ticket check has no isolated token budget');
+  const env=projectGitEnvironment();
+  for(const key of Object.keys(process.env)){
+    if(!Object.hasOwn(env,key))delete process.env[key];
+  }
+  if(env.GIT_TERMINAL_PROMPT==='0')process.env.GIT_TERMINAL_PROMPT='0';
   if(invocation.ticketCheckTokenLimit!==undefined)Object.assign(process.env,{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'});
   await admitVerifierTransportStartup(invocation);
   if(invocation.agent){

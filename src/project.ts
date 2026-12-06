@@ -153,7 +153,7 @@ export const missingChecks='Declare at least one command under `checks` in the p
 export const bootstrapWithChecks='Remove `bootstrap` from the project config (crucible.json): it is only for a repository whose `checks` are still empty.';
 
 /** Reads a project config; `text` lets a caller validate a committed revision of the file instead of the checkout. */
-export function loadProject(filename: string, text = readFileSync(filename, 'utf8')): Project {
+export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string): Project {
   const value = JSON.parse(text);
   if (!value || typeof value.id !== 'string' || !value.id.trim()
     || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
@@ -219,7 +219,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     ...(value.review?.firstPassVerifiers!==undefined?{review:{firstPassVerifiers:value.review.firstPassVerifiers as number}}:{}),
     ...(tracker?{tracker}:{}),...(architecture?{architecture}:{}),...(timeBudget?{checkBudget:timeBudget}:{}),...(permissions?{permissions}:{}),...(value.intake?{intake:{workflow:value.intake.workflow as IntakeWorkflow}}:{}),
     ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}) };
-  assertNotFactoryRepository(project.repo);
+  assertNotFactoryRepository(project.repo,undefined,false,state);
   const timeouts = invocationTimeouts(project);
   for (const check of project.checks) checkBudget(check, timeouts.check);
   return project;

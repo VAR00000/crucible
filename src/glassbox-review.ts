@@ -7,6 +7,7 @@ import {dirname,join,relative,resolve,sep} from 'node:path';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {GitDelivery} from './git.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {processIdentity} from './process-identity.ts';
 import {inspectWorkerJob,launchContainedProcess,workerJobMembership} from './windows-job.ts';
@@ -72,7 +73,9 @@ export async function resolveGlassboxComparison(repo:string,request:GlassboxComp
 }
 
 const execute=promisify(execFile);
-async function git(repo:string,args:string[],env:NodeJS.ProcessEnv=process.env):Promise<string>{
+async function git(repo:string,args:string[],index?:string):Promise<string>{
+ const env=projectGitEnvironment();
+ if(index!==undefined)env.GIT_INDEX_FILE=index;
  const {stdout}=await execute('git',['-c','core.longpaths=true',...args],{cwd:repo,env,windowsHide:true,maxBuffer:32*1024*1024,timeout:60000});
  return stdout.trim();
 }
@@ -99,10 +102,10 @@ function digestTree(root:string):{hash:string;files:number}{
 
 async function checkoutCommit(repo:string,commit:string,directory:string):Promise<void>{
  mkdirSync(directory,{recursive:true});
- const index=join(directory,`.glassbox-index-${randomUUID()}`),env={...process.env,GIT_INDEX_FILE:index};
+ const index=join(directory,`.glassbox-index-${randomUUID()}`);
  try{
-  await git(repo,['read-tree',commit],env);
-  await git(repo,['checkout-index','--all',`--prefix=${directory}${sep}`],env);
+  await git(repo,['read-tree',commit],index);
+  await git(repo,['checkout-index','--all',`--prefix=${directory}${sep}`],index);
  }finally{rmSync(index,{force:true});}
 }
 

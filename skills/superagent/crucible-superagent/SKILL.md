@@ -38,6 +38,12 @@ When your harness has subagents, delegate repository research and intake brief d
 
 The main agent keeps the owner conversation, every decision and approval, every hold answer, and the single `crucible watch wait` when needed. A subagent never answers a hold, approves a prompt, changes project settings or waits for new events. Without subagents, do the same evidence work inline.
 
+**Anticipate what the owner needs**\
+Before sending a plan or status update, start every step that does not depend on another now, in parallel, but only within the machine's capacity: heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once; check that the plan reaches the owner's actual goal. If a constraint blocks progress, propose a way around it in the same message. Put every rule you state into the relevant code, docs or this skill. Prepare what the owner will want to see, such as links, screenshots or a dashboard. Briefly say what you changed because of this check.
+
+**Stop when it does not converge**\
+If the same kind of finding or failure returns in two rounds of reviews, CI runs or real deliveries, stop the loop. Put the evidence side by side, find the shared cause, and replace case-by-case fixes with one rule that covers the whole class or a closed list of cases, recording any problem you accept leaving open. Tell the owner what you found and how you will address it before continuing, without waiting to be asked. In every status report, name the number that matters and say whether it is falling.
+
 - Draft a request from the owner's scope and decisions. [Intake briefs](references/intake-briefs.md)
 - Use the registered project file and its `start` grant. Fresh implementation requests start when settled. If a superagent planning reply settles a draft, the owner starts it. [Start a request](references/commands.md#start-a-request)
 - Read **Still needed?** first on an existing tracker ticket. The Orchestrator checks at planning and before dispatch. Still needed and inconclusive proceed with the original scope. Already satisfied requires independent evidence for every item and passing checks on the current target commit. Partly done goes through ruling review before narrowing the Developer's scope. For supersession, give the owner the replacement link and the question about closing their ticket. Leave the answer to the owner. [Ruling review](references/triage.md)

@@ -29,17 +29,44 @@ async function releaseJson(response:Response):Promise<unknown> {
   } finally { void reader.cancel().catch(()=>{}); }
 }
 
+function rateLimitDelay(headers:Headers):number {
+  const now = Date.now();
+  const retryAfter = headers.get('retry-after') ?? '';
+  const retryMs = /^\d+$/.test(retryAfter) ? Number(retryAfter)*1000 : Date.parse(retryAfter)-now;
+  const reset = headers.get('x-ratelimit-reset') ?? '';
+  const resetMs = /^\d+$/.test(reset) ? Number(reset)*1000-now : 0;
+  return Math.min(60_000,Math.max(0,Number.isNaN(retryMs) ? resetMs : retryMs));
+}
+
 /** GitHub's latest endpoint is stable. Canary selection only considers published canary pre-releases. */
 export async function latestPublishedRelease(channel: ReleaseChannel, request: typeof fetch = fetch,
   {singleRequest = false} = {}): Promise<string> {
   const path = new URL(releaseRepository()).pathname.replace(/\/$/,'').replace(/\.git$/,'');
-  const releasesApi = 'https://api.github.com/repos'+path+'/releases';
+  const githubApi = 'https://api.github.com';
+  const releasesApi = githubApi+'/repos'+path+'/releases';
   const endpoint = new URL(releasesApi+(channel==='stable'?'/latest':''));
   if (channel === 'canary') endpoint.searchParams.set('per_page','100');
+  const token = endpoint.origin === githubApi ? process.env.GH_TOKEN || process.env.GITHUB_TOKEN : undefined;
+  const headers = {Accept:'application/vnd.github+json',...(token ? {Authorization:`Bearer ${token}`} : {})};
+  const send = async () => {
+    try {
+      return await request(endpoint,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(singleRequest?1_500:5_000),headers});
+    } catch (error) {
+      if (!token) throw error;
+      throw Error(`The public ${channel} release check failed.`);
+    }
+  };
+  let retried = false;
   for (let page = 1; ; page++) {
     if (page > 1) endpoint.searchParams.set('page',String(page));
-    const response = await request(endpoint, {credentials:'omit', redirect:'error', signal:AbortSignal.timeout(singleRequest?1_500:5_000),
-      headers:{Accept:'application/vnd.github+json'}});
+    let response = await send();
+    if (!retried && (response.status === 403 || response.status === 429)) {
+      retried = true;
+      void response.body?.cancel().catch(()=>{});
+      const delay = rateLimitDelay(response.headers);
+      if (delay > 0) await new Promise<void>(resolve=>setTimeout(resolve,delay));
+      response = await send();
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(()=>{});
       throw Error(`The public ${channel} release check failed (HTTP ${response.status}).`);

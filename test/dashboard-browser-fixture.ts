@@ -65,6 +65,7 @@ export async function open(state:keyof typeof states,options:{width?:number;heig
   const width = options.width??1016;
   const page = await browser!.newPage({viewport:{width,height:options.height??900},colorScheme:options.dark?'dark':'light',
     ...(options.mobile?{isMobile:true,hasTouch:true}:{})});
+  page.setDefaultTimeout(8_000);
   if (options.errors) {
     page.on('pageerror',error=>options.errors!.push(error.message));
     page.on('console',message=>{if (message.type()==='error') options.errors!.push(message.text());});
@@ -75,7 +76,7 @@ export async function open(state:keyof typeof states,options:{width?:number;heig
   if (options.path) await page.goto(base+options.path);
   // The shell is there at once; the page is ready when the first snapshot replaced it.
   await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
-  await page.locator(width>=1024?'#desktop .desk-heading':options.path?.startsWith('/projects')?'#project-view > *':'.panel:not([hidden]) > *').first().waitFor();
+  await page.locator('#desktop .desk-heading, #superagent-title, #whats-new-title').first().waitFor();
   return page;
 }
 export const fixtureLink=()=>ownerLink(base,key,instance);
@@ -105,17 +106,18 @@ export async function shot(page:Page,name:string) {
   await page.screenshot({path:join(shots,name+'.png')});
 }
 export const skip = () => unavailable ? unavailable : false;
-export async function tab(page:Page,name:'Now'|'Needs you') {
-  await page.getByRole('tab',{name:new RegExp('^'+name)}).click();
-  await page.locator('.panel:not([hidden]) > *').first().waitFor();
+export async function tab(page:Page,name:'Now'|'Needs you'|'History'|'Drafts'|'Projects') {
+  await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:new RegExp('^'+name)}).click();
+  await page.getByRole('heading',{name,level:1,exact:true}).waitFor();
 }
-/** Opens a request's detail from its line (in History when asked) and returns the sheet's body. */
+/** Opens a request or ticket from the specified queue. */
 export async function detail(page:Page,text:string|RegExp,where:'Now'|'Needs you'|'History'='Now') {
-  await tab(page,where==='History'?'Now':where);
-  const scope = where==='History' ? page.locator('.panel:not([hidden]) details.fold',{has:page.locator(':scope > summary',{hasText:'History'})}) : page.locator('.panel:not([hidden])');
-  if (where==='History') for (const fold of await scope.all()) await fold.evaluate(node=>{(node as HTMLDetailsElement).open = true;});
-  await scope.locator('.row-line',{hasText:text}).first().click();
-  await page.locator('#sheet:not([hidden]) .sheet-detail').waitFor();
+  await tab(page,where);
+  const choice = where==='Needs you'
+    ? page.locator('.desk-case',{has:page.getByRole('heading',{name:text,level:3})}).getByRole('button',{name:/^View (ticket|goal)$/})
+    : page.locator('.desk-ticket',{hasText:text});
+  await choice.first().click();
+  await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
   return page.locator('#sheet-body');
 }
 /** Picks an action from a More menu. */

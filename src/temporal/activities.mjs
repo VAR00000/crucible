@@ -901,7 +901,8 @@ export async function prepareSourceReconciliation(owner,project,base,identity,co
     throw Error('Reconciliation belongs to another repository');
   return {id:identity,directory:join(owner.directory,'reconcile-'+identity),cwd:owner.cwd,executable:process.execPath,timeoutMs:300000,
     args:['-e',`const {execFileSync,spawnSync}=require('node:child_process');
-const env={...process.env};
+const {projectGitEnvironment}=require(${JSON.stringify(fileURLToPath(new URL('../project-git-environment.ts',import.meta.url)))});
+const env=projectGitEnvironment();
 for(const role of ['AUTHOR','COMMITTER']){
   const probe=spawnSync('git',['var','GIT_'+role+'_IDENT'],{encoding:'utf8',windowsHide:true,env});
   if(probe.error)throw probe.error;

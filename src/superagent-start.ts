@@ -46,7 +46,7 @@ function snapshot({project,permissions}:ProjectAdmission,backend:BackendSelectio
 const registeredFile=(project:Project)=>project.configFile??repositoryProjectFile(project.repo);
 
 async function captureStartPolicy(store:FactoryStore,state:string,registered:Project,file:string){
-  const admission=readProjectAdmission(process.env.LOCALAPPDATA!,file),project=admission.project;
+  const admission=readProjectAdmission(process.env.LOCALAPPDATA!,file,state),project=admission.project;
   if(project.id!==registered.id||!samePath(project.repo,registered.repo)||project.target!==registered.target)
     throw Error(`The project file must match the registered project ${registered.id}, its repository and target.`);
   if(project.bootstrap)throw Error('Configure the project checks before granting start. Bootstrap checks come from the delivery candidate.');

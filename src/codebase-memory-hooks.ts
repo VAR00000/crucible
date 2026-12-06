@@ -1,4 +1,5 @@
 import {execFile} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {appendFileSync,readFileSync,realpathSync,renameSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve,sep} from 'node:path';
 import {samePath} from './path-identity.ts';
@@ -61,7 +62,7 @@ function remainingBudget(timeoutMs:number):()=>number{
 }
 
 async function readHead(workspace:string,timeout:number):Promise<string>{
- const {stdout}=await run('git',['-c','core.longpaths=true','rev-parse','HEAD'],{cwd:workspace,windowsHide:true,timeout});
+ const {stdout}=await run('git',['-c','core.longpaths=true','rev-parse','HEAD'],{cwd:workspace,env:projectGitEnvironment(),windowsHide:true,timeout});
  return stdout.trim();
 }
 

@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {dirname} from 'node:path';
 import type {FactoryStore} from './store.ts';
 import type {Project} from './project.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
@@ -9,7 +10,7 @@ import {assertNotFactoryRepository} from './self-target.ts';
  */
 export function ensureTemporalRoute(store:FactoryStore,project:Project):void{
  const repo=project.repo;
- assertNotFactoryRepository(repo);
+ assertNotFactoryRepository(repo,undefined,false,dirname(store.filename));
  if(store.temporalRouteForRepository(repo))return;
  // Routing requires the repository to belong to this state. Callers with an inferred first registration pass it here.
  if(!store.projects().some(item=>item.id===project.id))store.registerProject(project);

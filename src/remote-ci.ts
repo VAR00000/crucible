@@ -1,5 +1,7 @@
 import {execFile} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {devNull} from 'node:os';
+import {dirname} from 'node:path';
 import {promisify} from 'node:util';
 import {GitDelivery} from './git.ts';
 import {ciBranch,parseCiCheck,type CiDestination,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from './ci-check.ts';
@@ -31,7 +33,7 @@ export function remoteCi(provider:CiProvider) {
   async function resolve(request:CiRequest):Promise<CiDestination|{reason:string}> {
     try {
       const branch=checkedBranch(request);
-      assertNotFactoryRepository(request.repo);
+      assertNotFactoryRepository(request.repo,undefined,false,request.state&&dirname(request.state));
       const git=new GitDelivery();
       const common=async (cwd:string)=>git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir');
       if (!samePath(await common(request.repo),await common(request.cwd))) return {reason:'CI candidate belongs to a different repository.'};
@@ -45,11 +47,11 @@ export function remoteCi(provider:CiProvider) {
 
   async function transport({repo}:CiRequest,destination:CiDestination,signal:AbortSignal) {
     if (provider.repository(destination.url)!==destination.repository) throw Error('Invalid CI destination');
-    const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_(?:TRACE|CURL_VERBOSE)|^GCM_TRACE/i.test(key)));
+    const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GCM_TRACE/i.test(key)));
     const command=async (...args:string[])=>{
       const {stdout}=await execute(installedGit(repo),['--no-replace-objects','-c','core.longpaths=true',
         '-c',`core.hooksPath=${devNull}`,'-c','http.followRedirects=false',...args],{cwd:repo,signal,windowsHide:true,
-        maxBuffer:256*1024,timeout:15_000,env:{...env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never'}});
+        maxBuffer:256*1024,timeout:15_000,env:projectGitEnvironment(env,{GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never'})});
       return stdout.trim();
     };
     // The named remote's push URL is already expanded. Reject a second rewrite of that literal URL.
@@ -90,7 +92,7 @@ export function remoteCi(provider:CiProvider) {
   async function remove(request:CiRequest,destination:CiDestination,signal:AbortSignal):Promise<string|undefined> {
     try {
       const ref=`refs/heads/${checkedBranch(request)}`;
-      assertNotFactoryRepository(request.repo);
+      assertNotFactoryRepository(request.repo,undefined,false,request.state&&dirname(request.state));
       const git=await transport(request,destination,signal);
       const existing=await git.read(ref);
       if (!existing) return;

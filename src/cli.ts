@@ -21,6 +21,7 @@ import {releaseVersion} from './release-version.ts';
 import {nativeChat} from './native-frontend.ts';
 import {nativeChildEnvironment} from './native-launch-environment.ts';
 import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendBinding,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './backend-config.ts';
+import {installationSelfTarget} from './self-target.ts';
 import {configureStartupBackend,prepareStartupBackend,retainedIntakeBackend} from './backend-startup.ts';
 import {launchOptions} from './launch-options.ts';
 import {resolvePermissions} from './permissions.ts';
@@ -413,21 +414,24 @@ try{
     if(warning)console.warn(warning);
   }
   if(startupCommand==='config'){
-    console.log(output().json(describeBackendConfiguration(process.env.LOCALAPPDATA!,startupProjectFile(args[1]),yoloFlag),2));process.exit(0);
+    const localAppData=process.env.LOCALAPPDATA!;
+    const backend=describeBackendConfiguration(localAppData,startupProjectFile(args[1]),yoloFlag);
+    const selfTarget=installationSelfTarget(localAppData,state);
+    console.log(output().json({...backend,...(selfTarget===undefined?{}:{selfTarget})},2));process.exit(0);
   }
   if(startupCommand==='promote-lesson'){
     // Layer 3 of shared memory: only the owner promotes a project lesson into the house rules.
     const explicit=args.length>2,file=explicit?resolve(args[1]!):startupProjectFile(undefined),selector=args.at(-1)!;
     if(!file)throw Error('Provide the project file to promote its lesson.');
     const {promoteLesson}=await import('./lessons.ts');
-    const project=loadProject(file),rules=join(factoryHome(process.env.LOCALAPPDATA!),'architecture.md');
+    const project=loadProject(file,undefined,state),rules=join(factoryHome(process.env.LOCALAPPDATA!),'architecture.md');
     console.log(`Promoted to ${rules}: ${promoteLesson(project.repo,selector,rules,project.id)}`);process.exit(0);
   }
   if(startupCommand==='init'){
     const {initCommand}=await import('./init.ts');
     const initFlags=flags.filter(({name})=>name!=='state'&&name!=='json'&&!permissions.includes(name))
       .flatMap(({name,value})=>value===undefined?['--'+name]:['--'+name,value]);
-    await initCommand([...args.slice(1).map(directory=>resolve(directory)),...initFlags],process.env.LOCALAPPDATA!,yoloFlag,jsonOutput);
+    await initCommand([...args.slice(1).map(directory=>resolve(directory)),...initFlags],process.env.LOCALAPPDATA!,yoloFlag,jsonOutput,state);
     process.exit(0);
   }
   // Project settings (crucible.json, herdr-factory.json or an explicit project.json) refine the global file per role and field.
@@ -526,7 +530,7 @@ try {
       const attached=await attachOrchestrator(store,viewer);
       if(attached!==undefined){store.close();process.exit(attached);}
     }
-    const project=args[1]?loadProject(resolve(args[1])):await prepareProject(process.cwd(),store);
+    const project=args[1]?loadProject(resolve(args[1]),undefined,state):await prepareProject(process.cwd(),store);
     if(foregroundLaunch)await validateOrchestratorLaunch(store,state,project,startupConfiguration,foregroundLaunch);
     const implicitForeground=implicitNative&&!foregroundLaunch&&(project.concurrency??Infinity)>=2;
     const callerPty=implicitForeground?await callerCoreTerminal():undefined;
@@ -649,7 +653,7 @@ try {
     if(!message.trim())throw Error('Intake needs a user message');
     if(superagentContext)assertSuperagentStartText(state,superagentContext.token,message);
     const start=superagentContext?await captureSuperagentStart(store,state,superagentContext.actor,file):undefined;
-    const project=start?.project??loadProject(file);
+    const project=start?.project??loadProject(file,undefined,state);
     if(!start)(await import('./dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
     const previous = args[3] ? store.intake(args[3]) : undefined;
     const retried = options.get('retry-from');
@@ -879,12 +883,12 @@ try {
     }
     console.log(lines.length?output().text(lines.join('\n')):'No acceptance boxes to update.');
   } else if (command === 'cleanup') {
-    const project = args[1] ? loadProject(resolve(args[1])) : await prepareProject(process.cwd(), store);
+    const project = args[1] ? loadProject(resolve(args[1]),undefined,state) : await prepareProject(process.cwd(), store);
     const { cleanupProjectWorktrees, formatCleanupResults } = await import('./worktree-cleanup.ts');
     console.log(formatCleanupResults(await cleanupProjectWorktrees(store, state, project)));
   } else if (command === 'release') {
     // Frees the repository from this state so another state folder can use it; refuses while work is unfinished.
-    const project = loadProject(resolve(args[1] ?? projectFileName(process.cwd())));
+    const project = loadProject(resolve(args[1] ?? projectFileName(process.cwd())),undefined,state);
     const { releaseRepository } = await import('./repository-release.ts');
     const result = await releaseRepository(store, project);
     console.log(result.reason);
@@ -907,7 +911,7 @@ try {
     const dependencies = brief.dependencies ?? [];
     if (!Array.isArray(dependencies)) throw new Error('Dependencies must be job IDs');
     const start=superagentContext?await captureSuperagentStart(store,state,superagentContext.actor,file):undefined;
-    const project=start?.project??loadProject(file);
+    const project=start?.project??loadProject(file,undefined,state);
     ensureTemporalRoute(store, project);
     {
       if (dependencies.length) throw new Error('Temporal submissions need a brief without legacy job dependencies');

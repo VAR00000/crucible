@@ -1,12 +1,13 @@
 import {spawnSync} from 'node:child_process';
 import {win32} from 'node:path';
 import {findHelperExecutable,pathExecutables} from './helper-executable.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 
 const fileSystemKey=String.raw`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`;
 
-function readExecutable(executable:string,args:string[]):string|undefined{
+function readExecutable(executable:string,args:string[],env?:NodeJS.ProcessEnv):string|undefined{
  if(!win32.isAbsolute(executable))return;
- const result=spawnSync(executable,args,{encoding:'utf8',windowsHide:true,timeout:2_000});
+ const result=spawnSync(executable,args,{env,encoding:'utf8',windowsHide:true,timeout:2_000});
  return result.status===0?result.stdout:undefined;
 }
 
@@ -36,7 +37,7 @@ export function installedGit(...projects:string[]):string {
 }
 
 function readSetting(command:string,args:string[]):string|undefined{
- try{return readExecutable(command==='reg.exe'?registry():installedGit(),args);}catch{return;}
+ try{return command==='reg.exe'?readExecutable(registry(),args):readExecutable(installedGit(),args,projectGitEnvironment());}catch{return;}
 }
 
 export function windowsLongPathWarning(platform=process.platform,read=readSetting):string|undefined{

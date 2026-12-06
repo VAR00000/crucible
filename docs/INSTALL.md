@@ -34,6 +34,8 @@ Q11: local
 
 `--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
 
+Use `--separate` for a builder that needs to work on a Crucible clone. Factory clones are refused by default. Set `selfTarget` to one absolute clone path in the builder's own state `config.json` to allow that clone. The builder's running checkout and its linked worktrees are always refused as projects.
+
 Setup offers to start the dashboard automatically on Windows. Set `Q15: false` in an answers file to disable it. On an existing installation, run `doctor --fix` using its command path to register the task. Use `doctor --json` for the dashboard listener and task status. See [dashboard autostart](REFERENCE.md#dashboard-autostart).
 
 ### Docker Engine in WSL2
@@ -102,6 +104,8 @@ Use the full command, checkout and state paths recorded during setup.
 & $CrucibleCommand update --check --install $CrucibleInstall
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState
 ```
+
+The release check uses `GH_TOKEN` or `GITHUB_TOKEN` when set to avoid GitHub's anonymous rate limit.
 
 An update or activation requires every goal to finish or be cancelled, including goals with tickets held for the owner. Workflows start and finish under the same version.
 

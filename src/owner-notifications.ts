@@ -184,12 +184,12 @@ export class OwnerNotifications{
       const cursor=Number(read.get('watch_cursor')?.value??0);
       const upgrading=!read.get('watch_feed_version');
       const queued=this.db.prepare(`SELECT DISTINCT hold_seq FROM push_events
-        WHERE hold_seq IS NOT NULL AND status IN ('pending','failed')`).all().map(row=>Number(row.hold_seq));
+        WHERE hold_seq>0 AND status IN ('pending','failed','sending')`).all().map(row=>Number(row.hold_seq));
       const batch=queue.wakeEventsAfter(cursor,upgrading?undefined:queued);
       if(upgrading){
         const holds=batch.holds.map(({id,hold})=>[hash(id),hold]);
         this.db.prepare(`UPDATE push_events SET hold_seq=json_extract(h.value,'$[1]')
-          FROM json_each(?) h WHERE event=json_extract(h.value,'$[0]') AND status IN ('pending','failed')`)
+          FROM json_each(?) h WHERE event=json_extract(h.value,'$[0]') AND status IN ('pending','failed','sending')`)
           .run(JSON.stringify(holds));
         // The previous feed saved the signature of its trailing run.
         const group=JSON.parse(String(read.get('watch_group')?.value??'null')) as {event:string;signature:string}|null;
@@ -198,9 +198,12 @@ export class OwnerNotifications{
         save.run('watch_feed_version','1');
       }
       const live=upgrading?batch.holds.flatMap(({hold})=>hold?[hold]:[]):batch.live;
-      this.db.prepare(`DELETE FROM push_events WHERE status IN ('pending','failed')
-        AND (kind='needs-owner' OR hold_seq IS NOT NULL)
-        AND (hold_seq IS NULL OR hold_seq NOT IN (SELECT value FROM json_each(?)))`).run(JSON.stringify(live));
+      const closed=`(kind='needs-owner' OR hold_seq IS NOT NULL)
+        AND (hold_seq IS NULL OR hold_seq NOT IN (SELECT value FROM json_each(?)))`;
+      const liveHolds=JSON.stringify(live);
+      this.db.prepare(`DELETE FROM push_events WHERE status IN ('pending','failed') AND ${closed}`).run(liveHolds);
+      // Keep the in-flight claim until the request settles, but suppress retries after closure.
+      this.db.prepare(`UPDATE push_events SET hold_seq=0 WHERE status='sending' AND hold_seq IS NOT 0 AND ${closed}`).run(liveHolds);
       if(batch.cursor===cursor)return;
       for(const event of batch.events){
         if(event.hold===0)continue;
@@ -211,12 +214,13 @@ export class OwnerNotifications{
     });
   }
 
-  private claimWake(device:string,now:number,standalone:number,event?:string):PendingWake|undefined{
+  private claimWake(device:string,now:number,standalone:number):PendingWake|undefined{
     // Standalone outage wakes have their own transport priority when ordinary pushes occupy the slots.
-    const eligible=`device=$device AND status IN ('pending','failed') AND at>$expiry
+    const eligible=`device=$device AND status IN ('pending','failed')
+      AND (hold_seq>0 OR hold_seq IS NULL AND at>$expiry)
       AND ($standalone=0 OR standalone=1) AND kind IN (SELECT value FROM json_each(
-        (SELECT kinds FROM push_devices WHERE id=$device))) ${event?'AND event=$event':''}`;
-    const bindings={$device:device,$expiry:now-wakeLifetime,$standalone:standalone,...(event?{$event:event}:{})};
+        (SELECT kinds FROM push_devices WHERE id=$device)))`;
+    const bindings={$device:device,$expiry:now-wakeLifetime,$standalone:standalone};
     const feed=`SELECT rowid AS seq,event AS body,kind,hold_seq AS hold,0 AS acknowledged,collapsed AS weight,
       reason_key AS reason FROM push_events INDEXED BY push_feed WHERE ${eligible}`;
     const open="SELECT rowid FROM push_events WHERE device=$device AND status IN ('pending','failed') AND hold_seq>0";
@@ -234,8 +238,10 @@ export class OwnerNotifications{
   async test(){return this.dispatch(true);}
 
   /** The superagent can dispatch an unhandled event while the dashboard is offline. */
-  async escalate(id:string){
-    return this.dispatch(false,hash(escalationId(id)));
+  async escalate(id:string,queue:Pick<WatchQueue,'wakeEventsAfter'|'wakeHold'>){
+    const event=hash(escalationId(id));
+    this.observe(queue);
+    return this.dispatch(false,{event,hold:queue.wakeHold(id)});
   }
 
   private prune(now:number){
@@ -245,17 +251,19 @@ export class OwnerNotifications{
       .run({$now:now,$stale:stale});
     this.db.prepare("UPDATE push_events SET status='failed' WHERE status='sending' AND claimed<=?").run(stale);
     this.db.prepare("DELETE FROM push_events WHERE status='delivered' AND claimed<=?").run(now-deliveredLifetime);
-    const dropped=Number(this.db.prepare("DELETE FROM push_events WHERE status!='delivered' AND status!='sending' AND at<=?").run(now-wakeLifetime).changes);
+    this.db.prepare("DELETE FROM push_events WHERE status IN ('pending','failed') AND hold_seq=0").run();
+    const dropped=Number(this.db.prepare(`DELETE FROM push_events
+      WHERE status IN ('pending','failed') AND hold_seq IS NULL AND at<=?`).run(now-wakeLifetime).changes);
     if(dropped)this.db.prepare(`INSERT INTO push_meta VALUES ('dropped',?) ON CONFLICT(key) DO UPDATE SET value=push_meta.value+excluded.value`).run(dropped);
     return dropped;
   }
 
-  private async dispatch(test=false,event?:string):Promise<DispatchSummary>{
+  private async dispatch(test=false,escalation?:{event:string;hold:number|null}):Promise<DispatchSummary>{
     const result=emptyDispatch();
     const wakes=`FROM push_events e JOIN push_devices d ON d.id=e.device
-      WHERE e.status!='delivered' ${event?'AND e.event=$event':''}
+      WHERE e.status!='delivered' AND e.hold_seq IS NOT 0
       AND e.kind IN (SELECT value FROM json_each(d.kinds))`;
-    const eventBinding:Record<string,string>=event?{$event:event}:{};
+    const eventBinding:Record<string,string>=escalation?{$event:escalation.event}:{};
     const remainingDevices='d.id IN (SELECT value FROM json_each($remaining))';
     const readyDevice=`${remainingDevices} AND d.test_claim IS NULL
       AND (d.failed_at IS NULL OR d.failed_at+d.retry_delay<=$now)
@@ -263,15 +271,21 @@ export class OwnerNotifications{
     const next=this.db.prepare(test?`SELECT d.* FROM push_devices d WHERE ${readyDevice}
       AND (d.last_test IS NULL OR d.last_test>$now OR d.last_test<=$ready) ORDER BY d.rowid LIMIT 1`
       :`SELECT d.*,e.standalone ${wakes}
-      AND e.status IN ('pending','failed') AND e.at>$expiry AND ${readyDevice}
+      AND e.status IN ('pending','failed') AND (e.hold_seq>0 OR e.at>$expiry) AND ${readyDevice}
+      ${escalation?`AND EXISTS (SELECT 1 FROM push_events requested WHERE requested.device=d.id AND requested.event=$event
+        AND requested.status IN ('pending','failed') AND requested.hold_seq IS NOT 0
+        AND (requested.hold_seq>0 OR requested.at>$expiry)
+        AND requested.kind IN (SELECT value FROM json_each(d.kinds)))`:''}
       AND (d.last_wake IS NULL OR d.last_wake>$now OR d.last_wake<=$ready)
-      ORDER BY ${event?'d.rowid':`e.hold_seq IS NULL,e.hold_seq,e.standalone DESC,d.last_wake,
-        CASE WHEN e.hold_seq IS NOT NULL THEN d.rowid END,e.rowid`} LIMIT 1`);
+      ORDER BY e.hold_seq IS NULL,e.hold_seq,e.standalone DESC,d.last_wake,
+        CASE WHEN e.hold_seq IS NOT NULL THEN d.rowid END,e.rowid LIMIT 1`);
     const claimDevice=this.db.prepare(`UPDATE push_devices SET ${test?'last_test=$claimed,test_claim=$claimed':'last_wake=$claimed'} WHERE id=$id`);
     const remaining=this.transaction(()=>{
       const now=this.now();
+      if(escalation&&escalation.hold!==null)this.db.prepare(
+        "UPDATE push_events SET hold_seq=? WHERE event=? AND status!='delivered'").run(escalation.hold,escalation.event);
       result.dropped=this.prune(now);
-      if(event)this.enqueue(event,'escalation',now);
+      if(escalation&&escalation.hold!==0)this.enqueue(escalation.event,'escalation',now,escalation.hold);
       return new Set(this.db.prepare('SELECT id FROM push_devices').all().map(row=>String(row.id)));
     });
     result.subscribed=remaining.size;
@@ -286,7 +300,7 @@ export class OwnerNotifications{
           const row=next.get(parameters) as (DeviceRow & {standalone?:number})|undefined;
           if(!row)return;
           const {standalone,...device}=row;
-          const pending=test?undefined:this.claimWake(device.id,claimed,standalone??0,event);
+          const pending=test?undefined:this.claimWake(device.id,claimed,escalation?0:standalone??0);
           if(!test&&!pending)return;
           claimDevice.run({$claimed:claimed,$id:device.id});
           this.record(device,{at:new Date(claimed).toISOString(),status:'unconfirmed'});
@@ -302,7 +316,8 @@ export class OwnerNotifications{
       }
     }));
     for(const slot of slots)if(slot.status==='rejected')throw slot.reason;
-    if(!test)result.queued=Number(this.db.prepare(`SELECT count(DISTINCT e.device) AS total ${wakes} AND ${remainingDevices}`)
+    if(!test)result.queued=Number(this.db.prepare(`SELECT count(DISTINCT e.device) AS total ${wakes}
+      ${escalation?'AND e.event=$event':''} AND ${remainingDevices}`)
       .get({...eventBinding,$remaining:JSON.stringify([...remaining])})!.total);
     result.skipped=result.subscribed-result.sent-result.failed-result.queued;
     return result;
@@ -330,6 +345,8 @@ export class OwnerNotifications{
         .run(accepted?'delivered':'failed',accepted?finished:claimed,device.id,pending.event,claimed,device.id,device.generation).changes)return;
       if(!pending&&!this.db.prepare('UPDATE push_devices SET test_claim=NULL WHERE id=? AND generation=? AND test_claim=?')
         .run(device.id,device.generation,claimed).changes)return;
+      if(pending&&!accepted)this.db.prepare("DELETE FROM push_events WHERE device=? AND event=? AND hold_seq=0")
+        .run(device.id,pending.event);
       this.record(device,{at:new Date(finished).toISOString(),status:accepted?'accepted':expired?'expired':'failed',code});
       if(expired)this.db.prepare('DELETE FROM push_devices WHERE id=? AND generation=?').run(device.id,device.generation);
       else if(accepted)this.db.prepare('UPDATE push_devices SET failed_at=NULL,retry_delay=0 WHERE id=?').run(device.id);

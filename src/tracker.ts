@@ -1,4 +1,5 @@
 import {execFileSync,spawn} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {existsSync,mkdtempDisposableSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -132,7 +133,7 @@ export function projectTracker(project:{repo:string;tracker?:TrackerConfig}):Tra
 }
 
 function originRemote(repo:string):string|undefined{
-  try{return execFileSync('git',['-C',repo,'remote','get-url','origin'],{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore'],timeout:5000}).trim()||undefined;}
+  try{return execFileSync('git',['-C',repo,'remote','get-url','origin'],{env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore'],timeout:5000}).trim()||undefined;}
   catch{return;}
 }
 

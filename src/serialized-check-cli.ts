@@ -4,6 +4,7 @@ import {readProcessIdentity,withWindowsJobExecutable} from './windows-job.ts';
 import {checkWorkspaceKey} from './serialized-check.ts';
 import {commandLaunch,windowsExecutablePath} from './windows-command.ts';
 import {observeSharedCheck} from './shared-check.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 
 if(process.platform!=='win32')throw Error('Serialized project checks require native Windows containment');
 const supplied=process.argv.slice(2);
@@ -13,6 +14,7 @@ const mode=resource?.[1],key=resource?.[2];
 const [workspace,executable,...args]=supplied;
 if(!workspace||!executable)throw Error('Serialized check needs its assigned workspace and executable');
 const cwd=realpathSync.native(workspace);
+const env=projectGitEnvironment();
 let finish:ReturnType<typeof observeSharedCheck>|undefined;
 let child;
 if(mode==='observe'){
@@ -21,12 +23,12 @@ if(mode==='observe'){
   if(!job||!pid||!identity)throw Error('Shared project check needs its contained owner');
   const launch=commandLaunch(windowsExecutablePath(executable,cwd)??executable,args,cwd);
   finish=observeSharedCheck(key!,{pid:Number(pid),identity,job});
-  child=spawn(launch.executable,launch.args,{cwd,windowsHide:true,stdio:'inherit',windowsVerbatimArguments:launch.windowsVerbatimArguments});
+  child=spawn(launch.executable,launch.args,{cwd,env,windowsHide:true,stdio:'inherit',windowsVerbatimArguments:launch.windowsVerbatimArguments});
 }else{
   // Run the observer inside the native locks. Unnamed focused checks keep their workspace-only command path.
   const command=key?[process.execPath,process.argv[1]!,`--observe=${key}`,cwd,executable,...args]:[windowsExecutablePath(executable,cwd)??executable,...args];
-  child=withWindowsJobExecutable(path=>spawn(path,['check',checkWorkspaceKey(cwd),cwd,...command],{cwd,windowsHide:true,stdio:'inherit',
-    ...(mode==='exclusive'?{env:{...process.env,HERDR_FACTORY_EXCLUSIVE_CHECK:key,HERDR_FACTORY_EXCLUSIVE_OWNER:`${process.pid}|${readProcessIdentity(process.pid)}`}}:{})}));
+  if(mode==='exclusive')Object.assign(env,{HERDR_FACTORY_EXCLUSIVE_CHECK:key,HERDR_FACTORY_EXCLUSIVE_OWNER:`${process.pid}|${readProcessIdentity(process.pid)}`});
+  child=withWindowsJobExecutable(path=>spawn(path,['check',checkWorkspaceKey(cwd),cwd,...command],{cwd,env,windowsHide:true,stdio:'inherit'}));
 }
 child.once('close',()=>{
   try{finish?.(false);}catch{/* The next run reconciles a stale owner once the job exits. */}

@@ -7,6 +7,7 @@ import {projectCheckWarnings} from './project-check-warnings.ts';
 import {permissionsSection,resolvePermissionLayers,resolvePermissions} from './permissions.ts';
 import {parseDashboardOrigins} from './dashboard-auth.ts';
 import {globalConfigFile} from './state-home.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {DEFAULT_NARROWING_ROUNDS,parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 
@@ -79,7 +80,7 @@ export type BackendSources=Record<FactoryRole,BindingSources>&Partial<Record<Dec
 
 /** Validate the global file (which carries `version: 1`) or a project config's `backend` section. */
 export function parseBackendLayer(value:unknown,level:'global'|'project'):BackendLayer{
- const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults']:['default','roles']);
+ const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults','selfTarget']:['default','roles']);
  if(level==='global'&&object.version!==1)throw Error('version must be 1');
  const roles=object.roles===undefined?{}:record(object.roles,[...BACKEND_ROLES]);
  return {default:object.default===undefined?{}:binding(object.default),
@@ -199,9 +200,9 @@ export function readAdmissionConfiguration(localAppData:string,projectFile?:stri
 }
 
 /** Use the same project bytes for the checks, backend binding and effective worker permissions. */
-export function readProjectAdmission(localAppData:string,file:string){
+export function readProjectAdmission(localAppData:string,file:string,state?:string){
  const text=readFileSync(file,'utf8');
- const project=loadProject(file,text);
+ const project=loadProject(file,text,state);
  const global=readGlobalConfiguration(localAppData);
  return {project,...admissionConfiguration(global,file,JSON.parse(text)),
   triageAutoApply:project.triage?.autoApply??global?.triage?.autoApply??false};
@@ -234,7 +235,7 @@ function binding(value:unknown):Partial<BackendBinding>{
 export function startupProjectFile(projectArgument:string|undefined,cwd=process.cwd()):string|undefined{
  if(projectArgument?.toLowerCase().endsWith('.json'))return resolve(projectArgument);
  let root:string;
- try{root=execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore'],windowsHide:true}).trim();}catch{return;}
+ try{root=execFileSync('git',['rev-parse','--show-toplevel'],{cwd,env:projectGitEnvironment(),encoding:'utf8',stdio:['ignore','pipe','ignore'],windowsHide:true}).trim();}catch{return;}
  return repositoryProjectFile(root);
 }
 
@@ -244,8 +245,8 @@ export function repositoryProjectFile(repo:string):string|undefined{
 
 /** Effective per-role backend and worker permissions with the level each value came from, for `config` and `init`. */
 export function describeBackendConfiguration(localAppData:string,projectFile?:string,yolo?:boolean){
- const global=readGlobalBackendLayer(localAppData),project=projectFile?readProjectConfiguration(projectFile):undefined;
- const {configuration,sources}=resolveBackendConfiguration(global,projectFile?projectLayer(project,projectFile):undefined);
+ const global=readGlobalConfiguration(localAppData),project=projectFile?readProjectConfiguration(projectFile):undefined;
+ const {configuration,sources}=resolveBackendConfiguration(global?.backend,projectFile?projectLayer(project,projectFile):undefined);
  const permissions=resolvePermissions(localAppData,projectFile,yolo);
  const roles=Object.fromEntries(BACKEND_ROLES.map(role=>{
   const binding=configuration?.roles[role];

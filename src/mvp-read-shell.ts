@@ -1,4 +1,5 @@
 import {spawnSync} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {lstatSync,readFileSync} from 'node:fs';
 import {basename,dirname,isAbsolute,relative,resolve} from 'node:path';
 import {insidePath,samePath} from './path-identity.ts';
@@ -34,7 +35,10 @@ export function shellReadInput(scope:ReadScope,args:Record<string,unknown>,allow
 export type ShellToken={value:string;quoted:boolean;comma?:true};
 type Token=ShellToken;
 type Segment={tokens:Token[];piped:boolean;start:number;end:number};
-type PackageFileWrites={changed:boolean};
+type PackageFileWrites={changed:boolean;onDenial?:(error:ReadScopeError)=>void};
+export class EarlierPackageWriteError extends ReadScopeError {
+ constructor(){super(undefined,'an npm test command with no earlier package file writes in the same chain');}
+}
 export const isPackageFile=(path:string)=>/^(?:package\.json|package-lock\.json|\.npmrc)$/i.test(basename(path));
 const shellToken=/'[^']*'|"[^"]*"|&&|\|\||[;|,]|[0-9]+,[0-9]+p(?=\s|$)|[^\s'"&,;|]+/g;
 const operator=/^(?:&&|\|\||;|\|)$/;
@@ -152,7 +156,7 @@ function revisionArgument(value:string,binding?:GitReadBinding,change=false){
 
 function gitProbe(cwd:string){
  const executable=installedGit(cwd),options={cwd,encoding:'utf8' as const,windowsHide:true,timeout:2500,maxBuffer:64*1024,
-  env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}};
+  env:projectGitEnvironment(process.env,{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'})};
  return (args:string[],input?:string)=>spawnSync(executable,['--no-replace-objects',...args],{...options,input});
 }
 
@@ -547,7 +551,11 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
  if(!(node&&operation?.value==='--test'||npm&&(operation?.value==='test'||operation?.value==='run'&&operands[0]?.value==='test')||vitest))return;
  const {dir,manifest:project}=testPackage(scope,cwd,npm||npx);
  if(npm){
-  if(earlierPackageWrite)return unexpected('an npm test command with no earlier package file writes in the same chain');
+  if(earlierPackageWrite){
+   const error=new EarlierPackageWriteError();
+   if(!packageFiles?.onDenial)throw error;
+   packageFiles.onDenial(error);
+  }
   if(typeof project.scripts?.test!=='string'||!project.scripts.test.trim())return unexpected('a local test script');
   if(operation?.value==='run')operands.shift();
   if(operands[0]?.value==='--')operands.shift();
@@ -634,7 +642,7 @@ export function checkPowerShellCommand(scope:ReadScope,cwd:string,tokens:ShellTo
 export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershell:boolean,canWrite:boolean,git?:GitReadBinding,
  observe?:{isWrite:(command:string)=>boolean;onDenial:(error:ReadScopeError)=>void},projectChecks=false):'read'|'write'{
  const segments=tokenize(script,canWrite);
- const packageFiles=projectChecks?{changed:false}:undefined;
+ const packageFiles=projectChecks?{changed:false,onDenial:observe?.onDenial}:undefined;
  let write=false;
  for(const [index,segment] of segments.entries()){
   const feedsPipeline=segments[index+1]?.piped===true;
@@ -647,8 +655,8 @@ export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershe
   }catch(error){
    const command=script.slice(segment.start,segment.end);
    const changesDirectory=/^(?:cd|chdir|set-location|pushd|push-location|popd|pop-location)\b/i.test(command.trim());
-   if(!observe||!(error instanceof ReadScopeError)||hasShellWrite(command,observe.isWrite,projectChecks&&!feedsPipeline)||
-    changesDirectory&&hasShellWrite(script,observe.isWrite,projectChecks))throw error;
+   if(!observe||!(error instanceof ReadScopeError)||hasEnforcedShellWrite(command,observe.isWrite)||
+    changesDirectory&&hasEnforcedShellWrite(script,observe.isWrite))throw error;
    const renames=/^(?:rename-item|rename|ren|rni)$/i.test(program!.value);
    const gitMovesOrRemoves=/^git(?:\.exe)?$/i.test(program!.value)&&/^(?:mv|rm)$/.test(args[0]?.value??'');
    if(packageFiles&&(renames||gitMovesOrRemoves)&&args.some(arg=>isPackageFile(arg.value)))
@@ -663,20 +671,18 @@ export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershe
  return write?'write':'read';
 }
 
-/** Keep recognized writes subject to write policy when read parsing cannot finish. */
-export function hasShellWrite(script:string,isWrite:(command:string)=>boolean,nodeTests=false):boolean{
+/** Keep existing write refusals enforced when the read guard is observing. */
+export function hasEnforcedShellWrite(script:string,isWrite:(command:string)=>boolean):boolean{
  const streams=script.replace(/'[^']*'|"[^"]*"|(?:[1-6]|\*)?>&[1-6](?=\s|$|[;|])/g,token=>token.startsWith("'")||token.startsWith('"')?token:'');
  const commands=streams.match(/(?:'[^']*'|"[^"]*"|[^'";|&\r\n])+/g)??[];
  return commands.some(command=>{
   const unquoted=command.replace(/'[^']*'|"[^"]*"/g,'');
   if(/>/.test(unquoted)||/\[\s*(?:System\.)?IO\.[\w.]+\s*\]\s*::\s*(?:Write|Append|Create|Delete|Move|Copy|Replace|Set)/i.test(unquoted))return true;
-  if(/\.\s*(?:Replace|CopyTo|MoveTo|Delete|Create\w*|Open\w*|Write\w*|Append\w*)\s*\(/i.test(unquoted))return true;
   const [program,...args]=[...command.matchAll(shellToken)].map(([word])=>word.replace(/^(['"])(.*)\1$/,'$2'));
   if(!program)return false;
   const name=basename(program).toLowerCase().replace(/\.(?:exe|cmd|bat)$/,'');
   // Package scripts can write build outputs or run lifecycle hooks.
-  if(['npm','npx','vitest'].includes(name)||nodeTests&&isNode(program)&&args[0]==='--test')return true;
-  if(['pnpm','yarn'].includes(name)&&/^(?:run|run-script|build|test|start|stop|restart|exec|dlx)$/.test(args[0]??''))return true;
+  if(['npm','pnpm','yarn'].includes(name)&&/^(?:run|run-script|build|test|start|stop|restart|exec|dlx)$/.test(args[0]??''))return true;
   if(name!=='git')return isWrite(command)||isWrite(name);
   // Keep the write policy even when Git is invoked with a repository or config override.
   let index=0;

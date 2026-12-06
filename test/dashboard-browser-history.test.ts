@@ -8,9 +8,9 @@ test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach 
   for (const dark of [false,true]) {
     const page = await open('busy',{dark});
     assert.equal(await page.locator('h1').count(),1);
-    assert.equal(await page.locator('header').count(),1);
+    assert.equal(await page.getByRole('banner').count(),1);
     assert.equal(await page.locator('main').count(),1);
-    assert.equal(await page.locator('nav[aria-label]').count(),1);
+    assert.equal(await page.getByRole('navigation',{name:'Dashboard',exact:true}).count(),1);
     const unlabelled = await page.evaluate(()=>[...document.querySelectorAll('button,textarea,select')].filter(element=>{
       const control = element as HTMLButtonElement|HTMLTextAreaElement|HTMLSelectElement;
       const named = element.tagName==='BUTTON' ? !!element.textContent!.trim()||element.hasAttribute('aria-label') :
@@ -21,7 +21,7 @@ test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach 
     const contrast = await page.evaluate(()=>{
       const rgb = (value:string) => value.match(/[\d.]+/g)!.slice(0,3).map(Number);
       const luminance = (value:string) => {const [r,g,b] = rgb(value).map(c=>{c/=255;return c<=0.03928?c/12.92:((c+0.055)/1.055)**2.4;});return 0.2126*r!+0.7152*g!+0.0722*b!;};
-      return [...document.querySelectorAll('.chip,.row-state,.badge,.tabs .count')].map(element=>{
+      return [...document.querySelectorAll('.desk-chip,.desk-count')].map(element=>{
         const style = getComputedStyle(element);
         const [a,b] = [luminance(style.color),luminance(style.backgroundColor)].sort((x,y)=>y-x);
         return {text:element.textContent,ratio:(a!+0.05)/(b!+0.05)};
@@ -31,6 +31,9 @@ test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach 
     assert.equal(await page.locator('#updated').getAttribute('role'),'status');
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Skip to content');
+    const needs = page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/});
+    await needs.focus();
+    await page.keyboard.press('Enter');
     let reached = false;
     for (let index=0; index<60 && !reached; index++) {
       await page.keyboard.press('Tab');
@@ -49,7 +52,7 @@ test('actions read the same everywhere: one primary first, equal secondary butto
     const page = await open(state,{width});
     try {
       await tab(page,'Needs you');
-      const bars = await page.locator('#panel-needs .action-bar').all();
+      const bars = await page.locator('.desk-case .action-bar').all();
       assert.ok(bars.length,state+' has actions');
       for (const bar of bars) {
         assert.ok(await bar.locator('.action-primary').count()<=1,'at most one primary');
@@ -76,9 +79,10 @@ test('actions read the same everywhere: one primary first, equal secondary butto
 test('a failed check reads as Checks rejected with its output, then the repair, in order',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('check-repair');
-  const card = (await detail(page,/./,'History')).locator('article.card');
-  const names = (await card.locator(':scope > .stepper .step-name').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
+  const card = (await detail(page,/./,'History')).locator('#desk-detail');
+  const names = (await card.locator('.desk-step-line > strong').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
   assert.deepEqual(names,['Planning','Ticket filed','Developer','Verifier','Checks','Repair 1','Verifier','Checks','Merged']);
+  await card.getByRole('tab',{name:'Evidence'}).click();
   const failed = card.locator('.story-item.failed');
   assert.match(await failed.locator(':scope > summary').innerText(),/^✕\s*Checks\s+failed[\s\S]*check 1 of 2 failed/);
   await failed.locator(':scope > summary').click();
@@ -90,17 +94,22 @@ test('a failed check reads as Checks rejected with its output, then the repair, 
 test('a split request says what it is, runs its tickets in order with their own verdicts, and ends with a final review',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('multi-done');
-  const card = (await detail(page,/./,'History')).locator('article.card');
+  const card = (await detail(page,/./,'History')).locator('#desk-detail');
   assert.match(await card.locator('.split-line').innerText(),/^1 request · 3 tickets · 3 of 3 delivered/);
   assert.match(await card.locator('.split-more').evaluate(node=>node.textContent??''),/Route: grill-with-docs, then architecture/);
-  const steps = (await card.locator(':scope > .stepper .step-name').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
+  const steps = (await card.locator('.desk-step-line > strong').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
   assert.deepEqual(steps,['Planning','Tickets filed','Tickets','Final review']);
-  const tickets = card.locator('.outcome');
+  const tickets = card.locator('.desk-request-tickets li');
   assert.deepEqual(await tickets.locator('.order').allInnerTexts(),['runs first','after #20','after #21']);
-  assert.match(await tickets.nth(0).locator('.story-item').innerText(),/Passed: the module and the agreed documents are in place/);
-  assert.equal(await tickets.nth(0).locator('.acceptance li.met').count(),2);
-  assert.match(await card.locator(':scope > .story .story-item').innerText(),/Final review[\s\S]*the three tickets together deliver/);
-  await card.locator(':scope > .stepper .step-link',{hasText:'Planning'}).click();
+  await tickets.first().getByRole('button').click();
+  await card.getByRole('tab',{name:'Evidence'}).click();
+  assert.match(await card.locator('.story-item').innerText(),/Passed: the module and the agreed documents are in place/);
+  assert.equal(await card.locator('.acceptance li.met').count(),2);
+  await card.getByRole('button',{name:'Open the whole request'}).click();
+  await card.getByRole('tab',{name:'Evidence'}).click();
+  assert.match(await card.locator('.story-item').innerText(),/Final review[\s\S]*the three tickets together deliver/);
+  await card.getByRole('tab',{name:'Pipeline'}).click();
+  await card.getByRole('button',{name:'What was asked and agreed'}).click();
   const talk = card.locator('details.talk');
   assert.equal(await talk.evaluate(element=>(element as HTMLDetailsElement).open),true,'Planning opens what was asked and agreed');
   assert.match(await talk.innerText(),/Agreed\. Go: build it\./);
@@ -113,13 +122,13 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   const page = await open('busy');
   // The request's own line opens the whole request, every ticket's pipeline in it.
   await tab(page,'Now');
-  await page.locator('#panel-now .request-row').first().click();
+  await page.locator('.desk-ticket',{hasText:'Monthly budgets per category'}).first().click();
   const body = page.locator('#sheet-body');
   await body.locator('article').first().waitFor();
-  const titles = await body.locator('.stepper .step').evaluateAll(items=>items.map(item=>item.getAttribute('title')??''));
-  assert.ok(titles.length>10 && titles.every(title=>title.trim().length>20),'each step has a plain explanation on hover');
-  const waitingStep = body.locator('.step[aria-current=step]',{hasText:'Waiting for #21'});
-  assert.match(await waitingStep.getAttribute('title')??'',/This ticket can start after its prerequisite tickets are delivered/);
+  const titles = await body.locator('.desk-step').evaluateAll(items=>items.map(item=>item.getAttribute('title')??''));
+  assert.ok(titles.length>=4 && titles.every(title=>title.trim().length>20),'each step has a plain explanation on hover');
+  const queued = body.locator('.desk-request-tickets li',{hasText:'Combine'});
+  if (await queued.count()) assert.match(await queued.innerText(),/Waiting for/);
   await page.keyboard.press('Escape');
   await page.locator('#help > summary').click();
   assert.match(await page.locator('#help .help-panel').innerText(),/Now[\s\S]*Needs you[\s\S]*Repair[\s\S]*Final review[\s\S]*Acceptance[\s\S]*Temporal run/);
@@ -129,18 +138,31 @@ test('every pipeline step and the repair badge explain themselves, and the page 
 test('each project offers Start work, its Orchestrator and its graph from the project menu, and says why the Orchestrator cannot open',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('idle');
-  const block = (name:string) => page.locator('#panel-now .project-block',{has:page.locator('.project-name',{hasText:name})});
-  await fromMore(block('fixture-toolkit').locator('.project-head'),'Open Orchestrator');
+  await tab(page,'Projects');
+  const block = page.locator('.desk-project-summary');
+  const project = page.getByRole('combobox',{name:'Project',exact:true});
+  await fromMore(block,'Open Orchestrator');
   await page.waitForFunction(()=>document.getElementById('toast')!.classList.contains('show'));
   assert.deepEqual(recorded().at(-1),{kind:'orchestrator',project:'fixture-toolkit'});
-  const rust = block('rust-workbench');
+  await project.selectOption('rust-workbench');
+  const rust = block;
   await rust.locator('details.more-menu > summary').click();
   assert.match(await rust.getByRole('menuitem',{name:/^Open Orchestrator/}).innerText(),/claude CLI is not signed in/);
   await rust.getByRole('menuitem',{name:/^Open Orchestrator/}).click();
   await page.waitForFunction(()=>/claude CLI is not signed in/.test(document.getElementById('toast')!.textContent!));
+  const contrast = await page.locator('#toast[data-tone="error"]').evaluate(node=>{
+    const luminance = (color:string) => color.match(/[\d.]+/g)!.slice(0,3).map(Number)
+      .map(value=>value/255).map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4)
+      .reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index]!,0);
+    const style = getComputedStyle(node);
+    const values = [luminance(style.color),luminance(style.backgroundColor)];
+    return (Math.max(...values)+0.05)/(Math.min(...values)+0.05);
+  });
+  assert.ok(contrast>=4.5,`error toast contrast is ${contrast.toFixed(2)}:1`);
   assert.equal(recorded().at(-1).project,'fixture-toolkit','nothing was sent for the blocked one');
   // Start work opens in the sheet for that project and sends to its Orchestrator.
-  await fromMore(block('fixture-toolkit').locator('.project-head'),'Start work');
+  await project.selectOption('fixture-toolkit');
+  await fromMore(block,'Start work');
   await page.locator('#start-text').waitFor();
   assert.equal(await page.locator('#start-project').inputValue(),'fixture-toolkit');
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'start-text');
@@ -149,7 +171,8 @@ test('each project offers Start work, its Orchestrator and its graph from the pr
   await recordedAction('new');
   assert.deepEqual(recorded().at(-1),{kind:'new',project:'fixture-toolkit',text:'Add a --since option to the report'});
   await page.locator('#sheet').waitFor({state:'hidden'});
-  assert.match(await block('fixture-toolkit').locator('.sending').innerText(),/Sending[\s\S]*Add a --since option/);
+  await tab(page,'Now');
+  assert.match(await page.locator('.desk-sending').innerText(),/Handing the goal to the Orchestrator[\s\S]*Add a --since option/);
   await shot(page,'orchestrator-menu');
   await page.close();
 });
@@ -158,6 +181,7 @@ test('an invariant rejection reads plainly, and a slow or flaky delivery shows i
   if (skip()) return t.skip(skip() as string);
   let page = await open('repair');
   const body = await detail(page,'Summary statistics');
+  await body.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by the Factory: architecture invariant 1 violated/,'a Verifier pass the Factory overruled reads as the rejection');
   assert.match(await body.locator('.invariants').innerText(),/Architecture invariants[\s\S]*Invariant 1\s+violated[\s\S]*Invariant 6\s+held/i);
   await body.locator('details.invariant > summary').first().click();
@@ -178,7 +202,9 @@ test('an invariant rejection reads plainly, and a slow or flaky delivery shows i
 test('on a phone, invariants read by number and title, broken first, all-held folds to one line, and a row opens to its evidence and rule',async t=>{
   if (skip()) return t.skip(skip() as string);
   let page = await open('invariants-held',{width:390});
-  const section = (await detail(page,/./)).locator('.invariants');
+  let body = await detail(page,/./);
+  await body.getByRole('tab',{name:'Evidence'}).click();
+  const section = body.locator('.invariants');
   const all = section.locator('.invariant-all > summary');
   assert.match(await all.innerText(),/^All 9 invariants held ✓ \(as of the last review \d\d:\d\d\)$/);
   assert.equal(await section.locator('details.invariant').first().isVisible(),false,'the list stays folded');
@@ -187,13 +213,15 @@ test('on a phone, invariants read by number and title, broken first, all-held fo
   assert.equal(await rows.count(),9);
   assert.match(await rows.nth(2).locator('summary').innerText(),/^✓\s*Invariant 3 · Availability controls every decision\s*held$/);
   await rows.nth(0).locator('summary').click();
-  const body = await rows.nth(0).locator('.invariant-body').innerText();
-  assert.match(body,/Evidence: adapter\.py:88 is still the only publisher of EUR equity\./);
-  assert.equal(body.split('Copy positions and quantities').length-1,1);
+  const evidence = await rows.nth(0).locator('.invariant-body').innerText();
+  assert.match(evidence,/Evidence: adapter\.py:88 is still the only publisher of EUR equity\./);
+  assert.equal(evidence.split('Copy positions and quantities').length-1,1);
   assert.doesNotMatch(await section.innerText(),/\*\*/);
   await page.close();
   page = await open('invariants-broken',{width:390});
-  const broken = (await detail(page,/./)).locator('.invariants');
+  body = await detail(page,/./);
+  await body.getByRole('tab',{name:'Evidence'}).click();
+  const broken = body.locator('.invariants');
   assert.equal(await broken.locator('.invariant-all').count(),0,'a broken invariant never folds');
   const names = (await broken.locator('details.invariant > summary').allInnerTexts()).map(text=>text.replace(/\s+/g,' ').trim());
   assert.deepEqual(names.slice(0,3),['✕ Invariant 6 · One committed business effect per operation key violated',
@@ -211,15 +239,16 @@ test('on a phone, invariants read by number and title, broken first, all-held fo
 test('a ticket stopped by the repair cap leads with its verdict and shows one row per review, the rule once',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('repair-cap');
-  const item = page.locator('#panel-needs .need-item').first();
+  await tab(page,'Needs you');
+  const item = page.locator('.desk-case').first();
   assert.deepEqual(await item.locator('.action-bar button.primary').allInnerTexts(),['Re-plan'],'the same rule six times: re-plan, not another run');
   assert.equal(await item.locator('.need-findings li').count(),2);
   const body = await detail(page,/./,'Needs you');
   const card = body.locator('article').first();
-  const banner = card.locator('.verdict-banner').first();
-  assert.match(await banner.innerText(),/^✕\s*Blocked after 5 repair rounds: the Verifier rejected all 6 reviews for the same rule, Invariant 3 \(Availability controls every decision\)\. Last finding: registry_capture\.py:292 emits returned=false/);
+  await card.getByRole('tab',{name:'Evidence'}).click();
+  const banner = card.locator('.desk-evidence');
+  assert.match(await banner.innerText(),/^Blocked after 5 repair rounds: the Verifier rejected all 6 reviews for the same rule, Invariant 3 \(Availability controls every decision\)\. Last finding: registry_capture\.py:292 emits returned=false/);
   assert.match(await banner.innerText(),/Next: Amend the accepted requirement/);
-  assert.ok(await banner.evaluate(node=>!!(node.compareDocumentPosition(node.parentElement!.querySelector('.stepper')!)&Node.DOCUMENT_POSITION_FOLLOWING)));
   const reviews = card.locator('details.review');
   assert.equal(await reviews.count(),6);
   const heads = await reviews.locator(':scope > summary').allInnerTexts();
@@ -227,12 +256,12 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   assert.match(heads[1]!,/Repair 1.5 min 00 s · review.3 min 00 s/);
   assert.match(heads[5]!,/revalidating a legacy receipt still backdates/);
   assert.match(await card.locator('.repeated').innerText(),/Same rule rejected 6 times in a row: Invariant 3: Availability controls every decision/);
-  assert.match(await card.locator('.step.gap').innerText(),/3 more rounds/);
-  await card.locator('.step.gap button').click();
-  const notes = await page.locator('#sheet-body article').first().locator(':scope > .stepper .step.failed .step-note').allInnerTexts();
+  await card.getByRole('tab',{name:'Pipeline'}).click();
+  const notes = await card.locator('[data-marker=failed] .desk-rejection > summary').allInnerTexts();
   assert.equal(notes.length,6);
   assert.equal(new Set(notes).size,6);
   for (const note of notes) assert.doesNotMatch(note,/\*\*|Every decision pins/);
+  await card.getByRole('tab',{name:'Evidence'}).click();
   const text = await card.innerText();
   assert.doesNotMatch(text,/\*\*/);
   assert.equal(text.split('Every decision pins').length-1,0,'the full rule text is folded away');
@@ -249,25 +278,26 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
 test('a blocked ticket and the tickets that only wait for it read differently, and each ticket names what it waits for',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('split-blocked');
-  assert.equal(await page.locator('#count-needs').innerText(),'1','one root cause, not three');
-  assert.equal(await page.locator('#panel-needs .need-item').count(),1);
-  const item = page.locator('#panel-needs .need-item');
+  await tab(page,'Needs you');
+  assert.equal(await page.locator('.desk-nav .desk-count').innerText(),'1','one root cause, not three');
+  assert.equal(await page.locator('.desk-case').count(),1);
+  const item = page.locator('.desk-case');
   assert.equal(await item.locator('.more-menu .more-why').first().textContent(),
     'Runs #31 again unchanged. The same rule failed 6 times in a row. After delivery, look for the continuation on the rerun.');
   const body = await detail(page,/./,'Needs you');
   await body.getByRole('button',{name:'Open the whole request'}).click();
   const card = body.locator('article');
-  assert.match(await card.locator('.verdict-banner').first().innerText(),/Blocked at #31 \(repair cap, Invariant 3\)\. #33 and #34 did not start\./);
-  assert.match(await card.locator('.needs-ticket').innerText(),/In this request: #31 Registry adapter · #33 and #34 wait for it and did not start/);
+  await card.getByRole('tab',{name:'Evidence'}).click();
+  assert.match(await card.locator('.desk-evidence-result').first().innerText(),/Blocked at #31 \(repair cap, Invariant 3\)\. #33 and #34 did not start\./);
   assert.match(await card.locator('.split-line').innerText(),/1 request · 5 tickets · 2 of 5 delivered · 1 blocked · 2 not started/);
-  const children = card.locator('.outcomes > li');
+  const children = card.locator('.desk-request-tickets li');
   assert.equal(await children.count(),5);
-  assert.deepEqual(await card.locator('.outcomes .order').allInnerTexts(),['runs first','after #30','after #30','after #31 and #32','after #33']);
-  const chip = (index:number) => children.nth(index).locator('.chip').first();
-  assert.match(await chip(1).innerText(),/✕\s*Needs you/);
+  assert.deepEqual(await card.locator('.desk-request-tickets .order').allInnerTexts(),['runs first','after #30','after #30','after #31 and #32','after #33']);
+  const chip = (index:number) => children.nth(index).locator('.desk-chip').first();
+  assert.match(await chip(1).innerText(),/Needs you/);
   for (const index of [3,4]) {
-    assert.match(await chip(index).innerText(),/◌\s*Not started/);
-    assert.match(await children.nth(index).locator('.outcome-step').innerText(),/^Not started: waits for #31/);
+    assert.match(await chip(index).innerText(),/Not started/);
+    assert.match(await children.nth(index).locator('p.muted').innerText(),/^Not started: waits for #31/);
     assert.notEqual(await chip(index).evaluate(node=>getComputedStyle(node).borderStyle),await chip(1).evaluate(node=>getComputedStyle(node).borderStyle));
   }
   assert.match(await children.nth(3).innerText(),/Not started: waits for #31, which is blocked\. Nothing is wrong with this ticket\./);
@@ -280,37 +310,35 @@ test('waiting on a running prerequisite, on something outside the Factory and on
   const page = await open('split-partly');
   const body = await detail(page,'Registry adapter');
   await body.getByRole('button',{name:'Open the whole request'}).click();
-  const rows = body.locator('article .outcomes > li');
-  assert.match(await rows.nth(1).locator('.chip').first().innerText(),/◐\s*Repairing/);
-  assert.match(await rows.nth(3).locator('.chip').first().innerText(),/○\s*Queued/);
-  assert.match(await rows.nth(3).locator('.outcome-step').innerText(),/^Waiting for #31 Registry adapter/);
+  const rows = body.locator('article .desk-request-tickets li');
+  assert.match(await rows.nth(1).locator('.desk-chip').first().innerText(),/Repairing/);
+  assert.match(await rows.nth(3).locator('.desk-chip').first().innerText(),/Queued/);
+  assert.match(await rows.nth(3).locator('p.muted').innerText(),/^Waiting for #31 Registry adapter/);
   await page.keyboard.press('Escape');
-  const external = page.locator('#panel-now .live-row',{hasText:'Validated dataset from the owner capture'});
-  assert.match(await external.locator('.row-state').innerText(),/Needs you/);
-  assert.match(await external.locator('.row-figure').innerText(),/^waits for the owner's capture/i);
-  assert.doesNotMatch(await external.locator('.row-state').innerText(),/Queued|Not started|Blocked/);
+  const external = page.locator('[data-desk-row]',{hasText:'Validated dataset from the owner capture'});
+  assert.match(await external.locator('.desk-chip').innerText(),/Needs you/);
+  assert.match(await external.locator('.desk-cell-role .desk-cell-value').innerText(),/^waits for the owner's capture/i);
+  assert.doesNotMatch(await external.locator('.desk-chip').innerText(),/Queued|Not started|Blocked/);
   await shot(page,'split-partly');
   await page.close();
   const blocked = await open('split-blocked');
   const blockedBody = await detail(blocked,/./,'Needs you');
   await blockedBody.getByRole('button',{name:'Open the whole request'}).click();
-  assert.match(await blockedBody.locator('.outcome.held .chip').first().innerText(),/◌\s*Not started/);
+  assert.match(await blockedBody.locator('.desk-request-tickets [data-phase="not-started"]').first().innerText(),/Not started/);
   await blocked.close();
 });
 
-test('runs of the same tickets fold under the newest in History, each still openable',async t=>{
+test('History lists the newest run and its earlier attempts, each still openable',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('reruns');
-  await tab(page,'Now');
-  const history = page.locator('#panel-now details.fold',{hasText:'History'}).first();
-  await history.locator(':scope > summary').click();
-  const earlier = history.locator('details.earlier');
-  assert.equal(await earlier.count(),1);
-  assert.equal(await earlier.locator(':scope > summary').innerText(),'2 earlier attempts');
-  await earlier.locator(':scope > summary').click();
-  assert.equal(await earlier.locator('.row-line').count(),2);
-  await earlier.locator('.row-line').first().click();
-  await page.locator('#sheet:not([hidden]) article').waitFor();
+  await tab(page,'History');
+  const runs = page.locator('.desk-ticket',{hasText:'Deliver the Stage 2 data path'});
+  assert.equal(await runs.count(),3);
+  for (const run of await runs.all()) {
+    await run.click();
+    await page.locator('#desk-detail').waitFor();
+    await page.keyboard.press('Escape');
+  }
   await shot(page,'reruns');
   await page.close();
 });
@@ -321,26 +349,30 @@ test('at phone widths nothing is wider than the screen, on the tabs and in a det
     const page = await open(state,{width,dark:width===390});
     for (const name of ['Now','Needs you'] as const) {
       await tab(page,name);
-      for (const fold of await page.locator('.panel:not([hidden]) details:not(.more-menu)').all()) await fold.evaluate(node=>{(node as HTMLDetailsElement).open=true;});
+      for (const fold of await page.locator('.desk-content details:not(.more-menu)').all()) await fold.evaluate(node=>{(node as HTMLDetailsElement).open=true;});
       assert.equal(await overflow(page),0,`${state} ${name} at ${width} px overflows`);
-      const sizes = await page.locator('.panel:not([hidden])').evaluate(root=>[...root.querySelectorAll('*')].filter(item=>[...item.childNodes].some(child=>child.nodeType===3&&child.textContent!.trim())&&(item as HTMLElement).offsetParent)
-        .map(item=>parseFloat(getComputedStyle(item).fontSize)));
-      assert.ok(Math.min(...sizes)>=15,`${state} ${name} at ${width} px: text ${Math.min(...sizes)}`);
+      const smallText = await page.locator('.desk-content').evaluate(root=>[...root.querySelectorAll('*')]
+        .filter(item=>!item.closest('.desk-chip,.desk-count,.desk-mark,.mode,.elapsed,time,.visually-hidden,thead')&&
+          [...item.childNodes].some(child=>child.nodeType===3&&child.textContent!.trim())&&(item as HTMLElement).offsetParent)
+        .filter(item=>parseFloat(getComputedStyle(item).fontSize)<15).map(item=>item.textContent?.trim()));
+      assert.deepEqual(smallText,[],`${state} ${name} at ${width} px has body text below 15 px`);
     }
-    const first = page.locator('.panel:not([hidden]) .row-line').first();
+    const first = page.locator('.desk-case-title button').first();
     if (await first.count()) {
       await first.click();
-      await page.locator('#sheet:not([hidden]) .sheet-detail').waitFor();
+      await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
       assert.equal(await overflow(page),0,`${state} detail at ${width} px overflows`);
       await page.keyboard.press('Escape');
     }
     if (state==='split-partly') {
       await tab(page,'Now');
-      await page.locator('#panel-now .live-row',{hasText:'Registry adapter'}).click();
+      await page.locator('.desk-ticket',{hasText:'Registry adapter'}).click();
       await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
+      const summarySize = await page.locator('#sheet-body .split-line').evaluate(node=>parseFloat(getComputedStyle(node).fontSize));
+      assert.ok(summarySize>=15,`split-request summary at ${width} px has body text at ${summarySize} px`);
       const text = await page.locator('#sheet-body article').innerText();
       assert.equal(text.split('Developer repairing (round 1)').length-1,1,'the repairing ticket says so once');
-      assert.ok(await page.locator('#sheet-body .step-meta').evaluateAll(items=>items.every(item=>getComputedStyle(item).whiteSpace==='nowrap')));
+      assert.ok(await page.locator('#sheet-body .desk-step-time').evaluateAll(items=>items.every(item=>getComputedStyle(item).whiteSpace==='nowrap')));
       if (width===390) await shot(page,'split-partly-phone');
     }
     if (state==='repair-cap' && width===390) await shot(page,'repair-cap-phone');

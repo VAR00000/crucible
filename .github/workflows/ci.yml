@@ -188,6 +188,8 @@ jobs:
           node-version: '>=24.12.0 <25'
           cache: npm
       - name: Install, upgrade and return to stable
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           node test/fixtures/ci-release-upgrade.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-upgrade.log')
           exit $LASTEXITCODE
