@@ -1,4 +1,4 @@
-import {ago,clock,goalStatus,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,stepDuration,ticketLabel,ticketStatusItem,trackerLinks,working} from './view.js';
+import {activitySummary,ago,clock,goalStatus,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,stepDuration,ticketLabel,ticketStatusItem,trackerLinks,working} from './view.js';
 import {superagentDecisionLink} from './superagent-view.js';
 
 const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
@@ -24,7 +24,8 @@ function rowOf(goal, outcome, live) {
   const card = goal.draft ? undefined : outcome ? outcomeCase(goal,outcome) : primaryOwnerCase(ownerCases(goal));
   const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
   const ticket = live?.ticket ?? ticketLabel(outcome);
-  const activity = live?.tail?.text ?? item.tail?.text ?? chip.headlineText ?? goalStatus(goal).headlineText ?? chip.stepStatus;
+  const tail = live?.tail ?? item.tail;
+  const activity = tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? goalStatus(goal).headlineText ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,
     project:goal.project,projectName:goal.projectName,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
     role:live?.role??'',activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
@@ -263,7 +264,8 @@ export function desktopDashboard(root, ui) {
     const shown = hideDelivered ? tickets.filter(entry=>phaseOf(entry.outcome)!=='delivered') : tickets;
     const params = hashParams(), chosen = params.get('detail')+'~'+(params.get('ticket')??'');
     return [title('Projects','Explore the tickets and dependencies in each project.',start(block.id)),
-      h('section',{class:'desk-project-summary'},mark(block),h('div',null,h('h2',null,block.name),h('p',null,block.line)),
+      h('section',{class:'desk-project-summary'},mark(block),h('div',null,h('h2',null,block.name),h('p',null,block.line),
+        block.details?h('p',null,block.details):null),
         select('Project',blocks.map(item=>[item.id,item.name]),block.id,id=>navigate('projects',id)),
         projectMenu(block,()=>navigate('projects',block.id))),
       h('section',{class:'desk-graph-section','aria-label':'Project dependency graph'},

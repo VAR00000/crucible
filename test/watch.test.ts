@@ -13,7 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {processIdentity} from '../src/process-identity.ts';
 import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.ts';
-import {copyLegacyWatchQueue,WatchQueue} from '../src/watch-queue.ts';
+import {copyLegacyWatchQueue,selectWatchItem,WatchQueue} from '../src/watch-queue.ts';
 import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,prepareHookRegistration} from '../src/watch-security.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
@@ -291,7 +291,7 @@ test('shared watcher and queue permissions refuse hook registration and skip exi
   } finally {await delivery.stop();queue.close();}
 });
 
-test('wait commits its claim before output and retries a failed write with the same event id',async t=>{
+test('a failed hold write leaves the hold unread while a newer open hold takes priority',async t=>{
   const directory=state(t),queue=new WatchQueue(directory),producer=new WatchQueue(directory);
   try {
     queue.register({name:'reader'});
@@ -302,10 +302,230 @@ test('wait commits its claim before output and retries a failed write with the s
       producer.observe(snapshot([hold('H2')]));
       throw Error('output unavailable');
     }}),/output unavailable/);
-    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.id,id);
-    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'needs-owner');
+    const next=await queue.wait('reader',{timeoutMs:0});
+    assert.equal(next?.kind,'needs-owner');
+    assert.notEqual(next?.id,id);
+    const retry=await queue.wait('reader',{timeoutMs:0});
+    assert.equal(retry?.id,id);
+    assert.match(retry?.reason??'',/^Hold already resolved\./);
     assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
   } finally {queue.close();producer.close();}
+});
+
+test('wait delivers an open hold before a backlog, then one latest banner and the goal ending',async t=>{
+  const directory=state(t);
+  let queue=new WatchQueue(directory);
+  const wait=()=>queue.wait('reader',{timeoutMs:0});
+  try {
+    queue.register({name:'reader',events:[...watchKinds]});
+    const observation=snapshot([hold('H1'),goal('other','p')]);
+    queue.observe({...observation,candidates:[
+      ...Array.from({length:200},(_,i)=>({key:'warning-'+i,event:{
+        kind:'banner' as const,project:null,goal:null,ticket:null,reason:'The dashboard raised a warning.'
+      }})),
+      ...observation.candidates,
+      {key:'progress-one',event:{kind:'progress',project:'p',goal:'other',ticket:null,reason:'First progress.'}},
+      {key:'other-ended',event:{kind:'goal-ended',project:'p',goal:'other',ticket:null,reason:'Goal delivered.'}},
+      {key:'progress-two',event:{kind:'progress',project:'p',goal:'other',ticket:null,reason:'Second progress.'}},
+    ]});
+    const {events}=queue.wakeEventsAfter(0);
+    assert.equal(events.filter(event=>event.kind==='banner').length,200);
+    assert.equal((await wait())?.kind,'needs-owner');
+    queue.close();
+    queue=new WatchQueue(directory);
+    let failed:WatchEvent|undefined;
+    await assert.rejects(queue.wait('reader',{timeoutMs:0,write:event=>{
+      failed=event;
+      throw Error('output unavailable');
+    }}),/output unavailable/);
+    const banner=await wait();
+    assert.deepEqual(banner,failed);
+    assert.equal(banner?.id,events.filter(event=>event.kind==='banner').at(-1)?.id);
+    assert.equal(banner?.collapsed,200);
+    assert.equal((await wait())?.kind,'goal-ended');
+    assert.equal(await wait(),undefined);
+    const progress:string[]=[];
+    while(queue.progress('reader',event=>progress.push(event.reason))) {/* Drain progress independently. */}
+    assert.deepEqual(progress,['First progress.','Second progress.']);
+  } finally {queue.close();}
+});
+
+test('wait prioritizes escalations by the age of their open hold and honors per-watcher acknowledgement',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory);
+  try {
+    queue.register({name:'reader'});
+    queue.register({name:'acknowledged'});
+    queue.observe(snapshot([hold('H1')],{...up,temporal:'down'}));
+    const original=queue.wakeEventsAfter(0).events.find(event=>event.kind==='needs-owner')!;
+    const observation=snapshot([hold('H1'),{...hold('H2'),id:'second'}]);
+    queue.observe({...observation,candidates:[...observation.candidates,{key:'escalation',event:{
+      kind:'escalation',project:'p',goal:'g',ticket:null,relatedEvent:original.id,reason:'Owner attention needed.'
+    }}]});
+    assert.equal(queue.acknowledge('acknowledged',original.id),true);
+    const wait=(name:string)=>queue.wait(name,{timeoutMs:0});
+    assert.equal((await wait('reader'))?.id,original.id);
+    const escalation=await wait('reader');
+    assert.equal(escalation?.relatedEvent,original.id);
+    assert.equal(queue.superagents.snapshot().events.find(item=>item.event.id===escalation?.id)?.status,'pending');
+    assert.equal((await wait('reader'))?.goal,'second');
+    assert.equal((await wait('acknowledged'))?.goal,'second');
+    assert.equal((await wait('acknowledged'))?.kind,'banner');
+    assert.match((await wait('acknowledged'))?.reason??'',/already acknowledged/i);
+    assert.equal(queue.superagents.snapshot().events.find(item=>item.event.id===escalation?.id)?.status,'handled');
+    assert.equal((await wait('reader'))?.kind,'banner');
+    assert.equal(await wait('reader'),undefined);
+  } finally {queue.close();}
+});
+
+test('wait marks a resolved request and its escalation as already resolved for existing and late watchers',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory);
+  try {
+    queue.register({name:'reader'});
+    queue.observe(snapshot([hold('H1')]));
+    const original=queue.wakeEventsAfter(0).events[0]!;
+    queue.register({name:'late'});
+    const observation=snapshot([goal('g','p')]);
+    queue.observe({...observation,candidates:[{key:'escalation',event:{
+      kind:'escalation',project:'p',goal:'g',ticket:null,relatedEvent:original.id,reason:'Owner attention needed.'
+    }}]});
+    for(const name of ['reader','late']) {
+      const request=await queue.wait(name,{timeoutMs:0});
+      assert.equal(request?.id,original.id);
+      assert.match(request?.reason??'',/already resolved/i);
+      const escalation=await queue.wait(name,{timeoutMs:0});
+      assert.equal(escalation?.kind,'escalation');
+      assert.match(escalation?.reason??'',/already resolved/i);
+    }
+  } finally {queue.close();}
+});
+
+test('a reopened queue delivers a hold before a failed banner without losing the retry',async t=>{
+  const directory=state(t);
+  let queue=new WatchQueue(directory);
+  try {
+    queue.register({name:'reader'});
+    queue.observe(snapshot([goal('g','p')],{...up,temporal:'down'}));
+    let failed:WatchEvent|undefined;
+    await assert.rejects(queue.wait('reader',{timeoutMs:0,write:event=>{
+      failed=event;
+      throw Error('output unavailable');
+    }}),/output unavailable/);
+    assert.equal(failed?.kind,'banner');
+    queue.close();
+    const legacy=new DatabaseSync(database(directory));
+    try {legacy.exec('ALTER TABLE watch_reads DROP COLUMN priority; ALTER TABLE watch_reads DROP COLUMN collapsed');}
+    finally {legacy.close();}
+    queue=new WatchQueue(directory);
+    queue.observe(snapshot([hold('H1')]));
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'needs-owner');
+    assert.deepEqual(await queue.wait('reader',{timeoutMs:0}),failed);
+    assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
+  } finally {queue.close();}
+});
+
+test('retention keeps a resolved source for unread escalations and missing sources are resolved',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory),db=new DatabaseSync(database(directory));
+  try {
+    queue.register({name:'reader'});
+    queue.register({name:'late'});
+    const observation=snapshot([hold('H1')]);
+    queue.observe({...observation,time:'2000-01-01T00:00:00.000Z'});
+    const source=(await queue.wait('reader',{timeoutMs:0}))!;
+    assert.equal((await queue.wait('late',{timeoutMs:0}))?.id,source.id);
+    const resolved=snapshot([goal('g','p')]);
+    queue.observe({...resolved,candidates:[{key:'escalation',event:{
+      kind:'escalation',project:'p',goal:'g',ticket:null,relatedEvent:source.id,reason:'Owner attention needed.'
+    }}]});
+    assert.ok(db.prepare('SELECT 1 FROM watch_events WHERE id=?').get(source.id));
+    const escalation=await queue.wait('reader',{timeoutMs:0});
+    assert.match(escalation?.reason??'',/^Hold already resolved\./);
+    db.prepare('DELETE FROM watch_events WHERE id=?').run(source.id);
+    assert.deepEqual(await queue.wait('late',{timeoutMs:0}),escalation);
+  } finally {db.close();queue.close();}
+});
+
+test('a live output lease excludes a competing wait and an expired lease permits retry',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory),other=new WatchQueue(directory);
+  try {
+    let clock=Date.now();
+    t.mock.method(Date,'now',()=>clock);
+    queue.register({name:'reader'});
+    queue.observe(snapshot([hold('H1')]));
+    let competing:ReturnType<WatchQueue['wait']>|undefined,retry:ReturnType<WatchQueue['wait']>|undefined;
+    const first=queue.wait('reader',{timeoutMs:0,write:()=>{
+      competing=other.wait('reader',{timeoutMs:0});
+      clock+=30_001;
+      retry=other.wait('reader',{timeoutMs:0});
+    }});
+    const claimed=await first;
+    assert.equal(claimed?.kind,'needs-owner');
+    assert.ok(competing,'the second wait started while the first was writing');
+    assert.equal(await competing,undefined);
+    assert.deepEqual(await retry,claimed);
+    assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
+  } finally {other.close();queue.close();}
+});
+
+test('the SQL selector orders and classifies consumer feed items',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    db.exec(`CREATE TABLE fixture(seq INTEGER PRIMARY KEY,kind TEXT,reason TEXT,hold INTEGER,status TEXT);
+      INSERT INTO fixture VALUES
+        (1,'banner','Repeat',NULL,'delivered'),
+        (2,'banner','Repeat',NULL,'failed'),
+        (3,'banner','Repeat',NULL,'pending'),
+        (4,'escalation','Ordinary escalation',NULL,'pending'),
+        (5,'idle','Idle',NULL,'pending'),
+        (6,'needs-owner','Resolved',0,'pending'),
+        (7,'needs-owner','Newer open hold',7,'pending'),
+        (8,'escalation','Older open hold',6,'pending')`);
+    const feed=`SELECT *,reason AS body,0 AS acknowledged,1 AS weight FROM fixture
+      WHERE seq>$after AND status!='delivered'`;
+    const open="SELECT seq FROM fixture WHERE hold>0";
+    for(const [after,type,first,seq,count] of [
+      [0,'open-hold',8,8,1],
+      [0,'open-hold',7,7,1],
+      [0,'collapsed-run',2,3,2],
+      [3,'ordinary-event',4,4,1],
+      [4,'ordinary-event',5,5,1],
+      [5,'resolved-hold',6,6,1],
+    ] as const){
+      const selected=selectWatchItem(db,{feed,open,bindings:{$after:after}});
+      assert.deepEqual([selected?.type,selected?.first,selected?.seq,selected?.count],[type,first,seq,count]);
+      db.prepare("UPDATE fixture SET status='delivered' WHERE seq BETWEEN ? AND ?").run(first,seq);
+    }
+  }finally{db.close();}
+});
+
+test('an escalation whose source is a banner is ordinary in watcher feed order',async t=>{
+  const queue=new WatchQueue(state(t));
+  try{
+    queue.register({name:'reader'});
+    const observation=snapshot([]);
+    queue.observe({...observation,candidates:[{key:'banner',event:{
+      kind:'banner',project:null,goal:null,ticket:null,reason:'Warning',
+    }}]});
+    const source=queue.wakeEventsAfter(0).events[0]!;
+    queue.observe({...observation,candidates:[{key:'escalation',event:{
+      kind:'escalation',project:null,goal:null,ticket:null,reason:'Escalated warning',relatedEvent:source.id,
+    }}]});
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.id,source.id);
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.reason,'Escalated warning');
+  }finally{queue.close();}
+});
+
+test('wait collapses consecutive idle events and preserves intervening goal endings',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory);
+  try {
+    queue.register({name:'reader'});
+    const observation=snapshot([]);
+    queue.observe({...observation,candidates:['idle','idle','goal-ended','idle','idle'].map((kind,i)=>({
+      key:String(i),event:{kind:kind as 'idle'|'goal-ended',project:null,goal:null,ticket:null,reason:kind}
+    }))});
+    const events=[];
+    for(let event;event=await queue.wait('reader',{timeoutMs:0});)events.push([event.kind,event.collapsed]);
+    assert.deepEqual(events,[['idle',2],['goal-ended',undefined],['idle',2]]);
+  } finally {queue.close();}
 });
 
 test('a busy watcher database fails immediately so the detector can keep polling and retry the observation',t=>{
@@ -465,6 +685,7 @@ test('a durable observation produces each kind once and scopes events to matchin
     const first=await read('one'),second=await read('two');
     assert.deepEqual(first.map(event=>event.kind),['banner','needs-owner','goal-ended','goal-ended','idle']);
     assert.deepEqual(first,second);
+    assert.match(first[1]!.reason,/already resolved/i);
     for(const name of ['one','two']) {
       const progress:WatchEvent[]=[];
       assert.equal(queue.progress(name,event=>progress.push(event)),true);
@@ -500,12 +721,16 @@ test('wait blocks on an empty queue, consumes each event once, and ack only supp
     producer.observe(snapshot([hold('H2')]));
     assert.equal(queue.acknowledge('implicit','H2'),true);
     assert.equal(await queue.wait('implicit',{timeoutMs:0}),undefined);
-    assert.equal((await queue.wait('other',{timeoutMs:0}))?.kind,'banner');
     assert.equal((await queue.wait('other',{timeoutMs:0}))?.kind,'needs-owner');
+    assert.equal((await queue.wait('other',{timeoutMs:0}))?.kind,'banner');
     producer.observe(snapshot([hold('H3')]));
-    await assert.rejects(queue.wait('implicit',{timeoutMs:0,write:()=>{throw Error('output unavailable');}}),/output unavailable/);
+    let failed:WatchEvent|undefined;
+    await assert.rejects(queue.wait('implicit',{timeoutMs:0,write:event=>{
+      failed=event;
+      throw Error('output unavailable');
+    }}),/output unavailable/);
     const competing=await Promise.all([queue.wait('implicit',{timeoutMs:0}),producer.wait('implicit',{timeoutMs:0})]);
-    assert.equal(competing.filter(Boolean).length,1);
+    assert.deepEqual(competing,[failed,undefined]);
     const obsolete=queue.wait('implicit',{timeoutMs:1000,pollMs:5});
     producer.unregister('implicit');
     producer.register({name:'implicit'});

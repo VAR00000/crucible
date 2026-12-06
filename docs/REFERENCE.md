@@ -110,7 +110,7 @@ To try experimental enforcement, set `$env:CRUCIBLE_READ_GUARD = 'enforce'` in t
 | Ticket owner's invocation directory | Triage and ruling review can inspect the retained evidence for that ticket. |
 | Assigned retained evidence | Developers and Verifiers can retrieve it through the bounded evidence reader. |
 
-The provider opens the path after the hook checks it. Project checks execute code that can read anything the worker's Windows identity can read. The separate restricted Windows worker identity ticket tracks OS-level isolation. [Security notes](SECURITY.md#worker-read-guard)
+The provider opens the path after the hook checks it. Project checks execute code that can read anything the worker's Windows identity can read. The Developer write-scope guard protects against accidental out-of-worktree writes in shell commands, and admitted project tests run with the worker's host permissions. The separate restricted Windows worker identity ticket tracks OS-level isolation. [Security notes](SECURITY.md#worker-read-guard)
 
 `git add -A` stages worktree changes, including hard-linked files. `git stash list` and `git branch -vv` can show names from sibling worktrees of the same repository.
 

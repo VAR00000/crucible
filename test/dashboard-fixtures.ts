@@ -400,7 +400,21 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     tickets:reviewTickets,aggregatePassed:false,outcomes:reviewTickets.map((item,index)=>outcome({
       key:String(index+1),title:item.title,ticket:item,receipt:{status:'Delivered'},events:[event('Delivered',2)],
       ...(index===4?{finalReview:{at:at(2),end:at(1),verdict:rejected('The reports use different totals.')}}:{})}))});
+  const phoneTickets = ['Schedule the hourly report','Build the report pages','Connect the report data','Add the export action','Document the report']
+    .map((title,index)=>ticket(String(101+index),title));
+  const phoneRun = goal({id:'phone-run',title:'Prepare the reporting repository',startedAt:at(8),tickets:phoneTickets,
+    outcomes:phoneTickets.map((item,index)=>outcome({key:item.label,title:item.title,ticket:item,
+      dependencies:index>=2?phoneTickets.slice(0,2).map(item=>item.label):[],
+      events:index===0?[event('Working',7),event('Checking',1,'w/check',{check:{name:'fast check',tier:'fast',checkWorkspace:'clean',
+        phase:'candidate',position:1,total:1,startedAt:at(1)}})]
+        :index===1?[event('Working',6),event('Submitted',0.2),event('Verifying',0.1,'w/verifier')]:[],
+      tail:index===0?{role:'Verifier',text:"Running Get-ChildItem -LiteralPath 'C:\\fixture\\native\\work'",at:at(0.2)}
+        :index===1?{role:'Developer',text:'Said: Submitted candidate d26c6c4',at:at(0.15)}:undefined}))});
   return {
+    'phone-run':dashboardView(views([phoneRun,...Array.from({length:11},(_,index)=>
+      delivered('phone-earlier-'+index,String(201+index),'Earlier report change '+(index+1),90+index,6))]),
+      context([{id:'fixture-toolkit',name:'fixture-toolkit',canStart:true,
+        parallelism:'Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)'}])),
     'phone-hold':dashboardView(views([phoneHold]),context()),
     'phone-hold-after-replan':dashboardView(views([{...phoneHold,outcomes:phoneHold.outcomes.slice(0,1)}]),context()),
     'two-holds':dashboardView(views([twoHolds]),context()),

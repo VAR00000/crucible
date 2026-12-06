@@ -51,11 +51,12 @@ export function backendAgentCommand(configuration:BackendConfiguration|undefined
   const backend=configuration.roles[role],command=commands[backend.cli];
   if(!command?.executable)throw Error(`No qualified ${backend.cli} executable is available`);
   const supplied=copilotCommand(role,job,project,related);
+  const readScope=supplied.mvpReadSources?{mvpReadSources:supplied.mvpReadSources}:{};
   if(backend.cli==='claude')return {...launch,executable:command.executable,args:claudeRoleArgs(command,backend,supplied.args),stdin:supplied.stdin,backend,
-   backendCommand:command,instructions:job.instructions,mvpEvidenceReader:supplied.mvpEvidenceReader};
+   backendCommand:command,instructions:job.instructions,mvpEvidenceReader:supplied.mvpEvidenceReader,...readScope};
   return backend.cli==='copilot'?{...supplied,...launch,backend,backendCommand:command,executable:command.executable,
    args:[...command.args,...nativeModelArgs(supplied.args,{modelId:backend.model,reasoningEffort:backend.reasoning})]}
-   :{...launch,executable:command.executable,args:[...command.args],stdin:supplied.stdin,backend,backendCommand:command,instructions:job.instructions,mvpEvidenceReader:supplied.mvpEvidenceReader};
+   :{...launch,executable:command.executable,args:[...command.args],stdin:supplied.stdin,backend,backendCommand:command,instructions:job.instructions,mvpEvidenceReader:supplied.mvpEvidenceReader,...readScope};
  };
 }
 

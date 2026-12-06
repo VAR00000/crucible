@@ -7,7 +7,7 @@ export const watchKinds=[...wakeKinds,'progress','scheduled'] as const;
 export type WatchKind=typeof watchKinds[number];
 type EventDetails={kind:WatchKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
   schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string};
-export type WatchEvent={id:string;time:string}&EventDetails;
+export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
 export interface WatchCandidate {
   key:string;

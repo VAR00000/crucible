@@ -19,7 +19,7 @@ type Registration={name:string;project?:string;goal?:string;events:WatchKind[];w
 type RegistrationRow={token:string;document:string;cursor:number;progress_cursor:number;head:number;attempts:number;retry_at:number;lease:string|null;lease_until:number};
 type ObservationState={baseline:string;sampled:boolean;active:string[];details?:WatchObservation['goals'];edges:[string,string|null][]};
 type QueuedEvent={seq:number;body:string};
-type ReadClaim={name:string;progress:boolean;seq:number;lease:string;event:WatchEvent;run?:string};
+type ReadClaim={name:string;progress:boolean;first:number;seq:number;lease:string;event:WatchEvent;run?:string;priority:boolean};
 type Writer=(event:WatchEvent)=>void;
 export type WatchClaim={name:string;seq:number;event:WatchEvent;lease:string;wake:Hook;attempt:number};
 export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|null;stdoutBytes?:number;stderrBytes?:number;stdout?:string;stderr?:string};
@@ -92,6 +92,53 @@ function logLine(body:string,output:ReturnType<typeof reportOutput>) {
 
 const watchName=superagentName;
 const withEscalations=(events:WatchKind[])=>events.includes('needs-owner')&&!events.includes('escalation')?[...events,'escalation' as const]:events;
+const watchScope=`(e.recipient=$name OR e.recipient IS NULL AND e.kind IN (SELECT value FROM json_each($events))
+  AND ($project IS NULL OR e.project=$project) AND ($goal IS NULL OR e.goal=$goal))`;
+const unreadEvent=`e.seq>$cursor AND e.replay_only=0 AND ${watchScope}
+  AND NOT EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=$name AND seq=e.seq)
+  AND NOT EXISTS (SELECT 1 FROM watch_priority_reads WHERE name=$name AND seq=e.seq)`;
+const watchScopeBindings=(item:Registration,cursor:number)=>({
+  $name:item.name,$cursor:cursor,$events:JSON.stringify(item.events),$project:item.project??null,$goal:item.goal??null
+});
+
+// NULL is an ordinary event, zero is a resolved hold, and a positive value is its open source sequence.
+const eventSource=`LEFT JOIN watch_events source ON e.kind='escalation' AND source.id=json_extract(e.body,'$.relatedEvent')
+  LEFT JOIN watch_open_holds h ON h.seq=CASE WHEN e.kind='needs-owner' THEN e.seq ELSE source.seq END`;
+const eventHold=`CASE WHEN e.kind='needs-owner' OR e.kind='escalation' AND
+  (source.kind='needs-owner' OR source.seq IS NULL AND json_extract(e.body,'$.relatedEvent') IS NOT NULL)
+  THEN coalesce(h.seq,0) END`;
+const openEvents=`SELECT h.seq FROM watch_open_holds h
+  UNION ALL
+  SELECT e.seq FROM watch_open_holds h JOIN watch_events source ON source.seq=h.seq
+  JOIN watch_events e ON e.kind='escalation' AND json_extract(e.body,'$.relatedEvent')=source.id`;
+
+type FeedRow=QueuedEvent&{kind:WatchKind;reason:string|null;hold:number|null;acknowledged:number;weight:number};
+type SelectedItem=FeedRow&{first:number;count:number;type:'open-hold'|'resolved-hold'|'collapsed-run'|'ordinary-event'};
+type FeedSelection={feed:string;bindings:Record<string,string|number|null>;open?:string;collapse?:boolean};
+
+/** Select from an indexed consumer feed. Only the head and the last row of its run cross into JavaScript. */
+export function selectWatchItem(db:DatabaseSync,{feed,bindings,open,collapse=true}:FeedSelection):SelectedItem|undefined {
+  const withFeed=`WITH feed AS NOT MATERIALIZED (${feed})`;
+  const urgent=open?db.prepare(`${withFeed} SELECT * FROM feed WHERE seq IN (${open})
+    AND hold>0 AND acknowledged=0 ORDER BY hold,seq LIMIT 1`).get(bindings) as FeedRow|undefined:undefined;
+  const head=urgent??db.prepare(`${withFeed} SELECT * FROM feed ORDER BY seq LIMIT 1`).get(bindings) as FeedRow|undefined;
+  if(!head)return;
+  const first=head.seq;
+  if(head.hold!==null)return {...head,first,count:1,type:head.hold>0?'open-hold':'resolved-hold'};
+  if(collapse&&(head.kind==='banner'||head.kind==='idle')&&head.reason!==null) {
+    const run=db.prepare(`${withFeed}
+      SELECT max(seq) AS last,sum(weight) AS count FROM feed WHERE seq>=$first AND seq<coalesce((
+        SELECT seq FROM feed WHERE seq>$first AND (kind!=$runKind OR reason IS NOT $runReason) ORDER BY seq LIMIT 1
+      ),9223372036854775807)`).get({...bindings,$first:first,$runKind:head.kind,$runReason:head.reason})!;
+    const count=Number(run.count);
+    if(count>1) {
+      const last=run.last===first?head:db.prepare(`${withFeed} SELECT * FROM feed WHERE seq=$last`)
+        .get({...bindings,$last:run.last as number}) as FeedRow;
+      return {...last,first,count,type:'collapsed-run'};
+    }
+  }
+  return {...head,first,count:head.weight,type:head.weight>1?'collapsed-run':'ordinary-event'};
+}
 
 function registration(input:WatchRegistration):Registration {
   if(!watchName.test(input.name))throw Error('Watcher names must be 1–80 letters, digits, dots, underscores or hyphens and start with a letter or digit.');
@@ -190,7 +237,8 @@ function importLegacyWatchRows(legacy:DatabaseSync,db:DatabaseSync) {
       !legacyTime(event.time)||!legacyNullableText(event.ticket)||!legacyText(event.reason)) {skipped++;continue;}
     const {time,ticket,reason,state}=event;
     if(state!==undefined&&(typeof state!=='string'||!legacyEventStates.has(state))) {skipped++;continue;}
-    const safe=reportOutput().json({id,time,kind,project,goal,ticket,reason,state});
+    const relatedEvent=kind==='escalation'&&legacyText(event.relatedEvent)?event.relatedEvent:undefined;
+    const safe=reportOutput().json({id,time,kind,project,goal,ticket,reason,state,relatedEvent});
     if(!keepEvent.run(seq,id,kind,project,goal,hold,safe,replay_only).changes)skipped++;
   }
 
@@ -210,11 +258,12 @@ function importLegacyWatchRows(legacy:DatabaseSync,db:DatabaseSync) {
   for(const {key,seq} of rows('watch_open_holds','key seq')) {
     if(!legacyText(key)||!legacySequence(seq,1n)||!holdExists.get(seq)||!keepHold.run(key,seq).changes)skipped++;
   }
-  for(const name of ['watch_pending_holds','watch_acknowledged']) {
+  for(const name of ['watch_pending_holds','watch_acknowledged','watch_priority_reads']) {
     const keep=db.prepare(`INSERT OR IGNORE INTO ${name} VALUES (?,?)`);
+    const exists=name==='watch_priority_reads'?eventExists:holdExists;
     for(const row of rows(name,'name seq')) {
       if(!legacyName(row.name)||!legacySequence(row.seq,1n)||!registrationExists.get(row.name)||
-        !holdExists.get(row.seq)||!keep.run(row.name,row.seq).changes)skipped++;
+        !exists.get(row.seq)||!keep.run(row.name,row.seq).changes)skipped++;
     }
   }
   let tail=0n;
@@ -577,32 +626,46 @@ export class WatchQueue {
 
   private tail() {return Number(this.meta('tail'));}
 
-  /** Read live wakes for phone delivery without exposing the watcher's ticket data or changing registrations. */
-  wakeEventsAfter(cursor:number){
-    const tail=this.tail(),limit=256;
-    const events=this.db.prepare(`SELECT seq,id,kind,json_extract(body,'$.time') AS time FROM watch_events
-      WHERE seq>? AND seq<=? AND replay_only=0 AND kind IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?`)
-      .all(cursor>tail?0:cursor,tail,JSON.stringify(wakeKinds),limit) as {seq:number;id:string;kind:WakeKind;time:string}[];
-    return {cursor:events.length===limit?events.at(-1)!.seq:tail,events};
+  /** Read the phone feed and the current status of hold-related wakes, including queued ones. */
+  wakeEventsAfter(cursor:number,queuedHolds?:number[]){
+    const tail=this.tail(),after=cursor>tail?0:cursor;
+    const rows=this.db.prepare(`SELECT e.seq,e.id,e.kind,json_extract(e.body,'$.time') AS time,
+        json_extract(e.body,'$.reason') AS reason,${eventHold} AS hold,
+        e.kind='escalation' AND json_extract(e.body,'$.relatedEvent') IS NULL AS standalone
+      FROM watch_events e ${eventSource}
+      WHERE e.seq<=$tail AND e.replay_only=0 AND e.kind IN (SELECT value FROM json_each($kinds))
+        AND ${queuedHolds?'e.seq>$after':"(e.seq>$after OR e.kind IN ('needs-owner','escalation'))"}
+      ORDER BY e.seq`).all({$after:after,$tail:tail,$kinds:JSON.stringify(wakeKinds)}) as
+        {seq:number;id:string;kind:WakeKind;time:string;reason:string;hold:number|null;standalone:number}[];
+    const live=queuedHolds?this.db.prepare(`SELECT DISTINCT seq FROM watch_open_holds
+      WHERE seq IN (SELECT value FROM json_each(?))`).all(JSON.stringify(queuedHolds)).map(row=>Number(row.seq)):[];
+    return {cursor:tail,events:rows.filter(event=>event.seq>after),holds:rows.filter(event=>event.hold!==null),live};
   }
 
   private prune(cutoff:string) {
+    const retained=(row:string)=>`
+        EXISTS (SELECT 1 FROM watch_pending_holds WHERE seq=${row}.seq)
+        OR EXISTS (SELECT 1 FROM watch_reads WHERE seq=${row}.seq)
+        OR EXISTS (SELECT 1 FROM watch_superagent_runs WHERE event=${row}.id AND finished IS NULL)
+        OR EXISTS (SELECT 1 FROM watch_superagent_work w JOIN watch_superagent_deliveries d USING(seq)
+          WHERE w.seq=${row}.seq AND w.handled IS NULL)
+        OR EXISTS (
+          SELECT 1 FROM watch_registrations r
+          WHERE ${row}.replay_only=0 AND ${row}.seq>CASE WHEN ${row}.kind='progress' THEN r.progress_cursor ELSE r.cursor END
+            AND (${row}.recipient=r.name OR ${row}.recipient IS NULL AND ${row}.kind IN (SELECT value FROM json_each(r.document,'$.events'))
+            AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=${row}.project)
+            AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=${row}.goal))
+            AND NOT EXISTS (SELECT 1 FROM watch_acknowledged a WHERE a.name=r.name AND a.seq=${row}.seq)
+            AND NOT EXISTS (SELECT 1 FROM watch_priority_reads p WHERE p.name=r.name AND p.seq=${row}.seq)
+        )`;
     const consumed=this.db.prepare(`
       SELECT e.seq FROM watch_events e
       WHERE (e.seq<=? OR json_extract(e.body,'$.time')<?)
         AND NOT EXISTS (SELECT 1 FROM watch_open_holds WHERE seq=e.seq)
-        AND NOT EXISTS (SELECT 1 FROM watch_pending_holds WHERE seq=e.seq)
-        AND NOT EXISTS (SELECT 1 FROM watch_reads WHERE seq=e.seq)
-        AND NOT EXISTS (SELECT 1 FROM watch_superagent_runs WHERE event=e.id AND finished IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM watch_superagent_work w JOIN watch_superagent_deliveries d USING(seq)
-          WHERE w.seq=e.seq AND w.handled IS NULL)
+        AND NOT (${retained('e')})
         AND NOT EXISTS (
-          SELECT 1 FROM watch_registrations r
-          WHERE e.replay_only=0 AND e.seq>CASE WHEN e.kind='progress' THEN r.progress_cursor ELSE r.cursor END
-            AND (e.recipient=r.name OR e.recipient IS NULL AND e.kind IN (SELECT value FROM json_each(r.document,'$.events'))
-            AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
-            AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal))
-            AND NOT EXISTS (SELECT 1 FROM watch_acknowledged a WHERE a.name=r.name AND a.seq=e.seq)
+          SELECT 1 FROM watch_events escalation WHERE escalation.kind='escalation'
+            AND json_extract(escalation.body,'$.relatedEvent')=e.id AND escalation.seq>e.seq
         )
       ORDER BY e.seq LIMIT 128`).all(this.tail()-retentionCount,cutoff);
     if(!consumed.length)return;
@@ -630,19 +693,42 @@ export class WatchQueue {
     const cursor=progress?row.progress_cursor:row.cursor;
     const tail=this.tail();
     if(cursor===tail)return priority;
-    const sql=`SELECT seq,body FROM watch_events WHERE seq>? AND replay_only=0 AND (kind='progress')=?
-      AND (recipient=? OR recipient IS NULL AND kind IN (SELECT value FROM json_each(?)) AND (? IS NULL OR project=?) AND (? IS NULL OR goal=?))
-      AND NOT EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=? AND watch_acknowledged.seq=watch_events.seq)
-      ORDER BY seq LIMIT 1`;
-    const event=this.db.prepare(sql).get(cursor,Number(progress),item.name,JSON.stringify(item.events),item.project??null,item.project??null,
-      item.goal??null,item.goal??null,item.name) as QueuedEvent|undefined;
+    const event=this.db.prepare(`SELECT e.seq,e.body FROM watch_events e WHERE ${unreadEvent}
+      AND (e.kind='progress')=$progress ORDER BY e.seq LIMIT 1`)
+      .get({...watchScopeBindings(item,cursor),$progress:Number(progress)}) as QueuedEvent|undefined;
     if(priority&&(!event||priority.seq<=event.seq))return priority;
-    if(!event&&advance)this.db.prepare(`UPDATE watch_registrations SET ${progress?'progress_cursor':'cursor'}=? WHERE name=?`).run(tail,item.name);
+    if(!event&&advance)this.advanceCursor(item.name,tail,progress);
     return event;
   }
 
+  private selectRead(row:RegistrationRow,item:Registration,progress:boolean) {
+    const cursor=progress?row.progress_cursor:row.cursor;
+    const pending="SELECT seq FROM watch_pending_holds WHERE name=$name";
+    const replay=`SELECT d.seq FROM watch_superagent_deliveries d JOIN watch_superagent_work w USING(seq)
+      WHERE d.name=$name AND d.replay=1 AND w.handled IS NULL AND w.claim_name IS NULL
+      AND NOT EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=$name AND seq=d.seq)`;
+    const feed=`SELECT e.seq,e.body,e.kind,json_extract(e.body,'$.reason') AS reason,
+        ${eventHold} AS hold,1 AS weight,
+        EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=$name
+          AND seq=CASE WHEN e.kind='needs-owner' THEN e.seq ELSE source.seq END) AS acknowledged
+      FROM watch_events e ${eventSource}
+      WHERE (e.kind='progress')=$progress AND ${progress?'e.seq>$cursor':`
+        e.seq>=min($cursor+1,coalesce((SELECT min(seq) FROM (${pending} UNION ALL ${replay})), $cursor+1))`}
+      AND ((${unreadEvent}) ${progress?'':`OR e.seq IN (${pending} UNION ALL ${replay})`})`;
+    return selectWatchItem(this.db,{feed,bindings:{...watchScopeBindings(item,cursor),$progress:Number(progress)},
+      open:progress?undefined:openEvents,collapse:!progress});
+  }
+
+  private markInactiveHold(name:string,event:WatchEvent) {
+    const status=this.db.prepare(`SELECT ${eventHold} AS hold,
+      EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=? AND seq=source.seq) AS acknowledged
+      FROM watch_events e ${eventSource} WHERE e.id=?`).get(name,event.id);
+    if(status?.hold===0)event.reason='Hold already resolved. '+event.reason;
+    else if(status?.acknowledged)event.reason='Hold already acknowledged. '+event.reason;
+  }
+
   private claimRead(name:string,progress:boolean,token?:string,run?:string):ReadClaim|'leased'|undefined {
-    return this.transaction(()=>{
+    return this.change(()=>{
       const row=this.row(name);
       if(!row)throw Error('No watcher is registered as '+name+'.');
       if(token&&row.token!==token)throw Error('The watcher registration changed while waiting.');
@@ -652,19 +738,26 @@ export class WatchQueue {
       const now=Date.now();
       const reading=this.db.prepare('SELECT lease_until FROM watch_reads WHERE name=? AND progress=?').get(name,Number(progress));
       if(Number(reading?.lease_until??0)>now)return 'leased';
-      const next=this.next(row,item,progress);
+      const next=this.selectRead(row,item,progress);
       if(!next) {
         if(reading)this.db.prepare('DELETE FROM watch_reads WHERE name=? AND progress=?').run(name,Number(progress));
+        const tail=this.tail();
+        if((progress?row.progress_cursor:row.cursor)<tail)this.advanceCursor(name,tail,progress);
         return;
       }
+      const event=JSON.parse(this.output.text(next.body)) as WatchEvent;
+      if(next.type==='resolved-hold')event.reason='Hold already resolved. '+event.reason;
+      else if(next.acknowledged)event.reason='Hold already acknowledged. '+event.reason;
+      if(next.type==='collapsed-run')event.collapsed=next.count;
       const lease=randomUUID();
-      this.db.prepare('INSERT OR REPLACE INTO watch_reads VALUES (?,?,?,?,?)').run(name,Number(progress),next.seq,lease,now+readLeaseMs);
-      return {name,progress,seq:next.seq,lease,event:JSON.parse(this.output.text(next.body)) as WatchEvent,run};
+      this.db.prepare(`INSERT OR REPLACE INTO watch_reads(name,progress,seq,lease,lease_until) VALUES (?,?,?,?,?)`)
+        .run(name,Number(progress),next.seq,lease,now+readLeaseMs);
+      return {name,progress,first:next.first,seq:next.seq,lease,event,run,priority:next.type==='open-hold'&&!next.acknowledged};
     });
   }
 
   private consume(claim:ReadClaim,write?:Writer) {
-    const {name,progress,seq,lease,event}=claim;
+    const {name,progress,lease,event}=claim;
     try {write?.(event);}
     catch(error) {
       try {this.db.prepare('UPDATE watch_reads SET lease_until=0 WHERE name=? AND progress=? AND lease=?')
@@ -673,20 +766,38 @@ export class WatchQueue {
     }
     this.change(()=>{
       if(!this.db.prepare('DELETE FROM watch_reads WHERE name=? AND progress=? AND lease=?').run(name,Number(progress),lease).changes)return;
-      this.advance(name,seq,progress);
-      if(!progress&&!this.superagents.offered(name,seq,claim.run))this.superagents.wake(name,event.id,Date.now(),'delivered');
-      this.audit('delivered',{name,id:event.id,method:progress?'progress':'wait'});
+      this.recordRead(claim);
     });
     return event;
   }
 
-  private advance(name:string,seq:number,progress=false) {
-    const cursor=progress?'progress_cursor':'cursor';
-    this.db.prepare(`UPDATE watch_registrations SET ${cursor}=max(${cursor},?) WHERE name=?`).run(seq,name);
+  private recordRead({name,first,seq,progress,priority,run,event}:ReadClaim) {
+    this.advance(name,seq,progress,priority);
+    if(first<seq)this.db.prepare(`UPDATE watch_superagent_deliveries SET replay=0 WHERE name=? AND replay=1 AND seq IN (
+      SELECT e.seq FROM watch_events e JOIN watch_superagent_work w USING(seq)
+      WHERE e.seq>=? AND e.seq<? AND e.kind=? AND json_extract(e.body,'$.reason')=?
+        AND w.handled IS NULL AND w.claim_name IS NULL
+    )`).run(name,first,seq,event.kind,event.reason);
+    if(!progress&&!this.superagents.offered(name,seq,run))this.superagents.wake(name,event.id,Date.now(),'delivered');
+    this.audit('delivered',{name,id:event.id,method:progress?'progress':'wait'});
+  }
+
+  private advance(name:string,seq:number,progress=false,priority=false) {
+    if(priority){
+      // Keep the FIFO cursor behind unread events when a hold passes them.
+      this.db.prepare(`INSERT OR IGNORE INTO watch_priority_reads SELECT name,? FROM watch_registrations
+        WHERE name=? AND cursor<?`).run(seq,name,seq);
+    }else this.advanceCursor(name,seq,progress);
     if(!progress){
       this.db.prepare('DELETE FROM watch_pending_holds WHERE name=? AND seq=?').run(name,seq);
       this.db.prepare('UPDATE watch_superagent_deliveries SET replay=0 WHERE name=? AND seq=?').run(name,seq);
     }
+  }
+
+  private advanceCursor(name:string,seq:number,progress:boolean) {
+    const cursor=progress?'progress_cursor':'cursor';
+    this.db.prepare(`UPDATE watch_registrations SET ${cursor}=max(${cursor},?) WHERE name=?`).run(seq,name);
+    if(!progress)this.db.prepare('DELETE FROM watch_priority_reads WHERE name=? AND seq<=?').run(name,seq);
   }
 
   async wait(name:string,{timeoutMs=Infinity,pollMs=250,write,detectorCheck=false,actor}:
@@ -759,6 +870,7 @@ export class WatchQueue {
       if(!next||(row.head===next.seq&&row.retry_at>now))return;
       const attempt=row.head===next.seq?row.attempts+1:1,lease=randomUUID();
       const event=JSON.parse(this.output.text(next.body)) as WatchEvent;
+      if(event.kind==='escalation')this.markInactiveHold(name,event);
       if(attempt>maxHookAttempts) {
         this.finishHook(name,next.seq);
         this.superagents.wake(name,event.id,now,'failed');

@@ -201,8 +201,8 @@ test('between checks and merge a ticket says what happens: the final review of t
     await tab(page,'Now');
     const row = page.locator('#panel-now .live-row',{hasText:'#16'});
     assert.match(await row.locator('.row-figure').innerText(),/^Verifier · final review of the whole goal · \d+ min \d\d s$/);
-    assert.equal(await row.locator('.tail-label').innerText(),'Verifier reading');
-    assert.equal(await row.locator('.tail-what').innerText(),'src/report/activities.py');
+    assert.equal(await row.locator('.tail-label').innerText(),'Verifier reviewing');
+    assert.doesNotMatch(await row.innerText(),/src\/report\/activities\.py/);
     await row.click();
     const card = page.locator('#sheet-body .ticket-detail');
     await card.waitFor();
@@ -224,7 +224,7 @@ test('on the Now tab a split request has its own line with its phase, above its 
   try {
     await tab(page,'Now');
     const request = page.locator('#panel-now .request-row',{hasText:'Budgets and activities'});
-    assert.match(await request.locator('.row-figure').innerText(),/^2 of 2 checked · final review running$/);
+    assert.equal(await request.locator('.row-figure').innerText(),'1 of 2 delivered · 2 of 2 checked · final review running');
     await request.click();
     await page.locator('#sheet-body article',{hasText:'Budgets and activities'}).waitFor();
     await page.keyboard.press('Escape');
@@ -232,11 +232,11 @@ test('on the Now tab a split request has its own line with its phase, above its 
   const multi = await open('multi',{width:390,height:844});
   try {
     await tab(multi,'Now');
-    assert.match(await multi.locator('#panel-now .request-row .row-figure').first().innerText(),/^1 of 3 delivered · 1 waiting for #21$/);
+    assert.equal(await multi.locator('#panel-now .request-row .row-figure').first().innerText(),'1 of 3 delivered');
   } finally {await multi.close();}
 });
 
-test('the worker\'s live line has four wrapped lines, with full text and recent activity in the detail',async t=>{
+test('the worker\'s live line summarizes speech and commands, with full text and recent activity in the detail',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('running',{width:390,height:844});
   try {
@@ -248,25 +248,24 @@ test('the worker\'s live line has four wrapped lines, with full text and recent 
       {role:'Developer',text:'Editing src/report.js',at:new Date(now-300_000).toISOString()},{role:'Developer',text:said,at}];
     writeFileSync(fixture,JSON.stringify(changed));
     const tail = page.locator('.live-row .row-tail').first();
-    await page.waitForFunction(()=>/candidate keeps/.test(document.querySelector('.live-row .row-tail')?.textContent??''),undefined,{timeout:6000});
+    await page.waitForFunction(()=>/shared an update/.test(document.querySelector('.live-row .row-tail')?.textContent??''),undefined,{timeout:6000});
     assert.equal(await tail.locator('.tail-who').innerText(),'Developer');
-    assert.equal(await tail.locator('.tail-kind').innerText(),'said');
-    assert.equal(await tail.locator('.tail-what').evaluate(node=>getComputedStyle(node).fontFamily.toLowerCase().includes('mono')),false,'speech is not monospace');
+    assert.equal(await tail.locator('.tail-label').innerText(),'Developer shared an update');
+    assert.doesNotMatch(await tail.innerText(),/candidate keeps/);
     const box = await tail.evaluate(node=>{const style = getComputedStyle(node);return {height:node.getBoundingClientRect().height,line:parseFloat(style.lineHeight),size:parseFloat(style.fontSize)};});
-    assert.ok(box.size===16 && box.height>=box.line*5,'four body lines and a header at reading size: '+JSON.stringify(box));
+    assert.ok(box.size===16 && box.height<box.line*2,'one line at reading size: '+JSON.stringify(box));
     const age = await tail.locator('.tail-age').boundingBox(), first = await tail.boundingBox();
     assert.ok(age!.y-first!.y<box.line && Math.abs(age!.x+age!.width-(first!.x+first!.width))<16,'the age sits at the right of the first line');
     const before = await page.locator('.live-row').first().boundingBox();
-    // A command reads in monospace; the line keeps its height.
+    // The line keeps its height when the event changes to a command.
     changed.running[0].outcomes[0].tail = changed.running[0].tail = {role:'Developer',text:'Running git diff --stat src/report.js',at:new Date(now).toISOString()};
     writeFileSync(fixture,JSON.stringify(changed));
-    await page.waitForFunction(()=>/git diff/.test(document.querySelector('.live-row .row-tail')?.textContent??''),undefined,{timeout:6000});
-    assert.equal(await tail.locator('.tail-kind').innerText(),'running');
-    assert.equal(await tail.locator('.tail-what').evaluate(node=>getComputedStyle(node).fontFamily.toLowerCase().includes('mono')),true);
+    await page.waitForFunction(()=>/working on the ticket/.test(document.querySelector('.live-row .row-tail')?.textContent??''),undefined,{timeout:6000});
+    assert.doesNotMatch(await tail.innerText(),/git diff/);
     assert.deepEqual(await page.locator('.live-row').first().boundingBox(),before,'no layout shift');
     // The detail starts with the full latest activity and the recent ones.
     writeFileSync(fixture,JSON.stringify({...changed,running:[{...changed.running[0],tail:{role:'Developer',text:said,at},outcomes:[{...changed.running[0].outcomes[0],tail:{role:'Developer',text:said,at}}]}]}));
-    await page.waitForFunction(()=>/candidate keeps/.test(document.querySelector('.live-row .row-tail')?.textContent??''),undefined,{timeout:6000});
+    await page.waitForFunction(()=>/shared an update/.test(document.querySelector('.live-row .row-tail')?.textContent??''),undefined,{timeout:6000});
     await page.locator('.live-row').first().click();
     const recent = page.locator('#sheet-body .activity').first();
     await recent.waitFor();
@@ -346,29 +345,27 @@ test('a project can be archived from its menu, leaves the tabs, and comes back w
   } finally {await page.close();}
 });
 
-test('at 390 px worker activity has a full-width four-line body and Projects stacks the name and status',async t=>{
+test('at 390 px worker activity fits with its age and Projects stacks the name and status',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('orchestrator',{width:390,height:844,mobile:true});
   try {
     await tab(page,'Now');
     const row = page.locator('#panel-now .live-row[data-goal="t2"]').first();
     const block = row.locator('.row-tail');
-    assert.match(await block.innerText(),/Developer testing[\s\S]*pytest/);
+    assert.match(await block.innerText(),/Developer running checks/);
+    assert.doesNotMatch(await block.innerText(),/pytest/);
     const layout = await block.evaluate(node=>{
-      const body = node.querySelector('.tail-what')!;
+      const body = node.querySelector('.tail-label')!;
       const who = node.querySelector('.tail-who')!.getBoundingClientRect();
       const age = node.querySelector('.tail-age')!.getBoundingClientRect();
-      const text = body.getBoundingClientRect(), box = node.getBoundingClientRect();
+      const box = node.getBoundingClientRect();
       const style = getComputedStyle(body);
       return {whoTop:who.top,ageTop:age.top,whoRight:who.right,ageLeft:age.left,ageRight:age.right,boxRight:box.right,
-        textTop:text.top,ageBottom:age.bottom,textWidth:text.width,boxWidth:box.width,textHeight:text.height,
-        font:style.fontSize,line:parseFloat(style.lineHeight),clamp:style.webkitLineClamp};
+        height:box.height,font:style.fontSize,line:parseFloat(style.lineHeight)};
     });
     assert.ok(Math.abs(layout.whoTop-layout.ageTop)<3&&layout.whoRight<layout.ageLeft&&layout.boxRight-layout.ageRight<16);
-    assert.ok(layout.textTop>=layout.ageBottom&&layout.boxWidth-layout.textWidth<24);
     assert.equal(layout.font,'16px');
-    assert.ok(layout.line>=22&&layout.textHeight>=4*layout.line-1);
-    assert.equal(layout.clamp,'4');
+    assert.ok(layout.line>=22&&layout.height<2*layout.line);
     await page.goto(base+'/projects');
     const header = page.locator('#project-view .wide .project-text');
     await header.waitFor();
@@ -393,12 +390,11 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     const tails = await page.locator('#panel-now .live-row .row-tail').evaluateAll(nodes=>nodes.map(node=>({
       height:node.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(node).lineHeight)})));
     assert.equal(tails.length,4,'Now also shows the ticket waiting for the owner');
-    assert.ok(tails.every(({height,lineHeight})=>Math.abs(height-tails[0]!.height)<1&&height>=5*lineHeight),
-      'every live line, team rows included, reserves room for a header and four body lines');
+    assert.ok(tails.every(({height,lineHeight})=>height<2*lineHeight),
+      'each activity fits on one line');
     for (const row of await team.all()) {
       assert.equal(await row.locator('strong.tail-who').innerText(),'Developer');
-      assert.match(await row.locator('.tail-kind').innerText(),/^(testing|editing)$/);
-      assert.ok(await row.locator('code.tail-what').evaluate(node=>getComputedStyle(node).fontFamily.includes('monospace')));
+      assert.match(await row.locator('.tail-label').innerText(),/^Developer (running checks|editing files)$/);
       assert.equal(await row.locator('.tail-head').evaluate(node=>getComputedStyle(node).justifyContent),'space-between');
     }
     assert.equal(await overflow(page),0);
@@ -410,7 +406,7 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     const changed = structuredClone(scenario);
     changed.running.find(goal=>goal.id==='t2')!.outcomes[0]!.team![0]!.tail!.text = 'Running pytest '+'tests/test_reader_shapes.py '.repeat(15);
     writeFileSync(fixture,JSON.stringify(changed));
-    await team.nth(1).locator('.tail-kind').filter({hasText:'testing'}).waitFor();
+    await team.nth(1).getByText('Developer running checks',{exact:true}).waitFor();
     assert.equal(await decided.locator('details').evaluate(node=>(node as HTMLDetailsElement).open),true,'live activity keeps decision history open');
     assert.deepEqual(await team.locator('.row-tail').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height)),
       Array(3).fill(tails[0]!.height),'new contributor activity keeps the row height');

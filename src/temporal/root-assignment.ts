@@ -24,6 +24,7 @@ interface RootAssignment {
   evidenceReader?: RecoveryReaderBinding;
   roleIds?: GoalRoleInvocationIds;
   remainingAcceptance?:string[];
+  ticketSource?: Job['ticketSource'];
 }
 
 export {bootstrapAcceptance} from '../project.ts';
@@ -89,17 +90,22 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   const job: Job = {
     ...assignment, id: root.id, project: project.id, phase: 'Working', revision: 0, generation: 1, briefRevision: 1,
     instructions, workspace, artifactDirectory, sources: intake.sources, context: [intake.notes, plannedContext(planned ?? brief)].filter(Boolean).join('\n\n'),
+    ...(planned ? {goal: {intake: intake.id, key: planned.key, outcome: brief.outcome, covers: planned.covers,
+      acceptance: planned.covers.map(index => ({index, text: brief.acceptance[index]!}))}} : {}),
+    ticketSource: root.ticketSource,
     ...(seeded ? { seededDocuments: seeded } : {}),
   };
   const commandForRole = backendAgentCommand(root.backend?.configuration, root.backend?.commands ?? {}, root.backend?.admitted, root.backend?.frozenPermissions);
   const deadlines = invocationTimeouts(project);
+  const ticketSource = root.ticketSource;
+  const sources = ticketSource?.file ? [...intake.sources ?? [], ticketSource] : intake.sources;
   const make = (role: 'developer'|'verifier'): Invocation => {
     const assigned=role==='developer'&&root.remainingAcceptance?{...job,acceptance:root.remainingAcceptance}:job;
     const command = commandForRole(role, assigned, project);
     return supplyTemporalEvidenceReader({
       ...command, id: root.roleIds?.[role] ?? root.id + '-' + role, directory: join(root.directory, role), cwd: workspace.path,
       timeoutMs: deadlines[role], instructions, codebaseMemory: project.codebaseMemory,
-      ...(intake.sources?.length ? { temporalIssueSources: intake.sources } : {}),
+      ...(sources?.length ? { temporalIssueSources: sources } : {}),
       ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
       ...roleInvocationPolicy(role, assigned, project, root.parent),
     },root.evidenceReader);

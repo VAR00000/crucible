@@ -35,7 +35,7 @@ import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import {dependentOffers,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
-import {installationRelease,formatVersion,installedCommit,readPackageVersion,readReleaseHistory} from './release.ts';
+import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
 import {pendingWhatsNew} from './dashboard-release.ts';
 import {namesCandidate} from './source-verdict.ts';
 
@@ -459,7 +459,7 @@ export class DashboardData {
   readonly build:string;
   private readonly version=readPackageVersion();
   private fallbackVersionLabel?:string;
-  private guardSummary?:{release:string|undefined;expires:number;banners:string[]};
+  private guardSummary?:{release:string;expires:number;line?:string};
   readonly longPathWarning:string|undefined;
   /** A preview of a copied state reads, read-only, the live state its workflows name: the Temporal route its repositories record
    * and the invocation artifacts (receipts with every step's start and end) under that state's paths. */
@@ -675,14 +675,13 @@ export class DashboardData {
       let machineLeases:MachineLeaseSnapshot|undefined;
       const leasesEnabled=machineLeasesEnabled();
       if(leasesEnabled)try{machineLeases=new MachineLeases().list();}catch{/* Keep the rest of the snapshot available. */}
-      const currentRelease=release?.id;
-      if(!this.guardSummary||this.guardSummary.release!==currentRelease||Date.now()>=this.guardSummary.expires){
-        let history:ReturnType<typeof readReleaseHistory>=[];
-        try { history=readReleaseHistory(this.state); } catch { /* The active release may still be available. */ }
-        const banners=guardDenialsByRelease([this.state],history.length?history:release?[release]:[])
-          .filter(row=>row.enforced||row.observed)
-          .map(row=>`Worker guard for ${row.version??row.release} · ${row.enforced} denied · ${row.observed} observed`);
-        this.guardSummary={release:currentRelease,expires:Date.now()+30_000,banners};
+      if(release&&(!this.guardSummary||this.guardSummary.release!==release.id||Date.now()>=this.guardSummary.expires)){
+        const counts=guardDenialsByRelease([this.state],[release]).find(row=>row.release===release.id);
+        // Guard events record tool decisions without establishing their effect on delivery.
+        const line=counts&&(counts.enforced||counts.observed)
+          ?`Worker guard, ${release.version??this.version} (${release.id}): ${counts.enforced} refused · ${counts.observed} observed`
+          :undefined;
+        this.guardSummary={release:release.id,expires:Date.now()+30_000,line};
       }
       const view=dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
@@ -698,7 +697,7 @@ export class DashboardData {
           return {id:project.id,name:names.get(project.id)!,canStart:!!file,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
             ...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
         }))});
-      view.banners.push(...this.guardSummary.banners);
+      if(release&&this.guardSummary?.line)view.guardInfo=this.guardSummary.line;
       return view;
     } finally {store.close();}
   }

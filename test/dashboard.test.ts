@@ -773,21 +773,27 @@ test('the dashboard shows the active release and retains the release each goal s
     const initial=await data.refresh();
     assert.equal(initial.versionLabel,`Crucible ${version} (commit 3fcb2e4, activated 2026-12-01 19:40 UTC)`);
     assert.match(releaseFooter(initial.release,initial.versionLabel),/stable channel/);
-    writeFileSync(file,JSON.stringify([release,next]));
+    const intermediate={...next,id:'2026.12.02',activatedAt:'2026-12-02T08:00:00.000Z'};
+    writeFileSync(file,JSON.stringify([release,intermediate,next]));
     const guard=join(state,'native','sample','mvp-guard');
     mkdirSync(guard,{recursive:true});
-    writeFileSync(join(guard,'events.jsonl'),[release,next].map(({activatedAt},i)=>JSON.stringify({
-      type:'tool.guard_denied',invocation:'sample',at:activatedAt,reason:'fixture',observed:i===1,
+    writeFileSync(join(guard,'events.jsonl'),[release,intermediate,next,next].map(({activatedAt},i)=>JSON.stringify({
+      type:'tool.guard_denied',invocation:'sample',at:activatedAt,reason:'fixture',rule:'WRITE_SCOPE',observed:i===3,
     })).join('\n'));
     const view=await data.refresh();
-    assert.ok(view.banners.includes('Worker guard for 2026.12.01 · 1 denied · 0 observed'));
-    assert.ok(view.banners.includes('Worker guard for 3.4.0-canary.20261202.2 · 0 denied · 1 observed'));
+    assert.deepEqual(view.banners.filter(line=>line.startsWith('Worker guard')),[]);
+    assert.equal(view.guardInfo,'Worker guard, 3.4.0-canary.20261202.2 (2026.12.01.2): 1 refused · 1 observed');
+    assert.deepEqual(watchObservation(view).candidates,watchObservation(initial).candidates);
     assert.deepEqual(view.release,next);
     assert.equal(view.running[0]?.release,release.id);
     assert.equal(view.versionLabel,'Crucible 3.4.0-canary.20261202.2 (commit 3fcb2e4, activated 2026-12-02 19:40 UTC)');
     assert.match(releaseFooter(view.release,view.versionLabel),/canary channel/);
     assert.match(releaseFooter(view.release,view.versionLabel,'3.4.0-canary.20261202.10'),
       /Crucible 3\.4\.0-canary\.20261202\.2 .*Update available 3\.4\.0-canary\.20261202\.10$/);
+    writeFileSync(file,JSON.stringify([release,intermediate,next,{...next,id:'2026.12.03',activatedAt:'2026-12-03T19:40:00.000Z'}]));
+    const empty=await data.refresh();
+    assert.equal(empty.guardInfo,undefined);
+    assert.deepEqual(empty.banners.filter(line=>line.startsWith('Worker guard')),[]);
   }finally{store.close();}
 });
 
@@ -1052,9 +1058,11 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   assert.equal(graphNode(current.outcomes.find(item=>item.key==='repair')!,current).now,true);
   assert.equal(view.needsYou[0]?.need?.ticket,'#33');
   const block = projectBlocks(view,now)[0]!;
-  assert.equal(block.line,'1 running · 1 needs you · 4 of 7 in this request · 32 of 35 tickets delivered');
+  assert.equal(block.line,'1 goal · 1 ticket in progress · 1 waiting · 1 needs you');
+  assert.equal(block.details,'32 of 35 tickets delivered');
   assert.deepEqual([block.nowCount,block.needsCount],[1,1]);
   assert.equal(figure(current,now),'4 of 7 delivered · 1 waiting for #33, #34');
+  assert.equal(figure(current,now,true),'4 of 7 delivered');
   assert.deepEqual(held.pipeline.slice(0,1).map(step=>[step.name,step.state,stepDuration(step,now)]),[['Developer','done','1 min 09 s']]);
   assert.ok(held.pipeline.some(step=>step.state==='done'&&step.at===stamp('03:46:40.533')&&step.end===stamp('03:48:17.022')));
   assert.deepEqual(held.pipeline.filter(step=>step.name==='Helper dashboard-projections · Verifier').map(step=>[step.note,stepDuration(step,now)]),
@@ -1266,6 +1274,32 @@ test('a fresh Orchestrator question needs the owner; an unanswered one becomes a
   assert.deepEqual([closed.state,closed.step],['finished','Closed without work']);
   const view = dashboardView([fresh,draft,closed,goalView({...asked,id:'gone',turns:[{at:at(1500),end:at(1499)}]},NOW)],context);
   assert.deepEqual([view.needsYou.map(item=>item.id),view.drafts.length,view.history.map(item=>item.state)],[['g1'],1,['finished']]);
+});
+
+test('a project with running work counts an unanswered draft in Needs you',()=>{
+  const running = goalView(goal({outcomes:[outcome({ticket:ticket('8'),events:[event('Working',4)]})]}),NOW);
+  const draft = goalView(goal({id:'draft',admitted:false,status:undefined,tickets:[],outcomes:[],
+    lastSpeaker:'assistant',lastReply:'Which export format should we use?',ownerPending:true,
+    turns:[{at:at(300),end:at(299)}]}),NOW);
+  const block = projectBlocks(dashboardView([running,draft],context),NOW)[0]!;
+  assert.equal(block.line,'1 goal · 1 ticket in progress · 1 needs you');
+  assert.equal(block.needsCount,1);
+  assert.deepEqual(block.attention.map(card=>card.goal.id),[draft.id]);
+});
+
+test('a project counts one live ticket when two active goals share its tracker URL',()=>{
+  const shared = ticket('8');
+  const running = ['first','second'].map(id=>goalView(goal({id,tickets:[shared],
+    outcomes:[outcome({key:id,ticket:shared,events:[event('Working',4)]})]}),NOW));
+  const block = projectBlocks(dashboardView(running,context),NOW)[0]!;
+  assert.equal(block.line,'2 goals · 1 ticket in progress · nothing needs you');
+});
+
+test('a project counts both live outcomes with the same key and no tracker URL',()=>{
+  const running = ['first','second'].map(id=>goalView(goal({id,tickets:[],
+    outcomes:[outcome({key:'build',events:[event('Working',4)]})]}),NOW));
+  const block = projectBlocks(dashboardView(running,context),NOW)[0]!;
+  assert.equal(block.line,'2 goals · 2 tickets in progress · nothing needs you');
 });
 
 test('a multi-outcome goal shows each outcome with its own ticket, step and dependency wait',()=>{

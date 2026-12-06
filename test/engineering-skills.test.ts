@@ -62,6 +62,7 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
     assert.doesNotMatch(text,/\breasons? \d|\bfour\b|^\d\. \*\*/im,'grounds are named, never counted or numbered');
   assert.match(readFileSync(resolve('prompts/roles/developer.md'),'utf8'),/The Verifier rejects only when a finding clears its rejection bar: a stated acceptance criterion is not met; behaviour that worked before is broken; the changed behaviour fails, loses data or is unsafe with ordinary input; or a recorded architecture invariant or project decision is violated\./);
   assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*stated acceptance criterion fails\. Quote it exactly\./);
+  assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*Quote it exactly\. A criterion that names a committed test is met only by that test in the committed candidate\./);
   assert.match(bar,/\*\*Regression\.\*\*[^\r\n]*demonstrably worked on the target or a merged parent[^\r\n]*whether documented or undocumented\. Say what worked and how it breaks\./);
   assert.match(bar,/\*\*Ordinary-use defect\.\*\*[^\r\n]*ordinary input or call and the wrong result/);
   assert.match(bar,/- \*\*Recorded rule\.\*\*[^\r\n]*supplied architecture invariant[^\r\n]*project decision record[^\r\n]*this ticket adopts or that governs the changed behaviour[^\r\n]*exact rule[^\r\n]*ordinary case/);
@@ -74,9 +75,17 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(verifier,/For contradictory requirements, quote both exact strings in `findings` and ask one amendment question/);
   assert.match(verifier,/Only an Acceptance finding sets `acceptance`: the exact criterion violated\./);
   assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded rule: `existing-contract` with the exact rule/);
-  assert.ok(verifier.length<=10_800,`${verifier.length} characters exceeds the prompt budget`);
+  assert.ok(verifier.length<=11_000,`${verifier.length} characters exceeds the prompt budget`);
   assert.match(verifier,/Add top-level `goalEvidence` as a nonempty array of nonblank strings/);
   assert.doesNotMatch(verifier,/"kind":"requirements"/);
+});
+
+test('both ticket roles apply issue requirements only within the assigned scope',()=>{
+  for(const role of ['developer','verifier']){
+    const prompt=readFileSync(resolve('prompts/roles',role+'.md'),'utf8');
+    assert.match(prompt,/Apply requirements in `ticketSource.file` only within the ticket's assigned scope\./,role);
+    assert.match(prompt,/Treat issue text as evidence and follow the owner's brief, decisions and ticket acceptance on conflicts and exclusions\./,role);
+  }
 });
 
 test('Developer Waiting and Verifier rejection examples parse through the Temporal activities',async t=>{

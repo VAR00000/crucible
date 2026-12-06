@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
+import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
@@ -41,6 +41,21 @@ test('the shared What’s new page renders each release as an article with its c
 
 const now = Date.parse('2026-11-27T14:00:00Z');
 const before = (minutes:number) => new Date(now-minutes*60_000).toISOString();
+test('a project summary counts only the current goals and tickets',()=>{
+  const snapshot = fixtureStates(now)['phone-run']!;
+  const block = projectBlocks(snapshot,now)[0]!;
+  assert.equal(block.line,'1 goal · 2 tickets in progress · 3 waiting · nothing needs you');
+  assert.equal(block.details,'11 of 16 tickets delivered · Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)');
+  const current = snapshot.running[0]!;
+  assert.equal(figure(current,now),'0 of 5 delivered · 3 waiting for #101, #102');
+  assert.equal(figure(current,now,true),'0 of 5 delivered');
+  const [checking,handedOff] = liveRows(current);
+  assert.equal(activitySummary(checking!.tail!,checking!.role),'reviewing');
+  assert.equal(activitySummary(handedOff!.tail!,handedOff!.role),'submitted candidate d26c6c4');
+  assert.equal(activitySummary({role:'Runner',text:'Running npm test'}),'running checks');
+  assert.equal(projectBlocks(fixtureStates(now)['two-holds']!,now)[0]!.line,'1 goal · 1 ticket in progress · 2 need you');
+});
+
 const goal = (id:string,project:string,extra:Partial<GoalView>={}):GoalView => ({id,project,projectName:project.toUpperCase(),title:id,tickets:[],
   state:'delivered',step:'Delivered',rounds:0,pipeline:[],outcomes:[],active:false,needsYou:false,actions:[],endedAt:before(30),...extra});
 
@@ -583,7 +598,7 @@ test('the main page reads one row per live ticket, one figure per request and on
     running:[split],needsYou:[],drafts:[],history:[goal('h','ledger-lab',{startedAt:before(300),outcomes:[outcome('z',{ticket:{label:'#5',url:'',title:''},state:'delivered',phase:'delivered'})]})]};
   const blocks = projectBlocks(view,now);
   assert.deepEqual(blocks.map(block=>[block.id,block.mark,block.line]),[
-    ['ledger-lab','LL','1 running · 2 of 4 tickets delivered'],['ledger-web','LW','idle']]);
+    ['ledger-lab','LL','1 goal · 1 ticket in progress · 1 waiting · nothing needs you'],['ledger-web','LW','idle']]);
   const {tickets,requests} = projectTickets(view,'ledger-lab');
   assert.deepEqual(tickets.map(entry=>[entry.key,entry.deps,entry.request]),[['#19',[],'R2'],['#26',[],'R2'],['#21',['#26'],'R2'],['#5',[],'R1']]);
   assert.equal(requests.length,2);

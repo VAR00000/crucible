@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {createECDH,randomBytes,randomUUID} from 'node:crypto';
+import {createECDH,createHash,randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -38,7 +38,8 @@ test('phone delivery follows real watcher events with device switches, rate limi
     const item=(kind:WatchCandidate['event']['kind']):WatchCandidate=>({key:kind,event:{kind,project:'Example project',goal:'Example goal',
       ticket:'#12',reason:'Example private reason'}});
     queue.observe({time:new Date(now).toISOString(),complete:true,active:['Example goal'],uncertain:[],candidates:[item('needs-owner'),item('banner'),item('progress')]});
-    const end={time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:[item('goal-ended')]};
+    const end={time:new Date(now).toISOString(),complete:true,active:['Example goal'],uncertain:[],
+      candidates:[item('needs-owner'),{...item('goal-ended'),event:{...item('goal-ended').event,goal:'Other goal'}}]};
     queue.observe(end);
     queue.observe(end);
     store.observe(queue);
@@ -47,6 +48,7 @@ test('phone delivery follows real watcher events with device switches, rate limi
     assert.match(sent.find(row=>row.endpoint===phone.endpoint)!.message.body,/needs your attention/);
     await store.deliver();
     assert.equal(sent.length,2,'each device sends only one wake within the cooldown');
+    queue.observe({...end,active:[],candidates:[]});
 
     store.close();
     store=new OwnerNotifications(directory,options);
@@ -147,19 +149,19 @@ test('four stalled devices free a slot for an older hold on a healthy phone with
     if(endpoint===healthy.endpoint){received.push({at:now,body:message.body});return 201;}
     return stalled.find(({device})=>device.endpoint===endpoint)!.send.promise;
   }});
-  const observe=(kind:'needs-owner'|'escalation')=>{
-    queue.observe({time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates:[
-      {key:kind,event:{kind,project:'p',goal:'g',ticket:null,reason:kind}},
-    ]});
+  const hold:WatchCandidate={key:'hold',event:{kind:'needs-owner',project:'p',goal:'g',ticket:null,reason:'Hold'}};
+  const observe=(...candidates:WatchCandidate[])=>{
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates});
     store.observe(queue);
   };
   let delivery:ReturnType<OwnerNotifications['deliver']>|undefined;
   try{
     for(const {device} of stalled)store.setKinds(store.subscribe(device),['escalation']);
     store.setKinds(store.subscribe(healthy),['needs-owner']);
-    observe('needs-owner');
+    observe(hold);
     now++;
-    observe('escalation');
+    const source=queue.wakeEventsAfter(0).events[0]!;
+    observe(hold,{key:'escalation',event:{...hold.event,kind:'escalation',relatedEvent:source.id}});
     const started=now;
     delivery=store.deliver();
     assert.deepEqual([...attempts].sort(),stalled.map(({device})=>device.endpoint).sort());
@@ -254,19 +256,125 @@ test('every device gets older holds and escalations before newer routine wakes',
       queue.observe({time:new Date(now).toISOString(),complete:true,active,uncertain:[],candidates});
       store.observe(queue);
     };
-    observe(['g'],[item('hold','needs-owner')]);
+    const hold=item('hold','needs-owner');
+    observe(['g'],[hold]);
+    const source=queue.wakeEventsAfter(0).events[0]!;
+    const escalation=item('escalation','escalation');
+    escalation.event.relatedEvent=source.id;
     now+=1000;
-    observe(['g'],[item('hold','needs-owner'),item('escalation','escalation')]);
+    observe(['g'],[hold,escalation]);
     now+=1000;
-    observe([],[item('end','goal-ended'),item('warning','banner')]);
+    observe(['g'],[hold,item('end','goal-ended'),item('warning','banner')]);
     await store.deliver();
     now+=10_000;
-    observe([],[item('newer warning','banner')]);
+    observe(['g'],[hold,item('newer warning','banner')]);
     await store.deliver();
     for(const device of [phone,tablet])assert.deepEqual(messages.get(device.endpoint),[
-      'A Crucible event needs your attention.','Crucible needs your attention.',
+      'Crucible needs your attention.','A Crucible event needs your attention.',
     ]);
     assert.deepEqual(messages.get(muted.endpoint),['Crucible has a warning.','Crucible has a warning.']);
+  }finally{store.close();queue.close();}
+});
+
+test('phone collapses a wake in backoff with a new identical warning',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state);
+  let now=Date.now();
+  const messages:string[]=[];
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async(_subscription,message)=>{
+    messages.push(message.body);return messages.length===1?503:201;
+  }});
+  const warn=(key:string)=>{
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+      {key,event:{kind:'banner',project:null,goal:null,ticket:null,reason:'Same warning'}},
+    ]});
+    store.observe(queue);
+  };
+  try{
+    store.subscribe(subscription('backoff-collapse'));
+    warn('first');
+    assert.equal((await store.deliver()).failed,1);
+    now++;
+    warn('second');
+    assert.equal((await store.deliver()).queued,1);
+    now+=30_000;
+    assert.equal((await store.deliver()).sent,1);
+    now+=10_000;
+    assert.equal((await store.deliver()).sent,0);
+    assert.deepEqual(messages,['Crucible has a warning.','Crucible has a warning. (2 events)']);
+  }finally{store.close();queue.close();}
+});
+
+test('phone offers an escalation of a warning in feed order',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state);
+  let now=Date.now();
+  const messages:string[]=[];
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async(_subscription,message)=>{
+    messages.push(message.body);return 201;
+  }});
+  const observe=(candidate:WatchCandidate)=>queue.observe({
+    time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:[candidate],
+  });
+  try{
+    store.subscribe(subscription('ordinary-escalation'));
+    observe({key:'warning',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'Warning'}});
+    const source=queue.wakeEventsAfter(0).events[0]!;
+    observe({key:'escalation',event:{kind:'escalation',project:null,goal:null,ticket:null,
+      relatedEvent:source.id,reason:'Escalated warning'}});
+    store.observe(queue);
+    assert.equal((await store.deliver()).sent,1);
+    now+=10_000;
+    assert.equal((await store.deliver()).sent,1);
+    assert.deepEqual(messages,['Crucible has a warning.','A Crucible event needs your attention.']);
+  }finally{store.close();queue.close();}
+});
+
+test('phone scans past the backlog for open holds, skips resolved holds, and counts repeated wakes',async t=>{
+  const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
+  let now=Date.now();
+  const messages:string[]=[];
+  const store=new OwnerNotifications(directory,{now:()=>now,send:async(_subscription,message)=>{
+    messages.push(message.body);return 201;
+  }});
+  const item=(key:string,kind:WatchCandidate['event']['kind'],reason=key):WatchCandidate=>({
+    key,event:{kind,project:'p',goal:'g',ticket:null,reason},
+  });
+  const observe=(candidates:WatchCandidate[])=>queue.observe({
+    time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates,
+  });
+  try{
+    queue.register({name:'keep-unread'});
+    store.subscribe(subscription('live-only'));
+    observe([item('queued','needs-owner')]);
+    store.observe(queue);
+    now++;
+    const backlog=Array.from({length:260},(_,i)=>item('banner-'+i,'banner','Same warning'));
+    observe([item('resolved','needs-owner'),...backlog.slice(0,258)]);
+    // Close the second hold before the phone sees it, with the open hold beyond the old batch limit.
+    observe([...backlog,item('idle-one','idle','Same idle'),item('idle-two','idle','Same idle'),item('open','needs-owner')]);
+    store.observe(queue);
+    assert.equal((await store.deliver()).sent,1);
+    assert.deepEqual(messages,['Crucible needs your attention.']);
+    const open=queue.wakeEventsAfter(0).holds.find(event=>event.hold)!;
+    const db=new DatabaseSync(dashboardNotificationsFile(directory),{readOnly:true});
+    try{
+      assert.deepEqual(db.prepare("SELECT event FROM push_events WHERE status='delivered'").all().map(row=>row.event),
+        [createHash('sha256').update(open.id).digest('hex')]);
+    }finally{db.close();}
+    for(let i=0;i<4;i++){
+      now+=10_000;
+      store.observe(queue);
+      await store.deliver();
+    }
+    assert.deepEqual(messages,[
+      'Crucible needs your attention.','Crucible has a warning. (260 events)','Crucible is idle. (2 events)',
+    ]);
+    observe([item('later-idle-one','idle','Later idle')]);
+    store.observe(queue);
+    now++;
+    observe([item('later-idle-two','idle','Later idle')]);
+    store.observe(queue);
+    assert.equal((await store.deliver()).sent,1);
+    assert.deepEqual(messages.slice(3),['Crucible is idle. (2 events)']);
   }finally{store.close();queue.close();}
 });
 
@@ -316,7 +424,7 @@ test('a missed superagent pick-up sends a private escalation wake ahead of newer
       events:['needs-owner'],pickupMs,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
     queue.register({name:'owner-watch',events:['escalation']});
     const phone=subscription('escalation-phone'),muted=subscription('routine-only');
-    store.subscribe(phone);
+    store.setKinds(store.subscribe(phone),['banner','escalation']);
     store.setKinds(store.subscribe(muted),['banner']);
     const hold:WatchCandidate={key:'hold',stable:true,hold:'H1',event:{kind:'needs-owner',project:'private',goal:'private',
       ticket:'#13',reason:'Private diagnostic'}};

@@ -93,6 +93,16 @@ export function issueReviewSource<T extends RetainedIssue>(source:T):T|IssueRevi
   return {url,status,error:error===captureLimit||error===issueLimit?error:issueUnavailable};
 }
 
+export function roleIssueFiles(input: {
+  sources?: readonly IssueReviewSource[];
+  ticketSource?: IssueReviewSource;
+  goalReview?: { outcomes: readonly {ticketSource?: IssueReviewSource}[]; parentTicketSource?: IssueReviewSource };
+}): string[] {
+  const sources = [...input.sources ?? [], input.ticketSource,
+    ...input.goalReview?.outcomes.map(outcome => outcome.ticketSource) ?? [], input.goalReview?.parentTicketSource];
+  return [...new Set(sources.flatMap(source => source?.file ? [source.file] : []))];
+}
+
 const outsideProjects = (path:string,projects:readonly string[]) =>
   !projects.some(project=>samePath(project,path)||insidePath(project,path));
 
@@ -128,6 +138,23 @@ function parseBoundIssue(bytes:Buffer,url:string) {
   if(issue.url.toLowerCase()!==url.toLowerCase()||String(issue.number)!==url.split('/').at(-1))
     throw Error('Issue response does not match the bound ticket');
   return issue;
+}
+
+export function readGithubIssueSnapshot(url:string,invocation:string,directory:string,budget=githubIssueBudget(),charged=0):RetainedIssue {
+  const source = {url, invocation, directory};
+  const file = join(directory, 'issue.json');
+  const unavailable = (error=issueUnavailable):RetainedIssue =>
+    ({...source,status:'unavailable',observedAt:new Date().toISOString(),error});
+  try {
+    const stat=lstatSync(file),remaining=Math.min(maxIssueBytes,budget.bytes+charged);
+    if(stat.size>remaining)return unavailable(stat.size>maxIssueBytes?issueLimit:captureLimit);
+    const bytes=readScopedInvocationArtifact(directory,file,'issue.json','Bound ticket capture');
+    if(bytes.length>remaining)return unavailable(bytes.length>maxIssueBytes?issueLimit:captureLimit);
+    budget.bytes-=Math.max(0,bytes.length-charged);
+    const issue=parseBoundIssue(bytes,url);
+    return {...source,status:'read',file,title:issue.title,observedAt:stat.mtime.toISOString(),
+      sha256:createHash('sha256').update(bytes).digest('hex')};
+  } catch { return unavailable(); }
 }
 
 /** Read an already bound GitHub issue. Retries reuse the snapshot retained for this review attempt. */
@@ -195,15 +222,44 @@ export async function captureGithubIssue(url:string,invocation:string,directory:
       mkdirSync(directory, {recursive: true});
       publishInvocationArtifact(file,result.stdout);
     }
-    const stat=lstatSync(file),remaining=Math.min(maxIssueBytes,budget.bytes+charged);
-    if(stat.size>remaining)return unavailable(stat.size>maxIssueBytes?issueLimit:captureLimit);
-    const bytes = readScopedInvocationArtifact(directory, file, 'issue.json', 'Bound ticket capture');
-    if(bytes.length>remaining)return unavailable(bytes.length>maxIssueBytes?issueLimit:captureLimit);
-    budget.bytes-=Math.max(0,bytes.length-charged);
-    const issue = parseBoundIssue(bytes,url);
-    return {...source, status: 'read', file, title: issue.title, observedAt: stat.mtime.toISOString(),
-      sha256: createHash('sha256').update(bytes).digest('hex')};
+    return readGithubIssueSnapshot(url,invocation,directory,budget,charged);
   } catch { return unavailable(); }
+}
+
+const dispatchDigestFile = 'dispatch.sha256';
+
+function readDispatchDigest(directory:string):string|undefined {
+  try {
+    return readScopedInvocationArtifact(directory,join(directory,dispatchDigestFile),dispatchDigestFile,
+      'Ticket dispatch digest').toString('utf8');
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : '';
+  }
+}
+
+function unavailableDispatchIssue(url:string,invocation:string,directory:string):RetainedIssue {
+  return {url,invocation,directory,status:'unavailable',observedAt:new Date().toISOString(),error:issueUnavailable};
+}
+
+export function readDispatchedGithubIssue(url:string,invocation:string,directory:string,budget:ReturnType<typeof githubIssueBudget>):RetainedIssue {
+  const digest = readDispatchDigest(directory);
+  if (digest && /^[a-f0-9]{64}$/.test(digest)) {
+    const source = readGithubIssueSnapshot(url,invocation,directory,budget);
+    if (source.sha256 === digest) return source;
+  }
+  return unavailableDispatchIssue(url,invocation,directory);
+}
+
+export async function captureDispatchedGithubIssue(url:string,invocation:string,directory:string,projects:readonly string[],
+  budget:ReturnType<typeof githubIssueBudget>):Promise<RetainedIssue> {
+  if (readDispatchDigest(directory) !== undefined) return readDispatchedGithubIssue(url,invocation,directory,budget);
+  const source = await captureGithubIssue(url,invocation,directory,projects,budget);
+  mkdirSync(directory,{recursive:true});
+  // Freeze a missing body too, so another preparation cannot substitute a later capture.
+  const digest = source.sha256 ?? 'unavailable';
+  const path = join(directory,dispatchDigestFile);
+  if (publishInvocationArtifact(path,digest) || readDispatchDigest(directory) === digest) return source;
+  return unavailableDispatchIssue(url,invocation,directory);
 }
 
 export function nextIssue(intake: Intake): IssueRequest | undefined {

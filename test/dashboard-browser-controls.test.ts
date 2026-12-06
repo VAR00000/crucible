@@ -490,10 +490,10 @@ test('round 2: a worker update patches its row without replacing its neighbors',
     const buttons = await rows.locator('.desk-ticket').elementHandles();
     const next = structuredClone(states.desktop!);
     const goal = next.running.find(goal=>goal.id==='r1')!;
-    goal.outcomes[0]!.tail = {role:'Developer',text:'Worker update for the queue regression',at:new Date(now).toISOString()};
+    goal.outcomes[0]!.tail = {role:'Developer',text:'Said: Submitted candidate b32e706',at:new Date(now).toISOString()};
     writeFileSync(fixture,JSON.stringify(next));
     await page.clock.fastForward(2500);
-    await page.getByText('Worker update for the queue regression',{exact:true}).waitFor();
+    await page.getByText('Developer submitted candidate b32e706',{exact:true}).waitFor();
     assert.ok((await Promise.all([...before,...buttons].map(handle=>handle.evaluate(node=>node.isConnected)))).every(Boolean));
   } finally {await page.close();}
 });

@@ -810,6 +810,8 @@ export class SuperagentQueue {
     const cursors=new Map(this.db.prepare('SELECT name,cursor,progress_cursor,created FROM watch_registrations').all().map(row=>[String(row.name),row]));
     const pendingHolds=new Set(this.db.prepare('SELECT name,seq FROM watch_pending_holds').all().map(row=>JSON.stringify([row.name,row.seq])));
     const acknowledged=new Set(this.db.prepare('SELECT name,seq FROM watch_acknowledged').all().map(row=>JSON.stringify([row.name,row.seq])));
+    const priorityReads=new Set(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_priority_reads' AND type='table'").get()
+      ?this.db.prepare('SELECT name,seq FROM watch_priority_reads').all().map(row=>JSON.stringify([row.name,row.seq])):[]);
     const events=rows.map((row):SuperagentEventView=>{
       const event=JSON.parse(String(row.body)) as WatchEvent,work=row as unknown as Work;
       const claim=this.liveClaim(work,now),recipients=row.recipients?JSON.parse(String(row.recipients)) as string[]:[];
@@ -818,7 +820,7 @@ export class SuperagentQueue {
       const names=row.recipient?[String(row.recipient)]:[...new Set([...recipients,...ordinary.map(r=>r.name)])];
       const pending=names.some(name=>{
         const key=JSON.stringify([name,row.event_seq]),registration=cursors.get(name);
-        return pendingHolds.has(key)||!!registration&&!row.replay_only&&!acknowledged.has(key)&&
+        return pendingHolds.has(key)||!!registration&&!row.replay_only&&!acknowledged.has(key)&&!priorityReads.has(key)&&
           Number(row.event_seq)>Number(event.kind==='progress'?registration.progress_cursor:registration.cursor);
       });
       const status=work.handled!=null?'handled':work.escalated!=null?'unhandled':claim?'claimed':

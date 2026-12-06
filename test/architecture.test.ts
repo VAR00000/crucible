@@ -129,8 +129,7 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
         assert.match(prompt,/wait and retry.*never report .* as a finding/i);
       }else{
         assert.match(prompt,/Runner owns command execution for required checks/i);
-        assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`/i);
-        assert.match(prompt,/If a shared resource is busy, wait and retry/i);
+        assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`\. If busy, wait and retry\./i);
         assert.match(prompt,/Report environment or pipeline problems[^\r\n]*busy ports[^\r\n]*outside `findings`/i);
         assert.match(prompt,/The Runner enforces violations and requires `changesDecision` plus an updated record for a changed rule/);
         assert.match(prompt,/Cite the invariant number and short title, using `existing-contract` for a structured blocker/);

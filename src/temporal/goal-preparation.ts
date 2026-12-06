@@ -11,7 +11,7 @@ import type { GoalReview } from '../goal-review.ts';
 import type { Invocation } from '../herdr.ts';
 import { retainInvocationInput } from '../invocation-input.ts';
 import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../native-model.ts';
-import { assertTemporalIssueSources, captureGithubIssue, githubIssueBudget, issueReviewSource, type RetainedIssue } from '../issues.ts';
+import { assertTemporalIssueSources, captureDispatchedGithubIssue, githubIssueBudget, readDispatchedGithubIssue, type RetainedIssue, type IssueReviewSource } from '../issues.ts';
 import { roleInvocationPolicy } from '../role-invocation-policy.ts';
 import { roleResult } from '../role-result.ts';
 import { namesCandidate } from '../source-verdict.ts';
@@ -416,9 +416,11 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
   // Keep every new Windows checkout independent of the nested artifact paths.
   // The route names the state by its identity, which for a migrated home is the old junction path; build under the real home.
   const workspaceRoot = process.platform === 'win32' ? join(stateLocation(goal.route.state), 'worktrees') : undefined;
+  const {outcomes: ticketSources} = await goalTicketSources(goal, new Set([outcome.key]),'dispatch');
   const [owner, children, review] = await prepareRootAssignment(goal.intake, goal.project, {
     id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
     ...(applicable?.outcome==='partly-done'&&applicable.applied?{remainingAcceptance:applicable.remaining}:{}),
+    ticketSource: ticketSources.get(outcome.key),
   });
   if (!review?.team) throw ApplicationFailure.nonRetryable('Goal outcome needs its prepared review and team');
   const store = new FactoryStore(goal.route.state,{readOnly:true});
@@ -528,39 +530,48 @@ export interface AggregateOutcomeEvidence extends Omit<GoalOutcomeReceipt,'statu
   ciChecks?: import('../ci-check.ts').CiReceipt[];
 }
 
-async function captureAggregateTickets(goal: GoalInput, identity: string, directory: string, keys:ReadonlySet<string>) {
+async function goalTicketSources(goal: GoalInput, keys:ReadonlySet<string>, mode:'dispatch'|'review') {
   const store = new FactoryStore(goal.route.state, {readOnly: true});
   let tickets,projects;
   try {
     tickets = store.tickets(goal.intake.id);
-    projects = [goal.project.repo,...store.projects().map(project=>project.repo)];
+    projects = mode==='dispatch' ? [goal.project.repo,...store.projects().map(project=>project.repo)] : [];
   }
   finally { store.close(); }
   const tracker = openTracker({type: 'github'}, goal.project.repo)!;
   const budget=githubIssueBudget();
   const captures = new Map<string, RetainedIssue>();
-  const capture = async (url:string, name:string) => {
+  const capture = async (url:string) => {
     const key=url.toLowerCase();
     let captured = captures.get(key);
     if (!captured) {
-      captured = await captureGithubIssue(url, identity, join(directory, name), projects,budget);
+      const inputId = 'ticket-' + createHash('sha256').update(key).digest('hex').slice(0, 24);
+      const inputDirectory = join(goal.directory, 'ticket-inputs', inputId);
+      captured = mode==='dispatch'
+        ? await captureDispatchedGithubIssue(url,inputId,inputDirectory,projects,budget)
+        : readDispatchedGithubIssue(url,inputId,inputDirectory,budget);
       captures.set(key, captured);
     }
     return captured;
   };
-  const entries = tickets.flatMap(({outcome, ticket}, index) => {
+  const entries = tickets.flatMap(({outcome, ticket}) => {
     if (!keys.has(outcome) || ticket?.tracker !== 'github') return [];
     const ref = validatedTicketRef(tracker, ticket);
     if (!ref) throw ApplicationFailure.nonRetryable('Invalid bound GitHub ticket for ' + outcome);
-    return [{outcome, url:ref.url, name:'ticket-'+index}];
+    return [{outcome, url:ref.url}];
   });
   const parentRef = goal.intake.brief?.ticket?.ref;
   const configured = parentRef ? openTracker(projectTracker(goal.project), goal.project.repo) : undefined;
   const parent = parentRef && configured?.config.type==='github' ? configured.parseRef(parentRef) : undefined;
   const outcomes=new Map<string,RetainedIssue>();
-  for(const {outcome,url,name} of entries)outcomes.set(outcome,await capture(url,name));
-  const parentTicketSource=parent ? await capture(parent.url,'parent-ticket') : undefined;
+  for(const {outcome,url} of entries)outcomes.set(outcome,await capture(url));
+  const parentTicketSource=parent ? await capture(parent.url) : undefined;
   return {outcomes, parentTicketSource};
+}
+
+function dispatchTicketEvidence(source:RetainedIssue):IssueReviewSource {
+  return source.status==='read' ? source : {url:source.url,status:'unavailable',
+    error:'No verified dispatch-time ticket body is available. Review using the retained brief and acceptance.'};
 }
 
 async function matchesAggregateTarget(git:GitDelivery,project:Project,target:string,delivered?:true):Promise<boolean>{
@@ -623,7 +634,12 @@ export async function prepareAggregateGoalReview(
   if(unpublished&&!bindings.some(outcome=>outcome.key===unpublished.key&&outcome.status==='Verified'&&outcome.candidate===unpublished.candidate)){
     throw ApplicationFailure.nonRetryable('Unpublished candidate does not match its verified outcome');
   }
-  assertTemporalIssueSources(intake.sources, 'goal aggregate preparation');
+  const ticketSources = finalReview ? await goalTicketSources(goal,new Set(active.map(item=>item.key)),'review') : undefined;
+  const parentTicketSource = ticketSources?.parentTicketSource;
+  const reviewSources = [...(ticketSources?.outcomes.values() ?? []), ...(parentTicketSource ? [parentTicketSource] : [])];
+  const ticketUrls = new Set(reviewSources.map(source => source.url.toLowerCase()));
+  const intakeSources = intake.sources?.filter(source => !ticketUrls.has(source.url.toLowerCase()));
+  assertTemporalIssueSources(intakeSources, 'goal aggregate preparation');
   const git = new GitDelivery();
   const directory = join(goal.directory, identity);
   mkdirSync(directory, { recursive: true });
@@ -654,19 +670,17 @@ export async function prepareAggregateGoalReview(
   }
   const workspace = await git.create(project, identity, join(directory, 'work'), candidate);
   if (await git.candidate(workspace.path) !== candidate) throw ApplicationFailure.nonRetryable('Aggregate review worktree changed');
-  const ticketSources = finalReview ? await captureAggregateTickets(goal, identity, directory,new Set(active.map(item=>item.key))) : undefined;
-  const parentTicketSource = ticketSources?.parentTicketSource;
   const reviewedOutcomes = bindings.map(item => {
     const ticketSource = ticketSources?.outcomes.get(item.key);
-    return ticketSource ? {...item, ticketSource:issueReviewSource(ticketSource)} : item;
+    return ticketSource ? {...item, ticketSource:dispatchTicketEvidence(ticketSource)} : item;
   });
-  const parentEvidence = parentTicketSource ? {parentTicketSource:issueReviewSource(parentTicketSource)} : {};
+  const parentEvidence = parentTicketSource ? {parentTicketSource:dispatchTicketEvidence(parentTicketSource)} : {};
   const supersessionEvidence=superseded.length?{superseded}:{};
   const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes, ...parentEvidence,...supersessionEvidence })).digest('hex');
   const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes, ...parentEvidence,...supersessionEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
-    generation: 1, candidate, workspace, instructions, goalReview, sources: intake.sources, context: intake.notes };
+    generation: 1, candidate, workspace, instructions, goalReview, sources: intakeSources, context: intake.notes };
   const commandForRole = backendAgentCommand(goal.backend?.configuration, goal.backend?.commands ?? {}, goal.backend?.admitted, goal.backend?.frozenPermissions);
   const command = commandForRole('verifier', job, project);
   const repairGuidance = unpublished
@@ -674,12 +688,11 @@ export async function prepareAggregateGoalReview(
       + ' in the verdict. Omit it when the finding needs work outside that outcome.'
     : '';
   const ticketGuidance = finalReview
-    ? '\nUse the Factory-captured ticketSource.file for the issue body, comments and their authors. Use parentTicketSource.file for the parent issue when supplied. These local captures satisfy tracker reads requested by the brief. If a required capture is unavailable, return an external wait naming the issue and the evidence needed.'
+    ? '\nUse the Factory-captured ticketSource.file for the issue body, comments and their authors. Use parentTicketSource.file for the parent issue when supplied. When a dispatch-time capture is unavailable, review without that issue body using the retained brief and acceptance.'
     : '';
   const supersessionGuidance=superseded.length?'\nThe owner confirmed goalReview.superseded. Review the current outcomes and remaining acceptance. Treat the listed replacements as scope decisions.':'';
-  const captured = new Set([...(ticketSources?.outcomes.values()??[]),parentTicketSource]
-    .filter((source):source is RetainedIssue=>source?.status==='read'));
-  const sources = captured.size ? [...intake.sources??[], ...captured] : intake.sources;
+  const captured = new Set(reviewSources.filter(source => source.status==='read'));
+  const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
   const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),

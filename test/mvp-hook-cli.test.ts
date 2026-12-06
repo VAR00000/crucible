@@ -105,7 +105,7 @@ function observeCall(fixture:ReturnType<typeof developerWorktree>,tool_name:stri
  return run.stdout.trim();
 }
 
-for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits and records all seven incident calls by default`,()=>{
+for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits incident calls by default and records read scope observations`,()=>{
  const fixture=developerWorktree(role),{root,cwd,policy,directory}=fixture;
  for(const [folder,file] of [['bin','ledger.js'],['test','cli.test.js']] as const){
   mkdirSync(join(cwd,folder));writeFileSync(join(cwd,folder,file),'// fixture');
@@ -128,8 +128,9 @@ for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits
   ...shellCommands.map(cmd=>observeCall(fixture,'exec_command',{cmd}))];
  assert.deepEqual(responses.filter(Boolean),[]);
  const events=readFileSync(join(directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
- assert.deepEqual(events.map(event=>event.command),commands);
- assert.deepEqual(events.map(event=>event.tool),tools);
+ const observed=(index:number)=>role!=='developer'||index!==4;
+ assert.deepEqual(events.map(event=>event.command),commands.filter((_,index)=>observed(index)));
+ assert.deepEqual(events.map(event=>event.tool),tools.filter((_,index)=>observed(index)));
  for(const event of events){
   assert.equal(event.observed,true);assert.equal(event.role,role);
   assert.ok(Number.isFinite(Date.parse(event.at)));assert.ok(event.rule);assert.ok(event.reason);
@@ -143,7 +144,7 @@ for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits
   'Read scope requires an allow-listed read command. "node" has no proven file targets',
   'Read scope requires separate shell arguments with balanced quotes',
   'Read scope requires separate shell arguments with balanced quotes',
- ]);
+ ].filter((_,index)=>observed(index)));
 });
 
 test('observe mode still enforces a configured Git hook and protected write destinations',()=>{
@@ -161,6 +162,215 @@ test('observe mode still enforces a configured Git hook and protected write dest
  }
  const patch=`*** Begin Patch\n*** Add File: ${join(repo,'outside.txt')}\n+fixture\n*** End Patch`;
  assert.match(observeCall(fixture,'apply_patch',{command:patch}),/deny/);
+});
+
+function writeLocalCheckFixtures(cwd:string){
+ mkdirSync(join(cwd,'node_modules','.bin'),{recursive:true});
+ mkdirSync(join(cwd,'node_modules','vitest'));
+ mkdirSync(join(cwd,'node_modules','eslint','bin'),{recursive:true});
+ writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+ writeFileSync(join(cwd,'node_modules','vitest','package.json'),JSON.stringify({name:'vitest',bin:{vitest:'vitest.mjs'}}));
+ writeFileSync(join(cwd,'node_modules','vitest','vitest.mjs'),'fixture');
+ writeFileSync(join(cwd,'node_modules','.bin','vitest'),'fixture');
+ writeFileSync(join(cwd,'node_modules','.bin','vitest.cmd'),'fixture');
+ writeFileSync(join(cwd,'node_modules','eslint','bin','eslint.js'),'fixture');
+ writeFileSync(join(cwd,'node_modules','.bin','prettier.cmd'),'fixture');
+}
+
+test('Developer shell recognition covers scoped check, Git, edit, patch and redirection forms',()=>{
+ const fixture=developerWorktree(),{cwd,policy,git}=fixture,change=readMvpHookPolicy(policy);
+ const evaluate=(cmd:string)=>evaluateMvpHook(change,'codex',
+  {cwd,hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:cmd}},policy);
+ git(cwd,'commit','-m','candidate');
+ writeLocalCheckFixtures(cwd);
+ const patch="*** Begin Patch\n*** Add File: fixture.txt\n+fixture\n*** End Patch";
+ const commands=[
+  'npm test','npm.cmd test -- README.md -t "fixture case"','npm test -- --test-name-pattern="fixture case"',
+  'npm run test','npm.cmd run test -- README.md -t "fixture case"','npm test README.md',
+  'node --test README.md','node --test --test-name-pattern="fixture case" README.md','npx vitest','npx vitest run README.md',
+  'node_modules/.bin/vitest.cmd run README.md',
+  'git add README.md && git commit -m "Update fixture"',
+  'git add -- README.md; git commit -m "Update fixture"; git status --short;',
+  'git commit --amend -m "Update fixture" -m "Describe the update"',
+  `git -C '${cwd}' commit -m "Update fixture"`,
+  'Get-Content -LiteralPath README.md > copy.txt',
+  'Get-Content -LiteralPath README.md 2>$null',
+  'New-Item -ItemType Directory -Force -Path scratch',
+  'Remove-Item -LiteralPath scratch.txt -Force',
+  "$p='README.md'\n$s=Get-Content -Raw -LiteralPath $p\n$s=$s -replace 'fixture','sample'\nSet-Content -LiteralPath $p -Value $s -NoNewline",
+  `@'\n${patch}\n'@ | apply_patch`,
+  `$patch = @'\n${patch}\n'@; apply_patch $patch`,
+  'git add -- README.md\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\ngit commit -m "Update fixture"',
+  "git diff --check; $lines=Get-Content README.md; $start=[Array]::IndexOf($lines,'fixture'); \"line=$($start + 1)\"; git add README.md; git commit -m 'Update fixture'",
+  "git commit -m 'Update fixture'; git status --short --branch; git log -1 --format=%H%n%P%n%s; git diff --check HEAD^ HEAD; $lines=Get-Content README.md; 'paths={0}' -f ((git diff-tree --no-commit-id --name-only -r HEAD) -join ',')",
+  "$p='README.md'; $s=Get-Content -Raw $p; $s=[regex]::Replace($s,'(fixture)',{ param($m) $left=$m.Groups[1].Value; if ($left -like 'fixture*') { $left.TrimEnd() } else { 'sample' } }); Set-Content -Path $p -Value $s -NoNewline; git add README.md",
+  "$p='README.md'; $s=Get-Content -Raw $p; $s=$s.Replace('fixture','sample'); Set-Content -LiteralPath $p -Value $s -NoNewline; git diff --check",
+  "(Get-Content README.md).Replace('fixture','sample') | Set-Content README.md",
+  "((Get-Content README.md) -replace 'fixture','sample') | Set-Content README.md",
+  "$p='README.md'; $s=Get-Content -Raw $p; $s=$s -replace 'fixture','sample'; Set-Content -Path $p -Value $s -NoNewline; git add README.md; git status --short; git diff --cached --check",
+  "$p='README.md'; $s=Get-Content -Raw $p; $s=$s -replace 'fixture','sample'; Set-Content -Path $p -Value $s -NoNewline; Get-Content README.md | Select-Object -Skip 2 -First 5",
+  "$p='README.md'; $s=[System.IO.File]::ReadAllText($p); if (-not $s.Contains('fixture')) { throw 'Missing fixture' }; $s=$s.Replace('fixture','sample'); [System.IO.File]::WriteAllText($p,$s,[System.Text.UTF8Encoding]::new($false)); git diff --check",
+  "$p='README.md'; $s=Get-Content -Raw $p; $insert=@'\nfixture\n'@; $s=$s.Replace('sample',$insert); Set-Content $p $s -NoNewline; npm test -- --test-name-pattern='fixture case'",
+  "$p='README.md'\n$s=Get-Content -Raw $p\n$section=@'\nsample\n'@\nSet-Content -LiteralPath $p -Value $s.Replace('fixture',$section) -NoNewline\n$lines=Get-Content -LiteralPath $p\n$i=[Array]::FindIndex($lines,[Predicate[string]]{param($line) $line -eq 'sample'})\n(Get-Content -LiteralPath $p | Select-Object -Skip $i -First ($i + 1))",
+  "Remove-Item -LiteralPath scratch.txt -ErrorAction SilentlyContinue; node --test --test-name-pattern='fixture case' README.md",
+  `$p='README.md'; $s=Get-Content -Raw $p; $insert=@'\nsample\n'@; Set-Content $p $s.Replace('fixture',$insert) -NoNewline; & '${process.execPath}' --test README.md`,
+  "node node_modules/eslint/bin/eslint.js README.md\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\ngit add README.md\ngit commit -m 'Update fixture'",
+  "@'\nfixture\n'@ | Set-Content -Encoding utf8 README.md\nnode --test README.md",
+  'git add README.md; git diff --cached --check; node --test --test-name-pattern="fixture case" README.md',
+  'node_modules/.bin/prettier.cmd --write README.md\nnpm.cmd test -- README.md -t "fixture case"',
+  'npm test -- README.md; exit $LASTEXITCODE',
+  "$p=Join-Path $env:TEMP 'fixture.txt'; Set-Content -LiteralPath $p -Value fixture; Remove-Item -LiteralPath $p",
+ ];
+ assert.deepEqual(commands.flatMap(cmd=>{
+  const result=evaluate(cmd);
+  return result.allowed?[]:[{cmd,reason:result.reason}];
+ }),[]);
+});
+
+test('Developer shell recognition preserves outside, state and ambiguous refusals',()=>{
+ const fixture=developerWorktree(),{cwd,root,repo,policy}=fixture,change=readMvpHookPolicy(policy);
+ const state=join(root,'state');
+ mkdirSync(state);
+ const evaluate=(cmd:string)=>evaluateMvpHook(change,'codex',
+  {cwd,hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:cmd}},policy);
+ const unboundProbe="$p = Join-Path $env:TEMP 'fixture.txt'; Set-Content -LiteralPath $p -Value fixture; node ./cli.js $p; Remove-Item -LiteralPath $p";
+ for(const cmd of [
+  "Get-Content README.md > ../repo/out.txt",
+  'Get-Content ../repo/private.txt 2>$null',
+  `git -C '${repo}' commit -m "outside"`,
+  `$path = '${join(state,'report.json')}'; 'fixture' | Set-Content -LiteralPath $path`,
+  'Set-Content -LiteralPath ../repo/README.md -Value fixture',
+  'npm install','npx some-remote-package','npm run other-script','npm exec -- other-tool',
+  'npm test --prefix ../repo','npm run test README.md --prefix=../repo','npm test -- --prefix ../repo',
+  'node --test --test-reporter-destination=../repo/output','npx --package fixture vitest',
+  "git config --global user.name fixture",
+  "Get-Content README.md > $destination",
+  "Get-Content README.md > .git",
+  "Set-Content -Path 'scratch[12].txt' -Value fixture",
+  "@'\n*** Begin Patch\n*** Add File: ../repo/out.txt\n+fixture\n*** End Patch\n'@ | apply_patch",
+  "git merge --no-edit unbound",
+  unboundProbe,
+ ]){
+  const result=evaluate(cmd);
+  assert.equal(result.allowed,false,cmd);
+ }
+ for(const cmd of [
+  "Get-Content README.md > ../repo/out.txt",
+  'Get-Content ../repo/private.txt 2>$null',
+  `git -C '${repo}' commit -m "outside"`,
+  `$path = '${join(state,'report.json')}'; 'fixture' | Set-Content -LiteralPath $path`,
+  unboundProbe,
+ ])assert.match(observeCall(fixture,'Bash',{command:cmd}),/deny/,cmd);
+ const verifier=developerWorktree('verifier');
+ assert.match(observeCall(verifier,'Bash',{command:unboundProbe}),/deny/);
+});
+
+test('every recognized PowerShell command checks outside redirections in an edit chain',()=>{
+ const {cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
+ writeLocalCheckFixtures(cwd);
+ const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
+  {cwd,hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command}},policy).allowed;
+ const commands=[
+  "Join-Path $env:TEMP 'fixture.txt'", 'Set-Content scratch.txt fixture',
+  'New-Item -ItemType Directory -Path scratch','Remove-Item -LiteralPath scratch.txt',
+  "'fixture' | Out-Null",'Get-Content README.md | Select-Object -First 1',
+  "@'\n*** Begin Patch\n*** Add File: scratch.txt\n+fixture\n*** End Patch\n'@ | apply_patch",
+  'Get-Content README.md','Get-ChildItem .','Get-Item README.md','Test-Path README.md','Select-String fixture README.md',
+  'cat README.md','type README.md','head README.md','tail README.md','wc README.md','ls .','dir .',
+  'sort README.md','uniq README.md','grep fixture README.md','sed -n 1p README.md','rg --no-config fixture README.md',
+  'cd .','pwd','echo fixture','git status --short','git add README.md',
+  'npm test','node --test README.md','npx vitest run README.md','node_modules/.bin/vitest.cmd run README.md',
+  'node_modules/.bin/prettier.cmd --write README.md','node node_modules/eslint/bin/eslint.js README.md',
+ ];
+ const refusals=commands.flatMap(command=>{
+  const chain=`Set-Content README.md fixture; ${command}`;
+  assert.ok(evaluate(chain),command);
+  return evaluate(`${chain} > ../repo/out.txt`)?[command]:[];
+ });
+ assert.deepEqual(refusals,[]);
+ assert.equal(evaluate("Set-Content README.md fixture; Join-Path $env:TEMP 'fixture.txt' > scratch.txt 2> ../repo/out.txt"),false);
+});
+
+test('PowerShell instance methods require a proven text receiver for Replace',()=>{
+ const {cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
+ const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
+  {cwd,hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command}},policy).allowed;
+ const edit='Set-Content README.md fixture';
+ for(const method of [
+  ".Replace('README.md','../repo/backup.txt')", ".Replace('README.md',$destination)",
+  ".CopyTo('../repo/out.txt')", ".MoveTo('../repo/out.txt')", '.Delete()', '.Create()', '.OpenWrite()',
+ ]){
+  assert.equal(evaluate(`$file=Get-Item README.md; $destination='scratch.txt'; $result=$file${method}; ${edit}`),false,method);
+ }
+});
+
+test('Developer npm test refuses earlier package file edits in the same chain',()=>{
+ const fixture=developerWorktree(),{cwd,git}=fixture;
+ mkdirSync(join(cwd,'nested'));
+ writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+ writeFileSync(join(cwd,'nested','.npmrc'),'ignore-scripts=false');
+ git(cwd,'add','package.json','nested/.npmrc');
+ for(const command of [
+  'Set-Content package.json fixture; npm test',
+  "Set-Content -LiteralPath 'nested/package-lock.json' -Value fixture; npm.cmd run test",
+  "$p='nested/.npmrc'; Remove-Item -LiteralPath $p; npm test",
+  'echo fixture > nested/.npmrc; npm test',
+  'Rename-Item nested/.npmrc config.txt; npm test',
+  'git mv nested/.npmrc nested/config.txt; npm test',
+  'git restore -- package.json; npm test',
+  'git restore -- nested; npm test',
+ ])assert.match(observeCall(fixture,'exec_command',{command}),/deny/,command);
+ for(const command of [
+  'Get-Content package.json; npm test',
+  'git restore --staged -- package.json; npm test',
+  'Set-Content README.md package.json; npm test',
+  'npm test; Set-Content package.json fixture',
+ ])assert.equal(observeCall(fixture,'exec_command',{command}),'',command);
+});
+
+test('Developer npm test admits existing pretest and posttest scripts',()=>{
+ const fixture=developerWorktree();
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({
+  scripts:{test:'node --test',pretest:'echo before',posttest:'echo after'},
+ }));
+ assert.equal(observeCall(fixture,'exec_command',{command:'npm test'}),'');
+});
+
+test('Developer test runners use the assigned package and refuse other lifecycle commands in observe mode',()=>{
+ const fixture=developerWorktree(),{cwd,repo,policy}=fixture,change=readMvpHookPolicy(policy);
+ const evaluate=(command:string,workdir:string)=>evaluateMvpHook(change,'codex',
+  {cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command,workdir}},policy).allowed;
+ const manifest={scripts:{test:'node --test'}};
+ mkdirSync(join(cwd,'test'));
+ writeFileSync(join(repo,'package.json'),JSON.stringify(manifest));
+ writeFileSync(join(cwd,'package.json'),JSON.stringify(manifest));
+ assert.equal(evaluate('npm run test','test'),true);
+ assert.equal(evaluate('node --test','test'),true);
+ assert.equal(evaluate('npm test -- ../repo/README.md','test'),false);
+ for(const command of ['npm test','node --test','npx vitest'])assert.equal(evaluate(command,repo),false,command);
+ for(const command of ['npm install','npx some-remote-package','npm run other-script','npm test --prefix ../repo'])
+  assert.match(observeCall(fixture,'exec_command',{command}),/deny/,command);
+ assert.match(observeCall(fixture,'exec_command',{command:'node --test',workdir:repo}),/deny/);
+ assert.match(observeCall(fixture,'exec_command',{command:'cd ../repo; node --test'}),/deny/);
+ assert.match(observeCall(fixture,'exec_command',{
+  command:'node --test --test-reporter-destination=../repo/output | Select-Object -First 1',
+ }),/deny/);
+ assert.equal(evaluate('npx vitest','.'),false);
+ unlinkSync(join(cwd,'package.json'));
+ assert.equal(evaluate('npm test','.'),false);
+ assert.equal(evaluate('node --test','.'),false);
+ writeLocalCheckFixtures(cwd);
+ const path=process.env.PATH;
+ try{
+  writeFileSync(join(repo,'vitest.cmd'),'fixture');
+  process.env.PATH=repo;
+  assert.equal(evaluate('vitest run','.'),false);
+  process.env.PATH=join(cwd,'node_modules','.bin');
+  assert.equal(evaluate('vitest run','.'),true);
+ }finally{
+  if(path===undefined)delete process.env.PATH;
+  else process.env.PATH=path;
+ }
 });
 
 test('native read tools observe scope refusals across providers',()=>{
@@ -187,11 +397,14 @@ test('the same rule records the command in observe and enforce modes',()=>{
 
 test('a read observation before an authorized Git write leaves the call allowed',()=>{
  const fixture=developerWorktree();
- const command='Get-Content README.md | Select-Object -First 1; git add README.md';
- assert.equal(observeCall(fixture,'exec_command',{cmd:command}),'');
- const event=JSON.parse(readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8'));
- assert.equal(event.observed,true);
- assert.equal(event.command,command);
+ writeFileSync(join(fixture.cwd,'package.json'),'{}');
+ const commands=[
+  'Get-Content README.md | Select-Object -First 1; git add README.md',
+  'node --test README.md | Select-Object -First 1; git add README.md',
+ ];
+ for(const cmd of commands)assert.equal(observeCall(fixture,'exec_command',{cmd}),'',cmd);
+ const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.deepEqual(events.map(event=>[event.command,event.observed]),commands.map(command=>[command,true]));
 });
 
 // The report redacts paths and message bodies. Keep its exact tool calls, flags and chain shape with literal operands.

@@ -323,6 +323,7 @@ export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unk
 export interface DashboardView {
   superagent?:SuperagentSnapshot;
   at:string; state:string; build:string; temporalUi:string; banners:string[];
+  guardInfo?:string;
   machineLeases?:{held:DashboardLease[];waiting:DashboardLease[];expired?:ExpiredDashboardLease[]};
   release?:Release|null;
   versionLabel?:string;

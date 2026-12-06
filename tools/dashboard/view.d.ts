@@ -64,12 +64,13 @@ export function working(outcome:OutcomeView):boolean;
 export interface LiveRow {goal:GoalView;outcome?:OutcomeView;ownerCase?:OwnerCase;value:DisplayStatus;ticket:string;title:string;phase:string;role:string;doing:string;since?:string;tail?:GoalView['tail'];
   /** A contributor of a team ticket, shown under its lead. */ sub?:true;decided?:OutcomeView['decided']}
 export function liveRows(goal:GoalView):LiveRow[];
-export function figure(goal:GoalView,now?:number):string;
+export function activitySummary(activity:NonNullable<GoalView['tail']>,currentRole?:string):string;
+export function figure(goal:GoalView,now?:number,ticketsShown?:boolean):string;
 export interface ProjectTicket {key:string;outcome:OutcomeView;goal:GoalView;runs:number;deps:string[];request:string;
   /** The prerequisites it still waits for, by their latest state. */
   waitsFor?:string[]}
 export function projectTickets(view:Shown,project:string):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
-export interface ProjectBlock {id:string;name:string;mark:string;line:string;canStart:boolean;orchestrator?:DashboardView['projects'][number]['orchestrator'];
+export interface ProjectBlock {id:string;name:string;mark:string;line:string;details:string;canStart:boolean;orchestrator?:DashboardView['projects'][number]['orchestrator'];
   running:GoalView[];attention:OwnerCase[];drafts:GoalView[];history:(GoalView&{earlier:GoalView[]})[];idle:boolean;archived:boolean;needsCount:number;nowCount:number}
 export function projectBlocks(view:Shown&Pick<DashboardView,'projects'>,now?:number,showArchived?:boolean):ProjectBlock[];
 export function archivedCount(view:Pick<DashboardView,'projects'>):number;

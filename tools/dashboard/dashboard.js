@@ -1,4 +1,4 @@
-import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,figure,goalActionState,goalStatus,goalWideActions,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,pipelineLanes,pipelineMarkers,projectBlocks,projectTicketReason,projectTickets,releaseFooter,repairLabel,richText,since,splitProgress,staleness,stepDuration,ticketFindings,ticketLabel,ticketRuns,ticketStatusItem,trackerLinks,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
+import {activitySummary,ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,figure,goalActionState,goalStatus,goalWideActions,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,pipelineLanes,pipelineMarkers,projectBlocks,projectTicketReason,projectTickets,releaseFooter,repairLabel,richText,since,splitProgress,staleness,stepDuration,ticketFindings,ticketLabel,ticketRuns,ticketStatusItem,trackerLinks,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {notificationSettings} from '/notifications.js';
 import {machineLeaseRow} from '/view.js';
@@ -944,10 +944,11 @@ $('tabs').addEventListener('keydown',event=>{
   chooseTab(event.key==='Home' ? 'now' : event.key==='End' ? 'needs' : tab==='now' ? 'needs' : 'now',true);
 });
 /** The project's mark, name and one status line; the More menu holds Start work, the Orchestrator and the project graph. */
-function projectHeader(block, {menu=true,heading='h3'}={}) {
+function projectHeader(block, {menu=true,heading='h3',showDetails=false}={}) {
   return h('div',{class:'project-head',style:'--accent:'+accentOf(block.id)},
     h('span',{class:'project-mark','aria-hidden':'true'},block.mark),
-    h('div',{class:'project-text'},h(heading,{class:'project-name'},block.name),h('div',{class:'project-line'},block.line)),
+    h('div',{class:'project-text'},h(heading,{class:'project-name'},block.name),h('div',{class:'project-line'},block.line),
+      showDetails&&block.details?h('div',{class:'project-details'},block.details):null),
     menu?projectMenu(block):null);
 }
 function projectMenu(block, openGraph) {
@@ -969,27 +970,27 @@ const ACCENTS = 6;
 /** Each project keeps its colour: its place among the registered projects. */
 const accentOf = id => {const index = view?.projects.findIndex(project=>project.id===id) ?? -1;return 'var(--accent-'+((index<0?view.projects.length:index)%ACCENTS)+')';};
 const rowTitle = title => h('span',{class:'row-title',title},title);
-/** One line per request: state, number, title and one figure. */
+/** One line per request or ticket, with a figure and a ticket number where available. */
 function requestRow(goal, extra='', outcome, card=outcomeCase(goal,outcome)) {
   const value = outcome ? outcomeStatus(outcome,card) : goalStatus(goal,card);
   const ticket = outcome ? ticketLabel(outcome) : '';
-  return h('button',{type:'button',class:'row-line '+value.tone+(extra?' '+extra:''),'data-goal':goal.id,'data-outcome':outcome?.key,
+  return h('button',{type:'button',class:'row-line '+value.tone+(ticket?'':' no-number')+(extra?' '+extra:''),'data-goal':goal.id,'data-outcome':outcome?.key,
     onclick:()=>openSheet(card&&extra!=='request-row'?ownerTarget(card):{detail:goal.id,ticket:outcome?.key})},
     h('span',{class:'row-state '+value.tone},h('span',{class:'row-icon','aria-hidden':'true'},value.icon),value.rowStatus),
-    h('span',{class:'row-number'},ticket||'–'),rowTitle(outcome ? outcome.title||ticket : goal.title),
-    h('span',{class:'row-figure'},card?.attention||outcome ? value.stepStatus : figure(goal)));
+    ticket?h('span',{class:'row-number'},ticket):null,rowTitle(outcome ? outcome.title||ticket : goal.title),
+    h('span',{class:'row-figure'},extra==='request-row'?figure(goal,Date.now(),true):card?.attention||outcome?value.stepStatus:figure(goal)));
 }
 /** A live ticket or contributor with reserved space for the worker's latest activity. */
 function liveRow(row) {
   const value = row.value;
   const target = {detail:row.goal.id,ticket:row.outcome?.key};
   const activity = row.tail;
-  return h('button',{type:'button',class:'row-line live-row phase-'+row.phase+(row.sub?' sub-row':''),'data-goal':row.goal.id,'data-outcome':target.ticket,
+  return h('button',{type:'button',class:'row-line live-row phase-'+row.phase+(row.ticket?'':' no-number')+(row.sub?' sub-row':''),'data-goal':row.goal.id,'data-outcome':target.ticket,
     onclick:()=>openSheet(target)},
     h('span',{class:'row-state phase-'+row.phase},h('span',{class:'row-icon','aria-hidden':'true'},value.graphIcon),value.liveRowStatus),
-    h('span',{class:'row-number'},row.ticket||'–'),rowTitle(row.title),
+    row.ticket?h('span',{class:'row-number'},row.ticket):null,rowTitle(row.title),
     h('span',{class:'row-figure'},[row.role,row.doing].filter(Boolean).join(' · ')+(row.since?' · ':''),live(row.since,'','',row.phase==='needs-owner')),
-    h('span',{class:'row-tail'+(activity?'':' quiet')},activity ? tailParts(activity)
+    h('span',{class:'row-tail'+(activity?'':' quiet')},activity ? tailParts(activity,row.role)
       : row.phase==='external-wait'||row.phase==='needs-owner' ? 'No worker is active while it waits.' : 'Waiting for the worker’s first activity…'));
 }
 /** One decision record in full: its text, what it refuses, how the Verifier judges after it, and the reviewer's answer. */
@@ -1025,22 +1026,22 @@ function activityKind(text) {
     : /^(edit|writ|wrote)/.test(word) ? 'editing' : /^search/.test(word) ? 'searching' : 'testing';
   return {kind,rest,code:true};
 }
-function tailParts(activity) {
-  const {kind,rest,code} = activityKind(activity.text);
-  return [h('span',{class:'tail-head'},h('span',{class:'tail-label'},h('strong',{class:'tail-who'},activity.role),' ',
-    h('span',{class:'tail-kind'},kind||'activity')),activity.at?h('span',{class:'tail-age'},live(activity.at,'',' ago',true)):null),
-    h(code?'code':'span',{class:'tail-what'},rest)];
+function tailParts(activity,currentRole) {
+  return h('span',{class:'tail-head'},h('span',{class:'tail-label'},h('strong',{class:'tail-who'},activity.role),' ',
+    activitySummary(activity,currentRole)),activity.at?h('span',{class:'tail-age'},live(activity.at,'',' ago',true)):null);
 }
 /** The first thing in a live ticket's detail: the latest activity in full and the recent ones. */
 function activityBlock(item) {
   const latest = item?.tail, list = item?.activity?.length ? item.activity : latest ? [latest] : [];
-  if (!latest) return null;
-  const {kind,rest,code} = activityKind(latest.text);
+  const contributors = item?.team?.filter(member=>member.tail) ?? [];
+  if (!latest&&!contributors.length) return null;
+  const description = latest&&activityKind(latest.text);
   return h('section',{class:'activity','aria-label':'What the worker is doing'},
-    h('p',{class:'activity-latest'},h('strong',null,latest.role),' ',kind?h('span',{class:'tail-kind'},kind):null,' ',h(code?'code':'span',null,rest),
-      latest.at?h('span',{class:'muted'},' · ',live(latest.at,'',' ago')):null),
-    h('ol',{class:'activity-list','aria-label':'Recent activity'},list.slice().reverse().map(entry=>h('li',null,
-      entry.at?h('span',{class:'activity-at'},clock(entry.at)):null,' ',h('span',null,entry.text)))));
+    description?h('p',{class:'activity-latest'},h('strong',null,latest.role),' ',description.kind?h('span',{class:'tail-kind'},description.kind):null,' ',
+      h(description.code?'code':'span',null,description.rest),latest.at?h('span',{class:'muted'},' · ',live(latest.at,'',' ago')):null):null,
+    h('ol',{class:'activity-list','aria-label':'Recent activity'},
+      list.slice().reverse().map(entry=>h('li',null,entry.at?h('span',{class:'activity-at'},clock(entry.at)):null,' ',h('span',null,entry.text))),
+      contributors.map(member=>h('li',null,h('strong',null,member.name),' · ',member.tail.text))));
 }
 function folding(key, title, count, ...children) {
   if (!count) return null;
@@ -1055,7 +1056,7 @@ function historyRows(goals) {
 function nowBlock(block) {
   const sending = outgoing.filter(sent=>sent.project===block.id);
   const rows = block.running;
-  // An idle project is one line: its name, when it last delivered, its History.
+  // An idle project keeps its history behind the fold.
   if (block.idle && !sending.length) return h('section',{class:'project-block compact'+(block.archived?' archived':''),'aria-label':block.name,style:'--accent:'+accentOf(block.id)},
     projectHeader(block),
     folding('history:'+block.id,'History',block.history.length,historyRows(block.history.slice(0,more.has(block.id)?500:20)),
@@ -1063,12 +1064,13 @@ function nowBlock(block) {
     folding('drafts:'+block.id,'Drafts',block.drafts.length,historyRows(block.drafts)));
   return h('section',{class:'project-block','aria-label':block.name,style:'--accent:'+accentOf(block.id)},projectHeader(block),
     rows.length||sending.length ? h('ul',{class:'rows'},
-      sending.map(sent=>h('li',null,h('div',{class:'row-line live-row sending'},h('span',{class:'row-state live'},h('span',{class:'spinner','aria-hidden':'true'}),'Sending'),
-        h('span',{class:'row-number'},'–'),rowTitle(sent.text),h('span',{class:'row-figure'},'Handing the goal to the Orchestrator…')))),
-      // A split request has its own line with its phase, above its live tickets.
+      sending.map(sent=>h('li',null,h('div',{class:'row-line live-row sending no-number'},h('span',{class:'row-state live'},h('span',{class:'spinner','aria-hidden':'true'}),'Sending'),
+        rowTitle(sent.text),h('span',{class:'row-figure'},'Handing the goal to the Orchestrator…')))),
+      // A split request has its own state and delivery tally above the current tickets.
       block.running.flatMap(goal=>[...(goal.outcomes.length>1?[h('li',{class:'request-item'},requestRow(goal,'request-row',undefined,primaryOwnerCase(ownerCases(goal))))]:[]),
         ...liveRows(goal).map(row=>h('li',null,liveRow(row),row.decided?decidedLine(row):null,
-          row.sub?null:superagentDecisionLink(h,row.outcome?.superagentAnswer??(!row.outcome?goal.superagentAnswer:undefined))))]))
+          row.sub?null:superagentDecisionLink(h,row.outcome?.superagentAnswer??(!row.outcome?goal.superagentAnswer:undefined)))),
+        ...goal.outcomes.filter(outcome=>phaseOf(outcome)==='waits-for-ticket').map(outcome=>h('li',null,requestRow(goal,'',outcome)))]))
       : h('p',{class:'block-quiet'},'Nothing running.'),
     folding('drafts:'+block.id,'Drafts',block.drafts.length,h('p',{class:'hint'},'Planning conversations nobody answered; they disappear after 24 hours.'),historyRows(block.drafts)),
     folding('history:'+block.id,'History',block.history.length,historyRows(block.history.slice(0,more.has(block.id)?500:20)),
@@ -1096,7 +1098,7 @@ function renderHome() {
   const chosen = query().get('project') ?? '';
   const blocks = projectBlocks(view,Date.now(),showArchived).filter(block=>!chosen||block.id===chosen);
   const needs = blocks.reduce((sum,block)=>sum+block.needsCount,0), running = blocks.reduce((sum,block)=>sum+block.nowCount,0);
-  if (!tab) tab = needs ? 'needs' : 'now';
+  if (!tab) tab = blocks.some(block=>block.attention.some(card=>!card.goal.draft)) ? 'needs' : 'now';
   const unfold = openFolds;
   if (openFolds) {for (const block of blocks) opened.add(openFolds+':'+block.id);openFolds = '';}
   queueMicrotask(()=>{if (unfold) for (const fold of $('panel-now').querySelectorAll(`details.fold[data-fold="${unfold}"]`)) fold.open = true;});
@@ -1131,7 +1133,8 @@ function detailFor(goal, outcome, scoped, cases, card) {
       h('article',{class:'card goal ticket-detail','aria-label':outcome.title},
         h('ol',{class:'outcomes','aria-label':'Ticket detail'},outcomeRow(outcome,goal,ruling?activity:null,card))));
   }
-  const activity = goal.active?activityBlock(goal.outcomes.find(item=>item.tail)??goal):null;
+  const activitySource = goal.outcomes.length===1 ? goal.outcomes[0] : goal.outcomes.find(item=>item.tail);
+  const activity = goal.active ? activityBlock(activitySource)??activityBlock(goal) : null;
   const ruling = goal.outcomes.length===1 && outcomeStatus(goal.outcomes[0],card).ruling;
   const article = goal.draft||cases.some(entry=>entry.attention) ? needsCard(scoped,cases,card)
     : goal.active ? runningCard(scoped,ruling?activity:null,cases,card) : finishedCard(withEarlier(scoped,view.history),cases,card);
@@ -1343,7 +1346,7 @@ function renderProjects() {
     const next = query();event.currentTarget.checked ? next.set('delivered','hide') : next.delete('delivered');
     history.replaceState(history.state,'',location.pathname+'?'+next+location.hash);render();}}),' Hide fully delivered requests') : null;
   disposeGraphs(box);
-  box.replaceChildren(h('div',{class:'project-block wide',style:'--accent:'+accentOf(block.id)},projectHeader(block,{heading:'h2'}),toggle),
+  box.replaceChildren(h('div',{class:'project-block wide',style:'--accent:'+accentOf(block.id)},projectHeader(block,{heading:'h2',showDetails:true}),toggle),
     shown.length ? graphPanel(block,shown,portrait,selected,requests) : empty(tickets.length?'Every request of this project is delivered.':'No tickets yet: the Orchestrator is still planning.'),
     block.history.length||block.drafts.length ? h('div',{class:'project-block'},folding('projects-history:'+block.id,'History',block.history.length,historyRows(block.history)),
       folding('projects-drafts:'+block.id,'Drafts',block.drafts.length,historyRows(block.drafts))) : null);
@@ -1691,6 +1694,9 @@ function renderMachineLeases() {
   box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
 function banners() {
+  const guard = $('worker-guard'), guardInfo = view?.guardInfo??'';
+  if (guard.textContent!==guardInfo) guard.textContent = guardInfo;
+  guard.hidden = !guardInfo;
   const list = [...(view?.banners??[]),problem,offline,view?staleness(view.at):''].filter(Boolean);
   const key = JSON.stringify([list,(view?.superagent?.events??[]).filter(row=>row.status==='unhandled'||row.event.kind==='escalation').map(row=>row.event.id)]);
   if ($('banners').dataset.key===key) return;

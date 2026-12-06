@@ -4,6 +4,70 @@ import {test} from 'node:test';
 import {writeFileSync} from 'node:fs';
 import {base,browser,detail,fixture,fixtureLink,fromMore,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
+test('a phone shows current work and keeps project and worker details reachable',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('phone-run',{width:390,height:844,mobile:true,dark:true,fixedTime:true});
+  try {
+    const block = page.locator('#panel-now .project-block').first();
+    assert.equal(await block.locator('.project-line').innerText(),'1 goal · 2 tickets in progress · 3 waiting · nothing needs you');
+    const goal = block.locator('.request-row');
+    assert.match(await goal.locator('.row-state').innerText(),/Running$/);
+    assert.equal(await goal.locator('.row-number').count(),0);
+    assert.equal(await goal.locator('.row-figure').innerText(),'0 of 5 delivered');
+    const tickets = block.locator('.rows .row-line[data-outcome]');
+    assert.equal(await tickets.count(),5);
+    assert.deepEqual(await tickets.locator('.tail-label').allInnerTexts(),['Verifier reviewing','Developer submitted candidate d26c6c4']);
+    assert.match(await tickets.first().locator('.row-figure').innerText(),/Checks · .* running/);
+    const waiting = (await tickets.locator('.row-state').allInnerTexts()).slice(2);
+    assert.ok(waiting.every(state=>state.endsWith('Queued')));
+    assert.doesNotMatch(await block.innerText(),/Get-ChildItem|CPU 95%|11 of 16/);
+    assert.equal(await overflow(page),0);
+    await shot(page,'crucible-phone-current-work');
+    await tickets.first().click();
+    const sheet = page.locator('#sheet-body .activity');
+    await sheet.waitFor();
+    assert.match(await sheet.innerText(),/Get-ChildItem.*C:\\fixture/);
+    await page.keyboard.press('Escape');
+    await fromMore(block,'Project graph');
+    const project = page.locator('#project-view .wide');
+    await project.waitFor();
+    assert.match(await project.innerText(),/11 of 16 tickets delivered.*1 queued \(CPU 95%\)/);
+    assert.equal(await overflow(page),0);
+  } finally {await page.close();}
+});
+
+test('a phone shows the raw contributor command in a single ticket detail without lead activity',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states.running!);
+  const goal = snapshot.running[0]!, outcome = goal.outcomes[0]!;
+  const command = 'Running node --test test/report.test.js';
+  delete goal.tail;
+  delete outcome.tail;
+  outcome.team = [{name:'developer-report',tail:{role:'Developer',text:command}}];
+  const page = await open('running',{width:390,mobile:true,snapshot});
+  try {
+    assert.doesNotMatch(await page.locator('#panel-now').innerText(),/node --test/);
+    const body = await detail(page,outcome.title);
+    assert.deepEqual(await body.locator('.activity-list li').allInnerTexts(),['developer-report · '+command]);
+  } finally {await page.close();}
+});
+
+test('the phone shows the current worker guard counts as status information',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const guardInfo='Worker guard, 1.4.0 (2026.12.06.4): 2 refused · 41 observed';
+  const page=await open('idle',{width:360,mobile:true,snapshot:{...states.idle!,guardInfo}});
+  try{
+    const guard=page.locator('#worker-guard');
+    assert.equal(await guard.innerText(),guardInfo);
+    assert.equal(await guard.getAttribute('role'),'status');
+    assert.equal(await page.locator('#banners').getByText(/Worker guard/).count(),0);
+    assert.equal(await overflow(page),0);
+    use('idle');
+    await nextDashboardPoll(page);
+    await guard.waitFor({state:'hidden'});
+  }finally{await page.close();}
+});
+
 test('parallel review shows a running Verifier, elapsed time and pass count on phone and desktop',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const width of [390,1440]) {
@@ -130,14 +194,13 @@ test('the main page has two tabs: Now groups live work under each project, Needs
     const block = page.locator('#panel-now .project-block').first();
     assert.equal(await block.locator('.project-name').innerText(),'fixture-toolkit');
     assert.equal(await block.locator('.project-mark').innerText(),'FT');
-    assert.match(await block.locator('.project-line').innerText(),/^1 running · \d+ of \d+ tickets delivered$/);
+    assert.equal(await block.locator('.project-line').innerText(),'1 goal · 1 ticket in progress · nothing needs you');
     const row = block.locator('.live-row').first();
     assert.match(await row.locator('.row-state').innerText(),/●\s*Running/);
     assert.equal(await row.locator('.row-number').innerText(),'#8');
     assert.match(await row.locator('.row-figure').innerText(),/^Developer · implementing · \d+ min \d\d s$/);
-    assert.equal(await row.locator('.tail-label').innerText(),'Developer editing');
-    assert.equal(await row.locator('.tail-what').innerText(),'src/report.js');
-    assert.equal(await row.locator('.tail-what').evaluate(node=>getComputedStyle(node).fontFamily.toLowerCase().includes('mono')),true,'the command reads in monospace');
+    assert.equal(await row.locator('.tail-label').innerText(),'Developer editing files');
+    assert.doesNotMatch(await row.innerText(),/src\/report\.js/);
     // Finished work waits behind History; the main tabs carry no list of it.
     assert.equal(await block.locator('details.fold',{hasText:'History'}).evaluate(node=>(node as HTMLDetailsElement).open),false);
     // Keyboard: arrows move between the tabs.
@@ -163,13 +226,13 @@ test('a running line keeps its height while its time ticks and its worker activi
     const elapsed = await row.locator('.row-figure .elapsed').innerText();
     await page.waitForFunction(previous=>document.querySelector('.live-row .row-figure .elapsed')?.textContent!==previous,elapsed,{timeout:5000});
     assert.deepEqual(await measure(),before,'a tick moves nothing');
-    // The worker's next activity is a long command: it wraps within the same reserved height.
+    // A long command has the same compact layout as the previous activity.
     const changed = JSON.parse(JSON.stringify(states.running));
     changed.running[0].outcomes[0].tail = changed.running[0].tail = {role:'Developer',text:'Running rg -n -i "quota|reset|usage|threshold|window|limit" src/ledger_lab tests/integration --glob "!*.snap" '.repeat(3),at:new Date(now).toISOString()};
     writeFileSync(fixture,JSON.stringify(changed));
-    await page.waitForFunction(()=>/^rg -n/.test(document.querySelector('.live-row .tail-what')?.textContent??''),undefined,{timeout:6000});
+    await page.waitForFunction(()=>/working on the ticket/.test(document.querySelector('.live-row .tail-label')?.textContent??''),undefined,{timeout:6000});
     assert.deepEqual(await measure(),before,'new activity moves nothing');
-    assert.ok(await row.locator('.tail-what').evaluate(node=>node.scrollHeight>node.clientHeight),'a long command wraps to four lines and is cut there');
+    assert.doesNotMatch(await row.innerText(),/rg -n/);
     assert.equal(await overflow(page),0);
     await shot(page,'main-live-phone');
   } finally {await page.close();}
@@ -212,7 +275,7 @@ test('a detail opens in a sheet with the existing content, keeps focus inside, a
 test('a cold open shows each project at rest and keeps recent work behind History, with its pipeline, ticket and commit',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('idle');
-  assert.match(await page.locator('#panel-now .project-block').first().innerText(),/fixture-toolkit[\s\S]*idle · last delivered[\s\S]*History/);
+  assert.match(await page.locator('#panel-now .project-block').first().innerText(),/fixture-toolkit[\s\S]*idle[\s\S]*History/);
   assert.equal(await page.locator('#panel-now').getByText('Nothing running.').count(),0,'an idle project is one compact line');
   await tab(page,'Now');
   const fold = page.locator('#panel-now details.fold',{hasText:'History'}).first();
@@ -243,8 +306,8 @@ test('a cold open shows each project at rest and keeps recent work behind Histor
   await rows.first().click();
   assert.equal(await page.locator('#sheet-body a.ticket').first().getAttribute('href'),'https://github.com/example-owner/fixture-toolkit/issues/16');
   await page.locator('#sheet-close').click();
-  assert.equal(await page.locator('#panel-now details.fold',{hasText:'Drafts'}).count(),1,'an old unanswered plan is a draft, not a request for the owner');
-  assert.equal(await page.locator('#count-needs').innerText(),'0');
+  assert.equal(await page.locator('#panel-now details.fold',{hasText:'Drafts'}).count(),1,'the unanswered draft stays in the Drafts fold');
+  assert.equal(await page.locator('#count-needs').innerText(),'1');
   await shot(page,'idle-wide');
   await page.close();
 });

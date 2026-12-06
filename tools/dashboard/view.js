@@ -245,7 +245,7 @@ export function ownerCases(goal={}) {
       raw.summary,ruleSummary.join('\n')) : undefined);
     const reply = (kind==='question'||!!raw.question)&&(!removed||list(goal.actions).includes('reply'))&&
       (!!question||controls.some(item=>item.action==='answer'));
-    const attention = raw.attention??goal.needsYou??false;
+    const attention = (raw.attention??goal.needsYou??false) || (goal.draft===true&&kind==='question');
     const shown = ruleCard ? [...ruleSummary,ruleSummary.join('\n')] : [summary];
     const presentation = {attention,answered,content:{kind}};
     const status = outcome ? outcomeStatus(outcome,presentation) : goalStatus(goal,presentation);
@@ -534,6 +534,23 @@ export const working = outcome => ['running','repairing'].includes(phaseOf(outco
 const roleOf = step => /orchestrator|planning/i.test(step) ? 'Orchestrator' : /final review|verif|review/i.test(step) ? 'Verifier'
   : /check/i.test(step) ? 'Checks' : /merg|integrat/i.test(step) ? 'Merge' : /develop|repair/i.test(step) ? 'Developer' : '';
 const lower = text => text ? text[0].toLowerCase()+text.slice(1) : '';
+/** Summarize the event for the live row. The original remains in ticket details. */
+export function activitySummary(activity, currentRole='') {
+  const event = activity.text.replace(/^(Said|Says|Replied):\s*/i,'');
+  const candidate = /^Submitted candidate:? ([a-f0-9]{7,40})$/i.exec(event);
+  if (candidate) return 'submitted candidate '+candidate[1].slice(0,7);
+  const verdict = /^Returned a (passing|rejecting) verdict\b/i.exec(event);
+  if (verdict) return 'returned a '+verdict[1].toLowerCase()+' verdict';
+  if (activity.role==='Verifier') return 'reviewing';
+  if (activity.role==='Runner' || currentRole==='Checks' || /^(?:Running|Ran|Testing) .*\b(?:test|pytest|vitest|jest|check)\b/i.test(event))
+    return 'running checks';
+  if (/^(Said|Says|Replied):/i.test(activity.text)) return 'shared an update';
+  if (/^(?:Editing|Edited|Writing|Wrote)\b/i.test(event)) return 'editing files';
+  if (/^(?:Reading|Read|Searching|Searched|Finding)\b/i.test(event)) return 'inspecting files';
+  if (activity.role==='Orchestrator') return 'planning';
+  if (activity.role==='Developer') return 'working on the ticket';
+  return 'working';
+}
 /** What one live ticket does now, in a few words: "repair round 2", "reviewing", "check 2 of 3 running". */
 function doing(item,step='') {
   if (item.phase==='repairing') return 'repair round '+(item.rounds||1);
@@ -570,7 +587,7 @@ export function liveRows(goal) {
   });
 }
 /** The one figure a request's row shows: "4 of 8 delivered", "repairing, round 2", "blocked after 3 repairs". */
-export function figure(goal, now=Date.now()) {
+export function figure(goal, now=Date.now(), ticketsShown=false) {
   const outcomes = list(goal.outcomes);
   const single = outcomes.length===1 ? outcomes[0] : undefined;
   const rounds = single?.rounds ?? goal.rounds;
@@ -578,15 +595,17 @@ export function figure(goal, now=Date.now()) {
   const superseded = outcomes.filter(item=>item.step==='Superseded').length;
   const delivered = outcomes.filter(item=>item.state==='delivered').length-superseded;
   const tally = superseded ? `${delivered} delivered, ${superseded} superseded` : `${delivered} of ${outcomes.length} delivered`;
+  const progress = text=>ticketsShown?tally+' · '+text:text;
   if (goal.state==='question') return list(goal.actions).includes('start') ? 'plan ready' : 'waits for your answer';
   if (goal.draft) return 'draft · '+ago(goal.since,now);
   // Between the checks and the merge a split request says where it is: "3 of 3 checked · final review running".
   const checked = outcomes.filter(item=>item.checked||item.state==='delivered').length;
-  if (outcomes.length>1 && goal.finalReview?.state==='running') return checked+' of '+outcomes.length+' checked · final review running';
-  if (outcomes.length>1 && goal.finalReview?.state==='rejected' && goal.active) return 'final review rejected'+(goal.finalReview.sendsBack?' · '+goal.finalReview.sendsBack+' goes back':'');
+  if (outcomes.length>1 && goal.finalReview?.state==='running') return progress(checked+' of '+outcomes.length+' checked · final review running');
+  if (outcomes.length>1 && goal.finalReview?.state==='rejected' && goal.active) return progress('final review rejected'+(goal.finalReview.sendsBack?' · '+goal.finalReview.sendsBack+' goes back':''));
   if (outcomes.length>1 && goal.active) {
     const merging = outcomes.filter(item=>item.pipeline?.some(step=>step.state==='current'&&/^Merging into/.test(step.name)) || /^Integrating/.test(item.step??''));
-    if (merging.length) return 'merging '+merging.map(ticketLabel).join(', ');
+    if (merging.length) return progress('merging '+merging.map(ticketLabel).join(', '));
+    if (ticketsShown) return tally;
     // Tickets that wait for another ticket, and which ones they wait for.
     const waits = outcomes.filter(item=>phaseOf(item)==='waits-for-ticket');
     const blockers = [...new Set(waits.flatMap(item=>(item.dependsOn??[]).map(key=>outcomes.find(other=>other.key===key))
@@ -666,26 +685,30 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
   const blocks = ids.map(id=>{
     const info = projects.find(project=>project.id===id);
     const running = runningGoals.filter(goal=>goal.project===id), needs = ownerGoals.filter(goal=>goal.project===id);
-    const attention = needs.flatMap(ownerCases).filter(card=>card.attention);
     const history = grouped.history.find(group=>group.project===id)?.goals ?? [], drafts = grouped.drafts.filter(goal=>goal.project===id);
+    const attention = [...needs,...drafts].flatMap(ownerCases).filter(card=>card.attention);
     const name = info?.name ?? [...running,...needs,...history][0]?.projectName ?? id;
     const {tickets} = projectTickets(view,id);
     const count = phase => tickets.filter(entry=>phaseOf(entry.outcome)===phase).length;
     const live = tickets.filter(entry=>entry.goal.active&&working(entry.outcome)).length;
-    const waiting = tickets.filter(entry=>entry.goal.active&&['external-wait','paused'].includes(phaseOf(entry.outcome))).length;
+    const current = running.flatMap(goal=>list(goal.outcomes).map(outcome=>({...outcome,key:goal.id+':'+outcome.key})));
+    const ticketKey = outcome => outcome.ticket?.url || outcome.key;
+    const inProgress = new Set(current.filter(outcome=>working(outcome)||phaseOf(outcome)==='in-progress').map(ticketKey));
+    const waiting = new Set(current.filter(outcome=>['external-wait','paused','waits-for-ticket'].includes(phaseOf(outcome))||outcome.state==='queued').map(ticketKey));
+    for (const key of inProgress) waiting.delete(key);
     const needsCount = attention.length;
-    const requests = running.filter(goal=>goal.split);
-    const request = requests.length===1?requests[0]:undefined;
+    const activeGoals = new Set([...running.map(goal=>goal.id),...attention.filter(card=>!card.goal.draft).map(card=>card.goal.id)]).size;
     const last = history[0];
-    const line = [live?live+' running':'',needsCount?needsCount+(needsCount===1?' needs':' need')+' you':'',waiting?waiting+' waiting':'',
-      request?.outcomes?.length?request.outcomes.filter(outcome=>phaseOf(outcome)==='delivered').length+' of '+request.outcomes.length+' in this request':'',
-      tickets.length?count('delivered')+' of '+plural(tickets.length,'ticket')+' delivered':'',
-      !running.length&&!needsCount?(last?'idle · last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'idle'):'',
-      live||waiting?info?.parallelism??'':'',
+    const line = [activeGoals?plural(activeGoals,'goal'):'idle',inProgress.size?plural(inProgress.size,'ticket')+' in progress':'',waiting.size?waiting.size+' waiting':'',
+      needsCount?needsCount+(needsCount===1?' needs':' need')+' you':activeGoals?'nothing needs you':'',
       [...running,...needs,...history,...drafts].some(goal=>goal.detailsUnavailable||!Array.isArray(goal.outcomes))?detailsUnavailable:''].filter(Boolean).join(' · ');
-    return {id,name,canStart:info?.canStart??false,orchestrator:info?.orchestrator,running,attention,history,drafts,line,needsCount,
+    const details = [
+      tickets.length?count('delivered')+' of '+plural(tickets.length,'ticket')+' delivered':'',
+      !activeGoals&&last?'last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'',
+      info?.parallelism].filter(Boolean).join(' · ');
+    return {id,name,canStart:info?.canStart??false,orchestrator:info?.orchestrator,running,attention,history,drafts,line,details,needsCount,
       nowCount:live+running.filter(goal=>goal.state==='planning').length,
-      idle:!running.length&&!needsCount,archived:!!info?.archived,
+      idle:!activeGoals,archived:!!info?.archived,
       mark:(name??'').replace(/\(.*?\)/g,'').trim().split(/[-_\s.]+/).filter(Boolean).map(part=>part[0].toUpperCase()).join('').slice(0,2)||'?'};
   });
   return blocks.filter(block=>showArchived||!block.archived).sort((a,b)=>Number(a.idle)-Number(b.idle));

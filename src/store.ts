@@ -13,7 +13,7 @@ import type { Project } from './project.ts';
 import type {CopilotRole} from './copilot-session.ts';
 import type {ModelChoice} from './native-model.ts';
 import type {BackendBinding} from './backend-config.ts';
-import type { IssueRequest, IssueSource } from './issues.ts';
+import type { IssueRequest, IssueSource, RetainedIssue } from './issues.ts';
 import { validatePlan,isInformationalReply } from './planning.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import { goalReview, type GoalReview } from './goal-review.ts';
@@ -254,7 +254,8 @@ export interface Job extends Brief {
   /** The agreed documents the factory committed before the Developer started. */
   seededDocuments?: { commit: string; paths: string[] };
   goalReview?: GoalReview;
-  goal?: { intake: string; key: string; outcome: string; acceptance: string[]; covers: number[] };
+  goal?: { intake: string; key: string; outcome: string; acceptance: string[] | {index: number; text: string}[]; covers: number[] };
+  ticketSource?: RetainedIssue;
   id: string;
   phase: string;
   revision: number;

@@ -364,7 +364,8 @@ test('desktop owner and project actions share the phone payloads',async t=>{
     await desk.getByRole('button',{name:'Override',exact:true}).click();
     await recordedAction('revoke');
     assert.deepEqual(recorded().at(-1),{kind:'revoke',intake:'t2',outcome:'coverage',decision:'D-5e1f2a9c'});
-    await desk.getByRole('button',{name:'Answer',exact:true}).click();
+    const question = desk.locator('.desk-case',{hasText:'Show entry count in --top'});
+    await question.getByRole('button',{name:'Answer',exact:true}).click();
     const sheet = page.locator('#sheet');
     await sheet.getByRole('textbox',{name:'Your reply to the Orchestrator'}).fill('Use the small change.');
     await sheet.getByRole('button',{name:'Send reply',exact:true}).click();
