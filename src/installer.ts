@@ -465,10 +465,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const mode=readGuardMode(system.env);
   let releases:ReturnType<typeof guardDenialsByRelease>=[];
   try{
-    const defaultState=resolve(system.env.CRUCIBLE_DEFAULT_STATE??factoryHome(system.env.LOCALAPPDATA!));
-    const states=[...new Set([profile.state,defaultState,...knownInstallationStates(profile.root)])];
-    const history=readReleaseHistory(profile.state);
-    releases=guardDenialsByRelease(states,history.length||profile.state===defaultState?history:readReleaseHistory(defaultState));
+    releases=guardDenialsByRelease([profile.state],readReleaseHistory(profile.state));
   }catch{
     rows.push({...row('Guard history',false,'Could not read the retained release history.',false),warning:true});
   }

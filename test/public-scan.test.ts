@@ -63,11 +63,12 @@ test('reports generic hits in tracked text, binary and file names', t => {
 test('reports home directory paths ending at the username', t => {
   const f = fixture(t);
   const paths = [
-    'C:' + '/Users/' + 'Dev Smith',
+    'C:' + '/users/' + 'Dev Smith',
+    'c:' + String.raw`\Users\x`,
     'Z:' + String.raw`\Users\Dev Smith`,
     '/home/' + '.alice',
-    '/Users/' + 'someone',
-    '/home/' + 'dev',
+    '/Users/' + 'Alice',
+    '/home/' + 'Dev Smith',
     'PATH=/usr/bin:' + '/home/' + '.alice',
     ';C:' + String.raw`\Users\Dev Smith`,
   ];
@@ -75,7 +76,8 @@ test('reports home directory paths ending at the username', t => {
   for (const [index, path] of paths.entries()) {
     f.write(`home-${index}.txt`, endings.map(ending => path + ending).reverse().join('\n'));
   }
-  f.write('ordinary.txt', ['Users', '/c/Users/' + 'someone', 'C://' + 'Users/someone',
+  f.write('ordinary.txt', ['/users/' + '${id}', '/home-page', '/HOME/' + 'x',
+    'Users', '/c/Users/' + 'someone', 'C://' + 'Users/someone',
     '/home/' + '"', '/Users/' + '\\someone', 'X:' + '/Users\\someone'].join('\n'));
   const result = f.scan();
   assert.equal(result.status, 1, result.stderr);

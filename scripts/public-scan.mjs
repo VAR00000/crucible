@@ -8,7 +8,7 @@ const exampleDomains = new Set(['example.com', 'example.org', 'localhost',
   'users.noreply.github.com', 'noreply.github.com', 'users.noreply.gitlab.com', 'noreply.gitlab.com']);
 const isExample = domain => exampleDomains.has(domain) || /(?:^|\.)(?:invalid|test)$/.test(domain);
 const rules = [
-  {id: 'user-path', pattern: /(?<![a-z0-9])(?:[A-Z]:([\\/])Users\1|(?<![/\\])\/(?:home|Users)\/)[^\\/"'\r\n\u2028\u2029]+/gi},
+  {id: 'user-path', pattern: /(?<![a-zA-Z0-9])(?:(?i:[A-Z]:([\\/])Users\1)|(?<![/\\])\/(?:home|Users)\/)[^\\/"'\r\n\u2028\u2029]+/g},
   {id: 'tailnet-host', pattern: /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net\b/gi},
   {id: 'email', pattern: /(?<![\w.%+-])[\w.%+-]{1,64}@((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|localhost)\b/gi,
     applies: match => !isExample(match[1].toLowerCase())},

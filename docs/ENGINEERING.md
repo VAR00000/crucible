@@ -131,7 +131,47 @@ Promote the exact canary revision after at least a day, a passing complete suite
 
 ### Release smoke and guard replay
 
-Run `node scripts/release-smoke.mjs` in the clean candidate checkout before publishing, with `CRUCIBLE_CONFIG` pointing to the signed-in, guarded smoke profile and `HERDR_TEMPORAL_ADDRESS` pointing to its isolated Temporal instance. Use the profile's approved low-effort models and executable bindings. The smoke submits one small local goal on a throwaway repository and checks the Runner's delivery receipt, exact target commit and native hook evidence. It budgets five minutes for the goal and retains diagnostics in Temp. The selected state records the commit, agent settings, duration and result in `release-smoke.jsonl`. Use the same `CRUCIBLE_STATE` for the source smoke, canary smoke and publisher if you select a custom state.
+Run the smoke before publishing from the root of a clean candidate checkout on Windows, with the checkout's dependencies installed and the agent CLIs selected by the profile installed and signed in.
+
+1. If `.factory/temporal-tools/cli/temporal.exe` is missing, install the repository's Windows Temporal CLI from PowerShell.
+
+   ```powershell
+   npm run update -- temporal-cli
+   ```
+
+2. Choose two distinct free ports, one for Temporal RPC and one for the UI. Exclude `7233` and `8233`. If `7234` and `8234` are free, run this command in the foreground and leave its terminal open.
+
+   ```powershell
+   & .\.factory\temporal-tools\cli\temporal.exe server start-dev --ip 127.0.0.1 --port 7234 --ui-port 8234
+   ```
+
+3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. The smoke requires `low` reasoning for every role. It accepts `gpt-6-luna` with Codex or Copilot and `claude-haiku-5-5` with Claude.
+
+   ```json
+   {
+     "version": 1,
+     "roles": {
+       "orchestrator": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+       "developer": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+       "verifier": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+       "triage": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+       "rulingReview": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" }
+     },
+     "permissions": { "yolo": false, "network": [] }
+   }
+   ```
+
+   Once Temporal is ready, open a second PowerShell terminal at the candidate checkout root. Replace the profile placeholder with the absolute path to the saved JSON and use the RPC port from `--port` in `HERDR_TEMPORAL_ADDRESS`.
+
+   ```powershell
+   $env:CRUCIBLE_CONFIG = '<absolute path to the smoke profile>'
+   $env:HERDR_TEMPORAL_ADDRESS = '127.0.0.1:7234'
+   node scripts/release-smoke.mjs
+   ```
+
+4. After the smoke exits, whether it succeeds or fails, return to the Temporal terminal and press Ctrl+C to stop that instance.
+
+The smoke submits one small local goal on a throwaway repository and checks the Runner's delivery receipt, exact target commit and native hook evidence. It budgets five minutes for the goal and retains diagnostics in Temp. The selected state records the commit, agent settings, duration and result in `release-smoke.jsonl`. Use the same `CRUCIBLE_STATE` for the source smoke, canary smoke and publisher if you select a custom state.
 
 Activation prints whether the selected commit has a recorded delivery. Staging on `next` can happen while smoke is pending. Canary publication and stable promotion require the record. An owner-authorized `--override-smoke "<one-line reason>"` is recorded in the ledger and included in release notes. The public CI and canary age checks still apply.
 

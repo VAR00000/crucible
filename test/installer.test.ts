@@ -766,6 +766,57 @@ test('offline doctor checks temporary configuration and state without live prere
   assert.match(f.output.join('\n'), /^FAIL \| Configuration \|/m);
 });
 
+test('doctor reports Guard history for the selected installation state', async t => {
+  const f = fixture(t);
+  const separateState = join(f.base, 'separate-state');
+  const freshState = join(f.base, 'fresh-state');
+  Object.assign(f.env, {CRUCIBLE_DEFAULT_STATE: f.state});
+  f.system.testLeftovers = async () => [];
+  cpSync(new URL('./fixtures/ci-install-config.json', import.meta.url), f.config);
+
+  const defaultRelease = {id: 'default-release', version: '1.4.0', activatedAt: '2026-03-01T00:00:00Z'};
+  const separateRelease = {id: 'separate-release', version: '2.0.0', activatedAt: '2026-03-02T00:00:00Z'};
+  for (const [state, release, denials] of [
+    [f.state, defaultRelease, [{observed: true, at: '2026-03-03T00:00:00Z'}]],
+    [separateState, separateRelease, [
+      {observed: false, at: '2026-03-03T00:00:00Z'},
+      {observed: true, at: '2026-03-01T00:00:00Z'},
+    ]],
+  ] as const) {
+    const directory = join(state, 'invocations', 'fixture-run', 'mvp-guard');
+    mkdirSync(directory, {recursive: true});
+    writeFileSync(join(state, 'releases.json'), JSON.stringify([
+      {...release, commit: 'a'.repeat(40), previous: null, changes: []},
+    ]));
+    writeFileSync(join(directory, 'events.jsonl'), denials.map(denial => JSON.stringify({
+      type: 'tool.read_denied', invocation: 'fixture-run', reason: 'fixture refusal', ...denial,
+    })).join('\n') + '\n');
+  }
+  mkdirSync(freshState);
+  registerInstallationState({root: f.root, state: f.state} as NonNullable<ReturnType<typeof readInstallation>>, separateState);
+
+  for (const [name, root, state, releases] of [
+    ['populated separate profile', join(f.base, 'separate-checkout'), separateState, [
+      {release: 'separate-release', version: '2.0.0', observed: 0, enforced: 1},
+      {release: 'unknown', observed: 1, enforced: 0},
+    ]],
+    ['fresh separate profile', join(f.base, 'fresh-checkout'), freshState, []],
+    ['default profile', f.root, f.state, [
+      {release: 'default-release', version: '1.4.0', observed: 1, enforced: 0},
+    ]],
+  ] as const) {
+    await t.test(name, async () => {
+      mkdirSync(root, {recursive: true});
+      f.env.CRUCIBLE_INSTALL_STATE = state;
+      f.output.length = 0;
+      assert.equal(await f.run(['doctor', '--offline', '--json', '--install', root]), 0, f.output.join('\n'));
+      const report = JSON.parse(f.output.join('\n'));
+      assert.equal(report.state, state);
+      assert.deepEqual(report.readGuard.releases, releases);
+    });
+  }
+});
+
 test('offline doctor gives the owner the saved remote and name of a leftover CI branch',async t=>{
   const f=fixture(t);
   mkdirSync(f.root);
