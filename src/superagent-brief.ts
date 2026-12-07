@@ -10,7 +10,7 @@ import {FactoryStore} from './store.ts';
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
 export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false){
-  const {event,hold,holdType,outcome,work}=superagents.event(id,actor);
+  const {event,hold,holdType,outcome,work}=superagents.event(id,actor,now);
   const goals=new Map([...view.history,...view.drafts,...view.recent,...view.needsYou,...view.running].map(goal=>[goal.id,goal]));
   const source=event.goal?goals.get(event.goal):undefined;
   const goal=source?.project===event.project?source:undefined;

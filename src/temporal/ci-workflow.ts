@@ -1,5 +1,5 @@
-import {CancellationScope,isCancellation,proxyActivities,sleep} from '@temporalio/workflow';
-import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../ci-check.ts';
+import {CancellationScope,condition,isCancellation,proxyActivities,sleep} from '@temporalio/workflow';
+import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../ci-check.ts';
 
 export interface CiTicket {state:string; intake:string; key:string}
 
@@ -11,6 +11,27 @@ const activities=proxyActivities<{
   recordRemoteCi(receipt:CiReceipt,verifierDirectory:string,ticket?:CiTicket):Promise<void>;
 }>({startToCloseTimeout:'35 seconds',scheduleToCloseTimeout:'40 seconds',heartbeatTimeout:'10 seconds',
   retry:{maximumAttempts:1},cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+async function runExport(request:CiRequest,deadline:number,boundary?:()=>Promise<void>):Promise<CiExportResult>{
+  const timeout=Math.max(1,deadline-Date.now())+120_000;
+  const {runRemoteCiExport}=proxyActivities<{runRemoteCiExport(request:CiRequest,deadline:number):Promise<CiExportResult>}>({
+    startToCloseTimeout:timeout,scheduleToCloseTimeout:timeout,heartbeatTimeout:'10 seconds',
+    retry:{maximumAttempts:1},cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+  const unavailable:CiExportResult={status:'unavailable',conclusion:'unavailable',reason:'The public CI export could not be confirmed.'};
+  await boundary?.();
+  if(!boundary)return retryable(runRemoteCiExport(request,deadline),unavailable);
+  const scope=new CancellationScope();
+  let finished=false;
+  const result=scope.run(()=>retryable(runRemoteCiExport(request,deadline),unavailable)).finally(()=>{finished=true;});
+  // Observe rejection even while a workflow boundary is pending.
+  void result.catch(()=>{});
+  try{
+    while(!await condition(()=>finished,5000))await boundary();
+    return await result;
+  }finally{
+    scope.cancel();
+    await result.catch(()=>{});
+  }
+}
 
 async function retryable<T>(operation:Promise<T>,fallback:T):Promise<T> {
   try { return await operation; }
@@ -27,6 +48,12 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
   const {check,candidate,base,policyHash,directory,identity}=request;
   const startedAt=new Date().toISOString(),deadline=Date.now()+Math.min(check.timeoutMs??DEFAULT_CI_TIMEOUT_MS,ownerTimeoutMs);
   const branch=ciBranch(check,identity);
+  if(check.export){
+    onWait('Waiting for the public CI export and matching push run.');
+    const result=await runExport(request,deadline,boundary);
+    return retainRemoteCheck({check,candidate,base,policyHash,directory,identity,branch,...result,startedAt,
+      completedAt:new Date().toISOString()},verifierDirectory,ticket);
+  }
   let destination:CiDestination|undefined, pushAttempted=false, pushed=false, run:CiRun|undefined;
   let observation:CiInspection={status:'unavailable',reason:'Waiting for the configured CI remote.'};
   let cleanup: string|undefined;
@@ -48,10 +75,10 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
       if (destination&&!pushed&&Date.now()<deadline) {
         const remote=destination;
         pushAttempted=true;
-        const failure=await CancellationScope.nonCancellable(()=>
+        const publication=await CancellationScope.nonCancellable(()=>
           retryable(activities.pushRemoteCi(request,remote),'CI publication could not be confirmed.'));
         if(CancellationScope.current().consideredCancelled)await CancellationScope.current().cancelRequested;
-        if (failure) observation={status:'unavailable',reason:failure};
+        if (typeof publication==='string') observation={status:'unavailable',reason:publication};
         else pushed=true;
       }
       if (destination&&pushed&&Date.now()<deadline) {

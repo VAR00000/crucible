@@ -8,13 +8,21 @@ import { watchDashboard } from '../dashboard-launch.ts';
 import { waitingTaskQueue } from './waiting-queue.ts';
 import { createFactoryWorker } from './create-worker.mjs';
 import { connectTemporalWorker } from './worker-connection.mjs';
+import { recoverRemoteCiExports } from './ci-activities.mjs';
 
 export async function runTemporalWorker({ address, namespace, taskQueue, identity, signal, onReady, store, state, superviseDashboard = true }) {
   const connection = Connection.lazy({ address, connectTimeout: temporalConnectTimeout });
   const backgroundStop = new AbortController();
   const backgroundSignal = AbortSignal.any([signal, backgroundStop.signal]);
-  let native, cleanup, dashboard;
+  let native, cleanup, dashboard, ciRecovery;
   try {
+    if (store) {
+      ciRecovery = recoverRemoteCiExports(store, backgroundSignal).then(pending=>{
+        if (pending) console.warn(`Remote CI cleanup: ${pending}`);
+      }).catch(error=>{
+        if (!backgroundSignal.aborted) console.warn('Remote CI cleanup failed',error);
+      });
+    }
     await temporalRpc(`Temporal worker connection/GetSystemInfo at ${address}`, () => connection.ensureConnected());
     native = await temporalRpc(`Temporal native worker connection at ${address}`, () => connectTemporalWorker(address));
     const binding = { namespace, taskQueue, identity };
@@ -41,7 +49,7 @@ export async function runTemporalWorker({ address, namespace, taskQueue, identit
     });
   } finally {
     backgroundStop.abort();
-    await Promise.allSettled([cleanup, dashboard]);
+    await Promise.allSettled([cleanup, dashboard, ciRecovery]);
     try { await native?.close(); }
     finally { await connection.close(); }
   }

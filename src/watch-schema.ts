@@ -5,7 +5,7 @@ export function initializeWatchSchema(db:DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS watch_events (
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, project TEXT, goal TEXT,
-      hold TEXT, body TEXT NOT NULL, replay_only INTEGER NOT NULL DEFAULT 0
+      hold TEXT, body TEXT NOT NULL, replay_only INTEGER NOT NULL DEFAULT 0, owner_pickup_due INTEGER
     );
     CREATE INDEX IF NOT EXISTS watch_event_holds ON watch_events(hold);
     CREATE TABLE IF NOT EXISTS watch_seen (
@@ -44,6 +44,8 @@ export function initializeWatchSchema(db:DatabaseSync) {
   `);
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='replay_only'").get())
     db.exec('ALTER TABLE watch_events ADD COLUMN replay_only INTEGER NOT NULL DEFAULT 0');
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='owner_pickup_due'").get())
+    db.exec('ALTER TABLE watch_events ADD COLUMN owner_pickup_due INTEGER');
   for(const column of ['priority','collapsed'])if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_reads') WHERE name=?").get(column))
     db.exec(`ALTER TABLE watch_reads ADD COLUMN ${column} INTEGER`);
   for(const column of ['outcome','hold_type','recipient'])if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name=?").get(column))
@@ -57,6 +59,12 @@ export function initializeWatchSchema(db:DatabaseSync) {
     CREATE INDEX IF NOT EXISTS watch_escalation_source ON watch_events(json_extract(body,'$.relatedEvent'))
       WHERE kind='escalation';
   `);
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='owner_escalation'").get())
+    db.exec(`ALTER TABLE watch_events ADD COLUMN owner_escalation TEXT;
+      UPDATE watch_events AS hold SET owner_escalation=(
+        SELECT e.id FROM watch_events e WHERE e.kind='escalation' AND e.replay_only=0
+          AND json_extract(e.body,'$.relatedEvent')=hold.id ORDER BY e.seq LIMIT 1
+      ) WHERE hold.owner_pickup_due IS NOT NULL;`);
   db.exec("INSERT OR IGNORE INTO watch_meta SELECT 'tail',coalesce(max(seq),0) FROM watch_events");
   db.exec(`UPDATE watch_registrations SET document=json_insert(document,'$.events[#]','escalation')
     WHERE 'needs-owner' IN (SELECT value FROM json_each(document,'$.events'))

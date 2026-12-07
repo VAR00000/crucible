@@ -35,6 +35,7 @@ import {applyInstallationEnvironment, distributionRoot, readInstallation, regist
   type Installation} from './installation-profile.ts';
 
 import {watchCommand,type WatchCommand} from './watch-cli.ts';
+import {drainOwnerWakes} from './watch-queue.ts';
 import {leaseKinds,type LeaseKind} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import type {LeaseCommand} from './lease-cli.ts';
@@ -97,17 +98,17 @@ const commands: Record<string, CommandSyntax> = {
   'watch wait': {usage: ' --name <name> [--timeout <seconds>] [--no-detector-check]'+superagentUsage, options: ['name','timeout','no-detector-check'], requires: 'name'},
   'watch ack': {usage: ' --name <name> <event-id-or-hold>'+superagentUsage, operands: [1,1], options: ['name'], requires: 'name'},
   'notify test': {usage: ' [--json]', options: ['json']},
-  'notify escalate': {usage: ' <event-id> [--json]', operands: [1,1], options: ['json']},
+  'notify escalate': {usage: ' <event-id>'+superagentUsage+' [--reason <text>] [--json]', operands: [1,1], options: ['reason','json']},
   'lease acquire': {usage: ' --kind <suite|scenario|browser|agent|build> [--exclusive] [--urgent] [--max-wait <seconds>] [--max-duration <seconds>] [--owner-pid <pid>] [--json]',
     options: ['kind','exclusive','urgent','max-wait','max-duration','owner-pid','json'], requires:'kind'},
   'lease release': {usage: ' <id> [--owner-pid <pid> | --stale] [--json]', operands:[1,1], options:['owner-pid','stale','json']},
   'lease run': {usage: ' --kind <suite|scenario|browser|agent|build> [--exclusive] [--urgent] [--max-wait <seconds>] -- <command> [args...]',
     options: ['kind','exclusive','urgent','max-wait'], requires:'kind'},
   'lease list': {usage: ' [--json]', options:['json']},
-  'superagent install': {usage:' <name> --tool <codex|claude|copilot> [--project <id>] [--goal <id>] [--events <a,b>] [--daily-check] '+
+  'superagent install': {usage:' <name> --tool <codex|claude|copilot> [--project <id>] [--goal <id>] [--events <a,b>] [--daily-check] [--keep-skill] '+
     '[--pickup-seconds <seconds>] [--handling-seconds <seconds>] [--listening-seconds <seconds>] [--lease-seconds <seconds>]'+
     ' [--launcher <auto|absolute executable> [--launcher-cwd <directory>] [--launcher-protocol]]'+wakeLimitUsage+jsonUsage,
-    operands:[1,1],requires:'tool',options:['tool','project','goal','events','daily-check','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
+    operands:[1,1],requires:'tool',options:['tool','project','goal','events','daily-check','keep-skill','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
       'launcher','launcher-cwd','launcher-protocol',...wakeLimitOptions,'json']},
   'superagent refresh-skill': {usage:' --tool <codex|claude|copilot>'+jsonUsage,requires:'tool',options:['tool','json']},
   'superagent list': {usage:superagentUsage+jsonUsage,options:['json']},
@@ -224,6 +225,7 @@ function parseCommandLine(input: string[]) {
   if (spec.requires&&!options.has(spec.requires)) fail('--'+spec.requires+' is required.');
   if (name==='schedule add'&&!options.has('cron')&&!options.has('at')) fail('Choose --cron or --at.');
   if (name==='superagent complete'&&!options.has('reason')) fail('--reason is required.');
+  if (name==='notify escalate'&&options.has('reason')&&!options.has('as')) fail('Use --as with --reason.');
   if (name==='superagent install'&&!options.has('launcher')&&
       (tail||['launcher-cwd','launcher-protocol',...wakeLimitOptions].some(flag=>options.has(flag)))) fail('Use --launcher to configure automatic waking.');
 
@@ -350,25 +352,44 @@ const output=()=>reportOutput(state);
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 let superagentContext:SuperagentInvocation|undefined;
 const watcherCommand=watcher||startupCommand==='superagent'||startupCommand==='schedule';
+async function ownerWakeExit(code:number,retryState?:string){
+  try{
+    const undelivered=await drainOwnerWakes(retryState);
+    if(!undelivered)return code;
+    writeFileSync(2,`${undelivered} undelivered owner ${undelivered===1?'wake':'wakes'}.\n`);
+  }catch{
+    writeFileSync(2,'Offline owner notification delivery is unavailable. Check Owner notifications in crucible doctor.\n');
+  }
+  return code||1;
+}
 if(asSuperagent||watcherCommand){
   try{
-    if(explicitState===undefined&&(watcherCommand||options.has('intake')||['status','conversation','discard','dismiss'].includes(startupCommand)))
+    if(explicitState===undefined&&(watcherCommand||options.has('intake')||['status','conversation','discard','dismiss','notify'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
-      const {authorizeSuperagent}=await import('./superagent-cli.ts');
+      const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
       superagentContext=await authorizeSuperagent(state,commandName,asSuperagent,superagentToken,superagentRun,options,args.slice(2),input);
+      if(commandName==='notify escalate'){
+        const queued=queueSuperagentEscalation(state,args[2]!,superagentContext,options.get('reason'));
+        const {notifyCommand}=await import('./notify-command.ts');
+        const result=await notifyCommand(state,args[2],jsonOutput,queued);
+        process.exit(await ownerWakeExit(result));
+      }
     }
-    if(watcher)process.exit((await watchCommand(watcher,options,args[2],commandArgs,state,superagentContext?.actor))??0);
+    if(watcher){
+      const result=await watchCommand(watcher,options,args[2],commandArgs,state,superagentContext?.actor);
+      process.exit(await ownerWakeExit(result??0,state));
+    }
     if(startupCommand==='superagent'||startupCommand==='schedule'){
       const {superagentCommand,scheduleCommand}=await import('./superagent-cli.ts');
       if(startupCommand==='superagent')await superagentCommand(args[1]!,state,root,options,args.slice(2),superagentContext,commandArgs);
       else scheduleCommand(args[1]!,state,options,args[2],superagentContext);
-      process.exit(0);
+      process.exit(await ownerWakeExit(0,state));
     }
   }catch(error){
     const message=error instanceof Error?error.message:String(error);
     console.error(output().text(superagentToken?message.replaceAll(superagentToken,'[credential redacted]'):message));
-    process.exit(1);
+    process.exit(await ownerWakeExit(1));
   }
 }
 if(startupCommand==='dashboard'&&options.has('ensure')){
@@ -946,4 +967,6 @@ try {
 } finally {
   try { releaseForeground?.(); }
   finally { store.close(); }
+  const wakeExit=await ownerWakeExit(0,superagentContext?state:undefined);
+  if(wakeExit)process.exitCode ||= wakeExit;
 }

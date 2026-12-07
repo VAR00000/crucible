@@ -3,8 +3,11 @@ import {projectGitEnvironment} from './project-git-environment.ts';
 import {devNull} from 'node:os';
 import {dirname} from 'node:path';
 import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
 import {GitDelivery} from './git.ts';
-import {ciBranch,parseCiCheck,type CiDestination,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from './ci-check.ts';
+import {ciBranch,parseCiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from './ci-check.ts';
+import {buildCiExport,ciGit,inCiExportScratch,scanCiExport} from './ci-export.ts';
+import {withCiExportLock} from './ci-export-lock.ts';
 import {samePath} from './path-identity.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
 import {FactoryStore} from './store.ts';
@@ -25,19 +28,29 @@ function checkedBranch(request:CiRequest) {
   const check=parseCiCheck(request.check);
   const branch=ciBranch(check,request.identity);
   if (!identityPattern.test(request.identity)||!commitHash.test(request.candidate)||!commitHash.test(request.base)||
-    branch.toLowerCase()===request.target.toLowerCase()) throw Error('Invalid CI branch or candidate');
+    [request.target,check.export?.base].some(value=>branch.toLowerCase()===value?.toLowerCase()))
+    throw Error('Invalid CI branch or candidate');
   return branch;
 }
 
-export function remoteCi(provider:CiProvider) {
+export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>string;denylist?:string}={}) {
+  function assertEligible(request:CiRequest) {
+    assertNotFactoryRepository(request.repo,undefined,false,request.state&&dirname(request.state),!!request.check.export);
+  }
+
   async function resolve(request:CiRequest):Promise<CiDestination|{reason:string}> {
     try {
       const branch=checkedBranch(request);
-      assertNotFactoryRepository(request.repo,undefined,false,request.state&&dirname(request.state));
+      assertEligible(request);
       const git=new GitDelivery();
       const common=async (cwd:string)=>git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir');
       if (!samePath(await common(request.repo),await common(request.cwd))) return {reason:'CI candidate belongs to a different repository.'};
       await git.command(request.repo,'check-ref-format',`refs/heads/${branch}`);
+      if (request.check.export) {
+        const {repository}=request.check.export;
+        return request.state?{url:'https://github.com/'+repository+'.git',repository}:
+          {reason:'Public CI export requires the install state database.'};
+      }
       const urls=(await git.command(request.repo,'remote','get-url','--push','--all','--',request.check.remote)).split(/\r?\n/);
       const url=urls[0]!;
       const repository=urls.length===1&&provider.repository(url);
@@ -45,34 +58,207 @@ export function remoteCi(provider:CiProvider) {
     } catch { return {reason:'Could not resolve the configured CI remote and candidate branch.'}; }
   }
 
-  async function transport({repo}:CiRequest,destination:CiDestination,signal:AbortSignal) {
+  async function transport({repo}:Pick<CiRequest,'repo'>,destination:CiDestination,signal:AbortSignal,scratch?:string) {
     if (provider.repository(destination.url)!==destination.repository) throw Error('Invalid CI destination');
+    const url=(scratch&&fixtures.exportUrl?.(destination.url))??destination.url;
     const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GCM_TRACE/i.test(key)));
-    const command=async (...args:string[])=>{
+    const command=async (args:string[],mutation=false)=>{
+      signal.throwIfAborted();
       const {stdout}=await execute(installedGit(repo),['--no-replace-objects','-c','core.longpaths=true',
-        '-c',`core.hooksPath=${devNull}`,'-c','http.followRedirects=false',...args],{cwd:repo,signal,windowsHide:true,
+        '-c',`core.hooksPath=${devNull}`,'-c','http.followRedirects=false',...args],{cwd:scratch??repo,signal:mutation&&scratch?undefined:signal,windowsHide:true,
         maxBuffer:256*1024,timeout:15_000,env:projectGitEnvironment(env,{GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never'})});
       return stdout.trim();
     };
     // The named remote's push URL is already expanded. Reject a second rewrite of that literal URL.
-    const rules=await command('config','--null','--get-regexp','^url\\..*\\.(insteadof|pushinsteadof)$')
+    const rules=await command(['config','--null','--get-regexp','^url\\..*\\.(insteadof|pushinsteadof)$'])
       .catch(error=>{if(error.code===1)return '';throw error;});
     if(rules.split('\0').some(rule=>{
       const newline=rule.indexOf('\n');
-      return newline>=0&&destination.url.startsWith(rule.slice(newline+1));
+      return newline>=0&&url.startsWith(rule.slice(newline+1));
     }))throw Error('The CI push URL has another Git URL rewrite');
-    return {read:async (ref:string)=>{
-      const line=await command('ls-remote','--refs','--',destination.url,ref);
-      if (!line) return;
-      const [sha,name]=line.split('\t');
-      if (!sha||!commitHash.test(sha)||name!==ref) throw Error('CI branch lookup returned another ref');
-      return sha;
-    },push:(lease:string,refspec:string)=>command('push','--no-follow-tags','--no-recurse-submodules','--no-verify',
-      `--force-with-lease=${lease}`,'--',destination.url,refspec)};
+    const list=async (pattern:string)=> {
+      const output=await command(['ls-remote','--heads','--refs','--',url,pattern]);
+      return output?output.split(/\r?\n/).map(line=>{
+        const [sha,ref,extra]=line.split('\t');
+        if(!sha||!commitHash.test(sha)||!ref?.startsWith('refs/heads/')||extra!==undefined)
+          throw Error('Invalid CI branch lookup');
+        return {sha,ref};
+      }):[];
+    };
+    return {list,read:async (ref:string)=>{
+      const entries=await list(ref);
+      if(!entries.length)return;
+      if(entries.length!==1||entries[0]!.ref!==ref)throw Error('CI branch lookup returned another ref');
+      return entries[0]!.sha;
+    },url,push:(updates:{ref:string;sha:string;candidate?:string}[])=>command([
+      'push','--no-follow-tags','--no-recurse-submodules','--no-verify',
+      ...updates.map(({ref,sha})=>`--force-with-lease=${ref}:${sha}`),'--',url,
+      ...updates.map(({ref,candidate})=>`${candidate??''}:${ref}`),
+    ],true)};
+  }
+
+  const exportDestination=(repository:string)=>({repository,url:'https://github.com/'+repository+'.git'});
+
+  async function sweep(repo:string,{repository,branchPrefix}:CiExportScope,signal:AbortSignal,fix:boolean,scratch:string):Promise<string[]> {
+    const remote=await transport({repo},exportDestination(repository),signal,scratch);
+    const prefix=`refs/heads/${branchPrefix}/`;
+    const list=async ()=>(await remote.list(prefix+'*')).filter(({ref})=>ref.startsWith(prefix));
+    let branches=await list();
+    if(fix&&branches.length){
+      // Check the refs even when a deletion succeeds or its acknowledgement is lost.
+      await remote.push(branches).catch(()=>{});
+      branches=await list();
+    }
+    return branches.map(({ref})=>ref.slice('refs/heads/'.length));
+  }
+
+  async function inspectExportScope(store:FactoryStore,scope:CiExportScope,fix:boolean,signal:AbortSignal,
+    env:NodeJS.ProcessEnv,wait:boolean):Promise<string[]> {
+    const {repository}=scope,repo=dirname(store.filename);
+    try{
+      const branches=await withCiExportLock(repository,env,signal,async ()=>{
+        const probe=AbortSignal.any([signal,AbortSignal.timeout(30_000)]);
+        const remaining=await inCiExportScratch({state:store.filename},ciGit(repo,probe),scratch=>sweep(repo,scope,probe,fix,scratch));
+        if(fix&&!remaining.length)store.forgetCiExportScope(scope);
+        return remaining;
+      },wait);
+      if(!branches)return [`A public CI export is active on ${repository}.`];
+      return branches.map(branch=>`Temporary branch ${branch} on ${repository} is awaiting removal.`);
+    }catch{
+      signal.throwIfAborted();
+      return [`Could not ${fix?'sweep':'list'} temporary CI branches on ${repository}.`];
+    }
+  }
+
+  async function inspectExports(store:FactoryStore,fix:boolean,signal:AbortSignal,env=process.env,wait=false):Promise<string[]> {
+    const notes:string[]=[];
+    const scopes=store.ciExportScopes();
+    for(const project of store.projects())for(const configured of project.ciChecks??[]){
+      if(!configured.export)continue;
+      try{
+        const check=parseCiCheck(configured);
+        scopes.push({repository:check.export!.repository,branchPrefix:check.branchPrefix});
+      }catch{notes.push(`Could not ${fix?'sweep':'list'} temporary CI branches on ${configured.export.repository}.`);}
+    }
+    const seen=new Set<string>();
+    for(const scope of scopes){
+      const {repository,branchPrefix}=scope;
+      const key=repository.toLowerCase()+' '+branchPrefix;
+      if(seen.has(key))continue;
+      seen.add(key);
+      notes.push(...await inspectExportScope(store,scope,fix,signal,env,wait));
+    }
+    return notes;
+  }
+
+  async function recoverExports(store:FactoryStore,signal:AbortSignal):Promise<string|undefined> {
+    return (await inspectExports(store,true,signal,process.env,true)).join(' ')||undefined;
+  }
+
+  async function waitForExport(request:CiRequest,destination:CiDestination,signal:AbortSignal):Promise<CiExportResult> {
+    let run:CiRun|undefined;
+    let observation:CiInspection={status:'unavailable',reason:'The CI service did not respond.'};
+    for(let interval=1000;!signal.aborted;interval=Math.min(interval*2,30_000)){
+      try{observation=await inspect(request,destination,run,signal);}
+      catch{if(signal.aborted)break;observation={status:'unavailable',reason:'The CI service did not respond.'};}
+      run=observation.run??run;
+      if(observation.status==='passed'||observation.status==='failed')return observation;
+      await delay(interval,undefined,{signal}).catch(error=>{if(!signal.aborted)throw error;});
+    }
+    const reason=observation.status==='unavailable'?observation.reason:
+      'No matching push run appeared before the wait deadline. Check the workflow trigger for the configured branch prefix.';
+    if(observation.status==='pending'&&observation.queued)
+      return {status:'unavailable',conclusion:'queued',reason:'The configured pipeline was still waiting for a runner at the CI wait deadline.',run};
+    if(observation.status==='pending'&&run)
+      return {status:'failed',conclusion:'timed_out',reason:'The pipeline exceeded its configured wait deadline.',run};
+    return {status:'unavailable',conclusion:'unavailable',reason,run};
+  }
+
+  async function runExport(request:CiRequest,deadline:number,signal:AbortSignal):Promise<CiExportResult> {
+    const unavailable=(reason:string):CiExportResult=>({status:'unavailable',conclusion:'unavailable',reason});
+    const remaining=deadline-Date.now();
+    if(remaining<=0)return unavailable('The public CI wait deadline expired.');
+    const attemptSignal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);
+    try{
+      const {export:publication,branchPrefix}=parseCiCheck(request.check),state=request.state;
+      if(!publication||!state)return unavailable('Public CI export requires the install state database.');
+      assertEligible(request);
+      const destination=exportDestination(publication.repository);
+      const scope={repository:publication.repository,branchPrefix};
+      const onDestination=(saved:CiExportScope)=>saved.repository.toLowerCase()===scope.repository.toLowerCase();
+      const preflight=new FactoryStore(state);
+      try{
+        // Sweep other repositories before taking the destination lock so exports never wait on nested locks.
+        const notes:string[]=[];
+        for(const saved of preflight.ciExportScopes().filter(saved=>!onDestination(saved))){
+          notes.push(...await inspectExportScope(preflight,saved,true,attemptSignal,process.env,true));
+        }
+        if(notes.length)return unavailable(notes.join(' '));
+      }finally{preflight.close();}
+      const result=await withCiExportLock(publication.repository,process.env,attemptSignal,async ()=>{
+        const publishSignal=AbortSignal.any([attemptSignal,AbortSignal.timeout(105_000)]);
+        // The scratch repository and lock outlive cancellation until the final sweep finishes.
+        return inCiExportScratch(request,ciGit(request.repo,publishSignal),async scratch=>{
+          let result:CiExportResult;
+          let githubChangesDropped=false;
+          let cleanup:string|undefined;
+          try{
+            const ref='refs/heads/'+checkedBranch(request);
+            const current=await resolve(request);
+            if('reason' in current||await new GitDelivery().candidate(request.cwd)!==request.candidate) {
+              result=unavailable('The locally verified candidate could not be resolved for public CI.');
+            }else{
+              const git=ciGit(request.repo,publishSignal);
+              const exported=await scanCiExport(request,publication,ref,scratch,git,fixtures.denylist);
+              if('status' in exported)result=exported;
+              else{
+                githubChangesDropped=exported.githubChangesDropped;
+                const sweepStore=new FactoryStore(state);
+                try{
+                  const retired=sweepStore.ciExportScopes().filter(saved=>onDestination(saved)&&saved.branchPrefix!==branchPrefix);
+                  const branches=await sweep(request.repo,scope,publishSignal,true,scratch);
+                  let previousBranchesRemain=branches.length>0;
+                  for(const saved of retired){
+                    const remaining=await sweep(request.repo,saved,publishSignal,true,scratch);
+                    if(remaining.length)previousBranchesRemain=true;
+                    else sweepStore.forgetCiExportScope(saved);
+                  }
+                  if(previousBranchesRemain)throw Error('Previous CI branches remain');
+                }finally{sweepStore.close();}
+                const remote=await transport(request,destination,publishSignal,scratch);
+                const candidate=await buildCiExport(publication,exported,scratch,remote.url,git);
+                const store=new FactoryStore(state);
+                try{store.rememberCiExportScope(scope);}
+                finally{store.close();}
+                await remote.push([{ref,sha:'',candidate}]);
+                result=await waitForExport(request,{...destination,candidate},attemptSignal);
+              }
+            }
+          }catch{
+            result=unavailable('Could not scan or publish the candidate for public CI.');
+          }finally{
+            // No attempt owns a branch before push or after it finishes waiting.
+            try{
+              const branches=await sweep(request.repo,scope,AbortSignal.timeout(30_000),true,scratch);
+              if(branches.length)cleanup='Temporary CI branches awaiting removal: '+branches.join(', ')+'.';
+            }catch{cleanup='Could not confirm removal of the temporary CI branches.';}
+          }
+          signal.throwIfAborted();
+          const reason=[result.reason,githubChangesDropped?'Candidate .github/ changes were dropped.':undefined,cleanup]
+            .filter(Boolean).join(' ');
+          return {...result,...(reason?{reason}:{}),...(cleanup&&result.status==='passed'?{status:'unavailable' as const}:{})};
+        });
+      });
+      return result??unavailable('Could not lock the public CI destination.');
+    }catch{
+      signal.throwIfAborted();
+      return unavailable(attemptSignal.aborted?'The public CI wait deadline expired.':'Could not prepare the public CI export.');
+    }
   }
 
   async function push(request:CiRequest,destination:CiDestination,signal:AbortSignal):Promise<string|undefined> {
     try {
+      if(request.check.export)return 'Public CI exports require a complete export attempt.';
       const ref=`refs/heads/${checkedBranch(request)}`;
       const current=await resolve(request);
       if ('reason' in current||current.url!==destination.url) return 'The configured CI remote changed before publication.';
@@ -82,7 +268,7 @@ export function remoteCi(provider:CiProvider) {
       const existing=await git.read(ref);
       if (existing===request.candidate) return; // The activity may have lost the acknowledgement of its own push.
       if (existing) return 'The temporary CI branch is owned by another revision.';
-      await git.push(`${ref}:`,`${request.candidate}:${ref}`);
+      await git.push([{ref,sha:'',candidate:request.candidate}]);
     } catch {
       signal.throwIfAborted();
       return 'Could not push the locally verified candidate to the configured CI remote.';
@@ -92,12 +278,12 @@ export function remoteCi(provider:CiProvider) {
   async function remove(request:CiRequest,destination:CiDestination,signal:AbortSignal):Promise<string|undefined> {
     try {
       const ref=`refs/heads/${checkedBranch(request)}`;
-      assertNotFactoryRepository(request.repo,undefined,false,request.state&&dirname(request.state));
+      assertEligible(request);
       const git=await transport(request,destination,signal);
       const existing=await git.read(ref);
       if (!existing) return;
       if (existing!==request.candidate) return 'The temporary CI branch now points to another revision. Its owner must review it.';
-      await git.push(`${ref}:${request.candidate}`,`:${ref}`);
+      await git.push([{ref,sha:request.candidate}]);
     } catch {
       signal.throwIfAborted();
       return 'Could not confirm removal of the temporary CI branch.';
@@ -105,6 +291,7 @@ export function remoteCi(provider:CiProvider) {
   }
 
   async function cleanup(request:CiRequest,destination:CiDestination,signal:AbortSignal):Promise<string|undefined> {
+    if(request.check.export)return 'Public CI exports require a complete export attempt.';
     if(!request.state)return remove(request,destination,signal);
     const store=new FactoryStore(request.state);
     try {
@@ -113,7 +300,7 @@ export function remoteCi(provider:CiProvider) {
       const failure=await remove(request,destination,signal);
       if(!failure)store.forgetCiBranch(request.identity);
       return failure;
-    } finally {store.close();}
+    }finally{store.close();}
   }
 
   async function retryCleanup(state:string,{repo,identity,check}:CiRequest,destination:CiDestination,signal:AbortSignal):Promise<void> {
@@ -122,9 +309,9 @@ export function remoteCi(provider:CiProvider) {
       const retrySignal=AbortSignal.any([signal,AbortSignal.timeout(8000)]);
       for(const {request,destination:saved} of store.pendingCiBranches(repo)){
         if(retrySignal.aborted)break;
-        if(request.identity===identity||request.check.remote!==check.remote||request.check.branchPrefix!==check.branchPrefix||
+        if(request.check.export||request.identity===identity||request.check.remote!==check.remote||request.check.branchPrefix!==check.branchPrefix||
           saved.url!==destination.url||saved.repository!==destination.repository)continue;
-        const failure=await remove(request,destination,retrySignal).catch(()=>{
+        const failure=await remove(request,saved,retrySignal).catch(()=>{
           signal.throwIfAborted();
           return 'CI branch removal was not confirmed.';
         });
@@ -133,12 +320,14 @@ export function remoteCi(provider:CiProvider) {
     } finally {store.close();}
   }
 
-  function inspect(request:CiRequest,destination:CiDestination,run:CiRun|undefined,signal:AbortSignal) {
+  function inspect(request:CiRequest,destination:CiDestination,run:CiRun|undefined,signal:AbortSignal):Promise<CiInspection> {
+    const candidate=request.check.export?destination.candidate:request.candidate;
+    if (!candidate || !commitHash.test(candidate)) return Promise.resolve({status:'unavailable',reason:'The CI publication revision is missing.'});
     return provider.inspect({repository:destination.repository,workflow:request.check.workflow,
-      branch:checkedBranch(request),candidate:request.candidate},run,signal);
+      branch:checkedBranch(request),candidate},run,signal);
   }
 
-  return {resolve,push,inspect,cleanup};
+  return {resolve,push,inspect,cleanup,runExport,inspectExports,recoverExports};
 }
 
 export function ciEvidenceText(receipt:CiReceipt):string {

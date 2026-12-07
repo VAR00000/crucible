@@ -84,6 +84,47 @@ test('the dashboard records an owner override and clears the superseded superage
   assert.equal(audit?.find(row=>row.action==='answer'&&row.result==='handled')?.decision,'Use XML.');
 });
 
+test('Needs you marks the claimed hold until the superagent releases it',async t=>{
+  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-claimed-hold-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),view={...fixtureStates(now)['two-holds']!,at:new Date(now).toISOString()};
+  const goal=view.needsYou[0]!,actor={name:'lookout',run:randomUUID()};
+  queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),...superagentDefaults},now);
+  queue.observe(watchObservation(view));
+  const event=queue.superagents.snapshot(now).events.find(row=>row.event.kind==='needs-owner'&&row.event.goal===goal.id)!;
+  const cards=()=>ownerCases(withSuperagentDashboard(view,queue.superagents.snapshot(now)).needsYou[0]!);
+  const handling=()=>cards().filter(card=>'superagentHandling' in card.content&&card.content.superagentHandling);
+  queue.superagents.claim(event.event.id,actor,now);
+  assert.equal(cards().filter(card=>card.attention).length,2);
+  assert.equal(handling().length,1);
+  assert.equal(handling()[0]?.attention,true);
+  queue.superagents.release(event.event.id,actor,now);
+  assert.equal(handling().length,0);
+});
+
+test('a late pick-up leaves the hold unhandled in the dashboard before the next tick',async t=>{
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-late-claim-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),actor={name:'lookout',run:randomUUID()};
+  queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+    ...superagentDefaults,pickupMs:10_000},now);
+  queue.reportDetector(now);
+  queue.superagents.heartbeat(actor,now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal'],uncertain:[],candidates:[{
+    key:'hold',hold:'H1',stable:true,event:{kind:'needs-owner',project:'project',goal:'goal',ticket:'#13',reason:'Decision needed'},
+  }]});
+  const event=queue.superagents.snapshot(now).events[0]!.event.id,late=now+10_001;
+  assert.throws(()=>queue.superagents.claim(event,actor,late),/Pick-up deadline missed/i);
+  const snapshot=queue.superagents.snapshot(late);
+  const hold=snapshot.events.find(item=>item.event.id===event);
+  assert.equal(hold?.status,'unhandled');
+  assert.equal(hold?.claim,undefined);
+  assert.equal(snapshot.events.find(item=>item.event.relatedEvent===event)?.event.reason,'Pick-up deadline missed.');
+});
+
 test('the dashboard shows why a second owner answer was refused',async t=>{
   const {Connection,WorkflowClient,WorkflowUpdateFailedError}=await import('@temporalio/client');
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-owner-answer-'));
@@ -1428,6 +1469,18 @@ test('remote CI waits visibly with a run link and a terminal red run notifies th
   assert.equal(stopped.pipeline.find(step=>step.runUrl===ci.url)?.state,'failed');
   assert.equal(stopped.pipeline.find(step=>step.name==='Verifier')?.state,'done');
   assert.ok(watchObservation(view).candidates.some(item=>item.event.reason==='Ticket stopped after a remote CI failure.'));
+});
+
+test('a refused public scan displays hits and dropped workflow changes without a workflow run',()=>{
+  const reason='public scan refused the candidate (2 hits). Candidate .github/ changes were dropped.';
+  const events=[event('Working',30),event('Submitted',20),event('Verified',15,'a/verifier'),
+    event('Waiting for CI',2,'a/ci',{ci:{name:'Public build'}}),
+    event('CI failed',1,'a/ci',{ci:{name:'Public build',conclusion:'scan_refused'},detail:reason})];
+  const view=goalView(goal({status:'COMPLETED',closedAt:at(1),outcomes:[outcome({events,receipt:{status:'Blocked'},
+    stop:{status:'unavailable',findings:[reason]}})]}),NOW).outcomes[0]!;
+  assert.equal(view.pipeline.find(step=>step.name==='CI · Public build')?.state,'failed');
+  assert.ok(view.pipeline.every(step=>!step.runUrl));
+  assert.ok(JSON.stringify(view).includes(reason));
 });
 
 test('a CI runner still queued at the deadline leaves a visible Re-check wait',()=>{

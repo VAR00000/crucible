@@ -1,5 +1,10 @@
 [
   {
+    "path": "test/dashboard-activity.test.ts",
+    "pattern": "^c:/[u]sers/me$",
+    "reason": "Synthetic Windows username in the tool activity fixture."
+  },
+  {
     "path": "test/tracker.test.ts",
     "pattern": "^(?:git@(?:github\\.com|ssh\\.dev\\.azure\\.com)|acme@dev\\.azure\\.com)$",
     "reason": "Synthetic Git transport logins exercise the real tracker hostnames."

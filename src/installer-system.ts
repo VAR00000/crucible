@@ -5,6 +5,8 @@ import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {Connection} from '@temporalio/client';
+import {githubActionsCi} from './github-actions-ci.ts';
+import {remoteCi} from './remote-ci.ts';
 import type {BackendBinding, CliBackend} from './backend-config.ts';
 import {inspectClaudeCatalog} from './claude-catalog.ts';
 import {findCliExecutable} from './cli-runtime.ts';
@@ -76,6 +78,7 @@ export interface InstallerSystem {
   fixWorker(profile: Installation, diagnose?: boolean): Promise<boolean>;
   processes(checkout?: boolean): ProcessRow[];
   testLeftovers(report?: (message:string)=>void): Promise<TestService[]>;
+  inspectCiExports: ReturnType<typeof remoteCi>['inspectExports'];
   checkoutUsers(profile: Installation): string[];
   knownStates(profile: Installation, forUpdate?: boolean): Promise<string[]>;
   active(profile: Installation, states: string[]): Promise<Goal[]>;
@@ -341,6 +344,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     ask: async () => { throw Error('Open an interactive terminal to answer, or use setup --answers <file>.'); },
     run: (command, args, cwd, extra) => invoke(env, command, args, cwd, extra),
     nativeHelper: root => samePath(root,distributionRoot) ? checkWindowsJobHelper() : windowsJobExecutable(root),
+    inspectCiExports: remoteCi(githubActionsCi()).inspectExports,
     catalog: cli => inspectCatalog(cli, env),
     deep: binding => trivialPrompt(binding, env),
     portBusy: async port => dashboardListeners().some(listener => listener.port === port),

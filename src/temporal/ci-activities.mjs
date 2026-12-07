@@ -10,6 +10,7 @@ import {FactoryStore} from '../store.ts';
 import {recordTicketCi} from '../tickets.ts';
 
 const ci=remoteCi(githubActionsCi());
+export const recoverRemoteCiExports=ci.recoverExports;
 
 async function observe(operation){
   const context=Context.current();
@@ -22,6 +23,7 @@ async function observe(operation){
 
 export const resolveRemoteCi=request=>observe(()=>ci.resolve(request));
 export const pushRemoteCi=(request,destination)=>observe(signal=>ci.push(request,destination,signal));
+export const runRemoteCiExport=(request,deadline)=>observe(signal=>ci.runExport(request,deadline,signal));
 export const inspectRemoteCi=(request,destination,run)=>observe(signal=>ci.inspect(request,destination,run,signal));
 export const removeRemoteCi=(request,destination)=>observe(signal=>ci.cleanup(request,destination,signal));
 

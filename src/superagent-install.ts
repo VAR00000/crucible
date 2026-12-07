@@ -89,10 +89,13 @@ function releaseSkill(target:string,credential:string,digest:string|undefined){
     rmSync(target,{recursive:true});
 }
 
-type InstallInput=Omit<SuperagentInstall,'tokenHash'|'credential'|'skill'|'skillDigest'>&{project?:string;goal?:string;events?:WatchKind[]};
+type InstallInput=Omit<SuperagentInstall,'tokenHash'|'credential'|'skill'|'skillDigest'>&{
+  project?:string;goal?:string;events?:WatchKind[];keepSkill?:boolean};
 
-function replaceSkill({source,digest}:NonNullable<ReturnType<typeof bundledSkill>>,skill:string,expected?:string){
+function replaceSkill({source,digest}:NonNullable<ReturnType<typeof bundledSkill>>,skill:string,
+  expected?:{digest:string;recorded?:string}|null){
   const existing=lstatSync(skill,{throwIfNoEntry:false});
+  if(expected===null&&existing)throw Error('A superagent skill appeared during installation. Use --keep-skill to register with it.');
   outsideRepository(existing?.isDirectory()?skill:dirname(skill));
   // Keep the backup suffix distinct from the 43-character credential redaction pattern.
   const change=randomUUID().replaceAll('-',''),staging=skill+'-'+change,backup=existing?skill+'.backup-'+change:undefined;
@@ -104,7 +107,7 @@ function replaceSkill({source,digest}:NonNullable<ReturnType<typeof bundledSkill
     if(backup)renameSync(skill,backup);
     try{
       const previous=backup&&lstatSync(backup,{throwIfNoEntry:false})?.isDirectory()?backup:undefined;
-      if(expected&&(!previous||recordedSkillDigest(previous)!==expected||skillDigest(previous)!==expected))
+      if(expected&&(!previous||recordedSkillDigest(previous)!==expected.recorded||skillDigest(previous)!==expected.digest))
         throw Error('The installed copy changed while it was being refreshed.');
       if(!expected||(previous&&lstatSync(join(previous,managed),{throwIfNoEntry:false})?.isFile()))
         writeFileSync(join(staging,managed),'Installed by crucible superagent install.\n',{flag:'wx'});
@@ -126,24 +129,30 @@ function replaceSkill({source,digest}:NonNullable<ReturnType<typeof bundledSkill
   return {skill,digest,backup};
 }
 
-function installSkill(root:string,tool:SuperagentTool,env:NodeJS.ProcessEnv,explicit=false):{skill:string;digest:string;backup?:string}{
+function installSkill(root:string,tool:SuperagentTool,env:NodeJS.ProcessEnv,mode:'install'|'setup'|'refresh'='install'):
+  {skill:string;digest:string;backup?:string}{
   const bundle=bundledSkill(root),skill=superagentSkillLocation(tool,env);
   if(!bundle)throw Error('The bundled superagent skill is missing.');
   const {digest}=bundle;
-  if(skillDigest(skill)===digest){
+  const existing=lstatSync(skill,{throwIfNoEntry:false});
+  const current=skillDigest(skill),recorded=existing?.isDirectory()?recordedSkillDigest(skill):undefined;
+  if(current===digest){
     outsideRepository(skill);
-    if(recordedSkillDigest(skill)===digest)return {skill,digest};
+    if(recorded===digest)return {skill,digest};
     const record=join(skill,skillRecord);
-    if(!explicit&&!lstatSync(record,{throwIfNoEntry:false})){
+    if(mode!=='refresh'&&!lstatSync(record,{throwIfNoEntry:false})){
       writeFileSync(record,digest+'\n',{flag:'wx'});
       return {skill,digest};
     }
   }
-  return replaceSkill(bundle,skill);
+  if(mode!=='install')return replaceSkill(bundle,skill);
+  if(!existing)return replaceSkill(bundle,skill,null);
+  if(current&&(current===digest||current===recorded))return replaceSkill(bundle,skill,{digest:current,recorded});
+  throw Error(`The superagent skill at ${skill} has local changes. Use --keep-skill to register with the existing copy.`);
 }
 
 export function replaceSuperagentSkill(root:string,tool:SuperagentTool,env=process.env){
-  return installSkill(root,tool,env,true);
+  return installSkill(root,tool,env,'refresh');
 }
 
 type SkillCheck={tool:SuperagentTool;skill:string}&(
@@ -166,7 +175,7 @@ export function checkSuperagentSkills(root:string,env:NodeJS.ProcessEnv,fix=fals
       if(!recorded)checks.push({...copy,status:'unrecorded'});
       else if(skillDigest(skill)!==recorded)checks.push({...copy,status:'modified'});
       else if(recorded===bundle.digest)checks.push({...copy,status:'current'});
-      else if(fix)checks.push({...copy,status:'updated',backup:replaceSkill(bundle,skill,recorded).backup});
+      else if(fix)checks.push({...copy,status:'updated',backup:replaceSkill(bundle,skill,{digest:recorded,recorded}).backup});
       else checks.push({...copy,status:'stale'});
     }catch(error){checks.push({...copy,status:'error',detail:(error as Error).message});}
   }
@@ -187,13 +196,20 @@ export function refreshInstalledSuperagentSkills(root:string,env:NodeJS.ProcessE
 }
 
 function refreshSuperagentSkill(queue:WatchQueue,state:string,root:string,name:string,env:NodeJS.ProcessEnv){
-  const {tool,credential}=queue.superagents.credential(name),{skill,digest,backup}=installSkill(root,tool,env);
+  const {tool,credential}=queue.superagents.credential(name),{skill,digest,backup}=installSkill(root,tool,env,'setup');
   if(!existsSync(join(skill,referencePrefix+credential)))writeFileSync(join(skill,referencePrefix+credential),'',{flag:'wx'});
   queue.superagents.bindSkill(name,credential,skill,digest);
   return {...queue.superagents.get(name),registration:name,tokenFile:tokenFile(state,credential,env),skill,backup,adopted:true};
 }
 
-export function installSuperagent(queue:WatchQueue,state:string,root:string,input:InstallInput,env=process.env,adopt=false){
+type InstalledSuperagent=Omit<ReturnType<WatchQueue['installSuperagent']>,'adopted'>&{
+  registration:string;tokenFile:string;skill?:string;backup?:string;adopted:boolean};
+
+export function installSuperagent(queue:WatchQueue,state:string,root:string,input:InstallInput&{keepSkill?:false},
+  env?:NodeJS.ProcessEnv,adopt?:boolean):InstalledSuperagent&{skill:string};
+export function installSuperagent(queue:WatchQueue,state:string,root:string,input:InstallInput,
+  env?:NodeJS.ProcessEnv,adopt?:boolean):InstalledSuperagent;
+export function installSuperagent(queue:WatchQueue,state:string,root:string,input:InstallInput,env=process.env,adopt=false):InstalledSuperagent{
   if(containsSuperagentToken(input.name))throw Error('Choose a name distinct from the superagent credential.');
   if(!superagentName.test(input.name))throw Error('Use a superagent name of 1–80 letters, digits, dots, underscores or hyphens, beginning with a letter or digit.');
   if(['owner','system'].includes(input.name.toLowerCase()))throw Error('Choose a superagent name other than owner or system.');
@@ -207,13 +223,14 @@ export function installSuperagent(queue:WatchQueue,state:string,root:string,inpu
   try{
     writeFileSync(file,token+'\n',{flag:'wx',mode:0o600});
     checkCredentialPath(file);
-    const {skill,digest,backup}=installSkill(root,input.tool,env);
-    writeFileSync(join(skill,referencePrefix+credential),'',{flag:'wx'});
+    const installed=input.keepSkill?undefined:installSkill(root,input.tool,env,adopt?'setup':'install');
+    if(installed)writeFileSync(join(installed.skill,referencePrefix+credential),'',{flag:'wx'});
     try{
-      const identity=queue.installSuperagent({...input,tokenHash:hashSuperagentToken(token),credential,skill,skillDigest:digest},Date.now(),adopt);
-      return {...identity,registration:input.name,tokenFile:file,skill,backup,adopted:existing};
+      const identity=queue.installSuperagent({...input,tokenHash:hashSuperagentToken(token),credential,
+        skill:installed?.skill,skillDigest:installed?.digest},Date.now(),adopt);
+      return {...identity,registration:input.name,tokenFile:file,skill:installed?.skill,backup:installed?.backup,adopted:existing};
     }catch(error){
-      releaseSkill(skill,credential,digest);
+      if(installed)releaseSkill(installed.skill,credential,installed.digest);
       throw error;
     }
   }catch(error){

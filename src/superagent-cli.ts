@@ -18,7 +18,7 @@ export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{proj
 
 const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
   status:'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
-  cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume',
+  cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
   submit:'start',intake:'start',
   'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
   'superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
@@ -37,8 +37,6 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
     const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent recheck','watch ack','notify escalate'].includes(command)
       ?operands[0]:fields.get('event');
-    if(command==='notify escalate')queue.superagents.refuse(name,command,
-      'The dashboard escalates unhandled events automatically. Ask the owner to send a manual escalation while it is down.',event);
     if(!grant)queue.superagents.refuse(name,command,'Missing permission \'owner\'. Ask the owner to run this command.',event);
     if(grant==='start'){
       if(fields.has('yolo')||fields.has('no-yolo'))
@@ -52,6 +50,14 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(!command.startsWith('superagent ')&&!command.startsWith('schedule '))
       queue.superagents.record({superagent:name,event,action:command,reason:fields.get('reason')?superagentText(fields.get('reason'),'The reason',token):undefined,result:'requested'});
     return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal}} satisfies SuperagentInvocation;
+  }finally{queue.close();}
+}
+
+export function queueSuperagentEscalation(state:string,event:string,context:SuperagentInvocation,reason:string|undefined){
+  const queue=new WatchQueue(state,{busyMs:750,autoOwnerWake:false});
+  try{
+    queue.escalateSuperagent(event,context.actor,superagentText(reason??'The superagent requested owner attention.','The reason',context.token));
+    return queue.detectorRunning();
   }finally{queue.close();}
 }
 
@@ -188,8 +194,9 @@ export async function superagentCommand(command:string,state:string,root:string,
           events:fields.get('events')?.split(',') as WatchKind[]|undefined,
           pickupMs:seconds(fields,'pickup-seconds',superagentDefaults.pickupMs),handlingMs:seconds(fields,'handling-seconds',superagentDefaults.handlingMs),
           listeningMs:seconds(fields,'listening-seconds',superagentDefaults.listeningMs),leaseMs:seconds(fields,'lease-seconds',superagentDefaults.leaseMs),
-          dailyCheck:fields.has('daily-check'),launcher,wakeLimits:wakeLimitOptions(fields)});
-        print(result,`Installed ${name} (${tool}) with watcher ${name}.\nSkill ${result.skill}\nToken file ${result.tokenFile}\n`+
+          dailyCheck:fields.has('daily-check'),keepSkill:fields.has('keep-skill'),launcher,wakeLimits:wakeLimitOptions(fields)});
+        print(result,`Installed ${name} (${tool}) with watcher ${name}.\n`+
+          (result.skill?`Skill ${result.skill}\n`:'Skill installation skipped.\n')+`Token file ${result.tokenFile}\n`+
           (launcher?'Automatic waking is enabled. See the Superagent page for its session and limits.':
             `Load CRUCIBLE_SUPERAGENT_TOKEN from that file and use --as ${name}.`)+
           (fields.has('daily-check')?'\nAdded a daily check at 09:00 UTC.':'')+(result.backup?`\nSkill backup ${result.backup}`:''));

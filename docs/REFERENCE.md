@@ -57,11 +57,34 @@ Add a `ci` entry alongside at least one local command in the project's `checks` 
 
 The named remote must have one GitHub push URL. Give the worker Git credentials that can create and delete temporary branches and whose pushes trigger workflows. For private repositories, supply `GH_TOKEN` or `GITHUB_TOKEN` with Actions read access in the worker environment. Keep credentials out of the config and remote URL.
 
-Goal admission requires a current Temporal worker for projects with CI checks. The Verifier reviews the candidate and the check plan. The Runner uses the later passing run for any acceptance that requires observed green CI. After the source verdict and local integration checks pass, Crucible pushes the exact candidate to `<branchPrefix>/<unique ID>` and waits durably for its matching push run. Each configured check gets one temporary branch per attempt. A source repair with a new commit needs its own passing run. Internal contributions and already-satisfied deliveries skip CI.
+Goal admission requires a current Temporal worker for projects with CI checks. The Verifier reviews the candidate and the check plan. The Runner uses the later passing run for any acceptance that requires observed green CI. After the source verdict and local integration checks pass, a named-remote check pushes the exact candidate to `<branchPrefix>/<unique ID>` and waits durably for its matching push run. Each configured check gets one temporary branch per attempt. A source repair with a new commit needs its own passing run. Internal contributions and already-satisfied deliveries skip CI.
 
 **Waiting for CI** links to the run when available. `timeoutMs` is a positive wait in milliseconds, up to 24 hours, with a default of one hour. The configured owner timeout can shorten it. Crucible retries an unavailable service within that window. If the run is still queued at the deadline, Crucible waits for Re-check on the same candidate. A failed run or a pipeline that started and exceeded the deadline sends evidence to the Developer for repair.
 
 Crucible retains the conclusion, run URL, failed jobs and bounded, redacted log tails. It retries failed tracker comments with that evidence. Crucible records unconfirmed branch removals and retries them on a later CI attempt only when the Git remote name, push URL and branch prefix match the saved values. Entries with changed settings stay pending. `crucible doctor --offline` lists the saved remote, repository and branch name for manual removal by the repository owner. The repository owner controls remote merges and auto-merge settings.
+
+#### CI on a scrubbed public copy
+
+Use `export` in a CI check when the source repository and its public copy are separate. The Runner omits the committed `.publish-exclude` and applies its exclusions outside `.github/`. Keep the required private deny-list outside every repository at `~/.crucible/public-denylist.txt` or the worker's `CRUCIBLE_PUBLIC_DENYLIST` path.
+
+```json
+{
+  "kind": "ci",
+  "name": "Public GitHub build",
+  "provider": "github-actions",
+  "branchPrefix": "crucible/ci",
+  "workflow": "ci.yml",
+  "export": {
+    "repository": "VAR00000/crucible",
+    "base": "main",
+    "author": "Crucible CI <ci@example.invalid>"
+  }
+}
+```
+
+The Runner copies `.github/` from the locally verified base and scans the resulting tree. The CI receipt reports dropped candidate changes under `.github/`. The Runner creates one scrubbed commit on the public base tip, pushes it using the machine's Git credentials, matches the Actions run to that commit, and deletes the temporary branch afterwards. One worker at a time holds the destination lock through that sequence.
+
+Reserve the configured branch prefix for temporary exports. The Runner sweeps those branches at worker startup, before a push, and when an attempt finishes. `crucible doctor` lists leftover branches under configured prefixes, and `crucible doctor --fix` sweeps them under the same lock. Export mode uses the public repository directly. A builder's configured `selfTarget` requires export mode for CI.
 
 ## Global CLI backend selection
 
@@ -247,7 +270,7 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | `dashboard`, `open <intake-id>`, and `project archive\|unarchive <project-id>` | Open the dashboard, open worker views in Herdr, or hide and restore idle projects. |
 | `dashboard --ensure [--json]` | Start a missing dashboard when its Temporal namespace is reachable. Print the loopback address when ready. |
 | `notify test [--state <directory>] [--json]` | Send a test notification to each subscribed device. |
-| `notify escalate <event-id> [--state <directory>] [--json]` | Owner command to send a manual escalation using the event's stable ID, even while the dashboard is down. |
+| `notify escalate <event-id> [--state <directory>] [--json]` | Send a manual escalation as owner, even while the dashboard is down. A superagent can queue a claimed hold's escalation with `--as <name> --reason <text>`. |
 | `cleanup [project.json]` and `release [project.json]` | Reclaim eligible worktrees or release a repository's state binding. |
 | `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
 | `setup`, `uninstall` | Set up or remove an installation, its command links and its dashboard autostart tasks. Follow the [installation runbook](INSTALL.md). |
@@ -310,7 +333,9 @@ Crucible sends encrypted Web Push directly to the browser’s push service using
 
 Run `crucible notify test` to try every device regardless of its event switches. Tests have a separate ten-second cooldown. `crucible doctor --json` includes `notifications.devices`, `notifications.lastDelivery`, and the cumulative number of expired wakes in `notifications.dropped`. An `accepted` result means the browser’s push service accepted the request. `expired`, `failed`, and `unconfirmed` describe expired endpoints, delivery errors, and attempts without an observed result.
 
-The dashboard escalates unhandled events automatically and delivers durable `escalation` events to subscribed devices. The owner can send a manual escalation with `crucible notify escalate <event-id>`, including while the dashboard is down. Superagents give the owner the event ID when manual escalation is needed. Reuse the watcher event ID to deduplicate against automatic delivery. For an occurrence without a watcher event, provide a stable ID using letters, digits, dots, underscores, colons, or hyphens. Rate-limited wakes enter the dashboard queue. `notify` uses the repository’s state binding when run inside a registered project. Pass `--state` to select a state explicitly. Both `notify` commands report subscribed devices, sent, failed, queued, skipped, and dropped wakes. `--json` returns those counts or an error with `status` and `message`. A failed send exits 1.
+When a superagent is listening for a new hold in its scope, the hold appears under **Needs you** and skips the initial device wake. A live claim shows **Superagent handling**. The dashboard sends an escalation to subscribed devices if a pick-up or handling deadline is missed, or if the claimant runs `crucible notify escalate <event-id> --as <name> --reason <text>`.
+
+The owner can send a manual escalation with `crucible notify escalate <event-id>`, including while the dashboard is down. Reuse the watcher event ID to deduplicate against automatic delivery. For an occurrence without a watcher event, provide a stable ID using letters, digits, dots, underscores, colons, or hyphens. Rate-limited wakes enter the dashboard queue. `notify` uses the repository’s state binding when run inside a registered project. Pass `--state` to select a state explicitly. Owner `notify` commands report subscribed devices, sent, failed, queued, skipped, and dropped wakes. `--json` returns those counts or an error with `status` and `message`. A failed send exits 1.
 
 ### Watching runs
 
@@ -358,7 +383,7 @@ A refused registration reports the affected path and the owner or grant that fai
 
 Run `crucible superagent install <name> --tool codex --project '<project id>'` as the owner. Choose the tool and scope for the listener. Setup installs `superagent` by default and adopts a registration already using that name. The existing `watch wait` command works without credentials. Install prints the skill location and the path to the owner-only token file outside the repository.
 
-Setup and `superagent install` record the bundled file hash in the installed copy. They keep a sibling backup before replacing a different copy and print its path. `crucible update`, activation and `crucible doctor --fix` refresh older copies whose files still match that record. Doctor names the paths it keeps because they contain local edits or lack a recorded hash. To replace one explicitly, run the printed `crucible superagent refresh-skill --tool <tool>` command from the owner terminal. It keeps a sibling backup and prints its path.
+Setup and `superagent install` record the bundled file hash in the installed copy. `superagent install` accepts a copy that matches the bundle or the last installed hash. Use `--keep-skill` to register the superagent and leave its skills folder untouched. Install and refresh keep a sibling backup when replacing a copy and print its path. `crucible update`, activation and `crucible doctor --fix` refresh older copies whose files still match the recorded hash. Doctor names copies with local edits or no recorded hash. To replace one explicitly, run `crucible superagent refresh-skill --tool <tool>` from the owner terminal.
 
 `superagent remove <name>` revokes the token, removes the notebook, releases claims and cleans up the unchanged skill copy if it has no other users. It removes registrations and schedules created with a new identity. An adopted registration keeps its scope, delivery position, acknowledgements and schedules. The action history remains available to the owner.
 

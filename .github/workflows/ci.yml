@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, canary, next]
+    branches: [main, canary, next, 'crucible/ci/**']
   workflow_dispatch:
     inputs:
       repeat:
@@ -16,6 +16,7 @@ permissions:
   contents: read
 
 concurrency:
+  # Each temporary CI branch has its own concurrency group.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 

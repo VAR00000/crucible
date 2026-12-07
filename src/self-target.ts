@@ -163,7 +163,8 @@ function sameDirectory(a:string,b:string):boolean{
 }
 
 /** Refuse the running installation and other Factory clones except the globally configured clone. */
-export function assertNotFactoryRepository(repo:string,factoryRoot=distributionRoot,allowUninitialized=false,state?:string):void{
+export function assertNotFactoryRepository(repo:string,factoryRoot=distributionRoot,allowUninitialized=false,state?:string,
+  allowConfiguredTarget=true):void{
   const path=canonicalPath(repo),running=canonicalPath(factoryRoot);
   const name=packageName(running);
   const names=name===undefined?undefined:factoryNames.has(name)?factoryNames:new Set([name]);
@@ -200,7 +201,7 @@ export function assertNotFactoryRepository(repo:string,factoryRoot=distributionR
   const overlap=protectedLocation(target?[path,...pathsOf(target)]:[path],own.paths,installation.states);
   if(overlap==='checkout')throw Error(refusal);
   if(overlap==='state')throw Error(`Crucible refuses paths overlapping its installation state directory. ${refusal}`);
-  const allowed=readSelfTarget(installation,()=>own.paths);
+  const allowed=allowConfiguredTarget&&readSelfTarget(installation,()=>own.paths);
   if(allowed&&target&&path===root&&root===canonicalPath(allowed)&&sameDirectory(repo,allowed))return;
   throw Error(refusal);
 }

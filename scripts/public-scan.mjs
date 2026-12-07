@@ -4,15 +4,11 @@ import {homedir} from 'node:os';
 import {join, posix, resolve} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 
-const genericUsers = new Set(['dev', 'developer', 'user', 'example', 'test', 'runner', 'worker', 'me']);
 const exampleDomains = new Set(['example.com', 'example.org', 'localhost',
   'users.noreply.github.com', 'noreply.github.com', 'users.noreply.gitlab.com', 'noreply.gitlab.com']);
 const isExample = domain => exampleDomains.has(domain) || /(?:^|\.)(?:invalid|test)$/.test(domain);
 const rules = [
-  {id: 'user-path', pattern: /\b[A-Z]:[\\/]+Users[\\/]+([^\\/<>:"'\r\n]+)(?=[\\/])/gi,
-    applies: match => !genericUsers.has(match[1].toLowerCase()) && match[1].toLowerCase() !== 'public'},
-  {id: 'user-path', pattern: /(?<![\w./:-])\/(?:home|Users|[a-z]\/Users)\/([^\\/<>:"'\r\n]+)(?=[\\/])/gi,
-    applies: match => !genericUsers.has(match[1].toLowerCase())},
+  {id: 'user-path', pattern: /(?<![a-z0-9])(?:[A-Z]:([\\/])Users\1|(?<![/\\])\/(?:home|Users)\/)[^\\/"'\r\n\u2028\u2029]+/gi},
   {id: 'tailnet-host', pattern: /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net\b/gi},
   {id: 'email', pattern: /(?<![\w.%+-])[\w.%+-]{1,64}@((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|localhost)\b/gi,
     applies: match => !isExample(match[1].toLowerCase())},
@@ -25,6 +21,7 @@ const rules = [
 const escapeRegex = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
 
 export const publishExcludeFile = '.publish-exclude';
+export const publicScanAllowlistFile = 'public-scan-allowlist.json';
 
 export function parsePublishExclusions(content = '') {
   const paths = new Set();
@@ -58,8 +55,11 @@ function readOptional(path) {
   }
 }
 
-export function loadPublicDenylist({required = false} = {}) {
-  const path = resolve(process.env.CRUCIBLE_PUBLIC_DENYLIST ?? join(homedir(), '.crucible', 'public-denylist.txt'));
+export function publicDenylistPath() {
+  return resolve(process.env.CRUCIBLE_PUBLIC_DENYLIST ?? join(homedir(), '.crucible', 'public-denylist.txt'));
+}
+
+export function loadPublicDenylist({required = false, path = publicDenylistPath()} = {}) {
   const content = readOptional(path);
   const entries = (content ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (!entries.length) {
@@ -76,12 +76,11 @@ export function createPublicScan(root, exclusions = [], readEntry = path => {
   if (stat.isSymbolicLink()) return {link:true,bytes:readlinkSync(file,{encoding:'buffer'})};
   if (!stat.isFile()) throw Error(path+':1: unsupported file type');
   return {bytes:readFileSync(file)};
-}, denylist = loadPublicDenylist()) {
+}, denylist = loadPublicDenylist(), {strictPrivate = false, allowlist = readEntry(publicScanAllowlistFile)} = {}) {
   const active = denylist.length ? [...rules, {
     id: 'private-denylist', pattern: new RegExp(denylist.map(escapeRegex).join('|'), 'gi'),
   }] : rules;
   const exceptions = new Map();
-  const allowlist = readEntry('public-scan-allowlist.json');
   if (allowlist?.link) throw Error('The public scan allow-list must be a regular file.');
   for (const {path, pattern, reason} of JSON.parse(allowlist?.bytes.toString('utf8') ?? '[]')) {
     if (typeof path !== 'string' || !path || typeof pattern !== 'string' || !pattern
@@ -107,13 +106,14 @@ export function createPublicScan(root, exclusions = [], readEntry = path => {
   function scanText(path, content, source = '', firstLine = 1) {
     const hits = [];
     const allowed = exceptions.get(path) ?? [];
-    const references = source === 'filename' ? [] : rulesFor(posix.dirname(path));
+    const references = source === 'filename' && !strictPrivate ? [] : rulesFor(posix.dirname(path));
     for (const {id, secret, pattern, applies, reference} of [...active, ...references]) {
-      if ((path.startsWith('skills/third-party/') || path.startsWith('vendor/')) && !secret && !reference) continue;
+      const mandatory = strictPrivate && id === 'private-denylist';
+      if (!strictPrivate && (path.startsWith('skills/third-party/') || path.startsWith('vendor/')) && !secret && !reference) continue;
       let line = firstLine;
       let newline = content.indexOf('\n');
       for (const match of content.matchAll(pattern)) {
-        if ((applies && !applies(match)) || (!reference && allowed.some(exception => exception.test(match[0])))) continue;
+        if ((applies && !applies(match)) || (!reference && !mandatory && allowed.some(exception => exception.test(match[0])))) continue;
         if (!source.startsWith('base64 ')) {
           while (newline !== -1 && newline < match.index) {
             line++;

@@ -16,8 +16,8 @@ const workflow = parse(readFileSync(new URL('../.github/workflows/ci.yml', impor
   on: {push: {branches: string[]}}; jobs: Record<string, Job>;
 };
 
-test('public CI runs on main, canary and next, guards every job, and runs fast repetitions only on dispatch', () => {
-  assert.deepEqual(new Set(workflow.on.push.branches), new Set(['main', 'canary', 'next']));
+test('public CI runs on main, canary, next and crucible/ci/**, guards every job, and runs fast repetitions only on dispatch', () => {
+  assert.deepEqual(new Set(workflow.on.push.branches), new Set(['main', 'canary', 'next', 'crucible/ci/**']));
   for (const [name, job] of Object.entries(workflow.jobs))
     assert.match(job.if, /github\.repository == 'VAR00000\/crucible'/, name);
   assert.match(workflow.jobs.fast!.if, /github\.event_name == 'workflow_dispatch'/);

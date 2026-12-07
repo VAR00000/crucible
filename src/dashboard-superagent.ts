@@ -1,5 +1,5 @@
 import type {ActionRequest,ActionResult} from './dashboard-actions.ts';
-import type {DashboardView,Decided,GoalView} from './dashboard-model.ts';
+import type {DashboardView,Decided,GoalView,Need} from './dashboard-model.ts';
 import {removeSuperagent} from './superagent-install.ts';
 import type {SuperagentSnapshot} from './superagent-queue.ts';
 import {WatchQueue} from './watch-queue.ts';
@@ -7,17 +7,31 @@ import {WatchQueue} from './watch-queue.ts';
 export function withSuperagentDashboard(view:DashboardView,superagent:SuperagentSnapshot):DashboardView {
   const answers=new Map((superagent.answers??superagent.log).filter(row=>row.goal&&row.superagent!=='owner'&&row.result==='handled')
     .sort((a,b)=>a.id-b.id).map(row=>[JSON.stringify([row.goal,row.outcome??null]),row]));
+  const claims=superagent.events.flatMap(({event,claimedHold})=>claimedHold?[{goal:event.goal,hold:claimedHold}]:[]);
   const attach=(goal:GoalView)=>{
+    const goalClaims=claims.filter(row=>row.goal===goal.id);
+    const mark=(need:Need):Need=>{
+      const claimed=goalClaims.some(({hold})=>{
+        if(hold.type==='planning')return need.kind==='question';
+        if(hold.outcome!==need.outcome)return false;
+        if(hold.type==='worker')return need.kind==='approval';
+        if(hold.id!==undefined)return hold.id===need.id;
+        return ['owner-decision','re-check','re-planning'].includes(need.kind);
+      });
+      return claimed?{...need,superagentHandling:true}:need;
+    };
     const outcomes=goal.outcomes.map(outcome=>{
       const answer=answers.get(JSON.stringify([goal.id,outcome.key]));
-      if(!answer)return outcome;
+      const marked=outcome.need&&goalClaims.length?{...outcome,need:mark(outcome.need)}:outcome;
+      if(!answer)return marked;
       const attributed=(decision:Decided)=>decision.by==='owner'&&decision.text===answer.decision?
         {...decision,superagent:answer.superagent}:decision;
-      return {...outcome,superagentAnswer:answer,decisions:outcome.decisions?.map(attributed),
+      return {...marked,superagentAnswer:answer,decisions:outcome.decisions?.map(attributed),
         decided:outcome.decided?attributed(outcome.decided):undefined};
     });
     const own=answers.get(JSON.stringify([goal.id,null]))??(outcomes.length===1?outcomes[0]?.superagentAnswer:undefined);
-    return {...goal,outcomes,...(own?{superagentAnswer:own}:{})};
+    return {...goal,outcomes,...(goalClaims.length?{needs:goal.needs?.map(mark),need:goal.need&&mark(goal.need)}:{}),
+      ...(own?{superagentAnswer:own}:{})};
   };
   return {...view,superagent,running:view.running.map(attach),needsYou:view.needsYou.map(attach),drafts:view.drafts.map(attach),
     recent:view.recent.map(attach),history:view.history.map(attach)};

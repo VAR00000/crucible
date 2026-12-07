@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -185,14 +185,20 @@ test('superagent credentials cannot dispatch owner lease commands',t=>{
   assert.match(refused.stderr,/Missing permission 'owner'/);
 });
 
-test('a superagent asking to notify the owner is told that escalations are automatic',t=>{
+test('a superagent can explicitly escalate a claimed hold through the durable queue',t=>{
   const {state,queue}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
-  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),
+    ...limits,pickupMs:60_000,leaseMs:60_000});
   const run=cliDouble(state,{'./notify-command.ts':'export async function notifyCommand(){ return 0; }'},token);
-  const args=['notify','escalate','event-1'];
+  const event=hold(queue,Date.now()),args=['notify','escalate',event];
   const refused=run(args,'lookout');
   assert.equal(refused.status,1,refused.stdout);
-  assert.match(refused.stderr.trim(),/^The dashboard escalates unhandled events automatically\./);
+  assert.match(refused.stderr,/Claim this event/);
+  const claim=run(['superagent','claim',event],'lookout');
+  assert.equal(claim.status,0,claim.stderr);
+  const escalated=run([...args,'--reason','The owner must decide.'],'lookout');
+  assert.equal(escalated.status,0,escalated.stderr);
+  assert.equal(queue.superagents.snapshot().events.find(row=>row.event.relatedEvent===event)?.event.reason,'The owner must decide.');
   assert.equal(run(args).status,0,'the owner can still send a manual escalation');
 });
 
@@ -250,7 +256,7 @@ test('every superagent JSON report redacts planted credentials while keeping eve
     codexJournal:{intake:goal.id,session:randomUUID(),owner:native}}});
   const followup=store.createIntake(project.id,'Check the response.',{project});
   store.close();
-  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,leaseMs:120_000,
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,pickupMs:600_000,leaseMs:120_000,
     events:['needs-owner','scheduled','progress']});
   queue.superagents.permissions('lookout',['schedule','cancel','pause','resume'],[]);
   const event=hold(queue,now,'token-hold',goal.id);
@@ -333,8 +339,17 @@ test('superagent skill discovery includes the cru alias',()=>{
 
 test('the superagent skill pairs anticipating owner needs with stopping repeated failures',()=>{
   const skill=readFileSync(new URL('../skills/superagent/crucible-superagent/SKILL.md',import.meta.url),'utf8');
-  assert.match(skill,/^\*\*Anticipate[^\r\n]*\r?\n[^\r\n]+\r?\n\r?\n\*\*Stop when it does not converge\*\*/m);
+  assert.match(skill,/^\*\*Anticipate[^\r\n]*\r?\n[^\r\n]+\r?\n\r?\n\*\*Waiters must be able to finish\.\*\*/m);
   assert.ok(skill.includes("heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once;"));
+});
+
+test('the superagent skill places the background wait rule immediately before the convergence rule',()=>{
+  const skill=readFileSync(new URL('../skills/superagent/crucible-superagent/SKILL.md',import.meta.url),'utf8');
+  const paragraphs=skill.split(/\r?\n\r?\n/);
+  const convergence=paragraphs.findIndex(paragraph=>paragraph.startsWith('**Stop when it does not converge**'));
+  assert.ok(convergence>0,'Expected the convergence rule in the shipped skill');
+  assert.equal(paragraphs[convergence-1],
+    '**Waiters must be able to finish.** Before starting any background wait, run its condition once and confirm it can become true (a search for running processes must exclude itself; prefer waiting on a task id, a file or a CI run id), give it a hard time limit, and check the effect it waits for, such as a CI run having started or a port answering, within minutes instead of trusting the notification.');
 });
 
 test('the conversation documentation explains pasted secrets',()=>{
@@ -414,6 +429,33 @@ test('superagent CLI protects and revokes identity, denies missing grants, and n
   assert.equal(run(['superagent','heartbeat','--as','lookout'],superagent).status,1);
 });
 
+test('superagent install preserves a customised skill by default and registers with --keep-skill',t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot()),home=watchState(t);
+  const skill=join(home,'.agents','skills','crucible-superagent');
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const run=(...args:string[])=>spawnSync(process.execPath,['--no-warnings',cli,'superagent',...args,'--state',state],{
+    cwd:state,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home},windowsHide:true,
+  });
+  const install=(name:string,...flags:string[])=>run('install',name,'--tool','codex','--json',...flags);
+  const first=install('first');
+  assert.equal(first.status,0,first.stderr);
+  writeFileSync(join(skill,'SKILL.md'),'Owner copy');
+  const contents=()=>readdirSync(skill,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile())
+    .map(entry=>[join(entry.parentPath,entry.name),readFileSync(join(entry.parentPath,entry.name),'utf8')]).sort();
+  const before=contents();
+  const refused=install('second');
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/--keep-skill/);
+  assert.deepEqual(contents(),before);
+  assert.equal(queue.superagents.isSuperagent('second'),false);
+  const kept=install('second','--keep-skill');
+  assert.equal(kept.status,0,kept.stderr);
+  assert.equal(queue.superagents.isSuperagent('second'),true);
+  assert.deepEqual(contents(),before);
+  assert.equal(run('remove','second').status,0);
+  assert.deepEqual(contents(),before);
+});
+
 test('the owner can replace an unrecorded skill with a sibling backup before registering an identity',t=>{
   const home=mkdtempSync(join(tmpdir(),'hf-skill-refresh-')),claude=join(home,'.claude');
   t.after(()=>rmSync(home,{recursive:true,force:true}));
@@ -454,15 +496,21 @@ test('a claim fences a second run and a second superagent, expires after a crash
     [['owner','answer','Use line breaks.'],['owner','override claim',null]]);
 });
 
-test('a crashed claimant is offered the same event again after lease expiry',async t=>{
+test('a crashed claimant is offered the same event again after lease expiry (intended, test updated: waits settle deadlines by the clock)',async t=>{
   const {queue,superagents}=fixture(t);
+  let now=start;
+  t.mock.method(Date,'now',()=>now);
   install(queue,'lookout');
   const event=hold(queue);
   assert.equal((await queue.wait('lookout',{timeoutMs:0}))?.id,event);
   superagents.claim(event,{name:'lookout',run:randomUUID()},start);
-  queue.tickSuperagent(start+limits.leaseMs+1);
+  assert.equal(await queue.wait('lookout',{timeoutMs:0}),undefined);
+  now+=limits.leaseMs+1;
+  queue.tickSuperagent(now);
   assert.equal((await queue.wait('lookout',{timeoutMs:0}))?.id,event);
   assert.equal(await queue.wait('lookout',{timeoutMs:0}),undefined);
+  assert.equal(superagents.claim(event,{name:'lookout',run:randomUUID()},now).name,'lookout');
+  assert.equal(queue.wakeEventsAfter(0).events.some(row=>row.kind==='escalation'),false);
 });
 
 test('a retry after claimant expiry reuses the accepted Temporal update',async t=>{
@@ -649,18 +697,19 @@ test('removing an adopted identity preserves the original 1.4.0 registration and
   }finally{db.close();}
 });
 
-test('two wait registrations wake for the same hold and one answer reaches the workflow',async t=>{
+test('two wait registrations wake for the same hold and one answer reaches the workflow (intended, test updated: both waits run before pick-up expires)',async t=>{
   const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
   const {queue,state}=fixture(t),second=new WatchQueue(state);
   try{
+    t.mock.method(Date,'now',()=>start);
     install(queue,'first');install(queue,'second');
     const event=hold(queue),applied:string[]=[];
     const decision={action:'answer' as const,decision:'Use JSON.',reason:'The API reads JSON.'};
     const watchers=[[queue,'first'],[second,'second']] as const;
+    const wakes=await Promise.all(watchers.map(([active,name])=>active.wait(name,{timeoutMs:0})));
+    assert.deepEqual(wakes.map(wake=>wake?.id),[event,event]);
     const outcome=await Promise.allSettled(watchers.map(async([active,name])=>{
       const actor={name,run:randomUUID()};
-      const wake=await active.wait(name,{timeoutMs:0});
-      assert.equal(wake?.id,event);
       active.superagents.claim(event,actor,start);
       await runSuperagentDecision(active.superagents,event,actor,decision,async key=>{
         await Promise.resolve();
@@ -723,26 +772,34 @@ test('the supervised tick durably escalates missed pick-up and abandoned handlin
   assert.equal((await escalation())?.relatedEvent,next);
 });
 
-test('cron and once schedules persist, pause, and target only their registration',async t=>{
-  const {queue,superagents}=fixture(t);
+test('cron and once schedules persist, pause, and target only their registration (intended, test updated: reminders are read before pick-up expires)',async t=>{
+  const {queue,superagents,state}=fixture(t);
+  let now=start;
+  t.mock.method(Date,'now',()=>now);
   install(queue,'lookout'); install(queue,'other');
   superagents.addSchedule({name:'health',registration:'lookout',cron:'*/5 * * * *',note:'Review health.'},start);
   superagents.addSchedule({name:'once',registration:'lookout',at:new Date(start+60_000).toISOString()},start);
   superagents.pauseSchedule('once',true);
-  queue.tickSuperagent(start+300_000);
-  assert.equal(await queue.wait('other',{timeoutMs:0}),undefined);
-  const scheduled=await queue.wait('lookout',{timeoutMs:0});
-  assert.deepEqual([scheduled?.kind,scheduled?.schedule,scheduled?.note],['scheduled','health','Review health.']);
-  queue.tickSuperagent(start+300_000);
-  assert.equal(await queue.wait('lookout',{timeoutMs:0}),undefined);
-  superagents.pauseSchedule('once',false);
-  queue.tickSuperagent(start+301_000);
-  assert.equal((await queue.wait('lookout',{timeoutMs:0}))?.schedule,'once');
-  assert.deepEqual(superagents.schedules().map(item=>[item.name,item.nextRun,item.lastRun]),[
-    ['health',new Date(start+600_000).toISOString(),new Date(start+300_000).toISOString()],
-    ['once',null,new Date(start+301_000).toISOString()],
-  ]);
-  assert.throws(()=>superagents.addSchedule({name:'invalid',registration:'lookout',cron:'echo broken'},start),/cron/i);
+  const reopened=new WatchQueue(state);
+  try{
+    now=start+300_000;
+    reopened.tickSuperagent(now);
+    assert.equal(await reopened.wait('other',{timeoutMs:0}),undefined);
+    const scheduled=await reopened.wait('lookout',{timeoutMs:0});
+    assert.deepEqual([scheduled?.kind,scheduled?.schedule,scheduled?.note],['scheduled','health','Review health.']);
+    reopened.tickSuperagent(now);
+    assert.equal(await reopened.wait('lookout',{timeoutMs:0}),undefined);
+    reopened.superagents.pauseSchedule('once',false);
+    now=start+301_000;
+    reopened.tickSuperagent(now);
+    assert.equal(await reopened.wait('other',{timeoutMs:0}),undefined);
+    assert.equal((await reopened.wait('lookout',{timeoutMs:0}))?.schedule,'once');
+    assert.deepEqual(reopened.superagents.schedules().map(item=>[item.name,item.nextRun,item.lastRun]),[
+      ['health',new Date(start+600_000).toISOString(),new Date(start+300_000).toISOString()],
+      ['once',null,new Date(start+301_000).toISOString()],
+    ]);
+    assert.throws(()=>reopened.superagents.addSchedule({name:'invalid',registration:'lookout',cron:'echo broken'},now),/cron/i);
+  }finally{reopened.close();}
 });
 
 test('the brief is scoped to the event, includes the named hold and presents newest personal notes first',async t=>{

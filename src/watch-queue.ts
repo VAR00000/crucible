@@ -26,7 +26,7 @@ export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|nul
 
 const detectorWindow=15_000,readLeaseMs=30_000,maxHookAttempts=5;
 const detectorFresh=(at:unknown,now=Date.now())=>{
-  const age=now-Number(at??0);
+  const age=now-Number(at??NaN);
   return age>=0&&age<detectorWindow;
 };
 
@@ -65,7 +65,8 @@ export function readSuperagentSnapshot(state:string,goals:string[],now=Date.now(
   try{
     db.exec('BEGIN');
     const legacy=!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_superagents'").get();
-    return new SuperagentQueue(db,()=>{throw Error('This watcher queue is read-only.');},reportOutput(state,{copiedState})).snapshot(now,goals,legacy);
+    const readOnly=()=>{throw Error('This watcher queue is read-only.');};
+    return new SuperagentQueue(db,readOnly,reportOutput(state,{copiedState}),readOnly).snapshot(now,goals,legacy,true);
   }finally{db.close();}
 }
 const retentionAge=7*24*60*60_000,retentionCount=256,maxLogBytes=256*1024;
@@ -107,6 +108,15 @@ const eventSource=`LEFT JOIN watch_events source ON e.kind='escalation' AND sour
 const eventHold=`CASE WHEN e.kind='needs-owner' OR e.kind='escalation' AND
   (source.kind='needs-owner' OR source.seq IS NULL AND json_extract(e.body,'$.relatedEvent') IS NOT NULL)
   THEN coalesce(h.seq,0) END`;
+// A deferred escalation remains deliverable if the hold closes after the deadline.
+const phoneHold=`CASE WHEN e.kind='needs-owner' AND e.owner_escalation!=e.id THEN e.seq
+  WHEN source.kind='needs-owner' AND source.owner_escalation=e.id THEN source.seq ELSE ${eventHold} END`;
+// The source hold records its one phone wake. Related events remain available to watchers.
+const holdWake=`CASE WHEN source.kind='needs-owner' THEN
+    coalesce(source.owner_escalation,CASE WHEN source.owner_pickup_due IS NULL THEN source.id END)
+  WHEN e.kind='needs-owner' THEN
+    coalesce(e.owner_escalation,CASE WHEN e.owner_pickup_due IS NULL THEN e.id END)
+  ELSE e.id END`;
 const resolvedWakePrefix='resolved-wake:';
 const openEvents=`SELECT h.seq FROM watch_open_holds h
   UNION ALL
@@ -230,7 +240,11 @@ function importLegacyWatchRows(legacy:DatabaseSync,db:DatabaseSync) {
   const keepEvent=db.prepare('INSERT OR IGNORE INTO watch_events(seq,id,kind,project,goal,hold,body,replay_only) VALUES (?,?,?,?,?,?,?,?)');
   const version=legacy.prepare('PRAGMA main.table_xinfo(watch_events)').all();
   const extensions=version.some(column=>column.name==='recipient')?' outcome hold_type recipient':'';
-  for(const {seq,id,kind,project,goal,hold,body,replay_only=0n} of rows('watch_events',eventFields+' replay_only'+extensions,{previous:eventFields})) {
+  const pickup=version.findIndex(column=>column.name==='owner_pickup_due');
+  const escalation=version.some(column=>column.name==='owner_escalation')?' owner_escalation':'';
+  const layout=eventFields+' replay_only'+(pickup===8?' owner_pickup_due':'')+extensions+(pickup>8?' owner_pickup_due':'')+escalation;
+  for(const {seq,id,kind,project,goal,hold,body,replay_only=0n} of rows('watch_events',layout,
+    {select:eventFields+' replay_only',previous:eventFields})) {
     const event=legacyDocument(body);
     if(!legacySequence(seq,1n)||!legacyText(id)||!legacyKind(kind)||!legacyNullableText(project)||!legacyNullableText(goal)||
       !legacyNullableText(hold)||(replay_only!==0n&&replay_only!==1n)||!event||
@@ -308,6 +322,13 @@ export function copyLegacyWatchQueue(source:string,target:string) {
   } finally {db.close();}
 }
 
+let pendingOwnerWakeDelivery:Promise<number>|undefined;
+const deliverOwnerWakes=async(state:string)=>{
+  const {deliverRecordedOwnerWakes}=await import('./notify-command.ts');
+  return deliverRecordedOwnerWakes(state);
+};
+export const drainOwnerWakes=(state?:string)=>pendingOwnerWakeDelivery??(state===undefined?0:deliverOwnerWakes(state));
+
 /** A separate state database keeps the event log, detection checkpoint and cursors in the same commit. */
 export class WatchQueue {
   readonly superagents:SuperagentQueue;
@@ -320,9 +341,12 @@ export class WatchQueue {
   private readonly logOwner=process.pid+':'+randomUUID();
   private logPending=false;
   private logFailed=false;
+  private readonly autoOwnerWake:boolean;
+  private directOwnerWake=false;
 
-  constructor(state:string,{busyMs=0}:{busyMs?:number}={}) {
+  constructor(state:string,{busyMs=0,autoOwnerWake=true}:{busyMs?:number;autoOwnerWake?:boolean}={}) {
     this.state=createWatchDirectory(state);
+    this.autoOwnerWake=autoOwnerWake;
     this.output=reportOutput(this.state);
     this.logFile=join(this.state,'watcher.log');
     this.queuePath=join(this.state,'watcher','queue.sqlite');
@@ -330,7 +354,7 @@ export class WatchQueue {
     try {
       this.queueIdentity=lstatSync(this.queuePath,{bigint:true});
       initializeWatchDatabase(this.db,busyMs);
-      this.superagents=new SuperagentQueue(this.db,work=>this.transaction(work),this.output);
+      this.superagents=new SuperagentQueue(this.db,work=>this.transaction(work),this.output,this.emitSuperagentEscalation);
     } catch(error) {this.db.close();throw error;}
   }
 
@@ -341,8 +365,14 @@ export class WatchQueue {
     try {
       const result=work();
       this.db.exec('COMMIT');
+      if(this.directOwnerWake){
+        const deliver=()=>deliverOwnerWakes(this.state);
+        pendingOwnerWakeDelivery=pendingOwnerWakeDelivery?.then(deliver,deliver)??deliver();
+        void pendingOwnerWakeDelivery.catch(()=>{/* The CLI can report the error when it drains delivery. */});
+      }
       return result;
     } catch(error) {if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error;}
+    finally {this.directOwnerWake=false;}
   }
 
   private audit(event:string,fields:object) {
@@ -356,6 +386,7 @@ export class WatchQueue {
   }
 
   reportDetector(now=Date.now()) {this.setMeta('detector',now);}
+  detectorRunning(now=Date.now()) {return detectorFresh(this.meta('detector'),now);}
 
   private hasHooks() {
     return !!this.db.prepare("SELECT 1 FROM watch_registrations WHERE json_extract(document,'$.wake.method') IN ('command','webhook','superagent') LIMIT 1").get();
@@ -455,22 +486,37 @@ export class WatchQueue {
 
   private change<T>(work:()=>T):T {
     const result=this.transaction(work);
-    if(this.logPending){this.logPending=false;this.syncLog();}
+    this.flushLog();
     return result;
+  }
+
+  private flushLog(){
+    if(this.logPending){this.logPending=false;this.syncLog();}
   }
 
   private emit(candidate:WatchCandidate,time:string,replayOnly=false) {
     const event:WatchEvent=JSON.parse(this.output.json({id:randomUUID(),time,...candidate.event}));
+    if(!replayOnly&&event.kind==='escalation'&&event.relatedEvent)
+      this.superagents.settleEventDeadlines(event.relatedEvent,Date.parse(time));
     const seq=this.tail()+1;
     this.db.prepare(`INSERT INTO watch_events(seq,id,kind,project,goal,hold,body,replay_only,outcome,hold_type,recipient) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
       .run(seq,event.id,event.kind,event.project,event.goal,candidate.hold??null,JSON.stringify(event),Number(replayOnly),
         candidate.outcome??null,candidate.holdType??null,candidate.recipient??null);
     this.setMeta('tail',seq);
     if(!replayOnly){
-      this.superagents.observeEvent(seq,{...candidate,event},Date.parse(time));
+      this.superagents.observeEvent(seq,{...candidate,event},Date.parse(time),event.kind==='needs-owner'&&this.detectorRunning());
+      if(event.kind==='needs-owner')this.recordOwnerWake(event.id,event.id);
+      if(event.kind==='escalation'&&event.relatedEvent)this.recordOwnerWake(event.relatedEvent,event.id);
       this.audit('detected',{payload:event});
     }
     return seq;
+  }
+
+  private recordOwnerWake(hold:string,wake:string){
+    const recorded=this.db.prepare(`UPDATE watch_events SET owner_escalation=?
+      WHERE id=? AND kind='needs-owner' AND owner_escalation IS NULL
+      AND (owner_pickup_due IS NULL)=?`).run(wake,hold,Number(hold===wake)).changes;
+    if(recorded&&this.autoOwnerWake&&!this.detectorRunning())this.directOwnerWake=true;
   }
 
   /** Queue one durable escalation for scoped watchers and owner phone delivery. */
@@ -479,8 +525,26 @@ export class WatchQueue {
       relatedEvent:source.id,superagent,reason}},new Date(now).toISOString());
   };
 
+  private emitLauncherEscalation=(source:WatchEvent,superagent:string,reason:string,now:number)=>{
+    if(this.db.prepare('SELECT owner_pickup_due FROM watch_events WHERE id=?').get(source.id)?.owner_pickup_due==null)
+      this.emitSuperagentEscalation(source,superagent,reason,now);
+  };
+
   tickSuperagent(now=Date.now()){
-    this.change(()=>this.superagents.tick(now,(candidate,time)=>this.emit(candidate,time),this.emitSuperagentEscalation));
+    this.change(()=>this.superagents.tick(now,(candidate,time)=>this.emit(candidate,time)));
+  }
+
+  settleOpenHoldDeadlines(now:number){
+    this.change(()=>{
+      for(const row of this.db.prepare(`SELECT w.seq FROM watch_superagent_work w JOIN watch_open_holds h USING(seq)
+        WHERE w.handled IS NULL AND w.escalated IS NULL ORDER BY w.seq`).all())
+        this.superagents.settleDeadlines(Number(row.seq),now);
+    });
+  }
+
+  escalateSuperagent(id:string,actor:SuperagentActor,reason:string,now=Date.now()){
+    try {this.superagents.escalateHold(id,actor,reason,now);}
+    finally {this.flushLog();}
   }
 
   observe(observation:WatchObservation) {
@@ -507,8 +571,8 @@ export class WatchQueue {
       for(const [key,goal] of oldEdges) {
         if(!observation.complete||(goal&&uncertain.has(goal)&&!missing.has(goal)))edges.set(key,goal);
       }
-      const holds=new Map(this.db.prepare(`SELECT h.key,e.goal FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq`).all()
-        .map(row=>[String(row.key),row.goal as string|null]));
+      const holds=new Map(this.db.prepare(`SELECT h.key,h.seq,e.goal FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq`).all()
+        .map(row=>[String(row.key),{seq:Number(row.seq),goal:row.goal as string|null}]));
       const open=new Set<string>();
       const seen=this.db.prepare('SELECT 1 FROM watch_seen WHERE key=?');
       const mark=this.db.prepare('INSERT OR REPLACE INTO watch_seen(key,seq) VALUES (?,?)');
@@ -534,9 +598,11 @@ export class WatchQueue {
           WHERE seq=(SELECT seq FROM watch_open_holds WHERE key=?) AND hold_type IS NULL`)
           .run(candidate.holdType,candidate.outcome??null,candidate.hold??null,candidate.key);
       }
-      for(const [key,goal] of holds) {
-        if(observation.complete&&!open.has(key)&&(!goal||!uncertain.has(goal)||missing.has(goal)))
+      for(const [key,{seq,goal}] of holds) {
+        if(observation.complete&&!open.has(key)&&(!goal||!uncertain.has(goal)||missing.has(goal))){
+          this.superagents.settleDeadlines(seq,Date.parse(observation.time));
           this.db.prepare('DELETE FROM watch_open_holds WHERE key=?').run(key);
+        }
       }
       this.superagents.reconcileClosedHolds(Date.parse(observation.time));
       for(const goal of lost) {
@@ -627,26 +693,40 @@ export class WatchQueue {
 
   private tail() {return Number(this.meta('tail'));}
 
-  wakeHold(id:string):number|null {
-    const row=this.db.prepare(`SELECT ${eventHold} AS hold FROM watch_events e ${eventSource}
-      WHERE e.id=?`).get(id);
-    if(row)return row.hold as number|null;
-    return this.meta(resolvedWakePrefix+id)===undefined?null:0;
+  ownerWakeTarget(id:string):{hold:number|null;event:string|null} {
+    const row=this.db.prepare(`SELECT ${phoneHold} AS hold, ${holdWake} AS event FROM watch_events e ${eventSource}
+      WHERE e.id=?`).get(id) as {hold:number|null;event:string|null}|undefined;
+    return row??{hold:this.meta(resolvedWakePrefix+id)===undefined?null:0,event:id};
+  }
+
+  requestOwnerWake(id:string,now:number){
+    this.change(()=>{
+      const source=this.db.prepare(`SELECT hold.seq,hold.body FROM watch_events e ${eventSource}
+        JOIN watch_events hold ON hold.seq=h.seq WHERE e.id=?`).get(id);
+      if(!source)return;
+      const seq=Number(source.seq);
+      this.superagents.settleDeadlines(seq,now);
+      if(this.ownerWakeTarget(id).event===null)this.superagents.escalateOwner(seq,JSON.parse(String(source.body)),now);
+    });
   }
 
   /** Read the phone feed and the current status of hold-related wakes, including queued ones. */
   wakeEventsAfter(cursor:number,queuedHolds?:number[]){
     const tail=this.tail(),after=cursor>tail?0:cursor;
     const rows=this.db.prepare(`SELECT e.seq,e.id,e.kind,json_extract(e.body,'$.time') AS time,
-        json_extract(e.body,'$.reason') AS reason,${eventHold} AS hold,
-        e.kind='escalation' AND json_extract(e.body,'$.relatedEvent') IS NULL AS standalone
+        json_extract(e.body,'$.reason') AS reason,${phoneHold} AS hold,
+        e.kind='escalation' AND json_extract(e.body,'$.relatedEvent') IS NULL AS standalone,
+        e.id IS (${holdWake}) AS ownerWake
       FROM watch_events e ${eventSource}
       WHERE e.seq<=$tail AND e.replay_only=0 AND e.kind IN (SELECT value FROM json_each($kinds))
         AND ${queuedHolds?'e.seq>$after':"(e.seq>$after OR e.kind IN ('needs-owner','escalation'))"}
       ORDER BY e.seq`).all({$after:after,$tail:tail,$kinds:JSON.stringify(wakeKinds)}) as
-        {seq:number;id:string;kind:WakeKind;time:string;reason:string;hold:number|null;standalone:number}[];
-    const live=queuedHolds?this.db.prepare(`SELECT DISTINCT seq FROM watch_open_holds
-      WHERE seq IN (SELECT value FROM json_each(?))`).all(JSON.stringify(queuedHolds)).map(row=>Number(row.seq)):[];
+        {seq:number;id:string;kind:WakeKind;time:string;reason:string;hold:number|null;standalone:number;ownerWake:number}[];
+    const live=queuedHolds?this.db.prepare(`SELECT e.seq FROM watch_events e
+      WHERE e.seq IN (SELECT value FROM json_each(?))
+      AND (EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq)
+        OR e.owner_escalation!=e.id AND EXISTS (SELECT 1 FROM watch_events wake WHERE wake.id=e.owner_escalation))`)
+      .all(JSON.stringify(queuedHolds)).map(row=>Number(row.seq)):[];
     return {cursor:tail,events:rows.filter(event=>event.seq>after),holds:rows.filter(event=>event.hold!==null),live};
   }
 
@@ -758,6 +838,7 @@ export class WatchQueue {
         return;
       }
       const event=JSON.parse(this.output.text(next.body)) as WatchEvent;
+      if(!progress)this.superagents.settleEventDeadlines(event.id,now);
       if(next.type==='resolved-hold')event.reason='Hold already resolved. '+event.reason;
       else if(next.acknowledged)event.reason='Hold already acknowledged. '+event.reason;
       if(next.type==='collapsed-run')event.collapsed=next.count;
@@ -784,13 +865,15 @@ export class WatchQueue {
   }
 
   private recordRead({name,first,seq,progress,priority,run,event}:ReadClaim) {
+    const now=Date.now();
+    if(!progress)this.superagents.settleEventDeadlines(event.id,now);
     this.advance(name,seq,progress,priority);
     if(first<seq)this.db.prepare(`UPDATE watch_superagent_deliveries SET replay=0 WHERE name=? AND replay=1 AND seq IN (
       SELECT e.seq FROM watch_events e JOIN watch_superagent_work w USING(seq)
       WHERE e.seq>=? AND e.seq<? AND e.kind=? AND json_extract(e.body,'$.reason')=?
         AND w.handled IS NULL AND w.claim_name IS NULL
     )`).run(name,first,seq,event.kind,event.reason);
-    if(!progress&&!this.superagents.offered(name,seq,run))this.superagents.wake(name,event.id,Date.now(),'delivered');
+    if(!progress&&!this.superagents.offered(name,seq,run,now))this.superagents.wake(name,event.id,now,'delivered');
     this.audit('delivered',{name,id:event.id,method:progress?'progress':'wait'});
   }
 
@@ -835,7 +918,7 @@ export class WatchQueue {
         return event;
       }
       if(detectorCheck&&claim!=='leased') {
-        if(!detectorFresh(this.meta('detector')))throw new WatchDetectorOffline();
+        if(!this.detectorRunning())throw new WatchDetectorOffline();
       }
       const remaining=deadline-performance.now();
       if(remaining<=0)return;
@@ -865,6 +948,7 @@ export class WatchQueue {
       if(matches.length>1)throw Error('That hold ID is shared by several tickets. Use its watcher event ID.');
       const event=matches[0];
       if(!event)return false;
+      this.superagents.settleDeadlines(Number(event.seq),Date.now());
       const saved=this.db.prepare('INSERT OR IGNORE INTO watch_acknowledged VALUES (?,?)').run(name,Number(event.seq));
       this.db.prepare('DELETE FROM watch_pending_holds WHERE name=? AND seq=?').run(name,Number(event.seq));
       if(saved.changes)this.audit('acknowledged',{name,id:event.id});
@@ -882,6 +966,7 @@ export class WatchQueue {
       if(!next||(row.head===next.seq&&row.retry_at>now))return;
       const attempt=row.head===next.seq?row.attempts+1:1,lease=randomUUID();
       const event=JSON.parse(this.output.text(next.body)) as WatchEvent;
+      this.superagents.settleEventDeadlines(event.id,now);
       if(event.kind==='escalation')this.markInactiveHold(name,event);
       if(attempt>maxHookAttempts) {
         this.finishHook(name,next.seq);
@@ -921,7 +1006,9 @@ export class WatchQueue {
       }
       const acknowledged=this.db.prepare('SELECT 1 FROM watch_acknowledged WHERE name=? AND seq=?').get(claim.name,claim.seq);
       const retry=!!result.failure&&!acknowledged&&claim.attempt<maxHookAttempts;
-      this.superagents.wake(claim.name,claim.event.id,Date.now(),result.failure?retry?'retrying':'failed':'delivered');
+      const now=Date.now();
+      this.superagents.settleEventDeadlines(claim.event.id,now);
+      this.superagents.wake(claim.name,claim.event.id,now,result.failure?retry?'retrying':'failed':'delivered');
       if(!retry) {
         this.finishHook(claim.name,claim.seq);
       } else {
@@ -944,7 +1031,7 @@ export class WatchQueue {
       const row=this.row(name);
       if(!row)return;
       const next=this.next(row,JSON.parse(row.document),false,false);
-      if(next)return this.superagents.reserveWake(name,JSON.parse(next.body),now,owner,this.emitSuperagentEscalation);
+      if(next)return this.superagents.reserveWake(name,JSON.parse(next.body),now,owner,this.emitLauncherEscalation);
     });
   }
 
@@ -965,12 +1052,12 @@ export class WatchQueue {
 
   finishSuperagentWake(run:WakeRun,result:WakeResult,now:number){
     this.change(()=>{
-      if(result==='finished'&&this.superagents.wakeCurrent(run)&&this.superagents.event(run.event).event.kind==='escalation'){
+      if(result==='finished'&&this.superagents.wakeCurrent(run)&&this.superagents.event(run.event,undefined,now).event.kind==='escalation'){
         const row=this.row(run.name)!;
         const next=this.next(row,JSON.parse(row.document),false,false);
         if(next&&JSON.parse(next.body).id===run.event)this.advance(run.name,next.seq);
       }
-      this.superagents.finishWake(run,result,now,this.emitSuperagentEscalation);
+      this.superagents.finishWake(run,result,now,this.emitLauncherEscalation);
     });
   }
 }

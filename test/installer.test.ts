@@ -20,6 +20,9 @@ import {readQuestions} from '../src/installer-questions.ts';
 import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
 import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {FactoryStore} from '../src/store.ts';
+import {GitDelivery} from '../src/git.ts';
+import {githubActionsCi} from '../src/github-actions-ci.ts';
+import {remoteCi} from '../src/remote-ci.ts';
 import type {CiBranchCleanup} from '../src/ci-check.ts';
 import {readReleaseHistory} from '../src/release.ts';
 import {dailyReleaseNotice} from '../src/public-releases.ts';
@@ -770,22 +773,62 @@ test('offline doctor gives the owner the saved remote and name of a leftover CI 
   cpSync(new URL('./fixtures/ci-install-config.json',import.meta.url),f.config);
   const state=join(f.state,'factory.sqlite'),identity='00000000-0000-4000-8000-000000000001';
   const repo=join(f.base,'target'),candidate='a'.repeat(40);
+  const check={kind:'ci',name:'CI',provider:'github-actions',branchPrefix:'crucible/old-ci',workflow:'ci.yml'} as const;
   const entry:CiBranchCleanup={request:{repo,cwd:repo,target:'main',identity,candidate,base:candidate,state,
-    directory:join(f.base,'ci'),policyHash:'policy',check:{kind:'ci',name:'CI',provider:'github-actions',
-      remote:'former-origin',branchPrefix:'crucible/old-ci',workflow:'ci.yml'}},
+    directory:join(f.base,'ci'),policyHash:'policy',check:{...check,remote:'former-origin'}},
     destination:{url:'https://github.com/acme/former.git',repository:'acme/former'}};
   const store=new FactoryStore(state);
   f.cleanup.push(()=>store.close());
   store.rememberCiBranch(entry);
-
-  assert.equal(await f.run(['doctor','--offline','--json']),0,f.output.join('\n'));
-  const warning=JSON.parse(f.output.join('\n')).checks.find((check:{name:string})=>check.name==='Remote CI cleanup');
+  const warnings=async()=>{
+    f.output.length=0;
+    assert.equal(await f.run(['doctor','--offline','--json']),0,f.output.join('\n'));
+    return JSON.parse(f.output.join('\n')).checks.filter((check:{name:string})=>check.name==='Remote CI cleanup');
+  };
+  const [warning]=await warnings();
   assert.equal(warning.status,'WARN');
   assert.ok(warning.detail.includes(`crucible/old-ci/${identity}`),warning.detail);
   assert.match(warning.detail,/acme\/former/);
   assert.match(warning.detail,/former-origin/);
   assert.match(warning.detail,/repository owner/);
   assert.deepEqual(store.pendingCiBranches(),[entry]);
+});
+
+test('doctor lists an unrecorded export branch and doctor fix sweeps it',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const bare=join(f.base,'public.git');
+  mkdirSync(bare);
+  const git=new GitDelivery(),command=(...args:string[])=>git.command(bare,...args);
+  await command('init','--bare','-b','main');
+  const tree=await command('write-tree');
+  const base=await command('-c','user.name=Public base','-c','user.email=base@example.invalid','commit-tree',tree,'-m','Public base');
+  const branch='crucible/export/leftover';
+  await command('update-ref','refs/heads/main',base);
+  await command('update-ref','refs/heads/'+branch,base);
+  const store=new FactoryStore(join(f.state,'factory.sqlite'));
+  try{
+    store.registerProject({id:'target',repo:f.root,target:'main',checks:[],ciChecks:[{
+      kind:'ci',name:'CI',provider:'github-actions',branchPrefix:'crucible/export',workflow:'ci.yml',
+      export:{repository:'acme/public',base:'main',author:'CI <ci@example.invalid>'},
+    }]});
+    assert.deepEqual(store.pendingCiBranches(),[]);
+  }finally{store.close();}
+  f.system.inspectCiExports=remoteCi(githubActionsCi(),{exportUrl:url=>{
+    assert.equal(url,'https://github.com/acme/public.git');
+    return bare;
+  }}).inspectExports;
+  f.output.length=0;
+  assert.equal(await f.run(['doctor','--json']),0,f.output.join('\n'));
+  const report=JSON.parse(f.output.join('\n'));
+  assert.ok(report.checks.some((check:{name:string;detail:string})=>check.name==='Remote CI cleanup'&&
+    check.detail.includes(branch+' on acme/public')));
+  assert.equal(await command('rev-parse','refs/heads/'+branch),base);
+  f.output.length=0;
+  assert.equal(await f.run(['doctor','--fix','--json']),0,f.output.join('\n'));
+  assert.equal(await command('show-ref'),base+' refs/heads/main');
+  assert.doesNotMatch(f.output.join('\n'),/awaiting removal/);
+
 });
 
 test('doctor reports a missing or replaced Windows job helper in the selected checkout', async t => {

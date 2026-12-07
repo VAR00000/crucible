@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 export const RUNNER_PROTOCOL=81;
-export const TEMPORAL_WORKER_PROTOCOL=105;
+export const TEMPORAL_WORKER_PROTOCOL=106;
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'node:path';
 import type { Workspace } from './git.ts';
@@ -27,7 +27,7 @@ import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import {activeRelease} from './release.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {initializeFactorySchema} from './factory-schema.ts';
-import type {CiBranchCleanup} from './ci-check.ts';
+import type {CiBranchCleanup,CiExportScope} from './ci-check.ts';
 
 export interface Brief {
   effect?:'change'|'result';
@@ -792,9 +792,10 @@ export class FactoryStore {
       .run(path+'.commented',intake,outcome,path);
   }
 
-  rememberCiBranch(cleanup:CiBranchCleanup):void{
+  rememberCiBranch(cleanup:CiBranchCleanup):boolean{
     const {identity,repo}=cleanup.request;
-    this.database.prepare('INSERT OR IGNORE INTO ci_branch_cleanup VALUES (?,?,?)').run(identity,repo,JSON.stringify(cleanup));
+    return this.database.prepare('INSERT OR IGNORE INTO ci_branch_cleanup VALUES (?,?,?)')
+      .run(identity,repo,JSON.stringify(cleanup)).changes===1;
   }
 
   pendingCiBranches(repo?:string):CiBranchCleanup[]{
@@ -806,6 +807,21 @@ export class FactoryStore {
 
   forgetCiBranch(identity:string):void{
     this.database.prepare('DELETE FROM ci_branch_cleanup WHERE identity=?').run(identity);
+  }
+
+  rememberCiExportScope({repository,branchPrefix}:CiExportScope):void{
+    this.database.prepare('INSERT OR IGNORE INTO ci_export_scopes VALUES (?,?)').run(repository,branchPrefix);
+  }
+
+  ciExportScopes():CiExportScope[]{
+    try{
+      return this.database.prepare('SELECT repository, branch_prefix FROM ci_export_scopes ORDER BY rowid').all()
+        .map(row=>({repository:String(row.repository),branchPrefix:String(row.branch_prefix)}));
+    }catch(error){if(/no such table/.test(String(error)))return [];throw error;}
+  }
+
+  forgetCiExportScope({repository,branchPrefix}:CiExportScope):void{
+    this.database.prepare('DELETE FROM ci_export_scopes WHERE repository=? AND branch_prefix=?').run(repository,branchPrefix);
   }
 
   /** Give a failed post back to the next caller without clearing a newer claim. */

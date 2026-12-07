@@ -299,6 +299,7 @@ export interface Suggestion {label:string; action:SuggestionAction; why?:string;
   hold?:string; answer?:string}
 export interface Need {
   kind:NeedKind;
+  superagentHandling?:true;
   id?:string|number;
   answered?:boolean;
   /** This need belongs to the owner, including a submitted answer awaiting acknowledgement. */

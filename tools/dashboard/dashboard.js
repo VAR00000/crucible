@@ -407,7 +407,8 @@ function needBlock(entry, inSheet=false) {
   const questionBlock = showQuestion ? h('div',{class:'orchestrator'},h('p',{class:'who'},'Orchestrator'),
     message(question,replyId(entry.key,inSheet)+':question')) : null;
   const answerBox = reply?replyForm(goal,inSheet):null;
-  if (notice) return h('div',{class:'need','data-need':content.kind},h('p',{class:'need-summary'},notice),actionBar(items,entry.label),questionBlock,answerBox,
+  const handling = content.superagentHandling?h('p',{class:'rule-note'},'Superagent handling'):null;
+  if (notice) return h('div',{class:'need','data-need':content.kind},handling,h('p',{class:'need-summary'},notice),actionBar(items,entry.label),questionBlock,answerBox,
     inSheet?approvalBlock(goal,entry.approvalControls):null);
   const measurement = inSheet&&content.autoApply ? h('p',{class:'hint'},
     'Would have applied: '+(content.autoApply.wouldApply?'yes':'no')+' · '+content.autoApply.reason) : null;
@@ -418,7 +419,7 @@ function needBlock(entry, inSheet=false) {
     const ruleKey='rule:'+entry.key;
     const fullRule=kept(ruleKey,{class:'full-rule'},
       h('summary',null,'Show the full rule'),h('div',{'data-scroll-key':ruleKey},card.fullRule));
-    return h('div',{class:'need need-rule','data-need':content.kind},
+    return h('div',{class:'need need-rule','data-need':content.kind},handling,
       ...card.summary.map(line=>h('p',{class:'need-summary'},line)),
       h('p',{class:'rule-note'},card.why),
       content.recheckReason?h('p',{class:'rule-note'},content.recheckReason):null,
@@ -426,7 +427,7 @@ function needBlock(entry, inSheet=false) {
       ask?h('button',{type:'button',class:'text-link',onclick:event=>void ask.run(event.currentTarget)},ask.label):null,
       h('p',{class:'rule-note'},card.blocked),fullRule,questionBlock,answerBox,measurement);
   }
-  return h('div',{class:'need need-'+content.kind,'data-need':content.kind},
+  return h('div',{class:'need need-'+content.kind,'data-need':content.kind},handling,
     h('p',{class:'need-summary'},content.summary),
     content.recheckReason?h('p',{class:'rule-note'},content.recheckReason):null,
     content.findings?.length?h('ul',{class:'need-findings'},content.findings.map(line=>h('li',null,line))):null,

@@ -56,7 +56,7 @@ import {suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {claimVerifierTransport,inspectCandidate,verifierDispatchCancelled,verifierDispatchRecorded,verifierRevisionMatches,verifierRevisionReason,
   verifierStartupCancelled,verifierStopReason,verifierStopRecorded} from '../verifier-transport-dispatch.ts';
 export {preparePolicy};
-export {resolveRemoteCi,pushRemoteCi,inspectRemoteCi,removeRemoteCi,recordRemoteCi} from './ci-activities.mjs';
+export {resolveRemoteCi,pushRemoteCi,runRemoteCiExport,inspectRemoteCi,removeRemoteCi,recordRemoteCi} from './ci-activities.mjs';
 export async function prepareCheckWorkspace(project,path,candidate){
   try{return await new GitDelivery().prepareDetachedWorktree(project.repo,path,candidate,process.env.HERDR_TEMPORAL_FACTORY_STATE);}
   catch(error){return `Cannot prepare the clean checkout of commit ${candidate}: ${error.message}`;}

@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {createECDH,createHash,randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
@@ -11,16 +11,289 @@ import {checkDashboardCredentials,dashboardCredentials,dashboardNotificationsFil
 import {GitDelivery} from '../src/git.ts';
 import {inspectOwnerNotifications,OwnerNotifications} from '../src/owner-notifications.ts';
 import {rememberState} from '../src/startup.ts';
+import {runSuperagentDecision} from '../src/superagent-actions.ts';
 import {FactoryStore} from '../src/store.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {hashSuperagentToken,type Decision} from '../src/superagent-queue.ts';
 import {generateVapidKeys,sendWebPush,vapidAuthorization,type PushMessage} from '../src/web-push.ts';
 import type {WatchCandidate} from '../src/watch-events.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
-import {database,watchState} from './watch-fixtures.ts';
+import {database,requireHookFixtureRoot,watchState} from './watch-fixtures.ts';
 
 const subscription=(label:string)=>({endpoint:'https://fcm.googleapis.com/fcm/send/'+label,keys:{
   auth:randomBytes(16).toString('base64url'),p256dh:createECDH('prime256v1').generateKeys().toString('base64url'),
 }});
+
+const deadlineDecision:Decision={action:'answer',decision:'Use JSON',reason:'The API reads JSON'};
+test('hold operations durably settle both deadlines before acting',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state,{autoOwnerWake:false});
+  let now=Date.now(),sent=0;
+  const pushes=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async()=>{sent++;return 201;}});
+  try{
+    pushes.subscribe(subscription('deadline-phone'));
+    const actor={name:'lookout',run:randomUUID()},superagents=queue.superagents;
+    queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+      events:['needs-owner'],pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+    for(const deadline of ['Pick-up','Handling'])for(const entry of [
+      'assertClaim','claim','release','beginDecision','assertAttempt','finishDecision','heartbeat','event',
+      'pendingDecision','observeEvent','reconcileClosedHolds','tick','acknowledge',
+    ] as const)await t.test(`${entry} after the ${deadline} deadline`,async()=>{
+      now+=60_001;
+      queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal'],uncertain:[],candidates:[]});
+      pushes.observe(queue);
+      await pushes.deliver();
+      now+=60_001;
+      const beforeSends=sent;
+      const cursor=queue.wakeEventsAfter(0).cursor;
+      superagents.heartbeat(actor,now);
+      queue.reportDetector();
+      const candidate:WatchCandidate={key:`${deadline}-${entry}`,hold:'H1',holdType:'ticket',event:{
+        kind:'needs-owner',project:'project',goal:'goal',ticket:'#13',reason:'Decision needed',
+      }};
+      queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal'],uncertain:[],candidates:[candidate]});
+      const {seq,event,work}=superagents.event(queue.wakeEventsAfter(cursor).events[0]!.id,actor,now);
+      const id=event.id;
+      let attempt='missing';
+      if(deadline==='Handling'){
+        superagents.claim(id,actor,++now);
+        if(entry==='finishDecision'||entry==='assertAttempt')attempt=superagents.beginDecision(id,actor,deadlineDecision,now)!.attempt;
+      }
+      const before=superagents.event(id,actor,now).work??work;
+      now+=deadline==='Handling'?60_000:10_000;
+      const at=new Date(now).toISOString();
+      const operations={
+        claim:()=>superagents.claim(id,actor,now),
+        assertClaim:()=>superagents.assertClaim(id,actor,now),
+        release:()=>superagents.release(id,actor,now),
+        beginDecision:()=>superagents.beginDecision(id,actor,deadlineDecision,now),
+        assertAttempt:()=>superagents.assertAttempt(id,attempt,actor,'answer',now),
+        finishDecision:()=>superagents.finishDecision(id,actor,attempt,deadlineDecision,'handled',now),
+        heartbeat:()=>superagents.heartbeat(actor,now),
+        event:()=>superagents.event(id,actor,now),
+        pendingDecision:()=>superagents.pendingDecision(before,now),
+        observeEvent:()=>superagents.observeEvent(seq,{...candidate,event},now,true),
+        reconcileClosedHolds:()=>queue.observe({time:at,complete:true,active:['goal'],uncertain:[],candidates:[]}),
+        tick:()=>queue.tickSuperagent(now),
+        acknowledge:()=>{
+          queue.register({name:'owner-watch'},true);
+          queue.reportDetector(Date.now()-15_001);
+          assert.equal(queue.detectorRunning(),false);
+          const clock=t.mock.method(Date,'now',()=>now);
+          try{assert.equal(queue.acknowledge('owner-watch',id),true);}
+          finally{clock.mock.restore();}
+        },
+      };
+      if(['assertClaim','release','beginDecision','assertAttempt'].includes(entry))
+        assert.throws(operations[entry],/Claim this event/);
+      else if(deadline==='Pick-up'&&entry==='claim')assert.throws(operations.claim,/Pick-up deadline missed/);
+      else operations[entry]();
+      const related=()=>queue.wakeEventsAfter(cursor).events.filter(row=>row.kind==='escalation');
+      assert.equal(related().length,1,'the operation durably recorded the escalation before the detector tick');
+      const mark=()=>superagents.snapshot(now).events.find(item=>item.event.id===id);
+      assert.equal(mark()?.escalatedAt,at);
+      assert.equal(mark()?.escalation,`${deadline} deadline missed.`);
+      pushes.observe(queue);
+      assert.equal((await pushes.deliver()).sent,1);
+      if(deadline==='Handling'&&entry==='claim')
+        for(let retry=0;retry<3;retry++)superagents.claim(id,actor,now+=60_000);
+      queue.tickSuperagent(now+=60_000);
+      pushes.observe(queue);
+      await pushes.deliver();
+      assert.equal(sent,beforeSends+1);
+      assert.equal(related().length,1);
+      assert.equal(mark()?.escalatedAt,at);
+    });
+  }finally{pushes.close();queue.close();}
+});
+
+for(const mode of ['superagent offline','owner offline','owner online','reclaim offline','ack offline'] as const)
+test(`the CLI delivers a deferred hold once with ${mode}`,async t=>{
+  const state=watchState(t,requireHookFixtureRoot()),queue=new WatchQueue(state);
+  const reclaim=mode==='reclaim offline',ack=mode==='ack offline',now=Date.now()-(reclaim||ack?60_001:0);
+  const token='sa_'+randomBytes(32).toString('base64url'),actor={name:'lookout',run:randomUUID()};
+  const phone=subscription('cli-hold'),preload=join(state,'push-double.mjs'),receipt=join(state,'push-receipt');
+  const store=new OwnerNotifications(dashboardCredentials(state,state));
+  let event:string;
+  try{
+    store.subscribe(phone);
+    if(ack)queue.register({name:'owner-watch'});
+    queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),
+      events:['needs-owner'],pickupMs:10_000,handlingMs:60_000,leaseMs:60_000,listeningMs:12_000},now);
+    queue.superagents.heartbeat(actor,now);
+    queue.reportDetector();
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal'],uncertain:[],candidates:[{
+      key:'hold',hold:'H1',stable:true,event:{kind:'needs-owner',project:'project',goal:'goal',ticket:'#13',reason:'Decision needed'},
+    }]});
+    event=queue.superagents.event(queue.wakeEventsAfter(0).events[0]!.id,actor,now).event.id;
+    if(mode==='superagent offline'||reclaim)queue.superagents.claim(event,actor,now);
+    if(mode!=='owner online')queue.reportDetector(Date.now()-15_001);
+  }finally{store.close();queue.close();}
+  writeFileSync(preload,`import {appendFileSync} from 'node:fs';
+    globalThis.fetch=async endpoint=>{
+      if(endpoint!==${JSON.stringify(phone.endpoint)})throw Error('Wrong endpoint');
+      appendFileSync(${JSON.stringify(receipt)},'accepted\\n');
+      return new Response(null,{status:201});
+    };`);
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const asAgent=mode==='superagent offline'||reclaim;
+  const invoke=()=>{
+    if(mode==='owner online'){
+      const detector=new WatchQueue(state);
+      try {detector.reportDetector();}finally{detector.close();}
+    }
+    const command=ack?['watch','ack',event,'--name','owner-watch']:reclaim?['superagent','claim',event]:['notify','escalate',event];
+    const output=execFileSync(process.execPath,[`--import=${pathToFileURL(preload).href}`,cli,
+      ...command,...(asAgent?['--as',actor.name]:[]),
+      '--state',state,...(ack?[]:['--json'])],{encoding:'utf8',windowsHide:true,env:{...process.env,
+      LOCALAPPDATA:state,CRUCIBLE_SUPERAGENT_TOKEN:asAgent?token:undefined,CRUCIBLE_SUPERAGENT_RUN:asAgent?actor.run:undefined}});
+    return ack?output:JSON.parse(output);
+  };
+  if(reclaim){
+    assert.equal(invoke().event,event);
+    assert.equal(invoke().event,event);
+  }else if(ack){
+    invoke();
+    invoke();
+  }else{
+    assert.equal(invoke().sent,mode==='owner online'?0:1);
+    assert.equal(invoke().sent,0);
+  }
+  if(mode==='owner online'){
+    const detector=new WatchQueue(state);
+    const pushes=new OwnerNotifications(dashboardCredentials(state,state),{send:async()=>{
+      writeFileSync(receipt,'accepted\n',{flag:'a'});
+      return 201;
+    }});
+    try{
+      assert.equal(existsSync(receipt),false);
+      pushes.observe(detector);
+      assert.equal((await pushes.deliver()).sent,1);
+      pushes.observe(detector);
+      assert.equal((await pushes.deliver()).sent,0);
+    }finally{pushes.close();detector.close();}
+  }
+  assert.equal(readFileSync(receipt,'utf8'),'accepted\n');
+});
+
+for(const retry of ['watch list','detector','watch list only'] as const)
+test(retry==='watch list only'?'watch list settles an overdue hold and wakes the owner once with the detector offline (regression fixed)':
+  `watch ack reports a failed offline wake and ${retry} delivers it once`,async t=>{
+  const state=watchState(t,requireHookFixtureRoot()),queue=new WatchQueue(state,{autoOwnerWake:false});
+  const now=Date.now(),actor={name:'lookout',run:randomUUID()},directory=dashboardCredentials(state,state);
+  const phone=subscription('ack-retry'),preload=join(state,'push-double.mjs'),receipt=join(state,'push-receipt');
+  const store=new OwnerNotifications(directory,{now:()=>now});
+  let event:string;
+  try{
+    store.subscribe(phone);
+    queue.register({name:'owner-watch'});
+    queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+      events:['needs-owner'],pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+    queue.superagents.heartbeat(actor,now);
+    queue.reportDetector();
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal'],uncertain:[],candidates:[{
+      key:'hold',hold:'H1',stable:true,event:{kind:'needs-owner',project:'project',goal:'goal',ticket:'#13',reason:'Decision needed'},
+    }]});
+    event=queue.wakeEventsAfter(0).events[0]!.id;
+    queue.reportDetector(now-15_001);
+  }finally{store.close();queue.close();}
+
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const invoke=(at:number,status:number,...args:string[])=>{
+    writeFileSync(preload,`import {appendFileSync} from 'node:fs';
+      Date.now=()=>${at};
+      globalThis.fetch=async endpoint=>{
+        if(endpoint!==${JSON.stringify(phone.endpoint)})throw Error('Wrong endpoint');
+        appendFileSync(${JSON.stringify(receipt)},'${status}\\n');
+        return new Response(null,{status:${status}});
+      };`);
+    const result=spawnSync(process.execPath,[`--import=${pathToFileURL(preload).href}`,cli,...args,'--state',state],
+      {encoding:'utf8',windowsHide:true,env:{...process.env,LOCALAPPDATA:state}});
+    assert.ifError(result.error);
+    return result;
+  };
+  if(retry==='watch list only'){
+    const early=invoke(now+9_999,201,'watch','list');
+    assert.equal(early.status,0,early.stderr);
+    assert.equal(existsSync(receipt),false,'the owner wake stays deferred before pick-up expires');
+    for(const at of [now+10_000,now+10_001]){
+      const result=invoke(at,201,'watch','list');
+      assert.equal(result.status,0,result.stderr);
+    }
+    assert.ok(existsSync(receipt),'watch list delivered the overdue wake');
+    assert.equal(readFileSync(receipt,'utf8'),'201\n');
+    const reader=new WatchQueue(state,{autoOwnerWake:false});
+    try {
+      const notices=reader.wakeEventsAfter(0).events.filter(row=>row.kind==='escalation');
+      assert.deepEqual(notices.map(row=>[row.reason,row.time]),[['Pick-up deadline missed.',new Date(now+10_000).toISOString()]]);
+      assert.equal(reader.ownerWakeTarget(event).event,notices[0]!.id);
+    }finally{reader.close();}
+    return;
+  }
+  const failed=invoke(now+10_001,503,'watch','ack',event,'--name','owner-watch');
+  const recovered=now+40_002;
+  if(retry==='watch list'){
+    const backedOff=invoke(now+10_002,201,'watch','list');
+    assert.equal(backedOff.status,1,backedOff.stderr);
+    assert.match(backedOff.stderr,/\b1 undelivered\b/i);
+    for(let n=0;n<2;n++){
+      const result=invoke(recovered,201,'watch','list');
+      assert.equal(result.status,0,result.stderr);
+    }
+  }else{
+    const detector=new WatchQueue(state),pushes=new OwnerNotifications(directory,{now:()=>recovered,send:async()=>{
+      writeFileSync(receipt,'201\n',{flag:'a'});
+      return 201;
+    }});
+    try{
+      detector.reportDetector(recovered);
+      pushes.observe(detector);
+      assert.equal((await pushes.deliver()).sent,1);
+      pushes.observe(detector);
+      assert.equal((await pushes.deliver()).sent,0);
+    }finally{pushes.close();detector.close();}
+  }
+  assert.equal(readFileSync(receipt,'utf8'),'503\n201\n');
+  assert.equal(failed.status,1,failed.stderr||failed.stdout);
+  assert.match(failed.stderr,/\b1 undelivered\b/i);
+});
+
+for(const status of [201,503])
+test(`offline notify drains two escalations with push status ${status}`,t=>{
+  const state=watchState(t,requireHookFixtureRoot()),queue=new WatchQueue(state,{autoOwnerWake:false});
+  const now=Date.now(),actor={name:'lookout',run:randomUUID()};
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now});
+  const phone=subscription('offline-drain'),preload=join(state,'push-double.mjs'),receipt=join(state,'push-receipt');
+  let event:string;
+  try{
+    store.subscribe(phone);
+    queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+      events:['needs-owner'],pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+    queue.superagents.heartbeat(actor,now);
+    queue.reportDetector();
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal'],uncertain:[],candidates:[1,2].map(n=>({
+      key:`hold-${n}`,hold:`H${n}`,stable:true,event:{kind:'needs-owner',project:'project',goal:'goal',ticket:`#${n}`,reason:'Decision needed'},
+    }))});
+    event=queue.wakeEventsAfter(0).events[0]!.id;
+    queue.reportDetector(Date.now()-15_001);
+    assert.equal(queue.wakeEventsAfter(0).events.filter(row=>row.kind==='escalation').length,0);
+  }finally{store.close();queue.close();}
+  writeFileSync(preload,`import {appendFileSync} from 'node:fs';
+    Date.now=()=>${now+10_001};
+    globalThis.fetch=async endpoint=>{
+      if(endpoint!==${JSON.stringify(phone.endpoint)})throw Error('Wrong endpoint');
+      appendFileSync(${JSON.stringify(receipt)},'attempted\\n');
+      return new Response(null,{status:${status}});
+    };`);
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const result=spawnSync(process.execPath,[`--import=${pathToFileURL(preload).href}`,cli,'notify','escalate',event,'--state',state],
+    {encoding:'utf8',windowsHide:true,env:{...process.env,LOCALAPPDATA:state}});
+  assert.ifError(result.error);
+  assert.equal(result.status,status===201?0:1,result.stderr||result.stdout);
+  if(status===201)assert.equal(readFileSync(receipt,'utf8'),'attempted\nattempted\n');
+  else{
+    assert.equal(readFileSync(receipt,'utf8'),'attempted\n');
+    assert.match(result.stdout,/\b2 undelivered\b/i);
+  }
+});
 
 test('phone delivery follows real watcher events with device switches, rate limits and durable deduplication',async t=>{
   const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
@@ -158,10 +431,15 @@ test('four stalled devices free a slot for an older hold on a healthy phone with
   try{
     for(const {device} of stalled)store.setKinds(store.subscribe(device),['escalation']);
     store.setKinds(store.subscribe(healthy),['needs-owner']);
-    observe(hold);
-    now++;
+    queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),
+      project:'deferred',events:['needs-owner'],pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+    queue.reportDetector();
+    queue.superagents.heartbeat({name:'lookout'},now);
+    const deferred={...hold,key:'deferred',event:{...hold.event,project:'deferred'}};
+    observe(deferred);
     const source=queue.wakeEventsAfter(0).events[0]!;
-    observe(hold,{key:'escalation',event:{...hold.event,kind:'escalation',relatedEvent:source.id}});
+    now++;
+    observe(deferred,hold,{key:'escalation',event:{...deferred.event,kind:'escalation',relatedEvent:source.id}});
     const started=now;
     delivery=store.deliver();
     assert.deepEqual([...attempts].sort(),stalled.map(({device})=>device.endpoint).sort());
@@ -369,9 +647,7 @@ test('every device gets older holds and escalations before newer routine wakes',
     };
     const hold=item('hold','needs-owner');
     observe(['g'],[hold]);
-    const source=queue.wakeEventsAfter(0).events[0]!;
     const escalation=item('escalation','escalation');
-    escalation.event.relatedEvent=source.id;
     now+=1000;
     observe(['g'],[hold,escalation]);
     now+=1000;
@@ -527,25 +803,29 @@ test('opening an incompatible notification database fails without rewriting its 
   }finally{db.close();}
 });
 
-test('a missed superagent pick-up sends a private escalation wake ahead of newer routine wakes',async t=>{
+test('a listening superagent suppresses the initial wake and a missed pick-up sends an escalation',async t=>{
   const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   const pickupMs=10_000,sent=new Map<string,PushMessage>();
   let now=Date.now();
   const store=new OwnerNotifications(directory,{now:()=>now,send:async({endpoint},message)=>{sent.set(endpoint,message);return 201;}});
   try{
     queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(randomUUID()),
-      events:['needs-owner'],pickupMs,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+      project:'private',events:['needs-owner'],pickupMs,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+    queue.superagents.heartbeat({name:'lookout'},now);
+    queue.reportDetector(now);
     queue.register({name:'owner-watch',events:['escalation']});
     const phone=subscription('escalation-phone'),muted=subscription('routine-only');
-    store.setKinds(store.subscribe(phone),['banner','escalation']);
+    store.setKinds(store.subscribe(phone),['needs-owner','banner','escalation']);
     store.setKinds(store.subscribe(muted),['banner']);
     const hold:WatchCandidate={key:'hold',stable:true,hold:'H1',event:{kind:'needs-owner',project:'private',goal:'private',
       ticket:'#13',reason:'Private diagnostic'}};
     const observe=(candidates:WatchCandidate[])=>queue.observe({time:new Date(now).toISOString(),complete:true,
       active:['private'],uncertain:[],candidates});
     observe([hold]);
-    const original=queue.wakeEventsAfter(0).events[0]!;
+    const original=queue.superagents.snapshot(now).events[0]!.event;
     store.observe(queue);
+    assert.equal((await store.deliver()).sent,0);
+    queue.superagents.pause('lookout',true,now);
     now+=pickupMs-1;
     queue.tickSuperagent(now);
     assert.equal(await queue.wait('owner-watch',{timeoutMs:0}),undefined);
@@ -564,6 +844,82 @@ test('a missed superagent pick-up sends a private escalation wake ahead of newer
     assert.equal((await store.escalate(escalation.id,queue)).sent,0);
   }finally{store.close();queue.close();}
 });
+
+for(const resolution of ['completed','overdue','explicit','detector offline','late claim','expired heartbeat','outside scope','restart'] as const){
+  test(`owner wake for a superagent hold with ${resolution}`,async t=>{
+    const state=watchState(t);
+    let queue=new WatchQueue(state);
+    let now=Date.now();
+    const sent:PushMessage[]=[];
+    const directory=dashboardCredentials(state,state);
+    const options={now:()=>now,send:async(_device:ReturnType<typeof subscription>,message:PushMessage)=>{sent.push(message);return 201;}};
+    let store=new OwnerNotifications(directory,options);
+    try{
+      store.subscribe(subscription('hold-phone'));
+      const actor={name:'lookout',run:randomUUID()};
+      queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+        goal:resolution==='outside scope'?'other':'goal',events:['needs-owner'],pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+      queue.superagents.heartbeat(actor,now);
+      if(resolution==='expired heartbeat'||resolution==='restart')now+=12_000;
+      if(resolution!=='detector offline')queue.reportDetector();
+      queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal'],uncertain:[],candidates:[{
+        key:'hold',hold:'H1',holdType:'ticket',outcome:'ticket',event:{kind:'needs-owner',project:'project',goal:'goal',ticket:'#13',reason:'Private diagnostic'},
+      }]});
+      const {id}=queue.superagents.snapshot(now).events[0]!.event;
+      store.observe(queue);
+      await store.deliver();
+      if(resolution==='expired heartbeat'||resolution==='outside scope'||resolution==='detector offline'||resolution==='restart'){
+        assert.deepEqual(sent.map(message=>message.body),['Crucible needs your attention.']);
+        if(resolution==='expired heartbeat'||resolution==='restart'){
+          now+=10_001;
+          if(resolution==='restart'){
+            store.close();queue.close();
+            queue=new WatchQueue(state);
+            store=new OwnerNotifications(directory,options);
+          }
+          queue.tickSuperagent(now);
+          store.observe(queue);
+          await store.deliver();
+          queue.tickSuperagent(now+=10_001);
+          store.observe(queue);
+          await store.deliver();
+          assert.equal(sent.length,1);
+          if(resolution==='restart'){
+            now+=8*24*60*60_000;
+            assert.equal((await store.escalate(id,queue)).sent,0);
+            assert.equal(sent.length,1);
+          }
+        }
+        return;
+      }
+      assert.equal(sent.length,0);
+      if(resolution==='late claim'){
+        now+=10_001;
+        assert.throws(()=>queue.superagents.claim(id,actor,now),/Pick-up deadline missed/i);
+        store.observe(queue);
+        assert.equal((await store.deliver()).sent,1);
+        assert.equal(sent[0]?.body,'A Crucible event needs your attention.');
+        return;
+      }
+      queue.superagents.claim(id,actor,++now);
+      if(resolution==='completed'){
+        await runSuperagentDecision(queue.superagents,id,actor,{action:'answer',decision:'Use JSON.',reason:'The API reads JSON.'},
+          async(_key,_decision,_target,fence)=>fence(),()=>now);
+      }
+      if(resolution==='explicit'){
+        queue.escalateSuperagent(id,actor,'The owner must decide.',now);
+        store.observe(queue);
+        await store.deliver();
+        assert.deepEqual(sent.map(message=>message.body),['A Crucible event needs your attention.']);
+      }
+      now+=60_000;
+      queue.tickSuperagent(now);
+      store.observe(queue);
+      await store.deliver();
+      assert.deepEqual(sent.map(message=>message.body),resolution==='completed'?[]:['A Crucible event needs your attention.']);
+    }finally{store.close();queue.close();}
+  });
+}
 
 test('an expired endpoint is removed while doctor keeps a redacted delivery result',async t=>{
   const state=watchState(t),directory=dashboardCredentials(state,state);

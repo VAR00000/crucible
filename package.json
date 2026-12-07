@@ -15,6 +15,7 @@
     "scripts/crucible.mjs",
     "scripts/herdr-factory.mjs",
     "scripts/install-environment.mjs",
+    "scripts/public-scan.mjs",
     "scripts/windows-job.cs",
     "dist/src/",
     "!dist/src/temporal/",

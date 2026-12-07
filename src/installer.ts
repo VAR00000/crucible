@@ -522,11 +522,18 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     const database=join(state,'factory.sqlite');
     if(!existsSync(database))continue;
     try{
-      const store=new FactoryStore(database,{readOnly:true});
+      const store=new FactoryStore(database,{readOnly:!opts.fix||opts.offline});
       try{
-        for(const {request,destination} of store.pendingCiBranches())
+        for(const {request,destination} of store.pendingCiBranches()){
+          if(request.check.export)continue;
           rows.push({...row('Remote CI cleanup',false,`Temporary branch ${ciBranch(request.check,request.identity)} on ${destination.repository} `+
-            `(saved Git remote ${request.check.remote}) is awaiting removal. The repository owner can remove it.`,false),warning:true});
+            `(saved Git remote ${request.check.remote}) `+
+            'is awaiting removal. The repository owner can remove it.',false),warning:true});
+        }
+        if(!opts.offline)for(const note of await system.inspectCiExports(store,!!opts.fix,AbortSignal.timeout(60_000),
+          {...process.env,...system.env})){
+          rows.push({...row('Remote CI cleanup',false,note,false),warning:true});
+        }
       }finally{store.close();}
     }catch(error){
       rows.push({...row('Remote CI cleanup',false,`Could not inspect pending removals in ${state}. ${(error as Error).message}`,false),warning:true});

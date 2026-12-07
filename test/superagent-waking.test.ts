@@ -316,11 +316,11 @@ test('one wake handles a burst while the rest of the events wait durably',async 
   assert.equal(f.entries().filter(entry=>entry.kind==='launch').length,2);
 });
 
-test('launcher failure stops retrying at the rolling cap and publishes one durable escalation',async t=>{
+test('launcher failure stops retrying at the rolling cap and publishes one durable escalation (intended, test updated: pick-up remains open through the hourly and daily caps)',async t=>{
   const f=fixture(t);
   const start=f.clock.now;
   f.queue.register({name:'owner-watch',events:['escalation']});
-  f.install('lookout','fail',['--min-interval-seconds','1','--runs-per-hour','2','--runs-per-day','3']);
+  f.install('lookout','fail',['--min-interval-seconds','1','--runs-per-hour','2','--runs-per-day','3','--pickup-seconds','7200']);
   f.banner('retry');
   for(let n=0;n<5;n++){
     await f.delivery.pump();
@@ -343,16 +343,18 @@ test('launcher failure stops retrying at the rolling cap and publishes one durab
     await f.delivery.pump();
     assert.equal(f.entries().filter(entry=>entry.kind==='launch').length,3);
     assert.match(f.waking().pausedReason??'',/daily/);
-    assert.match((await reader.wait('owner-watch',{timeoutMs:0}))?.reason??'',/daily/);
+    const daily=await reader.wait('owner-watch',{timeoutMs:0});
+    assert.match(daily?.reason??'',/daily/);
+    assert.equal(daily?.relatedEvent,notice.relatedEvent);
     assert.equal(await reader.wait('owner-watch',{timeoutMs:0}),undefined);
   }finally{reader.close();}
 });
 
-test('consecutive launcher failures pause and escalate across hours and supervisor restarts',async t=>{
+test('consecutive launcher failures pause and escalate across hours and supervisor restarts (intended, test updated: the failure cap precedes pick-up expiry)',async t=>{
   const f=fixture(t);
   const start=f.clock.now;
   f.queue.register({name:'owner-watch',events:['escalation']});
-  f.install('lookout','fail',['--min-interval-seconds','7200']);
+  f.install('lookout','fail',['--min-interval-seconds','7200','--pickup-seconds','86400']);
   f.banner('retry');
   const owner={pid:process.pid,identity:processIdentity(process.pid)!},offered:string[]=[];
   assert.ok(owner.identity);
