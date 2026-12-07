@@ -11,6 +11,7 @@ import type {ReleaseChannel} from './release-version.ts';
 import type {WhatsNew} from './changelog.ts';
 import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
 import type {MachineLease} from './machine-leases.ts';
+import type {MachineUsage} from './machine-limits.ts';
 import type {SuperagentAction,SuperagentSnapshot} from './superagent-queue.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
@@ -325,7 +326,7 @@ export interface DashboardView {
   superagent?:SuperagentSnapshot;
   at:string; state:string; build:string; temporalUi:string; banners:string[];
   guardInfo?:string;
-  machineLeases?:{held:DashboardLease[];waiting:DashboardLease[];expired?:ExpiredDashboardLease[]};
+  machineLeases?:{held:DashboardLease[];waiting:DashboardLease[];expired?:ExpiredDashboardLease[];usage:MachineUsage};
   release?:Release|null;
   versionLabel?:string;
   releaseChannel?:ReleaseChannel;
@@ -1468,7 +1469,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   const recent = history.slice(0,5);
   const lease=({kind,exclusive,pid,requestedAt,acquiredAt,work,waitReason}:DashboardLease):DashboardLease=>
     ({kind,exclusive,pid,requestedAt,...(acquiredAt?{acquiredAt}:{}),...(work?{work}:{}),...(waitReason?{waitReason}:{})});
-  const machineLeases=context.machineLeases&&{held:context.machineLeases.held.map(lease),waiting:context.machineLeases.waiting.map(lease),
+  const machineLeases=context.machineLeases&&{usage:context.machineLeases.usage,held:context.machineLeases.held.map(lease),waiting:context.machineLeases.waiting.map(lease),
     expired:context.machineLeases.expired?.map(row=>({...lease(row),expiredAt:row.expiredAt,expiryReason:row.expiryReason}))};
   return {at:context.at,state:context.state,build:context.build,temporalUi:context.temporalUi,banners,
     ...(machineLeases?{machineLeases}:{}),

@@ -1,0 +1,31 @@
+# Crucible architecture
+
+**Draft for owner review before private-main promotion.** The rules describe the current implementation.
+
+Crucible coordinates agent work on local Git projects from a Windows host. Decision records and qualification limits live in [docs/adr](docs/adr/).
+
+## Components
+
+- **Runner** schedules captured project checks and reconciles candidate and target effects through the [assignment runtime](src/temporal/invocation-workflow.ts) and its [activities](src/temporal/activities.mjs).
+- **Temporal workflows and activities** manage goal, assignment and invocation lifecycles in [workflows.ts](src/temporal/workflows.ts) and execute host-side effects through the [worker host](src/temporal/worker-host.mjs).
+- **Store** provides SQLite persistence for installation records through [FactoryStore](src/store.ts).
+- **Dashboard** serves status and controls from [dashboard.ts](src/dashboard.ts) and builds views from store, workflow and artifact data in [dashboard-data.ts](src/dashboard-data.ts).
+- **Guard** applies invocation-scoped policy to provider hook calls in [mvp-hook.ts](src/mvp-hook.ts).
+- **Backends** resolve role settings and build provider launch commands in [backend-config.ts](src/backend-config.ts) and [backend-command.ts](src/backend-command.ts).
+- **Tracker** exposes project ticket operations and GitHub and Azure DevOps adapters in [tracker.ts](src/tracker.ts).
+- **CI** binds configured remote checks to candidate evidence through [ci-check.ts](src/ci-check.ts) and [remote-ci.ts](src/remote-ci.ts).
+- **Machine admission** uses the Windows account's shared [lease table](src/machine-leases.ts) and [capacity file](src/machine-limits.ts) in the same directory outside installation state. Admission reloads that file and applies independent capacities to ordinary local work and managed agent turns. Contained setup builds and test runs reuse compatible enclosing lease reservations. Exclusive checks and suites drain local work while agent turns remain eligible. Project dispatch keeps its reservations in the Git common directory and admits read-only ticket turns through the same project limits as other managed turns. Hosted CI waits run through CI activities.
+- **Installer/publisher** prepare the host and export release trees through [installer-system.ts](src/installer-system.ts) and [publish-public.mjs](scripts/publish-public.mjs).
+
+## Invariants
+
+1. **Temporal owns assignment execution.** Repository admission selects Temporal. Goal and assignment workflows request filesystem, Git, process and network effects through activities. [temporal-route.ts](src/temporal-route.ts), [goal-workflow.ts](src/temporal/goal-workflow.ts), [invocation-workflow.ts](src/temporal/invocation-workflow.ts), [activities.mjs](src/temporal/activities.mjs).
+2. **Runtime records have storage owners.** Workflow lifecycle is retained in Temporal history. The selected installation state holds project, intake and route records in SQLite and invocation artifacts on disk. [state-home.ts](src/state-home.ts), [store.ts](src/store.ts), [goal-preparation.ts](src/temporal/goal-preparation.ts), [herdr.ts](src/herdr.ts).
+3. **Each source assignment has an isolated worktree.** A durable contribution starts in its own worktree at the clean revision captured from the owner. [root-assignment.ts](src/temporal/root-assignment.ts), [assignments.mjs](src/temporal/assignments.mjs), [git.ts](src/git.ts).
+4. **Assignment role commands come from the backend binding.** Root and contributed assignments build role commands from the captured backend selection. A native resume ID is reusable only with its originating provider. [root-assignment.ts](src/temporal/root-assignment.ts), [assignments.mjs](src/temporal/assignments.mjs), [backend-command.ts](src/backend-command.ts), [backend-rebind.ts](src/backend-rebind.ts).
+5. **Managed invocation workers enter Windows Job Objects before launch.** The wrapper attaches itself using its recorded process identity before starting the child command. [invocation-worker.ts](src/invocation-worker.ts), [windows-job.ts](src/windows-job.ts).
+6. **Guarded worker calls use invocation policy.** Configured provider pre-tool hooks route tool decisions through the invocation guard. Read policy defaults to observation and supports enforcement. [mvp-native-hooks.ts](src/mvp-native-hooks.ts), [mvp-hook-cli.ts](src/mvp-hook-cli.ts), [mvp-hook.ts](src/mvp-hook.ts), [mvp-read-guard-mode.ts](src/mvp-read-guard-mode.ts).
+7. **Project tracker operations use the tracker interface.** Ticket operations select a provider through `openTracker`. Bound GitHub issue snapshots use the dedicated capture path. [tickets.ts](src/tickets.ts), [tracker.ts](src/tracker.ts), [issues.ts](src/issues.ts), [activities.mjs](src/temporal/activities.mjs).
+8. **Managed remote CI checks use the CI provider interface.** The check workflow requests remote operations through CI activities and retains a receipt bound to the check, candidate, base and policy. [ci-workflow.ts](src/temporal/ci-workflow.ts), [ci-activities.mjs](src/temporal/ci-activities.mjs), [remote-ci.ts](src/remote-ci.ts), [github-actions-ci.ts](src/github-actions-ci.ts).
+9. **The Runner alone integrates and delivers to the target branch.** Assignment agents work in their assigned worktrees, and the invocation hook denies direct `git push` commands. Temporal activities drive local fast-forward delivery and push configured remote CI branches, including export branches. [activities.mjs](src/temporal/activities.mjs), [publication-worker.mjs](src/temporal/publication-worker.mjs), [ci-activities.mjs](src/temporal/ci-activities.mjs), [remote-ci.ts](src/remote-ci.ts), [mvp-hook.ts](src/mvp-hook.ts), [mvp-read-shell.ts](src/mvp-read-shell.ts).
+10. **Separate setup assigns state and local ports per installation.** The installation profile sets the default state directory, and the worker opens `factory.sqlite` under its selected state. The profile records the dashboard port and Temporal endpoint and namespace. Bundled Temporal uses configured server and UI ports and the namespace `default`. [state-home.ts](src/state-home.ts), [installation-profile.ts](src/installation-profile.ts), [installer.ts](src/installer.ts), [installer-questions.ts](src/installer-questions.ts), [run-worker.mjs](src/temporal/run-worker.mjs).

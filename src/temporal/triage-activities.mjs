@@ -9,6 +9,7 @@ import {applyBackendRebind} from '../backend-rebind.ts';
 import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../findings-ledger.ts';
 import {GitDelivery} from '../git.ts';
 import {machineLeasesEnabled} from '../machine-lease-settings.ts';
+import {commonDirectory} from '../repository-ownership.ts';
 import {judgeRulingReview,parseTriageDecision,rulingReviewPrompt,settleTriage,triagePrompt} from '../orchestrator-triage.ts';
 import {finalReviewVerdict,RoleFormatError,roleResult} from '../role-result.ts';
 import {FactoryStore} from '../store.ts';
@@ -283,32 +284,43 @@ export async function revokeTicketDecision(location,decision){
 }
 
 /** Admits one invocation at its start against the project's parallelism and the machine. */
-export async function acquireDispatchSlot(invocation,owner,workflowId,wait){
-  return acquireDispatchSlotWithSample(invocation,owner,workflowId,wait);
+export async function acquireDispatchSlot(invocation,owner,workflowId,wait,ticketWorkflowId){
+  return acquireDispatchSlotWithSample(invocation,owner,workflowId,wait,undefined,ticketWorkflowId);
 }
 
-export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,wait,sample){
+export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,wait,sample,ticketWorkflowId=workflowId){
+  if(invocation.readOnlyTicketCheck&&!machineLeasesEnabled())return {admitted:true};
   const {admitDispatch,dispatchTicket}=await import('./dispatch-slots.mjs');
   const {Context}=await import('@temporalio/activity');
   let parallelism;
   try{
     const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
-    if(state){const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-      try{parallelism=store.projects().find(project=>invocation.cwd.toLowerCase().startsWith(project.repo.toLowerCase()))?.parallelism;}finally{store.close();}}
+    if(state){
+      const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+      let projects;
+      try{projects=store.projects();}finally{store.close();}
+      if(machineLeasesEnabled()){
+        const common=commonDirectory(invocation.cwd);
+        parallelism=projects.find(project=>{
+          try{return commonDirectory(project.repo,true)===common;}catch{return false;}
+        })?.parallelism;
+      }else parallelism=projects.find(project=>invocation.cwd.toLowerCase().startsWith(project.repo.toLowerCase()))?.parallelism;
+    }
   }catch{/* Auto. */}
   let client;try{client=Context.current().client;}catch{/* Outside a worker. */}
   const stale=client?async other=>{
     try{const {status}=await client.workflow.getHandle(other.slice(0,other.lastIndexOf('/'))).describe();return status.name!=='RUNNING';}catch{return false;}
   }:undefined;
+  const kind=invocation.checkName!==undefined||invocation.checkTier?'local':'agent';
   const acquire=async()=>{
-    try{return await admitDispatch({repo:invocation.cwd,owner,kind:invocation.checkName!==undefined||invocation.checkTier?'local':'agent',
-      ticket:dispatchTicket(workflowId),parallelism,stale,sample:sample?.()});
+    try{return await admitDispatch({repo:invocation.cwd,owner,kind,
+      ticket:dispatchTicket(ticketWorkflowId),parallelism,stale,sample:sample?.()});
     }catch{
       if(!machineLeasesEnabled())return {admitted:true};
       // Some direct invocations have no repository slot store. The native wrapper still takes a machine reservation.
       const {MachineLeases}=await import('../machine-leases.ts');
       const {leaseAdmissionBlocker}=await import('../parallelism.ts');
-      const reason=leaseAdmissionBlocker(new MachineLeases().load());
+      const reason=leaseAdmissionBlocker(new MachineLeases().load(),kind);
       return reason?{admitted:false,reason:'queued: '+reason}:{admitted:true};
     }
   };
@@ -319,6 +331,7 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
 }
 
 export async function releaseDispatchSlot(invocation,owner){
+  if(invocation.readOnlyTicketCheck&&!machineLeasesEnabled())return;
   const {releaseDispatch}=await import('./dispatch-slots.mjs');
   try{await releaseDispatch({repo:invocation.cwd,owner});}catch{/* Nothing was held. */}
 }

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {readParallelism} from './machine-probe.ts';
-import {MachineLeases,type MachineLeaseSnapshot} from './machine-leases.ts';
+import {MachineLeases,type MachineLeaseStatus} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import {execFile,execFileSync} from 'node:child_process';
 import {projectGitEnvironment} from './project-git-environment.ts';
@@ -673,9 +673,9 @@ export class DashboardData {
       const release=installationRelease(this.state);
       const versionLabel=release?formatVersion(release.version??this.version,release.commit,release.activatedAt):
         (this.fallbackVersionLabel??=formatVersion(this.version,installedCommit()));
-      let machineLeases:MachineLeaseSnapshot|undefined;
+      let machineLeases:MachineLeaseStatus|undefined;
       const leasesEnabled=machineLeasesEnabled();
-      if(leasesEnabled)try{machineLeases=new MachineLeases().list();}catch{/* Keep the rest of the snapshot available. */}
+      if(leasesEnabled)try{machineLeases=new MachineLeases().status();}catch{/* Keep the rest of the snapshot available. */}
       if(release&&(!this.guardSummary||this.guardSummary.release!==release.id||Date.now()>=this.guardSummary.expires)){
         const counts=guardDenialsByRelease([this.state],[release]).find(row=>row.release===release.id);
         // Guard events record tool decisions without establishing their effect on delivery.

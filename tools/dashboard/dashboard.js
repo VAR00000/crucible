@@ -1270,6 +1270,7 @@ function renderMachineLeases() {
   box.dataset.key=key;
   if(!rows.length){box.replaceChildren();return;}
   const items=rows.map(({label,since:at})=>{
+    if(!at)return h('li',null,label);
     const time=h('time',{datetime:at,title:new Date(at).toLocaleString()},clock(at));
     return h('li',null,label,' since ',time);
   });

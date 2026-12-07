@@ -3,6 +3,7 @@
 import type {Parallelism} from './project.ts';
 import type {MachineLeaseLoad} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
+import {localJobLimit} from './machine-limits.ts';
 
 export const GB = 1024**3;
 /** Resident memory of one model-bound worker (Developer, Verifier, Orchestrator turn) when none was measured, and the margin kept free. */
@@ -24,10 +25,9 @@ export interface SchedulerState {mode:'grow'|'hold'; changedAt:number; pressureS
 export interface Limits {tickets:number; agentsPerTicket:number; agents:number; local:number; mode:'grow'|'hold'; pressure:boolean; reason:string;
   stepDown?:'keep'|'pause'|'resume'; resumeTickets?:number; leaseReason?:string}
 
-export const localJobLimit=(cores:number)=>Math.max(1,Math.floor(cores/2));
-
-export function leaseAdmissionBlocker(load:MachineLeaseLoad|undefined):string|undefined {
+export function leaseAdmissionBlocker(load:MachineLeaseLoad|undefined,kind:'local'|'agent'):string|undefined {
   if(load?.contended)return leaseContentionReason;
+  if(kind==='agent')return;
   if(load?.exclusive)return 'exclusive machine lease held';
   if(load?.draining)return 'waiting for an exclusive machine lease';
 }
@@ -63,23 +63,26 @@ export function schedulerLimits(parallelism:Parallelism|undefined, sample:Machin
   const limits={tickets:held(tickets,load.tickets),agentsPerTicket,agents:held(agents,load.agents),local:held(local,load.local),
     mode,pressure:pressed,reason:`${parallelism&&parallelism!=='auto'?'explicit caps':'auto'}; ${why}`};
   if(!machineLeasesEnabled())return limits;
-  const leaseReason=leaseAdmissionBlocker(load.leases);
+  const leaseReason=leaseAdmissionBlocker(load.leases,'agent');
   const ticketLimit=leaseReason?0:limits.tickets,agentLimit=leaseReason?0:limits.agents;
   const recovered=!pressed&&state?.pressureClearSince!==undefined&&sample.at-state.pressureClearSince>=PRESSURE_WINDOW;
   const sustained=mode==='hold'&&pressed&&state?.pressureSince!==undefined&&sample.at-state.pressureSince>=PRESSURE_WINDOW+(caps.stepDownAfterSeconds??0)*1000;
   const stepDown=leaseReason?'keep':!caps.stepDownAfterSeconds||recovered?'resume':load.tickets>0&&sustained?'pause':'keep';
   // Recovered pressure can free one slot for the paused ticket before general admission grows again.
   const resumeTickets=leaseReason?0:Math.min(tickets,Math.max(ticketLimit,load.tickets+1));
-  const localLeases=load.leases?.local??0;
-  const otherChecks=Math.max(0,(load.leases?.crucibleLocal??0)-load.local);
+  // The worker's lease enforces the machine limit. These counts belong to the project.
   return {...limits,tickets:ticketLimit,agents:agentLimit,
-    local:leaseReason?0:Math.max(0,held(local,load.local+localLeases+otherChecks)-localLeases-otherChecks),stepDown,resumeTickets,leaseReason,
+    local:leaseAdmissionBlocker(load.leases,'local')?0:held(caps.maxLocalJobs??Number.MAX_SAFE_INTEGER,load.local),stepDown,resumeTickets,leaseReason,
     reason:leaseReason??limits.reason};
 }
 
 /** Whether one more ticket, agent or local job may start now, and why not. */
 export function admit(kind:'ticket'|'agent'|'local', limits:Limits, load:Load, backend?:string):{admitted:boolean;reason?:string} {
   if(limits.leaseReason)return {admitted:false,reason:`queued: ${limits.leaseReason}`};
+  if(kind==='local'&&machineLeasesEnabled()){
+    const blocker=leaseAdmissionBlocker(load.leases,'local');
+    if(blocker)return {admitted:false,reason:`queued: ${blocker}`};
+  }
   if (kind==='agent' && backend && (load.waitingByBackend?.[backend]??0)>0) return {admitted:false,reason:`queued: ${backend} provider limit`};
   const running = kind==='ticket' ? load.tickets : kind==='agent' ? load.agents : load.local;
   const bound = kind==='ticket' ? limits.tickets : kind==='agent' ? limits.agents : limits.local;

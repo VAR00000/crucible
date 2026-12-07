@@ -62,6 +62,12 @@ Standing rules for this run:
 
 **Name the reference product** if the owner has one ("state how <reference> does the equivalent and whether we follow or differ") so design choices stay anchored.
 
+**Check that a "do not change X" constraint can hold** (2026-12-07, after a fix stalled because the brief froze code that itself carried the defect). Before writing "keep X unchanged" or "only these files", read X: if X must change for the acceptance to be met, or carries the defect, allow the minimal change in the brief instead of freezing it.
+
+**Name the baseline of every "fails before, passes after" test as a commit.** "Fails on the current branch" breaks when earlier commits of the same ticket already changed the behaviour. Write "fails on <commit before this ticket's first change>"; a test for behaviour that did not exist then only has to pass, and the delivery says so.
+
+**After two failed designs, review the next design before building it.** When a ticket has been redesigned twice, write the new design in a few sentences and give it to an independent reviewer (read-only) before any goal starts: "what will this break, given the earlier findings?" A reviewed design costs minutes; another failed build costs hours.
+
 ## Reviewing an architecture proposal as owner
 
 Read the draft before tickets are cut. Look for:

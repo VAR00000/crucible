@@ -1,11 +1,13 @@
 import {randomUUID} from 'node:crypto';
 import {lstatSync} from 'node:fs';
 import {cpus} from 'node:os';
-import {isAbsolute,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkMachineLeaseAccess} from './machine-lease-access.ts';
-import {leaseContentionReason,localJobLimit} from './parallelism.ts';
+import {machineLeasePath} from './machine-lease-settings.ts';
+import {leaseContentionReason} from './parallelism.ts';
+import {defaultMachineLimits,machineLimitsFile,machineOccupancyText,readMachineLimits,
+  type MachineClass,type MachineLimits,type MachineUsage} from './machine-limits.ts';
 import {leaseAncestry,readLiveProcessIdentity,workerJobMembership} from './windows-job.ts';
 
 export const leaseKinds = ['suite','scenario','browser','agent','build'] as const;
@@ -19,6 +21,7 @@ export interface MachineLease extends LeaseOwner {
 }
 type ExpiredLease = MachineLease & {expiredAt:string;expiryReason:'maximum duration reached'|'heartbeat missed'};
 export interface MachineLeaseSnapshot {held:MachineLease[];waiting:MachineLease[];expired:ExpiredLease[]}
+export interface MachineLeaseStatus extends MachineLeaseSnapshot {usage:MachineUsage}
 export interface MachineLeaseLoad {local:number;crucibleLocal?:number;exclusive:boolean;draining:boolean;contended?:boolean}
 export interface MachineLeaseWait {requestedAt:string;reason:string}
 
@@ -31,16 +34,13 @@ const nestedExclusive='Cannot request an exclusive machine lease from inside a h
 export const leaseWaitMessage=(kind:LeaseKind,{requestedAt,reason}:MachineLeaseWait)=>
   `Waiting for a machine lease (${kind}) since ${requestedAt}. ${reason}.`;
 
-export function machineLeasePath(env:NodeJS.ProcessEnv=process.env):string {
-  const directory=env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(env.LOCALAPPDATA&&join(env.LOCALAPPDATA,'Crucible-Leases'));
-  if(!directory||!isAbsolute(directory))throw Error('Machine lease directory must be absolute. Set LOCALAPPDATA to the account’s local application data.');
-  return join(directory,'machine-leases.sqlite');
-}
+export {machineLeasePath};
 
 export function leaseLoad({held,waiting}:MachineLeaseSnapshot):MachineLeaseLoad {
   return {local:held.filter(lease=>!lease.exclusive&&!lease.work).length,
     crucibleLocal:held.filter(lease=>lease.work==='local').length,
-    exclusive:held.some(lease=>lease.exclusive),draining:waiting.some(lease=>lease.exclusive)};
+    exclusive:held.some(lease=>lease.exclusive&&lease.work!=='agent'),
+    draining:waiting.some(lease=>lease.exclusive&&lease.work!=='agent')};
 }
 
 interface LeaseRow extends LeaseOwner {
@@ -77,24 +77,34 @@ const heldReason=(lease:MachineLease)=>{
   const held=`${lease.exclusive?'exclusive ':''}${lease.kind} lease held`;
   return lease.staleSince?`${held} by PID ${lease.pid} (${lease.id}), stale since ${lease.staleSince}`:held;
 };
+const workClass=(work:CrucibleWork|null|undefined):MachineClass=>work==='agent'?'agentTurns':'localHeavy';
+function machineUsage(held:MachineLease[],limits:MachineLimits):MachineUsage {
+  const usage={localHeavy:{used:0,limit:limits.localHeavy},agentTurns:{used:0,limit:limits.agentTurns}};
+  for(const lease of held)if(!lease.exclusive)usage[workClass(lease.work)].used++;
+  return usage;
+}
 
 function blockedBy(held:MachineLease[],waiting:MachineLease[],position:number,{priority,exclusive}:LeaseRank,
-  work:CrucibleWork|null,capacity:number):string|undefined {
-  const running=held.find(row=>row.exclusive)??(exclusive?(held.find(row=>row.staleSince)??held[0]):undefined);
+  work:CrucibleWork|null,usage:MachineUsage):string|undefined {
+  const kind=workClass(work);
+  const sameClass=(row:MachineLease)=>workClass(row.work)===kind;
+  const running=held.find(row=>row.exclusive&&sameClass(row))??
+    (exclusive?(held.find(row=>row.staleSince&&sameClass(row))??held.find(sameClass)):undefined);
   if(running)return heldReason(running);
   const ahead=waiting.slice(0,position);
-  const urgent=priority==='normal'?ahead.find(row=>row.priority==='urgent'):undefined;
+  const urgent=priority==='normal'?ahead.find(row=>row.priority==='urgent'&&(!row.exclusive||sameClass(row))):undefined;
   if(urgent)return `queued urgent ${urgent.kind} lease request`;
-  const queuedExclusive=ahead.find(row=>row.exclusive);
+  const queuedExclusive=ahead.find(row=>row.exclusive&&sameClass(row));
   if(queuedExclusive)return `queued exclusive ${queuedExclusive.kind} lease`;
-  if(exclusive||work==='agent')return;
-  const queued=ahead.find(row=>row.work!=='agent');
-  if(queued)return `earlier ${queued.kind} lease request`;
-  const local=held.filter(row=>row.work!=='agent');
-  if(local.length>=capacity){
-    const stale=local.find(row=>row.staleSince);
-    return stale?heldReason(stale):'machine job slots are full';
+  if(exclusive)return;
+  const occupancy=usage[kind];
+  if(occupancy.used>=occupancy.limit){
+    const stale=held.find(row=>row.staleSince&&workClass(row.work)===kind);
+    const label=kind==='agentTurns'?'agent turns':'local checks';
+    return `Queued: machine limit (${label} ${machineOccupancyText(occupancy)})`+(stale?`. ${heldReason(stale)}`:'');
   }
+  const queued=ahead.find(sameClass);
+  if(queued)return `earlier ${queued.kind} lease request`;
 }
 
 const sqliteBusy=(error:unknown)=>{
@@ -139,12 +149,19 @@ function transaction<T>(db:DatabaseSync,action:()=>T):T {
 export class MachineLeases {
   readonly path:string;
   private readonly identity:typeof readLiveProcessIdentity;
-  private readonly capacity:number;
+  private readonly defaults:MachineLimits;
+  private readonly config:string|undefined;
 
-  constructor(path=machineLeasePath(),identity=readLiveProcessIdentity,capacity=localJobLimit(cpus().length)) {
-    this.path=path;
+  static forEnvironment(env:NodeJS.ProcessEnv):MachineLeases {
+    return new MachineLeases(undefined,undefined,undefined,env);
+  }
+
+  constructor(path:string|undefined=undefined,identity=readLiveProcessIdentity,capacity?:number,env=process.env) {
+    this.path=path??machineLeasePath(env);
     this.identity=identity;
-    this.capacity=capacity;
+    this.defaults=defaultMachineLimits(cpus().length);
+    if(capacity===undefined)this.config=machineLimitsFile(this.path);
+    else this.defaults.localHeavy=capacity;
   }
 
   owner(pid=process.pid):LeaseOwner {
@@ -217,21 +234,31 @@ export class MachineLeases {
     return result;
   }
 
-  list():MachineLeaseSnapshot {
+  private readSnapshot():MachineLeaseSnapshot {
     if(!checkMachineLeaseAccess(this.path)||!lstatSync(this.path,{throwIfNoEntry:false}))return empty();
     using db=new DatabaseSync(this.path,{readOnly:true});
     db.exec('PRAGMA busy_timeout=100');
     if(!retryBusy(()=>tableExists(db)))return empty();
     const entries=retryBusy(()=>rows(db));
-    const snapshot=this.snapshot(entries,this.observed(entries),Date.now());
+    return this.snapshot(entries,this.observed(entries),Date.now());
+  }
+
+  status():MachineLeaseStatus {
+    const snapshot=this.readSnapshot();
+    const usage=machineUsage(snapshot.held,readMachineLimits(this.config,this.defaults));
     for(const [index,lease] of snapshot.waiting.entries()){
-      lease.waitReason=blockedBy(snapshot.held,snapshot.waiting,index,lease,lease.work??null,this.capacity)??'machine slot admission';
+      lease.waitReason=blockedBy(snapshot.held,snapshot.waiting,index,lease,lease.work??null,usage)??'machine slot admission';
     }
-    return snapshot;
+    return {...snapshot,usage};
+  }
+
+  list():MachineLeaseSnapshot {
+    const {held,waiting,expired}=this.status();
+    return {held,waiting,expired};
   }
 
   load():MachineLeaseLoad {
-    const snapshot=tryLeaseAccess(()=>this.list());
+    const snapshot=tryLeaseAccess(()=>this.readSnapshot());
     return snapshot?leaseLoad(snapshot):{local:0,exclusive:false,draining:false,contended:true};
   }
 
@@ -301,7 +328,8 @@ export class MachineLeases {
             if(reason&&deadline!==null&&now>=deadline)return {reason};
             const index=queued?waiting.findIndex(row=>row.id===id):waiting.findIndex(row=>queueOrder(row,rank)>0);
             if(queued&&index<0)throw Error('Machine lease request lost its owner');
-            const blocker=blockedBy(held,waiting,index<0?waiting.length:index,rank,work??null,this.capacity);
+            const usage=machineUsage(held,readMachineLimits(this.config,this.defaults));
+            const blocker=blockedBy(held,waiting,index<0?waiting.length:index,rank,work??null,usage);
             if(!blocker){
               const acquiredAt=iso(now),maxExpiresAt=now+maxDurationMs;
               const renewBy=processBound?maxExpiresAt:now+renewalWindow(maxDurationMs);
@@ -411,23 +439,25 @@ export class MachineLeases {
     },signal);
   }
 
-  /** A nested harness may share a lease only while it belongs to the lease runner's Job Object. */
-  async inherited(id:string,exclusive:boolean,signal:AbortSignal,onBusy:()=>void):Promise<MachineLease|undefined> {
+  /** Contained tests can run as part of a managed check's existing local reservation. */
+  async inherited(id:string,exclusive:boolean,signal:AbortSignal,onBusy:()=>void,managedLocal=false):Promise<MachineLease|undefined> {
     if(!/^[a-zA-Z0-9-]+$/.test(id))return;
     const owner=this.owner();
     if(workerJobMembership(id,owner.pid,owner.identity)!=='owned')return;
-    const lease=await waitForAccess(()=>this.list().held.find(row=>row.id===id&&!row.work),signal,onBusy);
+    const lease=await waitForAccess(()=>this.readSnapshot().held.find(row=>row.id===id&&(!row.work||managedLocal&&row.work==='local')),signal,onBusy);
     if(!lease)return;
-    if(exclusive&&!lease.exclusive)throw Error('This suite needs an exclusive machine lease. Use lease run --kind suite --exclusive.');
+    if(exclusive&&!lease.exclusive)throw Error('This suite needs an exclusive machine lease. Use lease run --kind suite --exclusive from an unleased shell.');
     return lease;
   }
 }
 
 /** A contained native wrapper remains the owner even when its Temporal observer restarts. */
 export async function holdMachineWork(work:CrucibleWork,jobId:string,report:(message:string)=>void,
-  onWait:(message:string)=>void):Promise<()=>void> {
-  const table=new MachineLeases(),kind=work==='agent'?'agent':'build';
-  const lease=await table.acquire({kind,work,jobId,processBound:true,waitMs:Infinity,
+  onWait:(message:string)=>void,{table=new MachineLeases(),exclusive=false}:{
+    table?:MachineLeases;exclusive?:boolean;
+  }={}):Promise<()=>void> {
+  const kind=work==='agent'?'agent':'build';
+  const lease=await table.acquire({kind,work,jobId,exclusive,processBound:true,waitMs:Infinity,
     onWait:wait=>onWait(leaseWaitMessage(kind,wait))});
   const stopHeartbeat=table.heartbeat(lease,report);
   return ()=>{

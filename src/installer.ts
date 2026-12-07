@@ -37,8 +37,9 @@ import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills
 import {reportOutput} from './report-output.ts';
 import {superagentDefaults} from './superagent-queue.ts';
 import {lastWorkerExit,workerEvents} from './worker-log.ts';
-import {MachineLeases,machineLeasePath} from './machine-leases.ts';
-import {machineLeasesEnabled} from './machine-lease-settings.ts';
+import {holdMachineWork,leaseWaitMessage,MachineLeases} from './machine-leases.ts';
+import {configureMachineLimits,machineLimitsFile,machineOccupancyText,readMachineLimits} from './machine-limits.ts';
+import {machineLeasePath,machineLeasesEnabled} from './machine-lease-settings.ts';
 import {readGuardMode} from './mvp-read-guard-mode.ts';
 import {guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {describeTestServices} from './test-leftovers.ts';
@@ -377,7 +378,7 @@ function refuseCheckoutUsers(system: InstallerSystem, profile: Installation) {
   if (users.length) throw Error(`Setup cannot build in ${profile.root} while it is in use. Drain its goals and use update, or choose a separate checkout.\n${users.join('\n')}`);
 }
 
-function provisionCheckout(system: InstallerSystem, profile: Installation, reuse: boolean) {
+async function provisionCheckout(system: InstallerSystem, profile: Installation, reuse: boolean) {
   const {root} = profile;
   if (!reuse) {
     if (existsSync(root)) throw Error('The checkout path appeared while setup was running. Choose a new path or explicitly authorize reuse.');
@@ -395,9 +396,20 @@ function provisionCheckout(system: InstallerSystem, profile: Installation, reuse
   if (command(system, 'git', ['branch', '--show-current'], 'Select the main branch before building.', root) !== INSTALL_BRANCH)
     throw Error('Select the clean main branch before building the installation.');
   refuseCheckoutUsers(system, profile);
-  command(system, 'npm', ['ci'], 'Dependency installation failed. Check Node.js, npm registry access and free disk space, then retry with --use-existing.', root);
-  refuseCheckoutUsers(system, profile);
-  command(system, 'npm', ['run', 'build'], 'The build failed. Check that the selected release supports your Node.js and rerun npm run build.', root);
+  let release: (()=>void)|undefined;
+  if(machineLeasesEnabled(system.env)){
+    const table=MachineLeases.forEnvironment(system.env);
+    const inherited=system.env.CRUCIBLE_LEASE_ID;
+    if(!inherited||!await table.inherited(inherited,false,new AbortController().signal,
+      ()=>system.print('Waiting for the inherited machine lease.'),true)){
+      release=await holdMachineWork('local',randomUUID(),system.print,system.print,{table});
+    }
+  }
+  try{
+    command(system, 'npm', ['ci'], 'Dependency installation failed. Check Node.js, npm registry access and free disk space, then retry with --use-existing.', root);
+    refuseCheckoutUsers(system, profile);
+    command(system, 'npm', ['run', 'build'], 'The build failed. Check that the selected release supports your Node.js and rerun npm run build.', root);
+  }finally{release?.();}
   return command(system, 'git', ['rev-parse', 'HEAD'], 'Check the release checkout and rerun setup.', root);
 }
 
@@ -553,11 +565,22 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const detail=notifications?`${devices.length} subscribed ${devices.length===1?'device':'devices'}${deviceNames}. Last delivery ${delivery?
     `${delivery.status}${delivery.code?` (HTTP ${delivery.code})`:''} at ${delivery.at}`:'has not run yet'}.${dropped}`:'Notification settings are unreadable.';
   rows.push({...row('Owner notifications',!!notifications&&(!delivery||delivery.status==='accepted'),detail,false),warning:delivery||!notifications?true:undefined});
-  if(machineLeasesEnabled(system.env))try{
-    const table=new MachineLeases(machineLeasePath({...process.env,...system.env}));
-    const {held,waiting}=table.list();
-    rows.push(row('Machine leases',true,`${held.length} held, ${waiting.length} waiting in ${table.path}. Run crucible lease list for owners.`));
-  }catch(error){rows.push(row('Machine leases',false,`Shared table unavailable. ${(error as Error).message}`));}
+  const leasesEnabled=machineLeasesEnabled(system.env);
+  try{
+    const table=MachineLeases.forEnvironment(system.env),file=machineLimitsFile(table.path);
+    if(!leasesEnabled){
+      const {localHeavy,agentTurns}=readMachineLimits(file);
+      rows.push(row('Machine limits',true,`Admission disabled. Local check limit ${localHeavy}, agent turn limit ${agentTurns}. Settings: ${file}.`,false));
+    }else{
+      const {held,waiting,usage}=table.status();
+      const queue=waiting.map(lease=>leaseWaitMessage(lease.kind,{requestedAt:lease.requestedAt,reason:lease.waitReason!}));
+      rows.push(row('Machine leases',true,[
+        `Local checks ${machineOccupancyText(usage.localHeavy)}, agent turns ${machineOccupancyText(usage.agentTurns)}.`,
+        `Settings: ${file}.`,`${held.length} held, ${waiting.length} waiting in ${table.path}.`,...queue,
+        'Run crucible lease list for owners.',
+      ].join(' ')));
+    }
+  }catch(error){rows.push(row(leasesEnabled?'Machine leases':'Machine limits',false,(error as Error).message,leasesEnabled));}
   let superagentHealth: {configured:number;listening:number;activeGoals:boolean}|undefined;
   try{
     const {superagents,active}=inspectWatchSuperagents(profile.state);
@@ -935,9 +958,10 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
     await system.stopDashboard(profile);
   if (!stopOnly) await system.unlink(profile);
   if (dropState) {
+    const markerFile = ownerMarker(profile.state);
     let marked = false;
     try {
-      const marker = readJson(ownerMarker(profile.state));
+      const marker = readJson(markerFile);
       marked = profile.ownsState === true && marker.state === profile.state && marker.root === profile.root &&
         pathKey(profile.state) === (process.platform === 'win32' ? resolve(profile.state).toLowerCase() : resolve(profile.state)) &&
         !lstatSync(profile.state).isSymbolicLink();
@@ -952,8 +976,13 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
       system.print('State retained. Verify ownership, close its worker, and keep the credential until the retained Temporal data is removed.');
     else {
       verifyLocations(profile);
-      rmSync(profile.state, {recursive: true, force: false});
-      system.print(`Removed state ${profile.state}.`);
+      const shared=dirname(machineLeasePath(system.env));
+      if (inside(profile.state,shared)||inside(shared,profile.state)) {
+        system.print(`State retained because ${profile.state} overlaps the machine lease directory at ${shared}.`);
+      } else {
+        rmSync(profile.state, {recursive: true, force: false});
+        system.print(`Removed state ${profile.state}.`);
+      }
     }
   }
   system.print(stopOnly ? 'Finished the requested shutdown.' : 'Both command links removed. The checkout is available for inspection.');
@@ -963,6 +992,7 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
 async function setup(system: InstallerSystem, paths: Destination, opts: Options): Promise<number> {
   const dry = !!opts['dry-run'];
   const interactive = !opts.yes && !opts.answers;
+  const machineFile=machineLimitsFile(machineLeasePath(system.env)),shared=dirname(machineFile);
   const linked = system.linked(paths.prefix);
   const explicitRoot = opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT;
   const prior = readInstallation(paths.root) ?? (linked.root && !explicitRoot ? readInstallation(linked.root) : undefined);
@@ -1013,10 +1043,11 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     return 1;
   }
   const old = previous ? savedConfig(previous) : {};
-  const collected = await collectAnswers(questions, supplied, {
+  const {Q16: machineChanges,...collected} = await collectAnswers(questions, supplied, {
     current: previous ? applyCurrent(old, previous.answers) : undefined,
     roots: [...defaultPaths],
     catalogs: found, ask: interactive ? system.ask : undefined, print: system.print, separate,
+    machineLimits: readMachineLimits(machineFile),
   });
   const answers: InstallAnswers = {...collected, Q4: collected.Q4 ?? placeholder.answers.Q4,
     Q6: collected.Q6 ?? placeholder.answers.Q6};
@@ -1033,6 +1064,9 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   profile = {...profile, config: canonicalPath(profile.config), prefix: canonicalPath(profile.prefix),
     answers: {...answers, Q1: profile.root, Q2: profile.state}};
   verifyLocations(profile);
+  if ([profile.root,profile.state].some(path=>inside(path,shared)) ||
+      [profile.root,profile.state,profile.config,profile.prefix].some(path=>inside(shared,path)))
+    throw Error(`Choose installation locations outside the machine lease directory at ${shared}.`);
   if (previous && (!samePath(profile.root, previous.root) || !samePath(profile.state, previous.state) ||
       !isDeepStrictEqual(profile.answers.Q3, previous.answers.Q3) || profile.answers.Q9.port !== previous.answers.Q9.port))
     throw Error('The existing installation retains its checkout, state and service ports. Choose setup --separate for a different layout.');
@@ -1059,6 +1093,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   const next = collected.Q4 && collected.Q6 !== undefined ? configuration(before, answers) : undefined;
   const configChanged = next ? await approveConfig(system, profile, before, next, dry) : true;
   if (dry) {
+    if (machineChanges && Object.keys(machineChanges).length) system.print(`Would update machine limits in ${machineFile}.`);
     if (!previous) {
       system.print(`Would ${checkout ? 'use the authorized checkout' : 'clone the public release'} at ${profile.root}, run npm ci and npm run build, and record its commit.`);
       if (checkout) system.print('not checked in a dry run: whether the checkout is in use.');
@@ -1091,28 +1126,30 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   }
   const releaseCommit=previous
     ? command(system,'git',['rev-parse','HEAD'],'Check the release checkout and rerun setup.',profile.root)
-    : provisionCheckout(system,profile,checkout);
+    : await provisionCheckout(system,profile,checkout);
   profile = {...profile, answers: {...profile.answers, Q13: null, Q14: false}};
   if (answers.Q3.mode === 'bundled' && !profile.temporalProject)
     profile.temporalProject = 'crucible-temporal-' + randomBytes(8).toString('hex');
   if (!previous) saveProfile(profile, true);
-  if (!existsSync(profile.state)) {
+  if (!previous || !existsSync(profile.state)) {
+    if (existsSync(profile.state)) throw Error('The state folder appeared during setup. Choose an unused state folder.');
     mkdirSync(dirname(profile.state), {recursive: true});
     mkdirSync(profile.state);
     writeJson(ownerMarker(profile.state), {root: profile.root, state: profile.state}, true);
     profile.ownsState = true;
-  } else if (!previous) throw Error('The state folder appeared during setup. Choose an unused state folder.');
+  }
   if (!existsSync(join(profile.state, 'factory.sqlite'))) new FactoryStore(join(profile.state, 'factory.sqlite')).close();
   if (configChanged) {
     const existed = existsSync(profile.config);
-    if (!isDeepStrictEqual(savedConfig(profile), before)) throw Error('The configuration changed during setup. Read it again before applying any changes.');
+    if (!isDeepStrictEqual(savedConfig(profile),before)) throw Error('The configuration changed during setup. Read it again before applying any changes.');
     if (existed) {
       const backup = `${profile.config}.before-${backupStamp()}`;
       copyFileSync(profile.config, backup, constants.COPYFILE_EXCL);
       system.print(`Configuration backup ${backup}`);
     }
-    writeJson(profile.config, next, !existed);
+    writeJson(profile.config,next,!existed);
   }
+  if(machineChanges)configureMachineLimits(machineFile,machineChanges);
   if (!isDeepStrictEqual(previous, profile)) saveProfile(profile);
   registerInstallation(system.env.LOCALAPPDATA!, profile.root);
   const currentLink = system.linked(profile.prefix);

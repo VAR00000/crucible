@@ -2455,7 +2455,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
     for(let retried=false;!result;){
       // The machine admits this invocation as it starts: agents per ticket, all agents and local jobs.
       const slot=`${workflowInfo().workflowId}/${executing.id}`;
-      const gated=!executing.readOnlyTicketCheck;
+      const gated=!executing.readOnlyTicketCheck||patched('target-review-project-dispatch');
       // A queued invocation asks again with growing delays (2 s to 30 s), so a long queue keeps the history small.
       if(gated)for(let waited=false,delayMs=2000;;waited=true,delayMs=Math.min(delayMs*2,30_000)){
         const admission=await dispatch.acquireDispatchSlot(executing,slot,workflowInfo().workflowId);

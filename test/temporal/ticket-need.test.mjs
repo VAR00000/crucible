@@ -129,10 +129,9 @@ async function ticketScenario(t,scenario='normal'){
       return activities.settleSatisfiedGoalTicket(...args);
     },
     acquireGoalSlot:async(...args)=>{slots.push(args[1].split('/').at(-1));return activities.acquireGoalSlot(...args);},
-    acquireDispatchSlot:(spec,...args)=>{
-      assert.equal(spec.readOnlyTicketCheck,undefined,'read-only ticket turns own no dispatch slot');
-      return acquireFixtureDispatchSlot(spec,...args);
-    },
+    acquireDispatchSlot:(spec,...args)=>spec.readOnlyTicketCheck
+      ? activities.acquireDispatchSlot(spec,...args)
+      : acquireFixtureDispatchSlot(spec,...args),
     executeInvocation:async spec=>{
       const probe=/^Ticket check \((planning|dispatch)\)/.exec(spec.stdin??'');
       if(probe){

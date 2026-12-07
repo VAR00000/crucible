@@ -760,7 +760,9 @@ export function machineLeaseRow(view) {
     label:`${state} · ${lease.kind}${lease.exclusive?' (exclusive)':''} · ${lease.work?'Crucible ':''}PID ${lease.pid}${reason?' · '+reason:''}`,
     since:date,
   });
-  return [...leases.held.map(lease=>item('Held',lease,lease.acquiredAt)),
+  const occupancy=(label,{used,limit})=>({label:`${label} ${used}/${limit}`,since:undefined});
+  const usage=leases.usage?[occupancy('Local checks',leases.usage.localHeavy),occupancy('Agent turns',leases.usage.agentTurns)]:[];
+  return [...usage,...leases.held.map(lease=>item('Held',lease,lease.acquiredAt)),
     ...leases.waiting.map(lease=>item('Waiting',lease,lease.requestedAt,lease.waitReason)),
     ...(leases.expired??[]).map(lease=>item('Expired',lease,lease.expiredAt,lease.expiryReason))];
 }

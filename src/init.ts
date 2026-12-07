@@ -12,6 +12,8 @@ import {inferChecks} from './startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
 import {resolvePermissions} from './permissions.ts';
 import {globalConfigFile} from './state-home.ts';
+import {machineLeasePath} from './machine-lease-settings.ts';
+import {configureMachineLimits,machineCapacity,machineLimitsFile,readMachineLimits,type MachineLimits} from './machine-limits.ts';
 import type {ProjectDefaults} from './installation-profile.ts';
 
 export interface InitOptions {
@@ -27,6 +29,7 @@ export interface InitOptions {
   /** Written as permissions.yolo; workers run with full access and no approval prompts when true. */
   yolo?: boolean;
   defaults?: ProjectDefaults;
+  machineLimits?: Partial<MachineLimits>;
 }
 
 export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]}
@@ -170,7 +173,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   return {repo, file, changed: true, bootstrap, messages};
 }
 
-const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force]';
+const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--max-local-heavy <n>] [--max-agent-turns <n>]';
 
 export function parseInitArguments(args: string[]): InitOptions {
   const options: InitOptions = {directory: '.'};
@@ -187,6 +190,10 @@ export function parseInitArguments(args: string[]): InitOptions {
     else if (arg === '--backend-cli') backend.cli = value();
     else if (arg === '--model') backend.model = value();
     else if (arg === '--reasoning') backend.reasoning = value();
+    else if (arg === '--max-local-heavy' || arg === '--max-agent-turns') {
+      const field = arg === '--max-local-heavy' ? 'localHeavy' : 'agentTurns';
+      (options.machineLimits ??= {})[field] = machineCapacity(Number(value()),arg);
+    }
     else if (arg === '--force') options.force = true;
     else if (arg === '--private' || arg === '--public') visibility = arg.slice(2) as 'private' | 'public';
     else if (arg === '--github') {
@@ -203,6 +210,9 @@ export function parseInitArguments(args: string[]): InitOptions {
 
 /** `yolo` is the --yolo/--no-yolo flag; without one the project records the configured default (built-in on). */
 export async function initCommand(args: string[], localAppData: string, yolo?: boolean, json=false, state?:string): Promise<void> {
+  const {machineLimits: changes,...options}=parseInitArguments(args);
+  const machineFile=machineLimitsFile(machineLeasePath({...process.env,LOCALAPPDATA:localAppData}));
+  readMachineLimits(machineFile);
   const file = globalConfigFile(localAppData);
   let defaults: ProjectDefaults | undefined;
   if (existsSync(file)) {
@@ -216,13 +226,13 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       }
     } catch { throw Error(`Invalid global project defaults in ${file}. Repair the configuration or run crucible setup.`); }
   }
-  const result = await initRepository({...parseInitArguments(args), state, defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo});
+  const result = await initRepository({...options, state, defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo});
   const project = loadProject(result.file,undefined,state);
   const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
   const summary={project: {file: result.file, id: project.id, target: project.target,
     checks: project.bootstrap ? 'bootstrap: declared by the first goal' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
       ...(project.ciChecks??[]).map(check=>`${check.name} (GitHub Actions ${check.workflow} on ${check.export?.repository??check.remote})`)]},
-    backend};
+    backend,machineLimits:configureMachineLimits(machineFile,changes),machineLimitsFile:machineFile};
   const steering = projectSteeringNotice(project.repo);
   const next=`cd "${result.repo}" and run crucible to describe a goal to the Orchestrator `+
     `(or: crucible intake "${result.file}" <message.txt>).`;

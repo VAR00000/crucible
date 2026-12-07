@@ -97,3 +97,10 @@
   default_explain: Enable autostart for a fresh installation.
   input: true to enable the task or false to disable it.
   change: Run setup to change this choice. Doctor --fix can enable autostart on existing installations.
+- id: Q16
+  ask: How many local checks and managed agent turns may run at once?
+  explain: These limits are shared by all participating installations under your Windows account.
+  default: null
+  default_explain: Keep the current capacity for each omitted class. Missing capacities use logical-core defaults.
+  input: "An object such as {localHeavy: 2, agentTurns: 4} with either or both positive integer capacities."
+  change: Edit machineLimits in machine-limits.json beside the machine lease database or run setup again.

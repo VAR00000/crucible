@@ -61,8 +61,8 @@ const jsonUsage=' [--json]';
 const commands: Record<string, CommandSyntax> = {
   chat: {usage: ' [project.json] [intake-id] [--plain | --native]'+permissionUsage,
     operands: [0,2], options: ['plain','native','internal-foreground',...permissions]},
-  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--json]'+permissionUsage,
-    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','json',...permissions]},
+  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--json] [--max-local-heavy <n>] [--max-agent-turns <n>]'+permissionUsage,
+    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','json','max-local-heavy','max-agent-turns',...permissions]},
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report',...permissions]},
   send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
@@ -138,7 +138,7 @@ const commands: Record<string, CommandSyntax> = {
     options: ['install','state','stop-only'], installer: true},
   'skill-freshness-check': {usage: '', internal: true},
 };
-const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
+const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','max-local-heavy','max-agent-turns','origin','intake','retry-from','retry-report',
   'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
   'as','tool','grant','revoke','cron','at','note','reason','event','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',

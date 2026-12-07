@@ -17,9 +17,9 @@ function canonicalPath(path: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function commonDirectory(repo: string): string;
-function commonDirectory(repo: string, allowUninitialized: true): string | undefined;
-function commonDirectory(repo: string, allowUninitialized = false): string | undefined {
+export function commonDirectory(repo: string): string;
+export function commonDirectory(repo: string, allowUninitialized: true): string | undefined;
+export function commonDirectory(repo: string, allowUninitialized = false): string | undefined {
   try {
     return canonicalPath(execFileSync(installedGit(repo), ['rev-parse', '--path-format=absolute', '--git-common-dir'],
       { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], env: projectGitEnvironment(process.env,{LC_ALL:'C'}) }).trim());

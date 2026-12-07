@@ -12,7 +12,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {MachineLeases, machineLeasePath} from '../src/machine-leases.ts';
+import {checkMachineLeaseAccess} from '../src/machine-lease-access.ts';
+import {defaultMachineLimits} from '../src/machine-limits.ts';
 import {leaseAdmissionBlocker} from '../src/parallelism.ts';
+import {exclusiveCheckKey} from '../src/project.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob,readLiveProcessIdentity,stopOwnedProcess} from '../src/windows-job.ts';
 import {withTestLease} from './test-lease.ts';
@@ -35,6 +38,86 @@ const until=async(condition:()=>boolean,timeout=6_000)=>{
     await delay(30);
   }
 };
+
+test('installations share independently capped machine work and live changes reach queued admissions',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-machine-capacity-'));
+  const previous=process.env;
+  t.after(()=>{process.env=previous;rmSync(root,{recursive:true,force:true});});
+  const home=join(root,'Crucible-Leases');
+  checkMachineLeaseAccess(machineLeasePath({LOCALAPPDATA:root}),true);
+  const configure=(localHeavy:number,agentTurns:number)=>
+    writeFileSync(join(home,'machine-limits.json'),JSON.stringify({machineLimits:{localHeavy,agentTurns}}));
+  configure(2,1);
+  const installation=(name:string)=>{
+    const config=join(root,name+'.json');
+    writeFileSync(config,JSON.stringify({machineLimits:{localHeavy:9,agentTurns:9}}));
+    process.env={...previous,LOCALAPPDATA:root,CRUCIBLE_CONFIG:config};
+    delete process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;
+    return new MachineLeases(undefined,String);
+  };
+  const first=installation('first'),second=installation('second');
+  const local=(table:MachineLeases)=>table.acquire({kind:'build',work:'local',waitMs:0});
+  const agent=(table:MachineLeases)=>table.acquire({kind:'agent',work:'agent',waitMs:0});
+  const a=await agent(first);
+  const l1=await local(first),l2=await local(second);
+  await assert.rejects(agent(second),/Queued: machine limit \(agent turns 1\/1\)/);
+  await assert.rejects(local(second),/Queued: machine limit \(local checks 2\/2\)/);
+  configure(1,2);
+  assert.equal(first.list().held.length,3,'editing the limits leaves held work intact');
+  const a2=await agent(second);
+  first.release(l1.id,l1);
+  await assert.rejects(local(first),/local checks 1\/1/);
+
+  const controller=new AbortController();
+  const queued=Promise.withResolvers<string>();
+  const pending=second.acquire({kind:'build',work:'local',signal:controller.signal,onWait:({reason})=>queued.resolve(reason)});
+  void pending.catch(queued.reject);
+  try{
+    assert.equal(await queued.promise,'Queued: machine limit (local checks 1/1)');
+    configure(2,2);
+    const l3=await pending;
+    assert.deepEqual(first.list().held.map(row=>row.id),[a.id,l2.id,a2.id,l3.id]);
+  }finally{controller.abort();await pending.catch(()=>{});}
+});
+
+test('default machine limits use independent logical-core floors',()=>{
+  assert.deepEqual([1,5,8].map(defaultMachineLimits),[
+    {localHeavy:1,agentTurns:2},{localHeavy:2,agentTurns:5},{localHeavy:4,agentTurns:8},
+  ]);
+});
+
+test('exclusive local leases drain local work and allow managed agent turns',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-local-exclusive-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const table=new MachineLeases(join(directory,'shared','machine-leases.sqlite'),String,1);
+  const exclusive=()=>table.acquire({kind:'build',exclusive:true,waitMs:0});
+  const local=await table.acquire({kind:'build',waitMs:0});
+  await assert.rejects(exclusive(),/build lease held/);
+  table.release(local.id,local);
+  const first=await exclusive();
+  await assert.rejects(exclusive(),/exclusive build lease held/);
+  await assert.rejects(table.acquire({kind:'build',work:'local',waitMs:0}),/exclusive build lease held/);
+  const agent=await table.acquire({kind:'agent',work:'agent',waitMs:0});
+  table.release(first.id,first);
+  table.release(agent.id,agent);
+  const second=await exclusive();
+  assert.deepEqual(table.list().held.map(row=>row.id),[second.id]);
+});
+
+test('machine settings fall back per class and identify the invalid field and file',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-machine-policy-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const directory=join(root,'shared'),file=join(directory,'machine-limits.json');
+  checkMachineLeaseAccess(machineLeasePath({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:directory}),true);
+  const table=new MachineLeases(undefined,String,undefined,{CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:directory});
+  const expected=table.status().usage.localHeavy.limit;
+  writeFileSync(file,JSON.stringify({machineLimits:{agentTurns:1}}));
+  assert.deepEqual(table.status().usage,{localHeavy:{used:0,limit:expected},agentTurns:{used:0,limit:1}});
+  writeFileSync(file,JSON.stringify({machineLimits:{agentTurns:0}}));
+  const invalid=(error:unknown)=>error instanceof Error&&error.message.includes(file)&&error.message.includes('machineLimits.agentTurns');
+  await assert.rejects(table.acquire({kind:'agent',work:'agent',waitMs:0}),invalid);
+  assert.throws(()=>table.status(),invalid);
+});
 
 test('a live PID loses its lease when it misses a heartbeat and cannot renew it afterward', async t=>{
   const table=new MachineLeases(join(mkdtempSync(join(tmpdir(),'hf-lease-expiry-')),'shared','leases.sqlite'),String,1);
@@ -249,7 +332,8 @@ test('two instances share held and waiting leases in one table outside their sta
   assert.ok(granted.requestedAt<=granted.acquiredAt!);
   assert.deepEqual(first.list().held.map(item=>item.id), [granted.id]);
   assert.deepEqual(second.list().waiting, []);
-  await assert.rejects(first.acquire({kind:'agent',work:'agent',pid:30,waitMs:0}), /Timed out/);
+  const agent=await first.acquire({kind:'agent',work:'agent',pid:30,waitMs:0});
+  assert.equal(first.release(agent.id,agent),true);
   owners.delete(20);
   assert.deepEqual(first.list().held, []);
 });
@@ -303,7 +387,8 @@ test('a running Crucible command drains before an exclusive lease and ordinary l
   const suite = table.acquire({kind:'suite',exclusive:true,pid:3,waitMs:15_000,signal:abort.signal});
   assert.equal(table.list().waiting[0]?.kind,'suite');
   assert.equal(table.release(browser.id,browser),true);
-  await assert.rejects(table.acquire({kind:'agent',work:'agent',pid:4,waitMs:0}),/Timed out/);
+  const agent=await table.acquire({kind:'agent',work:'agent',pid:4,processBound:true,waitMs:0});
+  assert.equal(table.release(agent.id,agent),true);
   abort.abort();
   await assert.rejects(suite,{name:'AbortError'});
   assert.deepEqual(table.list().waiting, []);
@@ -704,7 +789,7 @@ test('a leased agent cannot enqueue a nested exclusive acquire or run',async t=>
       assert.doesNotMatch(result.stderr,/Waiting for a machine lease|Timed out/);
     }
     assert.deepEqual(table.list().waiting,[]);
-    assert.equal(leaseAdmissionBlocker(table.load()),undefined);
+    assert.equal(leaseAdmissionBlocker(table.load(),'local'),undefined);
   }finally{
     writeFileSync(finish,'');
     if(worker.exitCode===null&&worker.signalCode===null&&!existsSync(results)){
@@ -713,6 +798,34 @@ test('a leased agent cannot enqueue a nested exclusive acquire or run',async t=>
     await closed;
     const stderr=join(directory,'stderr.log');
     if(existsSync(stderr)&&readFileSync(stderr,'utf8').trim())t.diagnostic(readFileSync(stderr,'utf8'));
+  }
+});
+
+test('a managed read-only ticket turn waits for an agent slot',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-ticket-turn-'));
+  const shared=join(directory,'shared'),manifest=join(directory,'invocation.json'),marker=join(directory,'ran');
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:shared};
+  checkMachineLeaseAccess(machineLeasePath(env),true);
+  writeFileSync(join(shared,'machine-limits.json'),JSON.stringify({machineLimits:{agentTurns:1}}));
+  const table=MachineLeases.forEnvironment(env);
+  const held=await table.acquire({kind:'agent',work:'agent',waitMs:0});
+  const id=crypto.randomUUID();
+  writeFileSync(manifest,JSON.stringify({id,directory,cwd:directory,agent:{role:'developer',name:'Fixture'},
+    readOnlyTicketCheck:true,ticketCheckTokenLimit:100,executable:process.execPath,timeoutMs:0,
+    args:['-e',`require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`]}));
+  const child=spawn(process.execPath,['src/invocation-worker.ts',manifest],{env,windowsHide:true,stdio:'ignore'});
+  const closed=once(child,'close');
+  try{
+    await until(()=>existsSync(marker)||table.list().waiting.some(row=>row.id===id));
+    assert.equal(existsSync(marker),false);
+    assert.equal(table.list().waiting.find(row=>row.id===id)?.waitReason,'Queued: machine limit (agent turns 1/1)');
+    table.release(held.id,held);
+    assert.deepEqual(await closed,[0,null]);
+    assert.ok(existsSync(marker));
+  }finally{
+    if(child.exitCode===null&&child.signalCode===null){if(inspectWorkerJob(id)>0)inspectWorkerJob(id,true);else child.kill();}
+    await closed;
+    table.release(held.id,held);
   }
 });
 
@@ -846,6 +959,78 @@ for(const enabled of [false,true])test(`a fast suite leaves the account default 
   assert.equal(existsSync(env.ProgramData!),false);
 });
 
+test('a plain focused test waits for account local-heavy capacity',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-focused-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const fixture=join(directory,'plain.test.ts'),app=join(directory,'account');
+  const env:NodeJS.ProcessEnv={...process.env,LOCALAPPDATA:app};
+  delete env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;
+  mkdirSync(app);
+  checkMachineLeaseAccess(machineLeasePath(env),true);
+  writeFileSync(join(app,'Crucible-Leases','machine-limits.json'),JSON.stringify({machineLimits:{localHeavy:1,agentTurns:1}}));
+  writeFileSync(fixture,`import {test} from 'node:test';test('focused payload',()=>{});`);
+  const table=MachineLeases.forEnvironment(env);
+  const held=await table.acquire({kind:'build',waitMs:0});
+  const run=execute(process.execPath,['test/run-tests.ts',fixture],{env,windowsHide:true,timeout:20_000});
+  let finished=false;
+  void run.then(()=>{finished=true;},()=>{finished=true;});
+  try{
+    await until(()=>finished||table.list().waiting.length>0,15_000);
+    assert.match(table.list().waiting[0]?.waitReason??'',/local checks 1\/1/);
+  }finally{
+    table.release(held.id,held);
+    assert.match((await run).stdout,/focused payload/);
+  }
+});
+
+for(const mode of ['focused test','fast suite','mixed suite','exclusive suite'] as const)test(`a managed check enforces lease compatibility for ${mode}`,async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-lease-nested-check-')),shared=join(directory,'leases');
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const env={...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:shared,
+    HERDR_FACTORY_TEST_FILES:'^test/full-suite\\.test\\.ts$'};
+  const suite=mode!=='focused test',exclusive=mode==='exclusive suite';
+  checkMachineLeaseAccess(machineLeasePath(env),true);
+  writeFileSync(join(shared,'machine-limits.json'),JSON.stringify({machineLimits:{localHeavy:suite?2:1}}));
+  const table=MachineLeases.forEnvironment(env);
+  const id=crypto.randomUUID(),manifest=join(directory,'invocation.json'),fixture=join(directory,'payload.test.ts');
+  writeFileSync(fixture,`import {test} from 'node:test';test('contained payload',()=>{});`);
+  mkdirSync(join(directory,'test'));
+  const browser=join(directory,'test','dashboard-browser-payload.test.ts');
+  writeFileSync(browser,`import {test} from 'node:test';test('browser payload',()=>{});`);
+  const args=mode==='fast suite'?['--fast']:suite?[fixture,browser]:[fixture];
+  writeFileSync(manifest,JSON.stringify({id,directory,cwd:process.cwd(),checkName:'test',executable:process.execPath,timeoutMs:0,
+    args:['test/run-tests.ts',...args],...(exclusive?{exclusiveCheck:exclusiveCheckKey(directory,'test')}:{})}));
+  // Hold a second ordinary reservation so even an accidental concurrent suite start is observable.
+  const other=suite?await table.acquire({kind:'build',waitMs:0}):undefined;
+  const worker=spawn(process.execPath,['src/invocation-worker.ts',manifest],{env,windowsHide:true,stdio:'ignore'});
+  const closed=once(worker,'close');
+  try{
+    await until(()=>worker.exitCode!==null||worker.signalCode!==null||table.list().waiting.length>0,30_000);
+    if(exclusive){
+      assert.equal(table.list().waiting.find(row=>row.id===id)?.exclusive,true);
+      table.release(other!.id,other!);
+    }
+    if(!exclusive)assert.deepEqual(table.list().waiting,[],'the harness must not queue behind its own check');
+    const [exit,signal]=await closed;
+    const stdout=readFileSync(join(directory,'stdout.log'),'utf8');
+    const stderr=readFileSync(join(directory,'stderr.log'),'utf8');
+    if(suite&&!exclusive){
+      assert.match(stderr,/This suite needs an exclusive machine lease/,stdout);
+      assert.equal(exit,1);
+      assert.doesNotMatch(stdout,/full-suite\.test\.ts|contained payload|browser payload/);
+    }else{
+      assert.equal(exit,0,stderr+'\n'+stdout+'\n'+readFileSync(join(directory,'result.json'),'utf8'));
+      assert.match(stdout,/contained payload/);
+    }
+    assert.equal(signal,null);
+    assert.deepEqual(table.list().held.map(row=>row.id),other&&!exclusive?[other.id]:[]);
+  }finally{
+    if(worker.exitCode===null&&worker.signalCode===null){if(inspectWorkerJob(id)>0)inspectWorkerJob(id,true);else worker.kill();}
+    await closed;
+    if(other)table.release(other.id,other);
+  }
+});
+
 test('plain fast suites with leases enabled serialize and preserve their reports',async t=>{
   const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
@@ -901,8 +1086,7 @@ test('plain fast suites with leases enabled serialize and preserve their reports
     const secondReport=latestDirectory();
     await t.test('both plain suites share one lease table outside the Factory store',()=>{
       assert.ok(serialized,'the second suite waits for the first suite lease');
-      assert.equal(existsSync(join(env.LOCALAPPDATA!,'Temp','Crucible-Test-Leases','machine-leases.sqlite')),true);
-      assert.equal(existsSync(join(env.LOCALAPPDATA!,'Crucible-Leases')),false);
+      assert.equal(existsSync(machineLeasePath(env)),true);
     });
     await t.test('the latest pointer changes only when each suite has finished its report',()=>{
       assert.ok(firstReport);

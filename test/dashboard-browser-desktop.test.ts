@@ -13,6 +13,7 @@ for(const width of [390,1440]) {
     if(unavailable)return t.skip(unavailable);
     const since=new Date(now-60_000).toISOString(),requestedAt=new Date(now-20_000).toISOString();
     const snapshot:DashboardView={...states.idle!,machineLeases:{
+      usage:{localHeavy:{used:0,limit:2},agentTurns:{used:0,limit:4}},
       held:[{kind:'suite',exclusive:true,pid:4100,requestedAt:since,acquiredAt:since}],
       waiting:[{kind:'agent',exclusive:false,pid:8200,requestedAt,work:'agent',waitReason:'exclusive suite lease held'}],
       expired:[{kind:'browser',exclusive:false,pid:6100,requestedAt:since,expiredAt:requestedAt,expiryReason:'heartbeat missed'}],

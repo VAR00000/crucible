@@ -1,24 +1,23 @@
-import {dirname,join} from 'node:path';
-import {MachineLeases,defaultLeaseWaitMs,leaseWaitMessage,machineLeasePath,type LeaseKind,type MachineLease} from '../src/machine-leases.ts';
+import {MachineLeases,defaultLeaseWaitMs,leaseWaitMessage,type LeaseKind,type MachineLease} from '../src/machine-leases.ts';
 import {machineLeasesEnabled} from '../src/machine-lease-settings.ts';
 import {leaseContentionReason} from '../src/parallelism.ts';
 import {attachWorkerJob} from '../src/windows-job.ts';
 
-type TestLeaseKind = Extract<LeaseKind,'suite'|'browser'|'scenario'>;
-export interface TestLeaseBinding {id:string;directory:string}
+type TestLeaseKind = Extract<LeaseKind,'suite'|'browser'|'scenario'|'build'>;
+export interface TestLeaseBinding {id:string}
 export const testLeaseAdmitted='test-lease-admitted';
 
-export function testLeaseKind(full:boolean,files:string[]):TestLeaseKind|undefined {
+export function testLeaseKind(full:boolean,files:string[]):TestLeaseKind {
   if(full)return 'suite';
   const paths=files.map(file=>file.replaceAll('\\','/').toLowerCase());
   const kind=paths.some(file=>/(^|\/)test\/temporal\//.test(file))?'scenario':
     paths.some(file=>/(^|\/)test\/dashboard-browser(?:-[^/]+)?\.test\.ts$/.test(file))?'browser':undefined;
-  return kind&&files.length>1?'suite':kind;
+  return kind&&files.length>1?'suite':kind??'build';
 }
 
 /** Contained suite children share the top-level harness lease. */
-export async function withTestLease<T>(kind:TestLeaseKind|undefined,run:(suiteLease?:TestLeaseBinding)=>Promise<T>):Promise<T> {
-  if(!kind||!machineLeasesEnabled())return run();
+export async function withTestLease<T>(kind:TestLeaseKind,run:(suiteLease?:TestLeaseBinding)=>Promise<T>):Promise<T> {
+  if(!machineLeasesEnabled())return run();
   const exclusive=kind==='suite',parentId=process.env.HERDR_FACTORY_TEST_SUITE_LEASE;
   const controller=new AbortController();
   const interrupt=()=>controller.abort();
@@ -32,18 +31,16 @@ export async function withTestLease<T>(kind:TestLeaseKind|undefined,run:(suiteLe
       const requestedAt=new Date().toISOString();
       const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(defaultLeaseWaitMs)]);
       const inherited=await parent.inherited(inheritedId,exclusive,signal,
-        ()=>console.error(leaseWaitMessage(kind,{requestedAt,reason:leaseContentionReason})));
-      if(inherited)return await run({id:inherited.id,directory:dirname(parent.path)});
+        ()=>console.error(leaseWaitMessage(kind,{requestedAt,reason:leaseContentionReason})),true);
+      if(inherited)return await run({id:inherited.id});
       if(parentId)throw Error('The parent harness lease is unavailable.');
     }
-    const local=process.env.LOCALAPPDATA;
-    const directory=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(local&&join(local,'Temp','Crucible-Test-Leases'));
-    table=new MachineLeases(machineLeasePath({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:directory}));
+    table=new MachineLeases();
     lease=await table.acquire({kind,exclusive,processBound:true,signal:controller.signal,
       onWait:wait=>console.error(leaseWaitMessage(kind,wait))});
     attachWorkerJob(lease.id,lease.pid,lease.identity);
     stopHeartbeat=table.heartbeat(lease,console.error);
-    return await run({id:lease.id,directory:dirname(table.path)});
+    return await run({id:lease.id});
   }finally{
     process.off('SIGINT',interrupt);process.off('SIGTERM',interrupt);
     stopHeartbeat?.();

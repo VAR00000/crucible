@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {machineLeasesEnabled} from '../src/machine-lease-settings.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {reapStoppedSuites} from './suite-scratch.ts';
-import {testLeaseAdmitted,testLeaseKind,type TestLeaseBinding} from './test-lease.ts';
+import {testLeaseAdmitted,type TestLeaseBinding} from './test-lease.ts';
 import {describeFlake,writeFlakeReport,type Flake} from './flake-report.ts';
 import {temporalFixtureCli} from '../src/temporal-fixture-path.ts';
 
@@ -179,13 +179,12 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const runFile=async(file:string,retry=false)=>{
   if(interrupted)return;
   const begin=performance.now();
-  const inheritsLease=suiteLease&&testLeaseKind(false,[file]);
+  const inheritsLease=!!suiteLease;
   const namespace=namespaces.get(file);
   const child=spawn(process.execPath,['test/run-tests.ts',...passThrough,'--test-reporter=tap','--',file],
    {cwd:root,env:{...process.env,HERDR_FACTORY_TEST_WORKFLOW_BUNDLE:workflowBundle,HERDR_FACTORY_TEST_SUITE_LEASE:suiteLease?.id,
     HERDR_FACTORY_TEST_SUITE_CHILD:'1',HERDR_FACTORY_TEST_TEMPORAL_ADDRESS:namespace?temporalAddress:undefined,
-    HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE:namespace&&temporalAddress?(retry?namespace+'-retry':namespace):undefined,
-    ...(suiteLease?{CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:suiteLease.directory}:{})},windowsHide:true,
+    HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE:namespace&&temporalAddress?(retry?namespace+'-retry':namespace):undefined},windowsHide:true,
     stdio:inheritsLease?['ignore','pipe','pipe','ipc']:['ignore','pipe','pipe']});
   running.add(child);
   let output='';

@@ -78,12 +78,14 @@ async function runFocused():Promise<number>{
 const run=createSuiteScratch(base),gate=join(run.root,'start');
 // Factory commands under test never start a dashboard for their scratch state.
 const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,
+ LOCALAPPDATA:run.temporary,
  SWC_NATIVE_BINDING_CACHE:join(run.temporary,'swc-cache'),HERDR_FACTORY_DASHBOARD:'off',
  CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(run.temporary,'machine-leases'),
  HC_SESSION:`factory-test-${run.id}`,HC_SETTLE_MS:'0',XDG_STATE_HOME:join(run.temporary,'core-state'),
  XDG_CONFIG_HOME:join(run.temporary,'core-config')};
 for(const name of ['NODE_TEST_CONTEXT','HERDR_FACTORY_TEST_HARNESS','HC_SOCKET','HC_TERMINAL_ID','SSH_CONNECTION','SSH_CLIENT','SSH_TTY',
- 'CRUCIBLE_LEASE_ID','HERDR_FACTORY_TEST_SUITE_LEASE'])delete env[name];
+ 'CRUCIBLE_LEASE_ID','HERDR_FACTORY_TEST_SUITE_LEASE','CRUCIBLE_CONFIG','CRUCIBLE_STATE','CRUCIBLE_DEFAULT_STATE',
+ 'HERDR_FACTORY_STATE','CRUCIBLE_DASHBOARD_STATE','CRUCIBLE_DASHBOARD_PORT'])delete env[name];
 const inheritedPreload=env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;
 if(inheritedPreload&&env.NODE_OPTIONS)env.NODE_OPTIONS=env.NODE_OPTIONS.replace(inheritedPreload,'').trim();
 delete env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;

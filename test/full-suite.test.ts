@@ -13,10 +13,10 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 
 test('full and fast suites lease exclusively, while focused tests choose by resource use', () => {
   assert.equal(testLeaseKind(true,[]),'suite');
-  assert.equal(testLeaseKind(false,['test/parallelism.test.ts']),undefined);
+  assert.equal(testLeaseKind(false,['test/parallelism.test.ts']),'build');
   assert.equal(testLeaseKind(false,['test\\temporal\\parallel-source.test.mjs']),'scenario');
   assert.equal(testLeaseKind(false,['test/dashboard-browser-desktop.test.ts']),'browser');
-  assert.equal(testLeaseKind(false,['test/dashboard.test.ts']),undefined);
+  assert.equal(testLeaseKind(false,['test/dashboard.test.ts']),'build');
   assert.equal(testLeaseKind(false,['test/dashboard-browser.test.ts','test/dispatch-slots.test.ts']),'suite');
 });
 

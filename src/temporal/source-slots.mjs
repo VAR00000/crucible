@@ -192,7 +192,7 @@ export async function acquireSourceSlot(project,route,owner,admission,waiter){
       database.exec('COMMIT');
       return {granted,paused};
     };
-    const decision=(ready?new MachineLeases().atAdmission(load=>commit(!leaseAdmissionBlocker(load))):undefined)??commit(false);
+    const decision=(ready?new MachineLeases().atAdmission(load=>commit(!leaseAdmissionBlocker(load,'agent'))):undefined)??commit(false);
     report?.(decision.paused);
     return decision.granted;
   }catch(error){if(error.errcode===5)return false;throw error;}

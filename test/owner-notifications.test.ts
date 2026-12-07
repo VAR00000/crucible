@@ -803,15 +803,17 @@ test('opening an incompatible notification database fails without rewriting its 
   }finally{db.close();}
 });
 
-test('a listening superagent suppresses the initial wake and a missed pick-up sends an escalation',async t=>{
+for(const mode of ['listening','automatic'] as const)
+test(`a superagent in ${mode} mode suppresses the initial wake and a missed pick-up sends an escalation`,async t=>{
   const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   const pickupMs=10_000,sent=new Map<string,PushMessage>();
   let now=Date.now();
   const store=new OwnerNotifications(directory,{now:()=>now,send:async({endpoint},message)=>{sent.set(endpoint,message);return 201;}});
   try{
     queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(randomUUID()),
+      ...(mode==='automatic'?{launcher:{executable:process.execPath,args:[],cwd:state,protocol:true}}:{}),
       project:'private',events:['needs-owner'],pickupMs,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
-    queue.superagents.heartbeat({name:'lookout'},now);
+    if(mode==='listening')queue.superagents.heartbeat({name:'lookout'},now);
     queue.reportDetector(now);
     queue.register({name:'owner-watch',events:['escalation']});
     const phone=subscription('escalation-phone'),muted=subscription('routine-only');

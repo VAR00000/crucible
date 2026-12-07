@@ -4,12 +4,13 @@ import {parse} from 'yaml';
 import {BACKEND_ROLES, CLI_BACKENDS, modelFamily, parseBackendLayer, resolveBackendConfiguration, sameBackendBinding,
   triageBindings, type BackendBinding, type CliBackend} from './backend-config.ts';
 import {parseDashboardConfig} from './dashboard-auth.ts';
+import {parseMachineLimits,type MachineLimits} from './machine-limits.ts';
 import {distributionRoot, type DashboardSettings, type InstallAnswers, type TemporalSettings} from './installation-profile.ts';
 import {parseParallelism} from './project.ts';
 import {parseTrackerConfig} from './tracker.ts';
 
-type QuestionId = keyof InstallAnswers;
-const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15'];
+type QuestionId = keyof InstallAnswers | 'Q16';
+const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15', 'Q16'];
 type Role = typeof BACKEND_ROLES[number];
 interface Question {id: QuestionId; ask: string; explain: string; default: unknown; default_explain: string; input: string}
 export interface Catalog {
@@ -157,13 +158,14 @@ export function effectiveRoles(answers: Pick<InstallAnswers,'Q4'|'Q5'>): Record<
 const show = (value: unknown) => value === undefined ? 'choose a signed-in tool' :
   value === null ? 'skip / local only' : typeof value === 'string' ? value : JSON.stringify(value);
 
-type CollectedAnswers = Omit<InstallAnswers, 'Q4' | 'Q6'> & Partial<Pick<InstallAnswers, 'Q4' | 'Q6'>>;
+type CollectedAnswers = Omit<InstallAnswers, 'Q4' | 'Q6'> & Partial<Pick<InstallAnswers, 'Q4' | 'Q6'>> & {Q16?:Partial<MachineLimits>};
 
 export async function collectAnswers(questions: Question[], supplied: Partial<Record<QuestionId, unknown>>, {
-  current, roots, catalogs, ask, print, separate,
+  current, roots, catalogs, ask, print, separate, machineLimits,
 }: {
   current?: Partial<InstallAnswers>; roots: [string, string]; catalogs?: Catalogs; separate: boolean;
   ask?: (question: string) => Promise<string>; print: (line: string) => void;
+  machineLimits: MachineLimits;
 }): Promise<CollectedAnswers> {
   const result = {} as CollectedAnswers;
   let selectedBackend: BackendBinding | undefined;
@@ -187,7 +189,7 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
     }
   };
   for (const q of questions) {
-    const saved = current?.[q.id];
+    const saved = q.id==='Q16'?undefined:current?.[q.id];
     switch (q.id) {
       case 'Q1': result.Q1 = await pick(q, saved ?? roots[0], path); break;
       case 'Q2': result.Q2 = await pick(q, saved ?? roots[1], path); break;
@@ -265,6 +267,11 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
       case 'Q14': result.Q14 = await pick(q, q.default, flag, supplied.Q14,
         q.ask.replace('{tool}', result.Q4?.cli ?? 'the selected agent tool')); break;
       case 'Q15': result.Q15 = await pick(q, saved ?? q.default, flag); break;
+      case 'Q16': {
+        const selected = await pick(q, machineLimits, value => value === machineLimits ? machineLimits : parseMachineLimits(value));
+        if (selected !== machineLimits) result.Q16 = selected;
+        break;
+      }
     }
   }
   return result;

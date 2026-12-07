@@ -1,16 +1,41 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import childProcess,{execFileSync,type SpawnSyncOptionsWithStringEncoding} from 'node:child_process';
+import childProcess,{execFile,execFileSync,type SpawnSyncOptionsWithStringEncoding} from 'node:child_process';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
-import {tmpdir} from 'node:os';
+import {cpus,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
 import {test,type TestContext} from 'node:test';
 import {githubCreateArgs,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
 import {loadProject} from '../src/project.ts';
+import {checkMachineLeaseAccess} from '../src/machine-lease-access.ts';
 
 const installation=fileURLToPath(new URL('../',import.meta.url));
+
+test('init proposes both logical-core defaults and updates only the selected machine setting',async t=>{
+  const {root,env}=scratch(t);
+  const app=join(root,'app'),home=join(app,'Crucible-Leases'),file=join(home,'machine-limits.json'),repo=join(root,'project');
+  delete env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;
+  mkdirSync(app);
+  checkMachineLeaseAccess(join(home,'machine-leases.sqlite'),true);
+  const perInstall=join(root,'install.json');
+  writeFileSync(perInstall,JSON.stringify({version:1,permissions:{yolo:true}}));
+  const run=(...options:string[])=>JSON.parse(execFileSync(process.execPath,[join(installation,'src','cli.ts'),'init',repo,'--json',...options],{
+    cwd:root,env:{...env,LOCALAPPDATA:app,CRUCIBLE_CONFIG:perInstall},encoding:'utf8',windowsHide:true,
+  }));
+  const cores=cpus().length;
+  const initial=run();
+  assert.deepEqual(initial.machineLimits,{localHeavy:Math.max(1,Math.floor(cores/2)),agentTurns:Math.max(2,cores)});
+  assert.equal(initial.machineLimitsFile,file);
+  assert.equal(existsSync(file),false);
+  writeFileSync(file,JSON.stringify({machineLimits:{localHeavy:7,agentTurns:9},other:{enabled:true}}));
+  assert.deepEqual(run('--max-local-heavy','3').machineLimits,{localHeavy:3,agentTurns:9});
+  run();
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{machineLimits:{localHeavy:3,agentTurns:9},other:{enabled:true}});
+  assert.deepEqual(JSON.parse(readFileSync(perInstall,'utf8')),{version:1,permissions:{yolo:true}});
+});
 
 function scratch(t:TestContext,identity=true){
   const root=mkdtempSync(join(tmpdir(),'hf-init-'));
@@ -22,6 +47,58 @@ function scratch(t:TestContext,identity=true){
   const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,env,encoding:'utf8',windowsHide:true}).trim();
   return {root,env,git};
 }
+
+test('overlapping init commands preserve both account capacity changes',async t=>{
+  const {root,env}=scratch(t),app=join(root,'app'),home=join(app,'Crucible-Leases');
+  delete env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;
+  const file=join(home,'machine-limits.json'),preload=join(root,'overlap.mjs');
+  const firstWrite=join(root,'first-write'),secondAttempt=join(root,'second-attempt');
+  mkdirSync(app);
+  checkMachineLeaseAccess(join(home,'machine-leases.sqlite'),true);
+  writeFileSync(file,JSON.stringify({version:1,machineLimits:{localHeavy:7,agentTurns:9},permissions:{yolo:true}}));
+  writeFileSync(preload,`
+    import fs from 'node:fs';
+    import {syncBuiltinESMExports} from 'node:module';
+    import {DatabaseSync} from 'node:sqlite';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [mode,file,first,second]=JSON.parse(process.env.FIXTURE_OVERLAP);
+    if(mode==='second'){
+      const deadline=Date.now()+10000;
+      while(!fs.existsSync(first)){
+        if(Date.now()>deadline)throw Error('First init never reached the config write');
+        await delay(10);
+      }
+    }
+    const rename=fs.renameSync,exec=DatabaseSync.prototype.exec;
+    fs.renameSync=(from,to)=>{
+      if(to!==file)return rename(from,to);
+      if(mode==='second'){
+        rename(from,to);
+        fs.writeFileSync(second,'');
+        return;
+      }
+      fs.writeFileSync(first,'');
+      const deadline=Date.now()+10000,buffer=new Int32Array(new SharedArrayBuffer(4));
+      while(!fs.existsSync(second)){
+        if(Date.now()>deadline)throw Error('Second init never attempted its config update');
+        Atomics.wait(buffer,0,0,10);
+      }
+      rename(from,to);
+    };
+    DatabaseSync.prototype.exec=function(sql){
+      if(mode==='second'&&sql.includes('BEGIN IMMEDIATE'))fs.writeFileSync(second,'');
+      return exec.call(this,sql);
+    };
+    syncBuiltinESMExports();
+  `);
+  const run=(mode:string,option:string,value:string)=>promisify(execFile)(process.execPath,[
+    '--import',pathToFileURL(preload).href,join(installation,'src','cli.ts'),'init',join(root,mode),'--json',option,value,
+  ],{cwd:root,env:{...env,LOCALAPPDATA:app,
+    FIXTURE_OVERLAP:JSON.stringify([mode,file,firstWrite,secondAttempt])},windowsHide:true,timeout:25_000});
+  const results=await Promise.allSettled([run('first','--max-local-heavy','3'),run('second','--max-agent-turns','4')]);
+  for(const result of results)if(result.status==='rejected')throw result.reason;
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{version:1,machineLimits:{localHeavy:3,agentTurns:4},permissions:{yolo:true}});
+});
 
 test('init writes the tracker inferred from the origin remote and the default intake workflow',async t=>{
   const {root,env,git}=scratch(t);

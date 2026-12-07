@@ -127,7 +127,7 @@ test('a ticket paused under sustained pressure resumes once both CPU and memory 
   assert.equal(readParallelism(repo,project.id)?.paused,undefined);
 });
 
-test('a ticket cannot commit a new slot during an exclusive lease even with an earlier positive capacity decision', async () => {
+test('a ticket can commit a project slot while an exclusive local lease is held', async () => {
   const repo=mkdtempSync(join(tmpdir(),'hf-exclusive-source-'));
   execFileSync('git',['init','-b','main',repo],{stdio:'ignore',windowsHide:true});
   const project={id:'sample',repo,target:'main',checks:[]};
@@ -137,7 +137,7 @@ test('a ticket cannot commit a new slot during an exclusive lease even with an e
     lease??=await table.acquire({kind:'suite',exclusive:true,waitMs:0});
     return 4;
   },{execution:{workflowId:'sample',runId:'sample',address:'127.0.0.1:7233',namespace:'default'},isLive:async()=>true});
-  try{assert.equal(await acquire(),false);}
+  try{assert.equal(await acquire(),true);}
   finally{if(lease)table.release(lease.id,lease);}
   assert.equal(await acquire(),true);
 });

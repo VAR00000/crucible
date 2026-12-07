@@ -352,6 +352,7 @@ test('the Superagent page snapshot exposes a project start grant and its audit',
 import {openIntakeQuestion} from '../src/intake-workflow.ts';
 import {watchAcl,watchHookState} from './watch-fixtures.ts';
 import {MachineLeases} from '../src/machine-leases.ts';
+import {checkMachineLeaseAccess} from '../src/machine-lease-access.ts';
 import {machineLeaseRow} from '../tools/dashboard/view.js';
 import {acquireSourceSlot,releaseSourceSlot} from '../src/temporal/source-slots.mjs';
 import {ticketAdmission} from '../src/machine-probe.ts';
@@ -488,6 +489,36 @@ function dashboardLeaseTable(t:TestContext):MachineLeases {
   return new MachineLeases();
 }
 
+test('the dashboard shows both machine occupancies and the class-specific queue reason',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-capacity-'));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const table=dashboardLeaseTable(t);
+  const directory=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY!;
+  checkMachineLeaseAccess(table.path,true);
+  const file=join(directory,'machine-limits.json');
+  writeFileSync(file,JSON.stringify({machineLimits:{localHeavy:1,agentTurns:2}}));
+  const build=await table.acquire({kind:'build',work:'local',waitMs:0});
+  const agent=await table.acquire({kind:'agent',work:'agent',waitMs:0});
+  const controller=new AbortController();
+  const waiting=table.acquire({kind:'build',work:'local',signal:controller.signal});
+  void waiting.catch(()=>{});
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  try{
+    const labels=machineLeaseRow(await data.refresh()).map(row=>row.label);
+    assert.ok(labels.includes('Local checks 1/1'));
+    assert.ok(labels.includes('Agent turns 1/2'));
+    assert.ok(labels.some(label=>label.includes('Queued: machine limit (local checks 1/1)')));
+    writeFileSync(file,JSON.stringify({machineLimits:{localHeavy:1,agentTurns:3}}));
+    assert.ok(machineLeaseRow(await data.refresh()).some(row=>row.label==='Agent turns 1/3'));
+  }finally{
+    controller.abort();
+    await waiting.then(lease=>table.release(lease.id,lease),error=>assert.equal(error.name,'AbortError'));
+    table.release(build.id,build);
+    table.release(agent.id,agent);
+  }
+});
+
 test('the dashboard reads held and waiting machine leases from outside its state', async t => {
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-leases-'));
   new FactoryStore(join(state,'factory.sqlite')).close();
@@ -504,7 +535,7 @@ test('the dashboard reads held and waiting machine leases from outside its state
   data.observeTemporal=async()=>{};
   try {
     const snapshot=await data.refresh();
-    assert.deepEqual(machineLeaseRow(snapshot),[
+    assert.deepEqual(machineLeaseRow(snapshot).filter(row=>row.since),[
       {label:`Held · build · Crucible PID ${holder.pid}`,since:build.acquiredAt},
       {label:`Waiting · suite (exclusive) · PID ${process.pid} · build lease held`,since:table.list().waiting[0]?.requestedAt},
     ]);
@@ -516,7 +547,9 @@ test('the dashboard reads held and waiting machine leases from outside its state
     assert.ok(disabled.banners.every(banner=>!banner.includes('Machine leases')));
     process.env.CRUCIBLE_MACHINE_LEASES='1';
   }finally{controller.abort();await assert.rejects(waiting,{name:'AbortError'});table.release(build.id,build);}
-  assert.deepEqual(machineLeaseRow(await data.refresh()),[]);
+  assert.deepEqual(machineLeaseRow(await data.refresh()).map(row=>row.label),[
+    `Local checks 0/${table.status().usage.localHeavy.limit}`,`Agent turns 0/${table.status().usage.agentTurns.limit}`,
+  ]);
 });
 
 test('the dashboard identifies a Crucible check waiting on an exclusive suite and shows an expired holder',async t=>{
@@ -534,7 +567,7 @@ test('the dashboard identifies a Crucible check waiting on an exclusive suite an
   data.observeTemporal=async()=>{};
   try{
     const snapshot=await data.refresh();
-    assert.deepEqual(machineLeaseRow(snapshot),[
+    assert.deepEqual(machineLeaseRow(snapshot).filter(row=>row.since),[
       {label:`Held · suite (exclusive) · PID ${process.pid}`,since:suite.acquiredAt},
       {label:`Waiting · build · Crucible PID ${process.pid} · exclusive suite lease held`,since:new Date(now+300).toISOString()},
       {label:`Expired · browser · PID ${process.pid} · heartbeat missed`,since:new Date(now+250).toISOString()},

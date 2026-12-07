@@ -59,7 +59,7 @@ const stdout = openSync(join(invocation.directory, 'stdout.log'), 'wx');
 const stderr = openSync(join(invocation.directory, 'stderr.log'), 'wx');
 const timeoutMs = invocation.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
 const startedAt = new Date().toISOString();
-const leasesEnabled=invocation.ticketCheckTokenLimit===undefined&&machineLeasesEnabled();
+const leasesEnabled=machineLeasesEnabled();
 let deadlineAt=leasesEnabled||timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt)+timeoutMs;
 const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs,
   deadlineAt,...(leasesEnabled?{machineLeasePending:true}:{}),
@@ -134,12 +134,15 @@ async function verifyCheckAdmission():Promise<void>{
 }
 let deadline=commandDeadline(deadlineAt);
 async function admitMachineWork(work:'agent'|'local'):Promise<void>{
+  // Full checks can carry a synthetic exclusive key to serialize shared runs of that check.
+  const exclusive=work==='local'&&!!invocation.exclusiveCheck&&(!invocation.waitForExclusiveCheck||!invocation.sharedCheck);
   const release=await holdMachineWork(work,invocation.id,message=>{
     try{record('machine-lease-error',{id:invocation.id,message});}catch{/* Preserve the invocation result. */}
   },message=>{
     try{writeSync(stderr,message+'\n');}catch{/* Preserve the invocation result. */}
-  });
+  },{exclusive});
   process.once('exit',release);
+  if(work==='local')process.env.CRUCIBLE_LEASE_ID=invocation.id;
   if(invocation.verificationSlot)return;
   const at=Date.now();
   deadlineAt=timeoutMs===0?null:at+timeoutMs;

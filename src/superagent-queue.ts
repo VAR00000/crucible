@@ -368,23 +368,34 @@ export class SuperagentQueue {
     });
   }
 
+  private wakeBudget(name:string,credential:string,limits:WakeLimits,now:number){
+    const {daily,hourly,latest}=this.db.prepare(`SELECT count(*) daily,
+      count(*) FILTER (WHERE started>?) hourly,max(started) latest
+      FROM watch_superagent_runs WHERE name=? AND generation=? AND started>?`).get(now-hour,name,credential,now-day)!;
+    const cap=Number(daily)>=limits.runsPerDay?'daily':Number(hourly)>=limits.runsPerHour?'hourly':undefined;
+    return {cap,intervalUntil:latest===null?now:Number(latest)+limits.minIntervalMs};
+  }
+
+  private canWakeBefore(name:string,credential:string,now:number,pickup:number){
+    const config=this.wakeConfig(name);
+    if(!config||config.paused_reason||this.paused(name)||this.activeWake(name))return false;
+    const {cap,intervalUntil}=this.wakeBudget(name,credential,JSON.parse(config.limits),now);
+    return !cap&&Math.max(now,config.cooldown??now,intervalUntil)<pickup;
+  }
+
   reserveWake(name:string,event:WatchEvent,now:number,owner:WakeOwner,escalate:SuperagentEscalation):WakeAdmission|undefined {
     const config=this.wakeConfig(name);
     if(!config||config.paused_reason||this.paused(name)||this.activeWake(name))return;
     this.settleEventDeadlines(event.id,now);
     const {tool,credential}=this.credential(name),limits=JSON.parse(config.limits) as WakeLimits;
-    const {daily,hourly,latest}=this.db.prepare(`SELECT count(*) daily,
-      count(*) FILTER (WHERE started>?) hourly,max(started) latest
-      FROM watch_superagent_runs WHERE name=? AND generation=? AND started>?`).get(now-hour,name,credential,now-day)!;
-    const cap=Number(daily)>=limits.runsPerDay?'daily':Number(hourly)>=limits.runsPerHour?'hourly':undefined;
+    const {cap,intervalUntil}=this.wakeBudget(name,credential,limits,now);
     if(cap){
       this.pauseWake(name,event,`The superagent reached its ${cap} wake limit.`,now,escalate);
       return;
     }
-    if(latest!==null&&now<Number(latest)+limits.minIntervalMs){
-      const until=Number(latest)+limits.minIntervalMs;
-      if(config.cooldown!==until){
-        this.db.prepare('UPDATE watch_superagent_waking SET cooldown=? WHERE name=?').run(until,name);
+    if(now<intervalUntil){
+      if(config.cooldown!==intervalUntil){
+        this.db.prepare('UPDATE watch_superagent_waking SET cooldown=? WHERE name=?').run(intervalUntil,name);
         if(event.kind!=='escalation')escalate(event,name,'The superagent is waiting for its minimum wake interval.',now);
       }
       return;
@@ -474,7 +485,8 @@ export class SuperagentQueue {
     this.settleDeadlines(seq,now);
     if(candidate.event.kind==='progress'||candidate.event.kind==='escalation')return;
     const {recipient,event}=candidate;
-    const targets=this.db.prepare(`SELECT o.name,o.pickup,
+    const targets=this.db.prepare(`SELECT o.name,o.pickup,o.credential,
+      json_extract(r.document,'$.wake.method')='superagent' AS automatic,
       (coalesce(l.paused,0)=0 AND o.heartbeat<=? AND o.heartbeat+o.listening>?) AS listening
       FROM watch_superagents o JOIN watch_registrations r USING(name) LEFT JOIN watch_listeners l USING(name)
       WHERE (? IS NULL OR r.name=?) AND (? IS NOT NULL OR (
@@ -484,12 +496,13 @@ export class SuperagentQueue {
       .all(now,now,recipient??null,recipient??null,recipient??null,event.kind,event.project,event.goal);
     let pickupDue=Infinity;
     for(const target of targets){
-      const pickup=now+Number(target.pickup);
-      this.enrol(seq,String(target.name),pickup);
-      if(target.listening)pickupDue=Math.min(pickupDue,pickup);
+      const name=String(target.name),pickup=now+Number(target.pickup);
+      this.enrol(seq,name,pickup);
+      if(canDeferOwnerWake&&(target.listening||target.automatic&&this.canWakeBefore(name,String(target.credential),now,pickup)))
+        pickupDue=Math.min(pickupDue,pickup);
     }
-    // Keep the owner's escalation deadline even if those listeners pause or are removed.
-    if(canDeferOwnerWake&&Number.isFinite(pickupDue))
+    // Keep the owner's escalation deadline even if the covering superagents pause or are removed.
+    if(Number.isFinite(pickupDue))
       this.db.prepare('UPDATE watch_events SET owner_pickup_due=? WHERE seq=? AND owner_pickup_due IS NULL AND owner_escalation IS NULL')
         .run(pickupDue,seq);
   }

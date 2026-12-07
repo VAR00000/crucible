@@ -1,4 +1,4 @@
-import {ActivityFailure,CancellationScope,TimeoutFailure,isCancellation,proxyActivities,uuid4} from '@temporalio/workflow';
+import {ActivityFailure,CancellationScope,TimeoutFailure,isCancellation,patched,proxyActivities,uuid4,workflowInfo} from '@temporalio/workflow';
 import {MAX_ORCHESTRATOR_RULINGS} from '../orchestrator-triage.ts';
 import type {Invocation} from '../herdr.ts';
 import type {DecisionRecord,Ruling,RulingReview,TriageContext} from '../orchestrator-triage.ts';
@@ -6,6 +6,7 @@ import {TICKET_CHECK_TIMEOUT_MS,TICKET_CHECK_TOKEN_BUDGET,TICKET_CHECK_TOKEN_LIM
 import type {AggregateOutcomeEvidence,prepareGoalOutcome,prepareGoalTicketCheck,readGoalTicketCheck,recordGoalTicketChecks,removeGoalTicketProbe,
   settleSatisfiedGoalTicket,settleSupersededGoalTicket} from './goal-preparation.ts';
 import type {GoalManifest,InvocationOutcome,invocationProof} from './invocation-workflow.ts';
+import {admissionActivityOptions} from './admission-activity-options.ts';
 
 type Prepared=Awaited<ReturnType<typeof prepareGoalTicketCheck>>;
 type Location=Prepared['location'];
@@ -37,9 +38,29 @@ const boundedTurn=proxyActivities<{
   executeInvocation(invocation:Invocation):Promise<Pick<InvocationOutcome,'state'|'exitCode'|'directory'|'failure'|'failureCode'|'execution'>>;
 }>(ticketCheckExecutionOptions);
 
-async function runTurn(spec:Invocation):Promise<{invocation?:Invocation;finding?:string}>{
+type TicketDispatch={
+  acquireDispatchSlot(invocation:Invocation,owner:string,workflowId:string,wait:boolean,ticketWorkflowId:string):Promise<{admitted:boolean}>;
+  releaseDispatchSlot(invocation:Invocation,owner:string):Promise<void>;
+};
+const dispatch=proxyActivities<TicketDispatch>(options);
+const waitingDispatch=()=>proxyActivities<Pick<TicketDispatch,'acquireDispatchSlot'>>(admissionActivityOptions());
+
+async function runTurn(spec:Invocation,key:string):Promise<{invocation?:Invocation;finding?:string}>{
   const invocation={...spec,timeoutMs:TICKET_CHECK_TIMEOUT_MS,readOnlyTicketCheck:true as const,
     ticketCheckTokenLimit:TICKET_CHECK_TOKEN_LIMIT,codebaseMemory:false};
+  if(!patched('ticket-probe-project-dispatch'))return executeTurn(invocation);
+  const {workflowId}=workflowInfo();
+  const slot=`${workflowId}/${invocation.id}`,ticket=`${workflowId}/outcome/${key}`;
+  try{
+    if(!(await dispatch.acquireDispatchSlot(invocation,slot,workflowId,false,ticket)).admitted)
+      await waitingDispatch().acquireDispatchSlot(invocation,slot,workflowId,true,ticket);
+    return await executeTurn(invocation);
+  }finally{
+    await CancellationScope.nonCancellable(()=>dispatch.releaseDispatchSlot(invocation,slot));
+  }
+}
+
+async function executeTurn(invocation:Invocation):Promise<{invocation?:Invocation;finding?:string}>{
   try{
     const result=await boundedTurn.executeInvocation(invocation);
     if(result.state==='completed'&&result.exitCode===0&&!result.failure&&!result.failureCode)
@@ -54,7 +75,7 @@ async function runTurn(spec:Invocation):Promise<{invocation?:Invocation;finding?
   return {};
 }
 
-async function reviewScope(input:Prepared,proposal:Invocation,check:TicketNeedCheck):Promise<TicketCheckReview|undefined>{
+async function reviewScope(input:Prepared,proposal:Invocation,check:TicketNeedCheck,key:string):Promise<TicketCheckReview|undefined>{
   const commit=check.commit!;
   const covered=check.covered.map(({index,path,reason})=>`${input.acceptance[index]} (${path}) — ${reason}`);
   const title='Keep the acceptance still needed on the target';
@@ -66,7 +87,7 @@ async function reviewScope(input:Prepared,proposal:Invocation,check:TicketNeedCh
   const context={...input.context,ticketCheck:{commit,covered:check.covered}};
   const id=uuid4(),directory=input.owner.directory+'-review';
   const prepared=await ticketCheckActivities.prepareRulingReview({id,directory,owner:input.owner,team:input.team,ruling,context});
-  const reviewed=prepared.invocation&&(await runTurn(prepared.invocation)).invocation;
+  const reviewed=prepared.invocation&&(await runTurn(prepared.invocation,key)).invocation;
   if(!reviewed)return;
   const review=await ticketCheckActivities.readRulingReview(reviewed.directory,context,false,{proposed:proposal,reviewed,ruling});
   if(!review.cleared)return;
@@ -89,14 +110,14 @@ export async function checkGoalTicket(manifest:GoalManifest,key:string,phase:Tic
     checkout='checkout' in input?input.checkout:undefined;
     acceptance=input.acceptance;
     check={...check,commit:input.target,remaining:input.acceptance};
-    const turn='invocation' in input&&input.invocation?await runTurn(input.invocation):undefined;
+    const turn='invocation' in input&&input.invocation?await runTurn(input.invocation,key):undefined;
     if(!turn?.invocation)return {check:{...check,detail:input.finding??turn?.finding??'The Orchestrator ticket check did not complete.'},acceptance};
     const {invocation}=turn;
     const args=[invocation.directory,input.owner.cwd,input.target,input.acceptance,phase,at] as const;
     check=await ticketCheckActivities.readGoalTicketCheck(...args,'trackerEvidence' in input?input.trackerEvidence:undefined);
     if(phase==='planning'||check.outcome!=='partly-done')return {check,acceptance,
       ownerTimeoutMs:'ownerTimeoutMs' in input?input.ownerTimeoutMs:undefined};
-    const decision=await reviewScope(input,invocation,check);
+    const decision=await reviewScope(input,invocation,check,key);
     if(!decision){
       const detail='The independent ruling review did not clear the proposed narrowing.';
       return {check:inconclusive(check,detail,acceptance),acceptance};

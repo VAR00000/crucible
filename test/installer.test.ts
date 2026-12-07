@@ -21,6 +21,8 @@ import {installationFile, installationStateTask, knownInstallationStates, readIn
 import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
+import {MachineLeases} from '../src/machine-leases.ts';
+import {configureMachineLimits} from '../src/machine-limits.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
 import {remoteCi} from '../src/remote-ci.ts';
 import type {CiBranchCleanup} from '../src/ci-check.ts';
@@ -30,6 +32,7 @@ import {WatchQueue} from '../src/watch-queue.ts';
 import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {workerLogger} from '../src/worker-log.ts';
+import {workerJobMembership} from '../src/windows-job.ts';
 import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
 import {requireHookFixtureRoot, watchAcl, watchHookState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
@@ -701,6 +704,95 @@ test('doctor fix honors an explicit setup opt-out', async t => {
   assert.ok(!f.calls.includes('task install'));
 });
 
+test('first setup retains preconfigured machine limits and unrelated installation settings', async t => {
+  const f=fixture(t), file=join(f.base,'Crucible-Leases','machine-limits.json');
+  f.system.ask=async prompt=>{
+    if(prompt.startsWith('Apply these changes'))configureMachineLimits(file,{agentTurns:5});
+    return 'yes';
+  };
+  configureMachineLimits(file,{localHeavy:2,agentTurns:6});
+  writeFileSync(f.config,JSON.stringify({version:1,holds:{ownerTimeoutHours:12}}));
+  assert.equal(await f.run(['setup','--yes','--dry-run']),0,f.output.join('\n'));
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  assert.ok(existsSync(join(f.state,'factory.sqlite')));
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).machineLimits,{localHeavy:2,agentTurns:5});
+  assert.deepEqual(JSON.parse(readFileSync(f.config,'utf8')).holds,{ownerTimeoutHours:12});
+});
+
+test('setup and doctor use the machine limits beside the lease database', async t => {
+  const f=fixture(t), home=join(f.base,'Crucible-Leases'), file=join(home,'machine-limits.json');
+  const env={...f.env,CRUCIBLE_MACHINE_LEASES:'1'};
+  f.system.env=env;
+  const table=MachineLeases.forEnvironment(env);
+  const execute=f.system.run!;
+  const observed:string[]=[];
+  f.system.run=(command,args,...rest)=>{
+    if(command==='npm'&&(args[0]==='ci'||args[0]==='run'&&args[1]==='build')){
+      assert.equal(table.status().usage.localHeavy.used,1);
+      observed.push(args.join(' '));
+    }
+    return execute(command,args,...rest);
+  };
+  configureMachineLimits(file,{localHeavy:2,agentTurns:6});
+  writeFileSync(file,JSON.stringify({machineLimits:{localHeavy:2,agentTurns:6},other:true}));
+  writeFileSync(f.answerFile,'Q16: {agentTurns: 3}\n');
+  assert.equal(await f.run(['setup','--answers',f.answerFile]),0,f.output.join('\n'));
+  assert.deepEqual(observed,['ci','run build']);
+  assert.equal(table.status().usage.localHeavy.used,0);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{machineLimits:{localHeavy:2,agentTurns:3},other:true});
+  assert.equal(JSON.parse(readFileSync(f.config,'utf8')).machineLimits,undefined);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{machineLimits:{localHeavy:2,agentTurns:3},other:true});
+  const held=await Promise.all([0,1].map(()=>table.acquire({kind:'build',work:'local',waitMs:0})));
+  const controller=new AbortController();
+  const waiting=table.acquire({kind:'build',work:'local',signal:controller.signal});
+  void waiting.catch(()=>{});
+  try{
+    f.output.length=0;
+    assert.equal(await f.run(['doctor','--offline','--json']),0,f.output.join('\n'));
+    const report=JSON.parse(f.output.join('\n'));
+    const leases=report.checks.find((check:{name:string})=>check.name==='Machine leases');
+    assert.ok(leases.detail.includes(file),leases.detail);
+    assert.match(leases.detail,/local checks 2\/2.*agent turns 0\/3/i);
+    assert.match(leases.detail,/Queued: machine limit \(local checks 2\/2\)/);
+  }finally{
+    controller.abort();
+    await assert.rejects(waiting,{name:'AbortError'});
+    for(const lease of held)table.release(lease.id,lease);
+  }
+});
+
+for (const exclusive of [false,true]) test(`setup reuses its enclosing ${exclusive?'exclusive':'ordinary'} managed local lease`, async t => {
+  const f=fixture(t);
+  const [id,pid,identity]=process.env.HERDR_FACTORY_CHECK_OWNER!.split('|');
+  assert.ok(id&&pid&&identity,'Expected the harness Job Object owner');
+  assert.equal(workerJobMembership(id,process.pid,processIdentity(process.pid)!),'owned');
+  const env={...f.env,CRUCIBLE_MACHINE_LEASES:'1',CRUCIBLE_LEASE_ID:id};
+  f.system.env=env;
+  configureMachineLimits(join(f.base,'Crucible-Leases','machine-limits.json'),{localHeavy:1});
+  const table=MachineLeases.forEnvironment(env);
+  const held=await table.acquire({kind:'build',work:'local',exclusive,jobId:id,pid:Number(pid),ownerIdentity:identity,
+    processBound:true,waitMs:0});
+  try {
+    f.system.print=line=>{
+      if(line.startsWith('Waiting for a machine lease'))throw Error(`Setup queued behind its enclosing lease. ${line}`);
+      f.output.push(line);
+    };
+    const execute=f.system.run!;
+    const commands:string[]=[];
+    f.system.run=(command,args,...rest)=>{
+      if(command==='npm'&&(args[0]==='ci'||args[0]==='run'&&args[1]==='build')){
+        assert.deepEqual(table.list().held,[held]);
+        commands.push(args.join(' '));
+      }
+      return execute(command,args,...rest);
+    };
+    assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+    assert.deepEqual(commands,['ci','run build']);
+    assert.deepEqual(table.list().held,[held]);
+  } finally {table.release(held.id,held);}
+});
+
 test('offline doctor checks temporary configuration and state without live prerequisites', async t => {
   const f = fixture(t);
   f.system.nativeHelper = createInstallerSystem({env: f.env}).nativeHelper;
@@ -736,6 +828,9 @@ test('offline doctor checks temporary configuration and state without live prere
   assert.equal(report.checks.find((check: {name: string}) => check.name === 'Read guard')?.detail,'observe');
   assert.match(report.checks.find((check: {name: string}) => check.name === 'Owner notifications')?.detail,/0 subscribed devices/);
   assert.ok(report.checks.every((check: {name: string}) => check.name !== 'Machine leases'));
+  const limits=report.checks.find((check: {name: string}) => check.name === 'Machine limits');
+  assert.match(limits.detail,/Admission disabled\. Local check limit \d+, agent turn limit \d+/);
+  assert.ok(limits.detail.includes(join(f.base,'Crucible-Leases','machine-limits.json')));
 
   const first={id:'old',version:'1.4.0',commit:'a'.repeat(40),activatedAt:'2026-03-01T00:00:00Z',previous:null,changes:[]};
   const second={...first,id:'new',version:'1.4.1',activatedAt:'2026-03-02T00:00:00Z',previous:first.id};
@@ -2107,6 +2202,45 @@ test('uninstall asks before removing state and retains a bundled Temporal creden
   assert.ok(!f.calls.some(call => /compose.*down|compose.*stop/.test(call)));
   assert.ok(existsSync(join(f.state, 'temporal', 'postgres-password')));
 });
+
+for (const stateName of ['crucible', 'herdr-factory', 'separate-state']) {
+  test(`uninstall and reinstall of ${stateName} preserve the shared machine limits`, async t => {
+    const f = fixture(t);
+    const state = join(f.base, stateName);
+    const machineFile = join(f.base, 'Crucible-Leases', 'machine-limits.json');
+    const config = stateName === 'separate-state' ? f.config : join(state, 'config.json');
+    f.system.env = {...f.env, CRUCIBLE_INSTALL_STATE: state, CRUCIBLE_INSTALL_CONFIG: config};
+    f.system.ask = async () => 'yes';
+    f.system.health = async () => f.calls.lastIndexOf('dashboard') > f.calls.lastIndexOf('stop dashboard') ?
+      {root: f.root, state, pid: 4321, instance: 'fixture'} : undefined;
+    f.system.worker = () => ({running: false, canStart: true});
+    f.system.unlink = async () => { f.calls.push('unlink both'); };
+    f.system.linked = () => f.calls.lastIndexOf('link') > f.calls.lastIndexOf('unlink both')
+      ? {root:f.root,valid:true} : {valid:false};
+    configureMachineLimits(machineFile, {localHeavy: 2, agentTurns: 1});
+    writeFileSync(f.answerFile, 'Q3: {mode: existing, address: temporal.example:7233}\nQ14: false\nQ15: false\n');
+    assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+    const history = join(state, 'factory.sqlite');
+    assert.ok(existsSync(history));
+    const savedConfig = readFileSync(machineFile, 'utf8');
+    const otherConfig = join(f.base, 'other-install.json');
+    writeFileSync(otherConfig, JSON.stringify({machineLimits: {localHeavy: 9, agentTurns: 9}}));
+    const otherInstall = MachineLeases.forEnvironment({...f.env, CRUCIBLE_CONFIG: otherConfig});
+
+    f.output.length = 0;
+    assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+    assert.equal(existsSync(history), false);
+    assert.equal(existsSync(join(state, '.crucible-install-owner.json')), false);
+    assert.equal(existsSync(state), false);
+    assert.equal(readFileSync(machineFile, 'utf8'), savedConfig);
+    assert.deepEqual(otherInstall.status().usage, {localHeavy: {used: 0, limit: 2}, agentTurns: {used: 0, limit: 1}});
+    f.output.length = 0;
+    assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+    assert.ok(existsSync(history));
+    assert.equal(readFileSync(machineFile, 'utf8'), savedConfig);
+    assert.deepEqual(otherInstall.status().usage, {localHeavy: {used: 0, limit: 2}, agentTurns: {used: 0, limit: 1}});
+  });
+}
 
 test('a different registered install on the same endpoint prevents Temporal teardown before Docker is contacted', async t => {
   const f = fixture(t);
