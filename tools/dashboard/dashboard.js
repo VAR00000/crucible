@@ -643,7 +643,7 @@ let lastUpdate, failedSince;
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
 const query = () => new URLSearchParams(location.search);
-const pageOfUrl = () => ({'/projects':'projects','/whats-new':'whats-new','/superagent':'superagent'})[location.pathname.replace(/\/$/,'')]??'home';
+const pageOfUrl = () => ({'/projects':'projects','/project':'project','/whats-new':'whats-new','/superagent':'superagent'})[location.pathname.replace(/\/$/,'')]??'home';
 let PAGE = pageOfUrl(), section;
 const LEGACY = {'#running':'now','#needs':'needs','#history':'history','#start':'now','#drafts':'drafts'};
 function legacy() {
@@ -1255,7 +1255,7 @@ function render() {
     void index;
   }
   if (!$('signedout').hidden) return;
-  const shared = PAGE==='home'||PAGE==='projects';
+  const shared = PAGE==='home'||PAGE==='projects'||PAGE==='project';
   $('desktop').hidden = !shared;
   $('whats-new-page').hidden = PAGE!=='whats-new';
   $('superagent-page').hidden = PAGE!=='superagent';
@@ -1266,7 +1266,7 @@ function render() {
   else {
     const blocks = projectBlocks(view,Date.now(),showArchived);
     if (PAGE==='home') section ??= 'now';
-    desktop.render(view,PAGE==='projects'?'projects':section,blocks,outgoing);
+    desktop.render(view,PAGE==='home'?section:PAGE,blocks,outgoing);
   }
   renderSheet();
   $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel,view.updateAvailable,view.releaseChannel);
@@ -1422,29 +1422,54 @@ async function poll(once=false) {
 }
 function syncPageLink() {
   const link = $('nav-page');
-  link.hidden = PAGE==='home'||PAGE==='projects';
+  link.hidden = PAGE==='home'||PAGE==='projects'||PAGE==='project';
   if(PAGE==='superagent')$('superagent-link').setAttribute('aria-current','page');
   else $('superagent-link').removeAttribute('aria-current');
   document.documentElement.dataset.page = PAGE;
 }
 function navigateDesktop(name, project) {
   const next = query();
-  if (name!==(PAGE==='projects'?'projects':section)) scrollTo(0,0);
-  if (name==='projects') {
+  if (name!==(PAGE==='home'?section:PAGE)||PAGE==='project'&&project!==next.get('project')) scrollTo(0,0);
+  if(PAGE==='project'&&(name!=='project'||project!==next.get('project')))next.delete('days');
+  if (name==='projects'||name==='project') {
     if (project!==undefined) next.set('project',project);
+    if (name==='project')next.delete('delivered');
   } else {
-    if (PAGE==='projects') {next.delete('project');next.delete('delivered');}
+    if (PAGE==='projects'||PAGE==='project') {next.delete('project');next.delete('delivered');}
     section = name;
   }
-  const path = name==='projects'?'/projects':'/';
+  const path = name==='projects'||name==='project'?'/'+name:'/';
   const url = path+(next.size?'?'+next:'');
-  if (path!==location.pathname) history.pushState(null,'',url);
+  if (path!==location.pathname||name==='project'&&project!==query().get('project')) history.pushState(null,'',url);
   else if (url!==location.pathname+location.search) history.replaceState(history.state,'',url);
   route();
 }
 const desktop = desktopDashboard($('desktop'),{
   h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,query,
   archived:()=>showArchived,render,navigate:navigateDesktop,controls,note,activityBlock,requestTickets,splitLine,helpFor,
+  statsWindow(days) {
+    const next=query(),params=hashParams();
+    next.set('days',days);
+    params.delete('metric');
+    history.replaceState(history.state,'',location.pathname+'?'+next+(params.size?'#'+params:''));
+    render();
+  },
+  selectMetric(id) {
+    const params=hashParams();
+    params.set('metric',id);
+    if(params.toString()!==hashParams().toString())setHash(params,true);
+    const detail=$('project-metric');
+    detail?.focus({preventScroll:true});
+    detail?.scrollIntoView({block:'nearest'});
+  },
+  async loadProject(project) {
+    try {
+      const response=await fetch('/api/project?'+new URLSearchParams({project}),
+        {headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+      if(response.ok)return await response.json();
+    }catch{/* The ticket stats stay available on a configuration read failure. */}
+    return {problem:'Could not read the project setup.'};
+  },
   async loadTrackerQueue(project) {
     try {
       const response = await fetch('/api/project-tracker?'+new URLSearchParams({project}),

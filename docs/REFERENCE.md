@@ -36,6 +36,20 @@ Checks do not install dependencies automatically. With `cleanChecks` enabled, de
 
 Declare commands explicitly for ambiguous projects and Node projects using a different package manager. Explicit project checks take precedence. The runtime can refresh automatically inferred npm checks when the manifest changes. See the [Python example](../examples/project.python.json) and [C# example](../examples/project.csharp.json).
 
+### Project contracts
+
+`crucible contract check [project] [--json]` reads `.factory/contract.yaml`. Run it from the repository, or supply a registered project ID, repository directory, or project config path.
+
+Each of the three YAML lists may be empty. Every entry includes `stage` and `ticket` to identify where it was introduced. Use a string for the stage and a string or positive integer for the ticket.
+
+| List | Entry fields |
+| --- | --- |
+| `api` | `name`, `kind`, and a one-line `signature` |
+| `invariants` | `id` such as `INV-1`, `text`, and `kind`. Use `method` for `checkable` entries (`code-inspection`, `grep`, `file-structure`, `lint-rule`, or `import-contract`) and `test_tag` for `testable` entries. |
+| `ambiguities` | `question`, `decision`, `confidence` (`low`, `medium`, or `high`), and a list of strings under `alternatives` |
+
+Coverage uses the latest goal in the selected Factory state. Name a configured check after its invariant ID to match its retained receipt. For tagged tests, the command reads a `test-results.json` array in the goal's retained artifact directory. Each record has a `tags` string array and a `status` of `not-run`, `passed`, or `failed`. A configured check or recorded test tag without a pass is pending. An invariant without its corresponding check or test tag evidence is missing.
+
 ### Remote CI checks
 
 Add a `ci` entry alongside at least one local command in the project's `checks` array. The entry authorizes Crucible to use the named Git remote and branch prefix for CI. For GitHub Actions, configure the workflow to run on `push` to that prefix, for example `crucible/ci/**`. Use the workflow's filename under `.github/workflows` or its numeric ID as a string.

@@ -112,11 +112,20 @@ function gitMetadataDirectories(checkout:Location):Set<string>{
   return directories;
 }
 
+function configuredTargetRoot(value:string):string{
+  try{return realpathSync.native(resolve(value));}
+  catch(error){
+    const code=(error as NodeJS.ErrnoException).code;
+    if(code==='ENOENT'||code==='ENOTDIR')throw Error('the configured Crucible checkout for this project is missing');
+    throw error;
+  }
+}
+
 function configuredTarget(value:unknown,own:string[],states:string[]){
   if(typeof value!=='string'||value.includes('\0')||!absolutePath(value))
     throw Error('selfTarget must be one absolute path.');
   // The clone root may be an alias. Check its Git metadata from the real root.
-  const checkout=location(realpathSync.native(resolve(value)));
+  const checkout=location(configuredTargetRoot(value));
   const overlap=protectedLocation([canonicalPath(value),...pathsOf(checkout)],own,states);
   if(overlap==='checkout')
     throw Error('selfTarget cannot name the running installation checkout or any of its worktrees.');
@@ -176,6 +185,12 @@ export function assertNotFactoryRepository(repo:string,factoryRoot=distributionR
     try{root=gitMetadataRoot(path)??path;}catch{/* Keep the supplied path when Git metadata is inaccessible. */}
     if(root===running||sharesInstallationGit(root,factoryRoot))throw Error(refusal);
     if(isFactory(root))throw error;
+    if(allowConfiguredTarget&&!existsSync(repo)){
+      const {config}=installationPaths(factoryRoot,process.env.LOCALAPPDATA??'.',state);
+      const configured=readSelfTargetConfig(config);
+      const value=configured?.selfTarget;
+      if(configured?.version===1&&typeof value==='string'&&absolutePath(value)&&samePath(value,repo))configuredTargetRoot(value);
+    }
     return;
   }
   const root=target?.root??path;

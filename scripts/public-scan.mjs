@@ -76,10 +76,11 @@ export function createPublicScan(root, exclusions = [], readEntry = path => {
   if (stat.isSymbolicLink()) return {link:true,bytes:readlinkSync(file,{encoding:'buffer'})};
   if (!stat.isFile()) throw Error(path+':1: unsupported file type');
   return {bytes:readFileSync(file)};
-}, denylist = loadPublicDenylist(), {strictPrivate = false, allowlist = readEntry(publicScanAllowlistFile)} = {}) {
-  const active = denylist.length ? [...rules, {
+}, denylist = loadPublicDenylist(), {strictPrivate = false, allowlist = readEntry(publicScanAllowlistFile), secretsOnly = false} = {}) {
+  const selected = secretsOnly ? rules.filter(rule => rule.secret) : rules;
+  const active = denylist.length ? [...selected, {
     id: 'private-denylist', pattern: new RegExp(denylist.map(escapeRegex).join('|'), 'gi'),
-  }] : rules;
+  }] : selected;
   const exceptions = new Map();
   if (allowlist?.link) throw Error('The public scan allow-list must be a regular file.');
   for (const {path, pattern, reason} of JSON.parse(allowlist?.bytes.toString('utf8') ?? '[]')) {

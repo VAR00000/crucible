@@ -9,7 +9,7 @@ export function loadPublicDenylist(options?:{required?:boolean;path?:string}):st
 export function reportHits(hits:PublicScanHit[]):void;
 export function createPublicScan(root:string,exclusions?:string[],
   readEntry?:(path:string)=>PublicScanEntry|undefined,denylist?:string[],
-  options?:{strictPrivate?:boolean;allowlist?:PublicScanEntry|null}):{
+  options?:{strictPrivate?:boolean;allowlist?:PublicScanEntry|null;secretsOnly?:boolean}):{
     scanText(path:string,content:string):PublicScanHit[];
     scanFiles(paths:string[]):PublicScanHit[];
   };

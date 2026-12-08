@@ -37,7 +37,7 @@ import type {CheckContention,SharedCheckOwner} from '../shared-check.ts';
 import {DEFAULT_CHECK_TIMEOUT_MS,DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../repository-ownership.ts';
 import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,costBudgetHold,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
-import {eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,type LoopAction,type RepairKinds} from '../loop-controller.ts';
+import {DEFAULT_MAX_REPAIR_ROUNDS,eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,type LoopAction,type RepairKinds} from '../loop-controller.ts';
 import {finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
 import {busyCheckEndpoint,busyCheckOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
 import {missingBuildStepHold,type BuildStepEvidence} from '../project-check-step.ts';
@@ -2114,9 +2114,6 @@ export function contributionKeepsBlock(child:Pick<InvocationOutcome,'verificatio
 function repairKind(verification:Pick<Verification,'checkFailure'|'reconciliation'>):keyof RepairKinds{
   return verification.checkFailure?'check':verification.reconciliation?'merge':'verifier';
 }
-
-/** Repair rounds per assignment before it ends Blocked with its findings; projects override it with maxRepairRounds. */
-export const DEFAULT_MAX_REPAIR_ROUNDS=5;
 
 export function unchangedDelivery(candidate:string,policyHash?:string):Delivery{
   return {status:'delivered',unchanged:true,commit:candidate,base:candidate,...(policyHash?{policyHash}:{})};

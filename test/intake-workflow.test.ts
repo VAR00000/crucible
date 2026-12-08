@@ -38,7 +38,7 @@ test('the route suggestion is due once, on the first message of an undelegated r
   assert.equal(routeSuggestion(answered,{}).due,false,'The answer to the suggestion never gets another one');
   assert.equal(routeSuggestion({messages:[]},{},'Add CSV export').due,true,'A captured unrecorded native message counts');
   assert.equal(routeSuggestion({messages:[user('Add CSV export')]},{},'and make it fast').due,false);
-  for(const message of ['Add CSV export, just do it','Skip the process and fix the typo','Use diagnosing-bugs on the crash','Run grill-with-docs first'])
+  for(const message of ['Add CSV export, just do it','Skip the process and fix the typo','Use diagnosing-bugs on the crash','Run grill-with-docs first','Use wayfinder for the migration'])
     assert.equal(routeSuggestion({messages:[user(message)]},{}).due,false,message);
   assert.equal(routeSuggestion({messages:[user('Add CSV export')],temporalAdmission:{} as never},{}).due,false,'Delegated work only gets amendments and status');
   assert.equal(routeSuggestion({messages:[user('Add CSV export')],jobs:['j']},{}).due,false);
@@ -160,6 +160,11 @@ test('the shared intake guidance carries the route table once and reaches the na
     const command=backendIntakeCommand(undefined,{});
     const prompt=command({...intake,instructions:snapshot},project,undefined,undefined,store).stdin!;
     assert.ok(prompt.includes('| Bug or regression | diagnosing-bugs'),'The file-based intake receives the same table');
+    for(const handoff of [native,prompt]){
+      assert.match(handoff,/\| Very large work with unresolved decisions \| wayfinder/);
+      assert.match(handoff,/Record the map in `notes`/);
+      assert.ok(handoff.includes(`[wayfinder](${join(snapshot.directory,'skills/wayfinder/SKILL.md').replaceAll('\\','/')})`));
+    }
     assert.match(prompt,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/);
     assert.match(prompt,/intakeWorkflow: suggest; if this is new work beyond a question or a trivial stated fix, reply with the one-line route suggestion/);
     assert.match(prompt,/first reply.*ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);

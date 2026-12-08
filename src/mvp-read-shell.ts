@@ -128,7 +128,7 @@ function powershellRead(scope:ReadScope,cwd:string,name:string,tokens:Token[]){
  checkPaths(scope,cwd,paths.length?paths:[{value:'.',quoted:false}],recursive?'tree':'literal',literal);
 }
 
-export interface GitReadBinding {branch:string;base?:string;target?:string;pinnedFiles?:true}
+export interface GitReadBinding {branch:string;base?:string;target?:string;pinnedFiles?:true;writeOperations?:readonly string[]}
 
 export function ticketEvidencePath(value:unknown):value is string{
  return typeof value==='string'&&value.length<=260&&!/[\\:\p{Cc}]/u.test(value)&&
@@ -308,6 +308,8 @@ function gitChange(scope:ReadScope,cwd:string,operation:string|undefined,tokens:
  const symbol=()=>git(['symbolic-ref','--quiet','HEAD']).stdout.trim().replace(/^refs\/heads\//,'');
  const ownBranch=binding?.branch;
  const checkWrite=()=>{
+  if(binding?.writeOperations&&!binding.writeOperations.includes(operation??''))
+   return unexpected('a Git write allowed on the assigned branch');
   const layout=git(['rev-parse','--path-format=absolute','--show-toplevel','--git-path','hooks']);
   const [root,hooks]=layout.stdout.trim().split(/\r?\n/);
   if(layout.status!==0||!root||!hooks||scope.target(cwd,root,'workdir')!==scope.workspace)

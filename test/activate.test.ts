@@ -107,11 +107,14 @@ test('goal discovery queries only retained executions with an issued start and r
   const database=new DatabaseSync(file);
   const insert=database.prepare('INSERT INTO intakes VALUES (?, ?)');
   const endpoint={address:'127.0.0.1:1',namespace:'factory'};
+  const delivery={...endpoint,workflowType:'goalWorkflow'};
   try {
     insert.run('goal',JSON.stringify({id:'goal',
       temporalAdmission:{...endpoint,workflowId:'live',startIssued:true},
       temporalTurnHistory:[{...endpoint,workflowId:'finished',runId:'old-run'}]}));
-    insert.run('draft',JSON.stringify({id:'draft',temporalAdmission:{...endpoint,workflowId:'unissued',startIssued:false}}));
+    insert.run('draft',JSON.stringify({id:'draft',temporalAdmission:{...delivery,workflowId:'unissued',startIssued:false}}));
+    insert.run('uncertain',JSON.stringify({id:'uncertain',temporalAdmission:{...delivery,workflowId:'unconfirmed',startIssued:true}}));
+    insert.run('legacy',JSON.stringify({id:'legacy',temporalAdmission:{...delivery,workflowId:'legacy-start'}}));
     insert.run('purged',JSON.stringify({id:'purged',temporalTurn:{...endpoint,workflowId:'expired',runId:'expired-run'}}));
   } finally {database.close();}
   class WorkflowNotFoundError extends Error {}
@@ -128,16 +131,20 @@ test('goal discovery queries only retained executions with an issued start and r
       workflow={getHandle:(id:string,runId?:string)=>({describe:async()=>{
         requests.push([id,runId]);
         if(offline)throw Error('unavailable');
-        if(id==='expired')throw new WorkflowNotFoundError();
+        if(['expired','unconfirmed','legacy-start'].includes(id))throw new WorkflowNotFoundError();
         return {runId:runId??'live-run',closeTime:id==='finished'?new Date():undefined};
       }})};
     },
   });
   assert.deepEqual(await runningGoals([state],temporal),[{state,workflowId:'live',runId:'live-run'}]);
-  assert.deepEqual(requests,[['live',undefined],['finished','old-run'],['expired','expired-run']]);
+  assert.deepEqual(requests,[['live',undefined],['finished','old-run'],['unconfirmed',undefined],['legacy-start',undefined],
+    ['expired','expired-run']]);
+  assert.deepEqual(await runningGoals([state],temporal,{uncertainStarts:true}),[
+    {state,workflowId:'live',runId:'live-run'},{state,workflowId:'unconfirmed',workflowType:'goalWorkflow'},
+  ]);
   offline=true;
   await assert.rejects(runningGoals([state],temporal),/Could not verify running goals in factory at 127\.0\.0\.1:1/);
-  assert.equal(closed,2);
+  assert.equal(closed,3);
 });
 
 test('activation smoke tests project config and exercises self-refusal against an isolated Factory-shaped repository',async t=>{

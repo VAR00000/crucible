@@ -11,7 +11,31 @@ import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
 import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/engineering-skills.ts';
+import {intakeRoutes} from '../src/intake-workflow.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
+
+test('the pinned Pocock bundle includes the approved skills, licences and every intake route',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-pocock-bundle-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const directory=resolve('skills/third-party/matt-pocock');
+  const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8'));
+  assert.equal(bundle.revision,'9169c92c5e536f285f006f878095963b4afc675e');
+  assert.deepEqual(Object.keys(bundle.skills).sort(),[
+    'ask-matt','code-review','codebase-design','diagnosing-bugs','domain-modeling','grill-with-docs','grilling',
+    'handoff','implement','implement-spec','improve-codebase-architecture','pr','prototype','research','retro',
+    'setup-matt-pocock-skills','tdd','to-questionnaire','to-spec','to-tickets','triage','wait-what','wayfinder','writing-for-agents',
+  ]);
+  const snapshot=captureInstructions(root);
+  for(const vendor of ['matt-pocock','stop-that-shit']){
+    const original=readFileSync(resolve('skills/third-party',vendor,'LICENSE'),'utf8').replaceAll('\r\n','\n');
+    assert.match(original,/^MIT License/);
+    assert.equal(readFileSync(join(snapshot.directory,'vendor',vendor,'LICENSE'),'utf8'),original);
+  }
+  for(const route of intakeRoutes){
+    if(route!=='architecture')assert.ok(bundle.skills[route]?.some((file:{path:string})=>file.path==='SKILL.md'),route);
+    assert.match(readFileSync(join(snapshot.directory,'skills',route,'SKILL.md'),'utf8'),new RegExp(`^name: ${route}$`,'m'));
+  }
+});
 
 test('Developer guidance repairs defect classes and reconstructs RED',()=>{
   const tdd=readFileSync(resolve('skills/worker/tdd/SKILL.md'),'utf8');

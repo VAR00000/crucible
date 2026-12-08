@@ -9,7 +9,7 @@ import {deliveryState} from './delivery-start.ts';
 
 /** Route names a human can answer with; naming one opts out of the suggestion. */
 export const intakeRoutes=['grill-with-docs','grilling','to-spec','to-tickets','architecture','research','prototype','diagnosing-bugs',
-  'codebase-design','improve-codebase-architecture','writing-for-agents'];
+  'codebase-design','improve-codebase-architecture','writing-for-agents','wayfinder'];
 const optOut=/\b(?:skip|just do it|no route)\b/i;
 // Match explicit instructions at clause boundaries. Keep the forms in docs/REFERENCE.md in sync.
 const skipConfirmation=/(?:^|[.!?,;\n])\s*(?:then\s+)?(?:please\s+)?(?:(?:start(?: the work)?|proceed|go ahead) without (?:(?:any )?(?:further |more |additional )?questions|(?:asking for )?confirmation)|no need to (?:confirm|ask for confirmation)|no confirmation (?:is )?(?:needed|required|necessary))(?=\s*(?:[.!;\n]|$))/i;

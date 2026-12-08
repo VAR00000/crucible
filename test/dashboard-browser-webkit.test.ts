@@ -59,6 +59,13 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     const remaining=page.locator('#banners .banner');
     assert.equal(await remaining.count(),1);
     assert.match(await remaining.innerText(),/yesterday 21:10.*A tracker warning/);
+    await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/action')),
+      remaining.getByRole('button',{name:'Mark handled'}).tap()]);
+    assert.deepEqual(recorded().at(-1),{kind:'superagent-handle-warning',event:'tracker-warning'});
+    Object.assign(snapshot.superagent.events[1]!,{status:'handled',handledBy:'owner',handledAt:new Date(now).toISOString()});
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    assert.equal(await remaining.count(),0);
     const row=sections.nth(1).locator('[data-desk-row]').first();
     const geometry=await sections.locator('[data-desk-row]').evaluateAll(nodes=>nodes.map(node=>{
       const box=node.getBoundingClientRect();
@@ -96,6 +103,42 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     await page.getByRole('button',{name:'Search and filter tickets'}).tap();
     await page.getByRole('searchbox',{name:'Search tickets'}).fill('Earlier report change 11');
     assert.equal(await page.locator('[data-desk-row]').count(),1);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+test('the project list opens a readable Project page on an iPhone',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const repo='repository/'.repeat(15)+'reports';
+  const usage={total:{tokens:30,usd:0,usageStatus:'partly unknown',costStatus:'unknown'},work:[{goal:'phone-earlier-10',ticket:'outcome'}]};
+  const snapshot={...structuredClone(states['phone-run']!),projectDetails:{'fixture-toolkit':{
+    setup:{repo,target:'main',tracker:{type:'none'},roles:[{role:'developer',backend:'codex',model:'gpt-6-luna',effort:'low'}],
+      checks:[{name:'mutation',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,
+      triage:{autonomy:'ask',autoApply:false,narrowingRounds:2},budgets:{projectDay:{tokens:100},machineDay:{tokens:200}},caseListRequired:false},
+    readiness:[{kind:'architecture',line:'Readable architecture invariants found in ARCHITECTURE.md.'}],
+    spend:{7:usage,30:usage,today:usage,machineToday:{...usage,hasRecords:true},goals:[]},
+  }}};
+  const errors:string[]=[];
+  const page=await open('phone-run',{width:430,height:932,deviceScaleFactor:3,mobile:true,path:'/projects',snapshot,errors});
+  try{
+    await page.getByRole('navigation',{name:'Project list'}).getByRole('link',{name:'fixture-toolkit'}).tap();
+    await page.getByRole('heading',{name:'Setup',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Readiness',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Stats',exact:true}).waitFor();
+    await page.getByText(repo,{exact:true}).waitFor();
+    await page.getByText('npm',{exact:true}).waitFor();
+    const window=page.getByRole('combobox',{name:'Stats window'});
+    assert.equal(await window.inputValue(),'7');
+    await window.selectOption('30');
+    await page.getByRole('link',{name:/Project spend today.*30 tokens \(partly unknown\) of 100 tokens/}).tap();
+    assert.equal(await page.getByRole('region',{name:'Tickets for Project spend today (UTC)'}).getByRole('link').count(),1);
+    await page.getByRole('link',{name:/Machine spend today.*30 tokens \(partly unknown\) of 200 tokens/}).tap();
+    assert.equal(await page.getByRole('region',{name:'Tickets for Machine spend today (UTC)'}).getByRole('link').count(),1);
+    assert.equal(await overflow(page),0);
+    await page.getByRole('link',{name:'Delivered 11',exact:true}).tap();
+    await page.getByRole('region',{name:'Tickets for Delivered'}).getByRole('link',{name:/Earlier report change 11/}).tap();
+    await page.locator('#sheet:not([hidden])').waitFor();
+    assert.equal(await overflow(page),0);
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });

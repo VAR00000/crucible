@@ -13,6 +13,8 @@ export interface RejectionSignals {
 }
 
 export interface RepairKinds {verifier:number;check:number;merge:number}
+/** Repair rounds per assignment unless the project overrides the limit. */
+export const DEFAULT_MAX_REPAIR_ROUNDS=5;
 /** The lifecycle stage of an attempt that ended in a merge conflict with the moved target: no review ran, so it is no rejection. */
 export const MERGE_CONFLICT_STAGE='Merge conflict';
 type RepairCause=keyof RepairKinds;

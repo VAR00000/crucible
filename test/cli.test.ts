@@ -33,6 +33,7 @@ const operands: Record<string, string[]> = {
   'project unarchive': ['project'],
   open: ['goal'],
   config: ['project.json'],
+  'contract check': ['project.json'],
   cleanup: ['project.json'],
   release: ['project.json'],
   'promote-lesson': ['project.json', '1'],
@@ -239,6 +240,7 @@ test('CLI preflights help and malformed arguments for every command in its usage
     .flatMap(([, command, action]) => action ? action.split('|').map(word => command + ' ' + word) : [command!])
     .filter(command => !['--help', 'help', '-h'].includes(command)))];
   assert.ok(commands.includes('dashboard') && commands.includes('watch ack') && commands.includes('--version'));
+  assert.ok(commands.includes('contract check'));
   t.diagnostic('Command forms covered: ' + commands.length);
   for (const name of commands) await t.test(name, async () => {
     const command = name.split(' '), args = [...command, ...(operands[name] ?? [])];

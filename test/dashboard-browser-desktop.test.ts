@@ -680,6 +680,8 @@ test('desktop owner and project actions share the phone payloads',async t=>{
     use('orchestrator');
     await desk.getByRole('button',{name:/Show archived/}).click();
     await desk.getByRole('navigation',{name:'Project list'}).getByRole('button',{name:/rust-workbench/}).click();
+    await desk.getByRole('heading',{name:'Setup',exact:true}).waitFor();
+    await desk.getByRole('link',{name:'Dependency graph',exact:true}).click();
     await fromMore(project,'Unarchive project');
     await recordedAction('unarchive');
     assert.deepEqual(recorded().at(-1),{kind:'unarchive',project:'rust-workbench'});

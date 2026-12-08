@@ -81,14 +81,17 @@ function hasTestScript(repo:string,files:readonly string[]):boolean{
   return false;
 }
 
-export function projectSetupFindings(project:SetupConfiguration,listing:SetupFiles):ProjectSetupFinding[]{
+export function projectSetupFindings(project:SetupConfiguration,listing:SetupFiles,{includeReady=false}={}):ProjectSetupFinding[]{
   const missing:ProjectSetupFinding[]=project.missingChecks?[{kind:'checks',line:missingChecks}]:[];
   if(listing.error!==undefined)return [{kind:'files',line:'Could not list repository files: '+listing.error},...missing];
   const {files}=listing;
-  if(!hasProjectCode(files))return missing;
+  const existing=hasProjectCode(files);
+  if(!existing&&!includeReady)return missing;
   const {repo}=project, findings:ProjectSetupFinding[]=[];
   const architecture=recordedArchitecture(repo);
-  if(!architecture?.invariants?.length){
+  if(architecture?.invariants?.length){
+    if(includeReady)findings.push({kind:'architecture',line:'Readable architecture invariants found in ARCHITECTURE.md.'});
+  }else if(existing||includeReady){
     const root='ARCHITECTURE.md';
     let hasRoot=false;
     try{lstatSync(join(repo,root));hasRoot=true;}catch(error){hasRoot=(error as NodeJS.ErrnoException).code!=='ENOENT';}
@@ -100,10 +103,13 @@ export function projectSetupFindings(project:SetupConfiguration,listing:SetupFil
   }
   if(!architecture?.decisions) findings.push({kind:'decisions',
     line:'No readable decision records in docs/adr. The Verifier has no recorded decisions to check.'});
+  else if(includeReady)findings.push({kind:'decisions',line:'Readable decision records found in docs/adr.'});
   if(!project.checks.length&&(files.some(file=>testFile.test(file)&&!projectScaffolding.test(file)&&hasFile(join(repo,file)))||hasTestScript(repo,files)))
     findings.push({kind:'checks',line:'Tests exist, but no check commands are configured in crucible.json. The Runner has no configured checks to run.'});
-  else findings.push(...missing);
+  else if(missing.length)findings.push(...missing);
+  else if(includeReady)findings.push({kind:'checks',line:project.checks.length?'Check commands are configured.':'No check commands are configured.'});
   if(projectTracker(project).type==='none') findings.push({kind:'tracker',
     line:'No issue tracker is configured. Crucible keeps tickets local.'});
+  else if(includeReady)findings.push({kind:'tracker',line:'An issue tracker is configured.'});
   return findings;
 }

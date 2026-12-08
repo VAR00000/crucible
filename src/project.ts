@@ -49,6 +49,7 @@ export interface Project extends GitProject {
   upstream?: { remote: string; branch: string };
   checks: CheckCommand[];
   ciChecks?: CiCheck[];
+  remoteWriterProtectedPaths?: string[];
   stall?: StallSettings;
   /** Binds automatically detected commands so later explicit edits remain authoritative. */
   inferredChecks?: {source:'npm-scripts';fingerprint:string};
@@ -221,6 +222,12 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     if(declaredChecks.length||bootstrap)checks.push({name:'mutation',kind:'test',executable:mutation.executable,args:mutation.args,
       timeoutMs:mutation.timeoutMs,mutation:{maxSurvivors:mutation.maxSurvivors??0}});
   }
+  const protectedPaths: unknown = value.remoteWriterProtectedPaths;
+  if (protectedPaths !== undefined && (!Array.isArray(protectedPaths) || protectedPaths.some(path =>
+    typeof path !== 'string' || /[\\:\0]/.test(path) ||
+    path.replace(/\/$/, '').split('/').some(part => !part || /[. ]$/.test(part))))) {
+    throw Error('remoteWriterProtectedPaths must be an array of repository-relative paths');
+  }
   if (value.concurrency !== undefined && (!Number.isSafeInteger(value.concurrency) || value.concurrency < 1)) {
     throw new Error('Concurrency must be a positive integer');
   }
@@ -257,6 +264,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
     concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
+    ...(protectedPaths===undefined?{}:{remoteWriterProtectedPaths:protectedPaths as string[]}),
     ...(stall?{stall}:{}),...(planning?{planning}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),

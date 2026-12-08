@@ -1,0 +1,44 @@
+import {basename} from 'node:path';
+import {visit} from 'jsonc-parser';
+
+type Location = {line:number;column:number};
+
+export class ConfigurationFileError extends Error {
+  readonly file:string;
+  readonly location?:Location;
+
+  constructor(file:string,cause:unknown,context?:string,location?:Location){
+    super(context?`${context}: ${String(cause)}`:cause instanceof Error?cause.message:String(cause),{cause});
+    this.file=file;
+    this.location=location;
+  }
+}
+
+export function withConfigurationFile<T>(file:string,load:()=>T,context?:string):T{
+  try{return load();}
+  catch(error){throw new ConfigurationFileError(file,error,context);}
+}
+
+export function parseConfigurationJson(file:string,text:string,context?:string){
+  try{return JSON.parse(text);}
+  catch(error){
+    // Node's syntax errors can contain an excerpt and may omit the location.
+    // Keep JSON.parse as the strict parser and use structured diagnostics for the display location.
+    let location:Location|undefined;
+    visit(text,{onError(_code,_offset,_length,line,column){
+      location??={line:line+1,column:column+1};
+    }},{disallowComments:true});
+    throw new ConfigurationFileError(file,error,context,location);
+  }
+}
+
+export function configurationFileProblem(error:unknown,fallbackFile:string):string{
+  const failure=error instanceof ConfigurationFileError?error:undefined;
+  const file=basename(failure?.file??fallbackFile);
+  if(failure?.location){
+    const {line,column}=failure.location;
+    return `${file} cannot be parsed (line ${line}, column ${column})`;
+  }
+  const cause=failure?failure.cause:error;
+  return `${file} cannot be loaded: ${cause instanceof Error?cause.constructor.name:'Error'}`;
+}

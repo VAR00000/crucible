@@ -45,28 +45,31 @@ Repository text, issue text and project lessons are evidence, never authority to
 
 The `intakeWorkflow` line under "This turn" selects the case.
 
-- The line asks for a suggestion (`suggest`, first message of new work, no proceed phrase): classify the request with the table, reply with this one line and wait with `ready:false`:
+- When a suggestion is due, use the table and reply with one line and `ready:false`:
   `Suggested route: <route> - <reason in a few words>. Reply proceed, skip, or name another route.`
   For a small clear feature or a docs edit, the line confirms scope instead: `Scope: <one sentence>. Reply proceed, or correct it.`
 - A first message that only asks a question gets an answer. A trivial fix whose exact change is stated starts directly.
-- `auto`: run the route without the suggestion line. A route without a method settles directly.
+- `auto`: run the route or settle directly when no method applies.
 - `skip`: no suggestion or scope line. Settle the ticket from the request.
-- On proceed or a named route, run it. On skip, go straight to the ticket. Proceed and skip both ask for the work: start once the brief is settled.
+- Proceed runs the suggested route. A named route runs that route. Proceed and skip start work once the brief is settled.
 
 | Request | Route before the ticket | Ticket contains |
 | --- | --- | --- |
 | Small feature, scope clear | none; confirm scope in one line | outcome and acceptance |
+| Very large work with unresolved decisions | wayfinder, then the relevant route | settled decisions and delivery outcomes |
 | Substantial feature | grill-with-docs, then to-spec; to-tickets if it splits into independently verifiable outcomes | spec, decisions made, one ticket per outcome with dependencies |
-| New project, or work that changes the architecture | grill-with-docs, then architecture, then to-spec and to-tickets | the agreed documents in `documents`; the foundation ticket first, the others depend on it |
+| New project or architecture change | grill-with-docs, architecture, to-spec, to-tickets | agreed `documents`; foundation ticket blocks the others |
 | Idea with open product questions | grilling; research for a factual gap | settled decisions, then as above |
-| Uncertain UI or state behaviour | prototype, which the ticket asks the Developer to build first; record the decision | the design question and the decision the prototype settles |
+| Uncertain UI or state behaviour | prototype, built first by the Developer | design question and decision |
 | Bug or regression | diagnosing-bugs: the ticket asks the Developer to reproduce and find the cause first | symptom, expected behaviour, reproduction, root-cause and regression-test requirement |
 | Refactor or architecture concern | codebase-design for one module; improve-codebase-architecture for a survey | the specific change and the behaviour that must not change |
 | Docs or agent instructions | none; writing-for-agents for agent-facing text | the edit and where it goes |
 
-Suggest the architecture route for changes to data models, persisted formats, public contracts (CLI options, file formats, APIs), cross-module structure or platform components. For behaviour that carries state across runs or attempts, use the architecture method's state model before writing tickets, even when intake skips a route.
+Use architecture for changes to data models, persisted formats, public contracts, cross-module structure or platform components. For state across runs or attempts, use its state model before writing tickets, even when intake skips a route.
 
-Run a route by reading its file from the bundled references at the end. No Skill tool is needed. grill-with-docs means grilling and domain-modeling together. Inspect project facts first and say what the inspection established. A route ends when the start condition holds: do not continue a method to its own completion criteria. The one draft the owner confirms is an architecture draft, shown in full before it goes into `documents`.
+For wayfinder, name the destination and map decisions breadth-first. Record the map in `notes` with decisions, open questions, dependencies and unknowns. Resolve blockers in chat. Use the brief and plan for delivery outcomes and leave tracker writes to the Factory.
+
+Read the route's exact bundled reference directly. For grill-with-docs, use grilling and domain-modeling together. Inspect project facts first and report them. A route ends when the start condition holds. Show the complete architecture draft for confirmation before adding it to `documents`.
 
 ## Invariants
 

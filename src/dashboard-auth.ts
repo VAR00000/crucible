@@ -281,8 +281,9 @@ export function tailscaleOwner(request:Pick<IncomingMessage,"headers"|"socket">,
 }
 
 const FORWARDED=['forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-proto','x-real-ip','tailscale-user-login'];
+type DashboardRequest = Pick<IncomingMessage,'headers'>&{socket:Pick<IncomingMessage['socket'],'remoteAddress'>};
 /** Direct local request: a loopback peer and no proxy in between (tailscale serve adds forwarding headers). */
-export function fromLoopback(request:Pick<IncomingMessage,'headers'|'socket'>):boolean{
+export function fromLoopback(request:DashboardRequest):boolean{
  const address=request.socket.remoteAddress??'';
  const origin=request.headers.origin;
  return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(address)&&!FORWARDED.some(name=>request.headers[name]!==undefined)
@@ -321,6 +322,13 @@ export function dashboardConfig(localAppData:string|undefined):{origins:string[]
  if(!localAppData)return {origins:[],tailscaleUsers:[]};
  try{return parseDashboardConfig(JSON.parse(readFileSync(globalConfigFile(localAppData),"utf8")).dashboard);}
  catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return {origins:[],tailscaleUsers:[]};throw error;}
+}
+export function dashboardRequestConfig(localAppData:string|undefined,request:DashboardRequest):ReturnType<typeof dashboardConfig>|undefined{
+ try{return dashboardConfig(localAppData);}
+ catch{
+  // Keep the configuration diagnostic reachable on loopback if the shared file is broken.
+  if(fromLoopback(request))return {origins:[],tailscaleUsers:[]};
+ }
 }
 export const dashboardOrigins=(localAppData:string|undefined):string[]=>[
  ...dashboardConfig(localAppData).origins,...(dashboardPreview()?previewDashboardConfig().origins:[]),

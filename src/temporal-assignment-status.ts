@@ -470,10 +470,11 @@ export async function temporalIntakeFinished(store:FactoryStore,intake:Intake):P
   });
 }
 
-function pendingDeliveryStatus(store:FactoryStore,current:Intake) {
+function pendingDeliveryStatus(store:FactoryStore,current:Intake,outcome?:string) {
+  if(outcome&&!current.temporalAdmission)return;
   const state=deliveryState(current,store.projects().find(project=>project.id===current.project));
   if(state.kind==='queued')return {workflowId:state.admission?.workflowId,status:'START_NOT_ISSUED' as const,
-    diagnostic:deliveryStartProblem(state)?.step??deliveryNotStartedYet,runId:undefined};
+    diagnostic:outcome?'queued, start not issued':deliveryStartProblem(state)?.step??deliveryNotStartedYet,runId:undefined};
   if(state.kind==='starting'||state.kind==='never-started')
     return {workflowId:state.admission.workflowId,runId:undefined,status:'START_UNACKNOWLEDGED' as const,
       ...(state.kind==='never-started'?{diagnostic:deliveryStartProblem(state)?.step}:{})};
@@ -486,7 +487,7 @@ export async function inspectTemporalIntake(store: FactoryStore, intake: string,
   Promise<(Awaited<ReturnType<typeof routedAssignmentStatus>> & { workflowType?: 'intakeTurnWorkflow'; retired?: true;
     tickets?: ReturnType<typeof ticketView>[] }) | NonNullable<ReturnType<typeof pendingDeliveryStatus>>> {
   const current = store.intake(intake);
-  const delivery=!outcome&&pendingDeliveryStatus(store,current);
+  const delivery=pendingDeliveryStatus(store,current,outcome);
   if(delivery)return delivery;
   const field = statusAdmissionField(current);
   const planning = field === 'temporalTurn';
@@ -1002,14 +1003,14 @@ export function statusReadbackUnavailable(error:unknown):boolean {
 
 export async function temporalConversationStatus(store: FactoryStore, intake: string, address: string, outcome?: string, options?: {readOnly?:boolean}) {
   const current = store.intake(intake);
-  const delivery=!outcome&&pendingDeliveryStatus(store,current);
+  const delivery=pendingDeliveryStatus(store,current,outcome);
   if(delivery)return {engine:'temporal' as const,...delivery};
   const field = statusAdmissionField(current);
   const retained = current[field];
   if (!retained || (field === 'temporalTurn' && !current.pending)) return;
   const identity = { engine: 'temporal' as const, workflowId: retained.workflowId, runId: retained.runId,
     ...(field === 'temporalTurn' ? { workflowType: 'intakeTurnWorkflow' as const } : {}) };
-  if (!retained.runId) return {...identity,status:'START_UNACKNOWLEDGED' as const};
+  if (!retained.runId && retained.workflowType !== 'goalWorkflow') return {...identity,status:'START_UNACKNOWLEDGED' as const};
   try {
     return { engine: 'temporal' as const, ...await inspectTemporalIntake(store, intake, address, outcome, options) };
   } catch (error) {

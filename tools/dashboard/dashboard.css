@@ -150,7 +150,7 @@ button.ghost:hover { color:var(--text); }
 .superagent-attribution { margin:4px 0 8px; color:var(--muted); font-size:.88rem; }
 .superagent-warning a { color:inherit; font-weight:700; }
 .banner time { font-variant-numeric:tabular-nums; margin-inline-end:.4em; }
-.superagent-warning button { color:inherit; margin-inline-start:.6em; }
+.banner button { color:inherit; margin-inline-start:.6em; text-decoration:underline; }
 @media (min-width:1024px) {
   .superagent-page { padding:24px; }
   .superagent-grid { grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); }

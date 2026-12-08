@@ -166,13 +166,14 @@ export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot):
   }
 }
 const intake=['grill-with-docs','grilling','domain-modeling'];
+const planningReferences=['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','improve-codebase-architecture','writing-for-agents','wayfinder'];
 const profiles={
   // Every intake route in prompts/roles/planning.md is an exact bundled reference for both Orchestrator paths.
   // architecture is embedded where a route can run: as a reference the model skipped it and drafted from memory.
   // planning: the named sections of prompts/roles/planning.md, so the planning turn and these profiles share one wording.
-  intake:{embedded:[...intake,'architecture'],references:['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','improve-codebase-architecture','writing-for-agents'],adaptations:'intake',
+  intake:{embedded:[...intake,'architecture'],references:planningReferences,adaptations:'intake',
     ownRules:true,planning:['Scope','Notes and communication']},
-  native:{embedded:['architecture'],references:[...intake,'to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','code-review','pr','improve-codebase-architecture','retro','writing-for-agents'],adaptations:'intake',
+  native:{embedded:['architecture'],references:[...intake,...planningReferences,'code-review','pr','retro'],adaptations:'intake',
     ownRules:true,planning:['When to ask instead','Reading','Route','Invariants','Brief and plan','Scope','Notes and communication']},
   // ownRules: the role contract states its own scope, project-memory, wait and evidence rules, so the shared files
   // and the full Stop That Shit text are not embedded; for the Developer the pinned skill stays an exact reference.

@@ -5,6 +5,7 @@ import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {DashboardData} from './dashboard-data.ts';
 import {readProjectTrackerQueue} from './dashboard-tracker.ts';
+import {readDashboardProject} from './dashboard-project.ts';
 import type {DashboardView} from './dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
 import {performAction,type ActionRequest,type ActionResult} from './dashboard-actions.ts';
@@ -19,7 +20,7 @@ import {dashboardSuperagentAction,withSuperagentDashboard} from './dashboard-sup
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {readPackageVersion,recordStartedRelease} from './release.ts';
 import {dailyReleaseNotice} from './public-releases.ts';
-import {DashboardSessions,dashboardConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
+import {DashboardSessions,dashboardRequestConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
   fromLoopback,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
 import {NotificationInputError,OwnerNotifications} from './owner-notifications.ts';
 import {withStallNotices} from './dashboard-stall-view.ts';
@@ -29,6 +30,7 @@ const files = new Map<string,[string,string]>([
   ['/',[join(assets,'index.html'),'text/html; charset=utf-8']],
   // The Projects page is the same page; the script draws it for this path.
   ['/projects',[join(assets,'index.html'),'text/html; charset=utf-8']],
+  ['/project',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/whats-new',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/superagent',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/superagent-view.js',[join(assets,'superagent-view.js'),'text/javascript; charset=utf-8']],
@@ -40,6 +42,7 @@ const files = new Map<string,[string,string]>([
   ['/dashboard.css',[join(assets,'dashboard.css'),'text/css; charset=utf-8']],
   ['/desktop.css',[join(assets,'desktop.css'),'text/css; charset=utf-8']],
   ['/desktop.js',[join(assets,'desktop.js'),'text/javascript; charset=utf-8']],
+  ['/project-view.js',[join(assets,'project-view.js'),'text/javascript; charset=utf-8']],
   ['/manifest.webmanifest',[join(assets,'manifest.webmanifest'),'application/manifest+json; charset=utf-8']],
   ...['favicon-16.png','favicon-32.png','apple-touch-icon.png','logo-64.png','logo-128.png','icon-192.png','icon-512.png']
     .map(name=>['/'+name,[join(assets,'icons',name),'image/png']] as [string,[string,string]]),
@@ -280,7 +283,8 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   response.setHeader('Referrer-Policy','no-referrer');
   response.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   const localOwnerOrigin=ownerOrigin(credentialState,listening),cookieName=ownerCookie(credentialState,listening);
-  const own=dashboardConfig(process.env.LOCALAPPDATA);
+  const own=dashboardRequestConfig(process.env.LOCALAPPDATA,request);
+  if(!own){failRequest(response);return;}
   const config={origins:[...own.origins,...previewAccess.origins],tailscaleUsers:[...own.tailscaleUsers,...previewAccess.tailscaleUsers]};
   const addressed = requestOrigin(request,listening,config.origins,localOwnerOrigin);
   if (!addressed) {response.writeHead(403).end();return;}
@@ -374,6 +378,19 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     return;
   }
   if (request.method!=='GET' && request.method!=='HEAD') {response.writeHead(405,{Allow:'GET, HEAD, POST'}).end();return;}
+  if (url.pathname==='/api/project') {
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    const project=url.searchParams.get('project');
+    if(!project||!publishedProjects.some(item=>item.id===project)){json(404,{problem:'Project is unavailable.'});return;}
+    if(fixture){
+      json(200,JSON.parse(readFileSync(fixture,'utf8')).projectDetails?.[project]??{problem:'Project setup is unavailable.'});
+      return;
+    }
+    try{json(200,await readDashboardProject(state,project,{copiedState:preview}));}
+    catch{json(200,{problem:'Project setup is unavailable.'});}
+    return;
+  }
   if (url.pathname==='/api/project-tracker') {
     if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
     response.setHeader('Cache-Control','no-store');

@@ -127,8 +127,16 @@ export function invocationProgress(handle:Pick<Handle,'id'|'directory'>) {
   }catch{/* Invocation startup may still be pending. */}
 }
 
-function deadlineObservation(handle:Pick<Handle,'id'|'directory'>,path:string):Observation {
-  const record=JSON.parse(readFileSync(path,'utf8'));
+type InvocationDeadlineRecord = Pick<Observation,'verificationTiming'|'checkContention'> & {
+  id: string; timeoutMs: number; deadlineAt: number; timedOutAt: string;
+};
+
+function readInvocationRecord(path:string, optional:boolean):unknown {
+  if(!optional||existsSync(path))return JSON.parse(readFileSync(path,'utf8'));
+}
+
+function deadlineObservation(handle:Pick<Handle,'id'|'directory'>,path:string,
+  record=readInvocationRecord(path,false) as InvocationDeadlineRecord):Observation {
   if(record.id!==handle.id||!Number.isSafeInteger(record.timeoutMs)||record.timeoutMs<=0||
     !Number.isFinite(record.deadlineAt)||!Number.isFinite(Date.parse(record.timedOutAt)))throw Error('Invalid invocation deadline evidence');
   const elapsed=Date.parse(record.timedOutAt)-(record.deadlineAt-record.timeoutMs);
@@ -141,15 +149,19 @@ function deadlineObservation(handle:Pick<Handle,'id'|'directory'>,path:string):O
     ...(record.checkContention?{checkContention:record.checkContention}:{})};
 }
 
-export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, deadlineFile?:'deadline.json'|'deadline-observed.json'): Observation {
-  if(deadlineFile)return deadlineObservation(handle,join(handle.directory,deadlineFile));
+export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, deadlineFile?:'deadline.json'|'deadline-observed.json',
+  readRecord=readInvocationRecord): Observation {
+  if(deadlineFile){
+    const path=join(handle.directory,deadlineFile);
+    return deadlineObservation(handle,path,readRecord(path,false) as InvocationDeadlineRecord);
+  }
   for(const name of ['deadline.json','deadline-observed.json']){
     const path=join(handle.directory,name);
-    if(existsSync(path))return deadlineObservation(handle,path);
+    const deadline=readRecord(path,true) as InvocationDeadlineRecord|undefined;
+    if(deadline!==undefined)return deadlineObservation(handle,path,deadline);
   }
-  const resultPath = join(handle.directory, 'result.json');
-  if (!existsSync(resultPath)) return { state: 'interrupted' };
-  const result = JSON.parse(readFileSync(resultPath, 'utf8'));
+  const result = readRecord(join(handle.directory,'result.json'),true) as (Omit<Observation,'state'> & {id:string})|undefined;
+  if (result === undefined) return { state: 'interrupted' };
   if (result.id !== handle.id || !Number.isInteger(result.exitCode)) throw new Error('Invalid invocation completion record');
   return { state: 'completed', exitCode: result.exitCode,
     ...(result.checkContention?{checkContention:result.checkContention}:{}),

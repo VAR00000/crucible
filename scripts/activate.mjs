@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
 import { dashboardListeners as readDashboardListeners, DEFAULT_PORT } from '../src/dashboard-launch.ts';
+import { deliveryState } from '../src/delivery-start.ts';
 import { processIdentity } from '../src/process-identity.ts';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../src/store.ts';
 import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/installation-processes.ts';
@@ -55,14 +56,19 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
     const store = new FactoryStore(file, { readOnly: true });
     try {
       for (const intake of store.intakes()) {
+        const delivery = deliveryState(intake);
         for (const work of [intake.temporalAdmission, intake.temporalTurn, ...(intake.temporalTurnHistory ?? [])]) {
-          if (!work?.workflowId || (!work.runId && work.startIssued === false)) continue;
+          if (!work?.workflowId) continue;
+          const goal = work === intake.temporalAdmission && work.workflowType === 'goalWorkflow';
+          if (goal ? delivery.kind === 'queued' : !work.runId && work.startIssued === false) continue;
+          const unconfirmedStart = goal && work.startIssued === true &&
+            (delivery.kind === 'starting' || delivery.kind === 'never-started');
           const endpoint = JSON.stringify([work.address ?? '127.0.0.1:7233', work.namespace]);
           if (!groups.has(endpoint)) groups.set(endpoint, new Map());
           const tickets=ownerHolds&&work.workflowType==='goalWorkflow'?store.tickets(intake.id)
             .flatMap(binding=>binding.ticket&&!binding.settlement?.closed?[{key:binding.outcome,url:binding.ticket.url}]:[]):[];
           groups.get(endpoint).set(JSON.stringify([state, work.workflowId, work.runId]),
-            { ...work, state, intake:intake.id, title:intake.brief?.outcome, tickets });
+            { ...work, state, intake:intake.id, title:intake.brief?.outcome, tickets, unconfirmedStart });
         }
       }
     } finally { store.close(); }
@@ -78,7 +84,7 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
       const records = [...group.values()];
       for (let offset = 0; offset < records.length; offset += 12) {
         await connection.withDeadline(Date.now() + 5_000, () => Promise.all(records.slice(offset, offset + 12)
-          .map(async ({ state, workflowId, runId, intake, title, tickets, workflowType, startIssued }) => {
+          .map(async ({ state, workflowId, runId, intake, title, tickets, workflowType, unconfirmedStart }) => {
             try {
               // Describe is authoritative even before a just-started execution appears in visibility.
               const handle=client.getHandle(workflowId,runId);
@@ -101,7 +107,7 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
                 ...(title?{title}:{}),...(blockedTickets.length?{intake,blockedTickets}:{})});
             } catch (error) {
               if (!(error instanceof WorkflowNotFoundError)) throw error;
-              if(uncertainStarts&&workflowType==='goalWorkflow'&&startIssued&&!runId)
+              if(uncertainStarts&&unconfirmedStart)
                 goals.push({state,workflowId,workflowType});
             }
           })));

@@ -1,5 +1,6 @@
 import {ago,checkSeconds,clock,goalStatus,nowBoard,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,queueRow,splitProgress,stepDuration,ticketLabel,ticketStatusItem,trackerLinks} from './view.js';
 import {superagentDecisionLink} from './superagent-view.js';
+import {projectPage} from './project-view.js';
 
 const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
 const columns = [['ticket','Ticket'],['status','Status'],['role','Current role'],['activity','Latest activity'],['updated','Updated']];
@@ -28,6 +29,7 @@ export function desktopDashboard(root, ui) {
   const {h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,replaceKeepingScroll,disposeGraphs} = ui;
   const rail = root.querySelector('.desk-rail'), content = root.querySelector('.desk-content');
   const trackerQueues = new Map();
+  let projectSetup;
   const filters = {search:'',project:'',status:'',sort:undefined,descending:true};
   let page, blocks, snapshot, selected, signature, railSignature, rows = [], board, projectId = '', hideDelivered, sending = [];
   const sortColumn = () => filters.sort ?? 'updated';
@@ -53,7 +55,7 @@ export function desktopDashboard(root, ui) {
     const previousProject = filters.project, previousStatus = filters.status;
     if (next==='needs') filters.project = filters.status = '';
     else if (next!==page || project!==undefined || next==='now') filters.status = '';
-    if (project!==undefined && next!=='projects') filters.project = project;
+    if (project!==undefined && next!=='projects'&&next!=='project') filters.project = project;
     if (filters.project!==previousProject || filters.status!==previousStatus) signature = undefined;
     ui.navigate(next,project);
   };
@@ -69,8 +71,8 @@ export function desktopDashboard(root, ui) {
         {className:'desk-nav',glyph,focus:name,'aria-current':page===name?'page':undefined}))),
       h('nav',{class:'desk-project-nav','aria-label':'Project list'},h('h2',null,'Project list'),
         blocks.map(block=>button([mark(block),h('span',null,block.name),block.archived?h('small',null,'Archived'):null],
-          ()=>navigate('projects',block.id),{className:'desk-nav desk-project-link',focus:'project:'+block.id,
-            'aria-current':page==='projects'&&projectId===block.id?'page':undefined})),
+          ()=>navigate('project',block.id),{className:'desk-nav desk-project-link',focus:'project:'+block.id,
+            'aria-current':page==='project'&&projectId===block.id?'page':undefined})),
         archivedLink()));
     if (focused) restoreFocus(rail,focused);
   }
@@ -347,6 +349,8 @@ export function desktopDashboard(root, ui) {
     const shown = hideDelivered ? tickets.filter(entry=>phaseOf(entry.outcome)!=='delivered') : tickets;
     const params = hashParams(), chosen = params.get('detail')+'~'+(params.get('ticket')??'');
     return [title('Projects','Explore the tickets and dependencies in each project.',start(block.id)),
+      h('nav',{class:'project-mobile-list','aria-label':'Project list'},blocks.map(item=>
+        h('a',{href:'/project?'+new URLSearchParams({project:item.id})},mark(item),item.name))),
       h('section',{class:'desk-project-summary'},mark(block),h('div',null,h('h2',null,block.name),h('p',null,block.line),
         block.details?h('p',null,block.details):null),
         select('Project',blocks.map(item=>[item.id,item.name]),block.id,id=>navigate('projects',id)),
@@ -360,6 +364,25 @@ export function desktopDashboard(root, ui) {
           : [queue?.note?h('p',{class:'muted',role:'status'},queue.note):null,
             empty(tickets.length?'Every ticket of this project is delivered.':'This project has no tickets yet.')])];
   }
+  function loadProject(block) {
+    if(projectSetup?.id===block.id&&(projectSetup.pending||projectSetup.expires>Date.now()))return projectSetup.value;
+    const entry={id:block.id,pending:true,value:projectSetup?.id===block.id?projectSetup.value:undefined};
+    projectSetup=entry;
+    void ui.loadProject(block.id).then(value=>{entry.value=value;}).finally(()=>{
+      entry.pending=false;
+      entry.expires=Date.now()+30_000;
+      if(projectSetup===entry&&page==='project')ui.render();
+    });
+    return entry.value;
+  }
+  function projectDetailsPage(block,details,days,selection) {
+    if(!block)return [title('Project','',h('a',{href:'/projects',class:'desk-link'},'Projects')),empty('Project is unavailable.')];
+    return [
+      title(block.name,'',h('a',{href:'/projects?'+new URLSearchParams({project:block.id}),class:'desk-link'},'Dependency graph')),
+      ...projectPage(h,{details,snapshot,id:block.id,days,now:Date.now(),selection,selectMetric:ui.selectMetric,openTicket:openSheet,
+        windowControl:select('Stats window',[['7','7 days'],['30','30 days']],String(days),ui.statsWindow)}),
+    ];
+  }
   function render(view, next, nextBlocks, outgoing) {
     const samePage = root.dataset.view===next;
     document.addEventListener('keydown',queueKeys);
@@ -367,8 +390,13 @@ export function desktopDashboard(root, ui) {
     if (!blocks.some(block=>block.id===filters.project)) filters.project = '';
     const projectParam=ui.query().get('project');
     const scopedProject=blocks.find(({id})=>id===projectParam);
-    const block = scopedProject ?? blocks.find(block=>block.id===filters.project) ?? blocks[0];
+    // A linked archived project is still readable when the project list hides it.
+    const block = page==='project'?scopedProject??snapshot.projects.find(item=>item.id===projectParam)
+      : scopedProject ?? blocks.find(block=>block.id===filters.project) ?? blocks[0];
     projectId = block?.id??'';
+    if(page!=='project')projectSetup=undefined;
+    const details=page==='project'&&block?loadProject(block):undefined;
+    const days=ui.query().get('days')==='30'?30:7, metric=hashParams().get('metric');
     const queue = page==='projects'&&block ? trackerQueue(block.id) : undefined;
     const nowProjects=scopedProject?[scopedProject]:blocks;
     board=page==='now'?nowBoard(snapshot,nowProjects,new Map(nowProjects.map(({id})=>[id,trackerQueue(id)])),Date.now()):undefined;
@@ -380,6 +408,7 @@ export function desktopDashboard(root, ui) {
     const options = blocks.map(({id,name,mark})=>[id,name,mark]);
     const key = JSON.stringify(page==='projects'
       ? [page,block,blocks.map(({id,name})=>[id,name]),queue,hideDelivered,full,innerWidth,innerHeight]
+      : page==='project'?[page,projectId,block?.name,details,days,metric,snapshot.at,Math.floor(Date.now()/60_000)]
       : attention ? [page,options,
         attention.cases.map(({goal,outcome,block,...card})=>[card.key,card,goal.id,goal.title,goal.project,goal.revision,goal.reason,goal.recheck,
           goal.actions,outcome?.key]),
@@ -408,7 +437,8 @@ export function desktopDashboard(root, ui) {
       return;
     }
     if(!board||!samePage){
-      const section = board?nowPage(board):page==='projects'?projectsPage(block,queue):attention?needsPage(attention):tablePage();
+      const section = board?nowPage(board):page==='projects'?projectsPage(block,queue)
+        :page==='project'?projectDetailsPage(block,details,days,metric):attention?needsPage(attention):tablePage();
       disposeGraphs(content);
       replaceKeepingScroll(content,section.filter(Boolean));
     }

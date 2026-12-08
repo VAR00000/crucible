@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Every dashboard warning has a Mark handled action, including a warning shown on its own.
+- Open a project from the dashboard to inspect its setup, readiness, and 7- or 30-day ticket and spending stats.
+- Project Setup lists check names, stages, and executable names and hides credentials in tracker URLs.
+- Project Readiness keeps its findings visible when the configuration cannot be loaded.
+- Project Setup shows where a configuration could not be parsed or why it could not be loaded without exposing file contents.
+- Project Stats use each ticket's own status when counting stopped and cancelled work.
+- Project Stats show today's machine-wide spend against the machine budget.
+- `crucible contract check` validates a project's contract file and reports which invariants its latest goal proved, in text or JSON.
+- Contract coverage counts configured CI checks and uses their saved receipts to show when they pass.
+- Contract coverage reads contracts and retained evidence larger than 1 MiB.
+- Contract coverage shows the path and read error for unreadable evidence alongside the affected pending invariants.
+- Crucible bundles eight more Matt Pocock skills and refreshes the existing methods from upstream.
+- The Orchestrator can use Wayfinder to map decisions for very large requests and resolve the blocking questions in chat.
+
 - Crucible records the token usage, model and effort reported for each agent invocation and marks missing usage as unknown.
 - Owners can set goal, project and machine spending limits, set a share for a role and supply model prices for dollar limits.
 - Crucible warns at 80% of a cost budget and holds new work at the limit until the owner raises the budget and chooses Re-check or stops the goal.
@@ -13,7 +27,8 @@
 - Spending reports and budget holds label totals as partly unknown when the provider omits usage fields.
 - With no spending limit configured, foreground Codex turns start directly and record usage after finishing.
 
-- A handled warning stays hidden if the watcher records it later. If the warning clears and returns between dashboard refreshes, it reappears with a fresh age.
+- A warning marked handled stays hidden when the watcher records it later, even if it clears and comes back between refreshes. The new warning is shown with a fresh age.
+- Open Orchestrator tells you when the configured Crucible checkout is missing.
 - Marking a warning handled closes only that warning and its escalations.
 - Tickets landed by hand stay in Needs you while an approval or owner decision is outstanding.
 - Warnings without a watcher event can be marked handled in the browser and keep their original time across reloads.
@@ -26,6 +41,7 @@
 - Ticket timelines explain stops, number rounds once, and show rulings on the steps they affect.
 - You can cancel queued delivery immediately. If its start was already issued, Crucible checks for the workflow and cancels it if found.
 - Status distinguishes queued delivery, unconfirmed starts, and starts that have stalled.
+- Checking a queued outcome from the command line reports “queued, start not issued” without contacting Temporal.
 - Doctor reports unresolved delivery starts and leaves settled starts out of the consistency findings.
 - The dashboard and status show when delivery has yet to start, and cancellation says when it happened before delivery started.
 - Doctor shows why the worker log could not be read in both text and JSON.
@@ -67,6 +83,12 @@
 - Developers keep the acceptance case list when a ticket is partly complete.
 - Case lists beside HTML comments stay out of published tracker text.
 - Projects can opt out of requiring acceptance case lists before dispatch.
+
+- Remote writer results can be imported for local verification with their command log saved separately, blocked paths reported, and run-branch cleanup recorded.
+- Remote writer intake saves appended command evidence outside the candidate and reports paths when a session rewrites the log or changes other run files.
+- Remote writer intake protects a fixed set of CI and runner paths, including SourceHut manifests, and projects can protect additional paths.
+- Remote writer intake rejects added or changed symlinks.
+- Remote writer intake attempts branch cleanup even when fetching fails and reports cleanup failures.
 
 - Now keeps tickets waiting for overlapping work in Running and marks them as waiting.
 - Running rows keep their elapsed time visible as it updates.

@@ -124,9 +124,14 @@ export class ReadScope {
  private visited=0;
  private readonly deadline=Date.now()+2500;
 
- constructor(cwd:string,instructions:string,grants?:ReadGrants,legacyInvocation?:string){
+ constructor(cwd:string,instructions?:string,grants?:ReadGrants,legacyInvocation?:string){
   this.assignedCwd=resolve(cwd);
   this.workspace=realLocation(cwd);
+  if(instructions===undefined){
+   this.directories=[this.workspace];
+   this.files=[];
+   return;
+  }
   if(grants&&(grants.workspace!==this.workspace||grants.instructions!==realLocation(instructions)))
    throw new ReadScopeError(cwd,'has changed since the invocation was bound');
   const installation=realLocation(instructionRoot());

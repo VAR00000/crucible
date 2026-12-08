@@ -1,11 +1,11 @@
 {
-  "revision": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+  "revision": "9169c92c5e536f285f006f878095963b4afc675e",
   "upstream": {
     "root": "skills",
     "catalogDepth": 2
   },
   "license": "f1dd2c09108dde1a5f56097cee8461b3ea834499",
-  "readme": "ce38670bf0582e026eaa4f27e36e23302387f5f9",
+  "readme": "c5bfd2a62a5e6b1dc1c1670e55c10a0f8740ec64",
   "skills": {
     "grill-with-docs": [
       {
@@ -20,7 +20,7 @@
     "grilling": [
       {
         "path": "SKILL.md",
-        "blob": "d2f09a18e6a6c65c55f1271ba08dfeaf06f0bed3"
+        "blob": "692b3210bcb2cfc964038c543634898fd20fe0ae"
       },
       {
         "path": "agents/openai.yaml",
@@ -30,15 +30,15 @@
     "domain-modeling": [
       {
         "path": "ADR-FORMAT.md",
-        "blob": "d7e61f30a9fd8ca70d9ee68f019c2a9ebf2d13f7"
+        "blob": "274ca5e7f62aea2d3f08be4b10f2e7ebbd2295d6"
       },
       {
         "path": "GLOSSARY-FORMAT.md",
-        "blob": "9c0b4c7a2e8507c23cbb5e0baa66d81699321cc6"
+        "blob": "09f5f79d9f625304e51ee93a1940167a582360c1"
       },
       {
         "path": "SKILL.md",
-        "blob": "a4438c6879c517d1a08e2b5fbca049b632688dfe"
+        "blob": "310b16e0b7147a1f566921273829574c11e02b39"
       },
       {
         "path": "agents/openai.yaml",
@@ -58,7 +58,7 @@
     "to-tickets": [
       {
         "path": "SKILL.md",
-        "blob": "9b77a01db9460c99c22d03c910c349f890f12c0e"
+        "blob": "a31c1a46a74faf3c423578f8d5edd529f6be36d6"
       },
       {
         "path": "agents/openai.yaml",
@@ -78,7 +78,7 @@
     "implement": [
       {
         "path": "SKILL.md",
-        "blob": "bd49e472984c7b99aac40286fdae749bb955a842"
+        "blob": "0bdad7612a70fdf6f6dbd7be50eac9f6969a2318"
       },
       {
         "path": "agents/openai.yaml",
@@ -138,7 +138,7 @@
     "code-review": [
       {
         "path": "SKILL.md",
-        "blob": "83183e0ad36fd0eef25d37c7e483284b7e34c1f0"
+        "blob": "6a5906e2d1592602aee7f72e4d36f9f52e5ad6d0"
       },
       {
         "path": "agents/openai.yaml",
@@ -166,7 +166,7 @@
       },
       {
         "path": "SKILL.md",
-        "blob": "a0044501fe0d385b4d8575b610188ede9b236ccf"
+        "blob": "ef68f24204c3062ddf76c6450f7fa0713854f77d"
       },
       {
         "path": "UI.md",
@@ -184,7 +184,7 @@
       },
       {
         "path": "SKILL.md",
-        "blob": "f1eabb568464f03ae79a3346fc1918fdde6d8285"
+        "blob": "db3607813c0ed43f546253376f7389a091f39ca7"
       },
       {
         "path": "agents/openai.yaml",
@@ -194,7 +194,7 @@
     "retro": [
       {
         "path": "SKILL.md",
-        "blob": "12149acf2dd23b4514dec57b04a6293eaa1352fa"
+        "blob": "9b22ff709f52cb435371bf75dfafca6fd4d1220d"
       },
       {
         "path": "agents/openai.yaml",
@@ -213,6 +213,118 @@
       {
         "path": "agents/openai.yaml",
         "blob": "079c933b75743dec18b5d0c01006def20b6aad26"
+      }
+    ],
+    "ask-matt": [
+      {
+        "path": "PHASE-BOUNDARIES.md",
+        "blob": "fb58ef9febcfd558cdb4517e370f19034869ba26"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "8d6256be93d5ab480a61351c63ea23d3261dfd8a"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "5c60d51b5b1248d7210bff8c6b42a5a06524b8a4"
+      }
+    ],
+    "setup-matt-pocock-skills": [
+      {
+        "path": "SKILL.md",
+        "blob": "200b2da1d7b759971d3c2fa9a2f4aabfe671c9e0"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "65a0da8128c98051183235e490767a8065310868"
+      },
+      {
+        "path": "domain.md",
+        "blob": "4032de016c1e91119d33d477633e2b8f265f4195"
+      },
+      {
+        "path": "issue-tracker-github.md",
+        "blob": "b23302054118ffad6000140da3980ad6c1e0c4d7"
+      },
+      {
+        "path": "issue-tracker-gitlab.md",
+        "blob": "1aeb5d04fadd9b7240e3f70dff20a758a1c729ea"
+      },
+      {
+        "path": "issue-tracker-local.md",
+        "blob": "0209a19af92c9c485cf3acc3d9e253171517ea17"
+      },
+      {
+        "path": "triage-labels.md",
+        "blob": "5276464244857a3cc29890ff4a978a197b21f3fc"
+      }
+    ],
+    "wayfinder": [
+      {
+        "path": "SKILL.md",
+        "blob": "ae9a3a3884a978e7661e65bf3b08c30699659e27"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "b37544751e0570f9df8de6c02aef238de8c3e1e0"
+      }
+    ],
+    "implement-spec": [
+      {
+        "path": "SKILL.md",
+        "blob": "df8aaa393c2e704f10fddff348fb4699d3d31887"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "f5e91af21e38eb1a167ea5aa93dfc7da3c4637b4"
+      }
+    ],
+    "handoff": [
+      {
+        "path": "SKILL.md",
+        "blob": "d71825f2bcfb10e2f60ef00866952c9d28213584"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "6e1d8da121beceddc2f9ec7fa8714c1d914dd11a"
+      }
+    ],
+    "wait-what": [
+      {
+        "path": "SKILL.md",
+        "blob": "9b15cd1a7dda0854ca093e29e3e0de57e241b2ac"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "6f7a9c33f99ec4ba70d986d6fc0de06c8b811bc3"
+      }
+    ],
+    "triage": [
+      {
+        "path": "AGENT-BRIEF.md",
+        "blob": "1462fcd9e8cc21921158c296149dc05d9be39d20"
+      },
+      {
+        "path": "OUT-OF-SCOPE.md",
+        "blob": "c9fba2f77ee0619975ec8488c0d4861a0c7e3151"
+      },
+      {
+        "path": "SKILL.md",
+        "blob": "3fd5617e906cf9b71a6b17424791adb905fc248b"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "acb366cf0f2527e8925ff1223b77610ac0b1be4c"
+      }
+    ],
+    "to-questionnaire": [
+      {
+        "path": "SKILL.md",
+        "blob": "dadd0c00d6a350acaa15bb9ca1b96b20ead684ca"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "blob": "a58d14765beb4acb4c9708b516310558e1308a22"
       }
     ]
   }

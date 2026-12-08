@@ -1253,7 +1253,9 @@ export class DashboardData {
         ?capturedTicketCases(native,admission.revision,binding.ticket.url):undefined;
       const originalCases=briefCases===undefined?capturedCases:briefCases;
       const caseList=originalCases===undefined&&caseReview?verificationCaseList(retainedReviewInput(native,caseReview.directory)):originalCases;
+      const dispatchedAt=runStartedAt(child?.runId);
       return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(withoutCaseBlocks(item?.outcome??key))),
+        ...(dispatchedAt?{dispatchedAt}:{}),
         ...(caseList!==undefined?{caseList}:{}),
         ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
         ...(ticket?{ticket}:{}),...(manualLanding?{manualLanding}:{}),dependencies:item?.dependencies??[],events,started:!!child,

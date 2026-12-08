@@ -243,6 +243,29 @@ export class CostLedger {
  }
  goalRows(state:string,goal:string){return this.rows('state=? AND goal=?',state,goal);}
  dailyRows(at:string){return this.rows('day=?',utcDay(at));}
+ projectSpend(state:string,project:string,at:string,policy:CostPolicy){
+  const firstDay=(days:number)=>utcDay(new Date(Date.parse(at)-(days-1)*86_400_000).toISOString());
+  const projectScope="state=? AND json_extract(document,'$.project')=?";
+  const window='day BETWEEN ? AND ? AND '+projectScope;
+  const args=[firstDay(30),utcDay(at),state,project];
+  const rows=this.rows(window,...args);
+  const report=(entries:UsageRow[],visible=entries)=>({
+   total:spend(entries,policy.prices),
+   work:[...new Map(visible.map(({goal,ticket})=>[JSON.stringify([goal,ticket]),{goal,ticket}])).values()],
+  });
+  const machineDay=policy.machineDay?this.dailyRows(at):undefined;
+  // The machine total spans installations. Only this installation's tickets can be opened here.
+  const machineToday=machineDay&&{...report(machineDay,machineDay.filter(row=>row.state===state)),hasRecords:machineDay.length>0};
+  // Goal ceilings apply to the entire goal, including usage before the selected window.
+  const goalRows=policy.goal?this.rows(projectScope+' AND goal IN (SELECT goal FROM cost_usage WHERE '+window+')',state,project,...args):[];
+  return {
+   7:report(rows.filter(row=>row.day>=firstDay(7))),
+   30:report(rows),
+   today:report(rows.filter(row=>row.day===utcDay(at))),
+   machineToday,
+   goals:[...Map.groupBy(goalRows,row=>row.goal).values()].map(entries=>report(entries)),
+  };
+ }
  private budgets(scope:CostScope,policy:CostPolicy,at:string):BudgetState[]{
   return evaluateBudgets(scope,policy,policy.goal?this.goalRows(scope.state,scope.goal):[],
    policy.machineDay||policy.projectDay?this.dailyRows(at):[],scope.role);

@@ -42,11 +42,9 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
     // Older rows can be matched by exact text only when their reason was not a shared summary.
     else if(!isDashboardBannerSummary(event.reason)&&!legacyBanners.has(event.reason))legacyBanners.set(event.reason,event.id);
   }
-  const bannerEvents=view.banners.map(line=>{
-    const warning=dashboardBanner(line);
-    return banners.get(warning.key)??legacyBanners.get(line)??null;
-  });
-  return {...view,superagent,bannerEvents,running:view.running.map(attach),needsYou:view.needsYou.map(attach),drafts:view.drafts.map(attach),
+  const bannerKeys=view.banners.map(line=>dashboardBanner(line).key);
+  const bannerEvents=bannerKeys.map((key,index)=>banners.get(key)??legacyBanners.get(view.banners[index]!)??null);
+  return {...view,superagent,bannerEvents,bannerKeys,running:view.running.map(attach),needsYou:view.needsYou.map(attach),drafts:view.drafts.map(attach),
     recent:view.recent.map(attach),history:view.history.map(attach)};
 }
 

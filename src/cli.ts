@@ -80,6 +80,7 @@ const commands: Record<string, CommandSyntax> = {
   dashboard: {usage: ' [--no-open | --origin <origin> | --revoke | --ensure [--json]]', options: ['no-open','origin','revoke','ensure','json']},
   'project archive': {usage: ' <project-id>', operands: [1,1]},
   'project unarchive': {usage: ' <project-id>', operands: [1,1]},
+  'contract check': {usage: ' [project] [--json]', operands: [0,1], options: ['json']},
   open: {usage: ' <intake-id>', operands: [1,1]},
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
   cleanup: {usage: ' [project.json]', operands: [0,1]},
@@ -194,7 +195,7 @@ function parseCommandLine(input: string[]) {
     process.exit(1);
   }
   const child = base+' '+words[0];
-  const grouped=['watch','project','notify','lease','superagent','schedule'].includes(base??'');
+  const grouped=['watch','project','contract','notify','lease','superagent','schedule'].includes(base??'');
   const subcommand = grouped&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
   if (subcommand) words.shift();
@@ -479,6 +480,10 @@ try{
 if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!args[1])||temporalIntakeCommand||
   ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','land','backfill-acceptance'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
+}
+if(startupCommand==='contract'){
+  const {contractCheck}=await import('./contract-cli.ts');
+  process.exit(await contractCheck(state,args[2],jsonOutput,explicitState===undefined));
 }
 if(startupCommand==='land'){
   try{

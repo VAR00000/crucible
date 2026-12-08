@@ -1,0 +1,259 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import test, {type TestContext} from 'node:test';
+import {loadProject, type Project} from '../src/project.ts';
+import {projectGitEnvironment} from '../src/project-git-environment.ts';
+import {intakeRemoteWriter, prepareRemoteWriterRun, remoteWriterRunBranch} from '../src/remote-writer.ts';
+
+const log = '.crucible-run/admitted-commands.jsonl';
+const script = '.claude/crucible-guard.mjs';
+
+async function fixture(t: TestContext, allowedPaths: string[] | null = null, baseSymlink = false) {
+  const root = mkdtempSync(join(tmpdir(), 'remote-writer-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const repo = join(root, 'repo'), remote = join(root, 'remote.git'), writer = join(root, 'writer');
+  const path = join(root, 'ticket'), invocationDirectory = join(root, 'invocation');
+  const globalConfig = join(root, 'empty.gitconfig');
+  writeFileSync(globalConfig, '');
+  const env = projectGitEnvironment(process.env, {GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1'});
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
+  ], {cwd, env, encoding: 'utf8', windowsHide: true}).trimEnd();
+  function write(cwd: string, file: string, content: string) {
+    mkdirSync(dirname(join(cwd, file)), {recursive: true});
+    writeFileSync(join(cwd, file), content);
+  }
+  function commit(cwd: string, message: string) {
+    git(cwd, 'add', '-A');
+    git(cwd, 'commit', '-m', message);
+    return git(cwd, 'rev-parse', 'HEAD');
+  }
+  function stageSymlink(cwd: string, target: string) {
+    const targetFile = join(root, 'link-target.txt');
+    writeFileSync(targetFile, target);
+    const blob = git(cwd, 'hash-object', '-w', '--no-filters', '--', targetFile);
+    git(cwd, 'update-index', '--add', '--cacheinfo', '120000,' + blob + ',link');
+  }
+
+  mkdirSync(repo);
+  git(repo, 'init', '-b', 'main');
+  git(repo, 'config', 'core.autocrlf', 'false');
+  write(repo, '.claude/settings.json', '{"original":true}\n');
+  write(repo, 'src/base.txt', 'base\n');
+  git(repo, 'add', '-A');
+  if (baseSymlink) stageSymlink(repo, 'src/base.txt');
+  git(repo, 'commit', '-m', 'Base');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'init', '--bare', remote);
+  const workspace = {path, branch: 'factory/ticket', base};
+  git(repo, 'worktree', 'add', '-b', workspace.branch, path, base);
+  const run = await prepareRemoteWriterRun(workspace, 'WRK-7', 2, allowedPaths);
+  assert.equal(run.branch, 'crucible/run/WRK-7-2');
+  const ref = 'refs/heads/' + run.branch;
+  assert.equal(git(path, 'rev-parse', ref), run.guardCommit);
+  assert.equal(git(path, 'rev-parse', 'HEAD'), base);
+  assert.equal(git(path, 'status', '--porcelain'), '');
+  git(repo, 'push', remote, ref);
+  git(root, 'clone', '--branch', run.branch, remote, writer);
+  const push = () => git(writer, 'push', 'origin', 'HEAD:' + ref);
+  const intake = (project?: Project) => intakeRemoteWriter({workspace, run, remote, invocationDirectory, project});
+  const remoteRef = () => git(remote, 'for-each-ref', '--format=%(objectname)', ref);
+  const unchanged = () => {
+    assert.equal(git(path, 'rev-parse', 'HEAD'), base);
+    assert.equal(git(path, 'status', '--porcelain'), '');
+  };
+  return {repo, path, base, run, ref, remote, writer, invocationDirectory, env, git, write, commit, stageSymlink, push, intake, remoteRef, unchanged};
+}
+
+test('prepares an isolated run branch with a standalone Claude hook', async t => {
+  assert.equal(remoteWriterRunBranch('WRK-7', 2), 'crucible/run/WRK-7-2');
+  assert.throws(() => remoteWriterRunBranch('../WRK-7', 2));
+  assert.throws(() => remoteWriterRunBranch('WRK-7', 0));
+  const f = await fixture(t, ['src/**']);
+  const settings = JSON.parse(readFileSync(join(f.writer, '.claude/settings.json'), 'utf8'));
+  assert.equal(settings.hooks.PreToolUse[0].matcher, '*');
+  assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /crucible-guard\.mjs/);
+  const hook = (tool_name: string, tool_input: object) => {
+    const result = spawnSync(process.execPath, [join(f.writer, script)], {
+      cwd: f.writer, env: f.env, encoding: 'utf8',
+      input: JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.writer, tool_name, tool_input}),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const denial = (output: string) => assert.equal(JSON.parse(output).hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(hook('Bash', {command: 'git status --short'}), '');
+  denial(hook('Bash', {command: 'git status --short && git push'}));
+  denial(hook('Bash', {command: 'git status --short && git add src/base.txt'}));
+  assert.equal(hook('Write', {file_path: 'src/new.txt'}), '');
+  denial(hook('Write', {file_path: 'other.txt'}));
+  denial(hook('Edit', {file_path: '../outside.txt'}));
+  denial(hook('Edit', {file_path: '.claude/settings.json'}));
+  const entries = readFileSync(join(f.writer, log), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(entries.map(row => row.command), ['git status --short']);
+});
+
+test('intake extracts the appended log and excludes it from candidate commits', async t => {
+  const f = await fixture(t);
+  const recorded = JSON.stringify({command: 'git status --short'}) + '\n';
+  const appended = JSON.stringify({command: 'git diff --stat'}) + '\n';
+  f.write(f.writer, 'src/first.txt', 'first\n');
+  appendFileSync(join(f.writer, log), recorded);
+  f.commit(f.writer, 'First result');
+  f.write(f.writer, 'src/second.txt', 'second\n');
+  f.commit(f.writer, 'Second result');
+  appendFileSync(join(f.writer, log), appended);
+  f.commit(f.writer, 'Record command evidence');
+  f.push();
+  const result = await f.intake();
+  assert.equal(result.status, 'accepted', JSON.stringify(result));
+  if (result.status !== 'accepted') return;
+  assert.equal(result.remoteBranchCleanup, 'succeeded');
+  assert.equal(result.cleanupError, undefined);
+  assert.equal(result.candidate, f.git(f.path, 'rev-parse', 'HEAD'));
+  assert.deepEqual(result.commits, f.git(f.path, 'rev-list', '--reverse', f.base + '..HEAD').split('\n'));
+  assert.equal(f.git(f.path, 'log', '--reverse', '--format=%s', f.base + '..HEAD'), 'First result\nSecond result');
+  assert.equal(f.git(f.repo, 'rev-parse', 'main'), f.base);
+  assert.equal(f.git(f.path, 'status', '--porcelain'), '');
+  assert.equal(readFileSync(join(f.path, '.claude/settings.json'), 'utf8'), '{"original":true}\n');
+  assert.equal(existsSync(join(f.path, script)), false);
+  for (const commit of result.commits) {
+    assert.equal(f.git(f.path, 'ls-tree', '-r', commit, '--', log), '');
+  }
+  assert.equal(readFileSync(join(f.invocationDirectory, 'admitted-commands.jsonl'), 'utf8'), recorded + appended);
+  assert.equal(f.remoteRef(), '');
+});
+
+test('intake rejects a rewritten command log and reports other changed run files', async t => {
+  const f = await fixture(t);
+  const other = '.crucible-run/other.json';
+  appendFileSync(join(f.writer, log), '{"command":"git status --short"}\n');
+  f.commit(f.writer, 'Record command evidence');
+  f.write(f.writer, log, '{"command":"git diff --stat"}\n');
+  f.write(f.writer, other, '{}\n');
+  f.commit(f.writer, 'Rewrite command evidence and change run metadata');
+  f.push();
+  const result = await f.intake();
+  assert.equal(result.status, 'rejected');
+  if (result.status === 'rejected') assert.deepEqual(result.paths, [log, other]);
+  assert.equal(existsSync(join(f.invocationDirectory, 'admitted-commands.jsonl')), false);
+  f.unchanged();
+  assert.equal(f.remoteRef(), '');
+});
+
+test('intake rejects a forged first commit even with the original guard tree', async t => {
+  const f = await fixture(t);
+  f.git(f.writer, 'commit', '--amend', '-m', 'Forged guard');
+  f.git(f.writer, 'push', '--force-with-lease', 'origin', 'HEAD:' + f.ref);
+  const result = await f.intake();
+  assert.equal(result.status, 'rejected');
+  if (result.status === 'rejected') assert.match(result.reason, /guard commit/i);
+  f.unchanged();
+  assert.equal(f.remoteRef(), '');
+});
+
+for (const [label, file, content] of [
+  ['Claude configuration', '.claude/other.json', '{}\n'],
+  ['GitHub configuration', '.github/workflows/check.yml', 'name: check\n'],
+  ['other CI configuration', '.gitlab-ci.yml', 'stages: []\n'],
+  ['run metadata', '.crucible-run/other.json', '{}\n'],
+  ['secret pattern', 'src/config.txt', ['api_key = ', 'a'.repeat(30)].join('') + '\n'],
+] as const) {
+  test('intake rejects ' + label + ' even when removed by a later commit', async t => {
+    const f = await fixture(t);
+    f.write(f.writer, file, content);
+    f.commit(f.writer, 'Add file');
+    f.git(f.writer, 'rm', '--', file);
+    f.commit(f.writer, 'Remove file');
+    f.push();
+    const result = await f.intake();
+    assert.equal(result.status, 'rejected');
+    if (result.status === 'rejected') assert.deepEqual(result.paths, [file]);
+    f.unchanged();
+    assert.equal(f.remoteRef(), '');
+  });
+}
+
+test('intake rejects a symlink outside the repository root', async t => {
+  const f = await fixture(t);
+  f.stageSymlink(f.writer, '../outside.txt');
+  f.git(f.writer, 'commit', '-m', 'Add escaping link');
+  f.push();
+  const result = await f.intake();
+  assert.equal(result.status, 'rejected');
+  if (result.status === 'rejected') assert.deepEqual(result.paths, ['link']);
+  f.unchanged();
+  assert.equal(f.remoteRef(), '');
+});
+
+test('intake reports all changed default and project-protected paths', async t => {
+  const f = await fixture(t);
+  const project = loadProject(join(f.repo, 'crucible.json'), JSON.stringify({
+    id: 'fixture', repo: '.', target: 'main', bootstrap: true, checks: [],
+    remoteWriterProtectedPaths: ['infra/checks/'],
+  }));
+  const paths = [
+    '.buildkite/pipeline.yml', '.builds/build.yml', '.circleci/config.yml', '.claude/other.json',
+    '.crucible-run/other.json', '.github/workflows/check.yml', '.gitlab-ci.yml', '.gitlab/check.yml',
+    'Jenkinsfile', 'azure-pipelines.yml', 'infra/checks/local.yml',
+  ];
+  for (const path of paths) f.write(f.writer, path, 'configuration\n');
+  f.commit(f.writer, 'Change protected paths');
+  f.push();
+  const result = await f.intake(project);
+  assert.equal(result.status, 'rejected');
+  if (result.status === 'rejected') assert.deepEqual(result.paths, paths.sort());
+  f.unchanged();
+  assert.equal(f.remoteRef(), '');
+});
+
+for (const retarget of [false, true]) {
+  test('intake rejects ' + (retarget ? 'retargeting' : 'adding') + ' a symlink with an internal target', async t => {
+    const f = await fixture(t, null, retarget);
+    f.stageSymlink(f.writer, retarget ? '.claude/settings.json' : 'src/base.txt');
+    f.git(f.writer, 'commit', '-m', 'Change internal link');
+    f.push();
+    const result = await f.intake();
+    assert.equal(result.status, 'rejected');
+    if (result.status === 'rejected') assert.deepEqual(result.paths, ['link']);
+    f.unchanged();
+    assert.equal(f.remoteRef(), '');
+  });
+}
+
+for (const denyDeletes of [false, true]) {
+  test('intake reports branch cleanup after fetch fails before recording the tip, denyDeletes=' + denyDeletes, async t => {
+    const f = await fixture(t);
+    f.write(f.writer, 'src/result.txt', 'result\n');
+    const tip = f.commit(f.writer, 'Result');
+    f.push();
+    // Block the fetch destination while leaving the remote available for cleanup.
+    const intakeRef = 'refs/crucible/intake';
+    f.git(f.path, 'update-ref', intakeRef, f.base);
+    f.git(f.remote, 'config', 'receive.denyDeletes', String(denyDeletes));
+    const result = await f.intake();
+    assert.equal(result.status, 'rejected', JSON.stringify(result));
+    assert.equal(result.remoteBranchCleanup, denyDeletes ? 'failed' : 'succeeded');
+    f.unchanged();
+    assert.equal(f.git(f.path, 'for-each-ref', '--format=%(objectname)', intakeRef), f.base);
+    assert.equal(f.remoteRef(), denyDeletes ? tip : '');
+  });
+}
+
+for (const accepted of [true, false]) {
+  test('intake reports rejected branch deletion after ' + (accepted ? 'acceptance' : 'rejection'), async t => {
+    const f = await fixture(t);
+    f.write(f.writer, accepted ? 'src/result.txt' : '.claude/other.json', '{}\n');
+    const tip = f.commit(f.writer, 'Result');
+    f.push();
+    f.git(f.remote, 'config', 'receive.denyDeletes', 'true');
+    const result = await f.intake();
+    assert.equal(result.status, accepted ? 'accepted' : 'rejected');
+    assert.equal(result.remoteBranchCleanup, 'failed');
+    assert.equal(f.remoteRef(), tip);
+  });
+}

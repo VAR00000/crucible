@@ -3,7 +3,7 @@ import type {CaseHold,CaseOverride} from './case-dispatch.ts';
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
 import type {Invariant} from './invariant-verdict.ts';
-import {classifyCaseFindings,verdictFindings} from './findings-ledger.ts';
+import {classifyCaseFindings,ledgerNotes,verdictFindings,verdictLedger} from './findings-ledger.ts';
 import {briefCaseList,effectiveCaseList,type ClosedCase} from './closed-cases.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from './codebase-memory-usage.ts';
@@ -40,6 +40,7 @@ export interface TimedEvent {
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; details:string[];
   findings?:string[];
+  rejectionClasses?:string[];
   /** Each acceptance criterion's result, in acceptance order, when the Verifier gave one. */
   met?:boolean[];
   /** Each recorded architecture invariant as the Verifier reported it. */
@@ -67,6 +68,7 @@ export interface OutcomeFacts {
   dependencyReasons?:Record<string,string>;
   integration?:TicketIntegrationStep;
   events:TimedEvent[]; started?:boolean; mergedCommit?:string; deliveryMatch?:'exact'|'patch'|'missing'; deliveredAt?:string;
+  dispatchedAt?:string;
   manualLanding?:import('./store.ts').TicketLanding;
   stale?:true;
   cancelled?:true;
@@ -208,7 +210,8 @@ export type OutcomePhase = 'delivered'|'running'|'repairing'|'in-progress'|'bloc
 export type OutcomeState = 'running'|'waiting'|'queued'|'held'|'blocked'|'delivered'|'stopped';
 /** One review of a ticket: the attempt that led to it and the verdict, as one row. */
 export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks'; at?:string; end?:string; summary:string;
-  evidence?:string; rule?:string; findings?:string[]; verdict?:Verdict; work?:{name:string;at?:string;end?:string}; anchor?:string; contribution?:string}
+  evidence?:string; rule?:string; findings?:string[]; verdict?:Verdict; work?:{name:string;at?:string;end?:string}; anchor?:string; contribution?:string;
+  rejectionClasses?:string[]}
 export interface OutcomeView {
   mutation?:'not configured';
   caseList?:ClosedCase[];
@@ -219,6 +222,7 @@ export interface OutcomeView {
   ciFailed?:true;
   key:string; title:string; ticket?:TicketLink; state:OutcomeState; step:string; since?:string; rounds:number;
   deliveredAt?:string;
+  dispatchedAt?:string;
   inProgressElsewhere?:true;
   handLandingNotice?:string;
   stale?:true;
@@ -373,6 +377,7 @@ export interface DashboardView {
   superagent?:SuperagentSnapshot;
   at:string; state:string; build:string; temporalUi:string; banners:string[];
   bannerEvents?: (string|null)[];
+  bannerKeys?: string[];
   stalls?:{goal:string;outcome?:string;id:string}[];
   guardInfo?:string;
   machineLeases?:{held:DashboardLease[];waiting:DashboardLease[];expired?:ExpiredDashboardLease[]};
@@ -508,6 +513,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   }
   // A cited rule reads by number and short title; its full text is shown once, beside the reviews.
   const findings = verdictFindings(raw.findings).map(readableFinding), evidence = strings(raw.evidence);
+  const classes=[...new Set(ledgerNotes(verdictLedger(raw.ledger,raw.findings),findings.length).flatMap(note=>note.class?[note.class]:[]))];
   // A review's own findings, as far as they are well formed: a malformed list never stops the dashboard.
   const listedFindings = (raw.mvpReview && typeof raw.mvpReview==='object' ? (raw.mvpReview as {findings?:unknown}).findings : undefined);
   const review = (Array.isArray(listedFindings) ? listedFindings : []).filter((item):item is {classification?:unknown;summary:string}=>
@@ -523,6 +529,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   const summary = own ?? (raw.pass ? 'Passed: the change meets its acceptance.' : 'Rejected: '+(findings[0] ? shortTitle(findings[0],160) : 'no reason given'));
   return {pass:raw.pass===true,summary,points:raw.pass?points:[...findings,...(structured?criteria.filter(item=>item.startsWith('Not met')):[])],followUps,
     details:raw.pass?details:[...(structured?[]:criteria),...evidence],
+    ...(raw.pass===false&&classes.length?{rejectionClasses:classes}:{}),
     ...(structured?{met:listed.map(item=>(item as {met:boolean}).met)}:{}),...(invariants.length?{invariants}:{}),...(findings.length?{findings}:{})};
 }
 
@@ -860,7 +867,9 @@ function reviewRounds(steps:StepView[]):ReviewRound[] {
     const evidence = lead ? (/^Invariant \d+ \([^)]*\) [^:]+: /.exec(lead) ? lead.replace(/^Invariant \d+ \([^)]*\) [^:]+: /,'') : lead) : undefined;
     const own = step.verdict && !/^Rejected:/.test(step.verdict.summary) ? step.verdict.summary : undefined;
     const summary = own ?? (isCheck ? (step.note??'Checks failed') : pass ? 'Passed' : evidence ? clip(evidence,160) : 'Rejected without findings');
+    const classes=isCheck?step.checkRuns?.filter(check=>check.result==='failed').map(check=>check.name):step.verdict?.rejectionClasses;
     reviews.push({review:reviews.filter(item=>item.by===(isCheck?'Checks':'Verifier')).length+1,pass,by:isCheck?'Checks':'Verifier',at:step.at,end:step.end,summary,
+      ...(!pass&&classes?.length?{rejectionClasses:[...new Set(classes)]}:{}),
       ...(evidence&&!pass?{evidence}:{}),...(step.rule?{rule:step.rule}:{}),...(step.findings?.length?{findings:step.findings}:{}),
       ...(step.verdict?{verdict:step.verdict}:{}),...(step.contribution?{contribution:step.contribution}:work?{work:{name:work.name,at:work.at,end:work.end}}:{}),
       ...(step.id?{anchor:step.id}:{})});
@@ -987,6 +996,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const caseList=effectiveCaseList(facts.caseList===undefined?briefCaseList(facts):facts.caseList,
     facts.decided?.filter(item=>item.status==='active').map(item=>item.text)??[]);
   const base = {key:facts.key,title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
+    ...(facts.dispatchedAt?{dispatchedAt:facts.dispatchedAt}:{}),
     ...(caseList?{caseList}:{}),
     ...(facts.mutation?{mutation:facts.mutation}:{}),
     ...(facts.checkSuggestions?.length||facts.receipt?.followUps?.length?

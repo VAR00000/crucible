@@ -40,13 +40,13 @@ function savedWarnings(mount){
   if(localWarnings.has(mount))return localWarnings.get(mount);
   try{
     const saved=JSON.parse(localStorage.getItem(dashboardWarningsKey)??'[]');
-    return {records:new Map(Array.isArray(saved)?saved:saved.records)};
-  }catch{return {records:new Map()};}
+    return {records:new Map(Array.isArray(saved)?saved:saved.records),dismissedEvents:new Set(saved.dismissedEvents)};
+  }catch{return {records:new Map(),dismissedEvents:new Set()};}
 }
 
 function saveWarnings(mount,state){
   localWarnings.set(mount,state);
-  try{localStorage.setItem(dashboardWarningsKey,JSON.stringify({...state,records:[...state.records]}));}
+  try{localStorage.setItem(dashboardWarningsKey,JSON.stringify({records:[...state.records],dismissedEvents:[...state.dismissedEvents]}));}
   catch{/* Keep the page's warning state. */}
 }
 
@@ -57,18 +57,39 @@ export function dashboardWarnings(mount,h,view,options){
   const events=new Map(superagentWarningEvents(snapshot).map(event=>[event.id,{event}]));
   const escalations=new Map([...events.values()].filter(({event})=>event.kind==='escalation'&&event.relatedEvent)
     .map(({event})=>[event.relatedEvent,event]));
-  const {records:previous}=savedWarnings(mount);
+  const {records:previous,dismissedEvents:previousDismissals}=savedWarnings(mount);
   const previousEvents=new Map([...previous.values()].filter(record=>record.eventId).map(record=>[record.eventId,record]));
   const local=view?new Map():new Map(previous);
-  const banners=new Map((view?.banners??[]).map((message,index)=>[message,rows.get(view.bannerEvents?.[index])]));
+  const banners=new Map((view?.banners??[]).map((message,index)=>[message,{
+    row:rows.get(view.bannerEvents?.[index]),key:view.bannerKeys?.[index],
+  }]));
+  const dismissedEvents=new Set([...previousDismissals].filter(id=>!snapshot||rows.has(id)));
+  for(const [message,record] of previous){
+    if(!record.handled||record.eventId)continue;
+    const banner=banners.get(message),current=banner?.row?.event;
+    const key=record.warningKey??banner?.key??current?.warningKey;
+    let first;
+    // The watcher can record several occurrences before the browser renders again.
+    for(const {event} of rows.values()){
+      const matches=event.id===current?.id||key&&event.warningKey===key;
+      if(event.kind!=='banner'||!matches||event.time<(record.observedAt??record.time))continue;
+      if(!first||event.time<=first.time)first=event;
+    }
+    if(!first)continue;
+    previousEvents.set(first.id,{...record,eventId:first.id});
+    dismissedEvents.add(first.id);
+  }
+  for(const {event} of events.values())
+    if(dismissedEvents.has(event.id)||dismissedEvents.has(event.relatedEvent))events.delete(event.id);
   const messages=new Set([...banners.keys(),problem,offline,view?staleness(refreshedAt??view.at,now):''].filter(Boolean));
   const shown=[];
   for(const message of messages){
-    const row=banners.get(message);
+    const banner=banners.get(message),row=banner?.row;
     const event=row?.event;
     const previousMessage=previous.get(message);
-    const prior=(event&&previousEvents.get(event.id))??(previousMessage?.eventId?undefined:previousMessage);
-    let record=prior??{time:event?.time??new Date(now).toISOString()};
+    const prior=(event&&previousEvents.get(event.id))??
+      (previousMessage?.eventId||event&&previousMessage?.handled?undefined:previousMessage);
+    let record=prior??{time:event?.time??new Date(now).toISOString(),observedAt:view?.at,warningKey:banner?.key};
     if(event&&(!record.eventId||row.handledBy&&!record.handled))
       record={...record,eventId:event.id,handled:record.handled||!!row.handledBy};
     local.set(message,record);
@@ -78,19 +99,28 @@ export function dashboardWarnings(mount,h,view,options){
         if(source?.id===row.event.id||row.event.warningKey&&source?.warningKey===row.event.warningKey)events.delete(event.id);
       }
     }
-    if(record.handled)continue;
+    if(record.handled||dismissedEvents.has(event?.id))continue;
     if(event){
       const warning=escalations.get(event.id)??event;
       events.set(warning.id,{event:warning,message,time:record.time});
     }else shown.push([message,record.time]);
   }
-  const state={records:local};
-  if(!localWarnings.has(mount)||local.size!==previous.size||[...local].some(([message,record])=>previous.get(message)!==record))
+  for(const [id,{message}] of events){
+    if(message!==undefined)continue;
+    const record=previousEvents.get(id);
+    if(record?.handled){
+      local.set(id,record);
+      events.delete(id);
+    }
+  }
+  const state={records:local,dismissedEvents};
+  if(!localWarnings.has(mount)||local.size!==previous.size||[...local].some(([message,record])=>previous.get(message)!==record)
+    ||dismissedEvents.size!==previousDismissals.size||[...dismissedEvents].some(id=>!previousDismissals.has(id)))
     saveWarnings(mount,state);
   else localWarnings.set(mount,state);
-  const dismiss=message=>{
+  const dismiss=(key,record)=>{
     const state=savedWarnings(mount),{records}=state;
-    records.set(message,{...records.get(message),handled:true});
+    records.set(key,{...(record??records.get(key)),handled:true});
     saveWarnings(mount,state);
     dashboardWarnings(mount,h,view,options);
   };
@@ -100,10 +130,11 @@ export function dashboardWarnings(mount,h,view,options){
   if(mount.dataset.key===key)return;
   mount.dataset.key=key;
   const expanded=mount.querySelector('details')?.open??false;
-  const items=[...warnings.map(({event,message,time})=>warningRow(h,event,message,handle,now,time)),
+  const items=[...warnings.map(({event,message,time})=>warningRow(h,event,message,handle??(()=>
+    dismiss(message??event.id,message===undefined?{eventId:event.id,time:event.time}:undefined)),now,time)),
     ...shown.map(([message,time])=>h('p',{class:'banner'},h('time',{dateTime:time,title:time},clock(time,now)),
       ' ',h('span',{class:'warning-message'},message),
-      handle?h('button',{type:'button',class:'desk-link',onclick:()=>dismiss(message)},'Mark handled'):null))];
+      h('button',{type:'button',class:'desk-link',onclick:()=>dismiss(message)},'Mark handled')))];
   mount.replaceChildren(...(items.length>1
     ?[h('details',{class:'banner-fold',open:expanded},h('summary',null,items.length+' warnings'),items)]
     :items));

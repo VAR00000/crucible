@@ -1,6 +1,6 @@
 # Intake and engineering methods
 
-[Back to README](../README.md#the-engineering-method) · [Bundled skills](skills.md)
+[Back to README](../README.md#the-engineering-method) · [Bundled skills](SKILLS.md)
 
 ## Choose how intake starts
 
@@ -21,6 +21,7 @@ The Orchestrator reads the request, any linked issue snapshots and relevant repo
 | Route | Steps | Output |
 | --- | --- | --- |
 | Direct | Read the request and existing behavior. Settle scope and write observable acceptance. | One brief for a cohesive change. |
+| `wayfinder` | For very large work with unresolved decisions, name the destination and map the decisions and their dependencies breadth-first. Resolve blocking questions in chat, then follow the feature or architecture route as needed. | A decision map retained in intake notes. Settled delivery outcomes use the existing brief and plan. |
 | `grill-with-docs` | Use `grilling` and `domain-modeling` together. Compare the request with the glossary and ADRs. Resolve the material choices in rounds. Capture terms and consequential decisions. For a substantial feature, follow with `to-spec` and split only if needed. | Settled behavior, domain language and decisions for the spec, glossary or ADRs as applicable. |
 | `grilling` | Identify the open product choices. Inspect facts, ask the decisions that can be answered now with recommendations, and repeat as dependencies are settled. | Agreed product decisions. The settled request can then go to spec or directly to a brief. |
 | `architecture` | Settle behavior with `grill-with-docs`. Read the current architecture and house rules. Ground choices in repository evidence, owner constraints and primary sources. Model behavior that spans attempts or runs. Agree on the complete architecture and ADR drafts, then use `to-spec` and `to-tickets`. Stateful work still calls for a state model when intake skips route selection. | A short `ARCHITECTURE.md` with a module map and numbered invariants, relevant ADRs, and a foundation outcome before the tickets that need it. In an existing project without a new skeleton, the first outcome carries the updated documents. |
@@ -32,6 +33,8 @@ The Orchestrator reads the request, any linked issue snapshots and relevant repo
 | `codebase-design` | Inspect the affected module and its callers. Compare interfaces and where tests can exercise behavior. Decide what to change and what behavior to retain. | A scoped module design or refactor brief. |
 | `improve-codebase-architecture` | Survey the relevant modules and ADRs. Present supported improvements, then use `grilling` and `codebase-design` to explore the selected option. | An architecture survey and, if selected for implementation, a scoped refactor with behavior to preserve. |
 | `writing-for-agents` | Identify which instructions the affected agents actually receive. Read the current rules, edit the relevant guidance and check that the instructions still agree. | A scoped edit to agent-facing docs, skills or instructions. |
+
+The bundle also includes `ask-matt` as a router reference, plus `setup-matt-pocock-skills`, `implement-spec`, `handoff`, `wait-what`, `triage` and `to-questionnaire` as supporting methods. The table above lists the Orchestrator's intake routes. [Full skill catalogue](SKILLS.md#skill-catalogue)
 
 ## Turn the decision into tickets
 

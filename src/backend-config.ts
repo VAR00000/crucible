@@ -5,8 +5,9 @@ import {existsSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {loadProject,projectFileCandidates,type Project} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
-import {permissionsSection,resolvePermissionLayers,resolvePermissions} from './permissions.ts';
+import {permissionsSection,resolvePermissionLayers} from './permissions.ts';
 import {parseDashboardOrigins} from './dashboard-auth.ts';
+import {ConfigurationFileError,parseConfigurationJson,withConfigurationFile} from './configuration-file-error.ts';
 import {globalConfigFile} from './state-home.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {DEFAULT_NARROWING_ROUNDS,parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
@@ -119,16 +120,18 @@ function parseSuperagentChatCommand(value:unknown):ChatCommand {
  return {executable,args};
 }
 
-function readGlobalConfiguration(localAppData:string){
- const file=globalConfigFile(localAppData);
+const backendConfigFile=(localAppData:string)=>withConfigurationFile('config.json',()=>globalConfigFile(localAppData));
+
+function readGlobalConfiguration(localAppData:string,file=backendConfigFile(localAppData)){
  let contents:string;
  try{contents=readFileSync(file,'utf8');}
  catch(error){
   if((error as NodeJS.ErrnoException).code==='ENOENT')return;
-  throw Error(`Cannot read backend configuration ${file}: ${String(error)}`);
+  throw new ConfigurationFileError(file,error,`Cannot read backend configuration ${file}`);
  }
- try{
-  const value=JSON.parse(contents);
+ const context=`Invalid backend configuration ${file}`;
+ const value=parseConfigurationJson(file,contents,context);
+ return withConfigurationFile(file,()=>{
   const layer=parseBackendLayer(value,'global');
   // A file without backend settings leaves the built-in default in force.
   if(value.dashboard!==undefined)parseDashboardOrigins(value.dashboard);
@@ -136,8 +139,7 @@ function readGlobalConfiguration(localAppData:string){
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
   const superagentChatCommand=value.superagentChatCommand===undefined?undefined:parseSuperagentChatCommand(value.superagentChatCommand);
   return {file,value,triage,holds,superagentChatCommand,costBudgets:layer.costBudgets,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
- }
- catch(error){throw Error(`Invalid backend configuration ${file}: ${String(error)}`);}
+ },context);
 }
 
 /** The `backend` section of a project config file (crucible.json, herdr-factory.json or a project.json), if any. */
@@ -146,14 +148,19 @@ export function projectBackendLayer(file:string):BackendLayer|undefined{
 }
 
 function readProjectConfiguration(file:string,required=false):{backend?:unknown;permissions?:unknown;costBudgets?:unknown;id?:unknown;repo?:unknown;target?:unknown;checks?:unknown;cleanChecks?:unknown}|undefined{
- try{return JSON.parse(readFileSync(file,'utf8'));}
- catch(error){if(!required&&(error as NodeJS.ErrnoException).code==='ENOENT')return;throw Error(`Cannot read project configuration ${file}: ${String(error)}`);}
+ const context=`Cannot read project configuration ${file}`;
+ let contents:string;
+ try{contents=readFileSync(file,'utf8');}
+ catch(error){
+  if(!required&&(error as NodeJS.ErrnoException).code==='ENOENT')return;
+  throw new ConfigurationFileError(file,error,context);
+ }
+ return parseConfigurationJson(file,contents,context);
 }
 
 function projectLayer(value:{backend?:unknown}|undefined,file:string):BackendLayer|undefined{
  if(value?.backend===undefined)return;
- try{return parseBackendLayer(value.backend,'project');}
- catch(error){throw Error(`Invalid backend configuration in ${file}: ${String(error)}`);}
+ return withConfigurationFile(file,()=>parseBackendLayer(value.backend,'project'),`Invalid backend configuration in ${file}`);
 }
 
 /**
@@ -263,16 +270,20 @@ export function repositoryProjectFile(repo:string):string|undefined{
 
 /** Effective per-role backend and worker permissions with the level each value came from, for `config` and `init`. */
 export function describeBackendConfiguration(localAppData:string,projectFile?:string,yolo?:boolean){
- const global=readGlobalConfiguration(localAppData),project=projectFile?readProjectConfiguration(projectFile):undefined;
+ const globalFile=backendConfigFile(localAppData);
+ const global=readGlobalConfiguration(localAppData,globalFile),project=projectFile?readProjectConfiguration(projectFile):undefined;
  const costBudgets=mergeCostPolicy(global?.costBudgets??{},project?.costBudgets===undefined?{}:parseCostBudgets(project.costBudgets,'project'));
- const {configuration,sources}=resolveBackendConfiguration(global?.backend,projectFile?projectLayer(project,projectFile):undefined);
- const permissions=resolvePermissions(localAppData,projectFile,yolo);
+ const layer=projectFile?projectLayer(project,projectFile):undefined;
+ const {configuration,sources}=withConfigurationFile(layer&&projectFile?projectFile:globalFile,()=>resolveBackendConfiguration(global?.backend,layer));
+ const permissions=resolvePermissionLayers(
+  withConfigurationFile(globalFile,()=>permissionsSection(global?.value,globalFile)),
+  projectFile?permissionsSection(project,projectFile):undefined,yolo);
  const roles=Object.fromEntries(BACKEND_ROLES.map(role=>{
   const binding=configuration?.roles[role];
   const fallback=role==='triage'||role==='rulingReview'?`falls back to ${DECISION_FALLBACKS[role]}`:'built-in default (Copilot)';
   return [role,binding?{...binding,from:sources?.[role]}:fallback];
  }));
- return {global:globalConfigFile(localAppData),project:projectFile??null,
+ return {global:globalFile,project:projectFile??null,
   ...(Object.keys(costBudgets).length?{costBudgets}:{}),roles,warnings:projectFile&&project?projectCheckWarnings(projectFile,project):[],
   permissions:{yolo:{value:permissions.yolo,from:permissions.from.yolo},network:{value:permissions.network,from:permissions.from.network},
    approvalWaitMinutes:{value:permissions.approvalWaitMinutes,from:permissions.from.approvalWaitMinutes}}};
