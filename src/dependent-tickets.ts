@@ -48,17 +48,26 @@ export interface RetryFrom {
 /** Old intake records can still recover the complete brief from their admitted goal capture. */
 export function retainedPlan(state:string,intake:Intake):RetainedPlan|undefined{
   if(intake.plan?.length&&intake.brief)return {plan:intake.plan,brief:intake.brief,notes:intake.notes,sources:intake.sources,project:intake.temporalProject};
-  const admission=intake.temporalAdmission;
-  if(!admission?.runId||!Number.isSafeInteger(admission.revision))return;
-  const artifacts=join(state,'native',intake.id,'artifacts'),directory=join(artifacts,'temporal-'+admission.revision);
+  if(!intake.temporalAdmission?.runId)return;
+  const capture=retainedGoalCapture(state,intake);
+  if(capture?.intake.brief&&capture.intake.plan?.length){
+    const {plan,brief,notes,sources}=capture.intake;
+    return {plan,brief,notes,sources,project:capture.project};
+  }
+}
+
+export function retainedGoalCapture(state:string,intake:Intake):{intake:Intake;project:Project}|undefined{
+  const revision=intake.temporalAdmission?.revision??intake.temporalGoalManifest?.revision;
+  if(revision===undefined||!Number.isSafeInteger(revision))return;
+  const artifacts=join(state,'native',intake.id,'artifacts'),directory=join(artifacts,'temporal-'+revision);
   const path=join(directory,'goal.json'),binding=intake.temporalGoalManifest;
   try{
     if(!insidePath(state,artifacts)||!insidePath(artifacts,directory)||binding&&!samePath(binding.path,path))return;
     const bytes=readScopedInvocationArtifact(directory,path,'goal.json','Retained goal');
     if(binding&&createHash('sha256').update(bytes).digest('hex')!==binding.sha256)return;
     const {intake:approved,project}=JSON.parse(bytes.toString('utf8')) as {intake:Intake;project:Project};
-    if(approved.id===intake.id&&approved.project===intake.project&&approved.revision===admission.revision&&approved.brief&&approved.plan?.length)
-      return {plan:approved.plan,brief:approved.brief,notes:approved.notes,sources:approved.sources,project};
+    if(approved.id===intake.id&&approved.project===intake.project&&approved.revision===revision&&project.id===intake.project)
+      return {intake:approved,project};
   }catch{/* The retained capture is unavailable. */}
 }
 

@@ -48,6 +48,8 @@ Standing rules for this run:
 - good: "ends with exactly one `.` or `!`; no other sentence mark inside, except a `.` between digits"
 - bad: "must be one sentence"
 
+**Close the case list in the first brief for classifying, parsing or status-mapping tickets** (2026-12-07, after three tickets each needed four to six repair rounds: file paths in prose, CI failure kinds, CI status display). List the cases that must be handled, define the rule structurally (from metadata, not names or wording), and end with "no other cases are findings for this ticket; new ones are follow-up notes". Do it at brief time, not as a stop rule after round two.
+
 **Bound every security or robustness requirement.** Three parts: what must hold, the closed list of cases checked, and what is explicitly accepted residual risk. Never "in any representation", "every encoding", "all possible".
 
 **Separate rules from notes.** In design documents ask for "Rules (each names the check or test that proves it)" and "Notes". Only rules are grounds for a rejection.
@@ -58,9 +60,15 @@ Standing rules for this run:
 
 **Do not ask for more rigor than the product needs.** Strict point-in-time evidence where look-ahead changes results; a declared, disclosed simplification elsewhere. A design that can only ever answer "cannot evaluate" is a failed design, however careful.
 
-**Carry forward what you ruled.** Every later brief for the same project repeats the standing decisions in a numbered list. Orchestrators do not remember other intakes.
+**Carry forward what you ruled, mechanically** (2026-12-07, after a brief built from an older one lost the "no local suites" rule and a goal spent 40 minutes on it). Every later brief for the same project repeats the standing decisions. Do not retype them: keep them in one standing-rules file per project and append it to every brief, or better, put a rule every agent needs into the project's own instructions (AGENTS.md or its equivalent). A rule that the project's instructions contradict will be broken; fix the instructions, not each brief.
 
 **Name the reference product** if the owner has one ("state how <reference> does the equivalent and whether we follow or differ") so design choices stay anchored.
+
+**Check that a "do not change X" constraint can hold** (2026-12-07, after a fix stalled because the brief froze code that itself carried the defect). Before writing "keep X unchanged" or "only these files", read X: if X must change for the acceptance to be met, or carries the defect, allow the minimal change in the brief instead of freezing it.
+
+**Name the baseline of every "fails before, passes after" test as a commit.** "Fails on the current branch" breaks when earlier commits of the same ticket already changed the behaviour. Write "fails on <commit before this ticket's first change>"; a test for behaviour that did not exist then only has to pass, and the delivery says so.
+
+**After two failed designs, review the next design before building it.** When a ticket has been redesigned twice, write the new design in a few sentences and give it to an independent reviewer (read-only) before any goal starts: "what will this break, given the earlier findings?" A reviewed design costs minutes; another failed build costs hours.
 
 ## Reviewing an architecture proposal as owner
 

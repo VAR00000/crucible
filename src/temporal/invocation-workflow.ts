@@ -27,7 +27,7 @@ import type {Assignment} from '../assignments.ts';
 import type {RecoveryReaderBinding} from '../recovery-evidence.ts';
 import type {MvpReviewBinding} from '../mvp-verdict.ts';
 import type {TemporalLifecycleEvent} from '../temporal-workflow-reports.ts';
-import type {CiCheck,CiReceipt} from '../ci-check.ts';
+import {ciEvidenceText,type CiCheck,type CiReceipt} from '../ci-check.ts';
 import {retainRemoteCheck,runRemoteCheck} from './ci-workflow.ts';
 import type {CheckContention,SharedCheckOwner} from '../shared-check.ts';
 import {DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
@@ -1881,6 +1881,8 @@ async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outcome:Inv
   const deadline=deadlineFor(run,options.deadline);
   const checkHold=hold.kind==='recheck'&&(run.rejectedAttempt?.ownerRecheck||verification?.checkFailure);
   const ciQueued=outcome.ciChecks?.some(receipt=>receipt.directory===verification?.directory&&receipt.conclusion==='queued');
+  if(verification?.checkFailure?.kind==='ci')
+    hold={...hold,findings:[...new Set([...(hold.findings??[]),...verification.findings])]};
   const guidance='Wrong command? Fix crucible.json in the project, commit it, then cancel and start the request again.';
   if(checkHold&&!ciQueued)hold={...hold,reason:`${hold.reason}\n${guidance}`};
   // The outcome waits for the owner in its workflow, so its dependents stay queued in the same goal.
@@ -3080,14 +3082,15 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
             const reusable=prior&&prior.candidate===candidate&&prior.base===review.base&&prior.policyHash===policyHash?prior:undefined;
             const identity=reusable?.identity??uuid4();
             const directory=reusable?.directory??derivedArtifactDirectory(invocation.directory,`-ci-${identity}`);
-            const location={...invocation,id:identity,directory};
             const receipt=reusable?await retainRemoteCheck(reusable,verifier.directory,ticket):
               await runRemoteCheck({check,repo,target,cwd:invocation.cwd,candidate,base:review.base,policyHash,identity,directory,...(state?{state}:{})},
-              verifier.directory,ticket,deadline,(reason,run)=>observeStage?.('Waiting for CI',location,candidate,review.base,reason,
+              verifier.directory,ticket,deadline,(reason,run,attempt)=>observeStage?.('Waiting for CI',
+                {...invocation,id:attempt?.identity??identity,directory:attempt?.directory??directory},candidate,review.base,reason,
                 undefined,undefined,{name:check.name,url:run?.url}),boundary);
             ciChecks.push(receipt);
             if(receipt.status==='passed')ciPasses[index]=receipt;
-            observeStage?.(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',location,candidate,
+            observeStage?.(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',
+              {...invocation,id:receipt.identity,directory:receipt.directory},candidate,
               review.base,receipt.reason,undefined,receipt.completedAt,{name:check.name,url:receipt.run?.url,conclusion:receipt.conclusion});
             if(review.concurrentDelivery){
               const actual=await assessment.readDeliveryBase(review.project);
@@ -3095,12 +3098,15 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
             }
             if(receipt.status!=='passed'){
               const finding=`Required CI check ${check.name}: ${receipt.conclusion}.${receipt.run?' '+receipt.run.url:''}${receipt.reason?' '+receipt.reason:''}`;
+              const recheck=receipt.status==='unavailable'||receipt.setupFailure;
               return {...integrated,ciReview:{status:'passed',directory:verification.directory},
-                verification:{candidate,base:review.base,pass:false,status:receipt.status==='failed'?'rejected':'unavailable',
-                directory,findings:[finding,...(receipt.jobs??[]).map(job=>job.name+(job.tail?'\n'+job.tail:''))],evidence:[directory],
+                verification:{candidate,base:review.base,pass:false,status:recheck?'unavailable':'rejected',
+                directory:receipt.directory,findings:[finding,ciEvidenceText(receipt)],evidence:[receipt.directory],
                 checkFailure:{kind:'ci',name:check.name,stage:'integration'},
-                ...(receipt.status==='unavailable'?{resumeCondition:receipt.conclusion==='queued'?
-                  'Choose Re-check when a CI runner is available.':'Restore access to the configured CI service and choose Re-check.'}:{})}};
+                ...(recheck?{resumeCondition:receipt.setupFailure?'Resolve the reported CI setup failure and choose Re-check.':
+                  receipt.conclusion==='queued'?'Choose Re-check when a CI runner is available.':
+                  receipt.conclusion==='cancelled'?'Choose Re-check when ready to start a new CI run.':
+                    'Restore access to the configured CI service and choose Re-check.'}:{})}};
             }
           }
         }

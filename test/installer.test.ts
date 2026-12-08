@@ -19,6 +19,7 @@ import {createInstallerSystem, type InstallerSystem} from '../src/installer-syst
 import {readQuestions} from '../src/installer-questions.ts';
 import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
 import {writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {processIdentity} from '../src/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
@@ -1723,17 +1724,36 @@ for (const recoveryRequired of [false, true]) {
 test('update retains backups when an older activator cannot restart the previous worker', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    cwd: f.base, env: f.env, windowsHide: true, stdio: 'ignore',
+  });
+  const exited = once(child, 'close');
+  f.cleanup.push(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  });
+  await once(child, 'spawn');
+  assert.ok(child.pid);
+  const identity = processIdentity(child.pid);
+  assert.ok(identity);
+  const worker = {kind: 'worker' as const, state: f.state, pid: child.pid, identity};
   const {activate: _fixtureActivate, ...overrides} = f.system;
-  const system = createInstallerSystem({...overrides, restartWorker: async () => { throw Error('worker unavailable'); }}, async () => ({
+  let restartAttempts = 0;
+  const system = createInstallerSystem({...overrides, restartWorker: async () => {
+    restartAttempts++;
+    throw Error('worker unavailable');
+  }}, async () => ({
     restartsWorkers: true,
     runningGoals: async () => [],
-    activate: async (_root, _commit, {restartWorker}) => {
-      try { await restartWorker({kind: 'worker', state: f.state, pid: 42, identity: '42'}); }
+    activate: async (_root, _commit, {restartWorker, stop}) => {
+      assert.equal(stop(worker), 'stopped');
+      try { await restartWorker(worker); }
       catch (error) { throw Error(`The previous release was preserved. ${(error as Error).message}`); }
     },
   }));
   f.system.activate = system.activate;
-  assert.equal(await f.run(['update', 'v4.6.0']), 1);
+  assert.equal(await f.run(['update', 'v4.6.0']), 1, f.output.join('\n'));
+  assert.equal(restartAttempts, 1);
   const backups = join(f.state, 'backups');
   const backup = readdirSync(backups).find(name => name.startsWith('factory-before-'));
   assert.ok(backup);

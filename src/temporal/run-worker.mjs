@@ -8,7 +8,7 @@ import { canonicalPath, samePath } from '../path-identity.ts';
 import { workerLogger } from '../worker-log.ts';
 import { errorStack } from '../dashboard-log.ts';
 import { codeIdentity } from '../dashboard-launch.ts';
-import { nativeLaunchEnvironment } from '../native-launch-environment.ts';
+import { completeNativeLaunchEnvironment } from '../native-launch-environment.ts';
 
 if (process.platform !== 'win32') throw new Error('Factory worker ownership requires native Windows');
 const [state, intake, selectedAddress, selectedNamespace, mode] = process.argv.slice(2);
@@ -51,14 +51,14 @@ try {
   if (previous?.temporal && previous.installation) assertWorkerOwner(state,previous);
   if (activationInProgress()) throw Error('Factory activation is in progress');
   releaseRunner = store.claimRunner(binding, canonicalPath(workerInstallation), {
-    state:canonicalPath(state),terminal:process.env.HC_TERMINAL_ID,launchEnvironment:nativeLaunchEnvironment(),
+    state:canonicalPath(state),terminal:process.env.HC_TERMINAL_ID,launchEnvironment:completeNativeLaunchEnvironment(),
   });
   owner = store.runnerOwner();
   log('start',{pid:process.pid,identity:owner.identity,protocol:owner.protocol,build:codeIdentity()});
   if (activationInProgress()) throw Error('Factory activation is in progress');
   // The dashboard starts with the worker when nothing serves this state yet.
   const superviseDashboard = mode !== '--diagnostic-start';
-  if (superviseDashboard)
+  if (superviseDashboard && mode !== '--skip-dashboard-start')
     import('../dashboard-launch.ts').then(launch => launch.announceDashboard(state)).catch(() => {});
   const { runTemporalWorker } = await import('./worker-host.mjs');
   await runTemporalWorker({ ...binding, store, state, superviseDashboard,

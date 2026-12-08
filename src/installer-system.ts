@@ -1,8 +1,8 @@
 import {execFile, spawn, spawnSync} from 'node:child_process';
 import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statfsSync, statSync, symlinkSync, unlinkSync} from 'node:fs';
 import {release} from 'node:os';
-import {dirname, join} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {basename, dirname, isAbsolute, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {Connection} from '@temporalio/client';
 import {githubActionsCi} from './github-actions-ci.ts';
@@ -19,8 +19,8 @@ import {distributionRoot, inside, installationEnvironment, installationFile, kno
   type Installation, type TemporalSettings} from './installation-profile.ts';
 import {checkoutProcesses, inspectWindowsProcesses, installationProcesses, workerRestartCommand, workerRestartFailure,
   type InstallationProcess, type ProcessRow} from './installation-processes.ts';
-import {captureWorkerRuntime, installationWorkerEntry, restartInstallationWorker} from './activation-worker.ts';
 import type {Catalog} from './installer-questions.ts';
+import {hasCompleteNativeLaunchEnvironment} from './native-launch-environment.ts';
 import {processIdentity} from './process-identity.ts';
 import {dailyReleaseNotice,launchReleaseCheck,lookupRelease,type ReleaseNotice} from './public-releases.ts';
 import {checkReleaseLocations,legacyCheckoutStates,releaseDatabasePaths,type ReleaseBackup} from './release.ts';
@@ -32,6 +32,7 @@ import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from './win
 import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {activationMarker, ownsWorker} from './worker-ownership.ts';
+import {factoryTaskQueue} from './worker-queue.ts';
 
 export interface CommandResult {ok: boolean; text: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
@@ -114,6 +115,190 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
 }
 
 const fileModule = (root: string, file: string) => pathToFileURL(join(root, file)).href;
+
+const workerEntries = ['src/temporal/run-worker.mjs', 'experiments/temporal/run-worker.mjs'] as const;
+
+interface ActivationProcess extends InstallationProcess {
+  restartRecord?: InstallationProcess;
+}
+
+function readRunnerOwner(state: string) {
+  const file = join(state, 'factory.sqlite');
+  if (!existsSync(file)) return;
+  const store = new FactoryStore(file, {readOnly: true});
+  try { return store.runnerOwner(); }
+  finally { store.close(); }
+}
+
+// Decode argv as passed to Windows Node, including empty arguments and escaped quotes.
+function workerCommandWords(line: string): string[] {
+  const words: string[] = [];
+  let word = '', quoted = false, started = false, skip = -1;
+  for (const match of line.matchAll(/(\\*)"|[ \t]+|[^"\\ \t]+|\\+/g)) {
+    if (match.index === skip) continue;
+    const [part, slashes] = match;
+    if (slashes !== undefined) {
+      const count = slashes.length;
+      word += '\\'.repeat(Math.floor(count / 2));
+      if (count % 2) word += '"';
+      else if (quoted && line[match.index + part.length] === '"') {
+        word += '"';
+        skip = match.index + part.length;
+      } else quoted = !quoted;
+    } else if (!quoted && /^[ \t]/.test(part)) {
+      if (started) words.push(word);
+      word = '';
+      started = false;
+      continue;
+    } else word += part;
+    started = true;
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+function inspectedWorkerCommand(root: string, row: ProcessRow) {
+  const [executable, ...words] = workerCommandWords(row.commandLine ?? '');
+  if (!executable || !['node.exe', 'node'].includes(basename(executable).toLowerCase())) return;
+  const index = words.findIndex((word, i) => isAbsolute(word) &&
+    ((isAbsolute(words[i + 1] ?? '') && workerEntries.some(file => samePath(word, join(root, file)))) ||
+      (i === words.length - 1 && /^runner-[a-f0-9-]{36}\.mjs$/i.test(basename(word)))));
+  if (index < 0 || (index > 0 && !words[0]!.startsWith('-'))) return;
+  return {executable, entry: words[index]!, args: words.slice(index + 1)};
+}
+
+export function inspectActivationProcesses(root: string, rows: ProcessRow[], defaultState: string,
+    states: string[] = [defaultState]): ActivationProcess[] {
+  const launchers = new Map<string, string>();
+  const inventory = {defaultState, read(file: string) {
+    if (!launchers.has(file)) {
+      try { launchers.set(file, readFileSync(file, 'utf8')); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+    return launchers.get(file);
+  }};
+  const processes: ActivationProcess[] = installationProcesses(root, rows, inventory);
+  const seen = new Set(processes.map(process => process.pid));
+  const commands = new Map<number, NonNullable<ReturnType<typeof inspectedWorkerCommand>>>();
+  const additionalRows: ProcessRow[] = [];
+  for (const row of rows) {
+    const command = inspectedWorkerCommand(root, row);
+    if (!command) continue;
+    commands.set(row.pid, command);
+    if (!seen.has(row.pid)) {
+      // Reuse inventory's launcher and process identity checks after removing Node options.
+      const {executable, entry, args} = command;
+      additionalRows.push({...row, commandLine: `"${executable}" "${entry}"${args.length ? ` "${args[0]}"` : ''}`});
+    }
+  }
+  const owners = new Map<string, ReturnType<typeof readRunnerOwner>>();
+  const ownerFor = (state: string) => {
+    const key = pathKey(state);
+    if (!owners.has(key)) owners.set(key, readRunnerOwner(state));
+    return owners.get(key);
+  };
+  checkReleaseLocations(root, [...states, ...processes.map(process => process.state)]);
+  for (const worker of installationProcesses(root, additionalRows, inventory)) {
+    if (worker.kind !== 'worker') continue;
+    checkReleaseLocations(root, [worker.state]);
+    const owner = ownerFor(worker.state);
+    if (!ownsWorker(worker.state, owner, root) || owner.stopped ||
+        owner.pid !== worker.pid || owner.identity !== worker.identity) continue;
+    processes.push(worker);
+    seen.add(worker.pid);
+  }
+  for (const worker of processes) {
+    if (worker.kind !== 'worker') continue;
+    const command = commands.get(worker.pid);
+    if (!command || !worker.workerArgs) continue;
+    const {entry, args} = command;
+    const imported = /^\s*process\.argv=\[.*\];await import\(("(?:[^"\\]|\\.)*")\);\r?$/m.exec(launchers.get(entry) ?? '');
+    const workerEntry = imported ? fileURLToPath(JSON.parse(imported[1]!)) : entry;
+    const recordedEntry = workerEntries.find(file => samePath(workerEntry, join(root, file)));
+    if (!recordedEntry) continue;
+    if (!imported && (!args[0] || !samePath(args[0], worker.state))) continue;
+    if (!imported) worker.workerArgs = args;
+    const owner = ownerFor(worker.state);
+    if (owner?.pid !== worker.pid || owner.identity !== worker.identity || owner.stopped ||
+        !owner.temporal || !worker.workerArgs) continue;
+    if (owner.installation && !samePath(owner.installation, root)) continue;
+    if (owner.state && !samePath(owner.state, worker.state)) continue;
+
+    const [, intake, address, namespace, mode] = worker.workerArgs;
+    if (intake === undefined) continue;
+    const {kind, state, pid, identity} = worker;
+    worker.restartRecord = {kind, state, pid, identity,
+      workerArgs: [state, intake, address || owner.temporal.address, namespace || owner.temporal.namespace,
+        ...(mode === '--diagnostic-start' ? [mode] : [])],
+      environment: owner.launchEnvironment};
+  }
+  // CIM can omit the command line. A live, recorded checkout owner may still need
+  // to be stopped, but has no complete restart record in that case.
+  for (const state of new Map(states.map(state => [pathKey(state), state])).values()) {
+    const owner = ownerFor(state);
+    if (!ownsWorker(state, owner, root) || owner.stopped || seen.has(owner.pid) ||
+        processIdentity(owner.pid) !== owner.identity) continue;
+    seen.add(owner.pid);
+    processes.push({kind: 'worker', state, pid: owner.pid, identity: owner.identity});
+  }
+  return processes;
+}
+
+function installationWorkerEntry(root: string, entry: 'run-worker.mjs' | 'worker-startup.mjs'): string {
+  const current = join(root, 'src', 'temporal', entry);
+  return existsSync(current) ? current : join(root, 'experiments', 'temporal', entry);
+}
+
+export async function restartInstallationWorkerInChild(root: string, processRecord: ActivationProcess,
+    stdout: NodeJS.WritableStream = process.stdout): Promise<void> {
+  const worker = processRecord.restartRecord;
+  if (!worker) throw Error('The previous worker has no verified launch record');
+  if (!hasCompleteNativeLaunchEnvironment(worker.environment)) throw Error('The previous worker has an incomplete launch environment record');
+  const entry = join(root, 'src', 'activation-restart.ts');
+  if (!existsSync(entry)) throw Error('This release has no worker restart entry point');
+
+  const env = {...process.env};
+  for (const name of Object.keys(env)) {
+    if (['NODE_OPTIONS', 'HC_TERMINAL_ID'].includes(name.toUpperCase())) delete env[name];
+  }
+  const child = spawn(process.execPath, [entry, '--restart-worker'], {
+    cwd: root, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stdout.pipe(stdout, {end: false});
+  child.stderr.on('data', chunk => {
+    process.stderr.write(chunk);
+    stderr = (stderr + String(chunk)).slice(-8192);
+  });
+  await new Promise<void>((resolve, reject) => {
+    let inputError: Error | undefined;
+    let deadlineError: Error | undefined;
+    const deadline = setTimeout(() => {
+      deadlineError = Error('The previous worker did not report readiness');
+      const killed = child.kill();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (!killed) {
+        child.unref();
+        reject(deadlineError);
+      }
+    }, 120_000);
+    child.stdin.on('error', error => { inputError = error; });
+    child.once('error', error => {
+      clearTimeout(deadline);
+      reject(deadlineError ?? error);
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(deadline);
+      if (deadlineError) reject(deadlineError);
+      else if (code === 0 && !inputError) resolve();
+      else reject(Error(stderr.trim() || inputError?.message || 'Worker restart exited (' + (code ?? signal) + ')'));
+    });
+    child.stdin.end(JSON.stringify({root, worker}));
+  });
+}
+
 async function activation(root: string): Promise<Activation> {
   return import(fileModule(root, 'scripts/activate.mjs'));
 }
@@ -456,8 +641,9 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       const {root, state} = profile;
       const recorded = [state, ...legacyCheckoutStates(root), ...knownInstallationStates(root)];
       if (forUpdate) checkReleaseLocations(root, recorded);
-      const observed = installationProcesses(root, system.processes(), {defaultState:state}).map(process => process.state);
-      if (forUpdate) checkReleaseLocations(root, observed);
+      const rows = system.processes();
+      const observed = (forUpdate ? inspectActivationProcesses(root, rows, state, recorded) :
+        installationProcesses(root, rows, {defaultState:state})).map(process => process.state);
       const states = [...recorded, ...recordedCheckoutUsers(profile, env).map(owner => owner.state), ...observed];
       return forUpdate ? states : states.filter(path => releaseDatabasePaths(path).some(existsSync));
     },
@@ -473,7 +659,9 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       const {bavail, bsize} = statfsSync(path, {bigint: true});
       return bavail * bsize;
     },
-    restartWorker: restartInstallationWorker,
+    restartWorker(root, worker) {
+      return restartInstallationWorkerInChild(root, worker, system.print === system.progress ? process.stderr : process.stdout);
+    },
     async activate(profile, target, states, beforeStop, selection) {
       const {root, state} = profile;
       const runtime = await loadActivation(root);
@@ -481,12 +669,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         const backedUpStates = new Set(states.map(pathKey));
         const stopped = new Map<number, InstallationProcess>();
         const inspect = () => {
-          const processes = installationProcesses(root, system.processes(), {defaultState: state});
-          checkReleaseLocations(root, processes.map(process => process.state));
+          const processes = inspectActivationProcesses(root, system.processes(), state, states);
           const unbacked = processes.find(process => !backedUpStates.has(pathKey(process.state)) &&
             releaseDatabasePaths(process.state).some(file=>existsSync(file)));
           if (unbacked) throw Error(`State ${unbacked.state} appeared during update. Rerun update to back it up before activating.`);
-          return processes.map(captureWorkerRuntime);
+          return processes;
         };
         const legacyProcesses = runtime.restartsWorkers ? undefined : inspect();
         for (const worker of legacyProcesses?.filter(process => process.kind === 'worker') ?? []) {
@@ -495,8 +682,10 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         }
         let recoveryRequired = false;
         const restartWorker = async (process: InstallationProcess) => {
+          const captured = stopped.get(process.pid);
+          if (!captured || captured.identity !== process.identity) return;
           stopped.delete(process.pid);
-          try { await system.restartWorker(root, process); }
+          try { await system.restartWorker(root, captured); }
           catch (error) { recoveryRequired = true; throw error; }
         };
         const marker = activationMarker(root);

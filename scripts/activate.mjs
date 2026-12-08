@@ -9,8 +9,8 @@ import { dashboardListeners as readDashboardListeners, DEFAULT_PORT, ensureDashb
 import { processIdentity } from '../src/process-identity.ts';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../src/store.ts';
 import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/installation-processes.ts';
-import { captureWorkerRuntime, restartInstallationWorker } from '../src/activation-worker.ts';
 import { applyInstallationEnvironment, knownInstallationStates, pathKey, readInstallation } from '../src/installation-profile.ts';
+import { inspectActivationProcesses, restartInstallationWorkerInChild } from '../src/installer-system.ts';
 import { stopOwnedProcess } from '../src/windows-job.ts';
 import { installedGit } from '../src/windows-long-paths.ts';
 import { factoryHome, stateOverride } from '../src/state-home.ts';
@@ -219,15 +219,13 @@ export async function activate(root, target, {
   force = false, defaultState = process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA ?? '.'), states = [],
   dashboardPort = DEFAULT_PORT,
   git = args => run(installedGit(root), args, { cwd: root, timeout: 30_000, env: {...process.env, GIT_OPTIONAL_LOCKS: '0'} }),
-  inspect = () => {
-    const processes = inspectInstallation(root, defaultState);
-    checkReleaseLocations(root,processes.map(process=>process.state));
-    return processes.map(captureWorkerRuntime);
-  }, running = runningGoals,
+  inspect = () => inspectActivationProcesses(root, inspectWindowsProcesses(), defaultState,
+    [defaultState, ...states, ...legacyCheckoutStates(root)]),
+  running = runningGoals,
   dashboardListeners = readDashboardListeners, listenerCommand, probePort,
   checkCredentials = checkActivationCredentials, beforeStop, selection,
   stop = ({ pid, identity }) => stopOwnedProcess(pid, identity),
-  restartWorker = process => restartInstallationWorker(root, process),
+  restartWorker,
   npm = (args, cwd) => {
     const executable = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     checked(run(process.execPath, [executable, '--prefix', cwd, ...args], { cwd, stdio: 'inherit' }), 'npm ' + args.join(' '));
@@ -345,7 +343,7 @@ export async function activate(root, target, {
         } catch(error) {print('Warning: could not read the stopped worker exit. '+error.message);}
       }
       if (process.kind === 'dashboard' && outcome !== 'absent') stoppedDashboards.set(key(process.state),process.state);
-      if (process.kind === 'worker' && outcome !== 'absent') stoppedWorkers.push(process);
+      if (worker && outcome === 'stopped') stoppedWorkers.push(process);
     }
     if (goingBack) {
       step = 'state compatibility check';
@@ -423,9 +421,10 @@ export async function activate(root, target, {
   }
   try {
     const restartErrors = [];
+    const restart = restartWorker ?? (worker => restartInstallationWorkerInChild(root, worker));
     for (const stoppedWorker of stoppedWorkers) {
-      try { await restartWorker(stoppedWorker); }
-      catch (restart) { restartErrors.push(workerRestartFailure(root, stoppedWorker, restart)); }
+      try { await restart(stoppedWorker); }
+      catch (error) { restartErrors.push(workerRestartFailure(root, stoppedWorker, error)); }
     }
     const restarted = stoppedWorkers.length - restartErrors.length;
     for (const [stateKey,state] of stoppedDashboards) {

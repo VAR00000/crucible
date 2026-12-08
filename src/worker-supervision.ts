@@ -1,7 +1,9 @@
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {nativeChildEnvironment} from './native-launch-environment.ts';
 import {FactoryStore,type RunnerOwner} from './store.ts';
-import {restartStateWorker} from './activation-worker.ts';
-import {activationInProgress,assertWorkerState,lockWorkerStartup,ownsWorker} from './worker-ownership.ts';
+import {assertIntakeTarget} from './temporal-delegation.ts';
+import {activationInProgress,assertWorkerState,lockWorkerStartup,ownsWorker,workerInstallation} from './worker-ownership.ts';
 import {isCleanWorkerStop,lastWorkerExit,recordMissingWorkerExit,workerEvents,workerLine,workerLogger} from './worker-log.ts';
 
 const restartWindow = 5 * 60_000;
@@ -37,6 +39,17 @@ export function restartStatus(events:ReturnType<typeof workerEvents>,now=Date.no
     return `Waiting to retry the Factory worker restart.${failure?' Last failure: '+failure:''}`;
 }
 
+async function restartStateWorker(store:FactoryStore,state:string,intake:string,capture?:Record<string,string|null>) {
+  if(activationInProgress())throw Error('Factory activation is in progress');
+  const current=store.intake(intake);
+  const turn=current.temporalTurn;
+  if((!current.temporalAdmission&&!(current.pending&&(turn?.runId||turn?.startIssued)))||!store.temporalRouteForIntake(intake))
+    throw Error('The retained intake no longer has a recovery route');
+  assertIntakeTarget(store,intake);
+  const runtime=await import(pathToFileURL(join(workerInstallation,'src','temporal','worker-startup.mjs')).href);
+  await runtime.ensureStateWorker(store,state,{intake,environment:nativeChildEnvironment(process.env,capture),startupLocked:true});
+}
+
 /** The dashboard restores the state worker within its persistent restart budget. */
 export async function recoverMissingWorker(store:FactoryStore,state:string,intake:string|undefined):Promise<string|undefined> {
   assertWorkerState(store,state);
@@ -60,7 +73,7 @@ export async function recoverMissingWorker(store:FactoryStore,state:string,intak
     const log=workerLogger(state);
     if(!log('restart',{detail:intake,pid:owner?.pid,identity:owner?.identity})) return logUnavailable;
     try {
-      await restartStateWorker(store,state,{intake,startupLocked:true,environment:owner?.launchEnvironment});
+      await restartStateWorker(store,state,intake,owner?.launchEnvironment);
       const worker=store.runnerOwner();
       log('restart-ready',{pid:worker?.pid,identity:worker?.identity,detail:intake});
       return 'Factory worker restarted.';

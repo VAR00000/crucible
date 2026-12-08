@@ -39,15 +39,18 @@ test('hook fixtures use the first private root in temp, LocalAppData, checkout o
 });
 
 test('legacy finished goals emit goal-ended without a needs-owner event for their last reply',()=>{
-  const observation=snapshot(['COMPLETED','CANCELLED','TERMINATED','TIMED_OUT','blocked','final review'].map(id=>
-    goal(id,'p',{status:id==='blocked'||id==='final review'?'COMPLETED':id,closedAt:now(),turns:[{end:now()}],
+  const observation=snapshot(['COMPLETED','CANCELLED','TERMINATED','TIMED_OUT','blocked','final review','delivered'].map(id=>
+    goal(id,'p',{status:['blocked','final review','delivered'].includes(id)?'COMPLETED':id,closedAt:now(),turns:[{end:now()}],
       lastSpeaker:'assistant',lastReply:'Which format?',openPlanningQuestion:'Which format?',
       ...(id==='blocked'?{outcomes:[{...goal(id,'p').outcomes[0]!,receipt:{status:'Blocked'}}]}:{}),
+      ...(id==='delivered'?{outcomes:[{...goal(id,'p').outcomes[0]!,receipt:{status:'Delivered'}}]}:{}),
       ...(id==='final review'?{aggregatePassed:false}:{})})));
-  assert.deepEqual(observation.candidates.map(item=>[item.event.kind,item.event.state]).sort(),[
-    ['goal-ended','delivered'],['goal-ended','cancelled'],['goal-ended','terminated'],['goal-ended','timed-out'],
-    ['goal-ended','blocked'],['goal-ended','blocked'],
+  assert.deepEqual(observation.candidates.filter(item=>item.event.kind==='goal-ended')
+    .map(item=>[item.event.goal,item.event.state]).sort(),[
+    ['COMPLETED','completed'],['CANCELLED','cancelled'],['TERMINATED','terminated'],['TIMED_OUT','timed-out'],
+    ['blocked','blocked'],['final review','blocked'],['delivered','delivered'],
   ].sort());
+  assert.ok(observation.candidates.every(item=>item.event.kind!=='needs-owner'));
 });
 const log=(state:string)=>readFileSync(join(state,'watcher.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
 test('Windows watcher hook registration and delivery accept private ACLs with a foreign PSModulePath',

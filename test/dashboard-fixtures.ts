@@ -13,6 +13,14 @@ import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 
 export const longRequestTitle = 'Validate the checksum for the example import and report failures for the record '.padEnd(200,'x');
 
+export const narrowingReply = {
+  decision:'narrow',title:'Keep integer totals',separable:'Import rounding can ship separately.',
+  acceptance:['Keep totals in integer cents.','Keep the current export format.'],
+  offByDefault:'Leave the new rounding switch off by default.',
+  loss:'New rounding rules are deferred.',
+  remainder:{outcome:'Add import rounding',acceptance:['Apply the new rounding rules to imports.']},
+};
+
 /** The dashboard announces its port after listening and initializing its owner key. */
 export async function dashboardFixturePort(child:ChildProcess):Promise<number> {
   const output = createInterface({input:child.stdout!});
@@ -23,8 +31,10 @@ export async function dashboardFixturePort(child:ChildProcess):Promise<number> {
   throw Error('Dashboard fixture closed stdout before announcing its listening port');
 }
 
-/** A finished child result whose integration gate reused both fast check receipts. */
-export async function deliveredDetailFacts(state:string,now:number,keepOutput=true):Promise<GoalFacts> {
+/** A finished child result with reused check receipts by default. */
+export async function deliveredDetailFacts(state:string,now:number,{keepOutput=true,recordTriageAndIntegration=false,
+  triageReply={decision:'decline-narrowing',why:'The rounding fix fits the existing acceptance.'},
+}:{keepOutput?:boolean;recordTriageAndIntegration?:boolean;triageReply?:Record<string,unknown>}={}):Promise<GoalFacts> {
   const at = (seconds:number) => new Date(now-seconds*1000).toISOString();
   const title = 'Keep the report totals stable';
   const candidate = 'a'.repeat(40);
@@ -53,18 +63,32 @@ export async function deliveredDetailFacts(state:string,now:number,keepOutput=tr
         summary:'The acceptance criterion holds. The build and test checks are still pending with the Runner.',
         criteria:[{met:true,note:'Totals remain in integer cents.'}],findings:[],followUps:['Consider covering a very large ledger.']})));
     }
-    const checks = project.checks.map(({name},index)=>{
-      const directory = join(developer,'check-'+index), invocation = 'check-'+index;
+    const recordChecks = (integration:boolean) => project.checks.map(({name},index)=>{
+      const invocation = 'check-'+index+(integration?'-integration':'');
+      const directory = join(developer,invocation);
       const checkWorkspace = index ? 'clean' as const : undefined;
-      const verificationTiming = index ? {queuedAt:at(39),startedAt:at(34),runMs:16_400} : {queuedAt:at(72),startedAt:at(70),runMs:30_400};
+      const verificationTiming = integration
+        ? index ? {queuedAt:at(14),startedAt:at(14),runMs:3_100} : {queuedAt:at(17),startedAt:at(17),runMs:2_100}
+        : index ? {queuedAt:at(39),startedAt:at(34),runMs:16_400} : {queuedAt:at(72),startedAt:at(70),runMs:30_400};
       mkdirSync(directory);
       write(directory,'invocation.json',{id:invocation,checkName:name,checkTier:'fast',checkWorkspace,checkAdmission:{candidate,base:'base'}});
       write(directory,'started.json',{id:invocation,startedAt:verificationTiming.queuedAt});
       write(directory,'result.json',{id:invocation,exitCode:0,verificationTiming});
       return {invocation,directory,name,tier:'fast' as const,state:'completed',exitCode:0,checkWorkspace,verificationTiming};
     });
+    const checks = recordChecks(false);
+    const integrationChecks = recordTriageAndIntegration ? recordChecks(true) : checks.map(check=>({...check,reusedFrom:check.invocation}));
     const events = terminalEvents({directory:developer,verification:{status:'passed',directory:verifier,candidate},checks,
-      integrationChecks:checks.map(check=>({...check,reusedFrom:check.invocation})),delivery:{status:'delivered',commit:candidate}});
+      integrationChecks,delivery:{status:'delivered',commit:candidate}});
+    if (recordTriageAndIntegration) {
+      const directory = join(artifacts,'developer-triage-1'), invocation = 'triage';
+      mkdirSync(directory);
+      write(directory,'started.json',{id:invocation,startedAt:at(102)});
+      write(directory,'result.json',{id:invocation,exitCode:0,completedAt:at(74)});
+      write(directory,'stdout.log',message(JSON.stringify(triageReply)));
+      events.splice(events.findIndex(event=>event.stage==='Verified'),0,{stage:'Triage',sequence:0,revision:0,invocation,directory});
+      events.forEach((event,index)=>{event.sequence=index+1;});
+    }
     const reports = join(state,'dashboard');
     mkdirSync(reports);
     write(reports,'retained-reports.json',{reports:{'finished-run':{at:at(0),value:{runId:'finished-run',status:'COMPLETED',
@@ -288,11 +312,12 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   // Both tickets checked and the goal's final review running: the second ticket waits for it before it merges.
   const tiered = (stage:string,minutes:number,position:number,total:number,tier:'fast'|'full',phase:'candidate'|'integration',started?:number) =>
     event(stage,minutes,'fr/b/check-'+tier,{check:{phase,tier,name:tier,position,total,checkWorkspace:'clean',...(started!==undefined?{startedAt:at(started)}:{})}});
-  const finalReview = goal({id:'fr1',title:'Budgets and activities on the report',tickets:[ticket('27','Budget column'),ticket('16','Activities report')],
+  const activitiesTicket = ticket('76','Activities report');
+  const finalReview = goal({id:'fr1',title:'Budgets and activities on the report',tickets:[ticket('27','Budget column'),activitiesTicket],
     startedAt:at(120),ticketsAt:at(118),turns:[{at:at(125),end:at(120.5)}],
     aggregateReview:{directory:'fr/review/verifier',at:at(2),tail:{role:'Verifier',text:'Reading src/report/activities.py',at:at(0.3)}},
     outcomes:[outcome({key:'budget',title:'Budget column',ticket:ticket('27','Budget column',true),receipt:{status:'Delivered'},events:done(40,'fr/a')}),
-      outcome({key:'activities',title:'Activities report',ticket:ticket('16','Activities report'),dependencies:[],events:[event('Working',40,'fr/b/developer'),
+      outcome({key:'activities',title:activitiesTicket.title,ticket:activitiesTicket,dependencies:[],events:[event('Working',40,'fr/b/developer'),
         event('Submitted',27,'fr/b/developer'),event('Verifying',27,'fr/b/verifier'),event('Verified',22,'fr/b/verifier',{verdict:passed('Passed: the activities report is complete.',['Complete'])}),
         tiered('Checking',21,1,1,'fast','candidate',21),tiered('CheckPassed',19.8,1,1,'fast','candidate'),tiered('Checking',19.7,2,2,'full','integration',19.7),tiered('CheckPassed',17,2,2,'full','integration')]})]});
   // Earlier runs of the same tickets: a blocked run and a cancelled one fold under the newest.

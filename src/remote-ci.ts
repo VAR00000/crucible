@@ -5,7 +5,7 @@ import {dirname} from 'node:path';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {GitDelivery} from './git.ts';
-import {ciBranch,parseCiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from './ci-check.ts';
+import {ciBranch,parseCiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiJobEvidence,type CiReceipt,type CiRequest,type CiRun} from './ci-check.ts';
 import {buildCiExport,ciGit,inCiExportScratch,scanCiExport} from './ci-export.ts';
 import {withCiExportLock} from './ci-export-lock.ts';
 import {samePath} from './path-identity.ts';
@@ -13,12 +13,20 @@ import {assertNotFactoryRepository} from './self-target.ts';
 import {FactoryStore} from './store.ts';
 import {installedGit} from './windows-long-paths.ts';
 
-export interface CiRunQuery {repository:string; workflow:string; branch:string; candidate:string}
+export interface CiRunQuery {
+  repository:string;
+  workflow:string;
+  branch:string;
+  candidate:string;
+  readWorkflow?:(path:string,signal:AbortSignal)=>Promise<string>;
+}
 
 export interface CiProvider {
   repository(pushUrl:string):string|undefined;
   inspect(query:CiRunQuery,run:CiRun|undefined,signal:AbortSignal):Promise<CiInspection>;
 }
+
+type ObserveExportRun = (run:CiRun)=>void;
 
 const execute=promisify(execFile);
 const commitHash=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -155,26 +163,47 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
     return (await inspectExports(store,true,signal,process.env,true)).join(' ')||undefined;
   }
 
-  async function waitForExport(request:CiRequest,destination:CiDestination,signal:AbortSignal):Promise<CiExportResult> {
+  async function waitForExport(query:CiRunQuery,signal:AbortSignal,observeRun?:ObserveExportRun):Promise<CiExportResult> {
     let run:CiRun|undefined;
+    const jobs=new Map<number|string,CiJobEvidence>();
     let observation:CiInspection={status:'unavailable',reason:'The CI service did not respond.'};
     for(let interval=1000;!signal.aborted;interval=Math.min(interval*2,30_000)){
-      try{observation=await inspect(request,destination,run,signal);}
+      try{observation=await provider.inspect(query,run,signal);}
       catch{if(signal.aborted)break;observation={status:'unavailable',reason:'The CI service did not respond.'};}
-      run=observation.run??run;
-      if(observation.status==='passed'||observation.status==='failed')return observation;
+      if(observeRun&&observation.run?.github&&(observation.status!=='unavailable'||observation.completed)){
+        try{observeRun(observation.run);}
+        catch{/* Presentation evidence cannot affect the check. */}
+      }
+      if(observation.run){
+        if(observation.run.id!==run?.id||observation.run.attempt!==run.attempt)jobs.clear();
+        run=observation.run;
+      }
+      if('jobs' in observation)for(const job of observation.jobs??[]){
+        const key=job.id??JSON.stringify(job);
+        const previous=jobs.get(key);
+        const name=previous&&job.name===`Job ${job.id} (name unavailable)`?previous.name:job.name;
+        const steps=[...new Set([...(previous?.steps??[]),...(job.steps??[])])];
+        const evidence={...previous,...job,name,...(steps.length?{steps}:{})};
+        if(job.tail&&!job.logGap)delete evidence.logGap;
+        jobs.set(key,evidence);
+      }
+      if(observation.status==='passed'||observation.status==='failed')
+        return {...observation,...(jobs.size?{jobs:[...jobs.values()]}:{})};
+      if(observation.status==='unavailable'&&observation.conclusion==='cancelled')
+        return {...observation,conclusion:'cancelled',...(jobs.size?{jobs:[...jobs.values()]}:{})};
       await delay(interval,undefined,{signal}).catch(error=>{if(!signal.aborted)throw error;});
     }
     const reason=observation.status==='unavailable'?observation.reason:
       'No matching push run appeared before the wait deadline. Check the workflow trigger for the configured branch prefix.';
+    const evidence={run,...(jobs.size?{jobs:[...jobs.values()]}:{})};
     if(observation.status==='pending'&&observation.queued)
-      return {status:'unavailable',conclusion:'queued',reason:'The configured pipeline was still waiting for a runner at the CI wait deadline.',run};
+      return {status:'unavailable',conclusion:'queued',reason:'The configured pipeline was still waiting for a runner at the CI wait deadline.',...evidence};
     if(observation.status==='pending'&&run)
-      return {status:'failed',conclusion:'timed_out',reason:'The pipeline exceeded its configured wait deadline.',run};
-    return {status:'unavailable',conclusion:'unavailable',reason,run};
+      return {status:'failed',conclusion:'timed_out',reason:'The pipeline exceeded its configured wait deadline.',...evidence};
+    return {status:'unavailable',conclusion:'unavailable',reason,...evidence};
   }
 
-  async function runExport(request:CiRequest,deadline:number,signal:AbortSignal):Promise<CiExportResult> {
+  async function runExport(request:CiRequest,deadline:number,signal:AbortSignal,observeRun?:ObserveExportRun):Promise<CiExportResult> {
     const unavailable=(reason:string):CiExportResult=>({status:'unavailable',conclusion:'unavailable',reason});
     const remaining=deadline-Date.now();
     if(remaining<=0)return unavailable('The public CI wait deadline expired.');
@@ -231,7 +260,11 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
                 try{store.rememberCiExportScope(scope);}
                 finally{store.close();}
                 await remote.push([{ref,sha:'',candidate}]);
-                result=await waitForExport(request,{...destination,candidate},attemptSignal);
+                result=await waitForExport({repository:destination.repository,workflow:request.check.workflow,
+                  branch:checkedBranch(request),candidate,readWorkflow:async (path,signal)=>{
+                    const contents=await ciGit(request.repo,signal)(scratch,['cat-file','blob',`${candidate}:${path}`]);
+                    return contents.toString('utf8');
+                  }},attemptSignal,observeRun);
               }
             }
           }catch{
@@ -330,10 +363,4 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
   return {resolve,push,inspect,cleanup,runExport,inspectExports,recoverExports};
 }
 
-export function ciEvidenceText(receipt:CiReceipt):string {
-  const {check,candidate,branch,conclusion,run,jobs,reason}=receipt;
-  const status=conclusion==='queued'?'was still queued at the wait deadline':`concluded ${conclusion}`;
-  return [`Remote CI check ${check.name} on ${candidate} (${branch}) ${status}.`,run?.url,reason,
-    ...jobs?.map(job=>`Failed job: ${job.name}\n`+(job.tail?job.tail.split('\n').map(line=>'    '+line).join('\n'):'    Log tail unavailable.'))??[],
-  ].filter(Boolean).join('\n\n');
-}
+export {ciEvidenceText} from './ci-check.ts';

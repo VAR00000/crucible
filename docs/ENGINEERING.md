@@ -64,6 +64,14 @@ Export a Temporal history with `temporal workflow show --workflow-id <id> --outp
 Run `node scripts/replay-history.mjs <history.json> [...]` with the worker version that recorded the histories to check determinism.
 Each file reports its workflow type, event count and replay result. Any failure sets a nonzero exit code.
 
+## Manual suite gates
+
+When maintaining Crucible by hand, `npm run test:fast` gates every change. It runs the tests that need no Temporal server.
+
+Run the complete `npm test` before merging to `main` when the change touches workflow or runtime paths (`deploy/temporal/`, `src/` other than `src/dashboard*.ts`, `scripts/`, `package.json`). Run the complete suite at least once before an activation that follows several merged changes. A docs-, dashboard- or prompt-only change (`docs/`, `prompts/roles/`, `tools/dashboard/`, `src/dashboard*.ts`, Markdown) may be activated on `test:fast` plus its own focused or browser tests.
+
+The suites run files in bounded parallel pools. Files that hold a machine-wide resource run alone. Run one test command at a time. Require passing `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit`.
+
 ## Continuous integration
 
 Use `npm run test:changed -- --dry-run` to preview the affected test files or see which paths require the complete suite. The output records the merge base with `main` and the candidate `HEAD`, and flags local changes when present. Explicit paths use the current worktree with `HEAD` as both revisions. Keep the output with focused verification evidence.

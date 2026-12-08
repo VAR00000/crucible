@@ -47,6 +47,7 @@ async function ticketScenario(t,scenario='normal'){
   const baseline=await git.target(project);
   const tracker=fakeTrackerTools(root);
   const replacement='https://github.com/acme/widgets/issues/44',replacementText='Superseded by #44. Use the replacement instead.';
+  const missingEvidence='The pinned file gives no evidence about the requested output format.';
   const supersession=scenario.startsWith('superseded'),closeFails=scenario.endsWith('close-failed');
   const interruptVerification=['child-cancelled','child-failed','goal-cancelled'].includes(scenario);
   const presentRef='https://github.com/acme/widgets/issues/41';
@@ -145,12 +146,13 @@ async function ticketScenario(t,scenario='normal'){
           await assert.rejects(git.command(spec.cwd,'symbolic-ref','-q','HEAD'));
           assert.equal(existsSync(join(spec.cwd,'present.txt')),false,'The probe reads Git objects');
           assert.equal(spec.timeoutMs,60_000);
-          assert.equal(spec.ticketCheckTokenLimit,32_000);
+          assert.ok(spec.ticketCheckTokenLimit>32_000&&spec.ticketCheckTokenLimit<=96_000);
         }
         if(supersession&&key==='present')
           return perform(spec,print({ticketCheck:{target,superseded:{url:replacement,quote:replacementText}}}));
         if(scenario==='timeout'&&probe[1]==='dispatch'&&key==='present')
           return {state:'completed',directory:spec.directory,exitCode:1,failureCode:'INVOCATION_DEADLINE'};
+        if(scenario==='uncertain')return perform(spec,print({ticketCheck:{target,unchecked:missingEvidence}}));
         const criteria=await Promise.all(items.map(async item=>{
           const path=item.split(' ')[0];
           try{await command('show',`${target}:${path}`);return {state:'satisfied',path,reason:`Committed ${path} contains the expected value`};}
@@ -321,6 +323,10 @@ async function ticketScenario(t,scenario='normal'){
       if(['no-criteria','existence','disproved','stale','check-failed'].includes(scenario))assert.ok(preflightVerdicts);
       if(scenario==='check-failed')assert.ok(preflightCheckFailures);
       if(scenario==='timeout')assert.match(observed.at(-1).detail,/time limit/);
+      if(scenario==='uncertain'){
+        assert.deepEqual(observed.map(item=>item.detail),[missingEvidence,missingEvidence]);
+        assert.deepEqual(authors[0].acceptance,[acceptance[0]]);
+      }
       return;
     }
     assert.deepEqual(authors.map(item=>item.key),['first','second']);
@@ -358,6 +364,7 @@ for(const [scenario,description] of [
   ['disproved','a disproved satisfaction claim dispatches the ticket and its dependents'],
   ['check-failed','a failed required check dispatches the ticket'],
   ['timeout','a timed-out probe dispatches with an inconclusive observation'],
+  ['uncertain','a probe with insufficient evidence records its reason and dispatches the original acceptance'],
   ['verification-timeout','a timed-out verifier dispatches with an inconclusive observation'],
   ['child-cancelled','cancelling only the verification child dispatches with an inconclusive observation'],
   ['child-failed','losing the verification child dispatches with an inconclusive observation'],

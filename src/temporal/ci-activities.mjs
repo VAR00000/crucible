@@ -1,5 +1,6 @@
 import {Context} from '@temporalio/activity';
-import {mkdirSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {mkdirSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
@@ -23,8 +24,32 @@ async function observe(operation){
 
 export const resolveRemoteCi=request=>observe(()=>ci.resolve(request));
 export const pushRemoteCi=(request,destination)=>observe(signal=>ci.push(request,destination,signal));
-export const runRemoteCiExport=(request,deadline)=>observe(signal=>ci.runExport(request,deadline,signal));
-export const inspectRemoteCi=(request,destination,run)=>observe(signal=>ci.inspect(request,destination,run,signal));
+function progressWriter(request){
+  const {identity,candidate,base,check,directory}=request;
+  const path=join(directory,'ci-progress.json');
+  let published;
+  return run=>{
+    const key=JSON.stringify(run);
+    if(key===published)return;
+    const temporary=path+'.'+randomUUID()+'.tmp';
+    try{
+      mkdirSync(directory,{recursive:true});
+      /** @type {import('../ci-check.ts').CiRunProgress} */
+      const progress={identity,candidate,base,name:check.name,url:run.url,github:run.github,at:new Date().toISOString()};
+      writeFileSync(temporary,JSON.stringify(progress),{flag:'wx'});
+      renameSync(temporary,path);
+      published=key;
+    }finally{rmSync(temporary,{force:true});}
+  };
+}
+export const runRemoteCiExport=(request,deadline)=>observe(signal=>ci.runExport(request,deadline,signal,progressWriter(request)));
+export const inspectRemoteCi=(request,destination,run)=>observe(async signal=>{
+  const observation=await ci.inspect(request,destination,run,signal);
+  if(observation.run?.github&&!isDeepStrictEqual(observation.run,run)&&(observation.status!=='unavailable'||observation.completed)){
+    try{progressWriter(request)(observation.run);}catch{/* Presentation evidence cannot affect the check. */}
+  }
+  return observation;
+});
 export const removeRemoteCi=(request,destination)=>observe(signal=>ci.cleanup(request,destination,signal));
 
 function retain(directory,name,receipt){

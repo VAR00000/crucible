@@ -13,12 +13,14 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {dirname,join,relative} from 'node:path';
 import {GitDelivery} from '../src/git.ts';
+import {ciEvidenceText} from '../src/remote-ci.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WorkerSupervisor} from '../src/worker-supervision.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
 import {workerLogger} from '../src/worker-log.ts';
-import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
+import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type GoalFacts,type OutcomeFacts,type OutcomePhase,type OutcomeState,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard-data.ts';
+import {verificationPolicyHash} from '../src/verification-policy.ts';
 import {performAction} from '../src/dashboard-actions.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 import {dashboardCredentials,dashboardNotificationsFile,dashboardRecordFile,ownerKey,ownerLink} from '../src/dashboard-auth.ts';
@@ -30,15 +32,61 @@ import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
-import {figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectTickets,releaseFooter,stepDuration,trackerLinks} from '../tools/dashboard/view.js';
+import {dashboardTickets,figure,goalStatus,graphNode,liveRows,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectTickets,releaseFooter,stepDuration,trackerLinks} from '../tools/dashboard/view.js';
 import {openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
-import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle} from './dashboard-fixtures.ts';
+import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
 import {nextIssue} from '../src/issues.ts';
 import {finalReviewReport} from '../src/final-review.ts';
 import {routedAssignmentStatus} from '../src/temporal-assignment-status.ts';
 import {watchObservation} from '../src/watch-events.ts';
 import {inspectWatchQueue,WatchQueue} from '../src/watch-queue.ts';
+
+test('ticket tiles partition the retained tickets by phase and owner attention',()=>{
+  const view = fixtureStates(Date.UTC(2026,0,15,12)).running!;
+  const goal = {...view.running[0]!,needs:[]};
+  const phases = {
+    delivered:['delivered','delivered'],running:['running','running'],repairing:['running','running'],
+    'in-progress':['running','running'],blocked:['blocked','needs'],'needs-owner':['waiting','needs'],
+    'waits-for-ticket':['queued','queued'],'not-started':['held','queued'],'external-wait':['waiting','queued'],
+    paused:['waiting','queued'],stopped:['stopped','queued'],
+  } as const satisfies Record<OutcomePhase,readonly [OutcomeState,string]>;
+  const examples = [
+    ...Object.entries(phases).map(([phase,[state,bucket]])=>({phase:phase as OutcomePhase,state,step:phase,bucket})),
+    {state:'running',step:'Reviewing ruling',bucket:'running'},
+    {state:'running',step:'Orchestrator triage',bucket:'running'},
+    {state:'running',step:'Integration check 2 of 3',bucket:'running'},
+    {state:'waiting',step:'Waiting for CI',bucket:'running'},
+    {state:'waiting',step:'Waiting for provider limit, resumes ~12:00',bucket:'running'},
+    {state:'waiting',step:'Leaving joint integration',bucket:'running'},
+    {state:'waiting',step:'Waiting to resume',resumingAfterHold:true,bucket:'running'},
+    {state:'waiting',step:'Waiting for CI',needsOwner:'recheck',bucket:'needs'},
+    {state:'waiting',step:'Developer waiting for your approval',bucket:'needs'},
+    {state:'waiting',step:'Waiting: Command approval needed',bucket:'needs'},
+    {state:'waiting',step:'Waiting for subscription access',bucket:'queued'},
+    {state:'waiting',step:'Waiting for overlapping tickets',bucket:'queued'},
+    {state:'queued',step:'Queued: machine limit',bucket:'queued'},
+    {state:'queued',step:'Paused by the scheduler under sustained machine pressure',bucket:'queued'},
+    {state:'stopped',step:'Cancelled',bucket:'queued'},
+    {state:'delivered',step:'Superseded',bucket:'queued'},
+    {state:'stopped',step:'Report ready',bucket:'queued'},
+  ] as const;
+  const outcomes = examples.map(({bucket,...status},index)=>({...status,key:'ticket-'+index,title:status.step,
+    ticket:{label:'#'+index,url:'https://github.com/example/ticket-tiles/issues/'+index,title:status.step,closed:bucket==='running'},
+    rounds:0,pipeline:[],repairs:[]}));
+  const older = {...goal,id:'old',startedAt:'2026-01-01',outcomes:[{...outcomes[1]!,state:'delivered' as const,phase:'delivered' as const}]};
+  const current = {...goal,startedAt:'2026-01-15',outcomes,needs:[
+    {kind:'question' as const,outcome:outcomes.find(item=>item.step==='Reviewing ruling')!.key,
+      attention:true,question:'A question from the planning conversation',summary:'Planning question',suggestions:[]},
+    {kind:'external-wait' as const,outcome:outcomes.find(item=>item.step==='Waiting for overlapping tickets')!.key,
+      attention:true,summary:'Waiting for overlapping tickets',suggestions:[]},
+  ]};
+  const draft = {...goal,id:'draft',draft:true as const};
+  const planning = {...goal,id:'planning',state:'planning' as const,outcomes:[]};
+  const snapshot = {...view,running:[current,planning],needsYou:[current],history:[older],drafts:[draft]};
+  assert.deepEqual(dashboardTickets(snapshot).map(({outcome,bucket})=>[outcome.key,bucket]),
+    examples.map(({bucket},index)=>['ticket-'+index,bucket]));
+});
 
 test('superagent dashboard shows the escalation and the exact answer on the affected ticket only',async()=>{
   const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
@@ -390,8 +438,8 @@ test('a parallel check does not pass a Verifier that has no verdict yet',()=>{
     event('Checking',10,'a/check',{check:{phase:'candidate',position:1,total:1,startedAt:at(10)}})];
   const live = outcomeView(outcome({events}),{status:'RUNNING',target:'main'},new Map(),new Set());
   const steps = pipelineLanes(live).flatMap(lane=>lane.steps);
-  assert.deepEqual(steps.filter(step=>['Verifier','Checks'].includes(step.name)).map(step=>[step.name,step.marker,step.current]),
-    [['Verifier','running',false],['Checks','running',true]]);
+  assert.deepEqual(steps.filter(step=>['Verifier','Checks'].includes(step.name)).map(step=>[step.name,step.marker,step.current,step.currentStatus]),
+    [['Verifier','running',false,'Reviewing'],['Checks','running',true,'Running']]);
 });
 
 test('a first-pass verdict leaves the Verifier step running while another review and a check run',()=>{
@@ -957,7 +1005,7 @@ test('the dashboard sends a planning answer by intake ID while delivery is activ
     assert.equal(linked.sources,undefined);
     assert.equal(nextIssue(linked),undefined,'the inherited conversation does not reread the parent issue');
     const data=new DashboardData(state,'http://localhost:8233/');
-    const facts=await data.goalFacts(store,linked,'Fixture',new Map([[assigned.url,assigned]]));
+    const facts=await data.goalFacts(store,linked,'Fixture');
     assert.equal(facts.continuationOf,intake.id);
     assert.equal(facts.title,'Use JSON');
     assert.deepEqual(facts.tickets,[],'copied context does not bind the running ticket to the linked intake');
@@ -1179,6 +1227,8 @@ test('a superseded ticket names its replacement and leaves its acceptance untick
   const receipt={status:'Superseded',replacement};
   const view=outcomeView({...facts,receipt},{status:'COMPLETED',target:'main'},new Map(),new Set());
   assert.equal(view.step,'Superseded');
+  const superseded = goalView(goal({status:'COMPLETED',outcomes:[{...facts,receipt}]}),NOW);
+  assert.deepEqual(dashboardTickets(dashboardView([superseded],context)).map(item=>item.bucket),['queued']);
   assert.deepEqual(trackerLinks(goalView(goal(),NOW),view).map(({text,url})=>[text,url]),[['Replacement #44',replacement]]);
   assert.equal(view.pipeline[0]?.name,'Still needed?');
   assert.match(view.pipeline[0]?.note??'',/Superseded.*44/s);
@@ -1451,16 +1501,328 @@ test('a provider usage limit is a wait with its resume time, not a failure and n
   assert.match(view.next!,/resumes it automatically/);
 });
 
+test('planning shows only the current goal’s bound tickets or its own title',()=>{
+  const planning = goal({admitted:false,pending:true,outcomes:[],tickets:[]});
+  const labels = (inputs:GoalFacts) => liveRows(goalView(inputs,NOW)).map(row=>[row.ticket,row.title]);
+  assert.deepEqual(labels(planning),[['',planning.title]]);
+  assert.deepEqual(labels({...planning,tickets:[ticket('14','Export reports'),ticket('16','Check totals')]}),
+    [['#14 #16','Export reports · Check totals']]);
+});
+
+test('goal facts read the planning policy and ticket labels from the same retained capture',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-ci-capture-'));
+  const git=new GitDelivery(),repo=join(state,'repo');
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  mkdirSync(repo);
+  await git.command(repo,'init','-b','main');
+  const commit=async (message:string)=>{
+    await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','--allow-empty','-m',message);
+    return git.command(repo,'rev-parse','HEAD');
+  };
+  const originalBase=await commit('Original workspace base');
+  const base=await commit('Concurrent target delivery');
+  const candidate=await commit('Reconciled delivery');
+  const check={kind:'ci',name:'Captured GitHub suites',provider:'github-actions',workflow:'test.yml',remote:'origin',branchPrefix:'ci'} as const;
+  const secondCheck={...check,name:'Public build',workflow:'build.yml'};
+  const project={id:'p',repo,target:'main',checks:[{kind:'test' as const,name:'Lint',executable:process.execPath,args:[]}],ciChecks:[check,secondCheck]};
+  store.registerProject({...project,ciChecks:[{...check,name:'Current GitHub suites'}]});
+  const older=store.createIntake('p','Earlier unrelated work');
+  const ref=(id:string)=>({tracker:'github' as const,id,url:`https://github.com/acme/widgets/issues/${id}`});
+  store.claimTicket({intake:older.id,outcome:'outcome',title:'Unrelated earlier ticket',ticket:ref('1')});
+  const intake=store.createIntake('p',`Export the reports. Related discussion is on ${ref('1').url}`);
+  const data=new DashboardData(state,context.temporalUi);
+  const directory=join(data.artifactRoot(intake.id),'temporal-'+intake.revision);
+  mkdirSync(directory,{recursive:true});
+  const path=join(directory,'goal.json');
+  const capture=JSON.stringify({intake,project});
+  writeFileSync(path,capture);
+  const bound={...intake,temporalGoalManifest:{revision:intake.revision,path,sha256:createHash('sha256').update(capture).digest('hex'),routeAttempt:'fixture'}};
+  const unbound=await data.goalFacts(store,bound,'testbed');
+  assert.deepEqual([unbound.title,unbound.tickets,unbound.ciChecks],['Export the reports',[],[check.name,secondCheck.name]]);
+  for(const [id,title] of [['14','Export reports'],['16','Check totals']] as const)
+    store.claimTicket({intake:intake.id,outcome:id,title,ticket:ref(id)});
+  const view=goalView(await data.goalFacts(store,bound,'testbed'),NOW);
+  assert.deepEqual(view.tickets.map(ticket=>[ticket.label,ticket.title]),[['#14','Export reports'],['#16','Check totals']]);
+  assert.deepEqual(view.pipeline.filter(step=>step.id?.startsWith('ci-')).map(step=>step.name),['CI · Captured GitHub suites','CI · Public build']);
+
+  const runId='capture-run',identity=randomUUID(),ciDir=join(directory,'developer-ci-'+identity);
+  const admitted={...bound,plan:[{key:'14',outcome:'Export reports',acceptance:[],dependencies:[],covers:[]}],
+    temporalAdmission:{revision:intake.revision,namespace:'default',taskQueue:'q',fingerprint:'f',workflowId:'goal',runId}};
+  data.reports.set(runId,{value:{status:'COMPLETED',runId,closedAt:at(1),receipts:[{key:'14',status:'Delivered'}]}});
+  const binding=store.tickets(intake.id).find(binding=>binding.outcome==='14')!;
+  store.saveTicket({...binding,settlement:{outcome:'Delivered',closed:true,commit:candidate,at:at(1)}});
+  const read=async()=>goalView(await data.goalFacts(store,admitted,'testbed'),NOW).outcomes[0]!;
+  assert.equal((await read()).state,'stopped','the settlement alone cannot stand in for CI evidence');
+  mkdirSync(ciDir);
+  store.recordTicketCi(intake.id,'14',identity,{candidate,name:check.name,conclusion:'success',directory:ciDir});
+  const receipt={identity,check,candidate,base,policyHash:verificationPolicyHash(project),status:'passed',conclusion:'success',startedAt:at(3),completedAt:at(2)};
+  const secondIdentity=randomUUID(),secondDirectory=join(directory,'developer-ci-'+secondIdentity);
+  const secondReceipt={...receipt,identity:secondIdentity,check:secondCheck,startedAt:at(2),completedAt:at(1)};
+  mkdirSync(secondDirectory);
+  writeFileSync(join(secondDirectory,'ci-evidence.json'),JSON.stringify(secondReceipt));
+  store.recordTicketCi(intake.id,'14',secondIdentity,{candidate,name:secondCheck.name,conclusion:'success',directory:secondDirectory});
+  const lifecycle=(stage:string,sequence:number,fields:Partial<TimedEvent>={})=>({
+    sequence,revision:0,stage,invocation:'fixture',directory,...fields,
+  });
+  const merge=lifecycle('Delivered',2,{candidate,base,at:at(1)});
+  const progress=(events:ReturnType<typeof lifecycle>[])=>({key:'14',workflowId:'goal/14',runId:'child-run',revision:0,controlRevision:0,paused:false,events});
+  const report=(events:ReturnType<typeof lifecycle>[])=>data.reports.set(runId,{value:{
+    status:'COMPLETED',runId,closedAt:at(1),progress:[progress(events)],receipts:[{key:'14',status:'Delivered'}],
+  }});
+  report([merge]);
+  for(const scope of [{candidate:'c'.repeat(40)},{base:'c'.repeat(40)},{policyHash:'different-policy'}]) await t.test('rejects mismatched '+Object.keys(scope)[0],async()=>{
+    writeFileSync(join(ciDir,'ci-evidence.json'),JSON.stringify({...receipt,...scope}));
+    assert.equal((await read()).state,'stopped',JSON.stringify(scope));
+  });
+  writeFileSync(join(ciDir,'ci-evidence.json'),JSON.stringify(receipt));
+  const delivered=await read();
+  assert.deepEqual([delivered.state,delivered.pipeline.find(step=>step.name==='Merged')?.state],['delivered','done']);
+  const pending=lifecycle('Waiting for CI',1,{candidate,base,directory:ciDir,at:at(3),ci:{name:check.name}});
+  await t.test('recovers the terminal receipt within a partial lifecycle window',async()=>{
+    report([pending,merge]);
+    assert.equal((await read()).state,'delivered');
+    const secondPassed=lifecycle('CI passed',2,{candidate,base,directory:secondDirectory,at:at(1),ci:{name:secondCheck.name,conclusion:'success'}});
+    report([secondPassed,{...merge,at:at(0),sequence:3}]);
+    const items=(await read()).pipeline.filter(step=>step.id?.startsWith('ci-'));
+    assert.deepEqual(items.map(step=>[step.name,step.note]),[['CI · Captured GitHub suites','passed'],['CI · Public build','passed']]);
+    assert.equal((await read()).state,'delivered');
+  });
+  await t.test('a wrong-policy workflow result cannot qualify delivery',async()=>{
+    rmSync(join(ciDir,'ci-evidence.json'));
+    try {
+      const observed=lifecycle('CI passed',1,{candidate,base,policyHash:'wrong-policy',directory:ciDir,
+        at:at(2),ci:{name:check.name,conclusion:'success'}});
+      report([observed,merge]);
+      assert.equal((await read()).state,'stopped');
+      report([{...observed,policyHash:receipt.policyHash},merge]);
+      assert.equal((await read()).state,'delivered');
+    } finally {writeFileSync(join(ciDir,'ci-evidence.json'),JSON.stringify(receipt));}
+  });
+  const failed=lifecycle('CI failed',2,{candidate,base,directory:ciDir+'-retry',at:at(2),ci:{name:check.name,conclusion:'failure'}});
+  report([failed,{...merge,sequence:3}]);
+  assert.equal((await read()).state,'stopped','an older passing receipt cannot override the retry result');
+  await t.test('same-commit Re-check starts with fresh CI rows after a hold and after history eviction',async()=>{
+    const settled=store.tickets(intake.id).find(binding=>binding.outcome==='14')!;
+    store.saveTicket({...settled,settlement:undefined});
+    const url='https://github.com/acme/widgets/actions/runs/42';
+    const priorFailure={...lifecycle('CI failed',2,{candidate,base,directory:secondDirectory,at:at(1),
+      ci:{name:secondCheck.name,conclusion:'failure',url}}),invocation:secondIdentity};
+    writeFileSync(join(secondDirectory,'ci-evidence.json'),JSON.stringify({
+      ...secondReceipt,status:'failed',conclusion:'failure',run:{url},
+    }));
+    const hold=lifecycle('NeedsOwner',3,{candidate,base,at:at(1)});
+    const resubmitted=lifecycle('Submitted',4,{candidate,base});
+    const retryIdentity=randomUUID();
+    const retry={...lifecycle('Waiting for CI',5,{candidate,base,directory:join(directory,'developer-recheck-1-ci-'+retryIdentity),
+      at:at(0),ci:{name:check.name}}),invocation:retryIdentity};
+    const local=lifecycle('Checking',25,{candidate,base,at:at(0),directory:join(directory,'check-recheck-1'),
+      check:{name:'Lint',phase:'integration',position:1,total:20}});
+    try {
+      for(const [events,firstNote] of [
+        [[priorFailure,hold,resubmitted],'Not started'],
+        [[priorFailure,hold,resubmitted,retry],'starting'],
+        [[retry],'starting'],
+        [[{...retry,directory:join(directory,'invocation-'+'d'.repeat(64))}],'starting'],
+        [[local],'Not started'],
+        [[{...local,stage:'CheckPassed'}],'Not started'],
+        [[local,{...local,stage:'CheckPassed',sequence:26}],'Not started'],
+      ] as const){
+        data.reports.set(runId,{value:{status:'RUNNING',runId,progress:[progress([...events])],receipts:[]}});
+        const facts=await data.goalFacts(store,admitted,'testbed');
+        const item=goalView(facts,NOW).outcomes[0]!;
+        assert.deepEqual(item.pipeline.filter(step=>step.id?.startsWith('ci-')).map(step=>[step.note,step.runUrl]),
+          [[firstNote,undefined],['Not started',undefined]]);
+        assert.deepEqual(item.pipeline.find(step=>step.id==='ci-1')?.earlierCiRuns,[{note:'failed',url}]);
+      }
+    } finally {
+      store.saveTicket(settled);
+      writeFileSync(join(secondDirectory,'ci-evidence.json'),JSON.stringify(secondReceipt));
+    }
+  });
+  await t.test('reads live public export progress from the matching CI invocation',async()=>{
+    const url='https://github.com/acme/widgets/actions/runs/43';
+    const exportIdentity=randomUUID(),exportDirectory=join(directory,'developer-ci-'+exportIdentity);
+    mkdirSync(exportDirectory);
+    const exported={...pending,directory:exportDirectory,detail:'Waiting for the public CI export and matching push run.',invocation:exportIdentity};
+    const progressPath=join(exportDirectory,'ci-progress.json');
+    const live=async (events:ReturnType<typeof lifecycle>[])=>{
+      data.reports.set(runId,{value:{status:'RUNNING',runId,progress:[progress(events)],receipts:[]}});
+      const step=pipelineLanes(await read()).flatMap(lane=>lane.steps).filter(step=>step.id==='ci-0');
+      assert.equal(step.length,1);
+      return step[0]!;
+    };
+    assert.equal((await live([exported])).note,'starting');
+    const queued={identity:exportIdentity,candidate,base,name:check.name,url,state:'queued',at:at(2)};
+    for (const mismatch of [{identity:secondIdentity},{candidate:originalBase},{base:originalBase},{name:secondCheck.name},
+      {at:at(10)},{url:'https://example.test/actions/runs/43'}]) {
+      writeFileSync(progressPath,JSON.stringify({...queued,...mismatch}));
+      assert.equal((await live([exported])).note,'starting');
+    }
+    writeFileSync(progressPath,JSON.stringify(queued));
+    const waiting=await live([exported]);
+    assert.deepEqual([waiting.note,waiting.marker,waiting.runUrl],['Queued on GitHub','running',url]);
+    writeFileSync(progressPath,JSON.stringify({...queued,state:'running',at:at(1)}));
+    const running=await live([exported]);
+    assert.deepEqual([running.note,running.marker,running.runUrl,running.at],['CI running','running',url,at(1)]);
+    for (const [status,conclusion,note,marker] of [
+      ['waiting',undefined,'Queued on GitHub','neutral'],
+      ['requested',undefined,'requested','neutral'],
+      ['in_progress',undefined,'CI running','running'],
+      ['completed','success','passed','passed'],
+      ['completed','failure','failed','failed'],
+      ['completed','timed_out','failed','failed'],
+      ['completed','cancelled','cancelled','neutral'],
+      ['completed','skipped','skipped','neutral'],
+    ]) {
+      writeFileSync(progressPath,JSON.stringify({...queued,github:{status,conclusion,startedAt:at(3)}}));
+      const step=await live([exported]);
+      assert.deepEqual([step.note,step.marker,step.runUrl],[note,marker,url]);
+      if(status==='in_progress')assert.equal(step.at,at(3));
+    }
+    for (const previous of [queued,{...queued,state:'running',at:at(1)}]) {
+      writeFileSync(progressPath,JSON.stringify(previous));
+      assert.equal((await live([exported])).marker,'running');
+      writeFileSync(progressPath,JSON.stringify({...previous,state:'unavailable',at:at(0)}));
+      const unavailable=await live([exported]);
+      assert.deepEqual([unavailable.note,unavailable.marker,unavailable.runUrl],['Result unavailable','neutral',url]);
+    }
+    const terminal=lifecycle('CI passed',2,{candidate,base,directory:exportDirectory,at:at(0),ci:{name:check.name,conclusion:'success',url}});
+    assert.equal((await live([exported,terminal])).note,'passed');
+  });
+  report([]);
+  assert.equal((await read()).state,'stopped','a retained result cannot supply its own base');
+  await t.test('recovers the reconciled delivery from the bound review and observed target',async()=>{
+    const verifier=join(directory,'verifier-base-reconciled');
+    mkdirSync(verifier);
+    const writeReview=(scope:object)=>writeFileSync(join(verifier,'invocation.json'),JSON.stringify({
+      directory:verifier,mvpGit:{base:originalBase},stdin:'Verifier input\n\nVerification candidate:\n'+JSON.stringify(scope),
+    }));
+    const scope={candidate,base,policyHash:receipt.policyHash};
+    writeReview(scope);
+    store.saveTicket({...store.tickets(intake.id).find(binding=>binding.outcome==='14')!,
+      settlement:{outcome:'Delivered',closed:true,commit:candidate,evidenceDirectory:verifier,at:at(1)}});
+    assert.equal((await read()).state,'delivered');
+    for(const mismatch of [{candidate:base},{base:originalBase},{policyHash:'wrong-policy'}]){
+      writeReview({...scope,...mismatch});
+      assert.equal((await read()).state,'stopped',JSON.stringify(mismatch));
+    }
+    writeReview(scope);
+    const later=await commit('Later target delivery');
+    assert.equal((await read()).state,'delivered','delivery is recovered through target ancestry');
+    await git.command(repo,'update-ref','refs/heads/main',base,later);
+    try {assert.equal((await read()).state,'stopped','the settlement cannot prove delivery off the target');}
+    finally {await git.command(repo,'update-ref','refs/heads/main',candidate,base);}
+  });
+
+  const member='d'.repeat(40);
+  const other=store.tickets(intake.id).find(binding=>binding.outcome==='16')!;
+  store.saveTicket({...binding,ciEvidence:{},settlement:{outcome:'Delivered',closed:true,commit:candidate,verifiedCandidate:member,at:at(1)}});
+  store.saveTicket({...other,settlement:{outcome:'Delivered',closed:true,commit:candidate,verifiedCandidate:'e'.repeat(40),at:at(1)}});
+  store.recordTicketCi(intake.id,'16',identity,{candidate,name:check.name,conclusion:'success',directory:ciDir});
+  store.recordTicketCi(intake.id,'16',secondIdentity,{candidate,name:secondCheck.name,conclusion:'success',directory:secondDirectory});
+  report([merge]);
+  await t.test('recovers joint delivery CI for the shared candidate from the same goal',async()=>{
+    assert.equal((await read()).state,'delivered');
+  });
+});
+
+test('configured CI is planned once and delivery requires its results and an observed merge',async t=>{
+  const ci = {name:'Windows build',url:'https://github.com/example/project/actions/runs/42'};
+  const other = {name:'Public build'};
+  const configured = {ciChecks:[ci.name,other.name]};
+  const planning = goalView(goal({...configured,admitted:false,pending:true,outcomes:[]}),NOW);
+  assert.deepEqual(planning.pipeline.filter(step=>step.id?.startsWith('ci-')).map(step=>step.note),['Not started','Not started']);
+  for(const stage of [{ready:true,starting:true},{planningError:'Planning failed'}]) await t.test(stage.starting?'creating tickets keeps planned CI':'failed planning keeps planned CI',()=>{
+    const view=goalView(goal({...configured,...stage,admitted:false,pending:false,outcomes:[]}),NOW);
+    assert.deepEqual(view.pipeline.filter(step=>step.id?.startsWith('ci-')).map(step=>step.note),['Not started','Not started']);
+  });
+  const start = event('Waiting for CI',5,'a/ci',{ci,detail:'The configured pipeline is waiting for a runner.'});
+  const running = event('Waiting for CI',4,'a/ci',{ci,detail:'The configured pipeline is running.'});
+  const passed = event('CI passed',3,'a/ci',{ci:{...ci,conclusion:'success'}});
+  const second = event('CI passed',2,'a/ci-2',{ci:{...other,conclusion:'success'}});
+  const merged = event('Delivered',1);
+  const failedLocal = event('CheckFailed',6,'a/local',{check:{name:'Lint',phase:'integration',position:1,total:1}});
+  for(const detail of ['Waiting for the configured CI remote.','Waiting for the matching push run.','Waiting for the public CI export and matching push run.']) await t.test(detail,()=>{
+    const view=goalView(goal({...configured,outcomes:[outcome({events:[{...start,detail,ci:{name:ci.name}}]})]}),NOW);
+    const step=view.outcomes[0]?.pipeline.find(step=>step.id==='ci-0');
+    assert.deepEqual([step?.note,step?.runUrl],['starting',undefined]);
+  });
+  for (const [events,status,marker,isDelivered] of [
+    [[start],'Queued on GitHub','running',false],
+    [[start,running],'CI running','running',false],
+    [[start,running,{...passed,stage:'CI failed',ci:{...ci,conclusion:'failure'}},merged],'failed','failed',false],
+    [[start,running,passed,second],'passed','passed',false],
+    [[failedLocal,start,running,passed,second,merged],'passed','passed',false],
+    [[start,running,passed,second,merged],'passed','passed',true],
+  ] as const) {
+    const finished = goalView(goal({...configured,status:isDelivered?'COMPLETED':'RUNNING',outcomes:[outcome({
+      ticket:{...ticket('14','Export reports'),closed:true},events:[event('Working',30),...events],receipt:{status:'Delivered'},
+    })]}),NOW);
+    const item = finished.outcomes[0]!;
+    const steps = pipelineLanes(item).flatMap(lane=>lane.steps).filter(step=>step.id?.startsWith('ci-'));
+    assert.equal(steps.length,2);
+    assert.deepEqual([steps[0]?.note,steps[0]?.marker,steps[0]?.runUrl],[status,marker,ci.url]);
+    assert.equal(graphNode(item,finished).phase==='delivered',isDelivered);
+    const view = dashboardView([finished],context);
+    assert.equal(dashboardTickets(view)[0]?.bucket==='delivered',isDelivered);
+    assert.equal(projectTickets(view,'p').tickets[0]?.outcome.phase==='delivered',isDelivered);
+  }
+  const retry=goalView(goal({...configured,outcomes:[outcome({events:[start,running,passed,second,
+    event('Submitted',1,'a/developer',{candidate:'new candidate'}),event('Waiting for CI',0,'b/ci',{ci:{name:ci.name}})]})]}),NOW).outcomes[0]!;
+  assert.deepEqual(retry.pipeline.filter(step=>step.id?.startsWith('ci-')).map(step=>[step.note,step.runUrl]),
+    [['starting',undefined],['Not started',undefined]],'a new submission clears earlier CI outcomes and run links');
+  const report=goalView(goal({status:'COMPLETED',outcomes:[outcome({receipt:{status:'Completed'},events:[event('Completed',1)]})]}),NOW);
+  assert.deepEqual([report.state,report.step,report.result],['finished','Report ready','completed']);
+  assert.equal(graphNode(report.outcomes[0]!,report).phase,'stopped');
+  assert.equal(report.pipeline.find(step=>step.name==='Merged')?.state,'todo');
+  const unconfirmed=goalView(goal({...configured,status:'COMPLETED',outcomes:[outcome({
+    ticket:ticket('14','Export reports'),events:[passed,merged],receipt:{status:'Delivered'},
+  })]}),NOW);
+  assert.deepEqual([unconfirmed.state,unconfirmed.step,unconfirmed.result],['stopped','Delivery not confirmed','completed']);
+  const unconfirmedView=dashboardView([unconfirmed],context);
+  assert.notEqual(dashboardTickets(unconfirmedView)[0]?.bucket,'delivered');
+  assert.notEqual(graphNode(unconfirmed.outcomes[0]!,unconfirmed).phase,'delivered');
+  assert.deepEqual(watchObservation(unconfirmedView).candidates.map(item=>[item.event.kind,item.event.state]),
+    [['goal-ended','completed']]);
+});
+
+test('a completed goal updates its existing wake when CI delivery evidence arrives',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-goal-wake-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const queue=new WatchQueue(state);
+  try {
+    const ci={name:'Windows build',url:'https://github.com/example/project/actions/runs/42',conclusion:'success'};
+    const merged=event('Delivered',1);
+    const finished=(events:TimedEvent[])=>goalView(goal({ciChecks:[ci.name],status:'COMPLETED',closedAt:at(1),
+      outcomes:[outcome({ticket:{...ticket('8'),closed:true},events,receipt:{status:'Delivered'}})]}),NOW);
+    const completed=finished([merged]);
+    const delivered=finished([event('CI passed',2,'a/ci',{ci}),merged]);
+    assert.deepEqual([completed.result,delivered.result],['completed','delivered']);
+    queue.register({name:'owner',events:['goal-ended']});
+    queue.observe(watchObservation(dashboardView([],{...context,at:at(3)})));
+    queue.observe(watchObservation(dashboardView([completed],context)));
+    const first=queue.wakeEventsAfter(0);
+    assert.deepEqual(first.events.map(({kind,reason})=>[kind,reason]),[['goal-ended','Goal run completed.']]);
+    queue.observe(watchObservation(dashboardView([delivered],context)));
+    assert.deepEqual(queue.wakeEventsAfter(first.cursor).events,[]);
+    assert.deepEqual(queue.wakeEventsAfter(0).events.map(item=>({...item})),[{...first.events[0],reason:'Goal delivered.'}]);
+    const updated=await queue.wait('owner',{timeoutMs:0,write:()=>{}});
+    assert.deepEqual([updated?.id,updated?.state],[first.events[0]?.id,'delivered']);
+  } finally {queue.close();}
+});
+
 test('remote CI waits visibly with a run link and a terminal red run notifies the watcher',()=>{
   const ci={name:'Windows build',url:'https://github.com/example/project/actions/runs/42'};
   const events=[event('Working',30),event('Submitted',20),event('Verifying',18,'a/verifier'),event('Verified',15,'a/verifier'),
+    event('Waiting for CI',3,'a/ci',{ci,detail:'The configured pipeline is running.'}),
     event('Waiting for CI',2,'a/ci',{ci,detail:'GitHub Actions is unavailable. Waiting to read the same workflow run.'})];
   const running=goalView(goal({outcomes:[outcome({events})]}),NOW);
-  assert.equal(running.state,'waiting');
+  assert.equal(running.state,'running');
   assert.equal(running.needsYou,false);
   const waiting=running.outcomes[0]!;
-  assert.deepEqual([waiting.step,waiting.pipeline.find(step=>step.name==='Waiting for CI')?.runUrl],['Waiting for CI',ci.url]);
-  const steps=pipelineLanes(waiting).flatMap(lane=>lane.steps).filter(step=>step.name==='Waiting for CI');
+  assert.deepEqual([waiting.step,waiting.pipeline.find(step=>step.name==='CI · Windows build')?.runUrl],['CI running',ci.url]);
+  const steps=pipelineLanes(waiting).flatMap(lane=>lane.steps).filter(step=>step.name==='CI · Windows build');
   assert.deepEqual(steps.map(step=>[step.current,step.runUrl]),[[true,ci.url]]);
   const view=dashboardView([goalView(goal({status:'COMPLETED',closedAt:at(1),outcomes:[outcome({events:[...events,
     event('CI failed',1,'a/ci',{ci:{...ci,conclusion:'failure'}})],receipt:{status:'Blocked'},
@@ -1483,6 +1845,58 @@ test('a refused public scan displays hits and dropped workflow changes without a
   assert.ok(JSON.stringify(view).includes(reason));
 });
 
+test('a public CI retry keeps one row and a failed retry exposes the attempt evidence in the owner hold',()=>{
+  const firstUrl='https://github.com/example/project/actions/runs/50',url='https://github.com/example/project/actions/runs/51';
+  const ci={name:'Public build',url};
+  const detail='Retrying public CI once on the same candidate after a setup failure.';
+  const events=[event('Working',30),event('Verified',15,'a/verifier'),
+    event('Waiting for CI',10,'a/ci',{ci:{...ci,url:firstUrl},github:{status:'completed',conclusion:'failure'}}),
+    event('Waiting for CI',5,'a/ci-retry',{ci:{name:ci.name},detail})];
+  const retry=goalView(goal({outcomes:[outcome({events})]}),NOW);
+  assert.equal(retry.needsYou,false);
+  assert.equal(retry.outcomes[0]?.step,'starting');
+  assert.equal(retry.outcomes[0]?.reason,detail);
+  const rows=(view:typeof retry)=>view.outcomes[0]?.pipeline.filter(step=>step.id==='ci-0');
+  assert.equal(rows(retry)?.length,1);
+  const starting=rows(retry)?.[0];
+  assert.deepEqual([starting?.note,starting?.runUrl,starting?.earlierCiRuns],['starting',undefined,[{note:'failed',url:firstUrl}]]);
+
+  const running=goalView(goal({outcomes:[outcome({events:[...events,
+    event('Waiting for CI',4,'a/ci-retry',{ci,github:{status:'in_progress',startedAt:at(4)}})]})]}),NOW);
+  assert.equal(rows(running)?.length,1);
+  const runningOutcome=running.outcomes[0];
+  assert.ok(runningOutcome);
+  const active=pipelineLanes(runningOutcome).flatMap(lane=>lane.steps).find(step=>step.id==='ci-0');
+  assert.deepEqual([active?.note,active?.marker,active?.runUrl,active?.at],['CI running','running',url,at(4)]);
+
+  const initialFailure={status:'failed' as const,conclusion:'cancelled',reason:'GitHub Actions reported an execution timeout.',
+    branch:'ci/first',run:{id:50,attempt:1,url:firstUrl},
+    jobs:[{name:'Windows suite',steps:['Run actions/checkout@v6'],tail:'could not lock config'},
+      {name:'ci',steps:['Require each CI job to succeed']}]};
+  for(const conclusion of ['failure','unavailable','cancelled'] as const){
+    const status=conclusion==='failure'?'failed':'unavailable';
+    const reason=conclusion==='unavailable'?'The public CI wait deadline expired while reading job evidence.':
+      conclusion==='cancelled'?'GitHub Actions cancelled the run.':undefined;
+    const jobs=[{id:81,name:'Windows suite',steps:['Run actions/setup-node@v6'],...(conclusion==='unavailable'?{tail:'registry unavailable',
+      logGap:'Log reading stopped before the end of the response.'}:{})}];
+    const evidence=ciEvidenceText({check:{name:ci.name,kind:'ci',provider:'github-actions',branchPrefix:'ci',workflow:'ci.yml',remote:'origin'},
+      candidate:'candidate',base:'base',policyHash:'policy',directory:'a/ci',identity:'ci',branch:'ci/retry',status,conclusion,reason,
+      run:{id:51,attempt:1,url},startedAt:at(10),completedAt:at(3),jobs,initialFailure});
+    const held=goalView(goal({outcomes:[outcome({events:[...events,
+      event(status==='failed'?'CI failed':'CI unavailable',3,'a/ci-retry',{ci:{...ci,conclusion}}),event('NeedsOwner',2)],
+      needs:{id:'CI2',kind:'recheck',reason:reason??'The retry failed.',findings:[evidence]}})]}),NOW);
+    assert.equal(held.needsYou,true);
+    const check=held.outcomes[0]?.pipeline.find(step=>step.runUrl===url);
+    assert.equal(check?.state,status==='failed'?'failed':'done');
+    assert.equal(Boolean(check?.neutral),status==='unavailable');
+    const findings=held.outcomes[0]?.holdFindings?.join('\n')??'';
+    assert.match(findings,/execution timeout[\s\S]*checkout@v6[\s\S]*could not lock config[\s\S]*Failed job: ci[\s\S]*setup-node@v6/);
+    if(conclusion==='unavailable')assert.match(findings,/deadline expired[\s\S]*registry unavailable[\s\S]*Log reading stopped/);
+    else if(conclusion==='cancelled')assert.match(findings,/concluded cancelled[\s\S]*GitHub Actions cancelled the run/);
+    else assert.match(findings,/setup-node@v6[\s\S]*Log tail unavailable/);
+  }
+});
+
 test('a CI runner still queued at the deadline leaves a visible Re-check wait',()=>{
   const ci={name:'Windows build',url:'https://github.com/example/project/actions/runs/43'};
   const reason='The pipeline was still waiting for a runner at the CI wait deadline.';
@@ -1491,8 +1905,8 @@ test('a CI runner still queued at the deadline leaves a visible Re-check wait',(
     event('CI unavailable',5,'a/ci',{ci:{...ci,conclusion:'queued'},detail:reason}),event('NeedsOwner',4)];
   const goalState=goalView(goal({outcomes:[outcome({events,needs:{id:'CI1',kind:'recheck',reason}})]}),NOW);
   const waiting=goalState.outcomes[0]!;
-  assert.deepEqual([waiting.state,waiting.step,waiting.rounds,waiting.reason],['waiting','Waiting for CI',0,reason]);
-  assert.equal(waiting.pipeline.find(step=>step.runUrl===ci.url)?.state,'waiting');
+  assert.deepEqual([waiting.state,waiting.step,waiting.rounds,waiting.reason],['waiting','Waiting for your Re-check',0,reason]);
+  assert.equal(waiting.pipeline.find(step=>step.runUrl===ci.url)?.neutral,true);
   assert.equal(needOf(goalState,waiting)?.suggestions[0]?.action,'recheck');
   assert.equal(waiting.pipeline.some(step=>step.state==='failed'),false);
 });
@@ -1584,6 +1998,27 @@ test('a paused goal shows automatic worker recovery, its failure reason and the 
   assert.ok(watchObservation(failing).candidates.some(item=>item.key==='banner:worker-recovery'));
   assert.match(view('Factory worker was stopped on request. To start it, run crucible run --intake g1.').banners.join(),
     /stopped on request.*crucible run --intake g1/);
+});
+
+test('ticket tiles show worker recovery that requires the owner',()=>{
+  const running = outcome({key:'running',started:true});
+  const paused = outcome({key:'paused',started:true,paused:true});
+  const dependent = outcome({key:'dependent',started:false,dependencies:['running']});
+  const downstream = outcome({key:'downstream',started:false,dependencies:['dependent']});
+  const scheduled = outcome({key:'scheduled',started:false,queued:'machine limit'});
+  const resumed = outcome({key:'resumed',events:[event('Working',5)],dependencies:['delivered']});
+  const delivered = outcome({key:'delivered',receipt:{status:'Delivered'}});
+  const inputs = goal({outcomes:[running,paused,dependent,downstream,scheduled,resumed,delivered]});
+  const buckets = (facts:GoalFacts) => Object.fromEntries(dashboardTickets(dashboardView([goalView(facts,NOW)],context))
+    .map(({outcome,bucket})=>[outcome.key,bucket]));
+  const expected = {running:'running',paused:'queued',dependent:'queued',downstream:'queued',
+    scheduled:'queued',resumed:'running',delivered:'delivered'};
+  assert.deepEqual(buckets(inputs),expected);
+  const workerRecovery = {reason:'The retained project route is unavailable.',command:'crucible run --intake g1'};
+  for (const paused of [undefined,'pausing','user','paused'] as const) {
+    assert.deepEqual(buckets({...inputs,paused,workerRecovery}),
+      {...expected,running:'needs',paused:'needs',resumed:'needs'},`goal pause: ${paused}`);
+  }
 });
 
 test('a deleted repository cannot prevent dashboard recovery of another running goal',async t=>{
@@ -2060,6 +2495,77 @@ test('a finished outcome is rebuilt from its result: attempts, verdicts, candida
     events:events.map(item=>({stage:item.stage,directory:item.directory,at:item.at,check:item.check,candidate:item.candidate}))})]}),NOW);
   assert.equal(view.rounds,1);
   assert.equal(view.pipeline.find(step=>step.name==='Checks')?.note,'1 check passed');
+});
+
+test('ticket timeline keeps a recorded triage decision and repeated check names by phase',async t=>{
+  const state = mkdtempSync(join(tmpdir(),'hf-dashboard-triage-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const facts = await deliveredDetailFacts(state,NOW,{recordTriageAndIntegration:true});
+  const [ticket] = goalView(facts,NOW).outcomes;
+  const steps = pipelineLanes(ticket!).flatMap(lane=>lane.steps);
+  await t.test('the lifecycle row retains the completed turn and its decision',()=>{
+    const triage = steps.filter(step=>step.name==='Orchestrator triage');
+    assert.equal(triage.length,1);
+    assert.equal(triage[0]?.state,'done');
+    assert.equal(stepDuration(triage[0]!,NOW),'28 s');
+    assert.deepEqual(triage[0]?.triage,{
+      status:'Completed',
+      decision:'Kept the acceptance',
+      reason:'The rounding fix fits the existing acceptance.',
+      direction:'Continue repairs under the current acceptance.',
+    });
+  });
+  await t.test('the artifact row keeps the decision after the lifecycle event expires',()=>{
+    const retained = {...facts,outcomes:facts.outcomes.map(outcome=>({...outcome,events:outcome.events.filter(event=>event.stage!=='Triage')}))};
+    const [ticket] = goalView(retained,NOW).outcomes;
+    const triage = pipelineLanes(ticket!).flatMap(lane=>lane.steps).filter(step=>step.name==='Orchestrator triage');
+    assert.equal(triage.length,1);
+    assert.equal(triage[0]?.triage?.decision,'Kept the acceptance');
+    assert.equal(triage[0]?.triage?.reason,'The rounding fix fits the existing acceptance.');
+  });
+  await t.test('a completion receipt settles the same row before the workflow advances',()=>{
+    const [outcome] = facts.outcomes;
+    const events = outcome!.events.slice(0,outcome!.events.findIndex(event=>event.stage==='Triage')+1);
+    const [ticket] = goalView({...facts,status:'RUNNING',closedAt:undefined,outcomes:[
+      {...outcome!,events,receipt:undefined},
+    ]},NOW).outcomes;
+    const triage = pipelineLanes(ticket!).flatMap(lane=>lane.steps).filter(step=>step.name==='Orchestrator triage');
+    assert.deepEqual(triage.map(step=>[step.state,step.triage?.status]),[['done','Completed']]);
+  });
+  await t.test('receipts preserve each execution and its own duration',()=>{
+    assert.deepEqual(steps.find(step=>step.name==='Checks')?.checkRuns,[
+      {name:'npm run check',phase:'candidate',result:'passed',runMs:30_400},
+      {name:'npm test',phase:'candidate',workspace:'clean',result:'passed',runMs:16_400},
+      {name:'npm run check',phase:'integration',result:'passed',runMs:2_100},
+      {name:'npm test',phase:'integration',workspace:'clean',result:'passed',runMs:3_100},
+    ]);
+  });
+  await t.test('a failed turn does not present its log reply as a decision',()=>{
+    const turn = facts.outcomes[0]!.events.find(event=>event.stage==='Triage')!;
+    writeFileSync(join(turn.directory,'result.json'),JSON.stringify({id:'triage',exitCode:1,completedAt:turn.end}));
+    const [event] = timedEvents(state,[{sequence:1,revision:0,stage:'Triage',invocation:'triage',directory:turn.directory}]);
+    assert.deepEqual(event?.triage,{status:'Ended without completing'});
+  });
+});
+
+test('ticket timeline retains the acceptance proposed by narrowing and splitting turns',async t=>{
+  for (const [label,reply,expected] of [
+    ['narrow with a switch',narrowingReply,['Keep totals in integer cents.','Keep the current export format.','Leave the new rounding switch off by default.']],
+    ['narrow without a switch',{...narrowingReply,offByDefault:undefined},['Keep totals in integer cents.','Keep the current export format.']],
+    ['split',{...narrowingReply,decision:'split',offByDefault:undefined,loss:undefined},['Keep totals in integer cents.','Keep the current export format.']],
+  ] as const) await t.test(label,async t=>{
+    const state = mkdtempSync(join(tmpdir(),'hf-dashboard-triage-scope-'));
+    t.after(()=>rmSync(state,{recursive:true,force:true}));
+    const facts = await deliveredDetailFacts(state,NOW,{recordTriageAndIntegration:true,triageReply:reply});
+    for (const retainEvent of [true,false]) {
+      const inputs = retainEvent ? facts : {...facts,outcomes:facts.outcomes.map(outcome=>({...outcome,
+        events:outcome.events.filter(event=>event.stage!=='Triage')}))};
+      const [ticket] = goalView(inputs,NOW).outcomes;
+      const triage = pipelineLanes(ticket!).flatMap(lane=>lane.steps).filter(step=>step.name==='Orchestrator triage');
+      assert.equal(triage.length,1);
+      assert.deepEqual(triage[0]?.triage?.keptAcceptance,expected,retainEvent?'workflow event':'artifact fallback');
+    }
+  });
 });
 
 test('a delivered single ticket is rebuilt from its finished report and invocation receipts',async t=>{

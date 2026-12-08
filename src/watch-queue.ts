@@ -574,17 +574,24 @@ export class WatchQueue {
       const holds=new Map(this.db.prepare(`SELECT h.key,h.seq,e.goal FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq`).all()
         .map(row=>[String(row.key),{seq:Number(row.seq),goal:row.goal as string|null}]));
       const open=new Set<string>();
-      const seen=this.db.prepare('SELECT 1 FROM watch_seen WHERE key=?');
+      const seen=this.db.prepare('SELECT seq FROM watch_seen WHERE key=?');
       const mark=this.db.prepare('INSERT OR REPLACE INTO watch_seen(key,seq) VALUES (?,?)');
       for(const candidate of observation.candidates) {
         const hold=candidate.event.kind==='needs-owner';
         if(hold&&open.has(candidate.key))continue;
         const goal=candidate.event.goal;
         let fresh=!edges.has(candidate.key)&&!oldEdges.has(candidate.key);
+        let prior=candidate.stable?seen.get(candidate.key):undefined;
+        if(!prior&&candidate.legacyKeys){
+          prior=this.db.prepare(`SELECT seq FROM watch_seen WHERE seq IS NOT NULL
+            AND key IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT 1`).get(JSON.stringify(candidate.legacyKeys));
+          if(prior?.seq!=null)mark.run(candidate.key,prior.seq);
+          if(candidate.legacyKeys.some(key=>oldEdges.has(key)))fresh=false;
+        }
         if(candidate.stable) {
           const wasActive=goal&&previous?.active.includes(goal);
           const withinRetention=!candidate.occurredAt||candidate.occurredAt>=cutoff;
-          if(seen.get(candidate.key)||candidate.history&&!wasActive&&
+          if(prior||candidate.history&&!wasActive&&
             (!withinRetention||(candidate.occurredAt?candidate.occurredAt<baseline:!previous?.sampled)))fresh=false;
           // A continuously reported event stays deduplicated after its consumed row is removed.
           if(!candidate.history||withinRetention||(goal&&active.has(goal)))edges.set(candidate.key,goal);
@@ -597,6 +604,12 @@ export class WatchQueue {
         }else if(hold&&candidate.holdType)this.db.prepare(`UPDATE watch_events SET hold_type=?,outcome=?,hold=coalesce(hold,?)
           WHERE seq=(SELECT seq FROM watch_open_holds WHERE key=?) AND hold_type IS NULL`)
           .run(candidate.holdType,candidate.outcome??null,candidate.hold??null,candidate.key);
+        else if(candidate.event.kind==='goal-ended'&&candidate.event.state&&prior?.seq!=null){
+          const {state,reason}=candidate.event;
+          this.db.prepare(`UPDATE watch_events SET body=json_set(body,'$.state',?,'$.reason',?)
+            WHERE seq=? AND kind='goal-ended' AND json_extract(body,'$.state') IS NOT ?`)
+            .run(state,this.output.text(reason),prior.seq,state);
+        }
       }
       for(const [key,{seq,goal}] of holds) {
         if(observation.complete&&!open.has(key)&&(!goal||!uncertain.has(goal)||missing.has(goal))){

@@ -70,13 +70,29 @@ export interface CiRun {
   id: number;
   attempt: number;
   url: string;
+  github?: GitHubRunStatus;
 }
 
-export interface CiJobEvidence {name:string; tail?:string}
+/** GitHub's observation, separate from the Runner's check verdict. */
+export interface GitHubRunStatus {status:string; conclusion?:string; startedAt?:string}
+
+export interface CiJobEvidence {id?:number; name:string; steps?:string[]; tail?:string; logGap?:string}
 
 export type CiInspection = {status:'pending';run?:CiRun;queued?:true} |
-  {status:'unavailable';reason:string;run?:CiRun} |
-  {status:'passed'|'failed';conclusion:string;run:CiRun;jobs?:CiJobEvidence[];reason?:string};
+  {status:'unavailable';reason:string;run?:CiRun;jobs?:CiJobEvidence[];conclusion?:'cancelled';completed?:true} |
+  {status:'passed'|'failed';conclusion:string;run:CiRun;jobs?:CiJobEvidence[];reason?:string;setupFailure?:true};
+
+/** Display evidence from an export activity's provider poll. */
+export interface CiRunProgress {
+  identity:string;
+  candidate:string;
+  base:string;
+  name:string;
+  url:string;
+  state?:'queued'|'running'|'unavailable';
+  github?:GitHubRunStatus;
+  at:string;
+}
 
 export interface CiRequest {
   check: CiCheck;
@@ -93,7 +109,7 @@ export interface CiRequest {
 
 export type CiScanRefusal = {status:'failed';conclusion:'scan_refused';reason:string};
 
-export type CiExportResult = Pick<CiReceipt,'status'|'conclusion'|'reason'|'run'|'jobs'>;
+export type CiExportResult = Pick<CiReceipt,'status'|'conclusion'|'reason'|'run'|'jobs'|'setupFailure'>;
 
 export interface CiDestination {url:string; repository:string; candidate?:string}
 export interface CiBranchCleanup {request:CiRequest;destination:CiDestination}
@@ -111,8 +127,31 @@ export interface CiReceipt {
   run?: CiRun;
   jobs?: CiJobEvidence[];
   reason?: string;
+  setupFailure?: true;
+  initialFailure?: CiExportResult & {branch:string};
   startedAt: string;
   completedAt: string;
 }
 
 export const ciBranch = (check:CiCheck,identity:string) => `${check.branchPrefix}/${identity}`;
+
+function ciAttemptEvidence(attempt:CiExportResult) {
+  const {run,reason,jobs}=attempt;
+  return [run?.url,reason,...(jobs??[]).map(job=>[
+    `Failed job: ${job.name}`,
+    job.steps?.length?`Failing steps: ${job.steps.join(', ')}`:'Failing step unavailable.',
+    job.tail?job.tail.split('\n').map(line=>'    '+line).join('\n'):'Log tail unavailable.',
+    job.logGap,
+  ].filter(Boolean).join('\n'))].filter((line):line is string=>!!line);
+}
+
+export function ciEvidenceText(receipt:CiReceipt):string {
+  const {check,candidate,branch,conclusion,initialFailure}=receipt;
+  const status=conclusion==='queued'?'was still queued at the wait deadline':`concluded ${conclusion}`;
+  return [
+    ...(initialFailure?[`Remote CI check ${check.name} on ${candidate} (${initialFailure.branch}) failed during setup.`,
+      ...ciAttemptEvidence(initialFailure)]:[]),
+    `${initialFailure?'Automatic retry of remote CI check':'Remote CI check'} ${check.name} on ${candidate} (${branch}) ${status}.`,
+    ...ciAttemptEvidence(receipt),
+  ].join('\n\n');
+}

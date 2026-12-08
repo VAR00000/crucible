@@ -12,15 +12,15 @@ import {test,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {FactoryStore,TEMPORAL_WORKER_PROTOCOL} from '../src/store.ts';
-import {activationInProgress,lockInstallationStartup,lockWorkerStartup,workerInstallation} from '../src/worker-ownership.ts';
+import {activationInProgress,lockInstallationStartup,lockWorkerStartup} from '../src/worker-ownership.ts';
 import {canonicalPath} from '../src/path-identity.ts';
 import {factoryTaskQueue} from '../src/worker-queue.ts';
+import {completeNativeLaunchEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {installer} from '../src/installer.ts';
-import {createInstallerSystem,type InstallerSystem} from '../src/installer-system.ts';
-import {checkoutProcesses,inspectWindowsProcesses,workerRestartCommand} from '../src/installation-processes.ts';
-import {samePath} from '../src/installation-profile.ts';
+import {createInstallerSystem,restartInstallationWorkerInChild,type InstallerSystem} from '../src/installer-system.ts';
+import {checkoutProcesses,inspectWindowsProcesses,workerRestartCommand,type InstallationProcess} from '../src/installation-processes.ts';
+import {installationFile,samePath} from '../src/installation-profile.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {captureWorkerRuntime} from '../src/activation-worker.ts';
 import {readReleaseHistory,recordStartedRelease,releaseBackupPath,releaseDatabaseManifest,releaseDatabaseSchema} from '../src/release.ts';
 import {initializedReleaseDatabaseManifest} from '../src/release-database-recording.ts';
 import {dashboardCredentials} from '../src/dashboard-auth.ts';
@@ -214,7 +214,7 @@ function releaseFixture(t: TestContext,writeRelease?:(root:string,phase:'previou
   const options = {
     git,defaultState:active,inspect:()=>processes,dashboardListeners:()=>[],running:async()=>[],print:(message:string)=>calls.push(message),
     checkCredentials:()=>{},probePort:async()=>{},
-    stop:({pid}:{pid:number})=>calls.push('stop '+pid),
+    stop:({pid}:{pid:number})=>{calls.push('stop '+pid);return 'stopped' as const;},
     restartWorker:async ({pid}:{pid:number})=>{calls.push('restart '+pid);},
     npm:(args:string[],cwd:string)=>{
       calls.push(args.join(' '));
@@ -236,6 +236,483 @@ function releaseFixture(t: TestContext,writeRelease?:(root:string,phase:'previou
   };
   return {root,previous,next,calls,options,active,idle,processes,must};
 }
+
+const restartAddress = '127.0.0.1:7311';
+const restartNamespace = 'fresh-restart';
+const restartWarning = 'fixture worker startup warning';
+const restartOutput = 'fixture worker startup output';
+const restartDependency = 'src/restart-dependency.mjs';
+const restartEntry = 'src/activation-restart.ts';
+
+test('worker restart kills a stalled release child and reports the readiness deadline', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-stalled-restart-'));
+  t.after(() => rmSync(root, {recursive: true, force: true, maxRetries: 5}));
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, restartEntry), [
+    "import {readFileSync, writeFileSync} from 'node:fs';",
+    "readFileSync(0, 'utf8');",
+    "writeFileSync('restart.pid', String(process.pid));",
+    "console.log('fixture child stalled');",
+    "setTimeout(() => { process.exitCode = 2; }, 250);",
+  ].join('\n'));
+  const {PassThrough} = await import('node:stream');
+  const output = new PassThrough();
+  t.mock.timers.enable({apis: ['setTimeout']});
+  output.once('data', () => t.mock.timers.tick(120_000));
+  const worker = {kind: 'worker' as const, pid: process.pid, state: root, identity: 'fixture',
+    environment: completeNativeLaunchEnvironment({})};
+  await assert.rejects(restartInstallationWorkerInChild(root, {...worker, restartRecord: worker}, output),
+    /The previous worker did not report readiness/);
+  assert.equal(processIdentity(Number(readFileSync(join(root, 'restart.pid'), 'utf8'))), undefined);
+});
+
+const restartWorkerSource = [
+  "import { writeFileSync, realpathSync } from 'node:fs';",
+  "import { join } from 'node:path';",
+  "import { FactoryStore } from '../../src/store.ts';",
+  "import { completeNativeLaunchEnvironment } from '../../src/native-launch-environment.ts';",
+  "import { processIdentity } from '../../src/process-identity.ts';",
+  "import { factoryTaskQueue } from '../../src/worker-queue.ts';",
+  "const [state, intake, address, namespace, mode] = process.argv.slice(2);",
+  "const store = new FactoryStore(join(state, 'factory.sqlite'));",
+  "const taskQueue = factoryTaskQueue(store.filename), identity = 'fixture-' + process.pid;",
+  "const cwd = realpathSync(process.cwd());",
+  "const codexHome = process.env.CODEX_HOME, claudeConfig = process.env.CLAUDE_CONFIG_DIR;",
+  "store.claimRunner({address, namespace, taskQueue, identity}, process.env.FIXTURE_ROOT ?? cwd, {",
+  "  state, launchEnvironment: process.env.FIXTURE_INCOMPLETE_ENV ? {CODEX_HOME: codexHome} : completeNativeLaunchEnvironment()});",
+  "if (process.env.FIXTURE_ROOT || !mode) {",
+  "  console.error('fixture secondary dashboard launch');",
+  "  writeFileSync(join(state, 'dashboard-requested'), 'yes');",
+  "}",
+  "if (process.env.FIXTURE_ROOT) console.log('claimed');",
+  "else {",
+  "  const pid = process.pid, processId = processIdentity(pid);",
+  "  const {selectedStoreRelease} = await import('../../src/store.ts');",
+  "  const {selected} = await import('../../src/restart-dependency.mjs');",
+  "  writeFileSync(join(state, 'started.json'), JSON.stringify({",
+  "    release: selected, storeRelease: selectedStoreRelease, pid, processId, intake, address, namespace,",
+  "    superviseDashboard: mode !== '--diagnostic-start',",
+  "    codexHome, claudeConfig, cwd, starter: process.ppid,",
+  "    copilotHome: process.env.COPILOT_HOME, path: process.env.PATH, localAppData: process.env.LOCALAPPDATA,",
+  "  }));",
+  "  console.log(JSON.stringify({address, namespace, taskQueue, identity}));",
+  "}",
+  "setInterval(() => {}, 1000);",
+].join('\n');
+
+function writeRestartRelease(root: string, release: string, {entry = true, failure = false, stall = false, legacy = false,
+    productionStartup = false} = {}) {
+  const worker = legacy ? legacyWorkerFile : workerFile;
+  mkdirSync(join(root, 'src'), {recursive: true});
+  mkdirSync(dirname(join(root, worker)), {recursive: true});
+  for (const file of ['process-identity.ts', 'worker-queue.ts', 'worker-ownership.ts', 'native-launch-environment.ts'])
+    writeFileSync(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
+  writeFileSync(join(root, 'src', 'temporal-delegation.ts'), "export function assertIntakeTarget() { throw Error('Unexpected intake replay'); }");
+  writeFileSync(join(root, 'src', 'store.ts'), [
+    'import {FactoryStore as Store, TEMPORAL_WORKER_PROTOCOL} from ' + JSON.stringify(new URL('../src/store.ts', import.meta.url).href) + ';',
+    'export {TEMPORAL_WORKER_PROTOCOL};',
+    ...(release === 'original' ? ['export {Store as FactoryStore};'] : [
+      'export const selectedStoreRelease = ' + JSON.stringify(release) + ';',
+      'export class FactoryStore extends Store { restartRelease() { return selectedStoreRelease; } }',
+    ]),
+  ].join('\n'));
+  writeFileSync(join(root, restartDependency), release === 'original' ? 'export const old = true;' :
+    'export const selected = ' + JSON.stringify(release) + ';');
+  if (release === 'original' || release === 'previous' || legacy) {
+    writeFileSync(join(root, worker), restartWorkerSource);
+  } else {
+    copyReleaseFile(sourceRoot, root, worker, workerFile);
+    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts'])
+      writeFileSync(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
+    copyReleaseFile(sourceRoot, root, 'src/worker-ownership.ts');
+    copyReleaseFile(sourceRoot, root, join(dirname(worker), 'worker-queue.mjs'), 'src/temporal/worker-queue.mjs');
+    writeFileSync(join(root, 'src', 'dashboard-launch.ts'), [
+      "import {writeFileSync} from 'node:fs';",
+      "import {join} from 'node:path';",
+      "export const codeIdentity = () => 'fixture';",
+      "export const announceDashboard = state => writeFileSync(join(state, 'dashboard-requested'), 'yes');",
+    ].join('\n'));
+    writeFileSync(join(root, dirname(worker), 'worker-host.mjs'), [
+      "import {writeFileSync, realpathSync} from 'node:fs';",
+      "import {join} from 'node:path';",
+      "import {processIdentity} from '../../src/process-identity.ts';",
+      "import {selectedStoreRelease} from '../../src/store.ts';",
+      "import {selected} from '../../src/restart-dependency.mjs';",
+      "export async function runTemporalWorker({state, address, namespace, taskQueue, identity, superviseDashboard, onReady}) {",
+      "  const pid = process.pid, processId = processIdentity(pid);",
+      "  writeFileSync(join(state, 'started.json'), JSON.stringify({",
+      "    release: selected, storeRelease: selectedStoreRelease, pid, processId, intake: process.argv[3],",
+      "    address, namespace, superviseDashboard, cwd: realpathSync(process.cwd()), starter: process.ppid,",
+      "    codexHome: process.env.CODEX_HOME, claudeConfig: process.env.CLAUDE_CONFIG_DIR,",
+      "    copilotHome: process.env.COPILOT_HOME, path: process.env.PATH, localAppData: process.env.LOCALAPPDATA,",
+      "    ...(process.env.CRUCIBLE_CONFIG === undefined ? {} : {config: process.env.CRUCIBLE_CONFIG}),",
+      "  }));",
+      "  onReady({address, namespace, taskQueue, identity});",
+      "  await new Promise(() => setInterval(() => {}, 1000));",
+      "}",
+    ].join('\n'));
+  }
+  const startup = legacy ? startupFile : currentStartupFile;
+  // This is the worker-startup service boundary. The release's real restart entry
+  // opens its store and supplies the binding, profiles and worker-only mode.
+  writeFileSync(join(root, startup), [
+    "import { selected } from '../../src/restart-dependency.mjs';",
+    "import { spawn } from 'node:child_process';",
+    "import { once } from 'node:events';",
+    "import { join } from 'node:path';",
+    "import { fileURLToPath } from 'node:url';",
+    "import { writeNativeLaunch } from '../../src/native-launch-environment.ts';",
+    "export async function ensureStateWorker(store, state, {binding, environment, intake, diagnose, skipDashboardStart}) {",
+    "  if (store.restartRelease() !== selected) throw Error('Startup received the wrong release store');",
+    "  if (intake !== undefined || (!diagnose && !skipDashboardStart)) throw Error('Startup received a replay instead of a worker-only restart');",
+    "  console.log(" + JSON.stringify(restartOutput) + ");",
+    "  console.error(" + JSON.stringify(restartWarning) + ");",
+    ...(stall ? ["  await new Promise(() => setInterval(() => {}, 1000));"] :
+      failure ? ["  throw Error('fixture worker startup failed');"] : [
+      "  const worker = fileURLToPath(new URL('./run-worker.mjs', import.meta.url));",
+      "  const mode = diagnose ? '--diagnostic-start' : '--skip-dashboard-start';",
+      "  const launch = writeNativeLaunch(join(state, 'restarted-worker.mjs'), worker,",
+      "    [state, '', binding.address, binding.namespace, mode], environment, true);",
+      "  const child = spawn(process.execPath, [launch],",
+      "    {cwd: process.cwd(), env: process.env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']});",
+      "  child.stderr.pipe(process.stderr, {end: false});",
+      "  try {",
+      "    const ready = await Promise.race([once(child.stdout, 'data'), once(child, 'close')]);",
+      "    if (!String(ready[0]).includes(binding.namespace)) throw Error('Fixture worker did not report readiness');",
+      "  } finally { child.stdout.destroy(); child.stderr.destroy(); child.unref(); }",
+    ]),
+    "}",
+  ].join('\n'));
+  if (productionStartup) {
+    copyReleaseFile(sourceRoot, root, startup);
+    for (const file of ['chat.ts', 'temporal-assignment-status.ts', 'temporal-rpc.ts', 'windows-job.ts'])
+      writeFileSync(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
+    mkdirSync(join(root, 'deploy', 'temporal'), {recursive: true});
+    writeFileSync(join(root, 'deploy', 'temporal', 'compose-service.mjs'),
+      "export function localTemporalDeployment() { throw Error('Unexpected Temporal deployment'); } export {localTemporalDeployment as restartRetainedTemporalDeployment};");
+    writeFileSync(join(root, dirname(worker), 'worker-readiness.ts'), [
+      "import {existsSync, readFileSync} from 'node:fs';",
+      "import {join} from 'node:path';",
+      "import {setTimeout as delay} from 'node:timers/promises';",
+      "export async function probeTemporalStartup() {}",
+      "export async function waitForWorkerReady() {",
+      "  const ready = join(readFileSync('fixture-state', 'utf8'), 'started.json');",
+      "  const deadline = Date.now() + 5000;",
+      "  while (!existsSync(ready) && Date.now() < deadline) await delay(25);",
+      "  if (!existsSync(ready)) throw Error('Fixture worker did not report readiness');",
+      "}",
+    ].join('\n'));
+    // Stub the external Core service and Temporal connection. The release runs the real worker startup and launcher.
+    mkdirSync(join(root, 'fixture-modules', '@temporalio', 'client'), {recursive: true});
+    writeFileSync(join(root, 'fixture-modules', '@temporalio', 'client', 'index.js'),
+      'exports.Client = class {}; exports.Connection = {lazy: () => ({ensureConnected: async () => {}, close: async () => {}})};');
+    writeFileSync(join(root, 'run'), [
+      "import {spawn} from 'node:child_process';",
+      "import {writeFileSync} from 'node:fs';",
+      "const [node, launcher] = process.argv.slice(-2);",
+      "writeFileSync('fixture-state', process.argv[process.argv.indexOf('--cwd') + 1]);",
+      "const env = {...process.env, PATH: 'service-bin', LOCALAPPDATA: process.cwd(),",
+      "  CRUCIBLE_CONFIG: 'service-config',",
+      "  CLAUDE_CONFIG_DIR: process.cwd(), CODEX_HOME: process.cwd(), COPILOT_HOME: process.cwd()};",
+      "const child = spawn(node, [launcher], {cwd: process.cwd(), env, detached: true, windowsHide: true, stdio: 'ignore'});",
+      "child.unref();",
+      "console.log(JSON.stringify({address: 'fixture'}));",
+    ].join('\n'));
+    writeFileSync(join(root, 'get'), [
+      "import {readFileSync} from 'node:fs';",
+      "const state = readFileSync('fixture-state', 'utf8');",
+      "console.log(JSON.stringify({state: 'live', labels: {'factory-state': state}}));",
+    ].join('\n'));
+  }
+  if (entry) {
+    const source = existsSync(new URL(restartEntry, sourceRoot)) ? sourceRoot : predecessorRoot('predecessor-1.2.1');
+    const file = source === sourceRoot ? restartEntry : 'src/activation-worker.ts.txt';
+    copyReleaseFile(source, root, restartEntry, file);
+  } else rmSync(join(root, restartEntry), {force: true});
+  writeFileSync(join(root, 'src', 'cli.ts'), "throw Error('Fixture received a synthesized CLI launch');");
+}
+
+function restartFixtureCleanup(t: TestContext) {
+  const cleanup: (() => void | Promise<void>)[] = [];
+  t.after(async () => {for (const stop of cleanup) await stop();});
+  return cleanup;
+}
+
+async function originalRestartWorker(cleanup: ReturnType<typeof restartFixtureCleanup>, root: string, state: string,
+    {generated = false, stateWorker = false, diagnostic = false, incomplete = false} = {}) {
+  mkdirSync(state);
+  const store = new FactoryStore(join(state, 'factory.sqlite'));
+  const intake = retainRestartIntake(store, join(dirname(state), 'restart project'));
+  store.close();
+  const args = [state, stateWorker ? '' : intake, restartAddress, restartNamespace, ...(diagnostic ? ['--diagnostic-start'] : [])];
+  const codexHome = join(state, 'recorded Codex profile');
+  const claudeConfig = join(state, 'recorded Claude profile');
+  const copilotHome = join(state, 'recorded Copilot profile');
+  const path = join(state, 'recorded bin'), localAppData = join(state, 'recorded local app data');
+  const env: NodeJS.ProcessEnv = {...process.env, FIXTURE_ROOT: root, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeConfig,
+    COPILOT_HOME: copilotHome, PATH: path, LOCALAPPDATA: localAppData, HERDR_CORE_PATH: process.execPath,
+    FIXTURE_INCOMPLETE_ENV: incomplete ? 'yes' : ''};
+  delete env.CRUCIBLE_CONFIG;
+  const worker = join(root, workerFile);
+  const executableArgs = generated
+    ? [writeNativeLaunch(join(state, 'runner-11111111-1111-1111-1111-111111111111.mjs'), worker, args, env)]
+    : [worker, ...args];
+  const child = spawn(process.execPath, ['--no-warnings', ...executableArgs], {cwd: state, env, windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe']});
+  const closed = once(child, 'close');
+  cleanup.push(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  });
+  const result = await Promise.race([once(child.stdout!, 'data'), closed]);
+  assert.match(String(result[0]), /claimed/);
+  assert.ok(child.pid);
+  const [row] = inspectWindowsProcesses(child.pid);
+  assert.equal(row?.pid, child.pid);
+  assert.ok(row?.commandLine);
+  rmSync(join(state, 'dashboard-requested'));
+  const claimed = new FactoryStore(join(state, 'factory.sqlite'), {readOnly: true});
+  const recordedEnvironment = claimed.runnerOwner()?.launchEnvironment;
+  claimed.close();
+  return {child, closed, codexHome, claudeConfig, copilotHome, path, localAppData, row, intake, diagnostic, recordedEnvironment};
+}
+
+function stopRestartFixture(state: string) {
+  const file = join(state, 'started.json');
+  if (!existsSync(file)) return;
+  const {pid, processId} = JSON.parse(readFileSync(file, 'utf8'));
+  if (processIdentity(pid) === processId) assert.equal(stopOwnedProcess(pid, processId), 'stopped');
+}
+
+function assertRestarted(root: string, state: string, release: string, original: Awaited<ReturnType<typeof originalRestartWorker>>) {
+  const {pid, processId, starter, ...launch} = JSON.parse(readFileSync(join(state, 'started.json'), 'utf8'));
+  assert.equal(processIdentity(pid), processId, 'the selected worker is still running after readiness');
+  assert.notEqual(pid, original.row.pid);
+  assert.notEqual(starter, process.pid);
+  assert.equal(existsSync(join(state, 'dashboard-requested')), false);
+  assert.deepEqual(launch, {release, storeRelease: release, intake: '', address: restartAddress, namespace: restartNamespace,
+    superviseDashboard: !original.diagnostic, codexHome: original.codexHome, claudeConfig: original.claudeConfig,
+    copilotHome: original.copilotHome, path: original.path, localAppData: original.localAppData, cwd: root});
+}
+
+for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplete environment', 'diagnostic', 'rollback', 'legacy startup', 'missing entry', 'missing command',
+  'missing owner', 'mismatched owner', 'child failure', 'child timeout', 'already absent']) {
+  test('activation restarts through the selected checkout (' + scenario + ')', async t => {
+    const cleanup = restartFixtureCleanup(t);
+    const {activate} = await script();
+    const rollback = scenario === 'rollback', legacy = scenario === 'legacy startup', productionStartup = scenario === 'state worker';
+    const f = releaseFixture(t, (root, phase) => {
+      if (phase === 'next' && legacy) rmSync(join(root, 'src', 'temporal'), {recursive: true});
+      writeRestartRelease(root, phase === 'previous' && !rollback ? 'original' : phase, {
+        entry: phase === 'next' ? scenario !== 'missing entry' : rollback,
+        failure: scenario === 'child failure', stall: scenario === 'child timeout', legacy: phase === 'next' && legacy,
+        productionStartup: phase === 'next' && productionStartup,
+      });
+    });
+    cleanup.push(() => stopRestartFixture(f.active));
+    if (scenario === 'preloaded') assert.equal((await import(pathToFileURL(join(f.root, restartDependency)).href)).old, true);
+    const original = await originalRestartWorker(cleanup, f.root, f.active,
+      {generated: scenario === 'preloaded', stateWorker: productionStartup, diagnostic: scenario === 'diagnostic',
+        incomplete: scenario === 'incomplete environment'});
+    const row = {...original.row};
+    if (scenario === 'missing command') row.commandLine = '';
+    if (scenario === 'missing owner' || scenario === 'mismatched owner') {
+      const database = new DatabaseSync(join(f.active, 'factory.sqlite'));
+      if (scenario === 'missing owner') database.exec('DELETE FROM runner_lock');
+      else database.exec("UPDATE runner_lock SET owner = json_set(owner, '$.identity', '1')");
+      database.close();
+    }
+    mockProcessInventory(t, () => result(JSON.stringify(row)));
+    const updaterCodex = process.env.CODEX_HOME, updaterClaude = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CODEX_HOME = join(f.active, 'updater Codex profile');
+    process.env.CLAUDE_CONFIG_DIR = join(f.active, 'updater Claude profile');
+    const stderr: string[] = [], stdout: string[] = [];
+    if (scenario === 'child timeout') t.mock.timers.enable({apis: ['setTimeout']});
+    const capture = (stream: NodeJS.WriteStream, output: string[]) =>
+      t.mock.method(stream, 'write', (chunk: string | Buffer) => {
+        output.push(String(chunk));
+        if (scenario === 'child timeout' && output === stderr && stderr.join('').includes(restartWarning))
+          t.mock.timers.tick(120_000);
+        return true;
+      });
+    const writeErr = capture(process.stderr, stderr), writeOut = capture(process.stdout, stdout);
+    try {
+      const activation = activate(f.root, f.next, {...f.options, inspect: undefined, restartWorker: undefined,
+        ...(productionStartup ? {npm(args: string[], cwd: string) {
+          f.options.npm(args, cwd);
+          if (args[0] === 'run') {
+            const target = join(f.root, 'node_modules', '@temporalio');
+            mkdirSync(target, {recursive: true});
+            cpSync(join(f.root, 'fixture-modules', '@temporalio'), target, {recursive: true});
+          }
+        }} : {}),
+        stop: ({pid, identity}: InstallationProcess) => {
+          assert.equal(pid, original.row.pid);
+          const outcome = stopOwnedProcess(pid, identity);
+          assert.equal(outcome, 'stopped');
+          return scenario === 'already absent' ? 'absent' : outcome;
+        }, ...(rollback ? {smoke() { throw Error('forced rollback'); }} : {})});
+      const failure = new Map([
+        ['missing entry', /no worker restart entry point/], ['missing command', /verified launch/],
+        ['missing owner', /verified launch/], ['mismatched owner', /verified launch/],
+        ['incomplete environment', /incomplete launch environment/],
+        ['child failure', /fixture worker startup failed/], ['child timeout', /did not report readiness/],
+      ]).get(scenario);
+      if (failure) {
+        await assert.rejects(activation, (error: Error & {recoveryRequired?: boolean}) => {
+          assert.equal(error.recoveryRequired, true);
+          assert.match(error.message, /could not restart/);
+          assert.match(error.message, failure);
+          assert.match(error.message, /To restart it manually, run:/);
+          if (scenario === 'incomplete environment')
+            assert.ok(error.message.includes(workerRestartCommand(f.root, {kind: 'worker', state: f.active,
+              pid: original.row.pid, identity: original.row.created, workerArgs: [f.active, original.intake]})));
+          return true;
+        });
+      } else if (rollback) {
+        await assert.rejects(activation, /forced rollback.*previous release was preserved/);
+        assert.ok(f.calls.includes('Activation failed. The previous release was preserved. Restarted 1 stopped worker(s).'));
+        assertRestarted(f.root, f.active, 'previous', original);
+      } else {
+        await activation;
+        assert.equal(f.calls.filter(call => call === 'dashboard').length, 1);
+        assert.ok(f.calls.includes('Dashboard http://127.0.0.1:8240/'));
+        assert.ok(f.calls.some(line => line.startsWith('Activated Crucible 2.0.0')));
+        assert.ok(f.calls.some(line => line.startsWith('Release smoke for ' + f.next)));
+        if (scenario !== 'already absent') assertRestarted(f.root, f.active, 'next', original);
+        if (productionStartup) {
+          const store = new FactoryStore(join(f.active, 'factory.sqlite'), {readOnly: true});
+          try { assert.deepEqual(store.runnerOwner()?.launchEnvironment, original.recordedEnvironment); }
+          finally { store.close(); }
+        }
+      }
+      if ((!failure && scenario !== 'already absent' && !productionStartup) || scenario === 'child failure') {
+        assert.match(stderr.join(''), new RegExp(restartWarning));
+        assert.match(stdout.join(''), new RegExp(restartOutput));
+        assert.equal(stderr.join('').split(restartWarning).length, 2, 'startup ran exactly once');
+      } else if (failure || scenario === 'already absent') assert.equal(existsSync(join(f.active, 'started.json')), false);
+    } finally {
+      writeErr.mock.restore();
+      writeOut.mock.restore();
+      if (updaterCodex === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = updaterCodex;
+      if (updaterClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = updaterClaude;
+    }
+    await original.closed;
+    assert.equal(f.must('rev-parse', 'HEAD'), rollback ? f.previous : f.next);
+    if (scenario === 'preloaded') {
+      await assert.rejects(import(pathToFileURL(join(f.root, currentStartupFile)).href),
+        /does not provide an export named 'selected'/);
+    }
+  });
+}
+
+for (const legacyActivator of [false, true]) test(
+  'installed crucible update restarts a stopped worker through the selected checkout (' +
+  (legacyActivator ? 'installer fallback' : 'activation callback') + ')', async t => {
+  const cleanup = restartFixtureCleanup(t);
+  const scratch = mkdtempSync(join(tmpdir(), 'hf-packed-restart-'));
+  t.after(() => rmSync(scratch, {recursive: true, force: true, maxRetries: 5}));
+  const source = fileURLToPath(sourceRoot);
+  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const pack = spawnSync(process.execPath, [npm, 'pack', '--offline', '--cache', join(scratch, 'npm-cache'),
+    '--ignore-scripts', '--json', '--pack-destination', scratch], {cwd: source, encoding: 'utf8', windowsHide: true});
+  assert.equal(pack.status, 0, pack.error?.message ?? pack.stderr);
+  const [{filename}] = JSON.parse(pack.stdout);
+  const packageDir = 'node_modules/crucible';
+  const packed = join(scratch, packageDir);
+  mkdirSync(packed, {recursive: true});
+  const unpack = spawnSync('tar', ['-xf', filename, '-C', packageDir, '--strip-components=1'],
+    {cwd: scratch, encoding: 'utf8', windowsHide: true});
+  assert.equal(unpack.status, 0, unpack.error?.message ?? unpack.stderr);
+  for (const file of ['scripts/crucible.mjs', 'dist/src/installer-system.js', 'dist/src/installation-processes.js', 'dist/src/store.js'])
+    assert.ok(existsSync(join(packed, file)), file + ' is shipped in the updater');
+  // Load locked dependencies from the harness checkout. Crucible itself comes from the tarball.
+  symlinkSync(join(source, 'node_modules'), join(packed, 'node_modules'), 'junction');
+  assert.equal(existsSync(join(packed, restartEntry)), false);
+  assert.equal(existsSync(join(packed, 'dist', 'src', 'temporal')), false);
+  const root = join(scratch, 'selected checkout'), state = join(scratch, 'state');
+  const selected = join(scratch, 'selected source');
+  cleanup.push(() => stopRestartFixture(state));
+  mkdirSync(join(root, 'scripts'), {recursive: true});
+  writeRestartRelease(root, 'original', {entry: false});
+  writeRestartRelease(selected, 'new release');
+  writeFileSync(join(root, 'package.json'), '{"name":"crucible","type":"module","version":"1.0.0"}');
+  const git = spawnSync('git', ['init', '-q', '-b', 'main'], {cwd: root, encoding: 'utf8', windowsHide: true});
+  assert.equal(git.status, 0, git.stderr);
+  writeFileSync(join(root, activatorFile), [
+    "import {cpSync} from 'node:fs';",
+    "export const restartsWorkers = " + !legacyActivator + ", supportsBeforeStop = true, supportsReleaseSelection = true;",
+    "export async function runningGoals() { return []; }",
+    "export async function activate(root, target, {inspect, stop, restartWorker}) {",
+    "  const [worker] = inspect();",
+    "  if (stop(worker) !== 'stopped') throw Error('Fixture worker was not stopped');",
+    "  cpSync(" + JSON.stringify(join(selected, 'src')) + ", root + '/src', {recursive:true});",
+    ...(legacyActivator ? [] : ["  await restartWorker(worker);"]),
+    "}",
+  ].join('\n'));
+  const original = await originalRestartWorker(cleanup, root, state);
+  const defaultState = join(scratch, 'default state');
+  const profileBinding = {address: 'profile.invalid:7233', namespace: 'profile'};
+  const env = {...process.env, LOCALAPPDATA: scratch, CRUCIBLE_DEFAULT_STATE: defaultState, CRUCIBLE_INSTALL_STATE: defaultState,
+    CRUCIBLE_CONFIG: join(scratch, 'config.json'), CRUCIBLE_INSTALL_PREFIX: join(scratch, 'bin'), HERDR_FACTORY_DASHBOARD: '',
+    CRUCIBLE_STATE: '', HERDR_FACTORY_STATE: '', CODEX_HOME: join(scratch, 'updater Codex profile'),
+    CLAUDE_CONFIG_DIR: join(scratch, 'updater Claude profile')};
+  mkdirSync(dirname(installationFile(root)));
+  const profile = JSON.stringify({version: 1, root, state: defaultState, config: env.CRUCIBLE_CONFIG,
+    prefix: env.CRUCIBLE_INSTALL_PREFIX, answers: {Q3: profileBinding, Q9: {port: 8240}, Q15: false}});
+  writeFileSync(installationFile(root), profile);
+  const system = pathToFileURL(join(packed, 'dist', 'src', 'installer-system.js')).href;
+  const wrapper = join(scratch, 'installer-system-fixture.mjs');
+  const preload = join(scratch, 'fixture-preload.mjs');
+  const target = 'b'.repeat(40);
+  writeFileSync(wrapper, [
+    'import {createInstallerSystem as actual} from ' + JSON.stringify(system) + ';',
+    'export * from ' + JSON.stringify(system) + ';',
+    'export function createInstallerSystem(overrides) {',
+    '  return actual({...overrides,',
+    '    checkUpgradeDashboard: async () => {}, health: async () => undefined,',
+    '    linked: () => ({root: ' + JSON.stringify(root) + ', valid: true}),',
+    '    processes: () => ' + JSON.stringify([original.row]) + ',',
+    '    run(command, args) {',
+    "      if (command === 'where.exe') return {ok: true, text: ''};",
+    "      if (command !== 'git') throw Error('Unexpected fixture command ' + command);",
+    "      if (args[0] === 'ls-remote') return {ok: true, text: " + JSON.stringify(target + '\trefs/tags/v2.0.0') + "};",
+    "      if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: " + JSON.stringify(target) + "};",
+    "      if (args[0] === 'rev-parse') return {ok: true, text: 'a'.repeat(40)};",
+    "      if (args[0] === 'fetch' || args[0] === 'diff') return {ok: true, text: ''};",
+    "      throw Error('Unexpected fixture git command ' + args.join(' '));",
+    '    },',
+    '  });',
+    '}',
+  ].join('\n'));
+  writeFileSync(preload, [
+    "import {registerHooks} from 'node:module';",
+    "registerHooks({resolve(specifier, context, nextResolve) {",
+    "  if (specifier === './installer-system.js' && context.parentURL === " +
+      JSON.stringify(pathToFileURL(join(packed, 'dist', 'src', 'installer.js')).href) + ")",
+    "    return nextResolve(" + JSON.stringify(pathToFileURL(wrapper).href) + ", context);",
+    "  const resolved = nextResolve(specifier, context);",
+    "  if (resolved.url.startsWith(" + JSON.stringify(pathToFileURL(join(root, 'src')).href + '/') + "))",
+    "    throw Error('The installed updater resolved a selected release source module');",
+    "  return resolved;",
+    "}});",
+  ].join('\n'));
+  const updated = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(packed, 'scripts', 'crucible.mjs'),
+    'update', 'v2.0.0', '--install', root, '--state', defaultState, '--json'],
+    {env, cwd: scratch, encoding: 'utf8', windowsHide: true});
+  assert.equal(updated.status, 0, updated.error?.message ?? updated.stdout + updated.stderr);
+  await original.closed;
+  const report = JSON.parse(updated.stdout);
+  assert.equal(report.status, 'updated');
+  assert.equal(report.commit, target);
+  assert.match(updated.stderr, new RegExp(restartWarning));
+  assert.match(updated.stderr, new RegExp(restartOutput));
+  assert.doesNotMatch(updated.stderr, /fixture secondary dashboard launch/);
+  assert.deepEqual(JSON.parse(readFileSync(installationFile(root), 'utf8')).answers.Q3, profileBinding);
+  assertRestarted(root, state, 'new release', original);
+});
 
 test('activation builds the Windows job helper before smoke testing or starting the dashboard',async t=>{
   const {activate}=await script();
@@ -272,7 +749,11 @@ test('activation builds the Windows job helper before smoke testing or starting 
     mkdirSync(dirname(join(other,file)),{recursive:true});
     copyFileSync(join(f.root,file),join(other,file));
   }
+  const obsoleteHelper=join(other,'dist','src','activation-worker.js');
+  mkdirSync(dirname(obsoleteHelper),{recursive:true});
+  writeFileSync(obsoleteHelper,'// Emitted by the previous release.');
   runBuild(other);
+  assert.ok(!existsSync(obsoleteHelper), 'An incremental build removes the obsolete activation worker');
   assert.equal(verifiedHash(other),activatedHash,'The same source and compiler produce the same helper');
 });
 
@@ -937,11 +1418,14 @@ test('release history records a complete queue when it could first appear during
   }
 });
 
-test('activation inventory accepts a worker started for the state without an intake',()=>{
-  const args=['state','','127.0.0.1:7311','fixture','--diagnostic-start'];
-  const process={kind:'worker' as const,state:args[0]!,pid:42,identity:'42',workerArgs:args};
-  assert.equal(captureWorkerRuntime(process),process);
-  assert.match(workerRestartCommand('fixture',process),/--intake '<retained-intake>'/);
+test('activation inventory accepts a worker started for the state without an intake',async()=>{
+  const {installationProcesses} = await script();
+  const root = join(tmpdir(), 'fixture install'), state = join(tmpdir(), 'fixture state');
+  const args = [state, '', restartAddress, restartNamespace, '--diagnostic-start'];
+  const commandLine = ['node', join(root, workerFile), ...args].map(word => '"' + word + '"').join(' ');
+  const [worker] = installationProcesses(root, [{pid: 42, created: '42', commandLine}], {defaultState: state, identity: () => '42'});
+  assert.deepEqual(worker.workerArgs, args);
+  assert.match(workerRestartCommand(root, worker), /--intake '<retained-intake>'/);
 });
 
 test('activation refusal names the owner-held goal and ticket and how to unblock activation',async t=>{
@@ -1027,7 +1511,7 @@ for(const step of ['npm install','lockfile verification','npm run build','smoke 
         assert.ok(workerRunning);
         assert.ok(readdirSync(join(root,'.factory')).some(name=>name.startsWith('activate-')&&name!=='activate.lock'));
       },
-      stop:(process:{pid:number})=>{options.stop(process);if(process.pid===21)workerRunning=false;},
+      stop:(process:{pid:number})=>{if(process.pid===21)workerRunning=false;return options.stop(process);},
       npm:(args:string[],cwd:string)=>{
         assert.equal(activationInProgress(root),true);
         options.npm(args,cwd);
@@ -1211,6 +1695,9 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
         cpSync(new URL('tools/dashboard/',sourceRoot),join(directory,'tools','dashboard'),{recursive:true});
         copyReleaseFile(snapshot,directory,activatorFile);
         copyReleaseFile(snapshot,directory,dashboardLaunch,version==='1.4.0'?dashboardLaunch:dashboardLaunch+'.txt');
+        // The 1.2.1 and 1.3.0 activators imported the same historical worker helper.
+        if (version!=='1.4.0') copyReleaseFile(predecessorRoot('predecessor-1.2.1'),directory,
+          'src/activation-worker.ts','src/activation-worker.ts.txt');
       } else {
         copyReleaseFile(sourceRoot,directory,dashboardLaunch);
         cpSync(new URL('experiments/temporal/',sourceRoot),join(directory,'experiments','temporal'),{recursive:true});
@@ -1318,51 +1805,22 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
   });
 }
 
-test('rollback restarts the previous worker for its state after deleting the original intake repository',async t=>{
-  const {root,next,options,processes,active,must,previous,calls}=releaseFixture(t);
-  const oldRepo=join(active,'removed-repo');
-  mkdirSync(oldRepo,{recursive:true});
-  const store=new FactoryStore(join(active,'factory.sqlite'));
-  store.registerProject({id:'removed',repo:oldRepo,target:'main',checks:[]});
-  const intake=store.createIntake('removed','Old launch');
-  rmSync(oldRepo,{recursive:true,force:true});
-  const address='127.0.0.1:7311',namespace='rollback-fixture';
-  const launched:string[][]=[];
-  let release:(()=>void)|undefined;
-  const activator=new URL('../scripts/activate.mjs?rollback-fixture',import.meta.url).href;
-  const startup=new URL('../src/temporal/worker-startup.mjs?rollback-fixture',import.meta.url).href;
-  const fixtures=new Map([
-    ['@temporalio/client',`export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};`],
-    ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
-    ['../chat.ts',`export function assertRunnerNativeEnvironment(){}; export function inspectFactoryTerminal(){throw Error('worker has not claimed');}
-      export async function launchFactoryProcess(...args){globalThis[Symbol.for('activation rollback fixture')](...args);return 'fixture';}`],
-  ]);
-  const hooks=registerHooks({resolve(specifier,context,nextResolve) {
-    if(context.parentURL?.endsWith('/src/activation-worker.ts')&&specifier.endsWith('/worker-startup.mjs')) {
-      assert.equal(specifier,pathToFileURL(join(root,startupFile)).href);
-      return nextResolve(startup,context);
-    }
-    const stub=context.parentURL===startup&&fixtures.get(specifier);
-    return nextResolve(stub?'data:text/javascript,'+encodeURIComponent(stub):specifier,context);
-  }});
-  const globals=globalThis as Record<symbol,unknown>,fixture=Symbol.for('activation rollback fixture');
-  globals[fixture]=(_state:string,_entry:string,args:string[])=>{
-    assert.equal(must('rev-parse','HEAD'),previous);
-    launched.push(args);
-    release=store.claimRunner({address,namespace,taskQueue:factoryTaskQueue(canonicalPath(store.filename)),identity:'fixture'},
-      canonicalPath(workerInstallation),{state:active});
-  };
-  try {
-    const {activate}=await import(activator);
-    await assert.rejects(activate(root,next,{...options,inspect:()=>[{...processes[0],workerArgs:[active,intake.id,address,namespace]}],
-      restartWorker:undefined,smoke:()=>{throw Error('forced rollback');}}),/forced rollback.*previous release was preserved.*crucible run --intake <id>/);
-    assert.equal(launched.length,1,calls.find(call=>call.includes('worker could not restart'))??'rollback must launch a state worker');
-    assert.equal(launched[0]![0],active);
-    assert.equal(launched[0]![1],'');
-    assert.deepEqual(launched[0]!.slice(2,4),[address,namespace]);
-    assert.ok(store.runnerIsAlive());
-  } finally {release?.();store.close();delete globals[fixture];hooks.deregister();}
-});
+function retainRestartIntake(store: FactoryStore, repo: string) {
+  const project = 'restart-fixture';
+  if (!store.projects().some(item => item.id === project)) {
+    const git = spawnSync('git', ['init', '-q', '-b', 'main', repo], {encoding: 'utf8', windowsHide: true});
+    assert.equal(git.status, 0, git.stderr);
+    store.registerProject({id: project, repo, target: 'main', checks: []});
+    assert.deepEqual(store.fenceDrainedRepository(repo, 'restart-fixture'), []);
+    assert.deepEqual(store.selectTemporalRoute(repo, 'restart-fixture'), []);
+  }
+  const intake = store.createIntake(project, 'Retain an issued planning turn');
+  const retained = store.recordTemporalAdmission(intake.id, {revision: intake.revision, address: restartAddress,
+    namespace: restartNamespace, taskQueue: factoryTaskQueue(store.temporalRouteForIntake(intake.id)!.state),
+    fingerprint: 'fixture', workflowType: 'intakeTurnWorkflow'});
+  assert.ok(store.claimTemporalStart(intake.id, retained.workflowId));
+  return intake.id;
+}
 
 test('a deliberate activation stop must be recorded before signalling a main-era worker',async t=>{
   const {root,next,options,active,processes,calls}=releaseFixture(t);
@@ -1563,7 +2021,7 @@ test('update stages the actual previous release and restores its legacy worker a
     try { return store.runnerIsAlive() ? store.runnerOwner() : undefined; } finally { store.close(); }
   };
   const workerEntry = join(root, 'experiments', 'temporal', 'run-worker.mjs');
-  const workerArgs = [workerState, 'fixture-intake', endpoint, namespace];
+  const workerArgs = [workerState, 'fixture-intake'];
   const startWorker = async () => {
     assert.equal(owners(), undefined);
     const fake = `import {FactoryStore} from ${JSON.stringify(pathToFileURL(join(source, 'src', 'store.ts')).href)};
@@ -1586,7 +2044,7 @@ test('update stages the actual previous release and restores its legacy worker a
     checkUpgradeDashboard: async () => {},
     processes: () => {
       const owner = owners();
-      return owner ? [{pid: owner.pid, created: owner.identity, commandLine: [process.execPath, workerEntry, ...workerArgs.slice(0, 2)]
+      return owner ? [{pid: owner.pid, created: owner.identity, commandLine: [process.execPath, workerEntry, ...workerArgs]
         .map(word => `"${word}"`).join(' ')}] : [];
     },
     restartWorker: async (install, process) => {

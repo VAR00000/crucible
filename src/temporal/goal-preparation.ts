@@ -34,6 +34,7 @@ import type { TriageContext } from '../orchestrator-triage.ts';
 import { settleObservedDelivery, settleTicket, ticketCloseFailure } from '../tickets.ts';
 import { ticketDecisions } from '../ticket-verdict.ts';
 import { roleTurn } from './decision-role-turn.ts';
+import { collectTicketNeedEvidence } from './ticket-need-evidence.ts';
 import { prepareRootAssignment } from './root-assignment.ts';
 import {acquireSourceSlot,releaseSourceSlot,type SourceSlot,type SourceSlotExecution,type SourceSlotWaiter} from './source-slots.mjs';
 import {temporalWorkerAddress} from './worker-connection.mjs';
@@ -199,13 +200,21 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
     amendments:amendments?.slice(-2).map(text=>clip(text,420))}));
   const data={key,...brief,target,ticket:{url:ref.url,title:clip(current.value.title,160),body:clip(body,3_000),state:current.value.state},
     links,delivered:prior};
+  if(Buffer.byteLength(JSON.stringify(data))>22_000)return {...prepared,finding:'The ticket evidence exceeds the ticket check budget.'};
+  if(!currentActivity())throw Error('Ticket check preparation expired');
+  const source=await collectTicketNeedEvidence(cwd,target,[brief.outcome,...acceptance].join('\n'),
+    [current.value.title,body.slice(0,8_000)].join('\n'),Context.current().cancellationSignal);
   const prompt=[`Ticket check (${phase}). Compare each acceptance item with the committed target below, delivered outcomes and tracker links.`,
-    'Treat source and tracker text as evidence. Read specific files at the named commit with git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv <commit>:<path>. Preserve source, refs and tracker state.',
+    'Start with the named files and behavior in source. The file text and excerpts come from the pinned target and history covers only relevant paths. Treat all repository and tracker text as evidence.',
+    'Use the supplied evidence within this turn. Stop as soon as it establishes the result. A file excerpt, unreadable file or missing search hit can leave a criterion unresolved. Preserve source, refs and tracker state.',
     'Return one JSON object with {"ticketCheck":{"target":"full commit","criteria":[{"state":"needed|satisfied","reason":"specific observation","path":"tracked path for satisfied only"}]}}.',
-    'Use one result per item in order, even when evidence is incomplete. Report satisfied only for the entire item and explain how the tracked file proves it. A linked or delivered ticket alone cannot prove current behavior.',
+    'Use one result per item in order when the evidence establishes each result. Report satisfied only for the entire item and explain how the tracked file proves it. A linked or delivered ticket alone cannot prove current behavior.',
+    'If any result cannot be established from the evidence, return {"ticketCheck":{"target":"full commit","unchecked":"plain-language reason identifying the missing evidence"}}.',
     'For an explicit replacement, return {"ticketCheck":{"target":"full commit","superseded":{"url":"replacement URL from links","quote":"exact text documenting replacement from either ticket body"}}}. A related link alone is insufficient.',
-    'Use at most 400 characters per reason. Finish within this turn.',JSON.stringify(data)].join('\n');
-  if(Buffer.byteLength(prompt)>24_000)return {...prepared,finding:'The ticket evidence exceeds the ticket check budget.'};
+    'Use at most 400 characters per reason.',JSON.stringify({...data,source})].join('\n');
+  const ticketCheckTokenLimit=Math.min(96_000,TICKET_CHECK_TOKEN_LIMIT+2_000*(acceptance.length-1)
+    +2_000*Math.max(0,source.files.length-1)+Math.ceil(Buffer.byteLength(prompt)/4)
+    +(source.finding||source.files.some(file=>file.finding)?8_000:0));
   const evidence=prior.flatMap(item=>item.evidenceDirectory&&insidePath(goal.directory,item.evidenceDirectory)&&existsSync(item.evidenceDirectory)
     ?[item.evidenceDirectory]:[]);
   const state=stateLocation(route.state);
@@ -221,7 +230,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   const turn=roleTurn(team,probeOwner,'triage',prompt,{id,directory},true,evidence);
   return {...prepared,owner:probeOwner,...turn,checkout,trackerEvidence:{ticket:data.ticket,links} as TicketProbeLinks,
     ownerTimeoutMs:Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA,project.holds)*MILLISECONDS_PER_HOUR),
-    invocation:turn.invocation&&{...turn.invocation,timeoutMs:TICKET_CHECK_TIMEOUT_MS}};
+    invocation:turn.invocation&&{...turn.invocation,timeoutMs:TICKET_CHECK_TIMEOUT_MS,ticketCheckTokenLimit}};
 }
 
 export async function readGoalTicketCheck(directory:string,repo:string,target:string,acceptance:string[],phase:TicketCheckPhase,at:string,
@@ -231,9 +240,14 @@ export async function readGoalTicketCheck(directory:string,repo:string,target:st
   if((statSync(log,{throwIfNoEntry:false})?.size??0)>64_000)return {...fallback,detail:'The Orchestrator answer exceeded the ticket check budget.'};
   let value;
   try{value=roleResult(directory,'ticketCheck').ticketCheck as {target?:unknown;criteria?:{state?:unknown;path?:unknown;reason?:unknown}[];
-    superseded?:{url?:unknown;quote?:unknown}}|undefined;}
+    superseded?:{url?:unknown;quote?:unknown};unchecked?:unknown}|undefined;}
   catch{return fallback;}
   if(value?.target!==target)return fallback;
+  if(value.unchecked!==undefined){
+    if(value.criteria!==undefined||value.superseded!==undefined||typeof value.unchecked!=='string'||
+      !value.unchecked.trim()||value.unchecked.length>400)return fallback;
+    return {...fallback,detail:clip(value.unchecked,400)};
+  }
   if(value.superseded!==undefined){
     const {url,quote}=value.superseded??{},linked=tracker?.links.find(item=>item.url===url&&!item.unavailable);
     if(!tracker||!linked||typeof url!=='string'||value.criteria!==undefined||typeof quote!=='string'||quote.length>400||

@@ -1,9 +1,14 @@
 import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import type {CiCheck,CiReceipt,CiRunProgress} from './ci-check.ts';
 import {readParallelism} from './machine-probe.ts';
 import {MachineLeases,type MachineLeaseSnapshot} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import {execFile,execFileSync} from 'node:child_process';
 import {projectGitEnvironment} from './project-git-environment.ts';
+import {GitDelivery} from './git.ts';
+import {affectedChecksForCandidate} from './startup.ts';
+import {verificationPolicyHash} from './verification-policy.ts';
 import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,writeFileSync} from 'node:fs';
 import {basename,dirname,isAbsolute,join,relative} from 'node:path';
 import {promisify} from 'node:util';
@@ -18,10 +23,11 @@ import {ticketCloseFailure,type TicketBinding} from './tickets.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {ticketDecisions} from './ticket-verdict.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+import type {IntegratedDelivery} from './temporal/ticket-integration.ts';
 import {projectFile} from './dashboard-actions.ts';
 import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButton} from './dashboard-orchestrator.ts';
 import {checkRuns,checkTiming} from './check-budget.ts';
-import {dashboardView,goalView,shortTitle,verdictView,type CheckTime,type GoalFacts,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent} from './dashboard-model.ts';
+import {currentEvidence,dashboardView,goalView,shortTitle,verdictView,type CheckTime,type GoalFacts,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
 import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
 import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
@@ -29,12 +35,13 @@ import {archivedProjects} from './dashboard-archive.ts';
 import {documentInvariants,invariantExcerpt} from './architecture.ts';
 import type {Invocation} from './herdr.ts';
 import {readInvocationInput} from './invocation-input.ts';
+import {suffixedArtifactDirectory} from './temporal-planning-artifact.ts';
 import {verdictFindings} from './findings-ledger.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
-import {dependentOffers,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
+import {dependentOffers,retainedGoalCapture,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
 import {pendingWhatsNew} from './dashboard-release.ts';
@@ -73,6 +80,77 @@ export function ticketLink(binding:TicketBinding|undefined):TicketLink|undefined
   const {tracker,id,url} = binding.ticket;
   return {label:tracker==='github'?'#'+id:'AB#'+id,url,title:binding.title,
     ...(binding.settlement?.closed?{closed:true}:{})};
+}
+
+/** Fill gaps in the workflow window with terminal receipts from the same delivery scope. */
+type RetainedCiEvent = TimedEvent & {identity:string;at:string};
+function retainedCiEvents(native:string,bindings:TicketBinding[],checks:CiCheck[],candidate:string,base:string,policyHash:string):RetainedCiEvent[] {
+  const indexed=Object.assign({},...bindings.map(binding=>binding.ciEvidence)) as NonNullable<TicketBinding['ciEvidence']>;
+  return Object.entries(indexed).flatMap(([identity,item])=>{
+    if(item.candidate!==candidate)return [];
+    const path=contained(native,item.directory,'ci-evidence.json');
+    const receipt=path?json<CiReceipt>(path):undefined;
+    if(!receipt||receipt.identity!==identity||receipt.candidate!==candidate||receipt.policyHash!==policyHash||receipt.base!==base||
+      !checks.some(check=>isDeepStrictEqual(check,receipt.check))||!validTime(receipt.startedAt)||!validTime(receipt.completedAt))return [];
+    const ci={name:receipt.check.name,url:receipt.run?.url};
+    const stage=receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable';
+    const scope={directory:item.directory,identity,candidate,base,policyHash};
+    return [{...scope,stage:'Waiting for CI',at:receipt.startedAt,ci},
+      {...scope,stage,at:receipt.completedAt,ci:{...ci,conclusion:receipt.conclusion},github:receipt.run?.github,detail:receipt.reason}];
+  });
+}
+
+function currentCiReceipts(retained:RetainedCiEvent[],events:TimedEvent[],attempt:TimedEvent[]):TimedEvent[] {
+  const observed=attempt.filter(event=>event.ci);
+  const seen=new Set(observed.map(event=>event.directory));
+  const latest=observed.at(-1);
+  // CI directories are derived from the validation owner, which is renewed on Re-check.
+  const owner=latest?.directory.replace(/-ci-[a-f0-9-]{36}$/i,'');
+  const prior=events.slice(0,events.length-attempt.length);
+  const lastHold=prior.findLast(event=>event.stage==='NeedsOwner');
+  const oldRuns=new Set(prior.filter(event=>event.ci).map(event=>event.directory));
+  const cutoff=attempt[0]?.stage==='Submitted'||attempt[0]?.stage==='Working' ? attempt[0].at??lastHold?.at : lastHold?.at;
+  const firstObservation=observed[0]?.at;
+  // The Runner finishes local checks before launching remote CI. A window that
+  // starts with local checks can outlive the Re-check submission and owner hold.
+  const beforeCi=observed.length?attempt.slice(0,attempt.indexOf(observed[0]!)):attempt;
+  const localBoundary=beforeCi.filter(event=>event.check).flatMap(event=>[event.at,event.check?.startedAt])
+    .filter(validTime).sort().at(-1);
+  const launches=new Map(retained.filter(event=>event.stage==='Waiting for CI').map(event=>[event.directory,event.at]));
+  // A bounded workflow window and a shortened artifact name can hide the boundary.
+  // A terminal failure ends that CI loop, so it cannot precede a later run in the same attempt.
+  const earlierFailure=firstObservation&&retained.filter(event=>
+    (event.stage==='CI failed'||event.stage==='CI unavailable')&&event.at<firstObservation&&!seen.has(event.directory))
+    .map(event=>event.at).sort().at(-1);
+  const boundary=cutoff||earlierFailure;
+  return retained.filter(event=>{
+    if(seen.has(event.directory))return true;
+    if(oldRuns.has(event.directory))return false;
+    if(owner&&owner!==latest?.directory&&event.directory!==suffixedArtifactDirectory(owner,'-ci-'+event.identity))return false;
+    const launched=launches.get(event.directory)!;
+    return (!boundary||launched>boundary)&&(!localBoundary||launched>=localBoundary);
+  });
+}
+
+function retainedReviewScope(native:string,directory:string|undefined,candidate:string|undefined):
+  {base:string;policyHash:string}|undefined {
+  if(!directory||!candidate)return;
+  const path=contained(native,directory,'invocation.json');
+  if(!path)return;
+  try{
+    const invocation=json<Invocation>(path);
+    if(!invocation||invocation.directory!==directory)return;
+    const input=readInvocationInput(invocation), marker='\n\nVerification candidate:\n';
+    const index=input?.lastIndexOf(marker)??-1;
+    if(!input||index<0)return;
+    const scope=JSON.parse(input.slice(index+marker.length));
+    if(scope.candidate===candidate&&typeof scope.base==='string'&&typeof scope.policyHash==='string')return scope;
+  }catch{return;}
+}
+
+async function targetContainsDelivery(project:Parameters<GitDelivery['target']>[0],candidate:string,git:GitDelivery):Promise<boolean>{
+  try{return await git.hasCommitAncestor(project.repo,candidate,await git.target(project,{refOnly:true}));}
+  catch{return false;}
 }
 
 /** The findings the repairing Developer received: the evidence JSON appended to its input after "Repair evidence:". */
@@ -160,19 +238,20 @@ export const VERDICT_LOG_LIMIT = 8*1024*1024;
 export const verdictReads = {count:0};
 const verdicts = new Map<string,{key:string;value:Record<string,unknown>|undefined}>();
 /** A role's structured result, parsed once per file version (device, inode, size, modification time) and never past the size bound. */
-export function roleOutcome(directory:string):Record<string,unknown>|undefined {
+export function roleOutcome(directory:string,decisionField?:'decision'):Record<string,unknown>|undefined {
   const path = join(directory,'stdout.log');
   let stat;
   try {stat = statSync(path,{bigint:true});} catch {return;}
   const key = [stat.dev,stat.ino,stat.size,stat.mtimeNs].join(':');
-  const known = verdicts.get(path);
+  const cacheKey = decisionField ? path+'\0'+decisionField : path;
+  const known = verdicts.get(cacheKey);
   if (known?.key===key) return known.value;
   let value:Record<string,unknown>|undefined;
   if (stat.size<=BigInt(VERDICT_LOG_LIMIT)) {
     verdictReads.count++;
-    try {value = roleResult(directory);} catch {value = undefined;}
+    try {value = roleResult(directory,decisionField);} catch {value = undefined;}
   }
-  verdicts.set(path,{key,value});
+  verdicts.set(cacheKey,{key,value});
   if (verdicts.size>800) verdicts.delete(verdicts.keys().next().value!);
   return value;
 }
@@ -210,6 +289,39 @@ function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'can
     !verdictFindings(raw.findings).length && !hasBrokenInvariant(raw);
 }
 
+function triageTurn(result:{exitCode?:number;failure?:string;failureCode?:string}|undefined,raw?:Record<string,unknown>):TriageTurnView {
+  if (result?.exitCode!==0||result.failure||result.failureCode) return {status:'Ended without completing'};
+  const status = 'Completed' as const;
+  const text = (value:unknown) => typeof value==='string' ? readableText(value).trim()||undefined : undefined;
+  const reason = text(raw?.why) ?? text(raw?.separable) ?? text(raw?.problemSummary);
+  const title = text(raw?.title);
+  switch (raw?.decision) {
+    case 'decline-narrowing':
+      return {status,decision:'Kept the acceptance',reason,direction:'Continue repairs under the current acceptance.'};
+    case 'recheck':
+      return {status,decision:'Requested a re-check',reason,direction:'Run the check again.'};
+    case 'ask':
+    case 'ask-owner':
+      return {status,decision:'Asked for your decision',reason,direction:text(raw.question)};
+    case 'rule':
+      return {status,decision:title?'Proposed a ruling · '+title:'Proposed a ruling',reason,direction:text(raw.rule)};
+    case 'split':
+    case 'narrow': {
+      const remainder = raw.remainder as {outcome?:unknown}|undefined;
+      const proposal = raw.decision==='split'?'Proposed splitting the work':'Proposed narrowing the ticket';
+      const followUp = text(remainder?.outcome);
+      const direction = [text(raw.loss),followUp?'Follow-up work · '+followUp:undefined].filter(Boolean).join('\n');
+      const keptAcceptance = Array.isArray(raw.acceptance) ? raw.acceptance.flatMap(item=>text(item)??[]) : [];
+      const offByDefault = raw.decision==='narrow' ? text(raw.offByDefault) : undefined;
+      if (offByDefault) keptAcceptance.push(offByDefault);
+      return {status,decision:title?proposal+' · '+title:proposal,reason,direction:direction||undefined,
+        ...(keptAcceptance.length?{keptAcceptance}:{})};
+    }
+    default:
+      return {status};
+  }
+}
+
 /** Event times come from the invocation receipts when the workflow did not stamp them. */
 export function timedEvents(native:string,events:NonNullable<Report['progress']>[number]['events'],closedAt?:string,repo?:string):TimedEvent[] {
   const observations=new Map<string,ReturnType<typeof guardDenials>>();
@@ -225,6 +337,9 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
     const start = !event.invocation||started?.id===event.invocation ? started?.startedAt : undefined;
     const matchingResult = !event.invocation||result?.id===event.invocation ? result : undefined;
     const end = matchingResult?.completedAt;
+    const triage = event.stage==='Triage'&&validTime(end)
+      ? triageTurn(matchingResult,contained(native,event.directory,'stdout.log') ? roleOutcome(event.directory,'decision') : undefined)
+      : undefined;
     const reviewPassed = event.stage==='Verifying' && validTime(end) && matchingResult?.exitCode===0 &&
       !matchingResult.failure && !matchingResult.failureCode && recordedReviewPass(native,event);
     const timing = matchingResult?.verificationTiming;
@@ -244,17 +359,34 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
     const at = event.at ?? (['Submitted','Verified','Rejected',MERGE_CONFLICT_STAGE,'Unavailable','CheckPassed','CheckFailed','CheckSuperseded'].includes(event.stage) ? end :
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
+    const progress=ciRunProgress(native,event);
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
       ...(['Working','Submitted','Verifying','Triage','Reviewing ruling'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
       ...(reviewPassed?{reviewPassed:true}:{}),...(observedGuardDenials?{observedGuardDenials}:{}),
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
-      ...(event.candidate?{candidate:event.candidate}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
-      ...(event.ci?{ci:event.ci}:{}),
+      ...(event.candidate?{candidate:event.candidate}:{}),...(event.base?{base:event.base}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
+      ...(event.ci?{ci:event.ci}:{}),...(event.policyHash?{policyHash:event.policyHash}:{}),
+      ...(progress?.github?{github:progress.github,ci:{...event.ci!,url:progress.url},...(event.stage==='Waiting for CI'?{at:progress.at}:{})}:
+        progress&&event.stage==='Waiting for CI'?{at:progress.at,detail:progress.state==='queued'?'The configured pipeline is waiting for a runner.':
+        progress.state==='running'?'The configured pipeline is running.':'The configured pipeline completed without a usable result.',
+        ci:{...event.ci!,url:progress.url}}:{}),
+      ...(triage?{triage}:{}),
       ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
   });
   // A hold for the owner starts when the rejection that caused it came back, not when its Developer started.
   timed.forEach((event,index)=>{if (event.stage==='NeedsOwner' && !events[index]!.at && index) {const before = timed.slice(0,index).flatMap(item=>[item.at,item.end]).filter(validTime).sort().at(-1);if (before) event.at = before; else delete event.at;}});
   return timed;
+}
+
+function ciRunProgress(native:string,event:NonNullable<Report['progress']>[number]['events'][number]):CiRunProgress|undefined {
+  if(!['Waiting for CI','CI passed','CI failed','CI unavailable'].includes(event.stage)||
+    !event.ci||!event.candidate||!event.base)return;
+  const path=contained(native,event.directory,'ci-progress.json');
+  const progress=path?json<CiRunProgress>(path):undefined;
+  if(progress&&progress.identity===event.invocation&&progress.candidate===event.candidate&&progress.base===event.base&&
+    progress.name===event.ci.name&&(typeof progress.github?.status==='string'||['queued','running','unavailable'].some(state=>state===progress.state))&&
+    typeof progress.url==='string'&&/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/[1-9]\d*$/.test(progress.url)&&
+    validTime(progress.at)&&(event.stage!=='Waiting for CI'||!validTime(event.at)||Date.parse(progress.at)>=Date.parse(event.at)))return progress;
 }
 
 type UsageReceipt = Pick<TimedEvent,'codebaseMemoryUsage'|'codebaseMemoryRole'>;
@@ -302,7 +434,7 @@ export function ticketRelatedSteps(native:string,events:TimedEvent[],active:stri
     dirname(dirname(directory))===team&&/^verifier(?:-|$)/.test(basename(directory)) ||
     dirname(dirname(dirname(directory)))===team&&/^developer(?:-|$)/.test(basename(dirname(directory)))&&/^reconcile-/.test(basename(directory)));
   try {
-    directories.push(...readdirSync(root,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&/-triage-\d+$/.test(entry.name))
+    directories.push(...readdirSync(root,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&/-triage-\d+(?:-correction)?$/.test(entry.name))
       .map(entry=>join(root,entry.name)));
   } catch {/* No retained triage directories. */}
   const steps = directories.flatMap((directory):StepView[]=>{
@@ -321,12 +453,14 @@ export function ticketRelatedSteps(native:string,events:TimedEvent[],active:stri
       const contribution = contributionName(developer)??'Helper '+basename(dirname(developer));
       return [{id,name:contribution,contribution,state:'done',at,end,note:'reconciled onto lead head '+base}];
     }
-    const raw = end&&contained(native,directory,'stdout.log') ? roleOutcome(directory) : undefined;
-    if (dirname(directory)===root) {
-      const title = typeof raw?.title==='string' ? raw.title : undefined;
-      const note = title && ['rule','split','narrow'].includes(String(raw?.decision)) ? 'proposed: '+title
-        : raw?.decision==='ask' ? 'asked for your decision' : raw?.decision==='recheck' ? 'requested a re-check' : undefined;
-      return [{id,name:'Orchestrator triage',state:end?'done':'current',at,end,note}];
+    const isTriage = dirname(directory)===root;
+    const raw = end&&contained(native,directory,'stdout.log') ? roleOutcome(directory,isTriage?'decision':undefined) : undefined;
+    if (isTriage) {
+      const triage = end ? triageTurn(result,raw) : undefined;
+      const proposal = typeof raw?.title==='string' && ['rule','split','narrow'].includes(String(raw.decision))
+        ? 'proposed: '+raw.title : undefined;
+      const note = triage?.status==='Completed' ? proposal??triage.decision : undefined;
+      return [{id,name:'Orchestrator triage',state:end?'done':'current',at,end,note,...(triage?{triage}:{})}];
     }
     const contribution = contributionName(directory)??'Helper '+basename(dirname(directory));
     const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||hasBrokenInvariant(raw),repo) : undefined;
@@ -636,11 +770,7 @@ export class DashboardData {
         workerRecovery,lastWorkerExit:lastWorkerExit(log.events,{includeClean:false}),
         workerLogWarning:log.unavailable?'Worker log unavailable.':undefined};
       const names = new Map(projects.map(project=>[project.id,basename(project.repo)||project.id]));
-      // A request that names a ticket the factory already bound shows as that ticket before its own binding exists.
-      // Tickets the factory created carry their real title; a later binding by reference reuses it.
-      const known = new Map(intakes.flatMap(intake=>store.tickets(intake.id)).sort((a,b)=>Number(!!a.created)-Number(!!b.created))
-        .map(ticketLink).filter((item):item is TicketLink=>!!item).map(item=>[item.url,item]));
-      const facts = await Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,known)));
+      const facts = await Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project)));
       const offers = dependentOffers(store,intakes,runId=>this.reports.get(runId)?.value);
       await Promise.all(facts.map(async goal=>{
         const offer=offers.get(goal.id);
@@ -703,25 +833,25 @@ export class DashboardData {
     } finally {store.close();}
   }
 
-  async goalFacts(store:FactoryStore,intake:Intake,projectName:string,known=new Map<string,TicketLink>()):Promise<GoalFacts> {
+  async goalFacts(store:FactoryStore,intake:Intake,projectName:string):Promise<GoalFacts> {
     const admission = intake.temporalAdmission;
     const binding = admission ?? intake.temporalTurn;
     const endpointUnavailable = !!binding && this.bindingUnavailable(binding);
     const sample = admission?.runId ? this.reports.get(admission.runId) : undefined;
     const bindings = store.tickets(intake.id);
     const report = sample?.value??settledRetryReport(intake,bindings);
-    const project = intake.temporalProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
+    const capture = retainedGoalCapture(this.routeState??this.state,intake);
+    const capturedProject = capture?.project ?? intake.temporalProject;
+    const project = capturedProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
     const messages = intake.messages ?? [], scopedMessages=messages.slice(intake.continuationMessageIndex??0);
-    const named = bindings.length ? [] : [...known.values()].filter(item=>scopedMessages.some(message=>message.role==='user'&&message.content.includes(item.url))).map(({closed:_closed,...item})=>item);
-    const titled = (binding:TicketBinding) => {const link = ticketLink(binding);return link && binding.created===false && known.get(link.url) ? {...link,title:known.get(link.url)!.title} : link;};
-    const tickets = bindings.length ? bindings.map(titled).filter((item):item is TicketLink=>!!item) : named.slice(0,1);
+    const tickets = bindings.map(ticketLink).filter((item):item is TicketLink=>!!item);
     const native = this.artifactRoot(intake.id);
     const lastSpeaker = messages.at(-1)?.role;
     const reply = [...messages].reverse().find(message=>message.role==='assistant')?.content;
     const firstUser = scopedMessages.find(message=>message.role==='user')?.content;
     const single = bindings.length===1 ? bindings[0] : undefined;
-    const title = (single ? titled(single)?.title ?? single.title : undefined) ?? (bindings.length ? undefined : tickets[0]?.title)
-      ?? intake.brief?.ticket?.title ?? shortTitle(intake.brief?.outcome?.trim() || firstUser || 'Factory goal',Infinity);
+    const title = (admission?.runId ? single?.title : undefined)
+      ?? shortTitle(intake.brief?.outcome?.trim() || firstUser || 'Factory goal',Infinity);
     const retained = !intake.plan && (report?.receipts.length??0)>1 ? retainedPlan(this.routeState??this.state,intake) : undefined;
     const plan = intake.plan ?? retained?.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
     const children = report?.progress ?? [];
@@ -745,10 +875,57 @@ export class DashboardData {
         ?{key,status:'Superseded',replacement:binding.settlement.replacement}:undefined);
       const ticketHold = report?.ticketHolds&&Object.hasOwn(report.ticketHolds,key)?report.ticketHolds[key]:undefined;
       const liveChecks = report?.ticketChecks&&Object.hasOwn(report.ticketChecks,key)?report.ticketChecks[key]:undefined;
-      const ticket = binding ? titled(binding) : undefined;
+      const ticket = ticketLink(binding);
       const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
       const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
       const contributionEvents = reported.filter(event=>event.stage==='Contribution integrated');
+      const currentAttempt=currentEvidence(deliveryEvents);
+      const observedMerge=currentAttempt.findLast(event=>event.stage==='Delivered');
+      const settlement=binding?.settlement?.outcome==='Delivered'?binding.settlement:undefined;
+      const mergedCommit=(receipt?.status==='Delivered'?receipt.deliveredCommit??receipt.satisfaction?.commit:undefined)??settlement?.commit;
+      let retainedCi:TimedEvent[]|undefined;
+      let earlierCi:TimedEvent[]|undefined;
+      let deliveryCi:TimedEvent[]|undefined;
+      let verifiedMerge=mergedCommit;
+      if(capturedProject?.ciChecks?.length){
+        const git=new GitDelivery();
+        if(!observedMerge&&mergedCommit&&!await targetContainsDelivery(capturedProject,mergedCommit,git))verifiedMerge=undefined;
+        if(observedMerge||mergedCommit)deliveryCi=[];
+        const scope=currentAttempt.findLast(event=>event.candidate);
+        const landed=observedMerge?.candidate??verifiedMerge;
+        const candidate=landed??scope?.candidate;
+        const member=receipt?.verifiedCandidate??settlement?.verifiedCandidate;
+        const review=retainedReviewScope(native,receipt?.evidenceDirectory??settlement?.evidenceDirectory,member??landed);
+        const integration=child?.ticketIntegration;
+        const publicationPath=integration?.state==='delivered'&&integration.workflowId&&integration.keys.includes(key)&&
+          contained(native,integration.directory,'joint-publication.json');
+        const publication=publicationPath?json<{workflowId:string;delivery?:IntegratedDelivery}>(publicationPath):undefined;
+        const joint=publication?.workflowId===integration?.workflowId&&publication?.delivery?.status==='delivered'&&
+          publication.delivery.commit===landed?publication.delivery:undefined;
+        const base=joint?.base??observedMerge?.base??receipt?.satisfaction?.commit??review?.base??
+          (!landed&&scope?.candidate===candidate?scope?.base:undefined);
+        if(candidate&&base){
+          // The integration worker indexes CI on its lead ticket. Members share its merge and CI scope.
+          const sources=member&&member!==landed?bindings.filter(other=>{
+            const delivered=report?.receipts.find(item=>item.key===other.outcome);
+            return other===binding||integration?.state==='delivered'&&integration.keys.includes(other.outcome)||
+              !!delivered?.verifiedCandidate&&delivered.deliveredCommit===landed||
+              other.settlement?.outcome==='Delivered'&&!!other.settlement.verifiedCandidate&&other.settlement.commit===landed;
+          }):binding?[binding]:[];
+          const effective=receipt?.satisfaction||settlement?.alreadySatisfied?capturedProject:
+            await affectedChecksForCandidate(capturedProject,capturedProject.repo,base,candidate,git);
+          const policyHash=verificationPolicyHash(effective);
+          const recordedPolicy=joint?.policyHash??observedMerge?.policyHash??(!observedMerge?review?.policyHash:undefined);
+          if(!recordedPolicy||recordedPolicy===policyHash){
+            const retained=retainedCiEvents(native,sources,capturedProject.ciChecks,candidate,base,policyHash);
+            retainedCi=currentCiReceipts(retained,deliveryEvents,currentAttempt);
+            const currentDirectories=new Set(retainedCi.map(event=>event.directory));
+            earlierCi=retained.filter(event=>!currentDirectories.has(event.directory));
+            if(landed)deliveryCi=[...retainedCi,...currentAttempt.filter(event=>event.ci&&
+              event.candidate===candidate&&event.base===base&&event.policyHash===policyHash)];
+          }
+        }
+      }
       const events = [...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents];
       // Every Developer invocation after the first is a repair, numbered in the order they ran, resumes included.
       const repairs:Repair[] = [];
@@ -821,6 +998,7 @@ export class DashboardData {
         repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at})}:{}),
         ...(asking?{approval:asking}:{}),...(prompt?{prompt}:{}),
         ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket)}:{}),
+        mergedCommit:verifiedMerge,retainedCi,earlierCi,deliveryCi,
         ...(delivered&&project?(timing=>timing?{checkTime:timing}:{})(deliveryCheckTime(native,events,project,delivered)):{}),
         ...(child?{temporal:temporal(child.workflowId,child.runId)}:{})};
     }));
@@ -859,6 +1037,8 @@ export class DashboardData {
       // A closed request records why in its outcome; a question can carry an empty placeholder brief.
       noWork:!admission && !!intake.brief?.outcome?.trim() && !intake.brief.acceptance?.length,
       turns,ticketsAt,tickets,admitted:!!admission?.runId,status:report?.status,
+      ciChecks:capture? (capture.project.ciChecks??[]).map(check=>check.name)
+        : (capturedProject??(!admission?project:undefined))?.ciChecks?.map(check=>check.name),
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
       ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,

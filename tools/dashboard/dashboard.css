@@ -41,7 +41,6 @@ textarea { width:100%; resize:vertical; min-height:2.8em; line-height:1.45; }
 
 .banners:empty { display:none; }
 .banner { margin:0; padding:10px 24px; background:var(--blocked-bg); color:var(--blocked); border-bottom:1px solid var(--line); font-weight:550; text-align:center; overflow-wrap:anywhere; }
-.banner-info { background:var(--surface-2); color:var(--muted); }
 #machine-leases { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin:0 0 16px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); font-size:.86rem; }
 #machine-leases[hidden] { display:none; }
 #machine-leases h2 { margin:0; font-size:inherit; }
@@ -420,7 +419,7 @@ html.sheet-open { overflow:hidden; }
 .graph-panel .graph-legend { font-size:1rem; }
 /* Full page: the graph alone over the whole screen, with Exit always in reach. */
 html.graph-full { overflow:hidden; }
-html.graph-full .sticky-top, html.graph-full .banners, html.graph-full #worker-guard, html.graph-full #machine-leases, html.graph-full .state, html.graph-full .skip { display:none; }
+html.graph-full .sticky-top, html.graph-full .banners, html.graph-full #machine-leases, html.graph-full .state, html.graph-full .skip { display:none; }
 html.graph-full .graph-panel { position:fixed; inset:0; z-index:40; margin:0; padding:max(8px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) 0 max(10px,env(safe-area-inset-left));
   background:var(--bg); }
 html.graph-full #graph-exit { min-width:72px; }
@@ -441,7 +440,7 @@ html.graph-full #graph-exit { min-width:72px; }
 .toast-action { min-height:44px; background:transparent; color:inherit; border:1px solid currentColor; font-size:1rem; }
 
 /* ---------- App shell: what shows from the first paint until the first snapshot ---------- */
-html.refreshing :is(main,#banners,#worker-guard,#sheet,#toast,#state,.updated:not([data-state=offline])) { visibility:hidden; }
+html.refreshing :is(main,#banners,#sheet,#toast,#state,.updated:not([data-state=offline])) { visibility:hidden; }
 /* The loading mark: the logo with a slow pulse and a slim bar, centred and out of the layout. */
 .boot { display:none; }
 html:is(.booting,.boot-failed,.refreshing) .boot { position:fixed; left:50%; top:50%; z-index:30; transform:translate(-50%,-50%); display:grid; justify-items:center; gap:12px;

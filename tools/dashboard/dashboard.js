@@ -1276,9 +1276,6 @@ function renderMachineLeases() {
   box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
 function banners() {
-  const guard = $('worker-guard'), guardInfo = view?.guardInfo??'';
-  if (guard.textContent!==guardInfo) guard.textContent = guardInfo;
-  guard.hidden = !guardInfo;
   const list = [...(view?.banners??[]),problem,offline,view?staleness(view.at):''].filter(Boolean);
   const key = JSON.stringify([list,(view?.superagent?.events??[]).filter(row=>row.status==='unhandled'||row.event.kind==='escalation').map(row=>row.event.id)]);
   if ($('banners').dataset.key===key) return;

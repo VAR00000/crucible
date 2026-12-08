@@ -11,7 +11,7 @@ import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 
 export interface TemporalLifecycleEvent {
- sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;detail?:string;
+ sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;policyHash?:string;detail?:string;
  at?:string;check?:{position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
  /** A provider usage limit's reset time, when the provider stated one. */
  resumeAt?:string;
@@ -93,7 +93,7 @@ interface TerminalContribution {
  * candidate and integration checks, then the delivery. Invocation IDs that the result does not keep are left empty.
  */
 export function terminalEvents(result:{directory?:string;verification?:{status:string;directory?:string;candidate?:string};
- checks?:TerminalCheck[];integrationChecks?:TerminalCheck[];delivery?:{status?:string;commit?:string};repairHistory?:{attempts?:TerminalAttempt[]};
+ checks?:TerminalCheck[];integrationChecks?:TerminalCheck[];delivery?:{status?:string;commit?:string;base?:string;policyHash?:string};repairHistory?:{attempts?:TerminalAttempt[]};
  contributions?:TerminalContribution[];ciChecks?:CiReceipt[];ciReview?:TerminalAttempt['ciReview'];targetSatisfaction?:true}):TemporalLifecycleEvent[]{
  const attempts:TerminalAttempt[]=result.repairHistory?.attempts?.length?result.repairHistory.attempts
   :[{directory:result.directory,candidate:result.verification?.candidate,verification:result.verification,checks:result.checks,
@@ -133,9 +133,10 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
   }
   for(const receipt of (number===attempts.length-1?result.ciChecks??attempt.ciChecks:attempt.ciChecks)??[]){
    const ci={name:receipt.check.name,url:receipt.run?.url};
-   push('Waiting for CI',receipt.directory,{invocation:receipt.identity,at:receipt.startedAt,ci});
+   const scope={candidate:receipt.candidate,base:receipt.base,policyHash:receipt.policyHash};
+   push('Waiting for CI',receipt.directory,{...scope,invocation:receipt.identity,at:receipt.startedAt,ci});
    push(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',receipt.directory,
-    {invocation:receipt.identity,at:receipt.completedAt,detail:receipt.reason,ci:{...ci,conclusion:receipt.conclusion}});
+    {...scope,invocation:receipt.identity,at:receipt.completedAt,detail:receipt.reason,ci:{...ci,conclusion:receipt.conclusion}});
   }
  }
  const lastDirectory=attempts.at(-1)?.directory;
@@ -145,7 +146,10 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
   if(item.contribution&&item.assignment?.integrated)
    push('Contribution integrated',item.directory,{detail:item.contribution.key,at:item.contributionClosedAt});
  }
- if(result.delivery?.status==='delivered')push('Delivered',lastDirectory??result.directory,{...(result.delivery.commit?{candidate:result.delivery.commit}:{})});
+ if(result.delivery?.status==='delivered'){
+  const {commit:candidate,base,policyHash}=result.delivery;
+  push('Delivered',lastDirectory??result.directory,{...(candidate?{candidate}:{}),...(base?{base}:{}),...(policyHash?{policyHash}:{})});
+ }
  return events;
 }
 

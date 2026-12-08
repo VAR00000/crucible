@@ -37,7 +37,7 @@ export async function launchFactoryProcess(state:string,entry:string,args:string
   foreground?:{name:string;context:string;cwd:string;environment:NodeJS.ProcessEnv},environment=process.env):Promise<string> {
   const core=factoryCore(environment);
   const prefix=foreground?'foreground':'runner';
-  const launcher=writeNativeLaunch(join(state,prefix+'-'+randomUUID()+'.mjs'),entry,args,foreground?.environment??environment);
+  const launcher=writeNativeLaunch(join(state,prefix+'-'+randomUUID()+'.mjs'),entry,args,foreground?.environment??environment,!foreground);
   const name=foreground?.name??workerPaneName(state);
   const workerEntry=canonicalPath(entry);
   const labels=foreground?['--label','factory-foreground='+foreground.name,'--label','factory-foreground-context='+foreground.context]

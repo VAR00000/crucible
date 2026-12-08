@@ -20,7 +20,7 @@ import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean}
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
 export interface TimedEvent {
-  stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; resumeAt?:string;
+  stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; base?:string; policyHash?:string; resumeAt?:string;
   observedGuardDenials?:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
@@ -29,6 +29,8 @@ export interface TimedEvent {
   /** A completed Verifying invocation's own pass, before the workflow reports the round verdict. */
   reviewPassed?:true;
   ci?:import('./temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
+  github?:import('./ci-check.ts').GitHubRunStatus;
+  triage?:TriageTurnView;
   check?:{phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
@@ -57,7 +59,10 @@ export interface OutcomeFacts {
   key:string; title:string; ticket?:TicketLink; dependencies:string[];
   dependencyReasons?:Record<string,string>;
   integration?:TicketIntegrationStep;
-  events:TimedEvent[]; started?:boolean;
+  events:TimedEvent[]; started?:boolean; mergedCommit?:string;
+  deliveryCi?:TimedEvent[];
+  retainedCi?:TimedEvent[];
+  earlierCi?:TimedEvent[];
   /** Invocation steps retained alongside the ticket's own lifecycle events. */
   relatedSteps?:StepView[];
   needChecks?:TicketNeedCheck[];
@@ -121,6 +126,7 @@ export interface GoalFacts {
   pending:boolean; lastSpeaker?:'user'|'assistant'; lastReply?:string; ownerPending?:boolean; planningError?:string; noWork:boolean;
   openPlanningQuestion?:string;
   turns:{at?:string; end?:string}[]; ticketsAt?:string; tickets:TicketLink[];
+  ciChecks?:string[];
   admitted:boolean; status?:string; startedAt?:string; closedAt?:string; paused?:'user'|'pausing'|'paused';
   /** When the dashboard first saw this goal paused: a paused goal's timer counts from here. */
   pausedAt?:string;
@@ -155,11 +161,21 @@ export interface CheckRunView {
   name:string; phase:'candidate'|'integration'; workspace?:'clean'|'developer';
   result:'queued'|'running'|'waiting'|'passed'|'failed'|'superseded'; runMs?:number;
 }
+export interface TriageTurnView {
+  status:'Completed'|'Ended without completing';
+  decision?:string;
+  reason?:string;
+  direction?:string;
+  keptAcceptance?:string[];
+}
 export interface StepView {name:string; state:StepState; at?:string; end?:string; note?:string;
   /** Anchor for links to this step, its verdict, and what a failure handed to the Developer. */
   id?:string; verdict?:Verdict; findings?:string[];
   checkRuns?:CheckRunView[];
+  triage?:TriageTurnView;
   runUrl?:string;
+  earlierCiRuns?:{note:string;url:string}[];
+  ciPassed?:true;
   /** The recorded rule a rejection cites, by number and short title. */
   rule?:string;
   /** The ticket waited for the owner here (a Re-check, re-planning or a decision). */
@@ -241,7 +257,7 @@ export interface OutcomeView {
   phase?:OutcomePhase;
 }
 export type GoalState = 'planning'|'question'|'running'|'waiting'|'blocked'|'delivered'|'finished'|'stopped'|'unknown';
-export type GoalResult = 'delivered'|'superseded'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
+export type GoalResult = 'delivered'|'completed'|'superseded'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
 export interface GoalView {
   superagentAnswer?:SuperagentAction;
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
@@ -256,6 +272,7 @@ export interface GoalView {
   openPlanningQuestion?:string;
   dependentContinuation?:GoalFacts['dependentContinuation'];
   active:boolean; needsYou:boolean; tail?:Tail; stale?:boolean;
+  workerRecoveryNeedsOwner?:true;
   /** The outcome key a Re-check action addresses. */
   recheck?:string;
   aggregateHold?:FinalReviewHold;
@@ -448,14 +465,15 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
 }
 
 /** Every attempt in order: each earlier attempt ends at the step that failed, with what the Developer then received. */
-function attemptTimeline(all:TimedEvent[][], repairs:Repair[], finished:'delivered'|'blocked'|undefined, stopFindings?:string[], rules:Rule[]=[]):StepView[] {
+function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[], finished:'delivered'|'blocked'|undefined, stopFindings?:string[], rules:Rule[]=[]):StepView[] {
   const steps:StepView[] = [];
   let decided = 0, attempt = -1;
   (all as Round[]).forEach((round,index)=>{
     const last = index===all.length-1;
     const [developer,verifier,checks,merged] = deliverySteps(round,last?finished:undefined);
-    const ci=remoteCiSteps(round,index);
-    if(ci.length&&checks.state==='current')Object.assign(checks,{state:'done',end:ci[0]?.at,note:'local checks passed'});
+    const ci=last?ciSteps:[];
+    const ciStart=round.find(event=>event.ci)?.at;
+    if(round.some(event=>event.ci)&&checks.state==='current')Object.assign(checks,{state:'done',end:ciStart,note:'local checks passed'});
     if (round.continued) {
       // Only what ran after the hold: its checks (and a review, should one run), then the merge.
       for (const step of [verifier,checks,merged]) step.id = 'a'+index+'-'+step.name.toLowerCase();
@@ -502,20 +520,84 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], finished:'deliver
 }
 const ordinal = (value:number) => value+(['th','st','nd','rd'][value%100>10&&value%100<14?0:value%10]??'th');
 
-function remoteCiSteps(round:TimedEvent[],index:number):StepView[] {
-  const first=new Map<string,TimedEvent>(), latest=new Map<string,TimedEvent>();
-  for(const event of round){
-    if(!event.ci)continue;
-    if(!first.has(event.directory))first.set(event.directory,event);
-    latest.set(event.directory,event);
+export function currentEvidence(events:TimedEvent[]):TimedEvent[] {
+  let start=0, candidate:string|undefined, base:string|undefined;
+  for (const [index,event] of events.entries()) {
+    if (event.stage==='Working'||event.stage==='Submitted'||
+        (event.stage!=='Delivered'&&(event.candidate&&candidate&&event.candidate!==candidate||event.base&&base&&event.base!==base))) {
+      start=index;
+      candidate=base=undefined;
+    }
+    candidate=event.candidate??candidate;
+    base=event.base??base;
   }
-  return [...latest.values()].map((event,position)=>{
-    const state=event.stage==='CI passed'?'done':event.stage==='CI failed'?'failed':
-      event.stage==='CI unavailable'?'done':'waiting';
-    return {name:state==='waiting'?'Waiting for CI':`CI · ${event.ci!.name}`,state,
-      id:`a${index}-ci-${position}`,at:first.get(event.directory)?.at,end:state==='waiting'?undefined:event.at,
-      note:event.detail??event.ci!.conclusion,runUrl:event.ci!.url,
-      ...(event.stage==='CI unavailable'?{neutral:true}:{})};
+  return events.slice(start);
+}
+
+function githubCiLabel(status:string,conclusion?:string):string {
+  if (status==='queued'||status==='waiting') return 'Queued on GitHub';
+  if (status==='in_progress') return 'CI running';
+  if (status!=='completed'||!conclusion) return status;
+  if (conclusion==='success') return 'passed';
+  if (conclusion==='failure'||conclusion==='timed_out') return 'failed';
+  return conclusion;
+}
+
+function ciRunLink(event:TimedEvent) {
+  return {url:event.ci!.url!,note:event.github?githubCiLabel(event.github.status,event.github.conclusion):
+    event.ci!.conclusion?githubCiLabel('completed',event.ci!.conclusion):event.stage};
+}
+
+function remoteCiSteps(names:string[],events:TimedEvent[],running:boolean):StepView[] {
+  const observations=new Map<string,TimedEvent[]>();
+  const ordered=[...events].sort((a,b)=>(a.at??'').localeCompare(b.at??'')||
+    Number(a.stage!=='Waiting for CI')-Number(b.stage!=='Waiting for CI'));
+  for (const event of ordered) {
+    if (!event.ci) continue;
+    const run=observations.get(event.directory);
+    if(run)run.push(event);
+    else observations.set(event.directory,[event]);
+  }
+  const runs=new Map<number,TimedEvent[]>();
+  const earlier=new Map<number,NonNullable<StepView['earlierCiRuns']>>();
+  let position=-1;
+  for(const run of observations.values()){
+    const name=run[0]!.ci!.name;
+    // Checks run in policy order. A reused run keeps its slot, and a retry replaces the failed run in that slot.
+    const next=names.findIndex((check,index)=>check===name&&index>=position&&runs.get(index)?.at(-1)?.stage!=='CI passed');
+    const slot=next<0?names.lastIndexOf(name):next;
+    if(slot<0)continue;
+    position=slot;
+    const previous=runs.get(slot)?.findLast(event=>event.ci?.url);
+    if(previous)earlier.set(slot,[...(earlier.get(slot)??[]),ciRunLink(previous)]);
+    runs.set(slot,run);
+  }
+  return names.map((name,index)=>{
+    const step:StepView={name:`CI · ${name}`,id:`ci-${index}`,state:'todo',note:'Not started'};
+    if(earlier.has(index))step.earlierCiRuns=earlier.get(index);
+    const run=runs.get(index);
+    if (!run) return step;
+    const first=run[0]!,last=run.at(-1)!;
+    const url=run.findLast(event=>event.ci?.url)?.ci?.url;
+    const pending=last.stage==='Waiting for CI';
+    const github=last.github;
+    const ciPassed=last.stage==='CI passed'?{ciPassed:true as const}:{};
+    if(github){
+      const note=githubCiLabel(github.status,github.conclusion);
+      const completed=github.status==='completed';
+      const state=completed&&note==='failed'?'failed':pending&&!completed&&running?'current':'done';
+      const started=github.startedAt&&Number.isFinite(Date.parse(github.startedAt))?github.startedAt:undefined;
+      return {...step,...ciPassed,state,note,runUrl:url,at:started??last.at,end:completed||!pending?last.at:undefined,
+        ...(state==='current'&&note==='CI running'||completed&&note==='passed'||state==='failed'?{}:{neutral:true})};
+    }
+    const queued=pending&&!!last.ci?.url&&last.detail==='The configured pipeline is waiting for a runner.';
+    const active=run.find(event=>event.ci?.url&&event.detail==='The configured pipeline is running.');
+    const unavailable=last.stage==='CI unavailable'||pending&&(!running||last.detail==='The configured pipeline completed without a usable result.');
+    const conclusion=last.ci?.conclusion;
+    return {...step,...ciPassed,state:pending&&!unavailable?'current':last.stage==='CI failed'?'failed':'done',at:queued?last.at:active?.at??first.at,end:pending?undefined:last.at,
+      note:pending?(unavailable?'Result unavailable':queued?'Queued on GitHub':active?'CI running':'starting'):
+        [conclusion&&githubCiLabel('completed',conclusion),last.detail].filter(Boolean).join(' · ')||last.stage,
+      runUrl:url,...(unavailable?{neutral:true}:{})};
   });
 }
 
@@ -585,7 +667,7 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
   // A new submission within the same round can trigger a fresh review and checks against a new base.
   const submittedEvents = round.slice(submitted ? round.lastIndexOf(submitted)+1 : 0);
   const verifier = verifierStep(submittedEvents);
-  const integrating = submittedEvents.find(event=>event.stage==='Integrating'), delivered = find('Delivered','Completed','Contributed')[0];
+  const integrating = submittedEvents.find(event=>event.stage==='Integrating'), delivered = find('Delivered')[0];
   const checkEvents = round.filter(event=>event.check);
   if (checkEvents.length) {
     // A retry replaces the same required check's current state even when it runs in another directory.
@@ -679,7 +761,8 @@ function currentStep(event:TimedEvent|undefined, round:number, target:string):{s
     case 'Unavailable': return {step:'No valid verdict; Factory is deciding the next step',since};
     case 'Integrating': return {step:`Integrating into ${target}`,since};
     case 'Waiting': return {step:'Waiting: '+(event.detail?shortTitle(event.detail,120):'a prerequisite'),since};
-    case 'Delivered': case 'Completed': case 'Contributed': return {step:'Delivered',since};
+    case 'Delivered': return {step:'Delivered',since};
+    case 'Completed': return {step:'Report ready',since};
   }
   if (event.check) {
     const label = checkLabel(event.check);
@@ -742,7 +825,7 @@ function ticketCheckStep(facts:OutcomeFacts):StepView|undefined{
   return {id:'ticket-need',name:'Still needed?',state:'done',at:check.at,note,...(check.outcome==='unchecked'?{neutral:true}:{})};
 }
 
-export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'target'|'pausedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'>>,
+export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'target'|'pausedAt'|'ciChecks'|'closedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'>>,
   titles:Map<string,string>, settled:Set<string>):OutcomeView {
   const contention = [...new Map(facts.events.flatMap(event=>event.stage==='CheckContention'&&event.detail?
     [[event.detail,event] as const]:[])).values()];
@@ -774,9 +857,34 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     reason:last.detail??'The ticket is waiting for your decision.'
   } : undefined);
   const receipt = facts.receipt?.status;
-  const delivered = receipt==='Delivered'||receipt==='Completed';
   const blocked = receipt==='Blocked';
   const running = goal.status==='RUNNING' && !goal.ended;
+  const evidence=currentEvidence(facts.events);
+  const configured=goal.ciChecks??[...new Set(facts.events.flatMap(event=>event.ci?[event.ci.name]:[]))];
+  const merge=evidence.findLast(event=>event.stage==='Delivered');
+  const landedCandidate=merge?.candidate??facts.mergedCommit;
+  const reportedCi=evidence.filter(event=>event.ci&&
+    (!landedCandidate||!event.candidate||event.candidate===landedCandidate)&&(!merge?.base||!event.base||event.base===merge.base)&&
+    (!merge?.policyHash||!event.policyHash||event.policyHash===merge.policyHash));
+  const ciEvidence=[...(facts.retainedCi??[]).filter(event=>!reportedCi.some(observation=>
+    observation.directory===event.directory&&observation.stage!=='Waiting for CI')),...reportedCi];
+  const ciSteps=remoteCiSteps(configured,ciEvidence,running&&!blocked);
+  const currentCiDirectories=new Set(ciEvidence.map(event=>event.directory));
+  const history=[...(facts.earlierCi??[]),...facts.events.slice(0,facts.events.length-evidence.length)];
+  const earlierRuns=new Map(history.filter(event=>event.ci?.url&&!currentCiDirectories.has(event.directory))
+    .map(event=>[event.directory,event]));
+  for (const [index,step] of ciSteps.entries()) {
+    const earlierCiRuns=[...earlierRuns.values()].filter(event=>event.ci!.name===configured[index]).map(ciRunLink);
+    if(earlierCiRuns.length)step.earlierCiRuns=[...earlierCiRuns,...(step.earlierCiRuns??[])];
+  }
+  const checks=new Map(evidence.filter(event=>event.check).map(event=>[`${event.check!.phase}:${event.check!.position}`,event]));
+  const checksPassed=[...checks.values()].every(event=>event.stage==='CheckPassed');
+  const allCiPassed=(steps:StepView[])=>steps.every(step=>step.ciPassed);
+  const observedDelivery=!!(merge||facts.mergedCommit)&&checksPassed&&allCiPassed(ciSteps)&&
+    (!facts.deliveryCi||allCiPassed(remoteCiSteps(configured,facts.deliveryCi,false)));
+  // Old goal records without a captured policy or remote observations still carry the Runner's delivery receipt.
+  const legacyDelivery=goal.ciChecks===undefined&&!configured.length&&receipt==='Delivered'&&checksPassed;
+  const delivered=observedDelivery||legacyDelivery;
   const usageEvents = [...new Map(facts.events.filter(event=>event.codebaseMemoryUsage)
     .map(event=>[event.directory,event])).values()];
   const usage = sumCodebaseMemoryUsage(usageEvents.map(event=>event.codebaseMemoryUsage!));
@@ -792,11 +900,11 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const rulingSteps = facts.events.flatMap((event,index):StepView[]=>{
     if (!['Triage','Reviewing ruling'].includes(event.stage)) return [];
     const following = facts.events[index+1];
-    const current = running&&!following;
+    const current = running&&!following&&(event.stage!=='Triage'||!event.triage);
     const timing = {at:event.at,end:event.end??following?.at,id:'ruling-'+index};
     if (event.stage==='Triage')
       return [{...timing,name:'Orchestrator triage',state:current?'current':'done',neutral:true,
-        note:following?.stage==='Reviewing ruling'?'Prepared a proposal':undefined}];
+        ...(event.triage?{triage:event.triage}:{}),note:following?.stage==='Reviewing ruling'?'Prepared a proposal':undefined}];
     const review = following?.stage==='NeedsOwner'&&following===holdEvent ? needs?.ask?.review
       : following?.stage==='Decided' ? facts.decided?.find(item=>item.at>=(event.at??'')&&item.review)?.review : undefined;
     const rejected = review && (review.objection || review.verdict!=='no-conflict');
@@ -818,7 +926,9 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(observedGuardDenials?{observedGuardDenials}:{})};
   const rules:Rule[] = [];
   const verifiedTarget=check?.outcome==='already-done'&&check.applied;
-  const pipeline = (receipt==='Superseded'?[]:attemptTimeline(all,facts.repairs,delivered?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules))
+  const timeline = delivered ? all : all.map(round=>Object.assign(round.filter(event=>event.stage!=='Delivered'),{continued:round.continued}));
+  if (observedDelivery&&!merge) timeline.at(-1)?.push({stage:'Delivered',directory:'',at:goal.closedAt});
+  const pipeline = (receipt==='Superseded'?ciSteps:attemptTimeline(timeline,facts.repairs,ciSteps,delivered?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules))
     .filter(step=>!verifiedTarget||step.name!=='Developer'&&step.name!=='Merged');
   const scope=ticketCheckStep(facts);
   if(scope)pipeline.unshift(scope);
@@ -834,7 +944,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const activeDelivery = 'a'+(all.length-1)+'-';
   for (const step of pipeline) {
     if (step.state!=='current') continue;
-    if (running && !needs && (step===newest || (step.id?.startsWith(activeDelivery)&&['Verifier','Checks'].includes(step.name)))) continue;
+    if (running && !needs && (step===newest || step.id?.startsWith('ci-') || (step.id?.startsWith(activeDelivery)&&['Verifier','Checks'].includes(step.name)))) continue;
     Object.assign(step,{state:'done',neutral:true});
   }
   const reviews = reviewRounds(pipeline);
@@ -870,10 +980,11 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (delivered) {
     const at = latest(...facts.events.map(event=>event.at));
     if(closeFailure)return {...base,state:'delivered',step:closeLabel,since:at??closeFailure.at,pipeline,headline:`${closeLabel}. ${closeFailure.reason}`};
-    const headline = (verifiedTarget?'Already satisfied on '+goal.target:receipt==='Completed'?'Report ready':'Delivered to '+goal.target)
+    const headline = (verifiedTarget?'Already satisfied on '+goal.target:'Delivered to '+goal.target)
       +(repairCount?' after '+plural(repairCount,'repair round'):'')+'.';
-    return {...base,state:'delivered',step:verifiedTarget?'Already satisfied':receipt==='Completed'?'Report ready':'Delivered',since:at,pipeline,headline,...(narrowed?{narrowed}:{})};
+    return {...base,state:'delivered',step:verifiedTarget?'Already satisfied':'Delivered',since:at,pipeline,headline,...(narrowed?{narrowed}:{})};
   }
+  if (receipt==='Completed') return {...base,state:'stopped',step:'Report ready',since:last?.at,pipeline};
   // A ticket that never ran because a prerequisite stopped is not blocked itself; goalView names what it waits for.
   if (blocked && facts.receipt?.blockedBy?.length && !facts.events.length)
     return {...base,state:'held',step:'Not started',pipeline,waitsFor:facts.receipt.blockedBy};
@@ -911,8 +1022,9 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (!running) {
     return {...base,state:'stopped',step:goal.status==='RUNNING'?'Run ended; refreshing':'Not delivered',pipeline};
   }
+  const waitingToStart = !facts.events.length && !facts.started && !needs;
   const hold = () => {for (const step of pipeline) if (step.state==='current') step.state = 'waiting';};
-  if (facts.paused || goal.paused) return hold(), {...base,state:'waiting',step:facts.pausing||goal.paused==='pausing'?'Pausing':'Paused',pipeline,
+  if (facts.paused || (goal.paused && !waitingToStart)) return hold(), {...base,state:'waiting',step:facts.pausing||goal.paused==='pausing'?'Pausing':'Paused',pipeline,
     ...(goal.pausedAt?{since:goal.pausedAt}:{}),
     next:'Resume through the Orchestrator.'};
   if (facts.approval) {
@@ -939,7 +1051,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     return {...base,state:'waiting',step:'Waiting for provider limit'+(resumes?`, resumes ~${resumes}`:''),since:last?.at,pipeline,
       reason:limit?.reason ?? last?.detail,next:'Nothing to do; Factory resumes it automatically.'};
   }
-  if (!facts.events.length && !facts.started && !needs) {
+  if (waitingToStart) {
     const waits = facts.dependencies.filter(key=>!settled.has(key));
     const overlap = waits.flatMap(key=>/^edits the same files:\s*(.+)/i.exec(facts.dependencyReasons?.[key]??'')?.[1]??[]);
     const steppedDown=facts.queued==='machine pressure';
@@ -947,15 +1059,11 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       steppedDown?'Paused by the scheduler under sustained machine pressure':facts.queued?'Queued: machine limit':'Waiting to start';
     return {...base,state:'queued',step:overlap.length?step+' · shared files '+overlap.join(', '):step,...(steppedDown?{since:facts.machinePausedAt}:{}),pipeline};
   }
-  const now = currentStep(last,attempts(all)-1,goal.target);
+  const now = currentStep(last?.stage==='Delivered'&&!delivered ? undefined : last,attempts(all)-1,goal.target);
   if (needs) {
     const ci=needs.kind==='recheck'?all.at(-1)?.findLast(event=>event.ci):undefined;
     const waitingForRunner=ci?.stage==='CI unavailable'&&ci.ci?.conclusion==='queued';
-    if(waitingForRunner){
-      const step=pipeline.findLast(step=>step.id?.startsWith(activeDelivery+'ci-'));
-      if(step)Object.assign(step,{name:'Waiting for CI',state:'waiting'});
-    }
-    return {...base,state:'waiting',step:waitingForRunner?'Waiting for CI':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
+    return {...base,state:'waiting',step:ci?'Waiting for your Re-check':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
       reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
       ...(needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
       ...(needs.autoApply?{autoApply:needs.autoApply}:{}),
@@ -972,8 +1080,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     const progress = last===holdEvent ? {step:'Waiting to resume',since:answer?.at??holdEvent.at} : now;
     return {...base,...progress,state:'waiting',resumingAfterHold:true,pipeline,next:'Factory resumes it automatically.',tail:facts.tail};
   }
-  if (last?.stage==='Waiting for CI') return {...base,state:'waiting',step:'Waiting for CI',since:last.at,pipeline,reason:last.detail,
-    next:'Factory retries automatically until the CI wait deadline.'};
+  const activeCi=ciSteps.find(step=>step.state==='current');
+  if (activeCi) return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:last?.ci?last.detail:undefined};
   if(integration&&integrationName){
     if(integration.state==='integrating')return {...base,state:'running',step:integrationName,since:integration.startedAt,pipeline};
     if(integration.state==='collecting'||integration.state==='withdrawing')
@@ -1028,7 +1136,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   for (const outcome of outcomes) {
     const facts = goal.outcomes.find(item=>item.key===outcome.key)!;
     if (facts.dependencies.length) outcome.dependsOn = [...facts.dependencies];
-    outcome.phase = outcome.state==='delivered' ? 'delivered' : outcome.state==='blocked' ? 'blocked' : outcome.state==='held' ? 'not-started'
+    outcome.phase = outcome.step==='Superseded' ? 'not-started' : outcome.state==='delivered' ? 'delivered' : outcome.state==='blocked' ? 'blocked' : outcome.state==='held' ? 'not-started'
       : outcome.state==='queued' ? (facts.dependencies.length ? 'waits-for-ticket' : 'not-started')
       // A ticket waiting for the owner's Re-check or decision waits inside the Factory, on you, not outside it.
       : outcome.state==='waiting' ? (outcome.needsOwner ? 'needs-owner' : /^Paus/.test(outcome.step) ? 'paused' : 'external-wait')
@@ -1056,13 +1164,14 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     ...(goal.workers?.length?{workers:goal.workers}:{}),
     ...(goal.outcomes.length>1?{split:{count:goal.outcomes.length,...(goal.route?{route:goal.route}:{})}}:{})};
   const front = [planningStep(goal),ticketStep(goal)];
+  if (!goal.admitted) front.push(...remoteCiSteps(goal.ciChecks??[],[],false));
   const rounds = outcomes.reduce((sum,outcome)=>sum+outcome.rounds,0);
   const turn = goal.turns.at(-1);
   const end = turn?.end;
   if(goal.workerRecovery&&(!goal.status||goal.status==='RUNNING'&&!goal.ended)){
     const {reason,command}=goal.workerRecovery;
     return {...base,state:'waiting',step:goal.paused?'Paused. Worker recovery needs attention.':'Worker recovery needs attention',
-      since:goal.startedAt,rounds,pipeline:front,active:true,needsYou:true,reason,
+      since:goal.startedAt,rounds,pipeline:front,active:true,needsYou:true,workerRecoveryNeedsOwner:true,reason,
       next:`Resolve the problem, then run ${command}.`,actions:[],...(goal.aggregateHold?{aggregateHold:goal.aggregateHold}:{})};
   }
   if (!goal.admitted) {
@@ -1071,14 +1180,14 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         since:turn?.at,rounds:0,pipeline:front,active:true,needsYou:false,tail:goal.planningTail,actions:[]};
     }
     if (goal.ready && goal.starting) return {...base,state:'planning',step:'Starting delivery: creating tickets',since:end,
-      rounds:0,pipeline:[{...front[0]!,state:'done'},{...front[1]!,state:'current'}],active:true,needsYou:false,actions:[]};
+      rounds:0,pipeline:[{...front[0]!,state:'done'},{...front[1]!,state:'current'},...front.slice(2)],active:true,needsYou:false,actions:[]};
     if (goal.ready && goal.continuedDependants && !goal.dismissed)
       return {...base,state:'question',step:'Dependent tickets ready to start',rounds:0,pipeline:front,active:false,needsYou:true,
         actions:['start','discard'],revision:goal.revision};
     if (goal.planningError&&!goal.ready) {
       const hidden=goal.superseded||goal.dismissed;
       return {...base,state:'question',step:'Planning failed',since:end,rounds:0,
-        pipeline:[{...front[0]!,state:'failed'},front[1]!],active:false,needsYou:!hidden,hidden,
+        pipeline:[{...front[0]!,state:'failed'},...front.slice(1)],active:false,needsYou:!hidden,hidden,
         question:goal.planningError,actions:['reply','discard']};
     }
     if (goal.noWork || goal.lastSpeaker==='assistant'&&goal.ownerPending===false)
@@ -1185,14 +1294,16 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         pipeline:fresh?pipeline.map(step=>step===front[1]?{...step,note:undefined}:step):pipeline,
         active:false,needsYou:fresh,reason:line,headline:line,actions:fresh?['dismiss']:[]};
     }
-    const report = outcomes.length && outcomes.every(outcome=>outcome.step==='Report ready');
+    const report = outcomes.length>0&&outcomes.every(outcome=>outcome.step==='Report ready');
+    if (report||completed<outcomes.length) return {...base,state:report?'finished':'stopped',result:'completed',step:report?'Report ready':'Delivery not confirmed',since:ended,endedAt:ended,rounds,pipeline,
+      active:false,needsYou:false,actions:[]};
     const deliveryNote = [outcomes.length<=1?unavailableReview:undefined,goal.dependentContinuationProblem].filter(Boolean).join(' ');
     const continuation=goal.dependentContinuation;
     if(deliveryNote && single?.headline)single.headline += ' '+deliveryNote;
-    return {...base,state:'delivered',result:'delivered',step:report?'Report ready':'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,
+    return {...base,state:'delivered',result:'delivered',step:'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,
       needsYou:!!continuation,actions:continuation?['continue-dependants']:[],...(continuation?{dependentContinuation:continuation}:{}),
       ...(deliveryNote?{reason:deliveryNote}:{}),
-      ...(single?.headline?{headline:single.headline}:outcomes.length>1?{headline:superseded?tally+'.':(report?'Report ready':'Delivered')+': all '+outcomes.length+' tickets'+(rounds?' after '+plural(rounds,'repair round'):'')+'.'}:{})};
+      ...(single?.headline?{headline:single.headline}:outcomes.length>1?{headline:superseded?tally+'.':'Delivered: all '+outcomes.length+' tickets'+(rounds?' after '+plural(rounds,'repair round'):'')+'.'}:{})};
   }
   if (goal.status) {
     const stopped:Record<string,[GoalResult,string]> = {CANCELLED:['cancelled','Cancelled'],TERMINATED:['terminated','Terminated'],

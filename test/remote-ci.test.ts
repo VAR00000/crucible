@@ -11,9 +11,9 @@ import {test,type TestContext} from 'node:test';
 import type {WorkflowClient} from '@temporalio/client';
 import {loadProject, requiredProjectChecks} from '../src/project.ts';
 import {GitDelivery} from '../src/git.ts';
-import {remoteCi} from '../src/remote-ci.ts';
+import {ciEvidenceText,remoteCi,type CiProvider,type CiRunQuery} from '../src/remote-ci.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
-import {ciBranch,type CiCheck,type CiInspection,type CiReceipt,type CiRequest} from '../src/ci-check.ts';
+import {ciBranch,type CiCheck,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../src/ci-check.ts';
 import {FactoryStore} from '../src/store.ts';
 import {openTickets,recordTicketCi} from '../src/tickets.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
@@ -27,6 +27,100 @@ const ci:CiCheck = {kind:'ci', name:'Linux CI', provider:'github-actions', remot
   branchPrefix:'crucible/ci', workflow:'ci.yml', timeoutMs:60_000};
 const exportSettings={repository:'fixture/public',base:'main',author:'Public CI <ci@example.invalid>'};
 const exportCheck={...ci,remote:undefined,export:exportSettings};
+
+for(const mode of ['retry passes','retry fails','retry interrupted','retry deadline','test fails','local action fails',
+  'retry after timeout','retry after timeout cancellation','intentional cancellation'] as const){
+  test(`export workflow ${mode} retains actionable attempt evidence`,async t=>{
+    const calls:CiRequest[]=[],receipts:CiReceipt[]=[],waits:string[]=[];
+    const attemptLocations:({identity:string;directory:string}|undefined)[]=[];
+    const run={id:1,attempt:1,url:'https://example.invalid/runs/1'};
+    const request:CiRequest={check:exportCheck,repo:'repo',target:'main',cwd:'work',candidate:'a'.repeat(40),
+      base:'b'.repeat(40),policyHash:'policy',identity:'00000000-0000-4000-8000-000000000001',directory:'evidence'};
+    const globals=globalThis as WorkflowTestGlobal;
+    globals[workflowActivities]={
+      runRemoteCiExport:async (request:CiRequest)=>{
+        calls.push(request);
+        if(calls.length===1){
+          const localAction=mode==='local action fails';
+          const query={repository:'fixture/public',workflow:'ci.yml',candidate:request.candidate,branch:ciBranch(request.check,request.identity),
+            readWorkflow:async()=>localAction?exportWorkflowFixture.replace('run: npm test','uses: ./.github/actions/test'):exportWorkflowFixture};
+          const conclusion=mode==='retry after timeout'?'timed_out':
+            mode==='retry after timeout cancellation'||mode==='intentional cancellation'?'cancelled':'failure';
+          const firstStep=mode==='test fails'||localAction?failedStep('Run full suite shard',5):
+            {...failedStep('Fetch source',2),conclusion:conclusion==='failure'?'failure':'cancelled'};
+          return githubActionsCi(async input=>{
+            const path=new URL(String(input)).pathname;
+            if(path.endsWith('/runs'))return Response.json({workflow_runs:[{head_sha:query.candidate,head_branch:query.branch,
+              event:'push',id:run.id,run_attempt:run.attempt,status:'completed',conclusion}]});
+            if(path.endsWith('/jobs'))return Response.json({jobs:[{...failedSuite(firstStep),
+              conclusion:mode==='retry after timeout cancellation'?'timed_out':conclusion},failedGate]});
+            return path.endsWith('/jobs/7/logs')?new Response('could not lock config'):new Response(null,{status:404});
+          },{}).inspect(query,undefined,new AbortController().signal);
+        }
+        if(mode==='retry interrupted')throw Error('Heartbeat timeout during retry');
+        const retryRun={...run,id:2,url:'https://example.invalid/runs/2'};
+        if(mode==='retry passes'||mode==='retry after timeout'||mode==='retry after timeout cancellation')
+          return {status:'passed',conclusion:'success',run:retryRun};
+        if(mode==='retry deadline')return {status:'unavailable',conclusion:'unavailable',run:retryRun,
+          reason:'The public CI wait deadline expired while reading job evidence.',
+          jobs:[{name:'Second suite',steps:['Fetch source'],tail:'could not lock config',
+            logGap:'Log reading stopped before the end of the response.'}]};
+        return {status:'failed',conclusion:'failure',run:retryRun,jobs:[{name:'Second suite',steps:['Run npm ci']}]};
+      },
+      recordRemoteCi:async (receipt:CiReceipt)=>{receipts.push(receipt);},
+    };
+    t.after(()=>{delete globals[workflowActivities];});
+    const hook=registerHooks({resolve(specifier,context,next){
+      if(specifier==='@temporalio/workflow'&&context.parentURL?.includes('/ci-workflow.ts?retry=')){
+        return {url:'data:text/javascript,'+encodeURIComponent(`
+          export const proxyActivities=options=>{
+            if(options.retry.maximumAttempts!==1)throw Error('An interrupted export must not be relaunched');
+            return globalThis[Symbol.for('fixture.remote-ci.activities')];
+          };
+          export const isCancellation=()=>false;
+          export const uuid4=()=> '00000000-0000-4000-8000-000000000002';
+          export const CancellationScope={}, condition=()=>true, sleep=()=>{};
+        `),shortCircuit:true};
+      }
+      return next(specifier,context);
+    }});
+    let workflow:typeof import('../src/temporal/ci-workflow.ts');
+    try {workflow=await import(`../src/temporal/ci-workflow.ts?retry=${encodeURIComponent(mode)}`);}
+    finally {hook.deregister();}
+    const receipt=await workflow.runRemoteCheck(request,'verifier',undefined,60_000,(reason,_run,attempt)=>{
+      waits.push(reason);
+      attemptLocations.push(attempt&&{identity:attempt.identity,directory:attempt.directory});
+    });
+    assert.deepEqual(receipts,[receipt]);
+    const evidence=ciEvidenceText(receipt);
+    if(mode==='test fails'||mode==='local action fails'){
+      assert.equal(calls.length,1);
+      assert.equal(receipt.status,'failed');
+      assert.match(evidence,/suite \(4\)[\s\S]*Run full suite shard[\s\S]*could not lock config/);
+      return;
+    }
+    if(mode==='intentional cancellation'){
+      assert.equal(calls.length,1);
+      assert.equal(receipt.conclusion,'cancelled');
+      assert.match(evidence,/concluded cancelled[\s\S]*Fetch source[\s\S]*could not lock config/);
+      return;
+    }
+    assert.equal(calls.length,2);
+    const identity='00000000-0000-4000-8000-000000000002';
+    const directory=`evidence-ci-${identity}`;
+    assert.deepEqual(calls[1],{...request,identity,directory});
+    assert.deepEqual(attemptLocations,[undefined,{identity,directory}]);
+    assert.deepEqual([receipt.identity,receipt.directory],[identity,directory]);
+    assert.equal(receipt.status,mode==='retry fails'?'failed':
+      mode==='retry interrupted'||mode==='retry deadline'?'unavailable':'passed');
+    if(mode==='retry after timeout')assert.equal(receipt.initialFailure?.conclusion,'timed_out');
+    if(mode==='retry after timeout cancellation')assert.match(receipt.initialFailure?.reason??'',/execution timeout/);
+    assert.match(waits[1]??'',/retry/i);
+    assert.match(evidence,/runs\/1[\s\S]*suite \(4\)[\s\S]*Fetch source[\s\S]*could not lock config/);
+    if(mode==='retry fails')assert.match(evidence,/runs\/2[\s\S]*Second suite[\s\S]*Run npm ci[\s\S]*Log tail unavailable/);
+    if(mode==='retry deadline')assert.match(evidence,/runs\/2[\s\S]*deadline expired[\s\S]*Second suite[\s\S]*could not lock config[\s\S]*Log reading stopped/);
+  });
+}
 
 test('an export CI check requires a complete, safe destination and author',()=>{
   assert.deepEqual(config([local,exportCheck]).ciChecks,[Object.fromEntries(Object.entries(exportCheck).filter(([,value])=>value!==undefined))]);
@@ -83,11 +177,11 @@ async function exportFixture(t:TestContext,outcome:'passed'|'failed',contents='r
     policyHash:'policy',identity:'00000000-0000-4000-8000-000000000001'};
   const ref=`refs/heads/${ciBranch(request.check,request.identity)}`,signal=new AbortController().signal;
   const queries:string[]=[];
-  const provider={repository:githubActionsCi().repository,inspect:async (query:{candidate:string}):Promise<CiInspection>=>{
+  const provider={repository:githubActionsCi().repository,inspect:async (query:CiRunQuery):Promise<CiInspection>=>{
     queries.push(query.candidate);
     return {status:outcome,conclusion:outcome==='passed'?'success':'failure',run:{id:1,attempt:1,url:'https://example.invalid'}};
   }};
-  const createDriver=(inspect=provider.inspect)=>remoteCi({...provider,inspect},{
+  const createDriver=(inspect:CiProvider['inspect']=provider.inspect)=>remoteCi({...provider,inspect},{
     exportUrl:(url:string)=>{assert.equal(url,'https://github.com/'+exportSettings.repository+'.git');return bare;},denylist,
   });
   const driver=createDriver();
@@ -95,7 +189,193 @@ async function exportFixture(t:TestContext,outcome:'passed'|'failed',contents='r
 }
 
 const workflowActivities=Symbol.for('fixture.remote-ci.activities');
+
+test('public export forwards the provider queue and running observations',async t=>{
+  const {request,createDriver,signal}=await exportFixture(t,'passed');
+  const run={id:1,attempt:1,url:'https://github.com/fixture/public/actions/runs/1'};
+  const statuses=[{status:'queued'},{status:'in_progress'},{status:'completed',conclusion:'success'}];
+  const responses:CiInspection[]=[{status:'pending'}, {status:'pending',run:{...run,github:statuses[0]},queued:true},
+    {status:'pending',run:{...run,github:statuses[1]}}, {status:'passed',conclusion:'success',run:{...run,github:statuses[2]}}];
+  const driver=createDriver(async()=>responses.shift()!);
+  const updates:CiRun[]=[];
+  const result=await driver.runExport(request,Date.now()+60_000,signal,value=>updates.push(value));
+  assert.equal(result.status,'passed');
+  assert.deepEqual(updates,statuses.map(github=>({...run,github})));
+});
+
+for (const status of ['queued','in_progress']) test(`public export replaces ${status} telemetry after provider cancellation`,async t=>{
+  const {request,createDriver,signal}=await exportFixture(t,'passed');
+  const id=1,url='https://github.com/fixture/public/actions/runs/1';
+  const responses=[{status,run_attempt:1},{status:'completed',conclusion:'cancelled',run_attempt:1}];
+  const provider=githubActionsCi(async input=>{
+    if(new URL(String(input)).pathname.endsWith('/jobs'))return Response.json({jobs:[]});
+    const observation=responses.shift()!;
+    const run={...observation,id,head_sha:exported,head_branch:ciBranch(request.check,request.identity),event:'push'};
+    return Response.json(String(input).includes('/workflows/')?{workflow_runs:[run]}:run);
+  },{});
+  let exported:string;
+  const driver=createDriver(async (query,known,cancel)=>{
+    exported=query.candidate;
+    return provider.inspect(query,known,cancel);
+  });
+  const updates:CiRun[]=[];
+  const result=await driver.runExport(request,Date.now()+60_000,signal,value=>updates.push(value));
+  assert.deepEqual([result.status,result.conclusion],['unavailable','cancelled']);
+  assert.equal(updates[1]?.url,url);
+  assert.deepEqual(updates.map(update=>[update.attempt,update.github]),[[1,{status}],[1,{status:'completed',conclusion:'cancelled'}]]);
+});
+
 type WorkflowTestGlobal=typeof globalThis & {[workflowActivities]?:Record<string,unknown>};
+
+test('export polling retains job evidence through service errors and scopes it to the recorded attempt',async t=>{
+  const {request,createDriver,signal}=await exportFixture(t,'failed');
+  const run={id:10,attempt:1,url:'https://example.invalid/runs/10'};
+  const firstJob={id:7,name:'suite (4)',steps:['Run npm ci'],tail:'registry unavailable'};
+  const secondJob={id:8,name:'suite (5)',steps:['Run full suite shard']};
+  for(const mode of ['unavailable at deadline','failed after partial job read','new attempt fails'] as const){
+    const deadline=new AbortController(),timeout=AbortSignal.timeout;
+    const timer=t.mock.method(AbortSignal,'timeout',(ms:number)=>ms>45_000&&ms<=60_000?deadline.signal:timeout(ms));
+    try {
+      let polls=0;
+      const driver=createDriver(async()=>{
+        switch(++polls){
+          case 1:return {status:'unavailable',reason:'The run was cancelled.',run,jobs:[firstJob]};
+          case 2:throw Error('Provider request failed');
+          case 3:
+            if(mode==='unavailable at deadline'){
+              deadline.abort();
+              return {status:'unavailable',reason:'GitHub Actions could not read the run (HTTP 503).',run};
+            }
+            if(mode==='new attempt fails')return {status:'failed',conclusion:'failure',run:{...run,attempt:2},jobs:[secondJob]};
+            return {status:'failed',conclusion:'failure',reason:'GitHub Actions did not return the full job list.',
+              run,jobs:[{id:firstJob.id,name:'Job 7 (name unavailable)'},secondJob]};
+          default:deadline.abort();throw Error('Unexpected poll');
+        }
+      });
+      const result=await driver.runExport(request,Date.now()+60_000,signal);
+      assert.equal(polls,3);
+      assert.equal(result.status,mode==='unavailable at deadline'?'unavailable':'failed');
+      assert.equal(result.run?.attempt,mode==='new attempt fails'?2:1);
+      assert.deepEqual(result.jobs,mode==='unavailable at deadline'?[firstJob]:
+        mode==='new attempt fails'?[secondJob]:[firstJob,secondJob]);
+      if(mode==='unavailable at deadline')assert.match(result.reason??'',/HTTP 503/);
+    } finally {timer.mock.restore();}
+  }
+});
+
+test('export CI retains a project test failure and partial logs when the deadline interrupts log downloads',async t=>{
+  const {request,createDriver,signal}=await exportFixture(t,'failed','ready',false,undefined,true,undefined,repo=>{
+    mkdirSync(join(repo,'.github','workflows'),{recursive:true});
+    writeFileSync(join(repo,'.github','workflows','ci.yml'),exportWorkflowFixture);
+  });
+  const deadline=new AbortController(),timeout=AbortSignal.timeout;
+  t.mock.method(AbortSignal,'timeout',(ms:number)=>ms>45_000&&ms<=60_000?deadline.signal:timeout(ms));
+  const credential='fixture-deadline-secret';
+  const firstLogRead=Promise.withResolvers<void>();
+  const reads:string[]=[];
+  const driver=createDriver(async (query,known,cancel)=>{
+    const row={head_sha:query.candidate,head_branch:query.branch,event:'push',id:10,run_attempt:1,status:'completed',conclusion:'failure'};
+    return githubActionsCi(async input=>{
+      const url=new URL(String(input));
+      if(url.pathname.endsWith('/runs'))return Response.json({workflow_runs:[row]});
+      if(url.pathname.endsWith('/attempts/1/jobs'))return Response.json({jobs:[
+        failedSuite(failedStep('Run full suite shard',5)),failedGate,
+      ]});
+      if(url.pathname.endsWith('/jobs/7/logs')){
+        reads.push('logs');
+        return new Response(new ReadableStream({
+          start(controller){controller.enqueue(new TextEncoder().encode(`could not lock config\nBearer ${credential}`));},
+          pull(controller){controller.close();firstLogRead.resolve();},
+        }));
+      }
+      if(url.pathname.endsWith('/jobs/8/logs'))return new Response(new ReadableStream({
+        start(controller){controller.enqueue(new TextEncoder().encode(
+          `discard ${'x'.repeat(1600)}\nregistry unavailable\nTOKEN=${credential}\r\nincomplete ${credential.slice(0,-5)}`));},
+        async pull(controller){
+          await firstLogRead.promise;
+          deadline.abort();
+          controller.error(deadline.signal.reason);
+        },
+      },{highWaterMark:0}));
+      throw Error('Unexpected request');
+    },{GH_TOKEN:credential}).inspect({...query,readWorkflow:async (path,signal)=>{
+      reads.push('exported workflow');
+      return query.readWorkflow!(path,signal);
+    }},known,cancel);
+  });
+  const result=await driver.runExport(request,Date.now()+60_000,signal);
+  assert.deepEqual(reads,['exported workflow','logs']);
+  assert.equal(result.status,'failed');
+  assert.equal(result.conclusion,'failure');
+  assert.match(result.reason??'',/deadline/i);
+  assert.deepEqual(result.jobs,[
+    {id:7,name:'suite (4)',steps:['Run full suite shard'],tail:'could not lock config\nBearer [credential redacted]'},
+    {id:8,name:'ci',steps:['Check suite result'],tail:'registry unavailable\nTOKEN=[credential redacted]',
+      logGap:'Log reading stopped before the end of the response.'},
+  ]);
+});
+
+test('GitHub Actions retains a failed job without step details when the deadline interrupts its log request',async()=>{
+  const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
+  const deadline=new AbortController();
+  const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:1,status:'completed',conclusion:'failure'};
+  const result=await githubActionsCi(async input=>{
+    const path=new URL(String(input)).pathname;
+    if(path.endsWith('/runs'))return Response.json({workflow_runs:[row]});
+    if(path.endsWith('/jobs'))return Response.json({jobs:[{id:7,name:'suite (4)',conclusion:'failure'}]});
+    assert.ok(path.endsWith('/jobs/7/logs'));
+    deadline.abort();
+    throw deadline.signal.reason;
+  },{}).inspect({candidate,branch,repository,workflow:'ci.yml',readWorkflow:async()=>exportWorkflowFixture},
+    undefined,deadline.signal);
+  assert.equal(result.status,'failed');
+  assert.equal(result.conclusion,'failure');
+  assert.match(result.reason??'',/deadline expired while reading job logs/);
+  assert.deepEqual(result.jobs,[{id:7,name:'suite (4)',logGap:'Log reading stopped before a response was available.'}]);
+});
+
+test('export CI stops polling a cancelled run and retains its details',async t=>{
+  const {request,createDriver,signal}=await exportFixture(t,'failed');
+  const deadline=new AbortController(),timeout=AbortSignal.timeout;
+  t.mock.method(AbortSignal,'timeout',(ms:number)=>ms>45_000&&ms<=60_000?deadline.signal:timeout(ms));
+  let polls=0;
+  const driver=createDriver(async (query,known,cancel)=>{
+    if(++polls>1)deadline.abort();
+    return githubActionsCi(async input=>{
+      const path=new URL(String(input)).pathname;
+      if(path.endsWith('/runs'))return Response.json({workflow_runs:[{head_sha:query.candidate,head_branch:query.branch,
+        event:'push',id:10,run_attempt:1,status:'completed',conclusion:'cancelled'}]});
+      if(path.endsWith('/jobs'))return Response.json({jobs:[failedSuite(failedStep('Fetch source',2))]});
+      return new Response('actionable failure');
+    },{}).inspect(query,known,cancel);
+  });
+  const result=await driver.runExport(request,Date.now()+60_000,signal);
+  assert.equal(polls,1);
+  assert.equal(result.conclusion,'cancelled');
+  assert.equal(result.status,'unavailable');
+  assert.deepEqual(result.jobs,[{id:7,name:'suite (4)',steps:['Fetch source'],tail:'actionable failure'}]);
+});
+
+test('export CI classifies a failure using the workflow in the actual exported tree',async t=>{
+  const file=['.github','workflows','ci.yml'];
+  const {request,createDriver,signal}=await exportFixture(t,'failed','ready',false,repo=>{
+    writeFileSync(join(repo,...file),exportWorkflowFixture.replace('uses: actions/checkout@v6','run: npm test'));
+  },true,undefined,repo=>{
+    mkdirSync(join(repo,...file.slice(0,-1)),{recursive:true});
+    writeFileSync(join(repo,...file),exportWorkflowFixture);
+  });
+  const driver=createDriver(async (query,known,cancel)=>githubActionsCi(async input=>{
+    const path=new URL(String(input)).pathname;
+    if(path.endsWith('/runs'))return Response.json({workflow_runs:[{head_sha:query.candidate,head_branch:query.branch,
+      event:'push',id:10,run_attempt:1,status:'completed',conclusion:'failure'}]});
+    if(path.endsWith('/jobs'))return Response.json({jobs:[failedSuite(failedStep('Fetch source',2)),failedGate]});
+    return new Response('actionable failure');
+  },{}).inspect(query,known,cancel));
+  const result=await driver.runExport(request,Date.now()+60_000,signal);
+  assert.equal(result.status,'failed');
+  assert.equal(result.setupFailure,true);
+  assert.match(result.reason??'',/Candidate \.github\/ changes were dropped/);
+});
 
 function exportWorker({request,bare,denylist,shutdown}:Awaited<ReturnType<typeof exportFixture>>,identity=request.identity){
   const child=spawn(process.execPath,['--input-type=module','-e',`
@@ -276,7 +556,8 @@ for(const outcome of ['passed','failed'] as const){
       if(specifier==='@temporalio/workflow'&&context.parentURL?.includes('/ci-workflow.ts?fixture=')){
         const source=`export const proxyActivities=()=>globalThis[Symbol.for('fixture.remote-ci.activities')];
           export const CancellationScope={nonCancellable:fn=>fn(),current:()=>({consideredCancelled:false})};
-          export const isCancellation=()=>false,condition=()=>true,sleep=()=>{throw Error('Unexpected CI retry')};`;
+          export const isCancellation=()=>false,condition=()=>true,uuid4=()=>{throw Error('Unexpected CI retry');},
+            sleep=()=>{throw Error('Unexpected CI retry')};`;
         return {url:'data:text/javascript,'+encodeURIComponent(source),shortCircuit:true};
       }
       return next(specifier,context);
@@ -584,8 +865,13 @@ test('GitHub Actions matches the exact push run and retains only redacted failed
       assert.equal(url.searchParams.get('branch'),branch);
       return Response.json({workflow_runs:[{...row,head_sha:'a'.repeat(40)},{...row,head_branch:'main'},{...row,event:'pull_request'},row]});
     }
-    if(url.pathname.endsWith('/jobs'))return Response.json({jobs:[{id:7,name:'Windows build',conclusion:'failure'},{id:8,name:'Lint',conclusion:'success'}]});
+    if(url.pathname.endsWith('/jobs'))return Response.json({jobs:[
+      {id:7,name:'Windows build',conclusion:'failure',steps:[{name:`Run ${credential}`,number:1,conclusion:'failure'}]},
+      {id:8,name:'Lint',conclusion:'success'},
+      {id:9,conclusion:'failure'},
+    ]});
     if(url.pathname.endsWith('/jobs/7/logs'))return new Response(null,{status:302,headers:{location:'https://logs.example.invalid/log?signature=temporary'}});
+    if(url.pathname.endsWith('/jobs/9/logs'))return new Response(null,{status:404});
     throw Error('Unexpected fixture request');
   },{GH_TOKEN:credential});
   assert.equal(provider.repository(['git','github.com:fixture/repo.git'].join('@')),repository);
@@ -594,10 +880,178 @@ test('GitHub Actions matches the exact push run and retains only redacted failed
   assert.equal(response.status,'failed');
   if(response.status!=='failed')return;
   assert.equal(response.run.url,'https://github.com/fixture/repo/actions/runs/10');
-  assert.deepEqual(response.jobs?.map(job=>job.name),['Windows build']);
+  assert.deepEqual(response.jobs?.map(job=>job.name),['Windows build','Job 9 (name unavailable)']);
+  assert.deepEqual(response.jobs?.[0]?.steps,['Run [credential redacted]']);
+  assert.deepEqual(response.jobs?.[1],{id:9,name:'Job 9 (name unavailable)'});
   assert.match(response.jobs?.[0]?.tail??'',/AssertionError: got x, expected y/);
+  assert.ok((response.jobs?.[0]?.tail?.length??0)<=1400);
   assert.doesNotMatch(JSON.stringify(response),/fixture-ci-credential|unmasked-fixture|signature=|example\.invalid/);
   assert.ok(paths.some(path=>path.endsWith('/runs/10/attempts/2/jobs')));
+});
+
+test('GitHub Actions retains job evidence from readable pages when a later page is unavailable',async()=>{
+  const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
+  const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:1,status:'completed',conclusion:'failure'};
+  const windowsJobs=Array.from({length:13},(_,index)=>({id:index+1,name:`Windows ${index+1}`,conclusion:'failure',
+    steps:[{name:'Run actions/setup-node@v6',number:1,conclusion:'failure'}]}));
+  const provider=githubActionsCi(async input=>{
+    const url=new URL(String(input));
+    if(url.pathname.endsWith('/runs'))return Response.json({workflow_runs:[row]});
+    if(url.searchParams.get('page')==='1')return Response.json({jobs:[
+      ...windowsJobs,...Array.from({length:87},(_,index)=>({id:index+14,conclusion:'success'})),
+    ]});
+    if(url.searchParams.get('page')==='2')return new Response(null,{status:503});
+    return new Response('registry unavailable');
+  },{});
+  const result=await provider.inspect({candidate,branch,repository,workflow:'ci.yml'},undefined,new AbortController().signal);
+  assert.equal(result.status,'failed');
+  if(result.status!=='failed')return;
+  assert.match(result.reason??'',/did not return the full job list/);
+  assert.deepEqual(result.jobs,windowsJobs.map(({id,name})=>({id,name,steps:['Run actions/setup-node@v6'],tail:'registry unavailable'})));
+  assert.equal('setupFailure' in result,false);
+});
+
+const exportWorkflowFixture=`jobs:
+  suite:
+    strategy:
+      matrix:
+        shard: [4, 5]
+    steps:
+      - name: Fetch source
+        uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+      - run: npm ci
+      - name: Run full suite shard
+        run: npm test
+      - uses: actions/upload-artifact@v4
+      - name: Post misleading label
+        run: exit 1
+  ci:
+    needs: [suite]
+    steps:
+      - name: Check suite result
+        run: exit 1
+`;
+const failedStep=(name:string,number:number)=>({name,number,conclusion:'failure'});
+const failedSuite=(...steps:ReturnType<typeof failedStep>[])=>({id:7,name:'suite (4)',conclusion:'failure',steps});
+const failedGate={id:8,name:'ci',conclusion:'failure',steps:[failedStep('Check suite result',2)]};
+
+test('GitHub Actions classifies the first failure in each non-aggregate job from workflow step kinds',async t=>{
+  const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
+  const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:1,status:'completed',conclusion:'failure',
+    path:'.github/workflows/ci.yml'};
+  const checkout=failedSuite(failedStep('Fetch source',2));
+  for(const {name,jobs,retry,source=exportWorkflowFixture,gap=false} of [
+    {name:'checkout and the derived gate',jobs:[checkout,failedGate],retry:true},
+    {name:'runner setup',jobs:[failedSuite(failedStep('Set up job',1))],retry:true},
+    {name:'unnamed action',jobs:[failedSuite(failedStep('Run actions/setup-node@v6',3))],retry:true},
+    {name:'post action',jobs:[failedSuite(failedStep('Post Fetch source',11))],retry:true},
+    {name:'artifact action',jobs:[failedSuite(failedStep('Run actions/upload-artifact@v4',6))],retry:true},
+    {name:'matrix-expanded action label',jobs:[failedSuite(failedStep('Upload shard 4',6))],retry:true,
+      source:exportWorkflowFixture.replace('- uses: actions/upload-artifact','- name: Upload shard ${{ matrix.shard }}\n        uses: actions/upload-artifact')},
+    {name:'first action failure before a later script failure',jobs:[failedSuite(failedStep('Run npm ci',4),failedStep('Fetch source',2))],retry:true},
+    {name:'project install',jobs:[failedSuite(failedStep('Run npm ci',4)),failedGate],retry:false},
+    {name:'script labelled Post',jobs:[failedSuite(failedStep('Post misleading label',7))],retry:false},
+    {name:'same label declared as a script',jobs:[checkout,failedGate],retry:false,
+      source:exportWorkflowFixture.replace('uses: actions/checkout@v6','run: npm test')},
+    {name:'duplicate name shared by a successful action and a failed script',jobs:[failedSuite(
+      {...failedStep('Fetch source',2),conclusion:'success'},failedStep('Fetch source',5))],retry:false,
+      source:exportWorkflowFixture.replace('name: Run full suite shard','name: Fetch source')},
+    {name:'mixed action and test jobs',jobs:[checkout,{...failedSuite(failedStep('Run full suite shard',5)),id:9,name:'suite (5)'},failedGate],retry:false},
+    {name:'aggregate alone',jobs:[failedGate],retry:false},
+    {name:'missing step details',jobs:[checkout,{id:9,name:'suite (5)',conclusion:'failure'}],retry:false,gap:true},
+    {name:'unavailable workflow',jobs:[checkout,failedGate],retry:false,source:'not a workflow',gap:true},
+  ]){
+    await t.test(name,async()=>{
+      const readWorkflow=async(path:string)=>{assert.equal(path,row.path);return source;};
+      const result=await githubActionsCi(async input=>{
+        const path=new URL(String(input)).pathname;
+        if(path.endsWith('/runs'))return Response.json({workflow_runs:[row]});
+        if(path.endsWith('/jobs'))return Response.json({jobs});
+        return new Response('actionable failure');
+      },{}).inspect({candidate,branch,repository,workflow:'12345',readWorkflow},undefined,new AbortController().signal);
+      assert.equal(result.status,'failed');
+      if(result.status!=='failed')return;
+      assert.equal(result.setupFailure===true,retry);
+      assert.equal(!!result.reason,gap);
+      assert.deepEqual(result.jobs?.map(job=>job.name),jobs.map(job=>job.name));
+      assert.ok(result.jobs?.every(job=>job.tail==='actionable failure'));
+      const observed=jobs[0]?.steps?.filter(step=>step.conclusion==='failure').sort((a,b)=>a.number-b.number);
+      assert.deepEqual(result.jobs?.[0]?.steps,observed?.map(step=>step.name));
+    });
+  }
+});
+
+test('GitHub Actions distinguishes export timeouts from intentional cancellations',async t=>{
+  const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
+  const readWorkflow=async()=>exportWorkflowFixture;
+  for(const entry of [
+    {name:'failed run with an interrupted checkout',conclusion:'failure',step:'Fetch source',retry:true},
+    {name:'timed-out checkout',conclusion:'timed_out',step:'Fetch source',retry:true},
+    {name:'timed-out project command',conclusion:'timed_out',step:'Run npm ci',retry:false},
+    {name:'cancelled run with a timed-out job',conclusion:'cancelled',step:'Fetch source',timeout:'job',retry:true},
+    {name:'cancelled checkout with a timed-out step',conclusion:'cancelled',step:'Fetch source',timeout:'step',retry:true},
+    {name:'cancelled project command with a timed-out step',conclusion:'cancelled',step:'Run npm ci',timeout:'step',retry:false},
+    {name:'cancelled checkout with timeout text outside jobs metadata',conclusion:'cancelled',step:'Fetch source',retry:false},
+    {name:'intentional cancellation after a checkout failure',conclusion:'cancelled',step:'Fetch source',alreadyFailed:true,retry:false},
+  ]){
+    await t.test(entry.name,async()=>{
+      const {conclusion,step,timeout,alreadyFailed,retry}=entry;
+      const requests:string[]=[];
+      const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:2,status:'completed',conclusion};
+      const suite={...failedSuite({name:step,number:2,conclusion:alreadyFailed?'failure':timeout==='step'?'timed_out':'cancelled'}),
+        conclusion:alreadyFailed?'failure':timeout==='job'?'timed_out':'cancelled',
+        check_run_url:'https://api.github.com/repos/Fixture/Repo/check-runs/7'};
+      const result=await githubActionsCi(async input=>{
+        const path=new URL(String(input)).pathname;
+        requests.push(path);
+        if(path.endsWith('/runs'))return Response.json({workflow_runs:[row]});
+        if(path.endsWith('/jobs'))return Response.json({jobs:[suite]});
+        if(path.endsWith('/check-runs/7/annotations'))return Response.json([{
+          path:'.github',annotation_level:'failure',
+          message:'The job running on runner GitHub Actions 1 has exceeded the maximum execution time of 360 minutes.',
+        }]);
+        if(path.endsWith('/logs'))return new Response('The job exceeded the maximum execution time.\n');
+        assert.fail(path);
+      },{}).inspect({candidate,branch,repository,workflow:'ci.yml',readWorkflow},undefined,new AbortController().signal);
+      assert.equal(result.status,conclusion!=='cancelled'||timeout?'failed':'unavailable');
+      assert.ok('conclusion' in result);
+      assert.equal(result.conclusion,conclusion);
+      assert.equal('setupFailure' in result&&result.setupFailure===true,retry);
+      assert.deepEqual(result.jobs?.[0],{id:7,name:'suite (4)',steps:[step],tail:'The job exceeded the maximum execution time.'});
+      if(conclusion==='cancelled')assert.match(result.reason??'',timeout?/execution timeout/i:/cancelled/i);
+      assert.equal(requests.some(path=>path.includes('/check-runs/')),false);
+    });
+  }
+});
+
+test('GitHub Actions includes readable failed jobs when the run was cancelled',async()=>{
+  const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo',credential='fixture-ci-secret';
+  const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:2,status:'completed',conclusion:'cancelled'};
+  for(const jobsAvailable of [true,false]){
+    const result=await githubActionsCi(async input=>{
+      const path=new URL(String(input)).pathname;
+      if(path.endsWith('/runs'))return Response.json({workflow_runs:[row]});
+      if(path.endsWith('/attempts/2/jobs'))return jobsAvailable?Response.json({jobs:[
+        {id:7,name:'suite (4)',conclusion:'failure',steps:[{name:'Run npm ci',number:3,conclusion:'failure'}]},
+        {id:8,name:'suite (5)',conclusion:'cancelled',steps:[]},
+      ]}):new Response(null,{status:503});
+      if(path.endsWith('/jobs/7/logs'))return new Response(`registry unavailable\nBearer ${credential}`);
+      return new Response(null,{status:404});
+    },{GH_TOKEN:credential}).inspect({candidate,branch,repository,workflow:'ci.yml'},undefined,new AbortController().signal);
+    assert.equal(result.status,'unavailable');
+    assert.equal(result.run?.attempt,2);
+    assert.ok(!('setupFailure' in result));
+    if(result.status!=='unavailable')continue;
+    if(jobsAvailable){
+      assert.deepEqual(result.jobs?.map(({name,steps,tail})=>({name,steps,tail})),[
+        {name:'suite (4)',steps:['Run npm ci'],tail:'registry unavailable\nBearer [credential redacted]'},
+        {name:'suite (5)',steps:undefined,tail:undefined},
+      ]);
+    }else{
+      assert.match(result.reason,/did not return the full job list/);
+    }
+  }
 });
 
 test('an unavailable CI service returns a wait without exposing its response body',async()=>{
@@ -606,17 +1060,18 @@ test('an unavailable CI service returns a wait without exposing its response bod
     {url:'https://github.com/fixture/repo/actions/runs/10',id:10,attempt:1},new AbortController().signal);
   assert.equal(response.status,'unavailable');
   assert.equal(response.run?.id,10);
+  assert.equal(response.status==='unavailable'&&response.completed,undefined);
   assert.doesNotMatch(JSON.stringify(response),/private response detail/);
 });
 
 test('GitHub Actions distinguishes a queued run from an executing run',async()=>{
   const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
-  for(const status of ['queued','waiting','in_progress']){
+  for(const status of ['queued','waiting','requested','in_progress']){
     const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:1,status};
     const provider=githubActionsCi(async()=>Response.json({workflow_runs:[row]}),{});
     const result=await provider.inspect({repository,workflow:'ci.yml',candidate,branch},undefined,new AbortController().signal);
     assert.equal(result.status,'pending');
-    assert.equal(result.status==='pending'&&result.queued===true,status!=='in_progress');
+    assert.deepEqual(result.run?.github,{status});
   }
 });
 
@@ -629,9 +1084,10 @@ test('the bound ticket retries a failed CI comment and records it only after pos
     await openTickets(store,intake.id,{env});
     assert.equal(store.claimTicketNotice(intake.id,'outcome','hold-1'),true);
     const identity='00000000-0000-4000-8000-000000000001',at=new Date().toISOString();
+    const jobs=[{name:'Windows',steps:['Run npm test'],tail:'assertion failed'}];
     const receipt:CiReceipt={check:ci,identity,branch:ciBranch(ci,identity),candidate:'a'.repeat(40),base:'b'.repeat(40),
       directory:join(root,'ci'),policyHash:'policy',status:'failed',conclusion:'failure',startedAt:at,completedAt:at,
-      run:{url:'https://github.com/acme/widgets/actions/runs/10',id:10,attempt:1},jobs:[{name:'Windows',tail:'assertion failed'}]};
+      run:{url:'https://github.com/acme/widgets/actions/runs/10',id:10,attempt:1},jobs};
     await recordTicketCi(store,intake.id,'outcome',receipt,{env:{...env,FAKE_TRACKER_FAIL:'Temporary tracker failure'}});
     const beforePosting=store.tickets(intake.id)[0]!;
     assert.equal(beforePosting.ciEvidence?.[identity]?.commented,undefined);
@@ -644,7 +1100,7 @@ test('the bound ticket retries a failed CI comment and records it only after pos
     const comments=calls().filter(call=>call.args[1]==='comment');
     assert.equal(comments.length,2);
     assert.equal(binding.ciEvidence?.[identity]?.commented,true);
-    assert.match(comments[1]!.stdin,/concluded failure[\s\S]*actions\/runs\/10[\s\S]*Failed job: Windows[\s\S]*assertion failed/);
+    assert.match(comments[1]!.stdin,/concluded failure[\s\S]*actions\/runs\/10[\s\S]*Failed job: Windows[\s\S]*Run npm test[\s\S]*assertion failed/);
     assert.ok(calls().every(call=>!['close','merge'].includes(call.args[1]??'')));
   }finally{store.close();}
 });

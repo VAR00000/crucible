@@ -261,6 +261,28 @@ test('native launch clears stale selectors and retains its captured environment 
  assert.equal(readFileSync(file,'utf8'),original);
 });
 
+test('native launch preserves the worker provider profiles across a different launcher environment',async t=>{
+ const f=fixture(),entry=join(f.root,'profile-entry.mjs'),file=join(f.root,'profile-launch.mjs');
+ t.after(()=>cleanupDirectory(f.root));
+ const profiles=['CODEX_HOME','COPILOT_HOME','CLAUDE_CONFIG_DIR'];
+ writeFileSync(entry,`console.log(JSON.stringify(${JSON.stringify(profiles)}.map(name=>process.env[name]??null)));`);
+ const captured=Object.fromEntries(profiles.map(name=>[name,join(f.root,'worker '+name)]));
+ const other={...process.env,...Object.fromEntries(profiles.map(name=>[name,join(f.root,'service '+name)]))};
+ const options={windowsHide:true,timeout:10000,env:other};
+ writeNativeLaunch(file,entry,[],captured);
+ const observed=await execute(process.execPath,[file],options);
+ assert.deepEqual(JSON.parse(observed.stdout),Object.values(captured));
+ const defaultLaunch=writeNativeLaunch(join(f.root,'default-launch.mjs'),entry,[],{});
+ const defaults=await execute(process.execPath,[defaultLaunch],options);
+ assert.deepEqual(JSON.parse(defaults.stdout),[null,null,null]);
+ const historical=readFileSync(defaultLaunch,'utf8').replace('"CLAUDE_CONFIG_DIR":null,','');
+ writeFileSync(defaultLaunch,historical);
+ writeNativeLaunch(defaultLaunch,entry,[],{});
+ assert.equal(readFileSync(defaultLaunch,'utf8'),historical);
+ assert.throws(()=>writeNativeLaunch(defaultLaunch,entry,[],{CLAUDE_CONFIG_DIR:captured.CLAUDE_CONFIG_DIR}),
+  /Retained native launch environment changed/);
+});
+
 test('native launch transports and fingerprints the caller Codebase Memory directories',async t=>{
  const f=fixture(),entry=join(f.root,'cbm-entry.mjs'),output=join(f.root,'cbm-observed.json'),file=join(f.root,'cbm-launch.mjs');
  t.after(()=>cleanupDirectory(f.root));

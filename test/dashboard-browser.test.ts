@@ -24,7 +24,7 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
     assert.equal(await sections.nth(1).getAttribute('aria-current'),'page');
     await tab(page,'Now');
     const tiles = page.locator('.desk-metric');
-    assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Running','Needs you','Waiting','Delivered']);
+    assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Running','Needs you','Queued','Delivered']);
     const start = page.getByRole('button',{name:'Start work',exact:true});
     const row = page.locator('[data-desk-row]',{has:page.getByRole('button',{name:/#8 Add --version/})});
     assert.equal(await row.locator('td').count(),5);
@@ -33,7 +33,9 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
       assert.deepEqual(await row.locator('.desk-field-label').allInnerTexts(),['Ticket','Status','Current role','Latest activity','Updated']);
       assert.equal((await tiles.nth(0).boundingBox())!.y,(await tiles.nth(1).boundingBox())!.y);
       assert.ok((await tiles.nth(2).boundingBox())!.y>(await tiles.nth(0).boundingBox())!.y);
-      for (const control of [...await sections.all(),start,ticket,page.getByRole('searchbox'),...await page.getByRole('combobox').all()]) {
+      const filters = page.getByRole('button',{name:'Search and filter tickets'});
+      await filters.tap();
+      for (const control of [...await sections.all(),start,ticket,filters,page.getByRole('searchbox'),...await page.getByRole('combobox').all()]) {
         const bounds = (await control.boundingBox())!;
         assert.ok(bounds.width>=44&&bounds.height>=44);
       }
@@ -41,7 +43,7 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
       await search.fill('--version');
       assert.equal(await page.locator('[data-desk-row]').count(),1);
       await search.clear();
-      await search.blur();
+      await filters.tap();
     }
     assert.equal(await overflow(page),0);
     if (width!==360) await shot(page,`dashboard-${width}-start`);
@@ -85,7 +87,7 @@ test('a phone shows current work and keeps project and worker details reachable'
     await goal.locator('button').click();
     assert.match(await page.locator('.desk-request-progress').innerText(),/0 of 5 delivered · 2 running · 3 queued/);
     await page.keyboard.press('Escape');
-    const tickets = block.locator('[data-desk-row]:not([data-desk-row="phone-run/"])');
+    const tickets = block.locator('[data-desk-row^="phone-run/"]:not([data-desk-row="phone-run/"])');
     assert.equal(await tickets.count(),5);
     const activity = await tickets.locator('.desk-activity-cell').allInnerTexts();
     for (const text of ['Verifier reviewing','Developer submitted candidate d26c6c4']) assert.ok(activity.includes(text));
@@ -108,6 +110,124 @@ test('a phone shows current work and keeps project and worker details reachable'
   } finally {await page.close();}
 });
 
+for (const width of [390,1440]) test(`running queue rows stay put across refreshes at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const phone = width===390;
+  const snapshot = structuredClone(states['phone-run']!);
+  const goal = snapshot.running[0]!;
+  const [first,second] = goal.outcomes;
+  const firstId = goal.id+'/'+first!.key, secondId = goal.id+'/'+second!.key;
+  first!.tail!.at = new Date(now-1_000).toISOString();
+  second!.tail!.at = new Date(now-2_000).toISOString();
+  const page = await open('phone-run',{width,height:phone?844:900,mobile:phone,snapshot});
+  const rows = page.locator('[data-desk-row]').filter({has:page.locator('.desk-ticket-number',{hasText:/^#10[12]$/})});
+  const order = () => rows.evaluateAll(items=>items.map(row=>row.getAttribute('data-desk-row')));
+  const ticket = page.locator('[data-desk-row]').filter({has:page.locator('.desk-ticket-number',{hasText:/^#101$/})}).locator('.desk-ticket');
+  const refresh = async () => {
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+  };
+  try {
+    await tab(page,'Now');
+    assert.deepEqual(await order(),[firstId,secondId]);
+    await ticket.scrollIntoViewIfNeeded();
+    const target = await ticket.boundingBox();
+    assert.ok(target);
+
+    second!.tail!.text = 'Said: Prepared the report pages';
+    await refresh();
+    await rows.getByText('Developer shared an update',{exact:true}).waitFor();
+    assert.deepEqual(await order(),[firstId,secondId]);
+
+    second!.tail!.at = new Date(now).toISOString();
+    await refresh();
+    const updated = rows.locator(`time[datetime="${second!.tail!.at}"]`);
+    await updated.waitFor();
+    assert.deepEqual(await order(),[firstId,secondId]);
+    assert.deepEqual(await ticket.boundingBox(),target);
+    await shot(page,`running-queue-${width}`);
+    const click = phone ? page.touchscreen.tap.bind(page.touchscreen) : page.mouse.click.bind(page.mouse);
+    await click(target.x+target.width/2,target.y+target.height/2);
+    await page.locator('#desk-detail').waitFor();
+    assert.equal(await page.locator('#desk-detail').getAttribute('aria-label'),first!.title);
+    await page.keyboard.press('Escape');
+
+    first!.state = 'waiting';
+    first!.phase = 'needs-owner';
+    first!.step = 'Waiting for your decision';
+    await refresh();
+    assert.deepEqual(await order(),[secondId,firstId]);
+
+    if (phone) {
+      await page.getByRole('button',{name:'Search and filter tickets'}).tap();
+      await page.getByLabel('Sort tickets').selectOption('updated:false');
+    }
+    else {
+      const sort = page.getByRole('columnheader',{name:'Updated',exact:true}).getByRole('button');
+      await sort.click();
+      await sort.click();
+    }
+    assert.deepEqual(await order(),[firstId,secondId]);
+    first!.state = 'running';
+    first!.phase = 'running';
+    first!.step = 'Developer working';
+    first!.tail!.at = new Date(now+1_000).toISOString();
+    await refresh();
+    assert.deepEqual(await order(),[secondId,firstId]);
+  } finally {await page.close();}
+});
+
+for (const width of [390,1440]) test(`running goal summaries stay put across refreshes at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const phone = width===390;
+  const snapshot = structuredClone(states['phone-run']!);
+  const goal = snapshot.running[0]!;
+  const [first,waiting] = goal.outcomes;
+  const summaryId = goal.id+'/', waitingId = summaryId+waiting!.key;
+  waiting!.state = 'waiting';
+  waiting!.phase = 'external-wait';
+  waiting!.step = 'Waiting for CI';
+  waiting!.tail!.at = new Date(now-2_000).toISOString();
+  goal.since = new Date(now-1_000).toISOString();
+  const page = await open('phone-run',{width,height:phone?844:900,mobile:phone,snapshot});
+  const summary = page.locator(`[data-desk-row="${summaryId}"]`);
+  const waitingRow = page.locator(`[data-desk-row="${waitingId}"]`);
+  const order = () => summary.or(waitingRow).evaluateAll(rows=>rows.map(row=>row.getAttribute('data-desk-row')));
+  const targetButton = summary.locator('.desk-ticket');
+  const refresh = async () => {
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+  };
+  try {
+    await tab(page,'Now');
+    assert.equal(await summary.locator('.desk-chip').innerText(),'Running');
+    assert.deepEqual(await order(),[summaryId,waitingId]);
+    await targetButton.scrollIntoViewIfNeeded();
+    const target = await targetButton.boundingBox();
+    assert.ok(target);
+
+    waiting!.tail!.at = new Date(now).toISOString();
+    waiting!.tail!.text = 'Said: The check is still queued';
+    await refresh();
+    await waitingRow.locator(`time[datetime="${waiting!.tail!.at}"]`).waitFor();
+    assert.deepEqual(await order(),[summaryId,waitingId]);
+    assert.deepEqual(await targetButton.boundingBox(),target);
+    await shot(page,`running-goal-summary-${width}`);
+    const click = phone ? page.touchscreen.tap.bind(page.touchscreen) : page.mouse.click.bind(page.mouse);
+    await click(target.x+target.width/2,target.y+target.height/2);
+    await page.locator('#desk-detail').waitFor();
+    assert.equal(await page.locator('#desk-detail').getAttribute('aria-label'),goal.title);
+    await page.keyboard.press('Escape');
+
+    first!.state = goal.state = 'waiting';
+    first!.phase = 'external-wait';
+    first!.step = goal.step = 'Waiting for CI';
+    await refresh();
+    assert.equal(await summary.locator('.desk-chip').innerText(),'Waiting');
+    assert.deepEqual(await order(),[waitingId,summaryId]);
+  } finally {await page.close();}
+});
+
 test('a phone shows the raw contributor command in a single ticket detail without lead activity',async t=>{
   if (skip()) return t.skip(skip() as string);
   const snapshot = structuredClone(states.running!);
@@ -124,23 +244,44 @@ test('a phone shows the raw contributor command in a single ticket detail withou
   } finally {await page.close();}
 });
 
-test('the phone shows the current worker guard counts as status information',async t=>{
-  if(skip())return t.skip(skip() as string);
-  const guardInfo='Worker guard, 1.4.0 (2026.12.06.4): 2 refused · 41 observed';
-  const page=await open('idle',{width:360,mobile:true,snapshot:{...states.idle!,guardInfo}});
-  try{
-    const guard=page.locator('#worker-guard');
-    assert.equal(await guard.innerText(),guardInfo);
-    assert.equal(await guard.getAttribute('role'),'status');
-    assert.equal(await page.locator('#banners').getByText(/Worker guard/).count(),0);
-    assert.equal(await overflow(page),0);
-    use('idle');
-    await nextDashboardPoll(page);
-    await guard.waitFor({state:'hidden'});
-  }finally{await page.close();}
-});
+for (const width of [390,1440]) {
+  test(`worker guard statistics and actionable warnings at ${width}px`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const guardInfo = 'Worker guard, 1.4.0 (2026.12.06.4): 2 refused · 41 observed';
+    const warning = 'Machine leases unavailable. Run crucible doctor on the Factory machine.';
+    const snapshot = {...states.idle!,guardInfo,banners:[warning]};
+    const page = await open('idle',{width,mobile:width===390,snapshot});
+    try {
+      await tab(page,'Now');
+      const banners = page.locator('#banners');
+      const alert = banners.getByText(warning,{exact:false});
+      assert.ok(await alert.isVisible());
+      assert.deepEqual(await banners.locator('.banner').allInnerTexts(),['⚠ '+warning]);
+      assert.equal(await banners.getAttribute('role'),'alert');
+      const guard = page.getByText(guardInfo,{exact:true});
+      assert.ok(await guard.isVisible());
+      assert.equal(await guard.getAttribute('role'),'status');
+      const statistics = page.getByRole('region',{name:'Dashboard statistics'});
+      assert.equal(await statistics.getByText(guardInfo,{exact:true}).count(),1,
+        'the worker guard summary belongs with the Now statistics');
+      assert.equal(await statistics.getByRole('button',{name:/^Running/}).count(),1);
+      const warningBounds = await alert.boundingBox(), guardBounds = await guard.boundingBox();
+      assert.ok(warningBounds&&guardBounds&&warningBounds.y+warningBounds.height<=guardBounds.y,
+        'the actionable warning appears above the routine statistics');
+      assert.equal(await overflow(page),0);
+      await shot(page,`worker-guard-statistics-${width}`);
+      const refreshed = 'Worker guard, 1.4.0 (2026.12.06.4): 3 refused · 42 observed';
+      writeFileSync(fixture,JSON.stringify({...snapshot,guardInfo:refreshed}));
+      await nextDashboardPoll(page);
+      assert.ok(await statistics.getByText(refreshed,{exact:true}).isVisible());
+      use('idle');
+      await nextDashboardPoll(page);
+      assert.equal(await statistics.getByRole('status').count(),0);
+    } finally {await page.close();}
+  });
+}
 
-test('parallel review shows a running Verifier, elapsed time and pass count on phone and desktop',async t=>{
+test('parallel review highlights both running steps on phone and desktop',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const width of [390,1440]) {
     const phone = width===390;
@@ -149,11 +290,24 @@ test('parallel review shows a running Verifier, elapsed time and pass count on p
       const body = await detail(page,'Keep the export header stable');
       assert.match(await body.locator('.desk-current').innerText(),/Fast check \(clean checkout\) running/i);
       const pipeline = body.getByLabel('Pipeline',{exact:true});
-      const verifier = pipeline.locator('[data-marker]',{hasText:'Verifier'});
-      assert.equal(await verifier.getAttribute('data-marker'),'running');
-      assert.equal(await verifier.locator('.elapsed').innerText(),'3 min 00 s');
+      const running = pipeline.locator('.desk-step[data-marker=running]');
+      assert.deepEqual(await running.locator('.desk-step-line > strong').allInnerTexts(),['Verifier','Checks']);
+      const verifier = running.nth(0), checks = running.nth(1);
+      assert.deepEqual(await running.locator('.desk-step-content').evaluateAll(rows=>rows.map(row=>getComputedStyle(row).backgroundColor)),
+        ['rgb(36, 34, 56)','rgb(36, 34, 56)']);
+      assert.deepEqual(await running.locator('.desk-marker').evaluateAll(markers=>markers.map(marker=>getComputedStyle(marker,'::after').animationName)),
+        ['desk-pulse','desk-pulse']);
+      assert.deepEqual(await running.locator('.desk-step-current').allInnerTexts(),['Reviewing','Running']);
+      assert.deepEqual(await running.locator('.desk-step-time .elapsed').allInnerTexts(),['3 min 00 s','1 min 00 s']);
+      assert.deepEqual(await pipeline.locator('[aria-current=step] .desk-step-line > strong').allInnerTexts(),['Checks']);
       assert.equal(await verifier.getByText('1 of 2 passed',{exact:true}).isVisible(),true);
       assert.equal(await overflow(page),0);
+      await verifier.evaluate(node=>node.scrollIntoView({block:'center'}));
+      for (const step of [verifier,checks]) {
+        const box = await step.boundingBox();
+        assert.ok(box && box.y>=0 && box.y+box.height<=page.viewportSize()!.height,'the full step fits in the screenshot');
+      }
+      await shot(page,`ticket-timeline-parallel-review-${width}`);
     } finally {await page.close();}
   }
 });
@@ -388,7 +542,7 @@ test('History and Drafts show recent work with its pipeline, review evidence and
   } finally {await page.close();}
 });
 
-test('Needs you shows every counted case after either entry from a filtered queue',async t=>{
+test('Needs you navigation shows every counted owner case from a filtered queue',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('busy',{path:'/#running'});
   try {
@@ -397,15 +551,14 @@ test('Needs you shows every counted case after either entry from a filtered queu
     assert.equal(await nav.getByRole('button',{name:'Now',exact:true}).getAttribute('aria-current'),'page');
     const count = Number(await needs.locator('.desk-count').innerText());
     assert.ok(count>0);
-    for (const entry of [needs,page.locator('.desk-metric.attention')]) {
-      await page.getByLabel('Filter by project').selectOption('rust-workbench');
-      await page.getByLabel('Filter by status').selectOption('@running');
-      await entry.click();
-      assert.equal(await page.getByRole('region',{name:'Action required'}).locator('.desk-case').count(),count);
-      await tab(page,'Now');
-      assert.equal(await page.getByLabel('Filter by project').inputValue(),'');
-      assert.equal(await page.getByLabel('Filter by status').inputValue(),'');
-    }
+    await page.getByRole('button',{name:'Search and filter tickets'}).click();
+    await page.getByLabel('Filter by project').selectOption('rust-workbench');
+    await page.getByLabel('Filter by status').selectOption('@running');
+    await needs.click();
+    assert.equal(await page.getByRole('region',{name:'Action required'}).locator('.desk-case').count(),count);
+    await tab(page,'Now');
+    assert.equal(await page.getByLabel('Filter by project').inputValue(),'');
+    assert.equal(await page.getByLabel('Filter by status').inputValue(),'');
   } finally {await page.close();}
 });
 
@@ -644,6 +797,7 @@ test('unavailable sources show a banner, and a project in the address shows only
   await page.close();
   page = await open('busy',{width:800,path:'/?project=rust-workbench'});
   await tab(page,'Now');
+  await page.getByRole('button',{name:'Search and filter tickets'}).click();
   assert.equal(await page.getByRole('combobox',{name:'Filter by project'}).inputValue(),'rust-workbench');
   await tab(page,'Projects');
   assert.equal(await page.getByRole('combobox',{name:'Project',exact:true}).inputValue(),'rust-workbench');

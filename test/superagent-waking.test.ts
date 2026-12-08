@@ -316,6 +316,45 @@ test('one wake handles a burst while the rest of the events wait durably',async 
   assert.equal(f.entries().filter(entry=>entry.kind==='launch').length,2);
 });
 
+for(const mode of ['ready','paused','hourly cap','daily cap','within interval','past deadline','detector offline'] as const)
+test(`owner wake for an automatic superagent that is ${mode}`,async t=>{
+  const f=fixture(t),start=f.clock.now;
+  f.install('lookout','leak',['--pickup-seconds','120','--listening-seconds','1','--min-interval-seconds',
+    mode==='past deadline'?'180':'60',...(mode==='hourly cap'?['--runs-per-hour','1']:mode==='daily cap'?['--runs-per-day','1']:[])]);
+  if(mode==='paused')f.queue.superagents.pause('lookout',true,start);
+  if(['hourly cap','daily cap','within interval','past deadline'].includes(mode)){
+    f.banner('previous-run');
+    await f.delivery.pump();
+    assert.equal(f.entries().filter(entry=>entry.kind==='launch').length,1);
+    f.clock.now+=2_000;
+  }
+  assert.equal(f.queue.superagents.get('lookout',f.clock.now).listening,false);
+  if(mode!=='detector offline')f.queue.reportDetector();
+  const event=f.hold(),deadline=f.clock.now+120_000;
+  const ownerWakes=()=>f.queue.wakeEventsAfter(0).holds.filter(row=>row.ownerWake);
+  if(mode!=='ready'&&mode!=='within interval'){
+    assert.deepEqual(ownerWakes().map(row=>row.id),[event]);
+    return;
+  }
+  assert.deepEqual(ownerWakes(),[]);
+  if(mode==='within interval'){
+    await f.delivery.pump();
+    assert.equal(f.entries().filter(entry=>entry.event===event&&entry.kind==='launch').length,0);
+    f.clock.now=start+60_000;
+  }
+  await f.delivery.pump();
+  assert.equal(f.entries().filter(entry=>entry.event===event&&entry.kind==='launch').length,1);
+  f.queue.tickSuperagent(deadline-1);
+  assert.deepEqual(ownerWakes(),[]);
+  f.queue.tickSuperagent(deadline);
+  f.queue.tickSuperagent(deadline+1);
+  const [wake]=ownerWakes();
+  assert.equal(ownerWakes().length,1);
+  assert.equal(wake?.kind,'escalation');
+  assert.equal(wake?.reason,'Pick-up deadline missed.');
+  assert.equal(f.queue.ownerWakeTarget(event).event,wake?.id);
+});
+
 test('launcher failure stops retrying at the rolling cap and publishes one durable escalation (intended, test updated: pick-up remains open through the hourly and daily caps)',async t=>{
   const f=fixture(t);
   const start=f.clock.now;
@@ -373,6 +412,9 @@ test('consecutive launcher failures pause and escalate across hours and supervis
   assert.match(f.waking().pausedReason??'',/consecutive.*fail/i);
   const notice=await f.queue.wait('owner-watch',{timeoutMs:0});
   assert.ok(offered.every(event=>event===notice?.relatedEvent));
+  f.queue.reportDetector();
+  const hold=f.hold();
+  assert.equal(f.queue.ownerWakeTarget(hold).event,hold);
   assert.match(notice?.reason??'',/consecutive.*fail/i);
   assert.equal(await f.queue.wait('owner-watch',{timeoutMs:0}),undefined);
   assert.equal(f.queue.superagents.snapshot(f.clock.now).events.find(row=>row.event.id===notice?.relatedEvent)?.status,'pending');

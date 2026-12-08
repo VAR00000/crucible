@@ -39,7 +39,8 @@ const boundedTurn=proxyActivities<{
 
 async function runTurn(spec:Invocation):Promise<{invocation?:Invocation;finding?:string}>{
   const invocation={...spec,timeoutMs:TICKET_CHECK_TIMEOUT_MS,readOnlyTicketCheck:true as const,
-    ticketCheckTokenLimit:TICKET_CHECK_TOKEN_LIMIT,codebaseMemory:false};
+    // Recorded preparation results without an allowance retain the original invocation arguments on replay.
+    ticketCheckTokenLimit:spec.ticketCheckTokenLimit??TICKET_CHECK_TOKEN_LIMIT,codebaseMemory:false};
   try{
     const result=await boundedTurn.executeInvocation(invocation);
     if(result.state==='completed'&&result.exitCode===0&&!result.failure&&!result.failureCode)

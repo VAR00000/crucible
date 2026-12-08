@@ -58,15 +58,17 @@ function normalizeFrameworkImage(image) {
 }
 
 function buildWindowsJob(root) {
-  if (process.platform !== 'win32') return;
-  const compiler = join(process.env.SystemRoot ?? 'C:/Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-  const source = join(root, 'scripts', 'windows-job.cs');
   const dist = join(root, 'dist'), output = join(dist, 'src');
-  const target = join(output, 'windows-job.exe');
   for (const directory of [dist, output]) {
     mkdirSync(directory, {recursive: true});
     if (!lstatSync(directory).isDirectory()) throw Error(`Expected '${directory}' to be a plain build directory.`);
   }
+  // tsc leaves output for deleted sources behind, and npm pack includes dist/src/.
+  rmSync(join(output, 'activation-worker.js'), {force: true});
+  if (process.platform !== 'win32') return;
+  const compiler = join(process.env.SystemRoot ?? 'C:/Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  const source = join(root, 'scripts', 'windows-job.cs');
+  const target = join(output, 'windows-job.exe');
   const stage = mkdtempSync(join(dist, '.job-'));
   try {
     const executable = join(stage, 'windows-job.exe');

@@ -50,7 +50,7 @@ const ownerWaiting = {label:'Waiting for you',icon:'!',tone:'attention'};
 export const detailsUnavailable = 'Details unavailable';
 const list = value => Array.isArray(value)?value:[];
 const text = (...values) => values.find(value=>typeof value==='string'&&value.trim());
-const trackerLabelOf = outcome => text(outcome?.ticket?.label);
+export const trackerLabelOf = outcome => text(outcome?.ticket?.label);
 
 export function ticketLabel(outcome) {
   return text(trackerLabelOf(outcome),outcome?.title,outcome?.key) ?? '';
@@ -79,6 +79,7 @@ export function releaseFooter(release, versionLabel, updateAvailable, selectedCh
 /** The status every goal and outcome shows: a word, an icon that reads without colour, and a tone. */
 function baseStatus(item, needsYou) {
   if (item.step==='Superseded') return {label:'Superseded',icon:'✓',tone:'done'};
+  if (item.step==='Report ready') return {label:'Report ready',icon:'–',tone:'quiet'};
   if ('key' in item) {
     const phase = phaseOf(item);
     if (['needs-owner','repairing','in-progress'].includes(phase)) return {icon:PHASES[phase].icon,label:PHASES[phase].word,tone:phase==='in-progress'?'waiting':'attention'};
@@ -103,7 +104,7 @@ function baseStatus(item, needsYou) {
 
 export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',waiting:'⏸',todo:''})[state] ?? '';
 
-/** Project grouping is fixed while the selected column orders tickets within each project. */
+/** Project grouping is fixed. Now defaults to running work ordered by its original start. */
 export function queueGroups(rows, projects, {search='',project='',status='',sort='updated',descending=false}={}) {
   const words = search.toLocaleLowerCase().trim().split(/\s+/);
   const groups = new Map(projects.filter(id=>!project||id===project).map(id=>[id,[]]));
@@ -112,9 +113,22 @@ export function queueGroups(rows, projects, {search='',project='',status='',sort
     if ((!status||row.status===status)&&words.every(word=>text.includes(word))) groups.get(row.project)?.push(row);
   }
   const sortText = row => sort==='ticket' ? row.ticket||row.title : row[sort];
-  const compare = (a,b) => sort==='updated' ? (Date.parse(a.updated)||0)-(Date.parse(b.updated)||0)
-    : String(sortText(a)??'').localeCompare(String(sortText(b)??''),undefined,{numeric:true,sensitivity:'base'});
-  return [...groups].flatMap(([id,items])=>items.length ? [{id,rows:items.sort((a,b)=>(descending?-1:1)*compare(a,b))}] : []);
+  const compareText = (a,b) => String(a??'').localeCompare(String(b??''),undefined,{numeric:true,sensitivity:'base'});
+  const compareUpdated = (a,b) => (Date.parse(a.updated)||0)-(Date.parse(b.updated)||0);
+  const start = row => {
+    const at = Date.parse(row.startedAt);
+    return Number.isNaN(at) ? Infinity : at;
+  };
+  const compareRunning = (a,b) => {
+    if (!!a.running!==!!b.running) return a.running ? -1 : 1;
+    const order = a.running
+      ? start(a)-start(b) || compareText(a.ticketIdentity??a.ticket,b.ticketIdentity??b.ticket)
+      : compareUpdated(b,a);
+    return order || (a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
+  };
+  const compareColumn = sort==='updated' ? compareUpdated : (a,b) => compareText(sortText(a),sortText(b));
+  const compare = sort==='running' ? compareRunning : (a,b)=>(descending?-1:1)*compareColumn(a,b);
+  return [...groups].flatMap(([id,items])=>items.length ? [{id,rows:items.sort(compare)}] : []);
 }
 
 function appearanceFor(item, card) {
@@ -149,7 +163,7 @@ function statusFor(item={}, card) {
   currentText = card?.content?.ruleCard?.summary[0] ?? currentText;
   const phase = 'key' in item ? phaseOf(item) : item.state==='waiting'?'external-wait':item.state==='planning'?'running':item.state;
   const graph = PHASES[phase]??PHASES.running;
-  const graphStatus = owner||item.step==='Superseded'||card&&graph.word==='Needs you';
+  const graphStatus = owner||['Superseded','Report ready'].includes(item.step)||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
     graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
@@ -352,10 +366,13 @@ export function pipelineLanes(item={}, card) {
   let current = waitingForOwner
     ? reached.findLast(step=>step.owner&&step.state==='waiting')
     : currentLabel ? undefined
-    : item.step==='Waiting for CI' ? reached.findLast(step=>step.name==='Waiting for CI'&&step.state==='waiting')
-    : isLive ? reached.findLast(step=>step.state==='current'&&(value.label!=='Ruling review'||step.name==='Ruling review'))
+    : item.step==='Waiting for CI' ? reached.findLast(step=>step.id?.startsWith('ci-'))
+    : isLive ? reached.findLast(step=>step.state==='current'&&(value.label!=='Ruling review'||step.name==='Ruling review')) ??
+      (value.label==='Preparing a ruling' ? reached.findLast(step=>step.name==='Orchestrator triage'&&step.triage) : undefined)
     : isDelivered ? reached.findLast(step=>['Merged','Final review'].includes(step.name)&&step.state==='done')
     : item.state==='blocked' ? reached.findLast(step=>step.state==='failed') : undefined;
+  if (!current&&/^CI (passed|failed|unavailable)$/.test(item.step??''))
+    current = reached.findLast(step=>step.id?.startsWith('ci-')&&step.state!=='current');
   if (!current) {
     const name = currentLabel ?? (waitingForOwner?value.label:value.label==='Ruling review'?'Ruling review':
       value.label==='Preparing a ruling'?'Orchestrator triage':isWaiting||isLive?value.stepStatus:value.label);
@@ -386,12 +403,15 @@ export function pipelineLanes(item={}, card) {
     if (!lane||label!==lane.label) {lane = {label,steps:[]};lanes.push(lane);}
     const proposal = step.name==='Orchestrator triage'||/^(proposed:|prepared a proposal\b)/i.test(step.note??'');
     const marker = step.state==='todo'?'unreached':step.state==='failed'?'failed'
-      : step===current&&waitingForOwner?'owner':step.state==='current'?'running'
+      : step===current&&waitingForOwner?'owner':step.state==='current'&&!step.neutral?'running'
       : step.state==='done'&&!step.neutral&&!proposal?'passed':'neutral';
     const previous = lane.steps.at(-1);
     const isCurrent = step===current;
     const name = isCurrent&&(currentLabel||waitingForOwner)?currentLabel??value.label:step.name;
-    lane.steps.push({...step,name,marker,current:isCurrent,currentStatus:isCurrent&&name!==value.stepBadge?value.stepBadge:undefined,
+    const badge = isCurrent ? value.stepBadge : marker==='running' ? 'Running' : undefined;
+    const status = marker==='running'&&step.name==='Verifier' ? 'Reviewing' : badge;
+    const currentStatus = status===name||step.state==='current'&&step.id?.startsWith('ci-') ? undefined : status;
+    lane.steps.push({...step,name,marker,current:isCurrent,currentStatus,
       connected:!!previous&&!previous.gap&&!step.gap&&previous.marker!=='unreached'&&marker!=='unreached',
       reason:marker==='failed'?failureReason(step,item):undefined});
   }
@@ -531,6 +551,45 @@ export function ticketRuns(view, goal) {
 /** A ticket's phase, also for an outcome from before phases were recorded. */
 export const phaseOf = outcome => PHASES[outcome.phase] ? outcome.phase : fallbackPhase[outcome.state] ?? 'stopped';
 export const working = outcome => ['running','repairing'].includes(phaseOf(outcome));
+
+function ticketBucket(outcome, card, workerRecoveryNeedsOwner) {
+  const phase = phaseOf(outcome);
+  if (phase==='delivered') return outcome.step==='Superseded' ? 'queued' : 'delivered';
+  if (phase==='blocked') return 'needs';
+  if (['not-started','waits-for-ticket','stopped'].includes(phase)) return 'queued';
+  if (phase==='paused') return workerRecoveryNeedsOwner ? 'needs' : 'queued';
+  const active = workerRecoveryNeedsOwner ? 'needs' : 'running';
+  if (outcome.resumingAfterHold || card?.answered || outcome.approval?.answered) return active;
+  if (phase==='needs-owner' || outcome.needsOwner || card?.attention ||
+      outcome.approval || /waiting for your approval|waiting at a terminal prompt|^Waiting: Command approval needed\b/i.test(outcome.step)) return 'needs';
+  if (phase==='external-wait') {
+    return /^(Waiting for provider limit|Waiting for CI|Leaving joint integration)\b/i.test(outcome.step) ? active : 'queued';
+  }
+  return active;
+}
+
+/** One retained outcome per listed ticket, using the latest run's execution state. */
+export function dashboardTickets(view) {
+  const goals = [...list(view.running),...list(view.needsYou),...list(view.history)]
+    .sort((a,b)=>(Date.parse(b.startedAt??'')||0)-(Date.parse(a.startedAt??'')||0));
+  const tickets = new Map(), seenGoals = new Set();
+  for (const goal of goals) {
+    if (goal.draft || seenGoals.has(goal.id)) continue;
+    seenGoals.add(goal.id);
+    // The owner inbox also shows planning conversations and external prerequisite notices.
+    const cases = ownerCases(goal).filter(card=>!['question','external-wait','dependent-continuation'].includes(card.content.kind));
+    const goalHold = ['waiting','blocked'].includes(goal.state) ? outcomeCase(goal,undefined,cases) : undefined;
+    for (const outcome of list(goal.outcomes)) {
+      const identity = outcome.ticket?.url || trackerLabelOf(outcome) || [goal.id,outcome.key];
+      const key = JSON.stringify([goal.project,identity]);
+      if (tickets.has(key)) continue;
+      const card = outcomeCase(goal,outcome,cases);
+      tickets.set(key,{goal,outcome,bucket:ticketBucket(outcome,card?.attention ? card : goalHold,goal.workerRecoveryNeedsOwner)});
+    }
+  }
+  return [...tickets.values()];
+}
+
 const roleOf = step => /orchestrator|planning/i.test(step) ? 'Orchestrator' : /final review|verif|review/i.test(step) ? 'Verifier'
   : /check/i.test(step) ? 'Checks' : /merg|integrat/i.test(step) ? 'Merge' : /develop|repair/i.test(step) ? 'Developer' : '';
 const lower = text => text ? text[0].toLowerCase()+text.slice(1) : '';
@@ -568,7 +627,8 @@ export function liveRows(goal) {
   if (goal.state==='planning' || !live.length) {
     const card = outcomeCase(goal,undefined,cases), value = goalStatus(goal,card);
     const phase = goal.state==='waiting' ? 'external-wait' : 'running';
-    return [{goal,ownerCase:card,ticket:'',title:goal.title,phase,value,
+    const tickets = list(goal.tickets);
+    return [{goal,ownerCase:card,ticket:tickets.map(ticket=>ticket.label).join(' '),title:tickets.length?tickets.map(ticket=>ticket.title).join(' · '):goal.title,phase,value,
       role:roleOf(value.stepStatus)||(goal.state==='planning'?'Orchestrator':''),
       doing:goal.state==='planning'?lower(value.stepStatus.replace(/^Orchestrator /,'')):doing(goal,value.stepStatus),
       since:goal.since??goal.startedAt,tail:goal.tail}];
@@ -621,7 +681,7 @@ export function figure(goal, now=Date.now(), ticketsShown=false) {
   return lower(goalStatus(goal).stepStatus)+' · '+ago(goal.endedAt??goal.since,now);
 }
 
-/** Every ticket of a project across all its requests, once: the run that delivered it, else its newest run, with its dependencies from that run's plan. */
+/** Each ticket's newest retained run and its dependencies from that run's plan. */
 export function projectTickets(view, project) {
   const goals = [...list(view.needsYou),...list(view.running),...list(view.history)].filter(goal=>goal.project===project&&Array.isArray(goal.outcomes)&&goal.outcomes.length)
     .filter((goal,index,all)=>all.findIndex(item=>item.id===goal.id)===index)
@@ -631,24 +691,10 @@ export function projectTickets(view, project) {
   for (const goal of goals) for (const outcome of goal.outcomes) {
     const key = labelIn(goal,outcome), entry = byLabel.get(key);
     if (!entry) byLabel.set(key,{key,outcome,goal,runs:1});
-    else {
-      entry.runs++;
-      if (outcome.state==='delivered' && entry.outcome.state!=='delivered' &&
-          !(entry.goal.active&&(working(entry.outcome)||phaseOf(entry.outcome)==='needs-owner'))) Object.assign(entry,{outcome,goal});
-    }
+    else entry.runs++;
   }
   const tickets = [...byLabel.values()];
   for (const entry of tickets) entry.deps = (entry.outcome.dependsOn??[]).map(key=>entry.goal.outcomes.find(item=>item.key===key)).filter(Boolean).map(item=>labelIn(entry.goal,item));
-  // The latest state wins: a ticket closed in the tracker is delivered, and so is a parent a later request resolved.
-  const deliver = (entry, headline) => {entry.outcome = {...entry.outcome,state:'delivered',phase:'delivered',step:'Delivered',headline,
-    reason:undefined,next:undefined,waitsFor:undefined};};
-  for (const entry of tickets) if (entry.outcome.ticket?.closed && phaseOf(entry.outcome)!=='delivered') deliver(entry,'Closed in the tracker.');
-  for (const goal of goals) {
-    const entry = goal.parent && byLabel.get(goal.parent.label);
-    const resolved = goal.state==='delivered' || goal.outcomes.length>0 && goal.outcomes.every(item=>item.state==='delivered');
-    if (entry && resolved && phaseOf(entry.outcome)!=='delivered' && Date.parse(goal.startedAt??'')>=Date.parse(entry.goal.startedAt??''))
-      deliver(entry,'Resolved by the request “'+goal.title+'”'+(goal.endedAt?' ('+clock(goal.endedAt)+')':'')+'.');
-  }
   // A ticket that never started because of a prerequisite that a later run delivered names that, not the old blocker.
   const delivered = new Set(tickets.filter(entry=>phaseOf(entry.outcome)==='delivered').map(entry=>entry.key));
   const and = keys => keys.map(key=>ticketLabel(byLabel.get(key)?.outcome)||key).join(' and ');

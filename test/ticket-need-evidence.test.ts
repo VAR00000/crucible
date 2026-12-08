@@ -1,0 +1,308 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {Context} from '@temporalio/activity';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs';
+import {registerHooks} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import type {BackendSelection} from '../src/backend-config.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
+import {GitDelivery} from '../src/git.ts';
+import type {Invocation} from '../src/herdr.ts';
+import {FactoryStore} from '../src/store.ts';
+import {TicketCheckTokenBudget} from '../src/ticket-need-budget.ts';
+import {captureGoalManifest,prepareGoalTicketCheck,readGoalTicketCheck,removeGoalTicketProbe} from '../src/temporal/goal-preparation.ts';
+import {openTickets} from '../src/tickets.ts';
+import {fakeTrackerTools} from './fake-tracker.ts';
+
+test('planning and dispatch reach a decision from bounded pinned evidence in a large repository',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-need-evidence-')),repo=join(root,'repo'),state=join(root,'state');
+  mkdirSync(repo);mkdirSync(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const git=new GitDelivery(),command=(...args:string[])=>git.command(repo,...args);
+  await command('init','-b','main');
+  const commit=async(message:string)=>{
+    await command('add','.');
+    await command('-c','user.name=Proof','-c','user.email=proof@example.invalid','commit','-m',message);
+    return command('rev-parse','HEAD');
+  };
+  mkdirSync(join(repo,'src'));mkdirSync(join(repo,'archive'));
+  const csv='src/csv.ts',schema='src/schema.ts',huge='src/generated.ts',messages='src/messages.ts',timeouts='src/timeouts.ts';
+  const symbols='src/export-symbols.ts';
+  const supplements=Array.from({length:4},(_,i)=>`src/generated-${i}.ts`);
+  writeFileSync(join(repo,csv),'export const csvHeader = false;\n');
+  writeFileSync(join(repo,schema),'export const exportVersion = 2;\n');
+  const generated='unrelated generated data\n'.repeat(45_000);
+  writeFileSync(join(repo,huge),generated+'implements an undocumented rule\n');
+  for(const [index,path] of supplements.entries())
+    writeFileSync(join(repo,path),(index===3?'implements an undocumented rule\n':'')+generated);
+  const messageCases=[
+    ['phrase','The CSV export reports Export could not be completed in src/messages.ts.','Export could not be completed'],
+    ['backslash','In src\\messages.ts, show Permission denied when export is blocked.','Permission denied'],
+    ['parenthesis','The service returns No records found (src/messages.ts).','No records found'],
+    ['quoted',"The service reports 'QUEUE:   IT'S EMPTY' in `src/messages.ts`.","Queue: it's empty"],
+    ['quoted-slash','Report "GitHub GET readback unavailable on /pulls" in `src/messages.ts`.','GitHub GET readback unavailable on /pulls'],
+    ['quoted-path-shape','Report `queue/empty` in `src/messages.ts`.','queue/empty'],
+    ['quoted-extension',"Report 'Provider returned results.json' in `src/messages.ts`.",'Provider returned results.json'],
+  ] as const;
+  writeFileSync(join(repo,messages),'unrelated generated data\n'.repeat(12_000)+
+    messageCases.map(([, ,message])=>`report(${JSON.stringify(message)});\n`).join('unrelated generated data\n'.repeat(6)));
+  const timeoutMessage='The ticket probe reached its time limit';
+  const earlierHits="report('the ticket was opened');\n".repeat(12_000);
+  const timeoutSource=(message:string)=>earlierHits+
+    "report('The ticket probe reached its memory limit');\n"+
+    `report('${' '.repeat(2_100)}${message}');\n`;
+  writeFileSync(join(repo,timeouts),timeoutSource(timeoutMessage));
+  const workflow='src/temporal/ticket-need-workflow.ts';
+  mkdirSync(join(repo,'src','temporal'));
+  writeFileSync(join(repo,workflow),readFileSync(new URL('../src/temporal/ticket-need-workflow.ts',import.meta.url)));
+  mkdirSync(join(repo,'Jane','src','temporal'),{recursive:true});
+  writeFileSync(join(repo,'Jane',workflow),`report('${timeoutMessage}');\n`);
+  const namedPathCases=[
+    ['named-dot-slash','./src/temporal/ticket-need-workflow.ts','already-done'],
+    ['named-dot-backslash','.\\src\\temporal\\ticket-need-workflow.ts','already-done'],
+    ['named-relative',workflow,'already-done'],
+    ['named-quoted-dot',`\`.\\${workflow.replaceAll('/','\\')}\``,'already-done'],
+    ['named-backtick-after-label',`file:\`${workflow}\``,'already-done'],
+    ['named-parent',`../${workflow}`,'unchecked'],
+    ['named-absolute',`C:\\${workflow.replaceAll('/','\\')}`,'unchecked'],
+    ['named-root-absolute',`/${workflow}`,'unchecked'],
+    ['named-url',`https://example.invalid/${workflow}`,'unchecked'],
+    ['named-spaced-profile',`C:\\Users\\Jane Doe\\${workflow.replaceAll('/','\\')}`,'unchecked'],
+    ['named-comma-profile',`C:\\Users\\Smith, Jane\\${workflow.replaceAll('/','\\')}`,'unchecked'],
+    ['named-apostrophe-profile',`C:\\Users\\O'Jane\\${workflow.replaceAll('/','\\')}`,'unchecked'],
+    ['named-link-target',`[source](${workflow})`,'already-done'],
+    ['named-link-label',`[${workflow}](https://example.invalid/source)`,'already-done'],
+    ['named-link-and-file',`[/api/export](${schema}) ${workflow}`,'already-done'],
+    ['named-route-and-file',`/api/export ${workflow}`,'already-done'],
+    ['named-quoted-space','`src/export symbols.ts`','unchecked'],
+    ['named-double-quote',`"${workflow}"`,'unchecked'],
+    ['named-unpinned','src/never-existed.ts','unchecked'],
+  ] as const;
+  const markdownReferenceCases=[
+    ['named-reference-definition',`[source]: ${workflow}`],
+    ['named-indented-reference-definition',`   [source]: <./${workflow}>`],
+    ['named-reference-continuation',`[source]:\n  .\\${workflow.replaceAll('/','\\')}`],
+    ['named-reference-label',`[see ${workflow} here][source]`],
+  ] as const;
+  const separatePathCases=[
+    ['named-after-drive-path',`Ignore C:\\Temp\\old.ts. Report ${timeoutMessage} in ./${workflow}.`],
+    ['named-after-unc-path',`Ignore \\\\server\\share\\old.ts! Report ${timeoutMessage} in ${workflow}.`],
+    ['named-after-spaced-drive-path',`Ignore C:\\Program Files\\old.ts? Report ${timeoutMessage} in .\\${workflow.replaceAll('/','\\')}.`],
+    ['named-after-url',`See https://example.invalid/${workflow} and report ${timeoutMessage} in ./${workflow}.`],
+    ['named-in-bracketed-prose',`Report ${timeoutMessage} [see \`${workflow}\` for context].`],
+  ] as const;
+  const sameSentenceCases=[
+    ['drive','C:\\Temp\\old.ts'],
+    ['unc','\\\\server\\share\\old.ts'],
+    ['spaced-drive','C:\\Program Files\\old.ts'],
+  ].flatMap(([kind,outside])=>[
+    ['bare',workflow],
+    ['dot-slash','./'+workflow],
+    ['dot-backslash','.\\'+workflow.replaceAll('/','\\')],
+  ].map(([form,hint])=>[
+    'named-after-'+kind+'-in-prose-'+form,
+    'Ignore '+outside+' and report '+timeoutMessage+' in '+hint+'.',
+  ] as const));
+  const symbolDefinition='export const readExportState = 2;';
+  writeFileSync(join(repo,symbols),`report('Export status');\n${generated}${symbolDefinition}\n`);
+  writeFileSync(join(repo,'src/export symbols.ts'),`report('${timeoutMessage}');\n`);
+  const small=await commit('Initial export implementation');
+  const historicalPaths=['src/provider-wait-slot.ts','src/legacy export.ts','src/retired-export.ts'] as const;
+  for(const path of historicalPaths)writeFileSync(join(repo,path),'export const enabled = true;\n');
+  const added=await commit('Implement the retired exports');
+  for(const path of historicalPaths)rmSync(join(repo,path));
+  const removedExports=await commit('Revert the retired exports');
+  const expectedHistory=`${await command('rev-parse','--short',removedExports)} Revert the retired exports\n`+
+    `${await command('rev-parse','--short',added)} Implement the retired exports`;
+  for(let i=0;i<320;i++)writeFileSync(join(repo,'archive',`entry-${i}.txt`),`unrelated archive ${i}\n`.repeat(1_000));
+  const original=await commit('Import unrelated archive');
+  const project={id:'need',repo,target:'main',checks:[],tracker:{type:'github' as const,repo:'acme/widgets'}};
+  store.registerProject(project);
+  store.fenceDrainedRepository(repo,'fixture-route');
+  store.selectTemporalRoute(repo,'fixture-route');
+  const tracker=fakeTrackerTools(root);
+  writeFileSync(join(root,'calls.jsonl.body'),'Export tickets');
+  t.mock.method(Context,'current',()=>({info:{scheduledTimestampMs:Date.now(),scheduleToCloseTimeoutMs:30_000},
+    cancellationSignal:new AbortController().signal}));
+  for(const name of ['GH_EXECUTABLE','FAKE_TRACKER_LOG'] as const){
+    const previous=process.env[name];process.env[name]=tracker.env[name];
+    t.after(()=>{if(previous===undefined)delete process.env[name];else process.env[name]=previous;});
+  }
+  const cases=[['csv','Enable csvHeader in src/csv.ts.',csv,'still-needed'],
+    ['schema','Set exportVersion to 2 in src/schema.ts!',schema,'already-done'],
+    ['unknown',`${[huge,...supplements].join(', ')} implements an undocumented rule`,huge,'unchecked'],
+    ['symbol','exportVersion is 2',schema,'already-done'],
+    ...messageCases.map(([key,item,message])=>[key,item,messages,'already-done',message] as const),
+    ['timeout',`Report when the ticket probe reached its time limit in ${timeouts}.`,timeouts,'already-done',timeoutMessage],
+    ...namedPathCases.map(([key,hint,expected])=>
+      [key,`Report ${timeoutMessage} in ${hint}.`,workflow,expected,timeoutMessage] as const),
+    ...markdownReferenceCases.map(([key,item])=>[key,`${item} "${timeoutMessage}"`,workflow,'already-done',timeoutMessage] as const),
+    ...[...separatePathCases,...sameSentenceCases].map(([key,item])=>[key,item,workflow,'already-done',timeoutMessage] as const),
+    ['quote-rank',`The ticket probe reached its memory limit is obsolete.\nUse "TIME   LIMIT" in ${timeouts} for the ticket probe reached its memory limit.`,timeouts,'already-done','time limit'],
+    ['contractions',`Don't emit code from ${schema} when it's compiled. Set the version to 2.`,schema,'already-done'],
+    ['symbol-with-prose',`Export status uses readExportState in \`${symbols}\`.`,symbols,'already-done','Export status',symbolDefinition],
+    ['symbol-with-quote',`"Export status" and readExportState agree in \`${symbols}\`.`,symbols,'already-done','Export status',symbolDefinition],
+    ['history-backtick',`Restore the reverted implementation in \`${historicalPaths[0]}\`.`,historicalPaths[0],'still-needed'],
+    ['history-double-quote',`Restore "${historicalPaths[1]}" after its revert.`,historicalPaths[1],'still-needed'],
+    ['history-single-quote',`Restore '${historicalPaths[2].replace('/', '\\')}' after its revert.`,historicalPaths[2],'still-needed'],
+  ] as const;
+  const acceptance=cases.map(([,item])=>item);
+  const plan=cases.map(([key,item],index)=>({key,outcome:item,acceptance:[item],covers:[index],
+    dependencies:[],ticket:{ref:`#${41+index}`}}));
+  const draft=store.createIntake(project.id,'Export changes');
+  const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,
+    brief:{outcome:'Export changes',acceptance,dependencies:[]},plan,instructions:captureInstructions(state)});
+  await openTickets(store,intake.id,{env:tracker.env});
+  assert.equal(store.tickets(intake.id).length,cases.length);
+  const codex={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const backend:BackendSelection={configuration:{version:1,roles:{orchestrator:codex,developer:codex,verifier:codex,triage:codex}},
+    commands:{codex:{executable:process.execPath,args:[]}}};
+  const manifest=await captureGoalManifest(store,intake.id,intake.revision,join(state,'artifacts'),backend);
+  const limits=new Map<string,number>(),removed:string[]=[];
+  const rejectedPathDetail='The rejected path supplied no pinned files or history.';
+  const discover=async(cwd:string,target:string,path:string,observe:(output:string)=>void)=>{
+    const listing=await git.command(cwd,'ls-tree','-r','--name-only',target);
+    observe(listing);
+    // A broad discovery strategy reads candidates in tree order and stops when it finds the target file.
+    for(const entry of listing.split('\n')){
+      const file=await git.command(cwd,'show',`${target}:${entry}`);
+      observe(file);
+      if(entry===path)return file;
+    }
+  };
+  const meter=(limit:number)=>{
+    const budget=new TicketCheckTokenBudget(limit);
+    let tokens=0;
+    return {read(output:string){budget.observe('turn',tokens+=Math.ceil(Buffer.byteLength(output)/4));},finish:()=>budget.finish()};
+  };
+  const control=meter(32_000);
+  assert.match((await discover(repo,small,csv,control.read))!,/csvHeader = false/);
+  control.finish();
+  await assert.rejects(discover(repo,original,csv,meter(32_000).read),{code:'TICKET_CHECK_TOKEN_BUDGET'});
+  const mocks={prepareGoalTicketCheck,readGoalTicketCheck,
+    async removeGoalTicketProbe(checkout:Parameters<typeof removeGoalTicketProbe>[0]){
+      await removeGoalTicketProbe(checkout);removed.push(checkout.path);
+    },
+    async executeInvocation(spec:Invocation){
+      assert.equal(spec.readOnlyTicketCheck,true);
+      assert.equal(await git.command(spec.cwd,'rev-parse','HEAD'),spec.mvpGit?.base);
+      const {key,target,source}=JSON.parse(spec.stdin!.split('\n').at(-1)!);
+      const [, ,path,expectedOutcome,message,definition]=cases.find(item=>item[0]===key)!;
+      const changedTimeout=key==='timeout'&&target!==original;
+      limits.set(key,spec.ticketCheckTokenLimit!);
+      const budget=meter(spec.ticketCheckTokenLimit!);
+      let file;
+      try{
+        budget.read(spec.stdin!);
+        file=source?source.files.find((entry:{path:string})=>entry.path===path):{path,text:await discover(spec.cwd,target,path,budget.read)};
+        budget.finish();
+      }catch(error){
+        assert.equal((error as NodeJS.ErrnoException).code,'TICKET_CHECK_TOKEN_BUDGET');
+        return {state:'completed',directory:spec.directory,exitCode:1,failureCode:(error as NodeJS.ErrnoException).code};
+      }
+      if(source){
+        assert.ok(Buffer.byteLength(JSON.stringify(source))<=12_000);
+        assert.doesNotMatch(JSON.stringify(source),/unrelated archive/);
+      }
+      if(key.startsWith('named-')&&expectedOutcome==='unchecked'){
+        const suppliedPaths=source.files.map((entry:{path:string})=>entry.path);
+        const report=suppliedPaths.length||source.history
+          ?{criteria:[{state:'needed',reason:`Rejected hint supplied paths ${suppliedPaths.join(', ')} or path history.`}]}
+          :{unchecked:rejectedPathDetail};
+        mkdirSync(spec.directory,{recursive:true});
+        writeFileSync(join(spec.directory,'stdout.log'),JSON.stringify({ticketCheck:{target,...report}}));
+        return {state:'completed',directory:spec.directory,exitCode:0};
+      }
+      if(key.startsWith('history-')){
+        assert.equal(file,undefined,'the historical file is absent from the pinned tree');
+        const report=source.history?.trim()===expectedHistory
+          ?{criteria:[{state:'needed',reason:'The implementation was reverted at the pinned target.'}]}
+          :{unchecked:'The ticket probe omitted the named file history.'};
+        mkdirSync(spec.directory,{recursive:true});
+        writeFileSync(join(spec.directory,'stdout.log'),JSON.stringify({ticketCheck:{target,...report}}));
+        return {state:'completed',directory:spec.directory,exitCode:0};
+      }
+      assert.equal(file.path,path);
+      if(key==='unknown'){
+        assert.match(file.finding,/exceeds the 4,000-byte read limit/);
+        assert.match(file.finding,/literal search reached its byte limit/);
+        assert.match(source.history,/Initial export implementation/);
+        assert.deepEqual(source.files.map((entry:{path:string})=>entry.path),[huge,...supplements]);
+        assert.match(source.files.at(-1).finding,/collection reached its literal search byte limit/);
+        assert.ok(source.files.every((entry:{excerpt?:string})=>entry.excerpt===undefined),
+          'literal matches beyond the per-file and total scan limits are excluded');
+      }else if(message){
+        assert.equal(file.text,undefined);
+        const expected=changedTimeout?'The ticket probe reached its time boundary':message;
+        assert.ok(file.excerpt?.includes(expected),`${key} needs the complete pinned match: ${expected}`);
+        if(definition){
+          assert.ok(file.symbolExcerpt?.includes(definition),`${key} needs the existing exact symbol lookup`);
+          assert.ok(Buffer.byteLength(file.symbolExcerpt)<=2_000);
+        }
+        if(key.startsWith('quoted-'))assert.deepEqual(source.files.map((entry:{path:string})=>entry.path),[path]);
+        if(key.startsWith('named-'))assert.deepEqual(source.files.map((entry:{path:string})=>entry.path),
+          key==='named-link-and-file'?[schema,path]:[path]);
+        if(changedTimeout)assert.doesNotMatch(file.excerpt,/The ticket probe reached its time limit/);
+        if(key==='quote-rank')assert.ok(file.excerpt.indexOf(message)<file.excerpt.indexOf('memory limit')||
+          !file.excerpt.includes('memory limit'));
+        assert.ok(Buffer.byteLength(file.excerpt)<=2_000);
+      }else assert.equal(source?.history,undefined,'decisive source needs no history');
+      const observation=message?file.excerpt:file.text;
+      const report=key==='unknown'?{unchecked:'The generated file exceeds the evidence limit and the rule is unspecified.'}:
+        {criteria:[!changedTimeout&&(message||observation.includes('= true')||observation.includes('= 2'))
+          ?{state:'satisfied',path:file.path,reason:message??observation.trim()}
+          :{state:'needed',reason:observation.trim()}]};
+      mkdirSync(spec.directory,{recursive:true});
+      writeFileSync(join(spec.directory,'stdout.log'),JSON.stringify({ticketCheck:{target,...report}}));
+      return {state:'completed',directory:spec.directory,exitCode:0};
+    },
+  };
+  const symbol=Symbol.for('fixture ticket evidence activities');
+  Reflect.set(globalThis,symbol,mocks);
+  const hooks=registerHooks({resolve(id,context,next){
+    if(id==='@temporalio/workflow'&&/\/ticket-need-workflow\.ts$/.test(context.parentURL??'')){
+      const module=`
+        export const proxyActivities=()=>globalThis[Symbol.for('fixture ticket evidence activities')];
+        export const uuid4=()=>crypto.randomUUID(), isCancellation=()=>false;
+        export const CancellationScope={nonCancellable:fn=>fn(), current:()=>({})};
+        export class ActivityFailure extends Error {}
+        export class TimeoutFailure extends Error {}
+      `;
+      return {url:'data:text/javascript;base64,'+Buffer.from(module).toString('base64'),shortCircuit:true};
+    }
+    return next(id,context);
+  }});
+  t.after(()=>{hooks.deregister();Reflect.deleteProperty(globalThis,symbol);});
+  const {checkGoalTicket}=await import('../src/temporal/ticket-need-workflow.ts');
+  // The working copy deliberately disagrees with the target until dispatch moves to a new commit.
+  writeFileSync(join(repo,csv),'export const csvHeader = true;\n');
+  writeFileSync(join(repo,timeouts),timeoutSource('The ticket probe reached its time boundary'));
+  const observations=[];
+  for(const phase of ['planning','dispatch'] as const){
+    for(const [key, , ,expected] of cases){
+      const result=await checkGoalTicket(manifest,key,phase,[]);
+      observations.push({phase,key,expected,outcome:result.check.outcome,detail:result.check.detail});
+      assert.equal(result.check.commit,original);
+      if(key==='unknown')assert.deepEqual(result.check.remaining,[acceptance[2]!]);
+    }
+  }
+  assert.deepEqual(observations.filter(item=>item.expected!==item.outcome||
+    (item.key.startsWith('named-')&&item.expected==='unchecked'&&item.detail!==rejectedPathDetail)),[]);
+  assert.ok(observations.filter(item=>item.key==='unknown').every(item=>/generated file exceeds the evidence limit/.test(item.detail??'')));
+  const updated=await commit('Enable the CSV header');
+  writeFileSync(join(repo,timeouts),timeoutSource(timeoutMessage));
+  const result=await checkGoalTicket(manifest,'csv','dispatch',[]);
+  assert.equal(result.check.commit,updated);
+  assert.equal(result.check.outcome,'already-done');
+  const timeoutResult=await checkGoalTicket(manifest,'timeout','dispatch',[]);
+  assert.equal(timeoutResult.check.commit,updated);
+  assert.equal(timeoutResult.check.outcome,'still-needed');
+  assert.equal(removed.length,2*cases.length+2);
+  assert.ok(removed.every(path=>!existsSync(path)));
+  assert.ok(limits.get('csv')!<limits.get('unknown')!);
+  assert.ok([...limits.values()].every(limit=>limit<=96_000));
+  assert.match(readFileSync(join(repo,csv),'utf8'),/true/);
+});

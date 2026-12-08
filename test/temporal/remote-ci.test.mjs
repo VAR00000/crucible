@@ -7,10 +7,11 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {Context} from '@temporalio/activity';
 import {Client} from '@temporalio/client';
+import {Worker} from '@temporalio/worker';
 import {GitDelivery} from '../../src/git.ts';
 import {remoteCi} from '../../src/remote-ci.ts';
 import * as activities from '../../src/temporal/activities.mjs';
-import {executeFixtureCommand,sharedTemporalService} from './service.mjs';
+import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 
 const source=`const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();`;
 const git=new GitDelivery(),cases=new Map();
@@ -30,6 +31,20 @@ const startTemporal=sharedTemporalService({...activities,
   },
   inspectRemoteCi:(request,destination,run)=>cases.get(request.repo).driver.inspect(request,destination,run,signal()),
   removeRemoteCi:(request,destination)=>cases.get(request.repo).driver.cleanup(request,destination,signal()),
+  runRemoteCiExport:async request=>{
+    const fixture=cases.get(request.repo);
+    fixture.exports.push(request);
+    if(fixture.exports.length===1)return {status:'failed',conclusion:'failure',setupFailure:true,
+      run:{id:201,attempt:1,url:'https://github.com/fixture/public/actions/runs/201'},
+      jobs:[{name:'Windows suite',steps:['Run actions/checkout@v6'],tail:'could not lock config'},
+        {name:'ci',steps:['Require each CI job to succeed'],tail:'Required CI jobs did not succeed'}]};
+    fixture.retryStarted.resolve();
+    await fixture.releaseRetry.promise;
+    const run={id:202,attempt:1,url:'https://github.com/fixture/public/actions/runs/202'};
+    return fixture.mode==='export retry succeeds'?{status:'passed',conclusion:'success',run}:
+      {status:'failed',conclusion:'failure',setupFailure:true,run,
+        jobs:[{name:'Windows suite',steps:['Run actions/setup-node@v6'],tail:'registry unavailable'}]};
+  },
   deliverCandidate:async (owner,review,outcome,policy,verifier,...rest)=>{
     assert.deepEqual(outcome.ciChecks?.map(item=>item.status),['passed']);
     const receipt=outcome.ciChecks[0];
@@ -37,12 +52,17 @@ const startTemporal=sharedTemporalService({...activities,
     assert.equal(readFileSync(join(receipt.directory,'ci-evidence.json'),'utf8'),readFileSync(join(verifier.directory,`ci-${receipt.identity}.json`),'utf8'));
     const missing=await activities.deliverCandidate(owner,review,{...outcome,ciChecks:[]},policy,verifier,...rest);
     assert.match(missing.finding??'',/Required remote CI evidence is incomplete/);
+    if(receipt.initialFailure){
+      const afterCiGate=await activities.deliverCandidate(owner,review,{...outcome,integrationChecks:[]},policy,verifier,...rest);
+      assert.match(afterCiGate.finding??'',/Required check evidence is incomplete/);
+    }
     assert.equal(await git.command(cases.get(review.project.repo).bare,'show-ref'),`${review.base} refs/heads/main`);
     return {status:'delivered',commit:receipt.candidate,base:receipt.base,policyHash:policy.policyHash};
   },
 });
 
-for (const mode of ['local failure','red repair','service recovery','service deadline','pipeline deadline','queued deadline','green acceptance','cancel']) {
+for (const mode of ['local failure','red repair','service recovery','service deadline','pipeline deadline','queued deadline','green acceptance','cancel',
+  'export retry succeeds','export retry fails']) {
   test(`remote CI ${mode}`,{timeout:80_000},async()=>{
     const server=await startTemporal(),client=new Client({connection:server.connection, namespace: server.namespace});
     await server.run(async()=>{
@@ -63,7 +83,11 @@ for (const mode of ['local failure','red repair','service recovery','service dea
       const spec=(name,body)=>({id:id+'-'+name,cwd:workspace.path,directory:join(root,name),executable:process.execPath,args:['-e',source+body]});
       const author=spec('developer',`
         const repair=fs.existsSync('change.txt');
-        if(repair){const evidence=fs.readFileSync(0,'utf8');require('node:assert/strict').match(evidence,/AssertionError: remote fixture/);}
+        if(repair){
+          const evidence=fs.readFileSync(0,'utf8'),assert=require('node:assert/strict');
+          assert.match(evidence,/Run npm test/);
+          assert.match(evidence,/AssertionError: remote fixture/);
+        }
         fs.writeFileSync('change.txt',repair?'fixed':'first');git('add','change.txt');git('commit','-m',repair?'repair':'candidate');`);
       const verifier=spec('verifier',append('reviewed')+`
         const input=fs.readFileSync(0,'utf8');
@@ -74,8 +98,10 @@ for (const mode of ['local failure','red repair','service recovery','service dea
         console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,findings:pass?[]:['No green run was observed'],evidence:['Read the change']}));`);
       if(mode==='green acceptance')verifier.stdin='Acceptance: The candidate has an observed green CI run.';
       const args=['-e',source+append('local')+(mode==='local failure'?'process.exit(1);':'')];
-      const project={id:'ci-fixture',repo,target:'main',maxRepairRounds:['red repair','queued deadline'].includes(mode)?1:0,
-        checks:[{name:'Integration',kind:'test',tier:'full',executable:process.execPath,args}],ciChecks:[ciCheck]};
+      const exportMode=mode.startsWith('export retry');
+      const configured=exportMode?{...ciCheck,timeoutMs:60_000,export:{repository:'fixture/public',base:'main',author:'CI <ci@example.invalid>'}}:ciCheck;
+      const project={id:'ci-fixture',repo,target:'main',maxRepairRounds:['red repair','queued deadline','export retry fails'].includes(mode)?1:0,
+        checks:[{name:'Integration',kind:'test',tier:'full',executable:process.execPath,args}],ciChecks:[configured]};
       let polls=0,notify;
       const firstPoll=new Promise(resolve=>{notify=resolve;});
       const driver=remoteCi({repository:url=>url===bare?'fixture/repo':undefined,inspect:async query=>{
@@ -86,16 +112,47 @@ for (const mode of ['local failure','red repair','service recovery','service dea
         if(mode==='service deadline'||mode==='service recovery'&&polls===1)return {status:'unavailable',run,reason:'CI fixture service is unavailable.'};
         if(mode==='queued deadline')return {status:'pending',run,queued:true};
         if(mode==='pipeline deadline'||mode==='cancel')return {status:'pending',run};
-        if(mode==='red repair'&&pushes.length===1)return {status:'failed',run,conclusion:'failure',jobs:[{name:'test',tail:'AssertionError: remote fixture'}]};
+        if(mode==='red repair'&&pushes.length===1)return {status:'failed',run,conclusion:'failure',
+          jobs:[{name:'test',steps:['Run npm test'],tail:'AssertionError: remote fixture'}]};
         return {status:'passed',run,conclusion:'success'};
       }});
-      cases.set(repo,{bare,order,pushes,driver});
+      const exports=[],retryStarted=Promise.withResolvers(),releaseRetry=Promise.withResolvers();
+      cases.set(repo,{bare,order,pushes,driver,exports,mode,retryStarted,releaseRetry});
       const handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:server.taskQueue,
         args:[author,[],{project,base,invocation:verifier,repair:true,deliver:true}]});
       if(mode==='cancel'){
         await Promise.race([firstPoll,handle.result().then(()=>{throw Error('CI wait never began');})]);
         await handle.cancel();
         await assert.rejects(handle.result(),/cancel/i);
+      }else if(exportMode){
+        try{
+          await Promise.race([retryStarted.promise,handle.result().then(()=>{throw Error('The checkout failure did not start an automatic retry');})]);
+          const history=await handle.fetchHistory();
+          const schedules=history.events.flatMap(event=>event.activityTaskScheduledEventAttributes??[])
+            .filter(activity=>activity.activityType?.name==='runRemoteCiExport');
+          assert.equal(schedules.length,2);
+          assert.equal(schedules[1].retryPolicy.maximumAttempts,1);
+          await Worker.runReplayHistory(await factoryWorkflows(),history,id);
+        }finally{releaseRetry.resolve();}
+        const result=await handle.result();
+        assert.equal(exports.length,2);
+        assert.notEqual(exports[0].identity,exports[1].identity);
+        assert.notEqual(exports[0].directory,exports[1].directory);
+        assert.deepEqual(exports[1],{...exports[0],identity:exports[1].identity,directory:exports[1].directory});
+        const [receipt]=result.ciChecks;
+        assert.equal(receipt.identity,exports[1].identity);
+        assert.equal(receipt.directory,exports[1].directory);
+        assert.equal(receipt.branch,`${ciCheck.branchPrefix}/${exports[1].identity}`);
+        assert.equal(receipt.initialFailure.run.id,201);
+        assert.equal(receipt.run.id,202);
+        assert.deepEqual(JSON.parse(readFileSync(join(receipt.directory,'ci-evidence.json'),'utf8')),receipt);
+        if(mode==='export retry succeeds')assert.equal(result.delivery?.status,'delivered');
+        else{
+          assert.equal(result.repairs,0);
+          assert.equal(result.verification?.checkFailure?.kind,'ci');
+          assert.match(result.verification.resumeCondition,/Re-check/);
+          assert.match(result.verification.findings.join('\n'),/checkout@v6[\s\S]*could not lock config[\s\S]*Failed job: ci[\s\S]*setup-node@v6[\s\S]*registry unavailable/);
+        }
       }else{
         const result=await handle.result();
         if(mode==='local failure'){

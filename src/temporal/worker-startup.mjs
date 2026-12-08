@@ -55,7 +55,7 @@ export function ensureStateWorker(store,state,{intake='',...options}={}) {
   return ensureTemporalWorker(store,state,intake,{...options,onlyIfMissing:true,startOnly:true,stateRestart:true});
 }
 
-async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onlyIfMissing, startOnly, stateRestart, binding, diagnose = false, environment = process.env }) {
+async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onlyIfMissing, startOnly, stateRestart, binding, diagnose = false, skipDashboardStart = false, environment = process.env }) {
   if (activationInProgress()) throw Error('Factory activation is in progress');
   const route = intake ? store.temporalRouteForIntake(intake) : undefined;
   if (intake && (!route || !samePath(route.state,store.filename))) throw new Error('Temporal startup needs a selected repository route in this state');
@@ -130,8 +130,9 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
       await recordMissingWorkerExit(state, store.runnerOwner());
       if (activationInProgress()) throw Error('Factory activation is in progress');
       const entry = fileURLToPath(new URL('./run-worker.mjs', import.meta.url));
-      const terminal = await launchFactoryProcess(state, entry, [state, stateRestart?'':intake, address, namespace,
-        ...(diagnose ? ['--diagnostic-start'] : [])], undefined, environment);
+      const mode = diagnose ? ['--diagnostic-start'] : skipDashboardStart ? ['--skip-dashboard-start'] : [];
+      const terminal = await launchFactoryProcess(state, entry, [state, stateRestart?'':intake, address, namespace, ...mode],
+        undefined, environment);
       const deadline = Date.now() + 15_000;
       while (!store.runnerIsAlive()) {
         const detail = await inspectFactoryTerminal(state, terminal, environment);

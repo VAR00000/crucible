@@ -744,6 +744,25 @@ test('a failed attempt releases its lease and a retry uses the same durable deci
   assert.deepEqual(answers.map(row=>[row.event,row.decision,row.reason]),[[event,decision.decision,decision.reason]]);
 });
 
+test('removing an automatic superagent preserves a deferred wake and stops covering new holds',t=>{
+  const {queue,state}=fixture(t),now=Date.now();
+  queue.installSuperagent({name:'lookout',tool:'codex',tokenHash:hashSuperagentToken('lookout'),credential:randomUUID(),
+    ...limits,launcher:{executable:process.execPath,args:[],cwd:state,protocol:true}},now);
+  queue.reportDetector(now);
+  const event=hold(queue,now);
+  assert.equal(queue.ownerWakeTarget(event).event,null);
+  queue.removeSuperagent('lookout');
+  const deadline=now+limits.pickupMs;
+  queue.tickSuperagent(deadline-1);
+  assert.equal(queue.ownerWakeTarget(event).event,null);
+  queue.tickSuperagent(deadline);
+  const escalated=queue.superagents.snapshot(deadline).events.find(item=>item.event.relatedEvent===event);
+  assert.equal(escalated?.event.reason,'Pick-up deadline missed.');
+  assert.equal(queue.ownerWakeTarget(event).event,escalated?.event.id);
+  const next=hold(queue,deadline+1,'second','t2');
+  assert.equal(queue.ownerWakeTarget(next).event,next);
+});
+
 test('the supervised tick durably escalates missed pick-up and abandoned handling once and preserves healthy claims',async t=>{
   const {queue,superagents}=fixture(t);
   install(queue,'helper');install(queue,'lookout');

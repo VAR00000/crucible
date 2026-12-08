@@ -128,7 +128,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   await t.test('a delivery with missing role logs explains their absence',async()=>{
     const missing = mkdtempSync(join(tmpdir(),'hf-dashboard-detail-missing-'));
     try {
-      const request = goalView(await deliveredDetailFacts(missing,now,false),now);
+      const request = goalView(await deliveredDetailFacts(missing,now,{keepOutput:false}),now);
       assert.deepEqual(workerOutput(request.outcomes[0]!),[
         {role:'Developer',text:'Output was not kept after delivery.'},
         {role:'Verifier',text:'Output was not kept after delivery.'},
@@ -292,11 +292,21 @@ test('pipeline lanes preserve step results through pauses and select one current
   assert.equal(steps.find(step=>step.name==='Developer')?.marker,'neutral');
 });
 
-test('the pipeline adds current status only when it differs from the step name',()=>{
-  const planning = pipelineLanes({state:'planning',step:'Orchestrator planning',pipeline:[{name:'Planning',state:'current'}]});
-  assert.deepEqual(planning[0]?.steps.map(step=>[step.name,step.current,step.currentStatus]),[['Planning',true,undefined]]);
-  const running = pipelineLanes({state:'running',step:'Developer working',pipeline:[{name:'Developer',state:'current'}]});
-  assert.deepEqual(running[0]?.steps.map(step=>[step.name,step.current,step.currentStatus]),[['Developer',true,'Running']]);
+test('running pipeline rows show status without repeating the row name',()=>{
+  const selfLabelled = [
+    {state:'planning',step:'Orchestrator planning',name:'Planning'},
+    {state:'running',step:'Reviewing ruling',name:'Ruling review'},
+  ] as const;
+  for (const {state,step,name} of selfLabelled) {
+    const rows = pipelineLanes({state,step,pipeline:[{name,state:'current'}]}).flatMap(lane=>lane.steps);
+    assert.deepEqual(rows.filter(row=>row.current).map(row=>[row.name,row.marker,row.currentStatus]),[[name,'running',undefined]]);
+  }
+  const rows = pipelineLanes({state:'running',step:'Developer working',pipeline:[
+    {name:'Orchestrator triage',state:'current'}, {name:'Developer',state:'current'},
+  ]}).flatMap(lane=>lane.steps);
+  assert.deepEqual(rows.map(row=>[row.name,row.current,row.currentStatus]),[
+    ['Orchestrator triage',false,'Running'], ['Developer',true,'Running'],
+  ]);
 });
 
 test('approval chips and current steps use the same answer state',()=>{
@@ -352,6 +362,22 @@ test('queue filtering and sorting retain project groups and do not mutate rows',
   assert.deepEqual(queueGroups(rows,['a','b'],{project:'b',sort:'updated',descending:true}).map(group=>group.rows.map(row=>row.id)),[['two','four']]);
   assert.deepEqual(queueGroups(rows,['a','b'],{search:'reviewing'}).map(group=>group.rows.map(row=>row.id)),[['one']]);
   assert.deepEqual(rows.map(row=>row.id),['one','two','three','four']);
+});
+
+test('default Now order uses running state, start time, ticket number and row identity',()=>{
+  const row = {project:'a',title:'Report',status:'Running',role:'Developer',activity:'Editing',running:true};
+  const rows = [
+    {...row,id:'z/#2',ticket:'#2',startedAt:before(5),updated:before(1)},
+    {...row,id:'a/#10',ticket:'#10',startedAt:before(5),updated:before(2)},
+    {...row,id:'a/#2',ticket:'#2',startedAt:before(5),updated:before(3)},
+    {...row,id:'a/#20',ticket:'#20',startedAt:before(7),updated:before(4)},
+    {...row,id:'missing-start',ticket:'#1',updated:before(1)},
+    {...row,id:'waiting',ticket:'#1',startedAt:before(8),updated:before(0),running:false,status:'Waiting'},
+  ];
+  const order = (items:typeof rows) => queueGroups(items,['a'],{sort:'running',descending:true})[0]!.rows.map(item=>item.id);
+  const expected = ['a/#20','a/#2','z/#2','a/#10','missing-start','waiting'];
+  assert.deepEqual(order(rows),expected);
+  assert.deepEqual(order(rows.toReversed()),expected);
 });
 
 test('durations and times read as a person says them',()=>{
@@ -632,15 +658,15 @@ test('the project graph shows every ticket\'s latest state across requests and n
     outcome('activities','16','held',{dependsOn:['decision'],waitsFor:['#13'],step:'Not started: waits for #13',headline:'Not started: waits for #13, which is blocked. Nothing is wrong with this ticket.'}),
     outcome('budgets','17','delivered'),outcome('map','12','held',{dependsOn:['decision','activities'],waitsFor:['#13'],step:'Not started: waits for #13',
       headline:'Not started: waits for #13, which is blocked. Nothing is wrong with this ticket.',next:'It starts when #13 is run again.'})]});
-  // The next request delivers #13, #14 and #17. The last delivers #27 and #16 and resolves parent #12.
+  // The next request delivers #13, #14 and #17. The last delivers #27 and #16 and names parent #12.
   const later = goal('archived-next','ledger-lab',{startedAt:before(600),outcomes:[outcome('decision','13','delivered'),outcome('accounting','14','delivered'),outcome('map','17','delivered')]});
   const last = goal('current','ledger-lab',{startedAt:before(120),parent:link('12'),title:'Deliver #27 and #16, then resolve parent #12',
     outcomes:[outcome('budget','27','delivered'),outcome('activities','16','delivered')]});
   const {tickets} = projectTickets({running:[],needsYou:[],history:[last,later,old]},'ledger-lab');
   const state = (label:string) => tickets.find(entry=>entry.key===label)!;
   assert.deepEqual(['#13','#14','#16','#17','#27'].map(label=>phaseOf(state(label).outcome)),['delivered','delivered','delivered','delivered','delivered'],'a later delivery supersedes an earlier stop');
-  assert.equal(phaseOf(state('#12').outcome),'delivered','the parent a later request resolved is delivered');
-  assert.match(state('#12').outcome.headline!,/^Resolved by the request “Deliver #27 and #16, then resolve parent #12”/);
+  assert.equal(phaseOf(state('#12').outcome),'not-started','the parent has no delivery evidence of its own');
+  assert.equal(state('#12').outcome.step,'Not run since #13 and #16 were delivered');
   assert.doesNotMatch(JSON.stringify(state('#12').outcome),/which is blocked|run again/,'no stale blocker');
   // Without the request that delivered #16 and resolved #12: #12 waits for #16 only, and #16 names #13 as delivered, not blocked.
   const without = projectTickets({running:[],needsYou:[],history:[later,old]},'ledger-lab').tickets;

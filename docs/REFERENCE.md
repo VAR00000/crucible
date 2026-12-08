@@ -358,7 +358,7 @@ Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `pr
 | --- | --- |
 | `needs-owner` | A new hold, planning question, or permission request appears in Needs you. |
 | `banner` | A new dashboard warning appears, including worker, Temporal, and refresh failures. |
-| `goal-ended` | The dashboard observes a terminal result, supplied in `state`. When the dashboard can no longer read the history of a previously active goal, its state is `unknown`. |
+| `goal-ended` | The dashboard observes a terminal result, supplied in `state`. A run that completed with a report or with unconfirmed delivery has state `completed`. When the dashboard can no longer read the history of a previously active goal, its state is `unknown`. |
 | `idle` | The dashboard confirms that no active goals remain after observing active work. |
 | `escalation` | The superagent records an event that needs the owner's attention. |
 | `progress` | A ticket is delivered. Opt in with `--events`, then drain progress as JSON lines with `watch list --name <name> --progress`. Progress never wakes a registration. |

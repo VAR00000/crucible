@@ -5,8 +5,49 @@ import { copilotCommand, copilotIntakeCommand } from '../src/copilot.ts';
 import { copilotSessionArgs } from '../src/copilot-session.ts';
 import { captureInstructions } from '../src/engineering-skills.ts';
 import { roleInvocationPolicy } from '../src/role-invocation-policy.ts';
-import { mkdtempSync } from 'node:fs';
+import { loadProject } from '../src/project.ts';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+
+const suiteOwnership=/the Runner runs the configured CI suites after source review/i;
+
+for(const role of ['developer','verifier'] as const){
+ test(`${role} guidance reserves configured CI suites for the Runner after source review`,t=>{
+  const repo=mkdtempSync(join(tmpdir(),'hf-suite-guidance-')),projectFile=join(repo,'crucible.json');
+  t.after(()=>rmSync(repo,{recursive:true,force:true}));
+  const checks=[{name:'Type check',executable:'npm',args:['run','check']}];
+  const ci={kind:'ci',name:'Suites',provider:'github-actions',remote:'origin',branchPrefix:'crucible/ci',workflow:'ci.yml'};
+  const project=(checks:unknown[])=>loadProject(projectFile,JSON.stringify({id:'fixture',repo:'.',target:'main',checks}));
+  const job={id:'job',project:'fixture',phase:role==='developer'?'Working' as const:'Verifying' as const,
+   revision:1,generation:1,outcome:'Implement the ticket',acceptance:[],dependencies:[],
+   workspace:{path:repo,branch:'factory/job',base:'base'}};
+  const withCi=copilotCommand(role,job,project([...checks,ci])).stdin!;
+  assert.match(withCi,suiteOwnership);
+  assert.match(withCi,role==='developer'?/run only focused tests and relevant configured checks outside those suites locally/i
+   :/give the source verdict without running those suites locally or requiring local suite receipts/i);
+  const withoutCi=copilotCommand(role,job,project(checks)).stdin!;
+  assert.doesNotMatch(withoutCi,suiteOwnership);
+  assert.match(withoutCi,role==='developer'?/a configured project check only when your change affects what it covers/i
+   :/The Runner owns command execution for required checks/i);
+ });
+}
+
+test('Crucible agent instructions assign local focus and configured suite gates',()=>{
+ const guidance=readFileSync(new URL('../AGENTS.md',import.meta.url),'utf8');
+ assert.match(guidance,/Use `npm run test:changed` for focused development verification/);
+ assert.match(guidance,/`npm test -- test\/example\.test\.ts`/);
+ assert.doesNotMatch(guidance,/gates every change/);
+ assert.match(guidance,/The Runner executes the fast and complete suite gates through configured checks/);
+});
+
+test('Crucible manual maintenance guidance carries suite timing through merge and activation',()=>{
+ const guidance=readFileSync(new URL('../docs/ENGINEERING.md',import.meta.url),'utf8');
+ const policy=guidance.split(/^## Manual suite gates\r?$/m)[1]?.split(/^## /m)[0]??'';
+ assert.match(policy,/`npm run test:fast`.*gates every change/);
+ assert.match(policy,/complete `npm test`.*before merging to `main`.*workflow or runtime paths/);
+ assert.match(policy,/complete suite.*at least once before an activation that follows several merged changes/);
+ assert.match(policy,/docs-, dashboard- or prompt-only change.*activated on `test:fast` plus its own focused or browser tests/);
+});
 
 test('Developer receives the exact commands admitted by the check policy',()=>{
  const repo=process.cwd(),project={id:'fixture',repo,target:'main',checks:[

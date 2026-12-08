@@ -195,7 +195,7 @@ test('between checks and merge a ticket says what happens: the final review of t
   const page = await open('final-review',{width:390,height:844});
   try {
     await tab(page,'Now');
-    const row = page.locator('[data-desk-row]',{hasText:'#16'});
+    const row = page.locator('[data-desk-row="fr1/activities"]');
     assert.match(await row.locator('.desk-cell-role .desk-cell-value').innerText(),/^Verifier · final review of the whole goal · \d+ min \d\d s$/);
     assert.equal(await row.locator('.desk-activity-cell').innerText(),'Verifier reviewing');
     assert.doesNotMatch(await row.innerText(),/src\/report\/activities\.py/);
@@ -362,12 +362,15 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     await tab(page,'Now');
     const lead = page.locator('[data-desk-row^="t2/"]:not(.desk-contributor)').first();
     const decided = page.locator('#desk-detail .decided-line');
-    assert.deepEqual(await page.locator('[data-desk-row].desk-contributor .desk-ticket strong').allInnerTexts(),['↳ developer-generated-tests','↳ developer-adr']);
     const team = page.locator('[data-desk-row^="t2/"]');
+    const waitingTicket = page.locator('[data-desk-row="t1/capture"]');
+    const contributors = team.and(page.locator('.desk-contributor')).locator('.desk-ticket strong');
+    const contributorOrder = ['↳ developer-adr','↳ developer-generated-tests'];
+    assert.deepEqual(await contributors.allInnerTexts(),contributorOrder);
     assert.equal(await team.count(),3,'the team has a lead and two contributors');
-    const tails = await page.locator('[data-desk-row] .desk-activity-cell').evaluateAll(nodes=>nodes.map(node=>({
+    assert.equal(await waitingTicket.isVisible(),true,'Now also shows the ticket waiting for the owner');
+    const tails = await team.or(waitingTicket).locator('.desk-activity-cell').evaluateAll(nodes=>nodes.map(node=>({
       height:node.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(node).lineHeight)})));
-    assert.equal(tails.length,4,'Now also shows the ticket waiting for the owner');
     assert.ok(tails.every(({height,lineHeight})=>height<2*lineHeight),
       'each activity fits on one line');
     for (const row of await team.all()) {
@@ -382,9 +385,15 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     assert.match(await decided.innerText(),/D-0123abcd · revoked/);
     assert.equal(await overflow(page),0);
     const changed = structuredClone(scenario);
-    changed.running.find(goal=>goal.id==='t2')!.outcomes[0]!.team![0]!.tail!.text = 'Running pytest '+'tests/test_reader_shapes.py '.repeat(15);
+    const contributorTail = changed.running.find(goal=>goal.id==='t2')!.outcomes[0]!.team!
+      .find(member=>member.name==='developer-generated-tests')!.tail!;
+    contributorTail.text = 'Running pytest '+'tests/test_reader_shapes.py '.repeat(15);
+    contributorTail.at = new Date(now).toISOString();
     writeFileSync(fixture,JSON.stringify(changed));
-    await team.nth(1).getByText('Developer running checks',{exact:true}).waitFor();
+    const contributor = team.filter({has:page.getByText('↳ developer-generated-tests',{exact:true})});
+    await contributor.getByText('Developer running checks',{exact:true}).waitFor();
+    await contributor.locator(`time[datetime="${contributorTail.at}"]`).waitFor();
+    assert.deepEqual(await contributors.allInnerTexts(),contributorOrder);
     assert.equal(await decided.locator('details').evaluate(node=>(node as HTMLDetailsElement).open),true,'live activity keeps decision history open');
     assert.deepEqual(await team.locator('.desk-activity-cell').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height)),
       Array(3).fill(tails[0]!.height),'new contributor activity keeps the row height');
