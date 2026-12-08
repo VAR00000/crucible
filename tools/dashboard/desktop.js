@@ -48,6 +48,7 @@ export function desktopDashboard(root, ui) {
   const {h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,replaceKeepingScroll,disposeGraphs} = ui;
   const rail = root.querySelector('.desk-rail'), content = root.querySelector('.desk-content');
   const guardSummary = h('p',{class:'desk-guard-summary',role:'status',hidden:true});
+  const trackerQueues = new Map();
   const filters = {search:'',project:'',status:'',sort:undefined,descending:true};
   let page, blocks, snapshot, selected, signature, railSignature, rows = [], projectId = '', hideDelivered, sending = [];
   const sortColumn = () => filters.sort ?? (page==='now'?'running':'updated');
@@ -312,10 +313,22 @@ export function desktopDashboard(root, ui) {
       cards.length?cards:empty('Nothing needs you right now.')),
       h('aside',{'aria-label':'Applied decisions'},h('h2',null,'Applied decisions'),decisions.length?decisions:h('p',{class:'muted'},'No active decisions.')))];
   }
-  function projectsPage(block) {
+  function trackerQueue(project) {
+    const previous = trackerQueues.get(project);
+    if (previous?.pending || (previous?.expires??0)>Date.now()) return previous.value;
+    const entry = {pending:true,value:previous?.value};
+    trackerQueues.set(project,entry);
+    void ui.loadTrackerQueue(project).then(value=>{entry.value=value;}).finally(()=>{
+      entry.pending = false;
+      entry.expires = Date.now()+30_000;
+      if (page==='projects'&&projectId===project) ui.render();
+    });
+    return entry.value;
+  }
+  function projectsPage(block, queue) {
     if (!block) return [title('Projects','',start()),h('div',{class:'desk-project-archive'},archivedLink()),
       empty('No projects are registered yet.')];
-    const {tickets,requests} = projectTickets(snapshot,block.id);
+    const {tickets,requests} = projectTickets(snapshot,block.id,queue);
     const shown = hideDelivered ? tickets.filter(entry=>phaseOf(entry.outcome)!=='delivered') : tickets;
     const params = hashParams(), chosen = params.get('detail')+'~'+(params.get('ticket')??'');
     return [title('Projects','Explore the tickets and dependencies in each project.',start(block.id)),
@@ -327,7 +340,9 @@ export function desktopDashboard(root, ui) {
         h('header',{class:'desk-section-heading'},h('h2',null,'Dependency graph'),
           h('label',{class:'desk-graph-toggle'},h('input',{type:'checkbox',checked:hideDelivered,'data-desk-focus':'hide-delivered',
             onchange:event=>{ui.hideDelivered(event.currentTarget.checked);restoreFocus(content,'hide-delivered');}}),' Hide delivered')),
-        shown.length ? graphPanel(block,shown,innerWidth<1024&&innerHeight>innerWidth,chosen,requests) : empty(tickets.length?'Every ticket of this project is delivered.':'This project has no tickets yet.'))];
+        shown.length ? graphPanel(block,shown,innerWidth<1024&&innerHeight>innerWidth,chosen,requests,queue?.note)
+          : [queue?.note?h('p',{class:'muted',role:'status'},queue.note):null,
+            empty(tickets.length?'Every ticket of this project is delivered.':'This project has no tickets yet.')])];
   }
   function nowRows() {
     const liveByGoal = new Map(), result = [];
@@ -356,6 +371,7 @@ export function desktopDashboard(root, ui) {
     if (!blocks.some(block=>block.id===filters.project)) filters.project = '';
     const block = blocks.find(block=>block.id===ui.query().get('project')) ?? blocks.find(block=>block.id===filters.project) ?? blocks[0];
     projectId = block?.id??'';
+    const queue = page==='projects'&&block ? trackerQueue(block.id) : undefined;
     const needs = blocks.reduce((sum,block)=>sum+block.needsCount,0);
     hideDelivered = ui.query().get('delivered')==='hide';
     const full = hashParams().get('full')==='1'&&page==='projects';
@@ -363,7 +379,7 @@ export function desktopDashboard(root, ui) {
     const attention = page==='needs'?attentionData():undefined;
     const options = blocks.map(({id,name,mark})=>[id,name,mark]);
     const key = JSON.stringify(page==='projects'
-      ? [page,block,blocks.map(({id,name})=>[id,name]),hideDelivered,full,innerWidth,innerHeight]
+      ? [page,block,blocks.map(({id,name})=>[id,name]),queue,hideDelivered,full,innerWidth,innerHeight]
       : attention ? [page,options,
         attention.cases.map(({goal,outcome,block,...card})=>[card.key,card,goal.id,goal.title,goal.project,goal.revision,goal.reason,goal.recheck,
           goal.actions,outcome?.key]),
@@ -392,7 +408,7 @@ export function desktopDashboard(root, ui) {
       refreshQueue();
       return;
     }
-    const section = page==='projects'?projectsPage(block):attention?needsPage(attention):tablePage();
+    const section = page==='projects'?projectsPage(block,queue):attention?needsPage(attention):tablePage();
     disposeGraphs(content);
     replaceKeepingScroll(content,section.filter(Boolean));
     updateSending();

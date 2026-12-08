@@ -303,6 +303,8 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .graph-node.needs-owner .graph-icon, .graph-node.needs-owner .graph-state, .legend-item.needs-owner .legend-swatch { color:var(--attention); }
 .graph-node.waits-for-ticket, .legend-item.waits-for-ticket .legend-swatch { border:2px dashed var(--muted); }
 .graph-node.not-started, .legend-item.not-started .legend-swatch { border:2px dashed var(--line-strong); background:var(--surface-2); }
+.graph-node.open, .graph-node.tracker-queued, .legend-item.open .legend-swatch, .legend-item.tracker-queued .legend-swatch {
+  border:2px dashed var(--line-strong); text-decoration:none; }
 .graph-node.waits-for-ticket .graph-state, .graph-node.not-started .graph-state { color:var(--muted); font-style:italic; }
 .graph-node.external-wait, .graph-node.paused, .graph-node.in-progress, .legend-item.external-wait .legend-swatch, .legend-item.paused .legend-swatch,
 .legend-item.in-progress .legend-swatch { border:3px dotted var(--waiting); background:var(--waiting-bg); }
@@ -386,6 +388,7 @@ html.sheet-open { overflow:hidden; }
 /* ---------- Projects page: one project, all its tickets as one graph ---------- */
 .graph-panel { margin:0 0 16px; }
 .graph-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 6px; flex-wrap:wrap; }
+.graph-bar .graph-tracker-note { flex-basis:100%; margin:0; }
 .graph-hint, .graph-bar-title { color:var(--muted); font-size:1rem; }
 .graph-bar-title { color:var(--text); font-weight:700; }
 .zoom-tools { display:flex; gap:6px; margin-left:auto; }

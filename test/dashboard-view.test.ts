@@ -516,8 +516,11 @@ function routingProblems(layout:Layout, down=false) {
     const points = edge.points;
     const from = boxes.find(box=>box.key===edge.from)!, to = boxes.find(box=>box.key===edge.to)!;
     const [sx,sy] = points[0]!, [x,y] = points.at(-1)!;
-    if (down ? sy!==from.y+from.h || sx<=from.x || sx>=from.x+from.w : sx!==from.x+from.w || sy<=from.y || sy>=from.y+from.h) problems.push(edge.from+'>'+edge.to+' does not leave from its source\'s far side');
-    if (down ? Math.abs(y-(to.y-2))>0.01 || x<=to.x || x>=to.x+to.w : Math.abs(x-(to.x-2))>0.01 || y<=to.y || y>=to.y+to.h) problems.push(edge.from+'>'+edge.to+' does not end at its target\'s near side');
+    const forward = down ? from.y<to.y : from.x<to.x;
+    const sourceSide = down ? from.y+(forward?from.h:0) : from.x+(forward?from.w:0);
+    const targetSide = down ? to.y+(forward?-2:to.h+2) : to.x+(forward?-2:to.w+2);
+    if (down ? sy!==sourceSide || sx<=from.x || sx>=from.x+from.w : sx!==sourceSide || sy<=from.y || sy>=from.y+from.h) problems.push(edge.from+'>'+edge.to+' does not leave from the source side facing the target');
+    if (down ? Math.abs(y-targetSide)>0.01 || x<=to.x || x>=to.x+to.w : Math.abs(x-targetSide)>0.01 || y<=to.y || y>=to.y+to.h) problems.push(edge.from+'>'+edge.to+' does not end at the target side facing the source');
     for (let index = 1; index<points.length; index++) {
       const [x1,y1] = points[index-1]!, [x2,y2] = points[index]!;
       if (x1!==x2 && y1!==y2) problems.push(edge.from+'>'+edge.to+' has a slanted segment');
@@ -568,8 +571,15 @@ test('the project graph puts each ticket one column after its deepest prerequisi
   // Unrelated work stacks below; the busy component comes first.
   const stacked = graphLayout([{key:'old'},{key:'new',busy:true},{key:'next',deps:['new']}]);
   assert.ok(stacked.nodes.find(node=>node.key==='new')!.y<stacked.nodes.find(node=>node.key==='old')!.y);
-  // A cycle does not hang the layout; its closing edge is left out.
-  assert.equal(graphLayout([{key:'x',deps:['y']},{key:'y',deps:['x']}]).edges.length,1);
+});
+
+test('the project graph routes cycle edges to their targets without overlapping other edges',()=>{
+  const cycle = [{key:'x',deps:['y']},{key:'y',deps:['z','x']},{key:'z',deps:['x']}];
+  for (const portrait of [false,true]) {
+    const layout = graphLayout(cycle,GRAPH,portrait?'down':'across');
+    assert.equal(layout.edges.length,4);
+    assert.deepEqual(routingProblems(layout,portrait),[]);
+  }
 });
 
 test('project graph edges leave and enter through their own ports, bend in their own channels, and never pass a node or run on another edge',()=>{

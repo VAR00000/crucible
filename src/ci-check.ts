@@ -88,8 +88,9 @@ export interface CiRunProgress {
   candidate:string;
   base:string;
   name:string;
-  url:string;
+  url?:string;
   state?:'queued'|'running'|'unavailable';
+  lockWait?:string;
   github?:GitHubRunStatus;
   at:string;
 }
@@ -105,6 +106,7 @@ export interface CiRequest {
   identity: string;
   directory: string;
   state?: string;
+  ticket?: string;
 }
 
 export type CiScanRefusal = {status:'failed';conclusion:'scan_refused';reason:string};

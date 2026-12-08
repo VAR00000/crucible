@@ -3,3 +3,11 @@
 The configured [tracker](../../src/tracker.ts) owns external ticket records. Intake binds tickets to retained Crucible work, and [ticket handling](../../src/tickets.ts) reconciles updates against those bindings. Crucible keeps execution ownership and evidence locally so a tracker status change alone cannot establish that an assignment ran or delivered.
 
 The [dashboard tiles](../../tools/dashboard/view.js) identify retained tickets by their tracker binding when available and classify them by their latest retained execution outcome.
+
+The [project graph](../../tools/dashboard/view.js) combines retained outcomes with a [read-only open issue query](../../src/dashboard-tracker.ts) for the selected registered project. The GitHub adapter enumerates open repository issues, and the Azure DevOps adapter queries the configured organization and project with its configured closed state and any type or area filters. These reads leave the tracker and the Factory's execution records untouched.
+
+The graph uses canonical tracker identity and the newest retained goal for the execution state. An open issue can make a previously delivered node display Open in this graph. Its retained delivery record still supplies the history, and a tracker close alone supplies no execution evidence. Issues without retained work appear after the retained nodes. Recognized priority labels take precedence, followed by a positive `Queue position N` in the issue body and then issue number. Issue number breaks ties. The issue's `Depends on #N` declarations draw arrows from other visible nodes in the same tracker, including dependencies that form a cycle. These arrows describe tracker data. If the query fails, the project graph displays retained work with a short note.
+
+Numeric labels such as `P1` and `priority: 1` use the stated rank, with smaller values first. Named priority labels use ranks 0 for urgent or critical, 1 for high, 2 for medium or normal, and 3 for low.
+
+The dashboard tiles and their drill-downs use the same canonical tracker identity as the graph. For retained records without that identity, they use the tracker URL, then the tracker label, then the goal and outcome keys.

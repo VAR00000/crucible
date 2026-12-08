@@ -12,7 +12,7 @@ For ticket integration, read `resolutions.diff` and compare behavior with each t
 
 When the target moves after a pass, compare the old and new bases and candidates. Reuse unchanged evidence and review the target delta, merge resolutions and affected interactions. Bind the new verdict to the current candidate and base.
 
-Review before integration. Assess the captured check plan and evidence using the recorded interpreter and dependencies. Check changed project `checks` for vacuous success, generated files for checkout dirtiness during normal use, and changed `.factory/lessons.md` for at most two accurate, actionable, distinct one-line lessons from this ticket’s ledger.
+Review check plans and evidence with recorded tools. Flag vacuous checks and generated checkout dirt. Allow up to two accurate, actionable, distinct one-line ledger lessons in `.factory/lessons.md`. For limited scope, list extra `impact.files` in one finding and its MVP blocker with `scopeFiles` (repo-relative paths). The Runner omits compliant lessons.
 
 Inspect retained developer transcripts for RED/GREEN. Cite the invocation, tested revision and observed results. Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted. Any other deliberate fault establishes check sensitivity only. Confirm the fault was reverted.
 

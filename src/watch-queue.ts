@@ -6,7 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {reportOutput} from './report-output.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
-import {wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
+import {matchesWatchKind,ownerNotice,ownerNoticeKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
 import {containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,superagentName,SuperagentQueue,
   type SuperagentActor,type SuperagentInstall,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
@@ -17,7 +17,7 @@ type Hook=Exclude<WatchWake,{method:'wait'}>;
 export interface WatchRegistration {name:string;project?:string;goal?:string;events?:WatchKind[];wake?:WatchWake}
 type Registration={name:string;project?:string;goal?:string;events:WatchKind[];wake:WatchWake|{method:'superagent'}};
 type RegistrationRow={token:string;document:string;cursor:number;progress_cursor:number;head:number;attempts:number;retry_at:number;lease:string|null;lease_until:number};
-type ObservationState={baseline:string;sampled:boolean;active:string[];details?:WatchObservation['goals'];edges:[string,string|null][]};
+type ObservationState={baseline:string;sampled:boolean;active:string[];details?:WatchObservation['goals'];edges:[string,string|null][];stallsAt?:string};
 type QueuedEvent={seq:number;body:string};
 type ReadClaim={name:string;progress:boolean;first:number;seq:number;lease:string;event:WatchEvent;run?:string;priority:boolean};
 type Writer=(event:WatchEvent)=>void;
@@ -92,8 +92,8 @@ function logLine(body:string,output:ReturnType<typeof reportOutput>) {
 }
 
 const watchName=superagentName;
-const withEscalations=(events:WatchKind[])=>events.includes('needs-owner')&&!events.includes('escalation')?[...events,'escalation' as const]:events;
-const watchScope=`(e.recipient=$name OR e.recipient IS NULL AND e.kind IN (SELECT value FROM json_each($events))
+const withEscalations=(events:WatchKind[])=>events.some(ownerNotice)&&!events.includes('escalation')?[...events,'escalation' as const]:events;
+const watchScope=`(e.recipient=$name OR e.recipient IS NULL AND ${matchesWatchKind('e.kind','SELECT value FROM json_each($events)')}
   AND ($project IS NULL OR e.project=$project) AND ($goal IS NULL OR e.goal=$goal))`;
 const unreadEvent=`e.seq>$cursor AND e.replay_only=0 AND ${watchScope}
   AND NOT EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=$name AND seq=e.seq)
@@ -104,17 +104,17 @@ const watchScopeBindings=(item:Registration,cursor:number)=>({
 
 // NULL is an ordinary event, zero is a resolved hold, and a positive value is its open source sequence.
 const eventSource=`LEFT JOIN watch_events source ON e.kind='escalation' AND source.id=json_extract(e.body,'$.relatedEvent')
-  LEFT JOIN watch_open_holds h ON h.seq=CASE WHEN e.kind='needs-owner' THEN e.seq ELSE source.seq END`;
-const eventHold=`CASE WHEN e.kind='needs-owner' OR e.kind='escalation' AND
-  (source.kind='needs-owner' OR source.seq IS NULL AND json_extract(e.body,'$.relatedEvent') IS NOT NULL)
+  LEFT JOIN watch_open_holds h ON h.seq=CASE WHEN e.kind IN ${ownerNoticeKinds} THEN e.seq ELSE source.seq END`;
+const eventHold=`CASE WHEN e.kind IN ${ownerNoticeKinds} OR e.kind='escalation' AND
+  (source.kind IN ${ownerNoticeKinds} OR source.seq IS NULL AND json_extract(e.body,'$.relatedEvent') IS NOT NULL)
   THEN coalesce(h.seq,0) END`;
 // A deferred escalation remains deliverable if the hold closes after the deadline.
-const phoneHold=`CASE WHEN e.kind='needs-owner' AND e.owner_escalation!=e.id THEN e.seq
-  WHEN source.kind='needs-owner' AND source.owner_escalation=e.id THEN source.seq ELSE ${eventHold} END`;
+const phoneHold=`CASE WHEN e.kind IN ${ownerNoticeKinds} AND e.owner_escalation!=e.id THEN e.seq
+  WHEN source.kind IN ${ownerNoticeKinds} AND source.owner_escalation=e.id THEN source.seq ELSE ${eventHold} END`;
 // The source hold records its one phone wake. Related events remain available to watchers.
-const holdWake=`CASE WHEN source.kind='needs-owner' THEN
+const holdWake=`CASE WHEN source.kind IN ${ownerNoticeKinds} THEN
     coalesce(source.owner_escalation,CASE WHEN source.owner_pickup_due IS NULL THEN source.id END)
-  WHEN e.kind='needs-owner' THEN
+  WHEN e.kind IN ${ownerNoticeKinds} THEN
     coalesce(e.owner_escalation,CASE WHEN e.owner_pickup_due IS NULL THEN e.id END)
   ELSE e.id END`;
 const resolvedWakePrefix='resolved-wake:';
@@ -504,8 +504,8 @@ export class WatchQueue {
         candidate.outcome??null,candidate.holdType??null,candidate.recipient??null);
     this.setMeta('tail',seq);
     if(!replayOnly){
-      this.superagents.observeEvent(seq,{...candidate,event},Date.parse(time),event.kind==='needs-owner'&&this.detectorRunning());
-      if(event.kind==='needs-owner')this.recordOwnerWake(event.id,event.id);
+      this.superagents.observeEvent(seq,{...candidate,event},Date.parse(time),ownerNotice(event.kind)&&this.detectorRunning());
+      if(ownerNotice(event.kind))this.recordOwnerWake(event.id,event.id);
       if(event.kind==='escalation'&&event.relatedEvent)this.recordOwnerWake(event.relatedEvent,event.id);
       this.audit('detected',{payload:event});
     }
@@ -514,7 +514,7 @@ export class WatchQueue {
 
   private recordOwnerWake(hold:string,wake:string){
     const recorded=this.db.prepare(`UPDATE watch_events SET owner_escalation=?
-      WHERE id=? AND kind='needs-owner' AND owner_escalation IS NULL
+      WHERE id=? AND kind IN ${ownerNoticeKinds} AND owner_escalation IS NULL
       AND (owner_pickup_due IS NULL)=?`).run(wake,hold,Number(hold===wake)).changes;
     if(recorded&&this.autoOwnerWake&&!this.detectorRunning())this.directOwnerWake=true;
   }
@@ -522,7 +522,7 @@ export class WatchQueue {
   /** Queue one durable escalation for scoped watchers and owner phone delivery. */
   private emitSuperagentEscalation=(source:WatchEvent,superagent:string,reason:string,now:number)=>{
     this.emit({key:source.id,event:{kind:'escalation',project:source.project,goal:source.goal,ticket:source.ticket,
-      relatedEvent:source.id,superagent,reason}},new Date(now).toISOString());
+      relatedEvent:source.id,superagent,reason,...(source.stall?{stall:source.stall}:{})}},new Date(now).toISOString());
   };
 
   private emitLauncherEscalation=(source:WatchEvent,superagent:string,reason:string,now:number)=>{
@@ -556,6 +556,8 @@ export class WatchQueue {
       const baseline=previous?.baseline??(typeof earliest==='string'&&earliest<observation.time?earliest:observation.time);
       const oldEdges=new Map(previous?.edges),edges=new Map<string,string|null>();
       const uncertain=new Set(observation.uncertain);
+      const uncertainOutcome=(goal:string|null,outcome:string|null|undefined)=>
+        !!(goal&&outcome&&observation.uncertainOutcomes?.[goal]?.includes(outcome));
       const missing=new Set(observation.missing);
       const ended=new Set(observation.candidates.filter(candidate=>candidate.event.kind==='goal-ended').map(candidate=>candidate.event.goal));
       const active=new Set(observation.active);
@@ -566,21 +568,38 @@ export class WatchQueue {
         if(!observation.complete||(!observation.reconcile&&absent)||(!missing.has(goal)&&uncertain.has(goal))) {
           active.add(goal);
           uncertain.add(goal);
-        } else if(missing.has(goal)||(observation.reconcile&&absent))lost.push(goal);
+        } else if(missing.has(goal)||(observation.reconcile&&absent)){
+          lost.push(goal);
+          ended.add(goal);
+        }
       }
+      const holds=new Map(this.db.prepare(`SELECT h.key,h.seq,e.goal,e.kind,e.outcome,json_extract(e.body,'$.stall.case') AS stall_case,
+        json_extract(e.body,'$.stall.since') AS stall_since
+        FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq`).all()
+        .map(row=>[String(row.key),{seq:Number(row.seq),goal:row.goal as string|null,kind:row.kind,
+          outcome:row.outcome as string|null,stallCase:row.stall_case,stallSince:row.stall_since}]));
       for(const [key,goal] of oldEdges) {
-        if(!observation.complete||(goal&&uncertain.has(goal)&&!missing.has(goal)))edges.set(key,goal);
+        if(!observation.complete||goal&&!missing.has(goal)&&(uncertain.has(goal)||uncertainOutcome(goal,holds.get(key)?.outcome)))
+          edges.set(key,goal);
       }
-      const holds=new Map(this.db.prepare(`SELECT h.key,h.seq,e.goal FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq`).all()
-        .map(row=>[String(row.key),{seq:Number(row.seq),goal:row.goal as string|null}]));
+      const uncertainStalls=new Set(observation.uncertainStalls);
+      const currentStalls=observation.complete&&(!previous?.stallsAt||Date.parse(observation.time)>=Date.parse(previous.stallsAt));
       const open=new Set<string>();
       const seen=this.db.prepare('SELECT seq FROM watch_seen WHERE key=?');
       const mark=this.db.prepare('INSERT OR REPLACE INTO watch_seen(key,seq) VALUES (?,?)');
       for(const candidate of observation.candidates) {
-        const hold=candidate.event.kind==='needs-owner';
+        if(candidate.event.kind==='stalled'&&!currentStalls)continue;
+        const hold=ownerNotice(candidate.event.kind);
         if(hold&&open.has(candidate.key))continue;
         const goal=candidate.event.goal;
-        let fresh=!edges.has(candidate.key)&&!oldEdges.has(candidate.key);
+        const previousHold=holds.get(candidate.key);
+        const stall=candidate.event.stall;
+        if(candidate.event.kind==='stalled'&&stall?.case==='activity'&&previousHold&&
+          typeof previousHold.stallSince==='string'&&Date.parse(stall.since)>Date.parse(previousHold.stallSince)){
+          this.superagents.settleDeadlines(previousHold.seq,Date.parse(observation.time));
+          holds.delete(candidate.key);
+        }
+        let fresh=candidate.event.kind==='stalled'?!holds.has(candidate.key):!edges.has(candidate.key)&&!oldEdges.has(candidate.key);
         let prior=candidate.stable?seen.get(candidate.key):undefined;
         if(!prior&&candidate.legacyKeys){
           prior=this.db.prepare(`SELECT seq FROM watch_seen WHERE seq IS NOT NULL
@@ -611,9 +630,15 @@ export class WatchQueue {
             .run(state,this.output.text(reason),prior.seq,state);
         }
       }
-      for(const [key,{seq,goal}] of holds) {
-        if(observation.complete&&!open.has(key)&&(!goal||!uncertain.has(goal)||missing.has(goal))){
-          this.superagents.settleDeadlines(seq,Date.parse(observation.time));
+      for(const [key,{seq,goal,kind,outcome,stallCase}] of holds) {
+        const sampled=goal?observation.stallGoals?.[goal]:undefined;
+        const terminalStall=kind==='stalled'&&goal&&ended.has(goal);
+        const resolved=kind==='stalled'?currentStalls&&goal&&(terminalStall||sampled&&!uncertainStalls.has(key)&&
+          !(stallCase==='stranded'?sampled.strandedUnknown:outcome&&sampled.unavailableOutcomes?.includes(outcome))):
+          !goal||missing.has(goal)||!uncertain.has(goal)&&!uncertainOutcome(goal,outcome);
+        if(observation.complete&&!open.has(key)&&resolved){
+          if(terminalStall)this.db.prepare('UPDATE watch_events SET owner_escalation=NULL WHERE seq=?').run(seq);
+          else this.superagents.settleDeadlines(seq,Date.parse(observation.time));
           this.db.prepare('DELETE FROM watch_open_holds WHERE key=?').run(key);
         }
       }
@@ -630,13 +655,20 @@ export class WatchQueue {
         const detail=observation.goals?.[goal]??previous?.details?.[goal];
         return detail?[[goal,detail]]:[];
       }));
-      const next:ObservationState={baseline,active:[...active].sort(),details,edges:[...edges],sampled:observation.complete||!!previous?.sampled};
+      const next:ObservationState={baseline,active:[...active].sort(),details,edges:[...edges],sampled:observation.complete||!!previous?.sampled,
+        stallsAt:currentStalls?observation.time:previous?.stallsAt};
       const document=JSON.stringify(next);
       if(row?.document!==document)this.db.prepare('INSERT OR REPLACE INTO watch_checkpoint VALUES (1,?)').run(document);
       // The old schema retained keys without event references. Reconcile them once against a complete snapshot.
       if(observation.complete&&observation.reconcile!==false)this.db.prepare('DELETE FROM watch_seen WHERE seq IS NULL').run();
       this.prune(cutoff);
     });
+  }
+
+  openStalls():{event:WatchEvent;outcome?:string}[] {
+    return this.db.prepare(`SELECT e.body,e.outcome FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq
+      WHERE e.kind='stalled' ORDER BY e.seq`).all().map(row=>({event:JSON.parse(String(row.body)),
+        ...(typeof row.outcome==='string'?{outcome:row.outcome}:{})}));
   }
 
   register(input:WatchRegistration,implicit=false) {
@@ -682,11 +714,12 @@ export class WatchQueue {
         .run(item.name,token,JSON.stringify(item),created,tail,tail).changes;
       if(!changes&&!implicit)throw Error('A watcher named '+item.name+' is already registered.');
       if(changes&&item.wake.method!=='wait')this.clearHookWarning();
-      if(changes&&item.events.includes('needs-owner'))this.db.prepare(`
+      if(changes&&item.events.some(ownerNotice))this.db.prepare(`
         INSERT INTO watch_pending_holds(name,seq)
         SELECT ?,e.seq FROM watch_open_holds h JOIN watch_events e ON h.seq=e.seq
-        WHERE (? IS NULL OR e.project=?) AND (? IS NULL OR e.goal=?)`)
-        .run(item.name,item.project??null,item.project??null,item.goal??null,item.goal??null);
+        WHERE (? IS NULL OR e.project=?) AND (? IS NULL OR e.goal=?)
+          AND ${matchesWatchKind('e.kind','SELECT value FROM json_each(?)')}`)
+        .run(item.name,item.project??null,item.project??null,item.goal??null,item.goal??null,JSON.stringify(item.events));
       return changes?token:this.row(item.name)!.token;
   }
 
@@ -732,7 +765,7 @@ export class WatchQueue {
         e.id IS (${holdWake}) AS ownerWake
       FROM watch_events e ${eventSource}
       WHERE e.seq<=$tail AND e.replay_only=0 AND e.kind IN (SELECT value FROM json_each($kinds))
-        AND ${queuedHolds?'e.seq>$after':"(e.seq>$after OR e.kind IN ('needs-owner','escalation'))"}
+        AND ${queuedHolds?'e.seq>$after':`(e.seq>$after OR e.kind IN ${ownerNoticeKinds} OR e.kind='escalation')`}
       ORDER BY e.seq`).all({$after:after,$tail:tail,$kinds:JSON.stringify(wakeKinds)}) as
         {seq:number;id:string;kind:WakeKind;time:string;reason:string;hold:number|null;standalone:number;ownerWake:number}[];
     const live=queuedHolds?this.db.prepare(`SELECT e.seq FROM watch_events e
@@ -753,7 +786,7 @@ export class WatchQueue {
         OR EXISTS (
           SELECT 1 FROM watch_registrations r
           WHERE ${row}.replay_only=0 AND ${row}.seq>CASE WHEN ${row}.kind='progress' THEN r.progress_cursor ELSE r.cursor END
-            AND (${row}.recipient=r.name OR ${row}.recipient IS NULL AND ${row}.kind IN (SELECT value FROM json_each(r.document,'$.events'))
+            AND (${row}.recipient=r.name OR ${row}.recipient IS NULL AND ${matchesWatchKind(`${row}.kind`,"SELECT value FROM json_each(r.document,'$.events')")}
             AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=${row}.project)
             AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=${row}.goal))
             AND NOT EXISTS (SELECT 1 FROM watch_acknowledged a WHERE a.name=r.name AND a.seq=${row}.seq)
@@ -815,7 +848,7 @@ export class WatchQueue {
     const feed=`SELECT e.seq,e.body,e.kind,json_extract(e.body,'$.reason') AS reason,
         ${eventHold} AS hold,1 AS weight,
         EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=$name
-          AND seq=CASE WHEN e.kind='needs-owner' THEN e.seq ELSE source.seq END) AS acknowledged
+          AND seq=CASE WHEN e.kind IN ${ownerNoticeKinds} THEN e.seq ELSE source.seq END) AS acknowledged
       FROM watch_events e ${eventSource}
       WHERE (e.kind='progress')=$progress AND ${progress?'e.seq>$cursor':`
         e.seq>=min($cursor+1,coalesce((SELECT min(seq) FROM (${pending} UNION ALL ${replay})), $cursor+1))`}
@@ -949,7 +982,7 @@ export class WatchQueue {
       const row=this.row(name);
       if(!row)throw Error('No watcher is registered as '+name+'.');
       const {project,goal}=JSON.parse(row.document) as Registration;
-      const match=this.db.prepare(`SELECT seq,id FROM watch_events WHERE kind='needs-owner'
+      const match=this.db.prepare(`SELECT seq,id FROM watch_events WHERE kind IN ${ownerNoticeKinds}
         AND (? IS NULL OR project=?) AND (? IS NULL OR goal=?)
         AND (id=? OR (hold=? AND (
           seq IN (SELECT seq FROM watch_open_holds) OR (replay_only=0 AND NOT EXISTS (

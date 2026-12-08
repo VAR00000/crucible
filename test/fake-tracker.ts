@@ -56,6 +56,13 @@ if(tool==='gh'){
     const field=name=>args.find(arg=>arg.startsWith(name+'='))?.slice(name.length+1);
     const since=Date.parse(field('since'));
     const size=Number(field('per_page')??30),page=Number(field('page')??1);
+    if(field('state')==='open'&&process.env.FAKE_GH_OPEN_ISSUES_FILE){
+      const fixture=readFileSync(process.env.FAKE_GH_OPEN_ISSUES_FILE,'utf8');
+      let issues;
+      try{issues=JSON.parse(fixture);}catch{}
+      process.stdout.write(Array.isArray(issues)?JSON.stringify(issues.slice((page-1)*size,page*size)):fixture);
+      process.exit(0);
+    }
     const items=createdItems().reverse().sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
     process.stdout.write(JSON.stringify(items.filter(item=>!Number.isFinite(since)||Date.parse(item.updated_at)>since)
       .slice((page-1)*size,page*size)));

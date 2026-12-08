@@ -6,7 +6,7 @@ import type {Invocation,VerificationTiming} from '../herdr.ts';
 import type {Project} from '../project.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,type CheckCheckout} from '../check-stages.ts';
 import {ticketCheckExecutionOptions,type TicketCriterionEvidence} from '../ticket-need.ts';
-import type {ChangeImpact} from '../change-impact.ts';
+import {fileScopeImpact,type ChangeImpact} from '../change-impact.ts';
 import {contributionInput,recoveryInput,sourceVerificationInput} from './contribution-context.ts';
 import {contributionIdentities,identified} from './contribution-identity.ts';
 import {withAssignmentAcceptance} from '../invariant-verdict.ts';
@@ -205,7 +205,7 @@ interface TriageRequest {id:string;directory:string;owner:Invocation;team:Team;l
   recurringClass?:string;autonomy?:'ask';bounded?:true;afterRuling?:true;ledger?:string;base?:string;checkSetup?:true;
   contradiction?:LedgerView['contradicted'];narrowing?:NarrowingEvidence;narrowingRequest?:NarrowingRequest;
   canNarrow?:boolean;context?:TriageContext;previousError?:string;previousAnswer?:string}
-interface Policy {checks?:Invocation[];ciChecks?:CiCheck[];reuseOnIntegration?:boolean[];impact?:ChangeImpact;policyHash?:string;finding?:string;repairRequired?:boolean;resumeCondition?:string;verificationSlot?:true}
+interface Policy {checks?:Invocation[];ciChecks?:CiCheck[];reuseOnIntegration?:boolean[];impact?:ChangeImpact;lessonScopeExempt?:true;policyHash?:string;finding?:string;repairRequired?:boolean;resumeCondition?:string;verificationSlot?:true}
 interface SourceVerificationContext {candidate:string;base:string;author:string;checks?:CheckObservation[];plannedChecks?:Invocation[];rejectedReview?:SourceRejection;reconciledReview?:ReconciledReview;
   impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[];narrowedAcceptance?:string[]}
 interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevision?:number;feedback?:string[]}
@@ -1330,7 +1330,7 @@ function completedRepairKinds(run:TicketRun){
 function recordAttempt(run:TicketRun,outcome:InvocationOutcome,policy?:Policy){
   if(!run.currentReview)return;
   const { verification, aggregate }=outcome;
-  const impact=policy?.impact;
+  const impact=fileScopeImpact(policy?.impact,policy?.lessonScopeExempt);
   const changedFiles=impact&&verification?.candidate===impact.candidate&&verification.base===impact.base
     ?repairChangedFiles(impact):undefined;
   const checks:RepairCheck[]=(outcome.checks?.length||outcome.integrationChecks?.length)?([
@@ -2798,7 +2798,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         ...(reviewBeforeChecks?{plannedChecks:required}:{}),
         ...(ciPlan&&!unchanged?{plannedCiChecks:ciPlan}:{}),
         ...(ciPlan&&!unchanged?{ciEvidenceAfterVerdict:true}:{}),
-        impact:policy?.impact,policyHash:policy?.policyHash};
+        impact:policy?.impact,lessonScopeExempt:policy?.lessonScopeExempt,policyHash:policy?.policyHash};
       const bindMvp=bindsSourceMvpReview(review.invocation);
       const sourceMvp:SourceMvpReview|undefined=bindMvp&&policy?.policyHash?{
         binding:{candidate,base:review.base,briefRevision:review.team?.briefRevision??1,policyHash:policy.policyHash},

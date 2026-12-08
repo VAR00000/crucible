@@ -2,6 +2,7 @@
 // with a stable id, a class and a status. Pure and deterministic; the Factory state keeps one per ticket URL.
 
 import type {DecisionRecord,NarrowingEvidence} from './orchestrator-triage.ts';
+import {LESSONS_FILE} from './change-impact.ts';
 
 /** `revoked`: a ruling the owner withdrew; it settles nothing and its class counts again. */
 export type LedgerStatus='open'|'fixed'|'repeat-of'|'settled-by-owner'|'settled-by-orchestrator'|'historical-unavailable'|'revoked';
@@ -82,10 +83,60 @@ function samePoint(left:Point,right:Point):boolean{
 }
 
 const findingLead=['summary','finding','text','description','message','title','problem','issue','input','evidence','detail','details','reason'];
+function scopeFiles(item:unknown):string[]|undefined{
+  const files=(item as {scopeFiles?:unknown}|null)?.scopeFiles;
+  return Array.isArray(files)&&files.length&&files.every(file=>typeof file==='string'&&file.trim())?[...new Set<string>(files)]:undefined;
+}
+
+const scopeFinding=(files:string[])=>'Files outside the brief scope: '+files.join(', ');
+
+export function hasFileScopeFinding(result:Record<string,unknown>):boolean{
+  const structured=(result.mvpReview as {findings?:unknown}|null)?.findings;
+  return [result.findings,structured].some(items=>Array.isArray(items)&&items.some(scopeFiles));
+}
+
+/** Rebuild a fresh scope finding from its paths and preserve ledger indices for the findings that remain. */
+export function applyFileScope(result:Record<string,unknown>,lessonScopeExempt:boolean):Record<string,unknown>{
+  const changed=new Map<number,{index:number;summary?:string}>();
+  const review=result.mvpReview as {findings?:unknown}|undefined;
+  let original=0,removed=false,rewritten=false;
+  const filter=(item:unknown):unknown[]=>{
+    const files=scopeFiles(item);
+    if(!files)return [item];
+    const relevant=lessonScopeExempt?files.filter(file=>file!==LESSONS_FILE):files;
+    if(!relevant.length){removed=true;return [];}
+    rewritten=true;
+    return [{...item as object,scopeFiles:relevant,summary:scopeFinding(relevant)}];
+  };
+  const findings=(Array.isArray(result.findings)?result.findings:[]).flatMap(item=>{
+    if(!findingText(item))return [item];
+    const kept=filter(item);
+    original++;
+    if(kept.length)changed.set(original,{index:changed.size+1,...(scopeFiles(item)?{summary:findingText(kept[0])}:{})});
+    return kept;
+  });
+  const structured=Array.isArray(review?.findings)?review.findings.flatMap(item=>item?.classification==='BLOCKER'?filter(item):[item]):undefined;
+  if(!removed&&!rewritten)return result;
+  const ledger=verdictLedger(result.ledger,result.findings).flatMap(item=>{
+    const note=item as {finding:number}|null;
+    const entry=note&&changed.get(note.finding);
+    return entry?[{...note,finding:entry.index,...(entry.summary?{summary:entry.summary}:{})}]:[];
+  });
+  const blockers=structured?.filter(item=>(item as {classification?:unknown}|null)?.classification==='BLOCKER')??[];
+  const remaining=verdictFindings(findings);
+  const pass=removed&&!remaining.length&&!blockers.length&&
+    !(Array.isArray(result.criteria)&&result.criteria.some(item=>item?.met===false));
+  return {...result,findings,ledger,...(structured?{mvpReview:{...review,findings:structured}}:{}),
+    ...(pass?{pass:true,summary:'Passed independent verification.'}:
+      {summary:remaining[0]??(blockers[0] as {summary?:string}|undefined)?.summary??result.summary})};
+}
+
 /** One blocking finding as text. A Verifier that returns an object instead of a sentence still reported a finding. */
 function findingText(item:unknown):string|undefined{
   if(typeof item==='string')return item.trim()||undefined;
   if(!item||typeof item!=='object'||Array.isArray(item))return;
+  const files=scopeFiles(item);
+  if(files)return scopeFinding(files);
   const fields=item as Record<string,unknown>,said=(key:string)=>typeof fields[key]==='string'&&(fields[key] as string).trim()?(fields[key] as string).trim():undefined;
   const lead=findingLead.map(said).find(Boolean),term=said('term'),inputClass=said('inputClass'),acceptance=said('acceptance');
   const parts=[lead,term?`Undefined term: "${term}"${inputClass?` for ${inputClass}`:''}.`:undefined,acceptance?`Acceptance: ${acceptance}`:undefined].filter(Boolean);

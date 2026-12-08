@@ -1,9 +1,93 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import type {Page} from 'playwright-core';
 import type {DashboardView} from '../src/dashboard-model.ts';
-import {base,browser,detail,fromMore,nextDashboardPoll,open,overflow,recorded,recordedAction,resizeDashboard,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {readProjectTrackerQueue} from '../src/dashboard-tracker.ts';
+import {ticketLink} from '../src/dashboard-data.ts';
+import {FactoryStore} from '../src/store.ts';
+import {fakeTrackerTools} from './fake-tracker.ts';
+import {base,browser,detail,directory,fromMore,nextDashboardPoll,open,overflow,recorded,recordedAction,resizeDashboard,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+
+test('the project graph shows the read-only tracker queue, reconciles retained states and survives a failed read',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const fixture=states['split-graph']!;
+  const goal=fixture.running.find(item=>item.id==='g7')!;
+  const project={id:goal.project,repo:directory,target:'main',checks:[],tracker:{type:'github' as const,repo:'acme/widgets'}};
+  const store=new FactoryStore(join(directory,'factory.sqlite'));
+  try{store.registerProject(project);}finally{store.close();}
+  const url=(id:string)=>'https://github.com/acme/widgets/issues/'+id;
+  const current={...goal,outcomes:goal.outcomes.filter(item=>['base','registry','feed'].includes(item.key)).map(outcome=>{
+    const id=outcome.ticket!.label.slice(1);
+    return {...outcome,ticket:{...outcome.ticket!,...ticketLink({title:outcome.title,intake:goal.id,outcome:outcome.key,
+      ticket:{tracker:'github',id,url:url(id)}})!}};
+  })};
+  const repair=current.outcomes.find(item=>item.key==='registry')!;
+  const previous={...current,id:'old-repair',active:false,startedAt:'2026-01-01T10:00:00Z',outcomes:[
+    {...repair,state:'delivered' as const,phase:'delivered' as const,ticket:{...repair.ticket,closed:true}},
+  ]};
+  const snapshot={...fixture,running:[current],history:[previous],recent:[],needsYou:[],drafts:[],
+    projects:fixture.projects.filter(item=>item.id===project.id)};
+  const fake=fakeTrackerTools(directory),rows=join(directory,'project-issues.json');
+  const row=(id:string,title:string,body='',labels:string[]=[])=>({html_url:url(id),title,body,labels});
+  writeFileSync(rows,JSON.stringify([
+    row('41','Registry adapter','Depends on #42'),row('42','Feed rates reopened','Depends on #41'),
+    row('70','Publish the release notes'),row('89','Prepare deployment','Queue position 1\nDepends on #41'),
+    row('81','Update the data model','Depends on #89\nDepends on #999',['P1']),
+  ]));
+  for(const [width,height] of [[1440,1000],[390,844]] as const){
+    const page=await open('split-graph',{snapshot,width,height});
+    const pageError=new Promise<never>((_,reject)=>page.on('pageerror',reject));
+    let fail=false;
+    try{
+      await page.route('**/api/project-tracker?*',async route=>{
+        const id=new URL(route.request().url()).searchParams.get('project')!;
+        await route.fulfill({json:await readProjectTrackerQueue(directory,id,{...fake.env,FAKE_GH_OPEN_ISSUES_FILE:rows,
+          ...(fail?{FAKE_TRACKER_FAIL:'fixture unavailable'}:{})})});
+      });
+      await page.context().route('https://github.com/acme/widgets/issues/*',route=>route.fulfill({body:'Fake tracker issue'}));
+      await Promise.race([tab(page,'Projects'),pageError]);
+      const graph=page.getByRole('region',{name:'Project dependency graph'});
+      const queued=graph.locator('.project-node.tracker-queued');
+      await queued.first().waitFor();
+      assert.deepEqual(await queued.evaluateAll(nodes=>nodes.map(node=>(node as HTMLElement).dataset.node)),['#81','#89','#70']);
+      assert.equal(await graph.locator('.project-node[data-node="#41"].repairing').count(),1);
+      assert.equal(await graph.locator('.project-node[data-node="#42"].open').count(),1);
+      for(const [from,to] of [['#41','#42'],['#42','#41'],['#41','#89'],['#89','#81']]){
+        assert.equal(await graph.locator(`path.project-edge[data-from="${from}"][data-to="${to}"]`).count(),1);
+        assert.equal(await graph.locator(`path.project-head[data-from="${from}"][data-to="${to}"]`).count(),1);
+      }
+      assert.equal(await graph.locator('path.project-edge[data-from="#999"]').count(),0);
+      const positions=await graph.locator('.project-node').evaluateAll(nodes=>nodes.map(node=>({
+        queued:node.classList.contains('tracker-queued'),top:node.getBoundingClientRect().top,bottom:node.getBoundingClientRect().bottom,
+      })));
+      const queuePositions=positions.filter(node=>node.queued).map(node=>node.top);
+      assert.ok(Math.max(...positions.filter(node=>!node.queued).map(node=>node.bottom))<queuePositions[0]!);
+      assert.deepEqual(queuePositions,[...queuePositions].sort((a,b)=>a-b));
+      await graph.getByRole('button',{name:'Fit to width'}).click();
+      assert.equal(await overflow(page),0);
+      assert.deepEqual(await hiddenArrows(graph.locator('.graph-viewport'),'.project-node','path.project-edge'),[]);
+      await shot(page,'project-tracker-queue-'+width);
+      const link=graph.getByRole('link',{name:/#81.*Update the data model.*Queued/});
+      assert.equal(await link.getAttribute('href'),url('81'));
+      const [issue]=await Promise.all([page.waitForEvent('popup'),link.click()]);
+      assert.equal(issue.url(),url('81'));
+      await issue.close();
+      assert.equal(await page.locator('#sheet').isVisible(),false);
+      fail=true;
+      await page.clock.fastForward(32_000);
+      await graph.getByText('Could not read the tracker queue. Showing retained work.').waitFor();
+      assert.equal(await queued.count(),0);
+      assert.equal(await graph.locator('.project-node[data-node="#41"].repairing').count(),1);
+      assert.equal(await graph.locator('.project-node[data-node="#42"].delivered').count(),1);
+      assert.deepEqual(recorded(),[]);
+    }finally{await page.close();}
+  }
+  assert.ok(fake.calls().length>=4);
+  assert.ok(fake.calls().every(({args,stdin})=>args[0]==='api'&&args.includes('GET')&&!stdin));
+});
 
 const hiddenArrows = (graph:ReturnType<Page['locator']>, nodeSelector='.graph-node', edgeSelector='path.graph-edge') => graph.evaluate((root,[nodeSelector,edgeSelector])=>{
   const nodes = [...root.querySelectorAll(nodeSelector!)].map(node=>({key:(node as HTMLElement).dataset.node,box:node.getBoundingClientRect()}));

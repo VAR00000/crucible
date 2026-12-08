@@ -54,9 +54,14 @@ export class UncommittedChangesError extends Error {
 export class KeepWorktreeError extends Error {}
 export class GitDelivery {
   async command(cwd: string, ...args: string[]): Promise<string> {
+    const stdout=await this.commandRaw(cwd,...args);
+    return args.includes('-z')?stdout:stdout.trim();
+  }
+
+  async commandRaw(cwd: string, ...args: string[]): Promise<string> {
     const command=process.platform==='win32'?['-c','core.longpaths=true',...args]:args;
     const {stdout}=await execute(installedGit(cwd), command, { cwd, env:projectGitEnvironment(), windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
-    return args.includes('-z')?stdout:stdout.trim();
+    return stdout;
   }
 
   async target(project: GitProject, { refOnly = false } = {}): Promise<string> {

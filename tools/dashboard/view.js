@@ -51,6 +51,7 @@ export const detailsUnavailable = 'Details unavailable';
 const list = value => Array.isArray(value)?value:[];
 const text = (...values) => values.find(value=>typeof value==='string'&&value.trim());
 export const trackerLabelOf = outcome => text(outcome?.ticket?.label);
+const trackerIdentityOf = outcome => outcome.ticket?.identity || outcome.ticket?.url || trackerLabelOf(outcome);
 
 export function ticketLabel(outcome) {
   return text(trackerLabelOf(outcome),outcome?.title,outcome?.key) ?? '';
@@ -507,6 +508,8 @@ export function wrapLayers(layers, max, edges=[]) {
 /** Every phase reads without colour: its own icon and word (the page adds a border style). */
 export const PHASES = {
   delivered:{icon:'✓',word:'Delivered'},
+  open:{icon:'○',word:'Open'},
+  'tracker-queued':{icon:'○',word:'Queued'},
   running:{icon:'●',word:'Running'},
   repairing:{icon:'◐',word:'Repairing'},
   'in-progress':{icon:'◌',word:'In progress'},
@@ -580,7 +583,7 @@ export function dashboardTickets(view) {
     const cases = ownerCases(goal).filter(card=>!['question','external-wait','dependent-continuation'].includes(card.content.kind));
     const goalHold = ['waiting','blocked'].includes(goal.state) ? outcomeCase(goal,undefined,cases) : undefined;
     for (const outcome of list(goal.outcomes)) {
-      const identity = outcome.ticket?.url || trackerLabelOf(outcome) || [goal.id,outcome.key];
+      const identity = trackerIdentityOf(outcome) || [goal.id,outcome.key];
       const key = JSON.stringify([goal.project,identity]);
       if (tickets.has(key)) continue;
       const card = outcomeCase(goal,outcome,cases);
@@ -682,22 +685,49 @@ export function figure(goal, now=Date.now(), ticketsShown=false) {
 }
 
 /** Each ticket's newest retained run and its dependencies from that run's plan. */
-export function projectTickets(view, project) {
+export function projectTickets(view, project, trackerQueue) {
   const goals = [...list(view.needsYou),...list(view.running),...list(view.history)].filter(goal=>goal.project===project&&Array.isArray(goal.outcomes)&&goal.outcomes.length)
     .filter((goal,index,all)=>all.findIndex(item=>item.id===goal.id)===index)
-    .sort((a,b)=>Date.parse(b.startedAt??'')-Date.parse(a.startedAt??''));
-  const labelIn = (goal, outcome) => trackerLabelOf(outcome) || goal.id+':'+outcome.key;
-  const byLabel = new Map();
+    .sort((a,b)=>(Date.parse(b.startedAt??'')||0)-(Date.parse(a.startedAt??'')||0));
+  const identityIn = (goal,outcome) => trackerIdentityOf(outcome) || goal.id+':'+outcome.key;
+  const byIdentity = new Map(), byKey = new Map();
+  const add = (identity,outcome,goal) => {
+    const label = trackerLabelOf(outcome) || identity;
+    const key = byKey.has(label) ? identity : label;
+    const entry = {key,outcome,goal,runs:goal?1:0,deps:[]};
+    byIdentity.set(identity,entry);
+    byKey.set(key,entry);
+    return entry;
+  };
   for (const goal of goals) for (const outcome of goal.outcomes) {
-    const key = labelIn(goal,outcome), entry = byLabel.get(key);
-    if (!entry) byLabel.set(key,{key,outcome,goal,runs:1});
+    const identity = identityIn(goal,outcome), entry = byIdentity.get(identity);
+    if (!entry) add(identity,outcome,goal);
     else entry.runs++;
   }
-  const tickets = [...byLabel.values()];
-  for (const entry of tickets) entry.deps = (entry.outcome.dependsOn??[]).map(key=>entry.goal.outcomes.find(item=>item.key===key)).filter(Boolean).map(item=>labelIn(entry.goal,item));
+  const retained = [...byIdentity.values()];
+  for (const entry of retained) entry.deps = list(entry.outcome.dependsOn).flatMap(key=>{
+    const dependency = entry.goal.outcomes.find(item=>item.key===key);
+    const target = dependency && byIdentity.get(identityIn(entry.goal,dependency));
+    return target?[target.key]:[];
+  });
+  const requests = [...new Set(retained.map(entry=>entry.goal))].sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
+    .map((goal,index)=>({goal,tag:'R'+(index+1),tickets:retained.filter(entry=>entry.goal===goal)}));
+  for (const request of requests) for (const entry of request.tickets) entry.request = request.tag;
+  for (const {dependencies,...issue} of list(trackerQueue?.issues)) {
+    const entry = byIdentity.get(issue.identity);
+    if (!entry) add(issue.identity,{key:issue.identity,ticket:issue,title:issue.title,state:'queued',phase:'tracker-queued',
+      step:'Queued',rounds:0,pipeline:[],repairs:[]});
+    else if (phaseOf(entry.outcome)==='delivered') entry.outcome = {...entry.outcome,phase:'open',state:'queued',step:'Open',ticket:issue};
+  }
+  for (const issue of list(trackerQueue?.issues)) {
+    const entry = byIdentity.get(issue.identity);
+    const declared = issue.dependencies.map(key=>byIdentity.get(key)?.key).filter(key=>key&&key!==entry.key);
+    entry.deps = [...new Set([...entry.deps,...declared])];
+  }
+  const tickets = [...byIdentity.values()];
   // A ticket that never started because of a prerequisite that a later run delivered names that, not the old blocker.
   const delivered = new Set(tickets.filter(entry=>phaseOf(entry.outcome)==='delivered').map(entry=>entry.key));
-  const and = keys => keys.map(key=>ticketLabel(byLabel.get(key)?.outcome)||key).join(' and ');
+  const and = keys => keys.map(key=>ticketLabel(byKey.get(key)?.outcome)||key).join(' and ');
   const were = keys => keys.length===1 ? ' was' : ' were';
   for (const entry of tickets) {
     if (!['not-started','waits-for-ticket'].includes(phaseOf(entry.outcome)) || !entry.deps.length) continue;
@@ -710,11 +740,8 @@ export function projectTickets(view, project) {
         next:entry.outcome.state==='held'?`After ${and(open)} ${open.length===1?'is':'are'} delivered, look for the continuation on the delivered rerun.`:entry.outcome.next}
       : {...entry.outcome,step:'Not run since '+and(done)+were(done)+' delivered',waitsFor:[],reason:undefined,
         headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests. This ticket has not run since.',
-        next:done.some(label=>byLabel.get(label)?.goal.dependentContinuation)?'Open the delivered rerun to continue the dependent tickets.':undefined};
+        next:done.some(label=>byKey.get(label)?.goal?.dependentContinuation)?'Open the delivered rerun to continue the dependent tickets.':undefined};
   }
-  const requests = [...new Set(tickets.map(entry=>entry.goal))].sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
-    .map((goal,index)=>({goal,tag:'R'+(index+1),tickets:tickets.filter(entry=>entry.goal===goal)}));
-  for (const request of requests) for (const entry of request.tickets) entry.request = request.tag;
   return {tickets,requests};
 }
 const plural = (count, word) => count+' '+word+(count===1?'':'s');
@@ -736,7 +763,7 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
     const name = info?.name ?? [...running,...needs,...history][0]?.projectName ?? id;
     const {tickets} = projectTickets(view,id);
     const count = phase => tickets.filter(entry=>phaseOf(entry.outcome)===phase).length;
-    const live = tickets.filter(entry=>entry.goal.active&&working(entry.outcome)).length;
+    const live = tickets.filter(entry=>entry.goal?.active&&working(entry.outcome)).length;
     const current = running.flatMap(goal=>list(goal.outcomes).map(outcome=>({...outcome,key:goal.id+':'+outcome.key})));
     const ticketKey = outcome => outcome.ticket?.url || outcome.key;
     const inProgress = new Set(current.filter(outcome=>working(outcome)||phaseOf(outcome)==='in-progress').map(ticketKey));
@@ -820,6 +847,45 @@ export function dashboardSnapshot(snapshot) {
 
 // ---------- the project graph: layered, ordered and routed so no edge passes a node or runs on another ----------
 export const GRAPH = {width:210,height:136,layerGap:116,gap:30,dummy:16,componentGap:56};
+
+/** Place the tracker queue below the retained graph in queue order. Its edges use the left margin, including dependencies back up the queue. */
+export function projectGraphLayout(items, portrait) {
+  const queue = items.filter(item=>item.queued);
+  const retained = graphLayout(items.filter(item=>!item.queued),GRAPH,portrait?'down':'across');
+  if (!queue.length) return retained;
+  const keys = new Set(queue.map(item=>item.key));
+  const connections = items.flatMap(item=>list(item.deps).filter(key=>keys.has(key)||item.queued)
+    .map(from=>({from,to:item.key})));
+  const gutter = connections.length ? Math.min(96,24+connections.length*6) : 0;
+  const nodes = retained.nodes.map(node=>({...node,x:node.x+gutter}));
+  const start = retained.height ? retained.height+GRAPH.componentGap : 0;
+  queue.forEach((item,index)=>nodes.push({item,key:item.key,x:gutter,y:start+index*(GRAPH.height+GRAPH.gap),w:GRAPH.width,h:GRAPH.height}));
+  const byKey = new Map(nodes.map(node=>[node.key,node]));
+  const edges = retained.edges.map(edge=>({...edge,offsetX:gutter}));
+  const port = (node,lane,inset) => {
+    const y = node.y+node.h/2+inset;
+    if (node.item.queued) return [[node.x-2,y],[lane,y]];
+    const x = node.x+node.w/2+inset, track = 10+inset/3;
+    if (portrait) return [[x,node.y+node.h+2],[x,node.y+node.h+track],[lane,node.y+node.h+track]];
+    const side = node.x+node.w+track, margin = retained.height+track;
+    return [[node.x+node.w+2,y],[side,y],[side,margin],[lane,margin]];
+  };
+  for (const [index,{from,to}] of connections.entries()) {
+    const a=byKey.get(from), b=byKey.get(to);
+    if (!a||!b||a===b) continue;
+    const fraction=(index+1)/(connections.length+1), lane=6+fraction*(gutter-12), inset=(fraction-.5)*24;
+    const points=[...port(a,lane,inset),...port(b,lane,inset).reverse()];
+    edges.push({from,to,points,d:rounded(points),head:arrowhead(points)});
+  }
+  return {nodes,edges,width:Math.max(retained.width+16,GRAPH.width)+gutter,height:nodes.at(-1).y+GRAPH.height};
+}
+
+function arrowhead(points) {
+  const [x,y]=points.at(-1), [beforeX,beforeY]=points.at(-2);
+  const dx=Math.sign(x-beforeX), dy=Math.sign(y-beforeY);
+  return `M${x-10*dx+5*dy} ${y-10*dy-5*dx}L${x} ${y}L${x-10*dx-5*dy} ${y-10*dy+5*dx}Z`;
+}
+
 /** A polyline with rounded corners. */
 function rounded(points) {
   let d = 'M'+points[0][0]+' '+points[0][1];
@@ -860,30 +926,39 @@ export function graphLayout(items, size=GRAPH, direction='across') {
   const nodes = new Map(), edges = [];
   let top = 0, left = 0;
   for (const component of components) {
-    const layerOf = new Map(), visiting = new Set();
-    const depth = key => {
-      if (layerOf.has(key)) return layerOf.get(key);
-      visiting.add(key);let value = 0;
-      for (const dep of deps.get(key)) if (!visiting.has(dep)) value = Math.max(value,depth(dep)+1);
-      visiting.delete(key);layerOf.set(key,value);return value;
+    const visited = new Set(), finished = new Map();
+    const visit = key => {
+      if (visited.has(key)) return;
+      visited.add(key);
+      deps.get(key).forEach(visit);
+      finished.set(key,finished.size);
     };
-    component.forEach(item=>depth(item.key));
+    component.forEach(item=>visit(item.key));
+    // Orient routes in DFS finish order so even a cycle fits the layer channels. Keep the declared direction for arrowheads.
+    const links = [], routeDeps = new Map(component.map(item=>[item.key,[]]));
+    for (const item of component) for (const dep of deps.get(item.key)) {
+      const backwards = finished.get(dep)>finished.get(item.key);
+      const chain = backwards ? [item.key,dep] : [dep,item.key];
+      routeDeps.get(chain[1]).push(chain[0]);
+      links.push({from:dep,to:item.key,chain,backwards});
+    }
+    const layerOf = new Map();
+    for (const key of finished.keys()) layerOf.set(key,Math.max(0,...routeDeps.get(key).map(dep=>layerOf.get(dep)+1)));
     const layers = [], local = new Map();
     for (const item of [...component].sort((a,b)=>order(a)-order(b))) {
       (layers[layerOf.get(item.key)] ??= []).push(item.key);
       local.set(item.key,{key:item.key,item,dummy:false,layer:layerOf.get(item.key)});
     }
-    const links = [];
-    for (const item of component) for (const dep of deps.get(item.key)) {
-      const from = layerOf.get(dep), to = layerOf.get(item.key);
-      if (to<=from) continue; // the closing edge of a cycle is not drawn
-      const chain = [dep];
+    for (const link of links) {
+      const [start,end] = link.chain;
+      const from = layerOf.get(start), to = layerOf.get(end);
+      const chain = [start];
       for (let layer = from+1; layer<to; layer++) {
-        const key = '~'+dep+'>'+item.key+':'+layer;
+        const key = '~'+link.from+'>'+link.to+':'+layer;
         local.set(key,{key,dummy:true,layer});(layers[layer] ??= []).push(key);chain.push(key);
       }
-      chain.push(item.key);
-      links.push({from:dep,to:item.key,chain});
+      chain.push(end);
+      link.chain = chain;
     }
     const preds = new Map([...local.keys()].map(key=>[key,[]])), succs = new Map([...local.keys()].map(key=>[key,[]]));
     for (const link of links) for (let index = 1; index<link.chain.length; index++) {preds.get(link.chain[index]).push(link.chain[index-1]);succs.get(link.chain[index-1]).push(link.chain[index]);}
@@ -959,20 +1034,22 @@ export function graphLayout(items, size=GRAPH, direction='across') {
       const before = points[index-1], after = points[index+1];
       return !before || !after || !((before[0]===point[0]&&point[0]===after[0])||(before[1]===point[1]&&point[1]===after[1]));
     });
+    if (edge.backwards) corners.reverse();
     const [x,y] = corners.at(-1);
-    corners[corners.length-1] = [x-2,y];
-    Object.assign(edge,{points:corners,d:rounded(corners),head:'M'+(x-12)+' '+(y-5)+'L'+(x-2)+' '+y+'L'+(x-12)+' '+(y+5)+'Z'});
+    corners[corners.length-1] = [x+(edge.backwards?2:-2),y];
+    Object.assign(edge,{points:corners,d:rounded(corners),head:arrowhead(corners)});
     delete edge.chain;
+    delete edge.backwards;
   }
   const boxes = [...nodes.values()].filter(node=>!node.dummy).map(({key,x,y,w,h,item})=>({key,x,y,w,h,item}));
   return {nodes:boxes,edges,width:Math.max(0,...boxes.map(node=>node.x+node.w)),height:Math.max(0,...boxes.map(node=>node.y+node.h))};
 }
-/** A left-to-right layout turned to run top to bottom: x and y swap, ports move to the top and bottom, arrows point down. */
+/** Rotate the layout for portrait: x and y swap, and ports move to the top and bottom. */
 function turned(layout) {
   const nodes = layout.nodes.map(node=>({...node,x:node.y,y:node.x,w:node.h,h:node.w}));
   const edges = layout.edges.map(edge=>{
-    const points = edge.points.map(([x,y])=>[y,x]), [x,y] = points.at(-1);
-    return {...edge,points,d:rounded(points),head:'M'+(x-5)+' '+(y-10)+'L'+x+' '+y+'L'+(x+5)+' '+(y-10)+'Z'};
+    const points = edge.points.map(([x,y])=>[y,x]);
+    return {...edge,points,d:rounded(points),head:arrowhead(points)};
   });
   return {nodes,edges,width:layout.height,height:layout.width};
 }

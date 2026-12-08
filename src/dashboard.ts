@@ -2,7 +2,9 @@ import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import {DashboardData} from './dashboard-data.ts';
+import {readProjectTrackerQueue} from './dashboard-tracker.ts';
 import type {DashboardView} from './dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
 import {performAction,type ActionRequest,type ActionResult} from './dashboard-actions.ts';
@@ -14,12 +16,13 @@ import {watchObservation,type WatchObservation} from './watch-events.ts';
 import {readSuperagentSnapshot,watchBusy,WatchQueue} from './watch-queue.ts';
 import {WatchDelivery} from './watch-delivery.ts';
 import {dashboardSuperagentAction,withSuperagentDashboard} from './dashboard-superagent.ts';
-import {reportOutput} from './report-output.ts';
+import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {readPackageVersion,recordStartedRelease} from './release.ts';
 import {dailyReleaseNotice} from './public-releases.ts';
 import {DashboardSessions,dashboardConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
   fromLoopback,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
 import {NotificationInputError,OwnerNotifications} from './owner-notifications.ts';
+import {withStallNotices} from './dashboard-stall-view.ts';
 
 const assets = join(factoryRoot,'tools','dashboard');
 const files = new Map<string,[string,string]>([
@@ -88,16 +91,26 @@ if(previewOrigin!==undefined&&!dashboardOrigins(process.env.LOCALAPPDATA).includ
 const previewSince = new Date().toISOString();
 // HF_DASHBOARD_ROUTE_STATE names the live state whose Temporal route the copy's repositories record; status is read, never changed.
 if (preview && data && process.env.HF_DASHBOARD_ROUTE_STATE) data.routeState = resolve(process.env.HF_DASHBOARD_ROUTE_STATE);
-let snapshot:unknown;
 let snapshotJson:string|undefined;
+let publishedProjects:DashboardView['projects']=[];
+let refreshedAt:string|undefined;
+let latestView:DashboardView|undefined;
 let body = '';
 let refreshing:Promise<void>|undefined;
+let refreshingWatcher=false;
+let refreshingDetails=false;
+const demandWindow=10_000;
+let demandedUntil=0;
+const hasDemand=()=>Date.now()<demandedUntil;
 let lastRestartAt:string|null = null;
 let watcher:{queue:WatchQueue;delivery:WatchDelivery}|undefined;
+let openStalls:ReturnType<WatchQueue['openStalls']>=[];
+let serialized:{view:DashboardView;inputs:unknown;core:string;superagent?:string}|undefined;
 let notifications:OwnerNotifications|undefined;
 const notificationPumps=new Set<Promise<void>>();
 let watcherStopping=false;
 let watcherOverflow=false;
+let detectorDue=false;
 let releasePending=!!workerSupervisor;
 const maxPendingObservations=32;
 const pendingObservations:WatchObservation[]=[];
@@ -124,12 +137,13 @@ function advanceNotifications(queue:WatchQueue){
 
 function advanceWatch(view?:DashboardView,problem?:string) {
   if(!workerSupervisor||watcherStopping)return;
+  if(!view&&!problem)detectorDue=true;
   const failed=(error:unknown)=>{
     if(!watchBusy(error))log('watcher-error',{detail:'The durable watcher could not advance its queue.'});
   };
   try {
     if(view||problem){
-      const observation=watchObservation(view,problem);
+      const observation=watchObservation(view&&data?.sampledAt?{...view,at:data.sampledAt}:view,problem,data?.stallObservations);
       if(pendingObservations.length===maxPendingObservations){
         pendingObservations.shift();
         watcherOverflow=true;
@@ -137,7 +151,10 @@ function advanceWatch(view?:DashboardView,problem?:string) {
       pendingObservations.push(observation);
     }
     if(!watcher){const queue=new WatchQueue(state);watcher={queue,delivery:new WatchDelivery(queue)};}
-    watcher.queue.reportDetector();
+    if(detectorDue){
+      watcher.queue.reportDetector();
+      detectorDue=false;
+    }
     for(let count=0;pendingObservations.length&&count<16;count++) {
       watcher.queue.observe(pendingObservations[0]!);
       pendingObservations.shift();
@@ -158,21 +175,53 @@ function stopWatch() {
   if(notifications)void Promise.all(notificationPumps).then(()=>notifications?.close()).catch(()=>log('notification-error',{detail:'The notification store could not close.'}));
 }
 
-async function availableRelease(view:DashboardView):Promise<string|undefined> {
+async function availableRelease(view:DashboardView):Promise<Pick<DashboardView,'releaseChannel'|'updateAvailable'>|undefined> {
   if (releasePending) return;
   try {
     const installation = readInstallation(factoryRoot);
     if (!installation && !view.release?.channel) return;
-    view.releaseChannel = view.release?.channel??installation?.channel??'stable';
+    const releaseChannel = view.release?.channel??installation?.channel??'stable';
     const notice = await dailyReleaseNotice(factoryRoot,view.release?.version??readPackageVersion(factoryRoot),
-      view.releaseChannel,{enabled:installation?.checkForUpdates!==false,wait:false});
-    return notice.status==='available' ? notice.version : undefined;
+      releaseChannel,{enabled:installation?.checkForUpdates!==false,wait:false});
+    return {releaseChannel,...(notice.status==='available'?{updateAvailable:notice.version}:{})};
   } catch { return; }
 }
 
-function update() {
-  advanceWatch();
-  refreshing ??= (async()=>{
+async function serialize(view:DashboardView){
+  if(fixture)return output.json({...view,at:view.at==='now'?new Date().toISOString():view.at});
+  const release=preview?undefined:await availableRelease(view);
+  let superagent:DashboardView['superagent'];
+  if(watcher||preview)try{
+    if(watcher)openStalls=watcher.queue.openStalls();
+    const ids=[...new Set([...view.running,...view.needsYou,...view.drafts,...view.history].map(goal=>goal.id))];
+    superagent=watcher?watcher.queue.superagents.snapshot(Date.now(),ids):
+      readSuperagentSnapshot(state,ids,Date.now(),{copiedState:true});
+  }catch(error){if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read superagent state.'});}
+  const {detectorHeartbeat,...agents}=superagent??{};
+  const ownerTokens=nativeOwnerTokens(state,preview);
+  const inputs=[release,watcherOverflow,openStalls,agents,!!superagent,ownerTokens];
+  if(serialized?.view!==view||!isDeepStrictEqual(serialized.inputs,inputs)){
+    let decorated={...view,...release};
+    if(preview)decorated={...decorated,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...decorated.banners]};
+    else if(watcherOverflow)decorated={...decorated,banners:[...decorated.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']};
+    if(superagent)decorated=withSuperagentDashboard(decorated,superagent);
+    const redact=reportOutput(state,{copiedState:preview,ownerTokens});
+    const {superagent:metadata,...core}=withStallNotices(decorated,openStalls);
+    serialized={view,inputs,core:redact.json(core),...(metadata?{superagent:redact.json(agents)}:{})};
+  }
+  if(!serialized.superagent)return serialized.core;
+  // The watcher heartbeat is live even when the dashboard and all other queue data are unchanged.
+  return serialized.core.slice(0,-1)+',"superagent":'+serialized.superagent.slice(0,-1)+
+    ',"detectorHeartbeat":'+JSON.stringify(detectorHeartbeat??null)+'}}';
+}
+
+function update(watchTick=true):Promise<void> {
+  if(watchTick)advanceWatch();
+  if(refreshing)return watchTick&&!refreshingWatcher?refreshing.then(()=>update()):refreshing;
+  const details=!!fixture||!watchTick||hasDemand();
+  refreshingWatcher=watchTick;
+  refreshingDetails=details;
+  refreshing = (async()=>{
     if(releasePending){
       try {releasePending=!recordStartedRelease(factoryRoot,state,line=>log('release-history',{message:line}));}
       catch(error) {releasePending=false;log('release-history',{stack:errorStack(error)});}
@@ -181,26 +230,15 @@ function update() {
     try {
       const value = fixture
         ? JSON.parse(readFileSync(fixture,'utf8'))
-        : await data!.refresh(workerSupervisor,watcherWarning(),{readOnly:preview,copiedState:preview});
-      if (!fixture && !preview) {
-        const version = await availableRelease(value);
-        if (version) value.updateAvailable = version;
+        : await data!.refresh(workerSupervisor,watcherWarning(),{readOnly:preview,copiedState:preview,
+          watchStalls:watchTick&&!!workerSupervisor,mode:watchTick?(details?'both':'observe'):'publish'});
+      if(watchTick)advanceWatch(value);
+      if(details){
+        snapshotJson=await serialize(value);
+        publishedProjects=value.projects;
+        refreshedAt=new Date(Date.now()).toISOString();
       }
-      let view:DashboardView = fixture ? {...value,at:value.at==='now'?new Date().toISOString():value.at} :
-        preview ? {...value,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...value.banners]} :
-        watcherOverflow ? {...value,banners:[...value.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']} : value;
-      if(!fixture){
-        advanceWatch(view);
-        if(watcher||preview)try{
-          const goals=[...view.running,...view.needsYou,...view.drafts,...view.recent,...view.history].map(goal=>goal.id);
-          const ids=[...new Set(goals)];
-          const superagent=watcher?watcher.queue.superagents.snapshot(Date.now(),ids):
-            readSuperagentSnapshot(state,ids,Date.now(),{copiedState:true});
-          if(superagent)view=withSuperagentDashboard(view,superagent);
-        }catch(error){if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read superagent state.'});}
-      }
-      snapshotJson = output.json(view);
-      snapshot = view;
+      latestView=value;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException|undefined)?.code;
       problem = fixture ? 'The fixture could not be read.' :
@@ -208,9 +246,11 @@ function update() {
         'The dashboard could not read Factory state; showing the last snapshot.';
       log('poll-error',{stack:errorStack(error)});
     }
-    const status = reportOutput().json({problem,servedAt:new Date().toISOString()});
-    body = snapshotJson ? '{"snapshot":'+snapshotJson+','+status.slice(1) : status;
-    if(problem)advanceWatch(undefined,problem);
+    if(details||problem){
+      const status = reportOutput().json({problem,servedAt:new Date().toISOString(),refreshedAt});
+      body = snapshotJson ? '{"snapshot":'+snapshotJson+','+status.slice(1) : status;
+    }
+    if(problem&&watchTick)advanceWatch(undefined,problem);
   })().catch(error=>{log('poll-error',{stack:errorStack(error)});}).finally(()=>{refreshing = undefined;});
   return refreshing;
 }
@@ -320,7 +360,9 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       else result = await performAction(state,action,{active:runId=>data!.activeInvocations(runId),
         report:runId=>data!.reports.get(runId)?.value,
         busy:project=>{
-          const view = snapshot as {running?:{project:string}[];needsYou?:{project:string}[]}|undefined;
+          let stalls=openStalls;
+          try{stalls=watcher?.queue.openStalls()??stalls;}catch{/* Use the last readable stall notices. */}
+          const view=latestView&&withStallNotices(latestView,stalls);
           return view?.running?.some(goal=>goal.project===project) ? 'it has work running.' : view?.needsYou?.some(goal=>goal.project===project) ? 'something waits for you there.' : undefined;
         },onError:error=>{stack=errorStack(error);}});
     } catch (error) {
@@ -330,15 +372,29 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     }
     log('action',{...details,...result,stack});
     json(result.ok?200:409,result);
-    void update();
+    if(hasDemand())void update(false);
     return;
   }
   if (request.method!=='GET' && request.method!=='HEAD') {response.writeHead(405,{Allow:'GET, HEAD, POST'}).end();return;}
+  if (url.pathname==='/api/project-tracker') {
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    const project=url.searchParams.get('project');
+    const visible=publishedProjects.some(item=>item.id===project);
+    if(!project||!visible){json(404,{issues:[]});return;}
+    json(200,fixture?{issues:[]}:await readProjectTrackerQueue(state,project,process.env,preview));
+    return;
+  }
   if (request.url==='/api/health') {json(200,{state,identity,pid:process.pid,root:factoryRoot,port:listening,instance,lastRestartAt,...(fixture?{fixture}:{})});return;}
   if (request.url==='/api/dashboard') {
-    if (!snapshot && refreshing) await refreshing;
-    if (fixture) await update();
-    response.writeHead(snapshot?200:503,{'Content-Type':'application/json; charset=utf-8'});
+    const returning=!hasDemand();
+    demandedUntil=Date.now()+demandWindow;
+    if(fixture)await update(false);
+    else if(returning||!snapshotJson){
+      if(refreshing&&!refreshingDetails)await refreshing;
+      await update(false);
+    }
+    response.writeHead(snapshotJson?200:503,{'Content-Type':'application/json; charset=utf-8'});
     const text = body || JSON.stringify({problem:'Reading Factory state…'});
     // Who the page is signed in as: a session it can sign out of, a Tailscale login, or a plain loopback read.
     const signedIn = session ? 'session' : tailscale ? 'tailscale' : owner ? 'owner' : 'loopback';
@@ -366,7 +422,7 @@ for (const signal of ['SIGINT','SIGTERM'] as const) process.once(signal,()=>{
   stopWatch();
   server.close();
 });
-server.on('close',()=>{listenerUsable=false;clearInterval(poll);stopWatch();});
+server.on('close',()=>{listenerUsable=false;clearInterval(poll);stopWatch();data?.close();});
 server.on('error',error=>processError('listener-error',error));
 server.listen(port,'127.0.0.1',()=>{
   listenerUsable = true;

@@ -23,9 +23,9 @@ export function nativeOwnerTokens(state:string,copiedState=false){
 }
 
 /** Output shared with a person, agent or notification hook. Keep execution and credential receipts intact. */
-export function reportOutput(state?:string,{copiedState=false}={}){
+export function reportOutput(state?:string,{copiedState=false,ownerTokens}:{copiedState?:boolean;ownerTokens?:string[]}={}){
   const text=(value:string)=>{
-    for(const token of state?nativeOwnerTokens(state,copiedState):[])value=value.replaceAll(token,hidden);
+    for(const token of ownerTokens??(state?nativeOwnerTokens(state,copiedState):[]))value=value.replaceAll(token,hidden);
     return redactCredentials(value);
   };
   return {text,json:(value:unknown,indent?:number)=>

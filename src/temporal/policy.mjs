@@ -6,7 +6,7 @@ import {LEGACY_PROJECT_FILE,loadProject,missingChecks,PROJECT_FILE,projectCheckI
 import {invocationTimeouts} from '../timeouts.ts';
 import {affectedChecksForCandidate} from '../startup.ts';
 import {verificationPolicyHash} from '../verification-policy.ts';
-import {LESSONS_FILE,lessonsOverCap} from '../lessons.ts';
+import {LESSONS_FILE,lessonScopeChange,lessonsOverCap} from '../lessons.ts';
 
 // Every project uses one policy: its configured commands, a Git sanity check and independent review.
 export async function preparePolicy(author,candidate,base,project,verificationSlot,admitChecks,retainedPolicyHash,bindWorkspace=true){
@@ -39,10 +39,17 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
     const conflicts=await leftoverConflictMarkers(git,author.cwd,base,candidate);
     if(conflicts)return {checks,impact,policyHash,repairRequired:true,finding:`Candidate contains leftover Git conflict markers:\n${conflicts}`};
     // The project lessons file is read in full by every role, so its cap is enforced like a check.
-    if(impact.files?.some(file=>file.path===LESSONS_FILE)){
-      const lessons=await git.command(author.cwd,'show',`${candidate}:${LESSONS_FILE}`).catch(()=>undefined);
+    const lessonChange=impact.files.find(file=>file.path===LESSONS_FILE);
+    if(lessonChange){
+      const lessons=await git.commandRaw(author.cwd,'show',`${candidate}:${LESSONS_FILE}`).catch(()=>undefined);
       const over=lessonsOverCap(lessons);
       if(over)return {checks,impact,policyHash,repairRequired:true,finding:over};
+      if(lessons!==undefined&&/^[AM]$/.test(lessonChange.status)){
+        const diff=await git.command(author.cwd,'diff','--no-ext-diff','--no-textconv','--no-color','--no-renames',
+          '--diff-algorithm=myers','--output-indicator-new=+','--unified=0',base,candidate,'--',LESSONS_FILE);
+        const modeChanged=/^(?:old mode |new file mode (?!100644$)|Binary files )/m.test(diff);
+        if(!modeChanged&&lessonScopeChange(diff))scheduled.lessonScopeExempt=true;
+      }
     }
     return {checks,impact,policyHash,...scheduled,...(ciChecks.length?{ciChecks}:{})};
   }catch(error){return {finding:`Project policy is unresolved: ${error.message}`};}

@@ -40,14 +40,27 @@ function azureWorkItem(text:string){
   if(item)return {scope:address.scope,path:item[1]!,id:itemId(item[2]!)};
 }
 
+function githubTicketIdentity(ref:TicketRef):string|undefined{
+  const issue=githubIssueUrl.exec(ref.url);
+  if(issue&&itemId(issue[2]!)===itemId(ref.id))return JSON.stringify(['github','github.com',issue[1]!.toLowerCase(),itemId(ref.id)]);
+}
+
+/** A retained binding uses the provider's canonical web destination independently of the current tracker configuration. */
+export function boundTicketIdentity(ref:TicketRef):string|undefined{
+  if(ref.tracker==='github')return githubTicketIdentity(ref);
+  const item=azureWorkItem(ref.url);
+  if(item?.id!==itemId(ref.id))return;
+  const organization=item.scope==='dev.azure.com'?item.path.split('/').slice(0,2).join('/')
+    :item.path.slice(0,item.path.lastIndexOf('/'));
+  return JSON.stringify([ref.tracker,item.scope,organization,item.id]);
+}
+
 /** Identity of the validated destination used for delivery. */
 export function ticketIdentity(tracker:Tracker,ref:TicketRef):string|undefined{
   const parsed=validatedTicketRef(tracker,ref);
   if(!parsed)return;
-  if(tracker.config.type==='github'){
-    const issue=githubIssueUrl.exec(parsed.url);
-    if(issue)return JSON.stringify([parsed.tracker,'github.com',issue[1]!.toLowerCase(),parsed.id]);
-  }else{
+  if(tracker.config.type==='github')return githubTicketIdentity(parsed);
+  else{
     const organization=azureAddress(tracker.config.organization);
     if(organization)return JSON.stringify([parsed.tracker,organization.scope,organization.path,parsed.id]);
   }
@@ -62,6 +75,7 @@ export function validatedTicketRef(tracker:Tracker,ref:TicketRef):TicketRef|unde
 }
 
 export type TrackerResult<T>={ok:true;value:T}|{ok:false;reason:string};
+export interface OpenIssue {ref:TicketRef;title:string;body?:string;labels?:string[]}
 interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number;apply?:boolean;closed?:boolean;canWrite?:()=>boolean}
 interface TicketDetails {title:string;body:string;state:string;url:string}
 export interface Tracker {
@@ -76,6 +90,7 @@ export interface Tracker {
   /** Closes the ticket, optionally posting a comment. */
   close(ref:TicketRef,comment:string|undefined,writeBlocker?:()=>Promise<string|undefined>):Promise<TrackerResult<void> & {commentWarning?:string}>;
   read(ref:TicketRef):Promise<TrackerResult<TicketDetails>>;
+  listOpen():Promise<TrackerResult<OpenIssue[]>>;
   /** Shows matched results where the tracker keeps acceptance, or previews the checkboxes with apply=false. */
   markAcceptance(ref:TicketRef,items:AcceptanceItem[],options?:AcceptanceOptions):Promise<TrackerResult<AcceptanceUpdate>>;
   /** An issue/work item URL, `#12`, `AB#12` or a bare number for this tracker. */
@@ -98,6 +113,8 @@ export const backfillProjectClosed='The project is no longer open.';
 
 const repoPattern=/^[\w.-]+\/[\w.-]+$/;
 const text=(value:unknown)=>typeof value==='string'&&value.trim()!=='';
+const usableIssueId=(id:string)=>/^[1-9]\d*$/.test(id);
+const wiqlLiteral=(value:string)=>`'${value.replaceAll("'","''")}'`;
 
 export function parseTrackerConfig(value:unknown):TrackerConfig{
   const item=value as Record<string,unknown>;
@@ -193,6 +210,33 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
     }catch{return {ok:false,reason:'gh issue view returned invalid JSON.'};}
   };
   return {config,parseRef,
+    async listOpen(){
+      if(!config.repo||!repoPattern.test(config.repo))return {ok:false,reason:'No GitHub repository is configured.'};
+      const issues:OpenIssue[]=[];
+      let unusable=false;
+      const size=100;
+      for(let page=1;;page++){
+        const result=await gh(['api',`repos/${config.repo}/issues`,'--hostname','github.com','--method','GET',
+          '-f','state=open','-f','sort=created','-f','direction=asc','-f',`per_page=${size}`,'-f',`page=${page}`]);
+        if(!result.ok)return result;
+        let rows:unknown;
+        try{rows=JSON.parse(result.value);}catch{return {ok:false,reason:'GitHub returned invalid issue JSON.'};}
+        if(!Array.isArray(rows))return {ok:false,reason:'GitHub returned an invalid repository issue list.'};
+        for(const row of rows){
+          if(row?.pull_request||typeof row?.state==='string'&&row.state.toLowerCase()==='closed')continue;
+          const ref=typeof row?.html_url==='string'&&githubIssueUrl.test(row.html_url)?parseRef(row.html_url):undefined;
+          if(!ref||!usableIssueId(ref.id)||!validatedTicketRef(this,ref)||!text(row.title)){
+            unusable=true;
+            continue;
+          }
+          const labels=Array.isArray(row.labels)?(row.labels as (string|{name?:unknown}|null)[])
+            .map(label=>typeof label==='string'?label:label?.name).filter(name=>typeof name==='string'):undefined;
+          issues.push({ref,title:row.title,body:typeof row.body==='string'?row.body:undefined,labels});
+        }
+        if(rows.length<size)break;
+      }
+      return unusable&&!issues.length?{ok:false,reason:'GitHub returned no usable issue records.'}:{ok:true,value:issues};
+    },
     async create({title,body,acceptance,acceptanceOffset}){
       const created=await gh(['issue','create',...(config.repo?['--repo',config.repo]:[]),'--title',title,'--body-file','-'],body);
       if(!created.ok)return created;
@@ -333,6 +377,33 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
   };
   const update=(ref:TicketRef,fields:string[])=>boards(['work-item','update','--id',ref.id,...fields]);
   return {config,parseRef,
+    async listOpen(){
+      const closed=config.closedState??defaultClosedState;
+      const wiql='SELECT [System.Id], [System.TeamProject], [System.Title], [System.State], [System.Description], [System.Tags] FROM WorkItems'+
+        ` WHERE [System.TeamProject] = ${wiqlLiteral(config.project)} AND [System.State] <> ${wiqlLiteral(closed)}`+
+        (config.workItemType?` AND [System.WorkItemType] = ${wiqlLiteral(config.workItemType)}`:'')+
+        (config.areaPath?` AND [System.AreaPath] = ${wiqlLiteral(config.areaPath)}`:'')+' ORDER BY [System.Id]';
+      const listed=await boards(['query','--project',config.project,'--wiql',wiql]);
+      if(!listed.ok)return listed;
+      const issues:OpenIssue[]=[];
+      let unusable=false;
+      for(const row of listed.value){
+        const fields=row?.fields,project=fields?.['System.TeamProject'],state=fields?.['System.State'];
+        if(typeof state==='string'&&state.toLowerCase()===closed.toLowerCase())continue;
+        const item=typeof row?.url==='string'?azureWorkItem(row.url):undefined;
+        const title=fields?.['System.Title'];
+        if(!item||!inOrganization(item)||!usableIssueId(item.id)||item.id!==itemId(String(row.id))||
+          typeof project!=='string'||project.toLowerCase()!==config.project.toLowerCase()||!text(title)){
+          unusable=true;
+          continue;
+        }
+        const body=fields['System.Description'],labels=fields['System.Tags'];
+        issues.push({ref:{tracker:'azure-devops',id:item.id,url:web(item.id)},title,
+          body:typeof body==='string'?body.replace(/<\/(?:div|p)>|<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,''):undefined,
+          labels:typeof labels==='string'?labels.split(';'):undefined});
+      }
+      return unusable&&!issues.length?{ok:false,reason:'Azure DevOps returned no usable work item records.'}:{ok:true,value:issues};
+    },
     async create({title,body,acceptance}){
       const args=['work-item','create','--title',title,'--type',config.workItemType??defaultWorkItemType,
         '--description',azureHtml(body),'--project',config.project,...(config.areaPath?['--area',config.areaPath]:[])];
@@ -347,10 +418,10 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       return /^\d+$/.test(id)?{ok:true,value:{tracker:'azure-devops',id,url:web(id),...written}}:{ok:false,reason:'az boards work-item create did not return an id.'};
     },
     async findByBodyMarker(marker){
-      const literal=(value:string)=>`'${value.replaceAll("'","''")}'`,encodedMarker=azureHtml(marker);
+      const encodedMarker=azureHtml(marker);
       const wiql='SELECT [System.Id], [System.TeamProject], [System.Description] FROM WorkItems'+
-        ` WHERE [System.TeamProject] = ${literal(config.project)} AND [System.CreatedBy] = @Me`+
-        ` AND [System.Description] CONTAINS ${literal(encodedMarker)}`;
+        ` WHERE [System.TeamProject] = ${wiqlLiteral(config.project)} AND [System.CreatedBy] = @Me`+
+        ` AND [System.Description] CONTAINS ${wiqlLiteral(encodedMarker)}`;
       const listed=await boards(['query','--project',config.project,'--wiql',wiql]);
       if(!listed.ok)return listed;
       for(const item of listed.value){

@@ -28,21 +28,41 @@ function progressWriter(request){
   const {identity,candidate,base,check,directory}=request;
   const path=join(directory,'ci-progress.json');
   let published;
-  return run=>{
-    const key=JSON.stringify(run);
+  return (run,lockWait)=>{
+    const key=JSON.stringify([run,lockWait]);
     if(key===published)return;
+    if(!run&&!lockWait){
+      if(published)rmSync(path,{force:true});
+      published=key;
+      return;
+    }
     const temporary=path+'.'+randomUUID()+'.tmp';
     try{
       mkdirSync(directory,{recursive:true});
       /** @type {import('../ci-check.ts').CiRunProgress} */
-      const progress={identity,candidate,base,name:check.name,url:run.url,github:run.github,at:new Date().toISOString()};
+      const progress={identity,candidate,base,name:check.name,url:run?.url,github:run?.github,lockWait,at:new Date().toISOString()};
       writeFileSync(temporary,JSON.stringify(progress),{flag:'wx'});
       renameSync(temporary,path);
       published=key;
     }finally{rmSync(temporary,{force:true});}
   };
 }
-export const runRemoteCiExport=(request,deadline)=>observe(signal=>ci.runExport(request,deadline,signal,progressWriter(request)));
+export const runRemoteCiExport=(request,deadline,ticket)=>observe(signal=>{
+  let label;
+  if(ticket){
+    try{
+      const store=new FactoryStore(ticket.state,{readOnly:true});
+      try{
+        const bound=store.tickets(ticket.intake).find(binding=>binding.outcome===ticket.key)?.ticket;
+        if(bound)label=(bound.tracker==='github'?'#':'AB#')+bound.id;
+      }finally{store.close();}
+    }catch{/* The ticket label is presentation evidence. */}
+  }
+  const write=progressWriter(request);
+  return ci.runExport({...request,ticket:label},deadline,signal,write,reason=>{
+    try{write(undefined,reason);}catch{/* Presentation evidence cannot affect the check. */}
+  });
+});
 export const inspectRemoteCi=(request,destination,run)=>observe(async signal=>{
   const observation=await ci.inspect(request,destination,run,signal);
   if(observation.run?.github&&!isDeepStrictEqual(observation.run,run)&&(observation.status!=='unavailable'||observation.completed)){

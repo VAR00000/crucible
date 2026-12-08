@@ -30,6 +30,10 @@ public static class FactoryProcessJob {
                 HoldVerificationSlot(args, args[0] == "verification-slot-short");
                 return 0;
             }
+            if ((args.Length == 4 || args.Length == 7) && args[0] == "verification-slot-holders") {
+                ReadVerificationSlotHolders(args);
+                return 0;
+            }
             if (args.Length >= 4 && args[0] == "check") return RunCheck(args);
             if (args.Length == 2 && args[0] == "checkout-lock") { HoldCheckoutLock(args[1]); return 0; }
             if (args.Length == 5 && args[0] == "remove-directory" ||
@@ -819,6 +823,44 @@ public static class FactoryProcessJob {
         return OwnedSlot(pid, identity, VerificationJob, shortCheck) >= 0
             || OwnedSlot(pid, identity, BridgedVerificationJob, shortCheck) >= 0;
     }
+    // Read confirmed occupants without opening or acquiring admission mutexes.
+    static int[] SlotMembers(string name) {
+        IntPtr job = OpenJobObject(4, false, name);
+        if (job == IntPtr.Zero) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 2) return new int[0];
+            throw new Win32Exception(error);
+        }
+        try { return JobProcessIds(job); }
+        finally { CloseHandle(job); }
+    }
+    static void ReadVerificationSlotHolders(string[] args) {
+        int pid = int.Parse(args[1]); long identity = long.Parse(args[2]); bool shortCheck = bool.Parse(args[3]);
+        if (!SameProcess(pid, identity) || OwnsVerificationSlot(pid, identity, true) || OwnsVerificationSlot(pid, identity, false)) return;
+        var holders = new SortedSet<int>();
+        if (args.Length == 7) {
+            string owner = args[4]; int ownerPid = int.Parse(args[5]); long ownerIdentity = long.Parse(args[6]);
+            if (Member(owner, ownerPid, ownerIdentity, @"Local\herdr-factory-" + owner) != "owned") return;
+            int slot = OwnedSlot(ownerPid, ownerIdentity, VerificationJob, false);
+            bool ownerShort = slot < 0;
+            if (ownerShort) slot = OwnedSlot(ownerPid, ownerIdentity, VerificationJob, true);
+            if (slot >= 0) {
+                if (!ownerShort || shortCheck) holders.UnionWith(SlotMembers(SlotName(BridgedVerificationJob, ownerShort, slot)));
+                if (SameProcess(pid, identity) && !holders.Contains(pid)) foreach (int holder in holders) Console.WriteLine(holder);
+                return;
+            }
+            if (OwnsVerificationSlot(ownerPid, ownerIdentity, false) || OwnsVerificationSlot(ownerPid, ownerIdentity, true)) return;
+        }
+        int count = shortCheck ? 1 : LongSlots();
+        for (int slot = 0; slot < count; slot++) {
+            var members = SlotMembers(SlotName(VerificationJob, shortCheck, slot));
+            var bridged = SlotMembers(SlotName(BridgedVerificationJob, shortCheck, slot));
+            if (members.Length == 0 && bridged.Length == 0) return;
+            holders.UnionWith(members);
+            holders.UnionWith(bridged);
+        }
+        if (SameProcess(pid, identity) && !holders.Contains(pid)) foreach (int holder in holders) Console.WriteLine(holder);
+    }
     static void RequireCompatibleSlot(bool shortCheck, bool ownerShort) {
         if (ownerShort && !shortCheck)
             throw new InvalidOperationException("A long verification command cannot inherit a short slot");
@@ -1123,7 +1165,7 @@ public static class FactoryProcessJob {
     }
 
 
-    static int[] TestJobProcessIds(IntPtr job) {
+    static int[] JobProcessIds(IntPtr job) {
         for (int capacity = 32; capacity <= 4096; capacity *= 2) {
             int size = 8 + capacity * IntPtr.Size;
             IntPtr buffer = Marshal.AllocHGlobal(size);
@@ -1135,13 +1177,13 @@ public static class FactoryProcessJob {
                 }
                 int count = Marshal.ReadInt32(buffer, 4);
                 if (count < 0 || count > capacity || count != Marshal.ReadInt32(buffer))
-                    throw new InvalidOperationException("Incomplete test job member list");
+                    throw new InvalidOperationException("Incomplete job member list");
                 var ids = new int[count];
                 for (int i = 0; i < count; i++) ids[i] = checked((int)Marshal.ReadIntPtr(buffer, 8 + i * IntPtr.Size).ToInt64());
                 return ids;
             } finally { Marshal.FreeHGlobal(buffer); }
         }
-        throw new InvalidOperationException("Too many processes to verify test job membership");
+        throw new InvalidOperationException("Too many processes to verify job membership");
     }
 
     static long CreationTicks(IntPtr process) {
@@ -1181,7 +1223,7 @@ public static class FactoryProcessJob {
         }
         var members = new Dictionary<int, IntPtr>();
         try {
-            var ids = new HashSet<int>(TestJobProcessIds(job));
+            var ids = new HashSet<int>(JobProcessIds(job));
             if (ids.Count == 0) return records;
             if (!ids.Contains(anchorPid) || (expected != null && !ids.SetEquals(expected.Keys)))
                 throw new InvalidOperationException("Recorded test job membership changed");
@@ -1204,11 +1246,11 @@ public static class FactoryProcessJob {
                 }
             }
             if (expected != null && !TestOwnerGone(ownerPid, ownerIdentity)) throw new InvalidOperationException("Test job owner is still alive");
-            if (!ids.SetEquals(TestJobProcessIds(job))) throw new InvalidOperationException("Test job members changed during verification");
+            if (!ids.SetEquals(JobProcessIds(job))) throw new InvalidOperationException("Test job members changed during verification");
             if (expected != null) {
                 // Stop only the exact, verified process handles. Leave the anchor until last.
                 foreach (var member in members) if (member.Key != anchorPid) StopTestMember(member.Value);
-                foreach (int pid in TestJobProcessIds(job)) if (pid != anchorPid && !members.ContainsKey(pid))
+                foreach (int pid in JobProcessIds(job)) if (pid != anchorPid && !members.ContainsKey(pid))
                     throw new InvalidOperationException("An unverified process joined the test job");
                 StopTestMember(members[anchorPid]);
             }

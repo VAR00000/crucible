@@ -1,4 +1,4 @@
-import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,GRAPH,graphLayers,graphLayout,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectTicketReason,releaseFooter,richText,since,splitProgress,staleness,stepDuration,ticketFindings,ticketLabel,ticketRuns,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
+import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,staleness,stepDuration,ticketFindings,ticketLabel,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {notificationSettings} from '/notifications.js';
 import {machineLeaseRow} from '/view.js';
@@ -486,7 +486,7 @@ function memoryUsageLine(usage) {
 function guardObservationLine(count) {
   return count?h('p',{class:'muted'},'Guard would have blocked '+count+' '+(count===1?'command':'commands')):null;
 }
-const LEGEND = {delivered:'Delivered',running:'Running',repairing:'Repairing','in-progress':'In progress between worker steps',
+const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running',repairing:'Repairing','in-progress':'In progress between worker steps',
   blocked:'Blocked, needs you','needs-owner':'Needs you for a Re-check or decision','waits-for-ticket':'Not started, waits for a ticket',
   'not-started':'Not started','external-wait':'Waits outside the Factory',paused:'Paused',stopped:'Stopped'};
 /** One compact legend per graph, naming only what this graph shows. */
@@ -636,6 +636,7 @@ function reconcile(container, items, keyOf, render, extra='') {
 const empty = (text, ...extra) => h('div',{class:'empty'},h('p',null,text),...extra);
 
 let view, lastBody = '', problem = '', offline = '';
+let refreshedAt;
 let superagentOwner = false;
 let lastUpdate, failedSince;
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
@@ -964,10 +965,11 @@ function reasonOf(entry, text) {
     ? h('span',{class:'node-reason waits','data-pan':entry.waitsFor[0]},text+' →')
     : h('span',{class:'node-reason'+(/^holds up/.test(text)?' holds':'')},text);
 }
-function graphPanel(block, tickets, portrait, selected, requests=[]) {
-  const busy = entry => !['delivered','not-started','waits-for-ticket','stopped'].includes(phaseOf(entry.outcome));
-  const order = entry => Number(String(entry.key).replace(/\D/g,''))||0;
-  const layout = graphLayout(tickets.map(entry=>({key:entry.key,deps:entry.deps,order:order(entry),busy:busy(entry),entry})),GRAPH,portrait?'down':'across');
+function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote) {
+  const busy = entry => !['delivered','open','not-started','waits-for-ticket','stopped'].includes(phaseOf(entry.outcome));
+  const order = entry => Number((trackerLabelOf(entry.outcome)??entry.key).replace(/\D/g,''))||0;
+  const layout = projectGraphLayout(tickets.map(entry=>({key:entry.key,deps:entry.deps,order:order(entry),busy:busy(entry),queued:!entry.goal,entry})),portrait);
+  const entries = new Map(tickets.map(entry=>[entry.key,entry]));
   // What holds whom up: a waiting ticket's open prerequisites, by their latest state.
   const holds = new Map();
   for (const entry of tickets) for (const blocker of entry.waitsFor??[]) (holds.get(blocker) ?? holds.set(blocker,[]).get(blocker)).push(entry.key);
@@ -980,16 +982,17 @@ function graphPanel(block, tickets, portrait, selected, requests=[]) {
   svg.setAttribute('width',String(size.w));svg.setAttribute('height',String(size.h));
   const group = document.createElementNS(ns,'g');group.setAttribute('transform',`translate(${PAD} ${top})`);svg.append(group);
   for (const edge of layout.edges) {
-    const met = phaseOf(tickets.find(entry=>entry.key===edge.from).outcome)==='delivered';
-    const blocking = (tickets.find(entry=>entry.key===edge.to).waitsFor??[]).includes(edge.from);
+    const met = phaseOf(entries.get(edge.from).outcome)==='delivered';
+    const blocking = (entries.get(edge.to).waitsFor??[]).includes(edge.from);
     for (const [d,kind] of [[edge.d,'project-edge '+(met?'met':'open')+(blocking?' blocking':'')],[edge.head,'project-head'+(blocking?' blocking':'')]]) {
       const path = document.createElementNS(ns,'path');
+      if (edge.offsetX) path.setAttribute('transform',`translate(${edge.offsetX} 0)`);
       path.setAttribute('d',d);path.setAttribute('class',kind);path.dataset.from = edge.from;path.dataset.to = edge.to;group.append(path);
     }
   }
   const nodes = layout.nodes.map(node=>{
     const entry = node.item.entry, phase = phaseOf(entry.outcome);
-    const shown = outcomeStatus(entry.outcome,outcomeCase(entry.goal,entry.outcome));
+    const shown = outcomeStatus(entry.outcome,entry.goal?outcomeCase(entry.goal,entry.outcome):undefined);
     const live = working(entry.outcome);
     const rounds = entry.outcome.rounds, round = rounds && live ? 'round '+rounds : '';
     const rejected = entry.outcome.repairKinds?.verifier ?? (entry.outcome.reviews??[]).filter(review=>!review.pass&&review.by==='Verifier').length;
@@ -999,14 +1002,15 @@ function graphPanel(block, tickets, portrait, selected, requests=[]) {
     const label = title?.startsWith(name) && !/^[\p{L}\p{M}\p{N}_]/u.test(title.slice(name.length)) ? '' : name;
     const said = [label,title,shown.graphWord,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
       entry.runs>1?'ran '+entry.runs+' times':'',live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
-    const id = entry.goal.id+'~'+entry.outcome.key;
-    return h('button',{type:'button',class:'graph-node project-node '+phase+(live?' current':''),'data-node':entry.key,'aria-label':said,title:said,
+    const id = entry.goal ? entry.goal.id+'~'+entry.outcome.key : undefined;
+    const attrs = entry.goal ? {type:'button','aria-pressed':String(selected===id),'data-detail':id,onclick:event=>{
+      const pan = event.target.closest?.('[data-pan]');
+      if (pan) {event.stopPropagation();event.currentTarget.closest('.graph-panel')?.querySelector('.graph-viewport')?.panTo?.(pan.dataset.pan);return;}
+      openSheet({detail:entry.goal.id,ticket:entry.outcome.key});
+    }} : {href:entry.outcome.ticket.url,target:'_blank',rel:'noreferrer'};
+    return h(entry.goal?'button':'a',{...attrs,class:'graph-node project-node '+phase+(live?' current':''),'data-node':entry.key,'aria-label':said,title:said,
       'data-desk-focus':'node:'+entry.key,
-      'aria-pressed':String(selected===id),'data-detail':id,style:`left:${node.x+PAD}px;top:${node.y+top}px;width:${node.w}px;height:${node.h}px`,
-      onclick:event=>{
-        const pan = event.target.closest?.('[data-pan]');
-        if (pan) {event.stopPropagation();event.currentTarget.closest('.graph-panel')?.querySelector('.graph-viewport')?.panTo?.(pan.dataset.pan);return;}
-        openSheet({detail:entry.goal.id,ticket:entry.outcome.key});}},
+      style:`left:${node.x+PAD}px;top:${node.y+top}px;width:${node.w}px;height:${node.h}px`},
       h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.graphIcon),
         label?h('span',{class:'graph-label'},label):null,
         rejected||entry.runs>1||live?h('span',{class:'node-counters'},
@@ -1040,7 +1044,8 @@ function graphPanel(block, tickets, portrait, selected, requests=[]) {
     h('div',{class:'zoom-tools'},h('button',{type:'button',class:'secondary zoom group-toggle','aria-pressed':String(grouping(portrait)),
         onclick:()=>{setGrouping(!grouping(portrait));desktop.invalidate();render();}},'Group by request'),
       zoom('Zoom out',0.8,'−'),fit,zoom('Zoom in',1.25,'+'),
-      full ? h('button',{type:'button',id:'graph-exit',class:'primary',onclick:exitFull},'Exit') : h('button',{type:'button',id:'graph-full',class:'secondary',onclick:enterFull},'Full screen')));
+      full ? h('button',{type:'button',id:'graph-exit',class:'primary',onclick:exitFull},'Exit') : h('button',{type:'button',id:'graph-full',class:'secondary',onclick:enterFull},'Full screen')),
+    trackerNote?h('p',{class:'graph-tracker-note muted',role:'status'},trackerNote):null);
   const legend = h('ul',{class:'graph-legend','aria-label':'Legend'},
     Object.keys(PHASES).filter(phase=>tickets.some(entry=>phaseOf(entry.outcome)===phase)).map(phase=>h('li',{class:'legend-item '+phase},h('span',{class:'legend-swatch','aria-hidden':'true'},PHASES[phase].icon),LEGEND[phase])),
     layout.edges.length?h('li',null,'A → B: B waits for A'):null,
@@ -1058,7 +1063,7 @@ function graphPanel(block, tickets, portrait, selected, requests=[]) {
     if (selected===id) return;
     selected = id;
     const node = nodes.find(node=>node.dataset.detail===id);
-    for (const other of nodes) other.setAttribute('aria-pressed',String(other===node));
+    for (const other of nodes) if (other.hasAttribute('aria-pressed')) other.setAttribute('aria-pressed',String(other===node));
     highlightNode(node?.dataset.node);
   };
   return panel;
@@ -1276,7 +1281,7 @@ function renderMachineLeases() {
   box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
 function banners() {
-  const list = [...(view?.banners??[]),problem,offline,view?staleness(view.at):''].filter(Boolean);
+  const list = [...(view?.banners??[]),problem,offline,view?staleness(refreshedAt??view.at):''].filter(Boolean);
   const key = JSON.stringify([list,(view?.superagent?.events??[]).filter(row=>row.status==='unhandled'||row.event.kind==='escalation').map(row=>row.event.id)]);
   if ($('banners').dataset.key===key) return;
   $('banners').dataset.key = key;
@@ -1383,6 +1388,7 @@ async function poll(once=false) {
       problem = result.signedOut ? '' : result.problem ?? '';
       if (result.signedOut) booted();
       else if (response.ok && result.snapshot) {
+        refreshedAt = result.refreshedAt;
         view = dashboardSnapshot(result.snapshot);
         render();
         if (booting() || refreshing()) booted();
@@ -1436,6 +1442,14 @@ function navigateDesktop(name, project) {
 const desktop = desktopDashboard($('desktop'),{
   h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,query,
   archived:()=>showArchived,render,navigate:navigateDesktop,controls,note,activityBlock,requestTickets,splitLine,helpFor,
+  async loadTrackerQueue(project) {
+    try {
+      const response = await fetch('/api/project-tracker?'+new URLSearchParams({project}),
+        {headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+      if (response.ok) return await response.json();
+    } catch { /* The local graph stays available on a tracker read failure. */ }
+    return {issues:[],note:'Could not read the tracker queue. Showing retained work.'};
+  },
   decisionDetail,reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,
   withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,disposeGraphs,
   hideDelivered(hide) {

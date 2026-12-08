@@ -18,6 +18,7 @@ export type AssignmentResultReference = Pick<AssignmentResult, 'candidate' | 'br
 export interface GoalOutcomeReceipt {
   key: string;
   status: 'Delivered'|'Completed'|'Blocked'|'Superseded';
+  cancelled?:true;
   narrowed?:NarrowedTicket;
   workflowId?: string;
   evidenceDirectory?: string;

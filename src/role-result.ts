@@ -2,6 +2,8 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DecisionRole} from './backend-config.ts';
 import {criteriaReminder,invariantsReminder} from './invariant-verdict.ts';
+import {applyFileScope,hasFileScopeFinding} from './findings-ledger.ts';
+import {readInvocationInput,readScopedInvocationArtifact} from './invocation-input.ts';
 
 export class RoleFormatError extends Error {
   reply?:string;
@@ -101,6 +103,20 @@ export function roleResult(directory: string, decisionField?:'decision'|'ticketC
     } else if (typeof value.candidate === 'string' || typeof value.message === 'string' || value.waiting || value.coordination || value.rulingRequest) response = value;
   }
   if (!response) throw new RoleFormatError('Role produced no structured result',reply);
+  if(!decisionField&&typeof response.pass==='boolean'&&hasFileScopeFinding(response)){
+    try{
+      const invocation=JSON.parse(readScopedInvocationArtifact(directory,join(directory,'invocation.json'),
+        'invocation.json','File scope verdict').toString('utf8'));
+      const input=readInvocationInput({...invocation,directory}),marker='\n\nVerification candidate:\n';
+      const start=input?.lastIndexOf(marker)??-1;
+      if(input&&start>=0){
+        const context=JSON.parse(input.slice(start+marker.length));
+        if(context.impact&&typeof context.candidate==='string'&&typeof response.candidate==='string'&&
+           /^[a-f0-9]{7,64}$/i.test(response.candidate)&&context.candidate.toLowerCase().startsWith(response.candidate.toLowerCase()))
+          return applyFileScope(response,context.lessonScopeExempt===true);
+      }
+    }catch{/* Historical verdicts retain their original scope. */}
+  }
   return response;
 }
 

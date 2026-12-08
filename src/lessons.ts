@@ -1,8 +1,9 @@
 import {appendFileSync,existsSync,mkdirSync,readFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
+import {LESSONS_FILE} from './change-impact.ts';
 
 /** The project lessons file: short, reviewed, read in full by every role. */
-export const LESSONS_FILE='.factory/lessons.md';
+export {LESSONS_FILE};
 export const LESSONS_LINE_CAP=40;
 
 const lines=(text:string)=>text.replace(/\r?\n$/,'').split(/\r?\n/);
@@ -22,6 +23,14 @@ export function lessonsOverCap(text:string|undefined):string|undefined{
   if(text===undefined)return;
   const count=lines(text).length;
   return count>LESSONS_LINE_CAP?`${LESSONS_FILE} has ${count} lines; the cap is ${LESSONS_LINE_CAP}. Merge or drop older lessons so a new one fits.`:undefined;
+}
+
+export function lessonScopeChange(diff:string):boolean{
+  const hunk=diff.indexOf('\n@@ ');
+  const added=(hunk<0?'':diff.slice(hunk)).split(/\r?\n/)
+    .filter(line=>line.startsWith('+')).map(line=>line.slice(1));
+  const entries=added.filter(line=>line.trim()&&!/^#{1,6}\s/.test(line));
+  return entries.length<=2&&entries.every(line=>/^(?:[-*+]\s+|\d+[.)]\s+)\S/.test(line));
 }
 
 /**

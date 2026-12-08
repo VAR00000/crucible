@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {timedEvents} from '../src/dashboard-data.ts';
+import {ticketLink,timedEvents} from '../src/dashboard-data.ts';
 import {dashboardView,goalView,type DashboardView,type GoalFacts,type TimedEvent} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
 import {base,browser,detail,directory,fixture,fromMore,held,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
@@ -208,9 +208,17 @@ for (const width of [390,1440]) {
     ] as const).map((outcome,index)=>({...outcome,rounds:0,pipeline:[],repairs:[],
       ticket:{label:'#'+(index+1),url:'https://github.com/example/tile-fixture/issues/'+(index+1),title:outcome.title}}));
     active.outcomes[0]!.team = [{name:'Check helper'}];
+    const repair = active.outcomes[1]!;
+    const repairLink = (id:string,url:string) => ticketLink({intake:active.id,outcome:repair.key,title:repair.title,
+      ticket:{tracker:'github',id,url}})!;
+    repair.ticket = repairLink('002','https://api.github.com/repos/EXAMPLE/tile-fixture/issues/002');
     const planning = {...goal('Planning placeholder'),state:'planning' as const};
     const historical = {...goal('Previously delivered'),state:'delivered' as const,active:false,
-      outcomes:[{...active.outcomes[0]!,state:'delivered' as const,phase:'delivered' as const,team:undefined}]};
+      outcomes:[
+        {...active.outcomes[0]!,state:'delivered' as const,phase:'delivered' as const,team:undefined},
+        {...repair,state:'delivered' as const,phase:'delivered' as const,
+          ticket:repairLink('2','https://github.com/example/tile-fixture/issues/2')},
+      ]};
     historical.startedAt = new Date(now-120_000).toISOString();
     const other = {...goal('Other goal'),project:'other',projectName:'Other project',
       outcomes:[{...active.outcomes[0]!,title:'Validate invoices',team:undefined}]};

@@ -19,6 +19,7 @@ export function ciGit(repo:string,signal:AbortSignal){
   const executable=installedGit(repo);
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GCM_TRACE/i.test(key)));
   return async (cwd:string,args:string[],options:{input?:string;env?:NodeJS.ProcessEnv;maxBuffer?:number;timeout?:number}={})=>{
+    signal.throwIfAborted();
     const operation=execute(executable,['--no-replace-objects','-c','core.longpaths=true','-c','core.hooksPath='+devNull,
       '-c','http.followRedirects=false',...args],{cwd,signal,windowsHide:true,encoding:'buffer',
       maxBuffer:options.maxBuffer??256*1024,timeout:options.timeout??15_000,
@@ -26,7 +27,9 @@ export function ciGit(repo:string,signal:AbortSignal){
         GIT_NO_LAZY_FETCH:'1',LC_ALL:'C',...options.env})});
     operation.child.stdin?.on('error',()=>{});
     operation.child.stdin?.end(options.input);
-    return (await operation).stdout;
+    const {stdout}=await operation;
+    signal.throwIfAborted();
+    return stdout;
   };
 }
 type Git = ReturnType<typeof ciGit>;
@@ -40,10 +43,13 @@ async function outsideRepository(git:Git,directory:string){
   throw Error('Public CI files must be outside Git repositories');
 }
 
-export async function inCiExportScratch<T>(request:Pick<CiRequest,'state'>,git:Git,operation:(scratch:string)=>Promise<T>):Promise<T>{
+export async function inCiExportScratch<T>(request:Pick<CiRequest,'state'>,git:Git,signal:AbortSignal,
+  operation:(scratch:string)=>Promise<T>):Promise<T>{
   if (!request.state || !isAbsolute(request.state)) throw Error('Public CI requires an absolute install state path');
+  signal.throwIfAborted();
   const state=await realpath(dirname(request.state));
   await outsideRepository(git,state);
+  signal.throwIfAborted();
   const scratch=await mkdtemp(join(state,'ci-export-'));
   try {
     await git(scratch,['init','--bare','--template=','--object-format=sha1']);
@@ -80,10 +86,11 @@ async function readBlobs(git:Git,cwd:string,entries:TreeEntry[]){
   });
 }
 
-export async function scanCiExport(request:CiRequest,publication:CiExport,ref:string,scratch:string,git:Git,denylistPath?:string):
+export async function scanCiExport(request:CiRequest,publication:CiExport,ref:string,scratch:string,git:Git,signal:AbortSignal,denylistPath?:string):
   Promise<{entries:TreeEntry[];objects:Map<string,string>;message:string;githubChangesDropped:boolean}|CiScanRefusal>{
   const {createPublicScan,isPublishedPath,loadPublicDenylist,parsePublishExclusions,publishExcludeFile,publicDenylistPath,
     publicScanAllowlistFile,reportHits}=await scanModule();
+  signal.throwIfAborted();
   const path=await realpath(denylistPath??publicDenylistPath());
   await outsideRepository(git,dirname(path));
   const denylist=loadPublicDenylist({required:true,path});
@@ -120,8 +127,10 @@ export async function scanCiExport(request:CiRequest,publication:CiExport,ref:st
     ...scan.scanText('git-branch',ref),...scan.scanText('git-repository',publication.repository),
     ...scan.scanText('git-base',publication.base)];
   const objects=new Map<string,string>();
+  signal.throwIfAborted();
   await mkdir(join(scratch,'blobs'));
   for(let offset=0;offset<entries.length;){
+    signal.throwIfAborted();
     // Limit buffered batches while allowing a large file on its own.
     const group=[entries[offset++]!];
     let bytes=group[0]!.size;
@@ -138,12 +147,13 @@ export async function scanCiExport(request:CiRequest,publication:CiExport,ref:st
         if (objects.has(id)) continue;
         const content=blobs.get(path)!.bytes;
         const publicId=createHash('sha1').update('blob '+content.length+'\0').update(content).digest('hex');
-        await writeFile(join(scratch,'blobs',id),content,{flag:'wx'});
+        await writeFile(join(scratch,'blobs',id),content,{flag:'wx',signal});
         objects.set(id,publicId);
       }
     }
     blobs.clear();
   }
+  signal.throwIfAborted();
   if (!hits.length) return {entries,objects,message,githubChangesDropped};
   reportHits(hits);
   return {status:'failed',conclusion:'scan_refused',reason:'public scan refused the candidate ('+hits.length+' hits)'+githubNote};

@@ -415,6 +415,19 @@ export function inspectWorkerJob(id:string,terminate=false):number{
   return Number(result);
 }
 
+export function readVerificationSlotHolders(pid:number,identity:string,verificationClass?:'short',owner?:string):number[] {
+  const ownerParts=owner?.split('|')??[];
+  if(owner!==undefined&&(ownerParts.length!==3||!/^[a-f\d-]{36}$/i.test(ownerParts[0]!)||
+    !/^[1-9]\d*$/.test(ownerParts[1]!)||!/^\d+$/.test(ownerParts[2]!)))throw Error('Invalid check owner binding');
+  const result=invoke(['verification-slot-holders',String(pid),identity,String(verificationClass==='short'),...ownerParts],{
+    timeout:2500,env:{...process.env,HERDR_FACTORY_VERIFICATION_SLOTS:String(longVerificationSlots())},
+  });
+  if(!result)return [];
+  const rows=result.split(/\r?\n/);
+  if(rows.some(row=>!/^[1-9]\d*$/.test(row)||!Number.isSafeInteger(Number(row))))throw Error('Invalid verification slot observation');
+  return rows.map(Number);
+}
+
 export interface WorkerProcessIdentity {
   pid:number;
   identity:string;

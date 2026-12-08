@@ -7,12 +7,21 @@ import {test} from 'node:test';
 import {GitDelivery} from '../src/git.ts';
 import {ticketVerdictInGoal} from '../src/ticket-verdict.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
+import {readInvocationInput} from '../src/invocation-input.ts';
+import {LESSONS_FILE} from '../src/lessons.ts';
+import {preparePolicy} from '../src/temporal/policy.mjs';
+import type {ChangeImpact} from '../src/change-impact.ts';
+import type {Invocation} from '../src/herdr.ts';
 
 type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string}[]};
 type ReadVerification=(invocation:{id:string;cwd:string;directory:string},candidate:string,base:string,
   sourceMvp?:{binding:{candidate:string;base:string;briefRevision:number;policyHash:string};acceptance:string[]},compact?:boolean,contribution?:true)=>Promise<Verdict>;
 const activities:string='../src/temporal/activities.mjs';
 const {readVerification}=await import(activities) as {readVerification:ReadVerification};
+const sourceInput:string='../src/temporal/contribution-input.mjs';
+const {prepareSourceVerification}=await import(sourceInput) as {prepareSourceVerification:
+  (invocation:Invocation,context:{candidate:string;base:string;contributions:[];impact?:ChangeImpact;lessonScopeExempt?:true;policyHash?:string},
+    sourceMvp:undefined,contribution:undefined)=>Promise<Invocation|{finding:string}>};
 
 // A Claude Verifier's final turn is normalized into stdout.log as an assistant message,
 // often with a short preamble and a fenced JSON verdict.
@@ -21,6 +30,44 @@ function claudeVerdict(directory:string,verdict:object){
   const content='Review complete.\n\n```json\n'+JSON.stringify(verdict)+'\n```';
   writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'claude',data:{content,toolRequests:[]}})+'\n');
 }
+
+for(const [name,count,extra,expected] of [
+  ['only a compliant lesson',1,false,[]],
+  ['a compliant lesson and another out-of-scope file',2,true,['extra.txt']],
+  ['a non-compliant lesson change',3,false,[LESSONS_FILE]],
+] as const)test('file scope with '+name,async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-scope-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const cwd=join(root,'repo'),directory=join(root,'verifier'),git=new GitDelivery();
+  mkdirSync(join(cwd,'.factory'),{recursive:true});
+  await git.command(cwd,'init','-b','main');
+  await git.command(cwd,'config','user.name','Proof');await git.command(cwd,'config','user.email','proof@example.invalid');
+  writeFileSync(join(cwd,LESSONS_FILE),'# Lessons\n');
+  writeFileSync(join(cwd,'README.md'),'base');
+  await git.command(cwd,'add','.');await git.command(cwd,'commit','-m','base');
+  const base=await git.command(cwd,'rev-parse','HEAD');
+  writeFileSync(join(cwd,'README.md'),'updated');
+  writeFileSync(join(cwd,LESSONS_FILE),'# Lessons\n'+Array.from({length:count},(_,i)=>`- Validate field ${i+1} before import (#42)\n`).join(''));
+  if(extra)writeFileSync(join(cwd,'extra.txt'),'extra');
+  await git.command(cwd,'add','.');await git.command(cwd,'commit','-m','candidate');
+  const candidate=await git.command(cwd,'rev-parse','HEAD');
+  const spec={id:'review',cwd,directory,executable:process.execPath,args:[],
+    stdin:ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',acceptance:['Update only README.md.']})+ROLE_EVIDENCE};
+  const policy=await preparePolicy(spec,candidate,base,{id:'p',repo:cwd,target:'main',
+    checks:[{name:'unit',kind:'test',executable:process.execPath,args:['-e','']}]});
+  const changed=[LESSONS_FILE,...(extra?['extra.txt']:[])];
+  const prepared=await prepareSourceVerification(spec,{candidate,base,contributions:[],impact:policy.impact,
+    lessonScopeExempt:policy.lessonScopeExempt},undefined,undefined);
+  assert.ok(!('finding' in prepared),JSON.stringify(prepared));
+  const input=readInvocationInput(prepared)!;
+  const context=JSON.parse(input.split('\n\nVerification candidate:\n').at(-1)!);
+  claudeVerdict(directory,{candidate,pass:false,findings:[{scopeFiles:changed}],evidence:[]});
+  writeFileSync(join(directory,'invocation.json'),JSON.stringify(prepared));
+  const verdict=await readVerification(spec,candidate,base);
+  assert.deepEqual({files:context.impact.files.map((file:{path:string})=>file.path),status:verdict.status,findings:verdict.findings,
+    ownerHold:(verdict as Verdict&{ownerHold?:unknown}).ownerHold},
+    {files:[...expected,'README.md'].sort(),status:expected.length?'rejected':'passed',
+      findings:expected.length?['Files outside the brief scope: '+expected.join(', ')]:[],ownerHold:undefined});
+});
 
 test('a plain bound verdict from a Claude Verifier is accepted without extra review fields',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-plain-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));

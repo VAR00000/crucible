@@ -14,6 +14,18 @@ import { serializedCheck } from '../src/serialized-check.ts';
 import { checkQueueInvocation } from '../src/check-stages.ts';
 import { busyCheckOutput } from '../src/shared-check.ts';
 
+test('project stall thresholds accept partial overrides and reject invalid settings', () => {
+  const config = join(tmpdir(), 'crucible-stall-config-fixture', 'crucible.json');
+  const project = {id:'stall-fixture',repo:'.',target:'main',checks:[{name:'test',executable:process.execPath,args:[]}]};
+  const load = (stall?:unknown) => loadProject(config, JSON.stringify({...project,stall}));
+  assert.equal(Reflect.get(load(), 'stall'), undefined);
+  assert.deepEqual(Reflect.get(load({ciMinutes:1,activityMinutes:7}), 'stall'), {ciMinutes:1,activityMinutes:7});
+  for (const stall of [null, [], 2, {unknown:1}, {ciMinutes:0}, {resourceMinutes:-1},
+    {activityMinutes:1.5}, {ciMinutes:'20'}, {activityMinutes:Number.MAX_SAFE_INTEGER+1}]) {
+    assert.throws(() => load(stall), /stall/i);
+  }
+});
+
 test('named project checks share a machine key and only built-in output patterns indicate contention', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-busy-policy-'));
   try {

@@ -2,10 +2,12 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {createHash} from 'node:crypto';
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {withCiExportLock} from '../src/ci-export-lock.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import type {WorkflowClient} from '@temporalio/client';
@@ -189,6 +191,61 @@ async function exportFixture(t:TestContext,outcome:'passed'|'failed',contents='r
 }
 
 const workflowActivities=Symbol.for('fixture.remote-ci.activities');
+
+for(const end of ['stopped','finished'] as const)test(`a ${end} export releases its lock in the same worker`,async t=>{
+  const {request,createDriver,driver,publicGit,publicBase}=await exportFixture(t,'passed');
+  const controller=new AbortController();
+  const entered=Promise.withResolvers<void>(), finish=Promise.withResolvers<CiInspection>();
+  const first=createDriver(async ()=>{
+    entered.resolve();
+    return finish.promise;
+  }).runExport({...request,ticket:'#30'},Date.now()+60_000,controller.signal);
+  const completed=first.catch(error=>error);
+  try{
+    assert.equal(await Promise.race([entered.promise.then(()=>'inspecting'),completed]),'inspecting');
+    if(end==='stopped')controller.abort(Error('Attempt stopped'));
+    else finish.resolve({status:'passed',conclusion:'success',run:{id:1,attempt:1,url:'https://example.invalid'}});
+    const key=createHash('sha256').update(exportSettings.repository).digest('base64url');
+    const database=new DatabaseSync(join(process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY!,`ci-export-${key}.sqlite`),{timeout:0});
+    try{
+      if(end==='finished'){
+        assert.equal((await completed).status,'passed');
+        assert.equal(database.prepare('SELECT count(*) AS count FROM ci_export_holder').get()?.count,0);
+      }
+      const next=await driver.runExport({...request,identity:'00000000-0000-4000-8000-000000000002'},Date.now()+15_000,
+        new AbortController().signal);
+      assert.equal(next.status,'passed',next.reason??'The next export did not pass.');
+      if(end==='stopped')assert.equal(await completed,controller.signal.reason);
+    }finally{database.close();}
+    assert.equal(await publicGit('show-ref'),`${publicBase} refs/heads/main`);
+  }finally{
+    finish.resolve({status:'pending'});
+    controller.abort();
+    await completed;
+  }
+});
+
+test('a new export reclaims a holder after its monotonic lifetime and fences its finalizer',async ()=>{
+  const env={CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY};
+  const repository='fixture/expired', signal=AbortSignal.timeout(10_000);
+  const held=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  const first=withCiExportLock(repository,env,signal,async lock=>{
+    lock.assertHeld();
+    held.resolve();
+    await release.promise;
+    assert.throws(lock.finishAttempt,/expired or changed hands/);
+  },true,undefined,{attempt:'old',ticket:'#30',lifetimeMs:1000});
+  const completed=first.catch(error=>error);
+  try{
+    assert.equal(await Promise.race([held.promise.then(()=>'held'),completed]),'held');
+    assert.equal(await withCiExportLock(repository,env,signal,async lock=>{
+      release.resolve();
+      await first;
+      assert.equal(lock.assertHeld().attempt,'next');
+      return 'acquired';
+    },true,undefined,{attempt:'next',ticket:'#31',lifetimeMs:10_000}),'acquired');
+  }finally{release.resolve();await completed;}
+});
 
 test('public export forwards the provider queue and running observations',async t=>{
   const {request,createDriver,signal}=await exportFixture(t,'passed');
@@ -381,14 +438,18 @@ function exportWorker({request,bare,denylist,shutdown}:Awaited<ReturnType<typeof
   const child=spawn(process.execPath,['--input-type=module','-e',`
     import {remoteCi} from ${JSON.stringify(new URL('../src/remote-ci.ts',import.meta.url).href)};
     import {githubActionsCi} from ${JSON.stringify(new URL('../src/github-actions-ci.ts',import.meta.url).href)};
-    const request=${JSON.stringify({...request,identity})},signal=new AbortController().signal;
+    const request=${JSON.stringify({...request,identity,ticket:identity===request.identity?'#30':'#31'})},signal=new AbortController().signal;
     const driver=remoteCi({...githubActionsCi(),inspect:async ()=>{
       process.send('inspecting');
       await new Promise(resolve=>process.once('message',resolve));
       return {status:'passed',conclusion:'success',run:{id:1,attempt:1,url:'https://example.invalid'}};
     }},{exportUrl:()=>${JSON.stringify(bare)},denylist:${JSON.stringify(denylist)}});
     process.send('started');
-    process.send(await driver.runExport(request,Date.now()+60_000,signal));
+    let waiting;
+    process.send(await driver.runExport(request,Date.now()+60_000,signal,undefined,reason=>{
+      if(reason&&reason!==waiting)process.send(reason);
+      waiting=reason;
+    }));
     process.disconnect();
   `],{stdio:['ignore','ignore','inherit','ipc'],windowsHide:true});
   const exited=once(child,'close');
@@ -409,15 +470,51 @@ test('separate workers serialize exports through the CI wait and both branches a
   second.child.on('message',message=>secondMessages.push(message));
   assert.equal((await once(second.child,'message'))[0],'started');
   await new Promise(resolve=>setTimeout(resolve,5000));
-  assert.equal(secondMessages.length,1,JSON.stringify(secondMessages));
+  await t.test('a waiting export names the ticket holding the lock and when it acquired it',()=>{
+    assert.equal(secondMessages.length,2,JSON.stringify(secondMessages));
+    assert.match(String(secondMessages[1]),/^waiting for the export lock \(held by #30, since \d{4}-/);
+  });
+  await t.test('Doctor names the held lock, worker PID and age',async ()=>{
+    const store=new FactoryStore(request.state!);
+    try{
+      assert.match((await fixture.driver.inspectExports(store,false,fixture.signal)).join(' '),
+        /#30.*pid \d+.*since .*age \d+s/);
+    }finally{store.close();}
+  });
   assert.equal(await publicGit('for-each-ref','--format=%(refname)','refs/heads/'+request.check.branchPrefix),ref);
   const inspecting=once(second.child,'message');
   first.child.send('continue');
   assert.deepEqual(await first.exited,[0,null]);
   assert.equal((await inspecting)[0],'inspecting');
+  const secondRef=`refs/heads/${ciBranch(request.check,'00000000-0000-4000-8000-000000000002')}`;
+  assert.equal(await publicGit('for-each-ref','--format=%(refname)','refs/heads/'+request.check.branchPrefix),secondRef);
   second.child.send('continue');
   assert.deepEqual(await second.exited,[0,null]);
-  assert.equal((secondMessages[2] as {status:string}).status,'passed');
+  assert.equal((secondMessages.at(-1) as {status:string}).status,'passed');
+  assert.equal(await publicGit('show-ref'),`${publicBase} refs/heads/main`);
+});
+
+test('a forward wall-clock jump cannot reclaim a live export or sweep its branch',{timeout:45_000},async t=>{
+  const fixture=await exportFixture(t,'passed');
+  const {request,publicGit,publicBase,ref,signal}=fixture;
+  const worker=exportWorker(fixture);
+  assert.equal((await once(worker.child,'message'))[0],'started');
+  assert.equal((await once(worker.child,'message'))[0],'inspecting');
+  const store=new FactoryStore(request.state!);
+  const now=Date.now;
+  let notes:string[];
+  let branch:string;
+  try{
+    Date.now=()=>now()+3_600_000;
+    notes=await fixture.driver.inspectExports(store,true,signal);
+    branch=await publicGit('for-each-ref','--format=%(refname)','refs/heads/'+request.check.branchPrefix);
+  }finally{
+    Date.now=now;
+    store.close();
+  }
+  assert.deepEqual({held:notes.some(note=>note.includes('held by #30')),branch},{held:true,branch:ref});
+  worker.child.send('continue');
+  assert.deepEqual(await worker.exited,[0,null]);
   assert.equal(await publicGit('show-ref'),`${publicBase} refs/heads/main`);
 });
 
@@ -947,6 +1044,8 @@ test('GitHub Actions classifies the first failure in each non-aggregate job from
     {name:'unnamed action',jobs:[failedSuite(failedStep('Run actions/setup-node@v6',3))],retry:true},
     {name:'post action',jobs:[failedSuite(failedStep('Post Fetch source',11))],retry:true},
     {name:'artifact action',jobs:[failedSuite(failedStep('Run actions/upload-artifact@v4',6))],retry:true},
+    {name:'external action with an explicit name',jobs:[checkout,failedGate],retry:true,
+      source:exportWorkflowFixture.replace('uses: actions/checkout@v6','uses: fixture-org/setup@v1')},
     {name:'matrix-expanded action label',jobs:[failedSuite(failedStep('Upload shard 4',6))],retry:true,
       source:exportWorkflowFixture.replace('- uses: actions/upload-artifact','- name: Upload shard ${{ matrix.shard }}\n        uses: actions/upload-artifact')},
     {name:'first action failure before a later script failure',jobs:[failedSuite(failedStep('Run npm ci',4),failedStep('Fetch source',2))],retry:true},

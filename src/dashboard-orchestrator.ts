@@ -3,7 +3,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
-import {FactoryStore} from './store.ts';
+import {FactoryStore,type Intake} from './store.ts';
 import {factoryRoot} from './dashboard-launch.ts';
 import {projectFile} from './dashboard-actions.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
@@ -32,8 +32,8 @@ export const realHerdr:Herdr = {
 };
 
 /** The project's live interactive Orchestrator terminal, if any: the one its native frontend owns and Core still runs. */
-export async function liveOrchestrator(store:FactoryStore,project:string,herdr:Herdr=realHerdr):Promise<string|undefined> {
-  for (const intake of store.nativeFrontends(project)) {
+export async function liveOrchestrator(store:FactoryStore,project:string,herdr:Herdr=realHerdr,intakes?:Intake[]):Promise<string|undefined> {
+  for (const intake of store.nativeFrontends(project,intakes)) {
     const owner = intake.native?.owner;
     if (owner?.terminal && !owner.retiring && await herdr.live(owner.terminal)) return owner.terminal;
   }

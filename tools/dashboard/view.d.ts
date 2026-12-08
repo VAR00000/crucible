@@ -1,4 +1,5 @@
 import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink} from '../../src/dashboard-model.ts';
+import type {ProjectTrackerQueue} from '../../src/dashboard-tracker.ts';
 
 export function duration(ms:number):string;
 export function checkSeconds(value?:number):string;
@@ -60,7 +61,7 @@ export const PHASES:Record<string,{icon:string;word:string}>;
 export function graphNode(outcome:OutcomeView,goal:{outcomes:OutcomeView[]},runs?:Map<string,number>):{key:string;label:string;title:string;phase:string;
   icon:string;word:string;now:boolean;round:string;detail:string;runs:number};
 export function ticketRuns(view:Shown,goal:GoalView):Map<string,number>;
-export function phaseOf(outcome:Pick<OutcomeView,'phase'|'state'>):string;
+export function phaseOf(outcome:Pick<ProjectGraphOutcome,'phase'|'state'>):string;
 export function working(outcome:OutcomeView):boolean;
 export function dashboardTickets(view:Shown):{goal:GoalView;outcome:OutcomeView;bucket:'running'|'needs'|'queued'|'delivered'}[];
 export interface LiveRow {goal:GoalView;outcome?:OutcomeView;ownerCase?:OwnerCase;value:DisplayStatus;ticket:string;title:string;phase:string;role:string;doing:string;since?:string;tail?:GoalView['tail'];
@@ -68,16 +69,19 @@ export interface LiveRow {goal:GoalView;outcome?:OutcomeView;ownerCase?:OwnerCas
 export function liveRows(goal:GoalView):LiveRow[];
 export function activitySummary(activity:NonNullable<GoalView['tail']>,currentRole?:string):string;
 export function figure(goal:GoalView,now?:number,ticketsShown?:boolean):string;
-export interface ProjectTicket {key:string;outcome:OutcomeView;goal:GoalView;runs:number;deps:string[];request:string;
+type ProjectGraphOutcome = Omit<OutcomeView,'phase'>&{phase?:OutcomeView['phase']|'open'|'tracker-queued'};
+export interface ProjectTicket {key:string;outcome:ProjectGraphOutcome;goal?:GoalView;runs:number;deps:string[];request?:string;
   /** The prerequisites it still waits for, by their latest state. */
   waitsFor?:string[]}
-export function projectTickets(view:Shown,project:string):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
+export function projectTickets(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
 export interface ProjectBlock {id:string;name:string;mark:string;line:string;details:string;canStart:boolean;orchestrator?:DashboardView['projects'][number]['orchestrator'];
   running:GoalView[];attention:OwnerCase[];drafts:GoalView[];history:(GoalView&{earlier:GoalView[]})[];idle:boolean;archived:boolean;needsCount:number;nowCount:number}
 export function projectBlocks(view:Shown&Pick<DashboardView,'projects'>,now?:number,showArchived?:boolean):ProjectBlock[];
 export function archivedCount(view:Pick<DashboardView,'projects'>):number;
 export const GRAPH:{width:number;height:number;layerGap:number;gap:number;dummy:number;componentGap:number};
 export interface GraphItem {key:string;deps?:string[];order?:number;busy?:boolean}
-export function graphLayout<T extends GraphItem>(items:T[],size?:typeof GRAPH,direction?:'across'|'down'):{nodes:{key:string;x:number;y:number;w:number;h:number;item:T}[];
-  edges:{from:string;to:string;points:[number,number][];d:string;head:string}[];width:number;height:number};
+interface GraphLayout<T> {nodes:{key:string;x:number;y:number;w:number;h:number;item:T}[];
+  edges:{from:string;to:string;points:[number,number][];d:string;head:string;offsetX?:number}[];width:number;height:number}
+export function graphLayout<T extends GraphItem>(items:T[],size?:typeof GRAPH,direction?:'across'|'down'):GraphLayout<T>;
+export function projectGraphLayout<T extends GraphItem&{queued?:boolean}>(items:T[],portrait:boolean):GraphLayout<T>;
 export function machineLeaseRow(view:DashboardView|undefined):{label:string;since:string|undefined}[];

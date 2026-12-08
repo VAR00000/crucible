@@ -12,17 +12,18 @@ const activities=proxyActivities<{
   recordRemoteCi(receipt:CiReceipt,verifierDirectory:string,ticket?:CiTicket):Promise<void>;
 }>({startToCloseTimeout:'35 seconds',scheduleToCloseTimeout:'40 seconds',heartbeatTimeout:'10 seconds',
   retry:{maximumAttempts:1},cancellationType:'WAIT_CANCELLATION_COMPLETED'});
-async function runExport(request:CiRequest,deadline:number,boundary?:()=>Promise<void>):Promise<CiExportResult>{
+async function runExport(request:CiRequest,deadline:number,boundary?:()=>Promise<void>,ticket?:CiTicket):Promise<CiExportResult>{
   const timeout=Math.max(1,deadline-Date.now())+120_000;
-  const {runRemoteCiExport}=proxyActivities<{runRemoteCiExport(request:CiRequest,deadline:number):Promise<CiExportResult>}>({
+  const {runRemoteCiExport}=proxyActivities<{runRemoteCiExport(request:CiRequest,deadline:number,ticket?:CiTicket):Promise<CiExportResult>}>({
     startToCloseTimeout:timeout,scheduleToCloseTimeout:timeout,heartbeatTimeout:'10 seconds',
     retry:{maximumAttempts:1},cancellationType:'WAIT_CANCELLATION_COMPLETED'});
   const unavailable:CiExportResult={status:'unavailable',conclusion:'unavailable',reason:'The public CI export could not be confirmed.'};
   await boundary?.();
-  if(!boundary)return retryable(runRemoteCiExport(request,deadline),unavailable);
+  const execute=()=>ticket?runRemoteCiExport(request,deadline,ticket):runRemoteCiExport(request,deadline);
+  if(!boundary)return retryable(execute(),unavailable);
   const scope=new CancellationScope();
   let finished=false;
-  const result=scope.run(()=>retryable(runRemoteCiExport(request,deadline),unavailable)).finally(()=>{finished=true;});
+  const result=scope.run(()=>retryable(execute(),unavailable)).finally(()=>{finished=true;});
   // Observe rejection even while a workflow boundary is pending.
   void result.catch(()=>{});
   try{
@@ -51,7 +52,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
   const branch=ciBranch(check,identity);
   if(check.export){
     onWait('Waiting for the public CI export and matching push run.');
-    const first=await runExport(request,deadline,boundary);
+    const first=await runExport(request,deadline,boundary,ticket);
     let result=first;
     let attempt=request;
     let initialFailure:CiReceipt['initialFailure'];
@@ -64,7 +65,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
       onWait('Retrying public CI once on the same candidate after a setup failure.',undefined,attempt);
       // Temporal records the first result before scheduling the retry. Replays use that same activity.
       // An unconfirmed activity must not publish again.
-      result=await runExport(attempt,deadline,boundary);
+      result=await runExport(attempt,deadline,boundary,ticket);
     }
     return retainRemoteCheck({check,candidate,base,policyHash,directory:attempt.directory,identity:attempt.identity,branch:ciBranch(check,attempt.identity),...result,
       ...(initialFailure?{initialFailure}:{}),startedAt,

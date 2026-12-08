@@ -69,7 +69,7 @@ function failureKind(job:GitHubJob,jobs:WorkflowJobs):FailureKind|undefined {
     const script=typeof step.run==='string';
     const command=script?step.run:step.uses;
     if(typeof command!=='string')continue;
-    const kind=!script&&/^actions\//i.test(command)?'setup':'project';
+    const kind=!script&&!command.trimStart().startsWith('./')?'setup':'project';
     // GitHub reports display names. Resolve each to its declaration before using the step kind.
     const name=typeof step.name==='string'?step.name:'Run '+command.trim().split(/\r?\n/,1)[0];
     if(displayNameMatches(name,first.name))kinds.push(kind);
@@ -155,20 +155,40 @@ async function logTail(response:Response,env:NodeJS.ProcessEnv):Promise<Pick<CiJ
   return {...(complete?{tail:complete}:{}),logGap};
 }
 
-export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env):CiProvider {
+export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env) {
+  const token=()=>env.GH_TOKEN?.trim()||env.GITHUB_TOKEN?.trim();
+  const read=(repository:string,path:string,signal:AbortSignal)=>{
+    const bearer=token();
+    return fetcher(`${api}/repos/${repository}/actions${path}`,{signal,redirect:'manual',
+      headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(bearer?{Authorization:`Bearer ${bearer}`}:{})}});
+  };
+  const runsPath=({workflow,branch,candidate}:Omit<CiRunQuery,'candidate'|'readWorkflow'|'repository'>&{candidate?:string})=>{
+    const filters=new URLSearchParams({branch,event:'push',per_page:'20'});
+    if(candidate)filters.set('head_sha',candidate);
+    return `/workflows/${encodeURIComponent(workflow)}/runs?${filters}`;
+  };
+  const activeStatuses=new Set(['queued','in_progress','requested','waiting','pending']);
+  const runActivity=async (query:Omit<CiRunQuery,'candidate'|'readWorkflow'>&{candidate?:string},signal:AbortSignal)=>{
+    const response=await read(query.repository,runsPath(query),signal);
+    if(!response.ok){await response.body?.cancel();return;}
+    const listing=await response.json();
+    const rows=listing?.workflow_runs;
+    if(!Array.isArray(rows)||listing.total_count!==rows.length||rows.some(row=>
+      row?.head_branch!==query.branch||row.event!=='push'||!positiveInt(row.id)||!positiveInt(row.run_attempt)||
+      typeof row.head_sha!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.head_sha)||
+      query.candidate&&row.head_sha!==query.candidate||row.status!=='completed'&&!activeStatuses.has(row.status)))return;
+    return rows.length?'active' as const:'absent' as const;
+  };
+
   async function inspect(query:CiRunQuery,known:CiRun|undefined,cancel:AbortSignal):Promise<CiInspection> {
-    const {repository,workflow,branch,candidate}=query;
+    const {repository,branch,candidate}=query;
     const signal=AbortSignal.any([cancel,AbortSignal.timeout(requestTimeout)]);
-    const token=env.GH_TOKEN?.trim()||env.GITHUB_TOKEN?.trim();
-    const headers={Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(token?{Authorization:`Bearer ${token}`}:{})};
-    const actions=`${api}/repos/${repository}/actions`;
-    const get=(path:string)=>fetcher(actions+path,{headers,signal,redirect:'manual'});
+    const get=(path:string)=>read(repository,path,signal);
     const unavailable=(reason:string,run=known):Extract<CiInspection,{status:'unavailable'}>=>
       ({status:'unavailable',reason,...(run?{run}:{})});
     let active=known;
     try {
-      const filters=new URLSearchParams({head_sha:candidate,branch,event:'push',per_page:'20'});
-      const response=await get(known?`/runs/${known.id}`:`/workflows/${encodeURIComponent(workflow)}/runs?${filters}`);
+      const response=await get(known?`/runs/${known.id}`:runsPath(query));
       if (!response.ok) {
         await response.body?.cancel();
         return unavailable(`GitHub Actions could not read the configured workflow run (HTTP ${response.status}).`);
@@ -274,5 +294,5 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
       return unavailable('GitHub Actions is unavailable. Waiting to read the same workflow run.',active);
     }
   }
-  return {repository:githubRepository,inspect};
+  return {repository:githubRepository,inspect,runActivity} satisfies CiProvider&{runActivity:typeof runActivity};
 }

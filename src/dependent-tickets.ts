@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {lstatSync} from 'node:fs';
 import {join} from 'node:path';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {GitDelivery} from './git.ts';
@@ -62,6 +63,7 @@ export function retainedGoalCapture(state:string,intake:Intake):{intake:Intake;p
   const artifacts=join(state,'native',intake.id,'artifacts'),directory=join(artifacts,'temporal-'+revision);
   const path=join(directory,'goal.json'),binding=intake.temporalGoalManifest;
   try{
+    if(!lstatSync(path,{throwIfNoEntry:false})?.isFile())return;
     if(!insidePath(state,artifacts)||!insidePath(artifacts,directory)||binding&&!samePath(binding.path,path))return;
     const bytes=readScopedInvocationArtifact(directory,path,'goal.json','Retained goal');
     if(binding&&createHash('sha256').update(bytes).digest('hex')!==binding.sha256)return;
@@ -151,14 +153,16 @@ interface Attempt {intake:Intake;project:Project;bindings:TicketBinding[];report
 interface Retry {attempt:Attempt;capture:CapturedContinuation;binding:TicketBinding;commit?:string}
 
 /** Only explicitly attributed reruns can unblock held tickets. Group them by their captured original goal. */
-export function dependentOffers(store:FactoryStore,intakes:Intake[],read:GoalReport):Map<string,DependentOffer|ContinuationProblem>{
+export function dependentOffers(store:FactoryStore,intakes:Intake[],read:GoalReport,
+  ticketBatch?:ReadonlyMap<string,TicketBinding[]>):Map<string,DependentOffer|ContinuationProblem>{
   const offers=new Map<string,DependentOffer|ContinuationProblem>();
   if(!intakes.some(intake=>intake.retryFrom?.continuation))return offers;
   const projects=new Map(store.projects().map(project=>[project.id,project]));
   const attempts = intakes.flatMap((intake):Attempt[]=>{
     const project=intake.temporalProject??projects.get(intake.project);
     if(!project)return [];
-    const bindings=store.tickets(intake.id),run=intake.temporalAdmission?.runId,report=run?read(run):undefined;
+    const bindings=ticketBatch?ticketBatch.get(intake.id)??[]:store.tickets(intake.id);
+    const run=intake.temporalAdmission?.runId,report=run?read(run):undefined;
     return [{intake,project,bindings,report:report?.runId===run?report:settledRetryReport(intake,bindings)}];
   });
   const originRetries=new Map<string,Retry[]>();

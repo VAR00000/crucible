@@ -15,10 +15,13 @@ import {GitDelivery} from './git.ts';
 import {ticketEvidencePath} from './mvp-read-shell.ts';
 import type {TicketCriterionEvidence} from './ticket-need.ts';
 
+export function ticketLedgerName(identity:string):string {
+  return createHash('sha256').update(identity).digest('hex').slice(0,32)+'.json';
+}
+
 export function ticketDecisions(state:string,identity:string,{strict=false}={}):DecisionRecord[]|undefined {
   try{
-    const name=createHash('sha256').update(identity).digest('hex').slice(0,32)+'.json';
-    const ledger=JSON.parse(readFileSync(join(state,'ledgers',name),'utf8')) as {version?:number;entries?:unknown[];decisions?:DecisionRecord[]};
+    const ledger=JSON.parse(readFileSync(join(state,'ledgers',ticketLedgerName(identity)),'utf8')) as {version?:number;entries?:unknown[];decisions?:DecisionRecord[]};
     if(strict&&(ledger.version!==1||!Array.isArray(ledger.entries)||ledger.decisions?.some(item=>
       !['rule','split','narrow'].includes(item.kind)||!['active','revoked'].includes(item.status))))
       throw Error('Invalid ticket decisions');

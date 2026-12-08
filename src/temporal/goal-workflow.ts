@@ -519,6 +519,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         }
         catch(error){
           if(CancellationScope.current().consideredCancelled||!(error instanceof ChildWorkflowFailure))throw error;
+          if(isCancellation(error))return settle({key:item.key,workflowId,status:'Blocked',cancelled:true});
           const cause=error.cause instanceof Error&&error.cause.message?error.cause.message:error.message;
           return settle({key:item.key,workflowId,status:'Blocked',reason:`The outcome's workflow failed: ${cause}`.slice(0,2000)});
         } finally{

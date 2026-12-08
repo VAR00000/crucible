@@ -47,6 +47,7 @@ export interface Project extends GitProject {
   upstream?: { remote: string; branch: string };
   checks: CheckCommand[];
   ciChecks?: CiCheck[];
+  stall?: StallSettings;
   /** Binds automatically detected commands so later explicit edits remain authoritative. */
   inferredChecks?: {source:'npm-scripts';fingerprint:string};
   concurrency?: number;
@@ -80,6 +81,18 @@ export interface Project extends GitProject {
   holds?:HoldSettings;
   /** auto (default): the scheduler sizes itself from the machine; explicit caps bound it. */
   parallelism?:Parallelism;
+}
+
+export const stallDefaults={ciMinutes:20,resourceMinutes:30,activityMinutes:45};
+export type StallSettings=Partial<Record<keyof typeof stallDefaults,number>>;
+
+function parseStallSettings(value:unknown):StallSettings {
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('stall must be an object');
+  for(const [key,minutes] of Object.entries(value)){
+    if(!Object.hasOwn(stallDefaults,key))throw Error(`Unknown stall setting ${key}`);
+    if(!Number.isSafeInteger(minutes)||minutes<=0)throw Error(`stall.${key} must be a positive safe integer in minutes`);
+  }
+  return value;
 }
 export interface ParallelismCaps {maxParallelTickets?:number;maxAgentsPerTicket?:number;maxLocalJobs?:number;stepDownAfterSeconds?:number}
 export type Parallelism='auto'|ParallelismCaps;
@@ -209,11 +222,13 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const architecture=value.architecture===undefined?undefined:parseArchitectureSettings(value.architecture);
   const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
+  const stall=value.stall===undefined?undefined:parseStallSettings(value.stall);
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
     concurrency: value.concurrency, timeouts: value.timeouts, ...(value.bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
+    ...(stall?{stall}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),
     ...(value.review?.firstPassVerifiers!==undefined?{review:{firstPassVerifiers:value.review.firstPassVerifiers as number}}:{}),

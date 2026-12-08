@@ -9,8 +9,9 @@ import {projectGitEnvironment} from './project-git-environment.ts';
 import {GitDelivery} from './git.ts';
 import {affectedChecksForCandidate} from './startup.ts';
 import {verificationPolicyHash} from './verification-policy.ts';
-import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,writeFileSync} from 'node:fs';
+import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,watch,writeFileSync,type FSWatcher} from 'node:fs';
 import {basename,dirname,isAbsolute,join,relative} from 'node:path';
+import {samePath} from './path-identity.ts';
 import {promisify} from 'node:util';
 import {codexLog,roleLog} from './dashboard-activity.ts';
 import {roleResult} from './role-result.ts';
@@ -20,14 +21,15 @@ import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from '.
 import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
 import {RepositoryOwnership} from './repository-ownership.ts';
 import {ticketCloseFailure,type TicketBinding} from './tickets.ts';
+import {boundTicketIdentity} from './tracker.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
-import {ticketDecisions} from './ticket-verdict.ts';
+import {ticketDecisions,ticketLedgerName} from './ticket-verdict.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import type {IntegratedDelivery} from './temporal/ticket-integration.ts';
 import {projectFile} from './dashboard-actions.ts';
 import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButton} from './dashboard-orchestrator.ts';
 import {checkRuns,checkTiming} from './check-budget.ts';
-import {currentEvidence,dashboardView,goalView,shortTitle,verdictView,type CheckTime,type GoalFacts,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
+import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckTime,type DashboardView,type GoalFacts,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
 import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
 import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
@@ -46,6 +48,8 @@ import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
 import {pendingWhatsNew} from './dashboard-release.ts';
 import {namesCandidate} from './source-verdict.ts';
+import {collectPlanningStalls,collectStalls,StallCiReads} from './dashboard-stall-data.ts';
+import type {StallGoal} from './watch-events.ts';
 
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
@@ -61,7 +65,8 @@ function json<T>(path:string):T|undefined {
 }
 function contains(root:string,path:string) {
   try {
-    const local = relative(realpathSync(root),realpathSync(path));
+    const target=realpathSync.native(path);
+    const local = relative(realpathSync.native(root),target);
     return !!local && !isAbsolute(local) && !local.startsWith('..');
   } catch {return false;}
 }
@@ -78,7 +83,8 @@ export {ticketDecisions} from './ticket-verdict.ts';
 export function ticketLink(binding:TicketBinding|undefined):TicketLink|undefined {
   if (!binding?.ticket) return;
   const {tracker,id,url} = binding.ticket;
-  return {label:tracker==='github'?'#'+id:'AB#'+id,url,title:binding.title,
+  const identity=boundTicketIdentity(binding.ticket);
+  return {label:tracker==='github'?'#'+id:'AB#'+id,url,title:binding.title,...(identity?{identity}:{}),
     ...(binding.settlement?.closed?{closed:true}:{})};
 }
 
@@ -366,7 +372,8 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
       ...(event.candidate?{candidate:event.candidate}:{}),...(event.base?{base:event.base}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
       ...(event.ci?{ci:event.ci}:{}),...(event.policyHash?{policyHash:event.policyHash}:{}),
-      ...(progress?.github?{github:progress.github,ci:{...event.ci!,url:progress.url},...(event.stage==='Waiting for CI'?{at:progress.at}:{})}:
+      ...(progress?.lockWait&&event.stage==='Waiting for CI'?{detail:progress.lockWait}:
+        progress?.github?{github:progress.github,ci:{...event.ci!,url:progress.url},...(event.stage==='Waiting for CI'?{at:progress.at}:{})}:
         progress&&event.stage==='Waiting for CI'?{at:progress.at,detail:progress.state==='queued'?'The configured pipeline is waiting for a runner.':
         progress.state==='running'?'The configured pipeline is running.':'The configured pipeline completed without a usable result.',
         ci:{...event.ci!,url:progress.url}}:{}),
@@ -383,10 +390,13 @@ function ciRunProgress(native:string,event:NonNullable<Report['progress']>[numbe
     !event.ci||!event.candidate||!event.base)return;
   const path=contained(native,event.directory,'ci-progress.json');
   const progress=path?json<CiRunProgress>(path):undefined;
-  if(progress&&progress.identity===event.invocation&&progress.candidate===event.candidate&&progress.base===event.base&&
-    progress.name===event.ci.name&&(typeof progress.github?.status==='string'||['queued','running','unavailable'].some(state=>state===progress.state))&&
-    typeof progress.url==='string'&&/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/[1-9]\d*$/.test(progress.url)&&
-    validTime(progress.at)&&(event.stage!=='Waiting for CI'||!validTime(event.at)||Date.parse(progress.at)>=Date.parse(event.at)))return progress;
+  if(!progress||progress.identity!==event.invocation||progress.candidate!==event.candidate||progress.base!==event.base||
+    progress.name!==event.ci.name||!validTime(progress.at)||
+    event.stage==='Waiting for CI'&&validTime(event.at)&&Date.parse(progress.at)<Date.parse(event.at))return;
+  if(typeof progress.lockWait==='string'&&
+    /^waiting for the export lock \(held by (?:(?:AB)?#\d+|a local ticket|CI branch cleanup), since [\d:T.Z-]+\)$/.test(progress.lockWait))return progress;
+  if((typeof progress.github?.status==='string'||['queued','running','unavailable'].some(state=>state===progress.state))&&
+    typeof progress.url==='string'&&/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/[1-9]\d*$/.test(progress.url))return progress;
 }
 
 type UsageReceipt = Pick<TimedEvent,'codebaseMemoryUsage'|'codebaseMemoryRole'>;
@@ -414,11 +424,11 @@ function observedUsage(native:string,directory:string):UsageReceipt {
  */
 export function contained(root:string,directory:string,file?:string):string|undefined {
   try {
-    const folder = lstatSync(directory);
-    if (folder.isSymbolicLink() || !folder.isDirectory() || !contains(root,directory)) return;
-    if (!file) return directory;
-    const path = join(directory,file), entry = lstatSync(path);
-    if (entry.isSymbolicLink() || !entry.isFile() || entry.nlink>1 || !contains(root,path)) return;
+    const folder = lstatSync(directory,{throwIfNoEntry:false});
+    if (!folder?.isDirectory() || folder.isSymbolicLink()) return;
+    if (!file) return contains(root,directory)?directory:undefined;
+    const path = join(directory,file), entry = lstatSync(path,{throwIfNoEntry:false});
+    if (!entry?.isFile() || entry.isSymbolicLink() || entry.nlink>1 || !contains(root,directory) || !contains(root,path)) return;
     return path;
   } catch {return;}
 }
@@ -566,6 +576,20 @@ export function readPriority(run:string|undefined,reports:Map<string,Sample<Repo
 }
 
 export class DashboardData {
+  sampledAt?:string;
+  stallObservations:ReadonlyMap<string,StallGoal>=new Map();
+  private readonly history=new Map<string,{inputs:unknown[];facts:GoalFacts;checkedAt:number;ledgers:string[];ledgerRevision:number}>();
+  private readonly artifactVersions=new Map<string,number>();
+  private artifactEpoch=0;
+  private readonly ledgerVersions=new Map<string,number>();
+  private ledgerRevision=0;
+  private readonly listeners=new Map<string,FSWatcher>();
+  private classified?:{facts:GoalFacts[];changes:unknown;goals:GoalView[];at:number;expires:number};
+  private readonly views=new Map<boolean,{goals:GoalView[];context:Omit<Parameters<typeof dashboardView>[1],'at'>;view:DashboardView}>();
+  private recovery?:string;
+  private needsRetention=true;
+  private readonly stallCiReads=new StallCiReads();
+  private readonly pendingStallReports=new Map<string,Report>();
   readonly reports = new Map<string,Sample<Report>>();
   readonly missing = new Map<string,number>();
   readonly turnEnds = new Map<string,string>();
@@ -578,7 +602,7 @@ export class DashboardData {
     const list = this.activity.get(key) ?? [];
     if (tail && list.at(-1)?.text!==tail.text) {list.push(tail);if (list.length>10) list.shift();this.activity.set(key,list);}
     if (this.activity.size>400) this.activity.delete(this.activity.keys().next().value!);
-    return list;
+    return [...list];
   }
   readonly pushed = new Map<string,boolean>();
   readonly reading = new Set<string>();
@@ -623,11 +647,111 @@ export class DashboardData {
     return report && report.status!=='RUNNING' ? [] : report?.invocations?.map(item=>item.directory);
   }
 
+  close(){
+    for(const listener of this.listeners.values())listener.close();
+    this.listeners.clear();
+  }
+
+  private watchArtifacts(root:string){
+    if(this.listeners.has(root))return;
+    try{
+      const listener=watch(root,{recursive:true,persistent:false},(_event,file)=>{
+        const [area,id]=file?.split(/[\\/]/)??[];
+        if(area==='native'&&id){
+          this.artifactVersions.set(id,(this.artifactVersions.get(id)??0)+1);
+        }else if(area==='ledgers'&&root===this.state&&id&&/^[a-f0-9]{32}\.json$/.test(id)){
+          this.ledgerVersions.set(id,++this.ledgerRevision);
+        }else if(area==='native')this.artifactEpoch++;
+      });
+      this.listeners.set(root,listener);
+      listener.on('error',()=>{
+        listener.close();
+        this.listeners.delete(root);
+      });
+    }catch{/* Periodic history reads also cover unavailable filesystem notifications. */}
+  }
+
+  private readFacts(store:FactoryStore,intakes:Intake[],projects:ReturnType<FactoryStore['projects']>,names:Map<string,string>,
+    bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number){
+    if(!reuse)return Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,bindings.get(intake.id)??[])));
+    this.watchArtifacts(this.state);
+    if(this.routeState)this.watchArtifacts(this.routeState);
+    const byProject=new Map(projects.map(project=>[project.id,project]));
+    const seen=new Set(intakes.map(intake=>intake.id));
+    for(const id of this.history.keys())if(!seen.has(id))this.history.delete(id);
+    for(const id of this.artifactVersions.keys())if(!seen.has(id))this.artifactVersions.delete(id);
+    // Reconcile Git and other inputs outside the watched state, and recover from missed file events.
+    // Visit the least recently refreshed records first, including after a long gap between refreshes.
+    const due=new Set<string>();
+    for(const [id,cached] of this.history){
+      if(at-cached.checkedAt>=60_000)due.add(id);
+      if(due.size===8)break;
+    }
+    // Events received while reading facts stay newer than this pass.
+    const ledgerRevision=this.ledgerRevision;
+    return Promise.all(intakes.map(async intake=>{
+      const id=intake.id,admission=intake.temporalAdmission,binding=admission??intake.temporalTurn;
+      const report=admission?.runId?this.reports.get(admission.runId):undefined;
+      const tickets=bindings.get(id)??[],cached=this.history.get(id);
+      const inputs=[intake,byProject.get(intake.project),tickets,report?.value,report?.unavailable,
+        binding&&this.bindingUnavailable(binding),admission?.runId&&this.missing.has(admission.runId),
+        turnsOf(intake).map(turn=>this.turnEnds.get(turn.runId!)),this.artifactEpoch,this.artifactVersions.get(id)];
+      const live=intake.pending||report?.value?.status==='RUNNING';
+      const unchanged=cached&&isDeepStrictEqual(inputs,cached.inputs)&&
+        (cached.ledgerRevision===ledgerRevision||!cached.ledgers.some(name=>(this.ledgerVersions.get(name)??0)>cached.ledgerRevision));
+      if(unchanged&&!live&&!due.has(id)){
+        cached.ledgerRevision=ledgerRevision;
+        return cached.facts;
+      }
+      const result=await this.goalFacts(store,intake,names.get(intake.project)??intake.project,tickets);
+      const facts=cached&&isDeepStrictEqual(result,cached.facts)?cached.facts:result;
+      const ledgers=facts.outcomes.map(({key})=>ticketLedgerName(tickets.find(ticket=>ticket.outcome===key)?.ticket?.url??id+'/'+key));
+      this.history.delete(id);
+      this.history.set(id,{inputs,facts,checkedAt:at,ledgers,ledgerRevision});
+      return facts;
+    }));
+  }
+
+  private async classify(store:FactoryStore,intakes:Intake[],facts:GoalFacts[],bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number){
+    const offers=dependentOffers(store,intakes,runId=>this.reports.get(runId)?.value,bindings);
+    const continuation=new Map<string,Pick<GoalFacts,'dependentContinuation'|'dependentContinuationProblem'>>();
+    await Promise.all([...offers].map(async ([id,offer])=>{
+      const problem='reason' in offer?offer:await verifyDependentOffer(offer);
+      continuation.set(id,problem?{dependentContinuationProblem:problem.reason}:
+        'summary' in offer?{dependentContinuation:offer.summary}:{});
+    }));
+    const recovery=new Map<string,GoalFacts['workerRecovery']>();
+    for(const goal of facts){
+      const reason=this.workerRecoveryProblems.get(goal.id);
+      if(!reason)continue;
+      if(goal.historyMissing||goal.ended||goal.status&&goal.status!=='RUNNING')this.workerRecoveryProblems.delete(goal.id);
+      else recovery.set(goal.id,{reason,command:workerStartCommand(this.state,goal.id)});
+    }
+    const continued=new Set(intakes.filter(intake=>!intake.dashboardDismissedAt).map(intake=>intake.continuationOf));
+    const questions=intakes.map(intake=>{
+      const question=!continued.has(intake.id)&&openIntakeQuestion(intake);
+      return question?question.trim().slice(0,6000):undefined;
+    });
+    const previous=this.classified,changes=[continuation,recovery,questions];
+    if(reuse&&previous&&at>=previous.at&&at<previous.expires&&facts.length===previous.facts.length&&
+      facts.every((goal,index)=>goal===previous.facts[index])&&isDeepStrictEqual(changes,previous.changes))return previous.goals;
+    const current=facts.map((goal,index)=>({...goal,...continuation.get(goal.id),workerRecovery:recovery.get(goal.id),
+      openPlanningQuestion:questions[index]??goal.openPlanningQuestion,outcomes:goal.outcomes.map(outcome=>outcome.checkTime?
+        {...outcome,checkTime:{...outcome.checkTime}}:outcome)}));
+    markSuperseded(current);
+    checkTrends(current);
+    const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.continuedDependants&&goal.ready);
+    const goals=selected.map(goal=>goalView(goal,at));
+    const expires=selected.reduce((expiry,goal)=>Math.min(expiry,goalViewExpiry(goal,at)),Infinity);
+    if(reuse)this.classified={facts,changes,goals,at,expires};
+    return goals;
+  }
+
   retain() {
     const finished = [...this.reports].filter(([,entry])=>entry.value && entry.value.status!=='RUNNING' && entry.at)
       .sort(([,a],[,b])=>Date.parse(b.at!)-Date.parse(a.at!)).slice(0,500);
     const key = finished.map(([run,entry])=>run+entry.at).join()+'|'+this.turnEnds.size;
-    if (key===this.retainedKey) return;
+    if (key===this.retainedKey) return true;
     try {
       mkdirSync(dirname(this.retainedFile),{recursive:true});
       const temporary = this.retainedFile+'.tmp';
@@ -635,7 +759,8 @@ export class DashboardData {
         turns:Object.fromEntries(this.turnEnds)}));
       renameSync(temporary,this.retainedFile);
       this.retainedKey = key;
-    } catch {/* Retention is best effort; the live view does not depend on it. */}
+      return true;
+    } catch {return false;}
   }
 
   private bindingKey(binding:Pick<TemporalAdmission,'address'|'namespace'>) {
@@ -667,7 +792,10 @@ export class DashboardData {
               for (const turn of pending.slice(0,10)) {
                 try {
                   const described = await workflow.getHandle(turn.workflowId,turn.runId).describe();
-                  if (described.closeTime) this.turnEnds.set(turn.runId!,described.closeTime.toISOString());
+                  if (described.closeTime) {
+                    this.turnEnds.set(turn.runId!,described.closeTime.toISOString());
+                    this.needsRetention=true;
+                  }
                 } catch (error) {
                   if (error instanceof WorkflowNotFoundError) this.turnMissing.add(turn.runId!);
                 }
@@ -696,24 +824,29 @@ export class DashboardData {
     return this.pushed.get(sha) ? {...short,url:`${base}/commit/${sha}`} : short;
   }
 
-  async refresh(supervisor?:WorkerSupervisor,watcherWarning?:string,options:{project?:string;readOnly?:boolean;copiedState?:boolean}={}) {
+  async refresh(supervisor?:WorkerSupervisor,watcherWarning?:string,options:{
+    project?:string;readOnly?:boolean;copiedState?:boolean;watchStalls?:boolean;mode?:'observe'|'publish'|'both'
+  }={}) {
+    const observe=options.mode!=='publish',reuse=options.mode!==undefined,watchOnly=options.mode==='observe';
     const store = new FactoryStore(join(this.state,'factory.sqlite'),{readOnly:true,copiedState:options.copiedState});
     if (this.routeState) Object.assign(store as unknown as {repositories:RepositoryOwnership},{repositories:new RepositoryOwnership(join(this.routeState,'factory.sqlite'))});
     try {
       const projects = store.projects().filter(project=>!options.project||project.id===options.project);
       const intakes = store.intakes(options.project);
       const owner = store.runnerOwner();
-      const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
-      for (const binding of [owner?.temporal,...intakes.map(intake=>intake.temporalAdmission??intake.temporalTurn)]) {
-        if (binding) bindings.set(this.bindingKey(binding),binding);
+      if(observe){
+        const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
+        for (const binding of [owner?.temporal,...intakes.map(intake=>intake.temporalAdmission??intake.temporalTurn)]) {
+          if (binding) bindings.set(this.bindingKey(binding),binding);
+        }
+        const turnsToClose = intakes.flatMap(intake=>turnsOf(intake)).filter(turn=>turn.runId&&!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId)).reverse();
+        await this.observeTemporal(bindings.size?[...bindings.values()]:[this.runtime],turnsToClose);
       }
-      const turnsToClose = intakes.flatMap(intake=>turnsOf(intake)).filter(turn=>turn.runId&&!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId)).reverse();
-      await this.observeTemporal(bindings.size?[...bindings.values()]:[this.runtime],turnsToClose);
       const running = this.health.value?.runs ?? new Set<string>();
       let worker:Health['worker'] = 'down';
       try {worker = owner && store.runnerIsAlive() ? 'up' : 'down';} catch {worker = 'unknown';}
-      let workerRecovery:string|undefined;
-      if(supervisor && (worker==='down'||this.workerRecoveryProblems.size))try{
+      if(observe)this.recovery=undefined;
+      if(observe && supervisor && (worker==='down'||this.workerRecoveryProblems.size))try{
         const {activeWorkerIntake,workerIntakeCandidates,workerIntakeHasRoute}=await import('./temporal-assignment-status.ts');
         const candidates=workerIntakeCandidates(store);
         const eligible=new Set(candidates.map(({id})=>id));
@@ -735,73 +868,57 @@ export class DashboardData {
           const unacknowledged=candidates.filter(({retained})=>!retained.runId&&!this.bindingUnavailable(retained));
           if(!candidate && unacknowledged.length)
             candidate=await activeWorkerIntake(store,unacknowledged).catch(()=>undefined);
-          workerRecovery=supervisor.update(this.state,store,candidate);
+          this.recovery=supervisor.update(this.state,store,candidate);
         }
       }catch(error){
         workerLogger(this.state)('observation-error',{detail:String(error)});
       }
-      const toRead = intakes.filter(({temporalAdmission:admission})=>admission?.runId&&!this.bindingUnavailable(admission)&&
+      const lastRead=(run:string|undefined)=>run?this.reports.get(run)?.at??'':'';
+      const toRead = observe?intakes.filter(({temporalAdmission:admission})=>admission?.runId&&!this.bindingUnavailable(admission)&&
         !this.reading.has(admission.runId)&&readPriority(admission.runId,this.reports,running,this.missing)>0)
-        .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing));
-      const reads = toRead.slice(0,12).map(async intake=>{
+        .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing)||
+          lastRead(a.temporalAdmission?.runId).localeCompare(lastRead(b.temporalAdmission?.runId))):[];
+      const reader=toRead.length?await import('./temporal-assignment-status.ts').catch(()=>undefined):undefined;
+      const reads = reader?toRead.slice(0,12).map(async intake=>{
         const runId = intake.temporalAdmission!.runId!;
+        if(this.reading.has(runId))return;
         this.reading.add(runId);
         try {
-          const {inspectTemporalGoalReports} = await import('./temporal-assignment-status.ts');
           const address = intake.temporalAdmission!.address??this.runtime.address;
-          const value = await inspectTemporalGoalReports(store,intake.id,address,'dashboard');
+          const value = await reader.inspectTemporalGoalReports(store,intake.id,address,'dashboard');
           const prior = this.reports.get(runId)?.value;
-          if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),unavailable:true});
+          if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true});
           else {
-            const progress = value.progressUnavailable && prior?.progress?.length ? prior.progress : value.progress;
-            this.reports.set(runId,{value:{...value,progress},at:now(),...(value.progressUnavailable?{unavailable:true}:{})});
+            if(options.watchStalls)this.pendingStallReports.set(runId,value);
+            const progress = value.progressUnavailable && prior?.progress?.length ?
+              [...value.progress??[],...prior.progress.filter(item=>
+                (value.unavailableOutcomes?.includes(item.key)??true)&&!value.progress?.some(current=>current.key===item.key))] : value.progress;
+            const report={...value,progress};
+            const next=prior&&isDeepStrictEqual(prior,report)?prior:report;
+            this.reports.set(runId,{value:next,at:now(),...(value.progressUnavailable&&!value.unavailableOutcomes?.length?{unavailable:true}:{})});
+            if(next!==prior&&next.status!=='RUNNING')this.needsRetention=true;
             this.missing.delete(runId);
           }
         } catch (error) {
           if (runNotFound(error)) this.missing.set(runId,Date.now());
-          this.reports.set(runId,{...this.reports.get(runId),unavailable:true});
+          this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true});
         } finally {this.reading.delete(runId);}
-      });
+      }):[];
       // A run without a live worker can take many seconds to answer; it lands in a later refresh instead of holding this one.
-      await Promise.race([Promise.all(reads),new Promise(resolve=>setTimeout(resolve,4000).unref())]);
-      if(!options.readOnly)this.retain();
+      if(reads.length)await Promise.race([Promise.all(reads),new Promise(resolve=>setTimeout(resolve,4000).unref())]);
+      if(!options.readOnly&&(!reuse||this.needsRetention))this.needsRetention=!this.retain();
       const log=readWorkerLog(this.state);
       const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',worker,longPathWarning:this.longPathWarning,watcherWarning,
-        workerRecovery,lastWorkerExit:lastWorkerExit(log.events,{includeClean:false}),
+        workerRecovery:worker==='down'?this.recovery:undefined,lastWorkerExit:lastWorkerExit(log.events,{includeClean:false}),
         workerLogWarning:log.unavailable?'Worker log unavailable.':undefined};
       const names = new Map(projects.map(project=>[project.id,basename(project.repo)||project.id]));
-      const facts = await Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project)));
-      const offers = dependentOffers(store,intakes,runId=>this.reports.get(runId)?.value);
-      await Promise.all(facts.map(async goal=>{
-        const offer=offers.get(goal.id);
-        if(!offer)return;
-        if('reason' in offer){goal.dependentContinuationProblem=offer.reason;return;}
-        const problem=await verifyDependentOffer(offer);
-        if(problem)goal.dependentContinuationProblem=problem.reason;
-        else goal.dependentContinuation=offer.summary;
-      }));
-      for(const goal of facts){
-        const reason=this.workerRecoveryProblems.get(goal.id);
-        if(!reason)continue;
-        if(goal.historyMissing||goal.ended||goal.status&&goal.status!=='RUNNING')this.workerRecoveryProblems.delete(goal.id);
-        else goal.workerRecovery={reason,command:workerStartCommand(this.state,goal.id)};
-      }
-      const continued=new Set(intakes.filter(intake=>!intake.dashboardDismissedAt).map(intake=>intake.continuationOf));
-      for(const [index,intake] of intakes.entries()){
-        const question=!continued.has(intake.id)&&openIntakeQuestion(intake);
-        if(question)facts[index]!.openPlanningQuestion=question.trim().slice(0,6000);
-      }
-      // A later goal on the same ticket, or with the same title in the same project, supersedes an earlier stopped one.
-      for (const [index,goal] of facts.entries()) {
-        const later = facts.slice(index+1).filter(other=>other.project===goal.project&&other.continuationOf!==goal.id);
-        goal.superseded = goal.tickets.some(ticket=>later.some(other=>other.tickets.some(item=>item.url===ticket.url)))
-          || later.some(other=>other.title.toLowerCase()===goal.title.toLowerCase());
-      }
-      checkTrends(facts);
-      const goals = facts.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.continuedDependants&&goal.ready).map(goal=>goalView(goal));
-      const archived = archivedProjects(this.state);
-      const release=installationRelease(this.state);
-      const versionLabel=release?formatVersion(release.version??this.version,release.commit,release.activatedAt):
+      const sampled=Date.now();
+      const bindings=store.dashboardTickets();
+      const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled);
+      const goals=await this.classify(store,intakes,facts,bindings,reuse,sampled);
+      const archived=watchOnly?[]:archivedProjects(this.state);
+      const release=watchOnly?undefined:installationRelease(this.state);
+      const versionLabel=watchOnly?undefined:release?formatVersion(release.version??this.version,release.commit,release.activatedAt):
         (this.fallbackVersionLabel??=formatVersion(this.version,installedCommit()));
       let machineLeases:MachineLeaseSnapshot|undefined;
       const leasesEnabled=machineLeasesEnabled();
@@ -814,31 +931,69 @@ export class DashboardData {
           :undefined;
         this.guardSummary={release:release.id,expires:Date.now()+30_000,line};
       }
-      const view=dashboardView(goals,{at:now(),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+      const context={state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
-        whatsNew:pendingWhatsNew(this.state,release),
-        projects:await Promise.all(projects.map(async project=>{
+        whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
+        projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
           // The Open Orchestrator button: shown when one runs, blocked with the first missing prerequisite, otherwise open.
           const file = projectFile(this.state,project);
           if(options.readOnly)return {id:project.id,name:names.get(project.id)!,canStart:!!file};
           const capacity = capacityProblem(fileProject(file) ?? project);
-          const button = orchestratorButton(await liveOrchestrator(store,project.id).catch(()=>undefined),capacity?[capacity]:await missingFor(file));
+          const button = orchestratorButton(await liveOrchestrator(store,project.id,undefined,intakes).catch(()=>undefined),capacity?[capacity]:await missingFor(file));
           // The scheduler's last decision for this project, while it is recent.
           const scheduled = readParallelism(this.state,project.id), fresh = scheduled && Date.now()-Date.parse(scheduled.at)<10*60_000;
           return {id:project.id,name:names.get(project.id)!,canStart:!!file,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
             ...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
-        }))});
-      if(release&&this.guardSummary?.line)view.guardInfo=this.guardSummary.line;
+        }))};
+      const guardInfo=release?this.guardSummary?.line:undefined;
+      const previous=this.views.get(watchOnly),at=new Date(sampled).toISOString();
+      const view=reuse&&previous?.goals===goals&&previous.view.guardInfo===guardInfo&&isDeepStrictEqual(previous.context,context)
+        ?previous.view:dashboardView(goals,{at,...context});
+      if(guardInfo)view.guardInfo=guardInfo;
+      if(reuse)this.views.set(watchOnly,{goals,context,view});
+      if(options.watchStalls){
+        const stalls=new Map<string,StallGoal>();
+        const byId=new Map(goals.map(goal=>[goal.id,goal]));
+        const reportsForStalls=new Map(this.pendingStallReports);
+        const byProject=new Map(projects.map(project=>[project.id,project]));
+        await Promise.all(intakes.map(async intake=>{
+          const goal=byId.get(intake.id),report=reportsForStalls.get(intake.temporalAdmission?.runId??'');
+          if(!goal?.active&&!intake.temporalTurn)return;
+          const turn=intake.temporalTurn,worker=intake.temporalTurnInvocation;
+          const project=intake.temporalProject??byProject.get(intake.project);
+          const directory=(path:string)=>contained(this.artifactRoot(intake.id),path);
+          const ownerWaiting=(dir:string)=>pendingApprovals(dir).some(approval=>!approval.answered)||!!terminalPrompt(dir);
+          if(!intake.temporalAdmission){
+            if(turn?.runId&&this.turnEnds.has(turn.runId))stalls.set(intake.id,{samples:[]});
+            else if(goal?.active&&turn?.runId&&worker&&running.has(turn.runId)&&!this.bindingUnavailable(turn)){
+              const planningDirectory=(path:string)=>/^[a-f0-9-]{36}$/i.test(worker.id)&&
+                samePath(path,join(this.routeState??this.state,'invocations',worker.id))
+                ?contained(join(this.routeState??this.state,'invocations'),path):undefined;
+              const dir=planningDirectory(worker.directory);
+              const waiting=dir&&ownerWaiting(dir);
+              stalls.set(intake.id,{samples:waiting?[]:collectPlanningStalls(worker,{directory:planningDirectory,leases:machineLeases}),thresholds:project?.stall});
+            }
+            return;
+          }
+          if(!goal?.active||report?.status!=='RUNNING')return;
+          const captured=retainedGoalCapture(this.routeState??this.state,intake)?.project??project;
+          const sample=await collectStalls(goal,report,captured,{state:store.filename,now:Date.parse(at),leases:machineLeases,
+            directory,ownerWaiting,ciReads:this.stallCiReads});
+          if(sample)stalls.set(goal.id,sample);
+        }));
+        for(const [run,report] of reportsForStalls)if(this.pendingStallReports.get(run)===report)this.pendingStallReports.delete(run);
+        this.stallObservations=stalls;
+      }
+      this.sampledAt=at;
       return view;
     } finally {store.close();}
   }
 
-  async goalFacts(store:FactoryStore,intake:Intake,projectName:string):Promise<GoalFacts> {
+  async goalFacts(store:FactoryStore,intake:Intake,projectName:string,bindings=store.tickets(intake.id)):Promise<GoalFacts> {
     const admission = intake.temporalAdmission;
     const binding = admission ?? intake.temporalTurn;
     const endpointUnavailable = !!binding && this.bindingUnavailable(binding);
     const sample = admission?.runId ? this.reports.get(admission.runId) : undefined;
-    const bindings = store.tickets(intake.id);
     const report = sample?.value??settledRetryReport(intake,bindings);
     const capture = retainedGoalCapture(this.routeState??this.state,intake);
     const capturedProject = capture?.project ?? intake.temporalProject;
@@ -856,7 +1011,9 @@ export class DashboardData {
     const plan = intake.plan ?? retained?.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
     const children = report?.progress ?? [];
     const machinePauses=machineLeasesEnabled()&&admission?.runId&&readParallelism(this.state,intake.project)?.paused;
-    const keys = [...new Set([...plan.map(item=>item.key),...children.map(child=>child.key),...(report?.receipts??[]).map(receipt=>receipt.key)])];
+    const unavailableOutcomes = new Set(report?.unavailableOutcomes);
+    const keys = [...new Set([...plan.map(item=>item.key),...children.map(child=>child.key),
+      ...(report?.receipts??[]).map(receipt=>receipt.key),...unavailableOutcomes])];
     const temporal = (workflowId:string,runId:string) => admission
       ? new URL(`/namespaces/${encodeURIComponent(admission.namespace)}/workflows/${encodeURIComponent(workflowId)}/${encodeURIComponent(runId)}`,this.temporalUi).href : undefined;
     const paused = report?.controlPhase==='Pausing'?'pausing':report?.pausedByUser?'user':report?.paused?'paused':undefined;
@@ -976,7 +1133,9 @@ export class DashboardData {
         decision.kind!=='narrow'||(receipt?!!receipt.narrowed&&decision.remainder?.url===receipt.narrowed.followUp.url
           :!!child&&decision.approvedFor?.run===child.runId));
       return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
+        ...(receipt?.cancelled||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
         ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
+        ...(unavailableOutcomes.has(key)?{stale:true as const}:{}),
         ...(item&&'dependencyReasons' in item&&item.dependencyReasons?{dependencyReasons:item.dependencyReasons}:{}),
         ...(child?.ticketIntegration?{integration:child.ticketIntegration}:{}),
         relatedSteps:ticketRelatedSteps(native,[...events,...contributionEvents],workers,report?.closedAt,project?.repo),
@@ -991,6 +1150,7 @@ export class DashboardData {
           ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
         paused:child?.paused,pausing:child?.pausing,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
         ...(ticketHold?{needs:ticketHold}:child?{needs:child.needs??null}:{}),...(team.length?{team}:{}),
+        ...(ticketHold&&sample&&!sample.unavailable&&!endpointUnavailable?{parentHold:{kind:ticketHold.kind,id:ticketHold.id}}:{}),
         ...(machinePause?{queued:'machine pressure' as const,machinePausedAt:machinePause.at}:queued?{queued:'machine limit' as const}:{}),
         ...(decided?.length?{decided}:{}),
         ...(stop?{stop:{findings:stop.verification?.findings?.map(trimFinding).slice(0,8),failure:stop.failure??stop.checkFailure??stop.deliveryFailure,
@@ -1148,8 +1308,11 @@ function deliveryCheckTime(native:string,events:TimedEvent[],project:{checks:{na
 /** Each delivery's check time carries its project's last eight deliveries, oldest first, so a slowdown shows as a trend. */
 function checkTrends(goals:GoalFacts[]):void {
   const byProject = new Map<string,CheckTime[]>();
-  for (const goal of goals) for (const outcome of goal.outcomes) if (outcome.checkTime)
-    byProject.set(goal.project,[...(byProject.get(goal.project)??[]),outcome.checkTime]);
+  for (const goal of goals) for (const outcome of goal.outcomes) if (outcome.checkTime){
+    const times=byProject.get(goal.project);
+    if(times)times.push(outcome.checkTime);
+    else byProject.set(goal.project,[outcome.checkTime]);
+  }
   for (const times of byProject.values()) {
     const trend = times.sort((a,b)=>(Date.parse(a.at??'')||0)-(Date.parse(b.at??'')||0)).slice(-8).map(({fast,full})=>({fast,full}));
     for (const time of times) time.trend = trend;

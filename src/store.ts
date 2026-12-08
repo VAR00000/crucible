@@ -651,8 +651,8 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  nativeFrontends(project: string): Intake[] {
-    return this.intakes(project).filter(item => item.native?.owner
+  nativeFrontends(project: string, intakes=this.intakes(project)): Intake[] {
+    return intakes.filter(item => item.project===project&&item.native?.owner
       && (processIdentity(item.native.owner.pid) === item.native.owner.identity
         || (item.native.owner.childPid!==undefined&&typeof item.native.owner.childIdentity==='string'&&processIdentity(item.native.owner.childPid)===item.native.owner.childIdentity)
         || (item.native.owner.job!==undefined&&inspectWorkerJob(item.native.owner.job)>0)));
@@ -755,6 +755,20 @@ export class FactoryStore {
       return this.database.prepare('SELECT document FROM tickets WHERE intake = ? ORDER BY rowid').all(intake)
         .map(row => JSON.parse(String(row.document)));
     } catch (error) { if (/no such table/.test(String(error))) return []; throw error; } // A read-only older store.
+  }
+
+  /** One dashboard read of bindings in the same order as tickets(). */
+  dashboardTickets(): Map<string,import('./tickets.ts').TicketBinding[]> {
+    const groups=new Map<string,import('./tickets.ts').TicketBinding[]>();
+    try {
+      for(const row of this.database.prepare('SELECT intake, document FROM tickets ORDER BY rowid').iterate()){
+        const id=String(row.intake),binding=JSON.parse(String(row.document)) as import('./tickets.ts').TicketBinding;
+        const group=groups.get(id);
+        if(group)group.push(binding);
+        else groups.set(id,[binding]);
+      }
+    }catch(error){if(!/no such table/.test(String(error)))throw error;}
+    return groups;
   }
 
   /** Inserts a binding only if the outcome has none yet; returns whether this caller owns it. */

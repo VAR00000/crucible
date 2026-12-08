@@ -19,6 +19,7 @@ export interface TemporalLifecycleEvent {
 }
 export interface TemporalProgress {
  key:string;workflowId:string;runId:string;revision:number;controlRevision:number;paused:boolean;
+ executionStatus?:string;
  events:TemporalLifecycleEvent[];invocation?:{id:string;directory:string};
  ticketIntegration?:TicketIntegrationStep;
  pausing?:true;
@@ -36,11 +37,15 @@ export interface TemporalProgress {
 }
 export interface TemporalReportSnapshot {
  runId:string;status:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;paused?:boolean;progress?:TemporalProgress[];
+ /** Live shared integration reports, keyed to the lead ticket for watcher observations. */
+ integrationProgress?:TemporalProgress[];
  aggregateFinding?:string;
  aggregateUnavailable?:string;aggregateFindings?:string[];aggregateHold?:FinalReviewHold;
  ticketChecks?:Record<string,TicketNeedCheck[]>;
  ticketHolds?:Record<string,TicketSupersessionHold>;
  progressUnavailable?:boolean;
+ unavailableOutcomes?:string[];
+ workPending?:true;
  invocations?:{id:string;directory:string}[];
  startedAt?:string;closedAt?:string;pausedByUser?:boolean;controlPhase?:string;
  /** Outcomes ready to run that wait for the machine's ticket limit. */

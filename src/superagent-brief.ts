@@ -6,6 +6,7 @@ import {openIntakeQuestion} from './intake-workflow.ts';
 import {LESSONS_FILE} from './lessons.ts';
 import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
 import {FactoryStore} from './store.ts';
+import {ownerNotice} from './watch-events.ts';
 
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
@@ -40,7 +41,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
   if(actionable&&hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'||pendingDecision?.action==='recheck')&&(!permissions||permissions.includes('recheck')))
     commands.push(`crucible superagent recheck ${id} --reason "<reason>"${suffix}`);
-  if(actor&&work&&work.handled==null&&event.kind!=='needs-owner'&&permissions?.includes('watch'))
+  if(actor&&work&&work.handled==null&&!ownerNotice(event.kind)&&permissions?.includes('watch'))
     commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
   return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,
     goal:goal?{id:goal.id,project:goal.project,title:goal.title,state:goal.state,step:goal.step,reason:goal.reason,

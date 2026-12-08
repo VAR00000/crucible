@@ -1,9 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Public CI exports release their lock when an attempt ends. Waiting checks and Doctor show who holds the lock.
+- Blocked tickets now wake the watcher while the rest of the goal runs, and cancelled tickets stay out of Needs you.
+
 ## 1.4.0
 
 ### What changed
 
+- The dashboard alerts you when work stalls and clears the notice when work progresses or ends.
+- The dashboard uses less CPU when nobody is viewing it and refreshes when you return.
+- The project graph shows queued tracker issues and their dependencies alongside work already underway.
+- Public CI recognizes failed external action steps as setup failures and can retry them once.
+- Public CI failures show the failed jobs and steps with available log excerpts, and confirmed setup failures get one automatic retry.
+- Before starting a ticket, Crucible checks the target for signs the work is still needed and shows the evidence it found.
+- Dashboard filters, counts and ticket timelines stay in sync as work moves through review, checks and delivery.
+- Activation restarts previously running workers and the dashboard using the selected release.
+- Agents run focused tests while they work, and the required project checks run before delivery.
 - A separate builder can opt in to one Crucible clone through its global `selfTarget` setting.
 - Ticket workflows use one Verifier rejection ladder with focused repairs, one automatic Orchestrator triage turn, and two Developer attempts after an owner answer.
 - Required checks retry an environmental failure once per candidate, then offer the owner Re-check with the failed check’s evidence without consuming a Developer repair round.

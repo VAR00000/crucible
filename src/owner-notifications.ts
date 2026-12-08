@@ -6,7 +6,7 @@ import {wakeKinds} from './watch-events.ts';
 import {selectWatchItem,type WatchQueue} from './watch-queue.ts';
 import {generateVapidKeys,parsePushSubscription,sendWebPush,vapidAuthorization,type PushSender,type PushSubscription,type VapidKeys} from './web-push.ts';
 
-const kinds=wakeKinds;
+const kinds=wakeKinds.filter(kind=>kind!=='stalled');
 type NotificationKind=typeof kinds[number];
 type DeliveryKind=NotificationKind|'test';
 type DeliveryResult={at:string;status:'unconfirmed'|'accepted'|'expired'|'failed';code?:number};
@@ -214,7 +214,7 @@ export class OwnerNotifications{
       for(const event of batch.events){
         if(event.hold===0||!event.ownerWake)continue;
         const reasonKey=event.kind==='banner'||event.kind==='idle'?hash(JSON.stringify([event.kind,event.reason])):null;
-        this.enqueue(hash(event.id),event.kind,Date.parse(event.time),event.hold,reasonKey,event.standalone);
+        this.enqueue(hash(event.id),event.kind==='stalled'?'needs-owner':event.kind,Date.parse(event.time),event.hold,reasonKey,event.standalone);
       }
       save.run('watch_cursor',String(batch.cursor));
     });
