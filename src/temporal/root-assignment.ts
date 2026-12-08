@@ -2,9 +2,11 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { backendAgentCommand } from '../backend-command.ts';
 import type { BackendSelection } from '../backend-config.ts';
+import { briefCaseList, closedCaseBlock } from '../closed-cases.ts';
 import { factoryWorkspaceBranch, GitDelivery } from '../git.ts';
 import type { GoalRoleInvocationIds } from '../native-model.ts';
 import type { Invocation } from '../herdr.ts';
+import { validateSourceArtifact } from '../issues.ts';
 import { validatePlan } from '../planning.ts';
 import { bootstrapAcceptance, missingChecks, type Project } from '../project.ts';
 import { roleInvocationPolicy } from '../role-invocation-policy.ts';
@@ -111,9 +113,15 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
     },root.evidenceReader);
   };
   const resultBrief = { id: job.id, outcome: job.outcome, acceptance: job.acceptance, briefRevision: job.briefRevision };
+  let caseList=briefCaseList(resultBrief);
+  if(caseList===undefined&&ticketSource?.status==='read'&&ticketSource.file){
+    const {body}=JSON.parse(validateSourceArtifact(ticketSource)!.toString('utf8'));
+    if(typeof body==='string')caseList=closedCaseBlock(body);
+  }
   return [make('developer'), [], {
     invocation: make('verifier'), base: root.base, project, repair: true, deliver: true,
     team: { ...resultBrief, project, directory: join(root.directory, 'team'), owner: job.id,
+      ...(caseList!==undefined?{caseList}:{}),
       ...(root.workspaceRoot ? {workspaceRoot:root.workspaceRoot} : {}),
       effect: 'change', backend: root.backend, rolePolicy: 1,
       ...(root.evidenceReader?{evidenceReader:root.evidenceReader}:{}) },

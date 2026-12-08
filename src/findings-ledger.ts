@@ -2,6 +2,8 @@
 // with a stable id, a class and a status. Pure and deterministic; the Factory state keeps one per ticket URL.
 
 import type {DecisionRecord,NarrowingEvidence} from './orchestrator-triage.ts';
+import {verificationCaseList} from './closed-cases.ts';
+import {reviewedAcceptance} from './invariant-verdict.ts';
 import {LESSONS_FILE} from './change-impact.ts';
 
 /** `revoked`: a ruling the owner withdrew; it settles nothing and its class counts again. */
@@ -132,7 +134,7 @@ export function applyFileScope(result:Record<string,unknown>,lessonScopeExempt:b
 }
 
 /** One blocking finding as text. A Verifier that returns an object instead of a sentence still reported a finding. */
-function findingText(item:unknown):string|undefined{
+function findingText(item:unknown,excludeCase=false):string|undefined{
   if(typeof item==='string')return item.trim()||undefined;
   if(!item||typeof item!=='object'||Array.isArray(item))return;
   const files=scopeFiles(item);
@@ -141,12 +143,46 @@ function findingText(item:unknown):string|undefined{
   const lead=findingLead.map(said).find(Boolean),term=said('term'),inputClass=said('inputClass'),acceptance=said('acceptance');
   const parts=[lead,term?`Undefined term: "${term}"${inputClass?` for ${inputClass}`:''}.`:undefined,acceptance?`Acceptance: ${acceptance}`:undefined].filter(Boolean);
   if(parts.length)return parts.join(' ');
-  const rest=Object.entries(fields).flatMap(([key,value])=>typeof value==='string'&&value.trim()?[`${key}: ${value.trim()}`]:[]);
+  const rest=Object.entries(fields).flatMap(([key,value])=>(!excludeCase||key!=='case')&&typeof value==='string'&&value.trim()?[`${key}: ${value.trim()}`]:[]);
   return rest.length?rest.join('; '):undefined;
 }
 /** Every blocking finding of a verdict as text, in order: sentences as given, objects by their own fields. */
 export function verdictFindings(value:unknown):string[]{
   return Array.isArray(value)?value.flatMap(item=>findingText(item)??[]):[];
+}
+
+/** Convert findings together only when a structured verdict establishes all acceptance criteria. */
+export function classifyCaseFindings(result:Record<string,unknown>,input:string|undefined):
+  {verdict:Record<string,unknown>;notes:string[]} {
+  const unchanged={verdict:result,notes:[]};
+  const {criteria,findings}=result;
+  if(typeof result.pass!=='boolean'||!Array.isArray(criteria)||!criteria.length||
+    !Array.isArray(findings)||!findings.length)return unchanged;
+  const cases=verificationCaseList(input),acceptance=reviewedAcceptance(input);
+  if(!cases?.length||cases.some(item=>item.id==='none')||!Array.isArray(acceptance)||
+    criteria.length!==acceptance.length||!criteria.every(item=>item?.met===true))return unchanged;
+
+  const isNote=(item:unknown)=>!!item&&typeof item==='object'&&Object.hasOwn(item,'case')&&(item as {case?:unknown}).case==='none';
+  if(!findings.every(isNote))return unchanged;
+  const notes:string[]=[];
+  for(const finding of findings){
+    const summary=findingText(finding,true);
+    if(!summary)return unchanged;
+    notes.push(summary);
+  }
+  if(verdictLedger(result.ledger,findings).some(item=>{
+    const acceptance=(item as {acceptance?:unknown}|null)?.acceptance;
+    return typeof acceptance==='string'&&acceptance.trim();
+  }))return unchanged;
+
+  // An MVP blocker can only share the conversion of its matching finding, and an acceptance blocker still cites a criterion.
+  const review=result.mvpReview as {findings?:unknown}|undefined;
+  const reviewFindings=Array.isArray(review?.findings)?review.findings:undefined;
+  if(reviewFindings?.some(item=>item?.classification==='BLOCKER'&&
+    (item.basis==='acceptance'||!isNote(item)||!notes.includes(item.summary))))return unchanged;
+
+  return {notes,verdict:{...result,pass:true,...(result.pass===false?{summary:undefined}:{}),findings:[],ledger:[],
+    ...(reviewFindings?{mvpReview:{...review,findings:reviewFindings.filter(item=>item?.classification!=='BLOCKER')}}:{})}};
 }
 /**
  * The verdict's ledger notes completed from findings given as objects: what such a finding says about itself (its

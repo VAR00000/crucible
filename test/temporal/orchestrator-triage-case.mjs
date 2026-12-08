@@ -17,6 +17,7 @@ import {ensureTemporalRoute} from '../../src/temporal-route.ts';
 import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
 import {applyBackendRebind,recordBackendRebind} from '../../src/backend-rebind.ts';
 import {resolveNarrowingRounds} from '../../src/backend-config.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../../src/invariant-verdict.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {fakeTrackerTools} from '../fake-tracker.ts';
 import {acquireFixtureDispatchSlot,executeFixtureCommand,factoryWorkflows,privateCheckRuntime,sharedTemporalService} from './service.mjs';
@@ -109,11 +110,12 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     const amended=input.includes(${JSON.stringify(passWhen)});
     if(${trackedGoal}&&amended&&input.includes('narrow this ticket'))require('node:assert/strict').equal(fs.readFileSync('publish_releases','utf8').trim(),'off');
     console.log(JSON.stringify(amended||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule'],criteria:${JSON.stringify(passingCriteria)}}
-      :{candidate:head,pass:false,findings:[decision?'Z timestamps are refused':current?.finding??${JSON.stringify(finding)}],
+      :{candidate:head,pass:false,criteria:current?.criteria,findings:[decision?'Z timestamps are refused':current?.finding??${JSON.stringify(finding)}],
         ledger:[{finding:1,class:current?.class??${JSON.stringify(className)},readingPoint:current?.readingPoint??'publication_instant',
           ...(current?.acceptance?{acceptance:current.acceptance}:{}),
           ...(current?.repeatOf?{repeatOf:current.repeatOf}:{}),...(${undefinedTerm}?{kind:'undefined-term',term:${JSON.stringify(term)},inputClass:${JSON.stringify(finding)}}:{}),
           ...(decision?{contradicts:{decision,cites:${JSON.stringify(acceptance[0])}}}:{})}],evidence:['read feed.py']}));`);
+  verifier.stdin=ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',outcome:ticketOutcome,acceptance:ticketAcceptance})+ROLE_EVIDENCE;
   const children=[];
   if(contributionFinding){
     const childProject={...project,maxRepairRounds:2,
@@ -230,7 +232,10 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       const real=await activities.prepareOrchestratorTriage(request);
       triages.push(real.context);
       if(oversizedAdr||missingRules&&real.finding?.includes(missingRules))return real;
-      const output=typeof decision==='function'?await decision(real.context):decision;
+      const proposed=typeof decision==='function'?await decision(real.context):decision;
+      const output=real.context.requireCaseList&&['rule','split','narrow'].includes(proposed?.decision)&&proposed.caseBlock===undefined
+        ?{...proposed,caseBlock:'```crucible-cases\n{"cases":[{"id":"pubdate","text":"Read dated items with numeric offsets"}]}\n```'}
+        :proposed;
       if(boundRoles){preparedAnswers.set(request.id,output);return real;}
       return {context:real.context,invocation:fixture(request,triageScript?.(root)??print(output),'claude','claude-haiku-5-5')};
     },

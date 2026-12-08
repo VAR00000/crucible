@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+- Tickets can list the cases that block delivery and keep findings about other cases as follow-up notes.
+- Superagents skip stale events on install and resume, wait quietly between wakes, retry automatically after wake limits, and keep one alert per event while clearing worker-down warnings on recovery.
 - Public CI exports release their lock when an attempt ends. Waiting checks and Doctor show who holds the lock.
 - Blocked tickets now wake the watcher while the rest of the goal runs, and cancelled tickets stay out of Needs you.
+- Ticket checks can find relevant code from a plain-language description even when the ticket names no files.
 
 ## 1.4.0
 

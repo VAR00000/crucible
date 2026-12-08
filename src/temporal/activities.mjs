@@ -9,7 +9,7 @@ import {nativeWorkerJournalPath} from '../native-worker.ts';
 import {ApplicationFailure,Context} from '@temporalio/activity';
 import {setTimeout} from 'node:timers/promises';
 import {closeSync,existsSync,openSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync,mkdirSync} from 'node:fs';
-import {ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../findings-ledger.ts';
+import {classifyCaseFindings,ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../findings-ledger.ts';
 import {dirname,join} from 'node:path';
 import {stateLocation} from '../path-identity.ts';
 import {fileURLToPath} from 'node:url';
@@ -311,23 +311,26 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     evidence:[],directory:invocation.directory});
   try{
     if(checkWorkspace&&await inspectCandidate(invocation,base)!==candidate)return rejected(['Verifier changed the candidate']);
-    const result=roleResult(invocation.directory);
-    if(result.waiting?.kind==='external'){
-      const waiting=assignmentWait(result.waiting,[]);
+    const raw=roleResult(invocation.directory);
+    if(raw.waiting?.kind==='external'){
+      const waiting=assignmentWait(raw.waiting,[]);
       return {...rejected([waiting.reason]),evidence:waiting.evidence,resumeCondition:waiting.resumeCondition};
     }
     // The verdict binds to the exact candidate; its other fields are read as given.
-    if(!namesCandidate(result.candidate,candidate)||narrowedAcceptance&&result.candidate.length!==candidate.length||typeof result.pass!=='boolean')
+    if(!namesCandidate(raw.candidate,candidate)||narrowedAcceptance&&raw.candidate.length!==candidate.length||typeof raw.pass!=='boolean')
       return rejected(['Independent verdict lacks the matching candidate or a pass value']);
-    if(contribution&&[result.base,result.mvpReview?.binding?.base].some(reported=>reported!==undefined&&!namesCandidate(reported,base)))
+    if(contribution&&[raw.base,raw.mvpReview?.binding?.base].some(reported=>reported!==undefined&&!namesCandidate(reported,base)))
       return rejected(['Independent verdict names a different contribution base']);
+    const input=retainedVerificationInput(invocation);
+    const {verdict:result,notes}=classifyCaseFindings(raw,input);
     const findings=verifierFindings(result);
+    const caseEvidence={followUps:notes,raw};
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
-    const architecture=await readInvariantsVerdict(invocation,candidate,base,result);
-    if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence);
+    const architecture=await readInvariantsVerdict(invocation,candidate,base,result,input);
+    if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence);
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
-      const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured);
+      const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);
       if(!contribution||pass)return verdict;
       const outside=await outsideContribution(invocation.cwd,base,candidate,locations).catch(()=>false);
       return {...verdict,...(outside?{outsideContribution:true}:{}),
@@ -365,16 +368,20 @@ async function outsideContribution(cwd,base,candidate,locations){
   return paths.every(path=>tracked.includes(path));
 }
 
-/** Invariant findings for a verdict, from the invariants and decision changes the Verifier was actually given. */
-async function readInvariantsVerdict(invocation,candidate,base,result){
-  // The workflow passes only the location; the launched spec with its input is retained beside the verdict.
+// The workflow passes only the location; the launched spec with its input is retained beside the verdict.
+function retainedVerificationInput(invocation){
   const manifest=join(invocation.directory,'invocation.json');
   const spec=existsSync(manifest)?JSON.parse(readFileSync(manifest,'utf8')):invocation;
-  const {invariants,changesDecision,reference}=suppliedInvariants(suppliedAssignment(readInvocationInput(spec)));
+  return readInvocationInput(spec);
+}
+
+/** Invariant findings for a verdict, from the invariants and decision changes the Verifier was actually given. */
+async function readInvariantsVerdict(invocation,candidate,base,result,input){
+  const {invariants,changesDecision,reference}=suppliedInvariants(suppliedAssignment(input));
   if(!invariants.length)return [];
   let recordChanged=false;
   if(result.invariants?.some?.(item=>item?.status==='changed')){
-    const changed=await new GitDelivery().command(spec.cwd,'diff','--name-only','--no-renames',reference??base,candidate,'--');
+    const changed=await new GitDelivery().command(invocation.cwd,'diff','--name-only','--no-renames',reference??base,candidate,'--');
     recordChanged=changed.split(/\s+/).some(isArchitectureRecord);
   }
   return invariantFindings(invariants,result.invariants,{changesDecision,recordChanged});
@@ -416,11 +423,13 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
     if(verification.status!=='rejected'||!references.length||await inspectCandidate(invocation,base)!==candidate)
       throw Error('Rejected source candidate or verdict reference changed');
     const retained=await Promise.all(references.map(async ({directory,verdictSha256,structuredBlockers})=>{
-      const result=readRetainedSourceVerdict(directory,verdictSha256);
-      if(!namesCandidate(result.candidate,candidate))throw Error('Retained independent verdict candidate changed');
+      const raw=readRetainedSourceVerdict(directory,verdictSha256);
+      if(!namesCandidate(raw.candidate,candidate))throw Error('Retained independent verdict candidate changed');
+      const verifier={directory,cwd:invocation.cwd},input=retainedVerificationInput(verifier);
+      const {verdict:result}=classifyCaseFindings(raw,input);
       const findings=structuredBlockers
         ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
-        :[...await readInvariantsVerdict({directory,cwd:invocation.cwd},candidate,base,result),...verifierFindings(result)];
+        :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...verifierFindings(result)];
       return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
     }));
     const restore=(items,placeholder,field)=>{
@@ -540,13 +549,16 @@ export async function reconcileAmendedPublication(owner,review){
 }
 
 /** Comments the delivering commit on the outcome's ticket and closes it, detached so a tracker can never delay or fail delivery. */
-function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit){
+function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit,extraNotes=[]){
   if(!review.ticket||!review.temporalRoute?.state)return;
   let store;try{store=new FactoryStore(review.temporalRoute.state);}catch{return;}
   // The exact verdict and retained scope decisions determine which original requirements were met.
-  let met;
+  let met,followUps=[];
   try{
-    const verdict=verdictDirectory&&roleResult(verdictDirectory);
+    const assessed=verdictDirectory&&classifyCaseFindings(roleResult(verdictDirectory),
+      retainedVerificationInput({directory:verdictDirectory}));
+    const verdict=assessed?.verdict;
+    if(verdict?.pass===true&&namesCandidate(verdict.candidate,verifiedCandidate))followUps=assessed.notes;
     if(verdict?.pass===true&&namesCandidate(verdict.candidate,verifiedCandidate)&&
       Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')){
       met=verdict.criteria.map(item=>item.met);
@@ -559,14 +571,15 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
   try{
     notes=deliveryCheckNotes(join(owner.directory,'..'),review.project,commit);
   }catch{/* Timing is advisory. */}
+  notes.push(...new Set([...followUps,...extraNotes]));
   void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,evidenceDirectory:verdictDirectory,met,decisions,
     ...(verifiedCandidate!==commit?{verifiedCandidate}:{}),
     acceptance:review.team?.acceptance,...(notes.length?{notes}:{})})
     .catch(()=>{}).finally(()=>store.close());
 }
 
-function closePublishedTickets(review,commit,verifier,owner){
-  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner);return;}
+function closePublishedTickets(review,commit,verifier,owner,extraNotes){
+  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes);return;}
   for(const member of review.integrationMembers){
     closeDeliveredTicket({...review,ticket:{intake:review.ticket.intake,key:member.key},team:{acceptance:member.acceptance}},
       commit,member.evidenceDirectory,owner,member.candidate);
@@ -708,7 +721,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       if(group.workflowId!==context.info.workflowExecution?.workflowId)throw Error('Joint publication belongs to another workflow');
       const sealed=readIntegrationPublication(group.settlementDirectory??owner.directory,group.workflowId);
       if(sealed?.delivery){
-        closePublishedTickets(review,sealed.delivery.commit,verifier,owner);
+        closePublishedTickets(review,sealed.delivery.commit,verifier,owner,outcome.followUps);
         return sealed.delivery;
       }
       if(sealed||Date.now()>=group.expiresAt)return {status:'unavailable',finding:'The joint publication was withdrawn or expired.'};
@@ -843,7 +856,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       writeFileSync(reconciliation,JSON.stringify({candidate,base,policyHash:current.policyHash,
         publication:previous,observation:observed,checks:outcome.checks,integrationChecks:outcome.integrationChecks,verification:verdict},null,2));
       clearPublication(lock,reservation);lock.exec('COMMIT');
-      closePublishedTickets(review,candidate,verifier,owner);
+      closePublishedTickets(review,candidate,verifier,owner,outcome.followUps);
       return {status:'delivered',commit:candidate,base,policyHash:current.policyHash,reconciliation};
     }
     // Commit uncertainty before spawning Git. A worker death must not release
@@ -881,7 +894,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(group&&reservation)await sealIntegrationPublication(lock,git,project,group.settlementDirectory??owner.directory,group.workflowId,reservation);
     else clearPublication(lock,reservation);
     lock.exec('COMMIT');
-    closePublishedTickets(review,candidate,verifier,owner);
+    closePublishedTickets(review,candidate,verifier,owner,outcome.followUps);
     return {status:'delivered',commit:candidate,base,policyHash:current.policyHash};
   }catch(error){
     Context.current().cancellationSignal.throwIfAborted();

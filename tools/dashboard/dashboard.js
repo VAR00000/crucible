@@ -1282,7 +1282,8 @@ function renderMachineLeases() {
 }
 function banners() {
   const list = [...(view?.banners??[]),problem,offline,view?staleness(refreshedAt??view.at):''].filter(Boolean);
-  const key = JSON.stringify([list,(view?.superagent?.events??[]).filter(row=>row.status==='unhandled'||row.event.kind==='escalation').map(row=>row.event.id)]);
+  const warnings = (view?.superagent?.events??[]).filter(row=>row.status==='unhandled'||row.event.kind==='escalation');
+  const key = JSON.stringify([list,warnings.map(({event})=>[event.id,event.superagent,event.reason])]);
   if ($('banners').dataset.key===key) return;
   $('banners').dataset.key = key;
   $('banners').replaceChildren(...superagentWarnings(h,view?.superagent),...list.map(text=>h('p',{class:'banner'},h('span',{'aria-hidden':'true'},'⚠ '),text)));

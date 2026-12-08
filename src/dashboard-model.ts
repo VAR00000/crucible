@@ -2,7 +2,8 @@
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
 import type {Invariant} from './invariant-verdict.ts';
-import {verdictFindings} from './findings-ledger.ts';
+import {classifyCaseFindings,verdictFindings} from './findings-ledger.ts';
+import {briefCaseList,effectiveCaseList,type ClosedCase} from './closed-cases.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import type {NarrowedTicket,OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
@@ -54,6 +55,7 @@ export interface RepairKinds {verifier:number; check:number; merge:number}
 export interface Tail {role:string; text:string; at?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
+  caseList?:ClosedCase[]|null;
   /** The worker's recent activities, kept by the data layer across refreshes. */
   activity?:Tail[];
   key:string; title:string; ticket?:TicketLink; dependencies:string[];
@@ -72,7 +74,7 @@ export interface OutcomeFacts {
   /** Whether the live report has a worker for this ticket. */
   workerActive?:boolean;
   workerOutput?:WorkerOutput[];
-  receipt?:{status:string; narrowed?:NarrowedTicket; failureCode?:GoalOutcomeReceipt['failureCode']; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;replacement?:string;
+  receipt?:{status:string; narrowed?:NarrowedTicket; failureCode?:GoalOutcomeReceipt['failureCode']; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;replacement?:string;followUps?:string[];
     /** Prerequisites that stopped, so this ticket never started. */
     blockedBy?:string[]};
   paused?:boolean; pausing?:boolean; activityWait?:string;
@@ -195,6 +197,8 @@ export type OutcomeState = 'running'|'waiting'|'queued'|'held'|'blocked'|'delive
 export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks'; at?:string; end?:string; summary:string;
   evidence?:string; rule?:string; findings?:string[]; verdict?:Verdict; work?:{name:string;at?:string;end?:string}; anchor?:string; contribution?:string}
 export interface OutcomeView {
+  caseList?:ClosedCase[];
+  followUps?:string[];
   superagentAnswer?:SuperagentAction;
   /** Its checks passed: from here it waits for its siblings, the final review and the merge. */
   checked?:true;
@@ -456,8 +460,10 @@ const FOLLOW = /^(non-blocking|follow-up|followup)[^:]*:\s*/i;
  * A verdict from the Verifier's JSON: its own summary, criteria and follow-ups, or the same read from older prose evidence.
  * `supplied` is the invariant list that review received; it names each reported invariant, broken ones first.
  */
-export function verdictView(raw:Record<string,unknown>|undefined, rejected=false, supplied:readonly Invariant[]=[]):Verdict|undefined {
+export function verdictView(raw:Record<string,unknown>|undefined, rejected=false, supplied:readonly Invariant[]=[],input?:string):Verdict|undefined {
   if (!raw || typeof raw.pass!=='boolean') return;
+  const {verdict,notes}=classifyCaseFindings(raw,input);
+  raw=verdict;
   const given = new Map(supplied.map(item=>[item.index,item.rule]));
   const invariants:InvariantResult[] = (Array.isArray(raw.invariants) ? raw.invariants as Record<string,unknown>[] : [])
     .filter(item=>!!item && Number.isSafeInteger(item.index) && ['held','violated','changed'].includes(item.status as string))
@@ -475,7 +481,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
       findings:[...broken.map(item=>given.has(item.index)
         ? `Architecture invariant ${item.index} ("${given.get(item.index)}") is ${item.status}.${item.evidence?' Evidence: '+item.evidence:''}`
         : `Architecture invariant ${item.index} ${item.status}${item.evidence?': '+item.evidence:''}`),...verdictFindings(raw.findings)]},false,supplied)!;
-    return {...view,summary:broken.length
+    return {...view,followUps:[...view.followUps,...notes.map(note=>'Note: '+note)],summary:broken.length
       ? `Rejected by the Factory: architecture invariant ${broken.map(item=>item.index).join(', ')} ${broken.every(item=>item.status==='changed')?'changed without a recorded decision change':'violated'}`
       : 'Rejected by the Factory: the verdict did not account for every architecture invariant'};
   }
@@ -485,7 +491,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   const listedFindings = (raw.mvpReview && typeof raw.mvpReview==='object' ? (raw.mvpReview as {findings?:unknown}).findings : undefined);
   const review = (Array.isArray(listedFindings) ? listedFindings : []).filter((item):item is {classification?:unknown;summary:string}=>
     !!item && typeof item==='object' && typeof (item as {summary?:unknown}).summary==='string');
-  const followUps = [...strings(raw.followUps),...evidence.filter(item=>FOLLOW.test(item)).map(item=>item.replace(FOLLOW,'')),
+  const followUps = [...notes.map(note=>'Note: '+note),...strings(raw.followUps),...evidence.filter(item=>FOLLOW.test(item)).map(item=>item.replace(FOLLOW,'')),
     ...review.filter(item=>item.classification==='FOLLOW-UP'&&item.summary).map(item=>item.summary!)];
   const details = evidence.filter(item=>METHOD.test(item));
   const listed = Array.isArray(raw.criteria) ? raw.criteria as unknown[] : [];
@@ -494,7 +500,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   const points = raw.pass ? (criteria.length ? criteria : evidence.filter(item=>!METHOD.test(item)&&!FOLLOW.test(item))) : findings;
   const own = typeof raw.summary==='string' && raw.summary.trim() ? readableText(raw.summary.trim()) : undefined;
   const summary = own ?? (raw.pass ? 'Passed: the change meets its acceptance.' : 'Rejected: '+(findings[0] ? shortTitle(findings[0],160) : 'no reason given'));
-  return {pass:raw.pass,summary,points:raw.pass?points:[...findings,...(structured?criteria.filter(item=>item.startsWith('Not met')):[])],followUps,
+  return {pass:raw.pass===true,summary,points:raw.pass?points:[...findings,...(structured?criteria.filter(item=>item.startsWith('Not met')):[])],followUps,
     details:raw.pass?details:[...(structured?[]:criteria),...evidence],
     ...(structured?{met:listed.map(item=>(item as {met:boolean}).met)}:{}),...(invariants.length?{invariants}:{}),...(findings.length?{findings}:{})};
 }
@@ -951,7 +957,11 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const recurring = /rejected (\d+) rounds for one class of finding/.exec(facts.events.findLast(event=>event.stage==='Triage')?.detail??'');
   const check=facts.needChecks?.at(-1);
   const replacement=facts.receipt?.replacement??(check?.outcome==='superseded'?check.replacement?.url:undefined);
+  const caseList=effectiveCaseList(facts.caseList===undefined?briefCaseList(facts):facts.caseList,
+    facts.decided?.filter(item=>item.status==='active').map(item=>item.text)??[]);
   const base = {key:facts.key,title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
+    ...(caseList?{caseList}:{}),
+    ...(facts.receipt?.followUps?.length?{followUps:facts.receipt.followUps}:{}),
     ...(facts.stale?{stale:facts.stale}:{}),
     ...(facts.parentHold?{parentHold:facts.parentHold}:{}),
     ...(replacement?{replacement}:{}),

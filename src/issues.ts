@@ -32,9 +32,9 @@ export function validateSourceArtifact(source: RetainedIssue, directory = source
   const bytes = readScopedInvocationArtifact(directory, source.file, 'issue.json', 'Temporal source artifact');
   if (source.sha256 === undefined) {
     const output = readScopedInvocationArtifact(directory, join(directory, 'stdout.log'), 'stdout.log', 'Temporal source command output');
-    if (bytes.toString('utf8') === JSON.stringify(JSON.parse(output.toString('utf8')), null, 2)) return;
+    if (bytes.toString('utf8') === JSON.stringify(JSON.parse(output.toString('utf8')), null, 2)) return bytes;
   } else if (createHash('sha256').update(bytes).digest('hex') === source.sha256) {
-    return;
+    return bytes;
   }
   throw new Error('Retained Temporal source artifact was changed');
 }
@@ -227,6 +227,11 @@ export async function captureGithubIssue(url:string,invocation:string,directory:
 }
 
 const dispatchDigestFile = 'dispatch.sha256';
+
+export function dispatchedIssueLocation(goalDirectory:string,url:string) {
+  const invocation='ticket-'+createHash('sha256').update(url.toLowerCase()).digest('hex').slice(0,24);
+  return {invocation,directory:join(goalDirectory,'ticket-inputs',invocation)};
+}
 
 function readDispatchDigest(directory:string):string|undefined {
   try {

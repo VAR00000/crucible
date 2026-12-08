@@ -79,13 +79,13 @@ export function invariantsReminder(verdict:Record<string,unknown>|undefined,inpu
 
 const CANDIDATE_MARKER='\n\nVerification candidate:\n';
 /** The acceptance a Verifier judges: the narrowed list beside its candidate when one was supplied, else the assignment's. */
-function reviewedAcceptance(input:string|undefined,assignment:Record<string,unknown>):unknown{
+export function reviewedAcceptance(input:string|undefined,assignment=suppliedAssignment(input)):unknown{
   const start=input?.lastIndexOf(CANDIDATE_MARKER)??-1;
   if(input&&start>=0)try{
     const {narrowedAcceptance}=JSON.parse(input.slice(start+CANDIDATE_MARKER.length)) as {narrowedAcceptance?:unknown};
     if(narrowedAcceptance!==undefined)return narrowedAcceptance;
   }catch{/* The assignment's acceptance applies. */}
-  return assignment.acceptance;
+  return assignment?.acceptance;
 }
 
 /**

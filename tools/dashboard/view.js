@@ -333,8 +333,10 @@ export function workerOutput(item) {
 
 export function ticketFindings(item) {
   const steps = list(item.pipeline).toReversed();
+  const notes=list(item.followUps).map(note=>'Note: '+note);
   const lines = [...new Set([...list(item.findings),...steps.flatMap(step=>
-    [...list(step.findings),...list(step.verdict?.findings),...list(step.verdict?.followUps)])].filter(Boolean))].slice(0,3);
+    [...list(step.findings),...list(step.verdict?.findings),...list(step.verdict?.followUps)])].filter(line=>line&&!notes.includes(line)))].slice(0,3);
+  lines.push(...new Set(notes));
   if (lines.length) return {lines};
   const failed = steps.find(step=>step.state==='failed');
   if (failed) return {lines,empty:failureReason(failed,item)};

@@ -38,7 +38,7 @@ import {dashboardTickets,figure,goalStatus,graphNode,liveRows,outcomeCase,outcom
 import {openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
-import {nextIssue} from '../src/issues.ts';
+import {dispatchedIssueLocation,nextIssue} from '../src/issues.ts';
 import {finalReviewReport} from '../src/final-review.ts';
 import {routedAssignmentStatus} from '../src/temporal-assignment-status.ts';
 import {watchObservation,type StallSample} from '../src/watch-events.ts';
@@ -503,6 +503,43 @@ test('superagent dashboard shows the escalation and the exact answer on the affe
   assert.equal(dashboard.needsYou[0]?.outcomes[1]?.superagentAnswer,undefined);
 });
 
+test('install and resume offer open holds and new events after a day of handled events',async t=>{
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-resume-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const start=Date.now()-86_400_000;
+  const install=(name:string,now:number)=>queue.installSuperagent({
+    name,tool:'codex',credential:name,tokenHash:hashSuperagentToken(name),...superagentDefaults
+  },now);
+  const observe=(now:number,holds:string[],banner:string)=>queue.observe({
+    time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],
+    candidates:[
+      ...holds.map(key=>({key,hold:key,event:{kind:'needs-owner' as const,project:'sample',goal:key,ticket:null,reason:key}})),
+      {key:banner,event:{kind:'banner',project:null,goal:null,ticket:null,reason:banner}}
+    ]
+  });
+  queue.register({name:'owner-watch'});
+  install('lookout',start);
+  observe(start+1,['acknowledged','answered','open'],'old warning');
+  queue.superagents.pause('lookout',true,start+2);
+  assert.equal(queue.acknowledge('owner-watch','acknowledged'),true);
+  observe(start+3_600_000,['acknowledged','open'],'new warning');
+  install('new-lookout',start+86_400_000);
+  queue.superagents.pause('lookout',false,start+86_400_000);
+  const offered=async(name:string)=>{
+    const reasons:string[]=[];
+    for(let i=0;i<10;i++){
+      const event=await queue.wait(name,{timeoutMs:0,actor:{name}});
+      if(!event)break;
+      reasons.push(event.reason);
+    }
+    return reasons;
+  };
+  assert.deepEqual(await offered('lookout'),['open','new warning']);
+  assert.deepEqual(await offered('new-lookout'),['open']);
+});
+
 test('the dashboard records an owner override and clears the superseded superagent answer',async t=>{
   const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
   const {recordOwnerHold,runSuperagentDecision}=await import('../src/superagent-actions.ts');
@@ -691,10 +728,14 @@ test('a read-only preview leaves every served state file byte-identical after re
   assert.deepEqual(readdirSync(app),[]);
 });
 
-test('a read-only preview shows registrations and events from a watcher queue without superagent tables',async t=>{
+for(const hasReplayOnly of [true,false])test(`a read-only preview keeps open warnings after 300 newer events in a legacy queue ${hasReplayOnly?'with':'without'} replay_only`,async t=>{
   const {state,serve}=previewState(t),directory=join(state,'watcher'),file=join(directory,'queue.sqlite');
   mkdirSync(directory);
   const event={id:'legacy-banner',kind:'banner',time:'2026-01-02T00:00:00.000Z',project:null,goal:null,ticket:null,reason:'Fixture banner.'};
+  const escalation={...event,id:'legacy-escalation',kind:'escalation',reason:'Fixture escalation.'};
+  const related={...escalation,id:'related-escalation',relatedEvent:event.id};
+  const acknowledged={...event,id:'acknowledged-banner'};
+  const resolved={...escalation,id:'resolved-escalation',relatedEvent:acknowledged.id};
   const registration={name:'legacy-reader',events:['banner'],wake:{method:'wait'}};
   {
     using db=new DatabaseSync(file);
@@ -702,14 +743,21 @@ test('a read-only preview shows registrations and events from a watcher queue wi
       PRAGMA journal_mode=WAL;
       CREATE TABLE watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE watch_registrations (name TEXT PRIMARY KEY, document TEXT, created TEXT, cursor INTEGER, progress_cursor INTEGER);
-      CREATE TABLE watch_events (seq INTEGER PRIMARY KEY, id TEXT, kind TEXT, project TEXT, goal TEXT, body TEXT, replay_only INTEGER DEFAULT 0);
+      CREATE TABLE watch_events (seq INTEGER PRIMARY KEY, id TEXT, kind TEXT, project TEXT, goal TEXT,
+        hold TEXT, body TEXT${hasReplayOnly?', replay_only INTEGER DEFAULT 0':''});
       CREATE TABLE watch_open_holds (key TEXT PRIMARY KEY, seq INTEGER);
       CREATE TABLE watch_pending_holds (name TEXT, seq INTEGER);
       CREATE TABLE watch_acknowledged (name TEXT, seq INTEGER);
     `);
     db.prepare('INSERT INTO watch_meta VALUES (?,?)').run('detector',String(Date.parse(event.time)));
     db.prepare('INSERT INTO watch_registrations VALUES (?,?,?,0,0)').run(registration.name,JSON.stringify(registration),'2026-01-01T00:00:00.000Z');
-    db.prepare('INSERT INTO watch_events (seq,id,kind,body) VALUES (1,?,?,?)').run(event.id,event.kind,JSON.stringify(event));
+    const insert=db.prepare('INSERT INTO watch_events (id,kind,body) VALUES (?,?,?)');
+    for(const warning of [acknowledged,resolved,event,escalation,related])insert.run(warning.id,warning.kind,JSON.stringify(warning));
+    db.prepare('INSERT INTO watch_acknowledged VALUES (?,1)').run(registration.name);
+    for(let i=0;i<300;i++){
+      const progress={...event,id:'progress-'+i,kind:'progress',time:'2026-01-03T00:00:00.000Z'};
+      insert.run(progress.id,progress.kind,JSON.stringify(progress));
+    }
   }
   const original=readFileSync(file);
   await serve(async port=>{
@@ -720,7 +768,12 @@ test('a read-only preview shows registrations and events from a watcher queue wi
     assert.equal(snapshot.superagent.detectorHeartbeat,event.time);
     assert.deepEqual(snapshot.superagent.registrations.map((item:{name:string;lastEvent:string})=>[item.name,item.lastEvent]),
       [[registration.name,event.id]]);
-    assert.deepEqual(snapshot.superagent.events,[{event,status:'pending',registrations:[registration.name]}]);
+    assert.equal(snapshot.superagent.events.length,259);
+    assert.deepEqual(snapshot.superagent.events.filter((row:{event:{kind:string}})=>row.event.kind!=='progress'),[
+      {event:related,status:'handled',registrations:[]},
+      {event:escalation,status:'handled',registrations:[]},
+      {event,status:'pending',registrations:[registration.name]},
+    ]);
   });
   assert.deepEqual(readFileSync(file),original);
   assert.deepEqual(readdirSync(directory),['queue.sqlite']);
@@ -1845,7 +1898,7 @@ test('a superseded ticket names its replacement and leaves its acceptance untick
   assert.equal(held.outcomes[0]?.ask?.question,ask.question);
 });
 
-test('a ticket keeps its inconclusive dispatch check in the dashboard when recording it on the binding failed',async()=>{
+test('a ticket keeps its inconclusive dispatch reason in the dashboard after delivery',async()=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-ticket-check-'));
   const store=new FactoryStore(join(state,'factory.sqlite'));
   try{
@@ -1853,16 +1906,19 @@ test('a ticket keeps its inconclusive dispatch check in the dashboard when recor
     const draft=store.createIntake('p','Export CSV',{project});
     const intake=store.updateIntake(draft.id,draft.revision,{pending:false,brief:{outcome:'Export CSV',acceptance:['CSV has a header'],dependencies:[]},
       temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
-    const data=new DashboardData(state,'http://localhost:8233/');
-    data.reports.set('run',{value:{runId:'run',status:'COMPLETED',closedAt:at(1),receipts:[{key:'outcome',status:'Delivered',needChecks:[
-      {phase:'dispatch',outcome:'unchecked',at:at(10),remaining:['CSV has a header'],covered:[],detail:'The ticket check observation could not be saved.'},
-    ]}]},at:at(1)});
-    const finished=goalView(await data.goalFacts(store,intake,'fixture'),NOW);
-    const first=finished.outcomes[0]?.pipeline[0];
-    assert.equal(first?.name,'Still needed?');
-    assert.match(first?.note??'',/Could not confirm.*could not be saved/s);
-    assert.equal(first?.neutral,true);
-    assert.equal(finished.outcomes[0]?.step,'Delivered');
+    for(const detail of ['The ticket check observation could not be saved.','no files named or located']){
+      const data=new DashboardData(state,'http://localhost:8233/');
+      data.reports.set('run',{value:{runId:'run',status:'COMPLETED',closedAt:at(1),receipts:[{key:'outcome',status:'Delivered',needChecks:[
+        {phase:'dispatch',outcome:'unchecked',at:at(10),remaining:['CSV has a header'],covered:[],detail},
+      ]}]},at:at(1)});
+      const finished=goalView(await data.goalFacts(store,intake,'fixture'),NOW);
+      const first=finished.outcomes[0]?.pipeline[0];
+      assert.equal(first?.name,'Still needed?');
+      assert.match(first?.note??'',/Could not confirm/);
+      assert.ok(first?.note?.includes(detail));
+      assert.equal(first?.neutral,true);
+      assert.equal(finished.outcomes[0]?.step,'Delivered');
+    }
   }finally{store.close();}
 });
 
@@ -2570,6 +2626,109 @@ test('only a missing worker during a running goal shows its exit in the worker b
   assert.equal(view.banners.length,1);
   assert.match(view.banners[0]!,/^No Factory worker is running.*crucible run --intake g1/);
   assert.ok(view.banners[0]!.includes(lastWorkerExit));
+});
+
+test('the worker-down banner closes when the worker is back',async t=>{
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-worker-recovered-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),running=goalView(goal(),NOW),name='lookout';
+  queue.installSuperagent({name,tool:'codex',credential:name,tokenHash:hashSuperagentToken(name),...superagentDefaults},now);
+  const observe=(worker:'up'|'down',offset:number)=>queue.observe(watchObservation(dashboardView([running],{
+    ...context,at:new Date(now+offset).toISOString(),health:{temporal:'up',worker}
+  })));
+  const warning=()=>queue.superagents.snapshot(now+3).events.find(row=>row.event.reason==='The Factory worker is down.');
+  observe('down',1);
+  assert.equal(warning()?.status,'pending');
+  observe('up',2);
+  assert.equal(warning()?.status,'handled');
+  assert.equal(await queue.wait(name,{timeoutMs:0,actor:{name}}),undefined);
+  assert.equal(queue.wakeEventsAfter(0).events.some(event=>event.reason==='The Factory worker is down.'),false);
+  observe('down',3);
+  assert.equal(warning()?.status,'pending');
+});
+
+test('a failed worker restart banner closes on recovery before it can escalate',t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-worker-restart-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),running=goalView(goal(),NOW),name='lookout',pickupMs=10_000;
+  queue.installSuperagent({name,tool:'codex',credential:name,tokenHash:'fixture',pickupMs,
+    handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+  const observe=(worker:'up'|'down',offset:number,workerRecovery?:string)=>queue.observe(watchObservation(dashboardView([running],{
+    ...context,at:new Date(now+offset).toISOString(),health:{temporal:'up',worker,workerRecovery}
+  })));
+  const events=(offset:number)=>queue.superagents.snapshot(now+offset).events;
+  const restart='The Factory worker cannot restart.';
+  observe('down',2,'Factory worker restarts are failing. Fixture launch failed.');
+  assert.deepEqual(events(2).filter(row=>row.event.kind==='banner').map(row=>[row.event.reason,row.status]).sort(),
+    [[restart,'pending']]);
+  observe('up',3);
+  queue.tickSuperagent(now+pickupMs+3);
+  assert.deepEqual(events(pickupMs+3).filter(row=>row.event.kind==='banner').map(row=>[row.event.reason,row.status]).sort(),
+    [[restart,'handled']]);
+  assert.ok(!queue.wakeEventsAfter(0).events.some(event=>event.kind==='banner'||event.kind==='escalation'));
+});
+
+test('a worker that recovers during a Temporal outage closes its banner at pick-up',t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-worker-outage-'));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();store.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),pickupMs=10_000,running=goalView(goal(),NOW);
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:'lookout',tokenHash:'fixture',pickupMs,
+    handlingMs:60_000,leaseMs:5_000,listeningMs:12_000},now);
+  const observe=(offset:number,health:{temporal:'up'|'down';worker:'up'|'down'})=>{
+    const observation=watchObservation(dashboardView([running],{...context,at:new Date(now+offset).toISOString(),health}));
+    queue.observe(observation);
+    return observation;
+  };
+  observe(1,{temporal:'up',worker:'down'});
+  const warning=()=>queue.superagents.snapshot(now+1).events.find(row=>row.event.reason==='The Factory worker is down.');
+  assert.equal(warning()?.status,'pending');
+  store.claimRunner();
+  assert.equal(observe(2,{temporal:'down',worker:'up'}).reconcile,false);
+  queue.tickSuperagent(now+pickupMs+1);
+  assert.equal(warning()?.status,'handled');
+  assert.ok(!queue.wakeEventsAfter(0).events.some(event=>event.kind==='escalation'));
+});
+
+test('a standalone escalation shows why its wake timed out after 300 newer events',async t=>{
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-standalone-wake-'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),name='lookout';
+  queue.installSuperagent({name,tool:'codex',credential:name,tokenHash:'fixture',...superagentDefaults,
+    launcher:{executable:process.execPath,args:[],cwd:state,protocol:true}},now);
+  queue.observe({time:new Date(now+1).toISOString(),complete:true,active:[],uncertain:[],candidates:[{
+    key:'standalone',event:{kind:'escalation',project:null,goal:null,ticket:null,reason:'A standalone warning.'}
+  }]});
+  const [original]=queue.superagents.snapshot(now+1).events;
+  assert.equal(original?.event.relatedEvent,undefined);
+  const admission=queue.reserveSuperagentWake(name,{pid:process.pid,identity:processIdentity(process.pid)!},now+2);
+  assert.ok(admission);
+  assert.equal(admission.run.event,original?.event.id);
+  assert.ok(queue.startSuperagentWake(admission.run,process.pid,processIdentity(process.pid)!));
+  queue.finishSuperagentWake(admission.run,'timed-out',admission.run.deadline);
+  const snapshot=queue.superagents.snapshot(admission.run.deadline);
+  const reason='The superagent exceeded its maximum run duration and was stopped.';
+  assert.deepEqual(snapshot.events.map(({event})=>[event.id,event.relatedEvent,event.superagent,event.reason]),
+    [[original!.event.id,undefined,name,reason]]);
+  assert.equal(queue.wakeEventsAfter(0).events[0]?.reason,reason);
+  const later=admission.run.deadline+1;
+  const observation={time:new Date(later).toISOString(),complete:true,active:[],uncertain:[],
+    candidates:Array.from({length:300},(_,index)=>({
+      key:'newer-'+index,event:{kind:'progress' as const,project:null,goal:null,ticket:null,reason:'Newer event '+index}
+    }))};
+  queue.observe(observation);
+  const escalation=()=>readSuperagentSnapshot(state,[],later)!.events.find(({event})=>event.id===original!.event.id)?.event;
+  assert.equal(escalation()?.reason,reason);
+  queue.removeSuperagent(name);
+  queue.observe(observation);
+  assert.equal(escalation()?.reason,reason,'the owner can still see the escalation after the listener is removed');
 });
 
 test('a clean worker exit is never a failure explanation during recovery',async t=>{
@@ -5194,6 +5353,69 @@ test('after its checks a ticket of a split request shows every phase until it is
     const merging = view.outcomes.find(item=>item.key==='activities')!.pipeline.at(-1)!;
     assert.deepEqual([merging.name,merging.state,merging.note],['Merging into main','current','target moved: reconciling']);
   } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('the ticket view displays case IDs and converts findings only for eligible verdicts',async t=>{
+  const {ticketFindings}=await import('../tools/dashboard/view.js');
+  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-closed-cases-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const directory=join(root,'verifier');
+  mkdirSync(directory);
+  const caseBlock=['```crucible-cases','{"cases":[{"id":"expected","text":"Read the expected input"}]}','```'].join('\n');
+  const acceptance=['Read input',`Report the matching input type\n\n${caseBlock}`];
+  const candidate='a'.repeat(40);
+  const stdin=ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',acceptance})+ROLE_EVIDENCE;
+  writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:'verifier',directory,stdin}));
+  const findings=[{summary:'Other input is refused',case:'none'}];
+  writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:false,findings}));
+  const plain=timedEvents(root,[{sequence:1,revision:0,stage:'Rejected',directory,invocation:'verifier',candidate,at:at(1)}]);
+  assert.equal(plain[0]?.verdict?.pass,false);
+  const plainView=goalView(goal({outcomes:[outcome({acceptance,events:plain})]}),NOW);
+  assert.ok(ticketFindings(plainView.outcomes[0]!).lines.includes('Other input is refused'));
+
+  const criteria=[{met:true,note:'Expected input was read'},{met:true,note:'The reader reported the matching type'}];
+  writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:false,criteria:criteria.slice(0,1),findings}));
+  const partial=timedEvents(root,[{sequence:1,revision:0,stage:'Rejected',directory,invocation:'verifier',candidate,at:at(1)}]);
+  assert.equal(partial[0]?.verdict?.pass,false);
+  assert.ok(partial[0]?.verdict?.points.includes('Other input is refused'));
+  assert.deepEqual(partial[0]?.verdict?.followUps,[]);
+
+  writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:false,criteria,findings}));
+  const reported=timedEvents(root,[{sequence:1,revision:0,stage:'Verified',directory,invocation:'verifier',candidate,at:at(1)}]);
+  const view=goalView(goal({outcomes:[outcome({acceptance,events:[event('Working',3),event('Submitted',2),...reported]})]}),NOW);
+  const item=view.outcomes[0]!;
+  assert.deepEqual(item.caseList,[{id:'expected',text:'Read the expected input'}]);
+  assert.equal(reported[0]?.verdict?.pass,true);
+  assert.ok(ticketFindings(item).lines.includes('Note: Other input is refused'));
+
+  writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:false,criteria:[{met:false,note:'Expected input is refused'},criteria[1]],
+    findings:[{summary:'Expected input is refused',case:'none'}]}));
+  const rejected=timedEvents(root,[{sequence:1,revision:0,stage:'Rejected',directory,invocation:'verifier',candidate,at:at(1)}]);
+  const rejectedView=goalView(goal({outcomes:[outcome({acceptance,events:rejected})]}),NOW);
+  const rejectedLines=ticketFindings(rejectedView.outcomes[0]!).lines;
+  assert.equal(rejected[0]?.verdict?.pass,false);
+  assert.ok(rejectedLines.includes('Expected input is refused'));
+  assert.ok(!rejectedLines.includes('Note: Expected input is refused'));
+
+  const archived=goalView(goal({status:'COMPLETED',outcomes:[outcome({acceptance,
+    receipt:{status:'Delivered',followUps:['Other input is refused']},events:[event('Delivered',1)]})]}),NOW);
+  assert.ok(ticketFindings(archived.outcomes[0]!).lines.includes('Note: Other input is refused'));
+
+  const project={id:'demo',repo:root,target:'main',checks:[]};
+  const draft=store.createIntake(project.id,'Read input',{project,brief:{outcome:'Read input',acceptance:['Read input'],dependencies:[]}});
+  const intake=store.updateIntake(draft.id,draft.revision,{temporalAdmission:{workflowType:'goalWorkflow',
+    revision:draft.revision,namespace:'default',taskQueue:'fixture',fingerprint:'fixture',workflowId:'fixture',runId:randomUUID()}});
+  const url='https://github.com/acme/demo/issues/42';
+  store.claimTicket({intake:intake.id,outcome:'outcome',title:'Read input',ticket:{tracker:'github',id:'42',url}});
+  const data=new DashboardData(root,'http://127.0.0.1:8080');
+  const capture=dispatchedIssueLocation(join(data.artifactRoot(intake.id),'temporal-'+draft.revision),url);
+  mkdirSync(capture.directory,{recursive:true});
+  const body=JSON.stringify({url,number:42,title:'Read input',body:acceptance.join('\n\n'),comments:[]});
+  writeFileSync(join(capture.directory,'issue.json'),body);
+  writeFileSync(join(capture.directory,'dispatch.sha256'),createHash('sha256').update(body).digest('hex'));
+  const beforeReview=goalView(await data.goalFacts(store,intake,'Demo'),NOW);
+  assert.deepEqual(beforeReview.outcomes[0]?.caseList,item.caseList);
 });
 
 test('a contribution hold presents the verifier findings and class alongside the proposed ruling',()=>{

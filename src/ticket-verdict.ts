@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {lstatSync,readFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {readInvocationResult,type Invocation} from './herdr.ts';
-import {verdictFindings} from './findings-ledger.ts';
+import {classifyCaseFindings,verdictFindings} from './findings-ledger.ts';
 import {suppliedAssignment} from './invariant-verdict.ts';
 import {readInvocationInput,readScopedInvocationArtifact} from './invocation-input.ts';
 import type {DecisionRecord} from './orchestrator-triage.ts';
@@ -43,7 +43,7 @@ export function retainedTicketReports(state:string):Record<string,{value:Tempora
   }catch{return {};}
 }
 
-interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[];criteria?:TicketCriterionEvidence[]}
+interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[];criteria?:TicketCriterionEvidence[];notes?:string[]}
 const candidateMarker='\n\nVerification candidate:\n';
 const amendmentMarker='\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n';
 
@@ -96,13 +96,13 @@ function readVerdict(directory:string,commit:string|undefined,decisions:Decision
         amendments=amendments.slice(match.length).trimStart();
       }
     }
-    const verdict=roleResult(directory);
+    const {verdict,notes}=classifyCaseFindings(roleResult(directory),input);
     if(verdict.pass!==true||!namesCandidate(verdict.candidate,candidate)||
       verdictFindings(verdict.findings).length)return;
     const met=Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')
       ?verdict.criteria.map(item=>item.met):undefined;
     const criteria=verdict.candidate===candidate?ticketCriterionEvidence(verdict.criteria,acceptance.length):undefined;
-    return {commit:candidate,met,acceptance,...(criteria?{criteria}:{})};
+    return {commit:candidate,met,acceptance,...(criteria?{criteria}:{}),...(notes.length?{notes}:{})};
   }catch{return;}
 }
 

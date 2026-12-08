@@ -616,6 +616,8 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
           workers.length?h('ul',{class:'desk-models','aria-label':'Live worker models'},workers.map(worker=>h('li',null,
             (worker.name??worker.role)+' · '+worker.model+' ('+worker.cli+(worker.reasoning?', '+worker.reasoning:'')+')'))):null),
         context('Findings',findingsBlock(item,true)),
+        item.caseList?.length?context('Closed case list',h('ul',{'aria-label':'Closed case list'},
+          item.caseList.map(item=>h('li',null,h('code',null,item.id),' · '+item.text)))):null,
         context('Check results',checkResultsBlock(item,true)),
         context('Decisions',item.decided?decidedLine({goal,outcome:item,decided:item.decided}):
           decisions.length?decisions.map(decision=>ui.kept(owner+':decision:'+decision.id,null,h('summary',null,decision.title),decisionDetail(decision)))

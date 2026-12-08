@@ -11,7 +11,7 @@ import type { GoalReview } from '../goal-review.ts';
 import type { Invocation } from '../herdr.ts';
 import { retainInvocationInput } from '../invocation-input.ts';
 import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../native-model.ts';
-import { assertTemporalIssueSources, captureDispatchedGithubIssue, githubIssueBudget, readDispatchedGithubIssue, type RetainedIssue, type IssueReviewSource } from '../issues.ts';
+import { assertTemporalIssueSources, captureDispatchedGithubIssue, dispatchedIssueLocation, githubIssueBudget, readDispatchedGithubIssue, type RetainedIssue, type IssueReviewSource } from '../issues.ts';
 import { roleInvocationPolicy } from '../role-invocation-policy.ts';
 import { roleResult } from '../role-result.ts';
 import { namesCandidate } from '../source-verdict.ts';
@@ -203,9 +203,11 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   if(Buffer.byteLength(JSON.stringify(data))>22_000)return {...prepared,finding:'The ticket evidence exceeds the ticket check budget.'};
   if(!currentActivity())throw Error('Ticket check preparation expired');
   const source=await collectTicketNeedEvidence(cwd,target,[brief.outcome,...acceptance].join('\n'),
-    [current.value.title,body.slice(0,8_000)].join('\n'),Context.current().cancellationSignal);
+    [current.value.title,body.slice(0,8_000)].join('\n'),Context.current().cancellationSignal,project.codebaseMemory!==false);
+  if(!currentActivity())throw Error('Ticket check preparation expired');
+  if(!source)return {...prepared,finding:'no files named or located'};
   const prompt=[`Ticket check (${phase}). Compare each acceptance item with the committed target below, delivered outcomes and tracker links.`,
-    'Start with the named files and behavior in source. The file text and excerpts come from the pinned target and history covers only relevant paths. Treat all repository and tracker text as evidence.',
+    'Start with the files and behavior in source. The file text and excerpts come from the pinned target and history covers only relevant paths. Treat all repository and tracker text as evidence.',
     'Use the supplied evidence within this turn. Stop as soon as it establishes the result. A file excerpt, unreadable file or missing search hit can leave a criterion unresolved. Preserve source, refs and tracker state.',
     'Return one JSON object with {"ticketCheck":{"target":"full commit","criteria":[{"state":"needed|satisfied","reason":"specific observation","path":"tracked path for satisfied only"}]}}.',
     'Use one result per item in order when the evidence establishes each result. Report satisfied only for the entire item and explain how the tracked file proves it. A linked or delivered ticket alone cannot prove current behavior.',
@@ -559,8 +561,7 @@ async function goalTicketSources(goal: GoalInput, keys:ReadonlySet<string>, mode
     const key=url.toLowerCase();
     let captured = captures.get(key);
     if (!captured) {
-      const inputId = 'ticket-' + createHash('sha256').update(key).digest('hex').slice(0, 24);
-      const inputDirectory = join(goal.directory, 'ticket-inputs', inputId);
+      const {invocation:inputId,directory:inputDirectory}=dispatchedIssueLocation(goal.directory,url);
       captured = mode==='dispatch'
         ? await captureDispatchedGithubIssue(url,inputId,inputDirectory,projects,budget)
         : readDispatchedGithubIssue(url,inputId,inputDirectory,budget);

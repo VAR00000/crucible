@@ -65,6 +65,9 @@ export function initializeWatchSchema(db:DatabaseSync) {
         SELECT e.id FROM watch_events e WHERE e.kind='escalation' AND e.replay_only=0
           AND json_extract(e.body,'$.relatedEvent')=hold.id ORDER BY e.seq LIMIT 1
       ) WHERE hold.owner_pickup_due IS NOT NULL;`);
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='acknowledged'").get())
+    db.exec(`ALTER TABLE watch_events ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0;
+      UPDATE watch_events SET acknowledged=1 WHERE seq IN (SELECT seq FROM watch_acknowledged);`);
   db.exec("INSERT OR IGNORE INTO watch_meta SELECT 'tail',coalesce(max(seq),0) FROM watch_events");
   db.exec(`UPDATE watch_registrations SET document=json_insert(document,'$.events[#]','escalation')
     WHERE 'needs-owner' IN (SELECT value FROM json_each(document,'$.events'))

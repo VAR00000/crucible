@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { judgeRulingReview, parseTriageDecision, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, splitAmendment, triagePrompt, type Ruling, type Split, type TriageContext } from '../src/orchestrator-triage.ts';
+import {formatCaseBlock} from '../src/closed-cases.ts';
+import { judgeRulingReview, parseTriageDecision, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, splitAmendment, triagePrompt, type Ruling, type RulingReview, type Split, type TriageContext } from '../src/orchestrator-triage.ts';
 
 const brief = { outcome: 'Capture Feed releases inside the window', acceptance: [
   'capture_feed requests a release for every dated item inside the window',
@@ -26,6 +27,24 @@ const boundedRule = {
 const narrowingContext=context({bounded:true,canNarrow:true,narrowing:{rounds:2,findings:[{
   id:'F2',summary:'A dated item was not requested',acceptance:brief.acceptance[0]!,
 }]}});
+
+test('independent clearance sends a changed, repeated or hidden rendered case list to the owner',async t=>{
+  const caseList=[{id:'numeric',text:'Read dates with numeric offsets'}];
+  const declared=formatCaseBlock(caseList);
+  const weaker=formatCaseBlock([{id:'numeric',text:'Read dates without offsets'}]);
+  const current=context({bounded:true,canNarrow:false,caseList,requireCaseList:true});
+  const review:RulingReview={verdict:'no-conflict',cleared:true,conflicts:[],citations:[],overrules:[]};
+  for(const [label,body,expected] of [
+    ['exact',rule.rule,'rule'],['changed',`${rule.rule}\n${weaker}\n~~~`,'ask-owner'],
+    ['repeated',`${rule.rule}\n${declared}`,'ask-owner'],['hidden',`${rule.rule}\n~~~`,'ask-owner'],
+    ['malformed outer close',`${rule.rule}\n~~~\nExample\n~~~\u00a0\nStill fenced`,'ask-owner'],
+    ['extra hidden block',`${rule.rule}\n~~~\n${weaker}\n~~~`,'ask-owner'],
+  ] as const)await t.test(label,()=>{
+    const decision=settleTriage(parseTriageDecision({...rule,...boundedRule,rule:body,caseBlock:declared}),current);
+    assert.equal(decision.kind,'rule','the proposal goes through independent review');
+    assert.equal(reviewedRuling(decision,review,current).kind,expected);
+  });
+});
 const narrowingProposal={decision:'narrow',title:'Preserve availability decisions',acceptance:[brief.acceptance[1]],
   remainder:{outcome:'Request releases',acceptance:[brief.acceptance[0]]},separable:'Availability can be verified independently.',
   loss:'Release requests are deferred.'};

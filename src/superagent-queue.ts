@@ -71,8 +71,49 @@ export function hasRegisteredSuperagentToken(db:DatabaseSync,text:string):boolea
 }
 const retentionBytes=512*1024,retentionCount=256,noteCount=32;
 const hour=3_600_000,day=24*hour;
+const capReasons={hourly:'The superagent reached its hourly wake limit.',daily:'The superagent reached its daily wake limit.'};
 const wakeFailureLimit=3;
 const sameDecision=(a:Decision,b:Decision)=>a.action===b.action&&a.decision===b.decision&&a.reason===b.reason&&a.answer===b.answer;
+
+const unresolvedEvent=(row:'e'|'source',legacy=false)=>legacy?`NOT EXISTS (
+    SELECT 1 FROM watch_acknowledged a WHERE a.seq=${row}.seq
+  )`:`${row}.acknowledged=0 AND NOT EXISTS (
+    SELECT 1 FROM watch_superagent_work w WHERE w.seq=${row}.seq AND w.handled IS NOT NULL
+  )`;
+const openEscalationSource=(legacy=false)=>`json_extract(e.body,'$.relatedEvent') IS NULL OR EXISTS (
+      SELECT 1 FROM watch_events source WHERE source.id=json_extract(e.body,'$.relatedEvent')
+        AND ${unresolvedEvent('source',legacy)}
+        AND (source.kind NOT IN ${ownerNoticeKinds} OR EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=source.seq))
+    )`;
+
+// These predicates apply to superagents' automatic wakes, wait reads and hold replay.
+export const openSuperagentEvent=`${unresolvedEvent('e')}
+  AND (e.kind IN ${ownerNoticeKinds} AND EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq)
+    OR e.kind NOT IN ${ownerNoticeKinds} AND e.replay_only=0 AND e.seq>(
+      SELECT resume_after FROM watch_superagents WHERE name=$name
+    ) AND (e.kind!='escalation' OR ${openEscalationSource()}))`;
+
+// Owner escalations remain open independently of listener cursors and registrations.
+const dashboardEscalation=(legacy=false,replayOnly='e.replay_only')=>`e.kind='escalation' AND ${replayOnly}=0
+  AND ${unresolvedEvent('e',legacy)} AND (${openEscalationSource(legacy)})`;
+
+export const openDashboardEscalation=dashboardEscalation();
+
+function unreadEvent(legacy=false,hasPriorityReads=true,replayOnly='e.replay_only'){
+  const recipient=legacy?'NULL':'e.recipient';
+  return `EXISTS (
+  SELECT 1 FROM watch_registrations r
+  WHERE ${replayOnly}=0 AND e.seq>CASE WHEN e.kind='progress' THEN r.progress_cursor ELSE r.cursor END
+    AND (${recipient}=r.name OR ${recipient} IS NULL AND
+      ${matchesWatchKind('e.kind',"SELECT value FROM json_each(r.document,'$.events')")}
+      AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
+      AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal))
+    AND NOT EXISTS (SELECT 1 FROM watch_acknowledged a WHERE a.name=r.name AND a.seq=e.seq)
+    ${hasPriorityReads?'AND NOT EXISTS (SELECT 1 FROM watch_priority_reads p WHERE p.name=r.name AND p.seq=e.seq)':''}
+)`;
+}
+
+export const unreadWatchEvent=unreadEvent();
 
 function wakeLimits(current:WakeLimits,updates:Partial<WakeLimits>){
   const maximum:WakeLimits={minIntervalMs:day,runsPerHour:3600,runsPerDay:86_400,maxRunMs:day};
@@ -148,6 +189,26 @@ export function initializeSuperagentSchema(db:DatabaseSync){
   }
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='start_grants'").get())
     db.exec("ALTER TABLE watch_superagents ADD COLUMN start_grants TEXT NOT NULL DEFAULT '[]'");
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='resume_after'").get()){
+    db.exec(`ALTER TABLE watch_superagents ADD COLUMN resume_after INTEGER NOT NULL DEFAULT 0;
+      UPDATE watch_superagents AS a SET resume_after=coalesce((
+        SELECT max(e.seq) FROM watch_events e WHERE json_extract(e.body,'$.time')<=(
+          SELECT json_extract(body,'$.time') FROM watch_superagent_log
+          WHERE json_extract(body,'$.action')='pause watcher' AND json_extract(body,'$.reason')=a.name
+          ORDER BY id DESC LIMIT 1
+        )
+      ),0) WHERE EXISTS(SELECT 1 FROM watch_listeners l WHERE l.name=a.name AND l.paused=1);`);
+    db.prepare('UPDATE watch_superagent_waking SET paused_reason=NULL WHERE paused_reason IN (?,?)').run(capReasons.hourly,capReasons.daily);
+    db.exec(`UPDATE watch_events SET replay_only=1 WHERE kind='escalation'
+      AND json_extract(body,'$.reason')='The superagent is waiting for its minimum wake interval.';
+      WITH ranked AS (
+        SELECT e.seq,row_number() OVER (PARTITION BY json_extract(e.body,'$.relatedEvent')
+          ORDER BY (source.owner_escalation IS e.id) DESC,e.seq) AS position
+        FROM watch_events e JOIN watch_events source ON source.id=json_extract(e.body,'$.relatedEvent')
+        WHERE e.kind='escalation' AND e.replay_only=0
+      )
+      UPDATE watch_events SET replay_only=1 WHERE seq IN (SELECT seq FROM ranked WHERE position>1);`);
+  }
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_work') WHERE name='intent_by'").get()){
     db.exec(`ALTER TABLE watch_superagent_work ADD COLUMN intent_by TEXT;
       UPDATE watch_superagent_work AS w SET intent_by=coalesce((
@@ -182,12 +243,14 @@ export class SuperagentQueue {
 
   private readonly output:ReturnType<typeof reportOutput>;
   private readonly emitEscalation:SuperagentEscalation;
+  private readonly closeAtPickup?: (event:WatchEvent,now:number)=>boolean;
   constructor(db:DatabaseSync,transact:Transact,output:ReturnType<typeof reportOutput>,
-    emitEscalation:SuperagentEscalation){
+    emitEscalation:SuperagentEscalation,closeAtPickup?:(event:WatchEvent,now:number)=>boolean){
     this.db=db;
     this.transact=transact;
     this.output=output;
     this.emitEscalation=emitEscalation;
+    this.closeAtPickup=closeAtPickup;
   }
 
   credential(name:string){
@@ -207,11 +270,8 @@ export class SuperagentQueue {
         JSON.stringify(defaultSuperagentPermissions),input.pickupMs,input.handlingMs,input.leaseMs,input.listeningMs,adopted?Number(this.paused(input.name)):null);
     if(input.launcher)this.db.prepare('INSERT INTO watch_superagent_waking(name,launcher,limits) VALUES (?,?,?)')
       .run(input.name,JSON.stringify(input.launcher),JSON.stringify(wakeLimits(wakeDefaults,input.wakeLimits??{})));
-    const rows=this.db.prepare('SELECT seq FROM watch_pending_holds WHERE name=?').all(input.name);
-    for(const {seq} of rows){
-      this.settleDeadlines(Number(seq),now);
-      this.enrol(Number(seq),input.name,now+input.pickupMs);
-    }
+    this.recordPauseBoundary(input.name);
+    this.refreshOffers(input.name,now+input.pickupMs);
     if(input.dailyCheck){
       const cron='0 9 * * *',name=input.name.slice(0,67)+' health check';
       this.insertSchedule({name,registration:input.name,cron,note:'Review Factory health.'},nextCronTime(cron,now),'owner',now);
@@ -302,8 +362,10 @@ export class SuperagentQueue {
       this.settleRegistration(name,now);
       this.db.prepare(`INSERT INTO watch_listeners(name,paused) VALUES (?,?)
         ON CONFLICT(name) DO UPDATE SET paused=excluded.paused`).run(name,Number(paused));
-      if(!paused&&this.isSuperagent(name))this.db.prepare('UPDATE watch_superagent_deliveries SET pickup=max(pickup,?) WHERE name=?')
-        .run(now+this.get(name,now).pickupMs,name);
+      if(this.isSuperagent(name)){
+        if(paused)this.recordPauseBoundary(name);
+        else this.refreshOffers(name,now+this.credential(name).pickup);
+      }
       if(!paused)this.db.prepare('UPDATE watch_superagent_waking SET paused_reason=NULL,failures=0 WHERE name=?').run(name);
       this.append({superagent:'owner',action:paused?'pause watcher':'resume watcher',reason:name,result:'ok'},now);
     });
@@ -372,8 +434,18 @@ export class SuperagentQueue {
     const {daily,hourly,latest}=this.db.prepare(`SELECT count(*) daily,
       count(*) FILTER (WHERE started>?) hourly,max(started) latest
       FROM watch_superagent_runs WHERE name=? AND generation=? AND started>?`).get(now-hour,name,credential,now-day)!;
-    const cap=Number(daily)>=limits.runsPerDay?'daily':Number(hourly)>=limits.runsPerHour?'hourly':undefined;
-    return {cap,intervalUntil:latest===null?now:Number(latest)+limits.minIntervalMs};
+    const expires=(count:number,limit:number,window:number)=>{
+      if(count<limit)return now;
+      const row=this.db.prepare(`SELECT started FROM watch_superagent_runs
+        WHERE name=? AND generation=? AND started>? ORDER BY started DESC LIMIT 1 OFFSET ?`)
+        .get(name,credential,now-window,limit-1)!;
+      return Number(row.started)+window;
+    };
+    const hourlyUntil=expires(Number(hourly),limits.runsPerHour,hour);
+    const dailyUntil=expires(Number(daily),limits.runsPerDay,day);
+    const capUntil=Math.max(hourlyUntil,dailyUntil);
+    const cap: keyof typeof capReasons|undefined=capUntil>now?(dailyUntil>=hourlyUntil?'daily':'hourly'):undefined;
+    return {cap,capUntil,intervalUntil:latest===null?now:Number(latest)+limits.minIntervalMs};
   }
 
   private canWakeBefore(name:string,credential:string,now:number,pickup:number){
@@ -388,16 +460,14 @@ export class SuperagentQueue {
     if(!config||config.paused_reason||this.paused(name)||this.activeWake(name))return;
     this.settleEventDeadlines(event.id,now);
     const {tool,credential}=this.credential(name),limits=JSON.parse(config.limits) as WakeLimits;
-    const {cap,intervalUntil}=this.wakeBudget(name,credential,limits,now);
+    const {cap,capUntil,intervalUntil}=this.wakeBudget(name,credential,limits,now);
     if(cap){
-      this.pauseWake(name,event,`The superagent reached its ${cap} wake limit.`,now,escalate);
+      this.db.prepare('UPDATE watch_superagent_waking SET cooldown=? WHERE name=?').run(Math.max(capUntil,intervalUntil),name);
+      escalate(event,name,capReasons[cap],now);
       return;
     }
     if(now<intervalUntil){
-      if(config.cooldown!==intervalUntil){
-        this.db.prepare('UPDATE watch_superagent_waking SET cooldown=? WHERE name=?').run(intervalUntil,name);
-        if(event.kind!=='escalation')escalate(event,name,'The superagent is waiting for its minimum wake interval.',now);
-      }
+      this.db.prepare('UPDATE watch_superagent_waking SET cooldown=? WHERE name=?').run(intervalUntil,name);
       return;
     }
     const run:WakeRun={id:randomUUID(),name,generation:credential,event:event.id,started:now,deadline:now+limits.maxRunMs,
@@ -479,6 +549,29 @@ export class SuperagentQueue {
   private enrol(seq:number,name:string,pickup:number){
     this.db.prepare('INSERT OR IGNORE INTO watch_superagent_work(seq) VALUES (?)').run(seq);
     this.db.prepare('INSERT OR IGNORE INTO watch_superagent_deliveries(seq,name,pickup) VALUES (?,?,?)').run(seq,name,pickup);
+  }
+
+  private recordPauseBoundary(name:string){
+    this.db.prepare("UPDATE watch_superagents SET resume_after=(SELECT value FROM watch_meta WHERE key='tail') WHERE name=?").run(name);
+  }
+
+  private refreshOffers(name:string,pickup:number){
+    const bindings={$name:name};
+    this.db.prepare(`DELETE FROM watch_pending_holds WHERE name=$name
+      AND seq IN (SELECT e.seq FROM watch_events e WHERE NOT (${openSuperagentEvent}))`).run(bindings);
+    this.db.prepare(`DELETE FROM watch_superagent_deliveries WHERE name=$name AND offered_run IS NULL
+      AND seq IN (SELECT e.seq FROM watch_events e WHERE NOT (${openSuperagentEvent}))`).run(bindings);
+    this.db.prepare(`UPDATE watch_superagent_deliveries SET pickup=max(pickup,?) WHERE name=?`).run(pickup,name);
+    const holds=this.db.prepare(`SELECT e.seq FROM watch_open_holds h JOIN watch_events e USING(seq)
+      JOIN watch_registrations r ON r.name=$name
+      WHERE 'needs-owner' IN (SELECT value FROM json_each(r.document,'$.events'))
+        AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
+        AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal)
+        AND ${openSuperagentEvent}`).all(bindings);
+    for(const {seq} of holds){
+      this.enrol(Number(seq),name,pickup);
+      this.db.prepare('INSERT OR IGNORE INTO watch_pending_holds(name,seq) VALUES (?,?)').run(name,Number(seq));
+    }
   }
 
   observeEvent(seq:number,candidate:WatchCandidate,now:number,canDeferOwnerWake:boolean){
@@ -853,10 +946,12 @@ export class SuperagentQueue {
         (SELECT d.name FROM watch_superagent_deliveries d LEFT JOIN watch_listeners l USING(name)
           WHERE d.seq=w.seq AND coalesce(l.paused,0)=0 ORDER BY d.pickup,d.name LIMIT 1) AS recipient
         FROM watch_superagent_work w JOIN watch_events e USING(seq)
-        WHERE w.seq=? AND w.handled IS NULL AND w.escalated IS NULL`).get(seq);
+        WHERE w.seq=? AND w.handled IS NULL AND w.escalated IS NULL AND e.acknowledged=0`).get(seq);
       const due=row?.handling_due??row?.owner_pickup_due??row?.pickup;
       if(!row||due==null||Number(due)>now)return;
-      this.markEscalated(seq,JSON.parse(String(row.body)),String(row.handling_name??row.recipient??'owner'),
+      const event=JSON.parse(String(row.body)) as WatchEvent;
+      if(row.handling_due==null&&this.closeAtPickup?.(event,now))return;
+      this.markEscalated(seq,event,String(row.handling_name??row.recipient??'owner'),
         row.handling_due==null?pickupMissed:'Handling deadline missed.',now);
     };
     if(this.db.isTransaction)settle();
@@ -932,23 +1027,29 @@ export class SuperagentQueue {
         this.settleDeadlines(Number(row.seq),now);
     });
     const detector=this.db.prepare("SELECT value FROM watch_meta WHERE key='detector'").get();
+    const hasPriorityReads=!!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_priority_reads' AND type='table'").get();
+    const replayOnly=legacy&&!this.db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='replay_only'").get()
+      ?'0':'e.replay_only';
+    const dashboardEvents=`e.seq IN (SELECT seq FROM watch_events ORDER BY seq DESC LIMIT 256)
+      OR e.seq IN (SELECT seq FROM watch_open_holds)
+      OR (${dashboardEscalation(legacy,replayOnly)})
+      OR (e.kind='banner' AND ${unresolvedEvent('e',legacy)} AND ${unreadEvent(legacy,hasPriorityReads,replayOnly)})`;
     const rows=this.db.prepare(legacy?`SELECT e.*,e.seq AS event_seq,
       EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq) AS open_hold
-      FROM watch_events e WHERE e.seq IN (SELECT seq FROM watch_events ORDER BY seq DESC LIMIT 256)
-      OR e.seq IN (SELECT seq FROM watch_open_holds) ORDER BY e.seq DESC`:
+      FROM watch_events e WHERE ${dashboardEvents} ORDER BY e.seq DESC`:
       `SELECT e.body,w.*,e.seq AS event_seq,e.replay_only,e.hold,e.hold_type,e.outcome,coalesce(e.recipient,'') AS recipient,
       EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq) AS open_hold,
       (SELECT json_group_array(name) FROM watch_superagent_deliveries d WHERE d.seq=e.seq) AS recipients
       FROM watch_events e LEFT JOIN watch_superagent_work w USING(seq)
-      WHERE (w.escalated IS NOT NULL AND w.handled IS NULL) OR e.seq IN (SELECT seq FROM watch_events ORDER BY seq DESC LIMIT 256)
-      OR e.seq IN (SELECT seq FROM watch_open_holds)
-      OR w.handled IS NULL AND EXISTS (SELECT 1 FROM watch_superagent_deliveries d WHERE d.seq=e.seq)
+      WHERE (e.kind!='escalation' OR e.replay_only=0) AND (
+      (w.escalated IS NOT NULL AND w.handled IS NULL) OR ${dashboardEvents}
+      OR w.handled IS NULL AND EXISTS (SELECT 1 FROM watch_superagent_deliveries d WHERE d.seq=e.seq))
       ORDER BY (w.escalated IS NOT NULL AND w.handled IS NULL) DESC,e.seq DESC`).all();
     const registrations=this.registrations(now,legacy);
     const cursors=new Map(this.db.prepare('SELECT name,cursor,progress_cursor,created FROM watch_registrations').all().map(row=>[String(row.name),row]));
     const pendingHolds=new Set(this.db.prepare('SELECT name,seq FROM watch_pending_holds').all().map(row=>JSON.stringify([row.name,row.seq])));
     const acknowledged=new Set(this.db.prepare('SELECT name,seq FROM watch_acknowledged').all().map(row=>JSON.stringify([row.name,row.seq])));
-    const priorityReads=new Set(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_priority_reads' AND type='table'").get()
+    const priorityReads=new Set(hasPriorityReads
       ?this.db.prepare('SELECT name,seq FROM watch_priority_reads').all().map(row=>JSON.stringify([row.name,row.seq])):[]);
     const events=rows.map((row):SuperagentEventView=>{
       const event=JSON.parse(String(row.body)) as WatchEvent,work=row as unknown as Work;

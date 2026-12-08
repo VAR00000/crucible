@@ -330,7 +330,7 @@ function decisionsForDelivery(state:string,identity:string,at:string,narrowed:Na
   return decisionsAt(state,identity,at).filter(decision=>decision.kind!=='narrow'||narrowed&&decision.remainder?.url===narrowed.followUp.url);
 }
 
-export async function settleObservedDelivery(store:FactoryStore,id:string,receipt:Pick<GoalOutcomeReceipt,'key'|'evidenceDirectory'|'satisfaction'|'narrowed'|'deliveredCommit'|'verifiedCandidate'>,
+export async function settleObservedDelivery(store:FactoryStore,id:string,receipt:Pick<GoalOutcomeReceipt,'key'|'evidenceDirectory'|'satisfaction'|'narrowed'|'deliveredCommit'|'verifiedCandidate'|'followUps'>,
   options:SettlementOptions & {goalDirectory?:string}={}):Promise<TicketBinding|undefined>{
   const binding=store.tickets(id).find(item=>item.outcome===receipt.key);
   if(!binding||binding.settlement&&!binding.settlement.pending&&(!options.failedClose||!ticketCloseFailure(binding)))return binding;
@@ -348,7 +348,8 @@ export async function settleObservedDelivery(store:FactoryStore,id:string,receip
     return settleTicket(store,id,receipt.key,{outcome:'Delivered',...verdict,criteria,checks,
       evidenceDirectory:receipt.evidenceDirectory,decisions,alreadySatisfied:true},options);
   }
-  return settleTicket(store,id,receipt.key,{outcome:'Delivered',...verdict,...(receipt.deliveredCommit?{commit:receipt.deliveredCommit,verifiedCandidate:receipt.verifiedCandidate}:{}),criteria:undefined,evidenceDirectory:receipt.evidenceDirectory,decisions},options);
+  return settleTicket(store,id,receipt.key,{outcome:'Delivered',...verdict,...(receipt.deliveredCommit?{commit:receipt.deliveredCommit,verifiedCandidate:receipt.verifiedCandidate}:{}),
+    ...(receipt.followUps?.length?{notes:receipt.followUps}:{}),criteria:undefined,evidenceDirectory:receipt.evidenceDirectory,decisions},options);
 }
 
 export async function settleObservedTickets(store:FactoryStore,id:string,goal:ObservedGoal|undefined,options:Options={}):Promise<TicketBinding[]>{

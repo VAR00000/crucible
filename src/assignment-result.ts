@@ -22,6 +22,7 @@ export interface GoalOutcomeReceipt {
   narrowed?:NarrowedTicket;
   workflowId?: string;
   evidenceDirectory?: string;
+  followUps?:string[];
   satisfaction?:TicketSatisfaction;
   replacement?:string;
   needChecks?:TicketNeedCheck[];

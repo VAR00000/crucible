@@ -13,3 +13,11 @@ test('an unavailable extra pass leaves the passing verdict untouched and is repo
   assert.equal(unioned.verification.status, 'rejected');
   assert.match(unioned.secondOpinion!, /1 of 2 extra first-review passes/);
 });
+
+test('a passing second opinion adds its case notes beside the unchanged primary verdict',()=>{
+  const primary={candidate:'c',base:'b',pass:true,status:'passed' as const,findings:[],evidence:[],directory:'first',followUps:['first note']};
+  const extra={...primary,directory:'second',followUps:['first note','second note']};
+  const combined=combineFirstPasses(primary,[extra]);
+  assert.equal(combined.verification,primary);
+  assert.deepEqual(combined.followUps,['first note','second note']);
+});

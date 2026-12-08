@@ -49,6 +49,7 @@ async function ticketScenario(t,scenario='normal'){
   const replacement='https://github.com/acme/widgets/issues/44',replacementText='Superseded by #44. Use the replacement instead.';
   const missingEvidence='The pinned file gives no evidence about the requested output format.';
   const supersession=scenario.startsWith('superseded'),closeFails=scenario.endsWith('close-failed');
+  const emptyDiscovery=scenario==='empty-discovery';
   const interruptVerification=['child-cancelled','child-failed','goal-cancelled'].includes(scenario);
   const presentRef='https://github.com/acme/widgets/issues/41';
   writeFileSync(join(root,'calls.jsonl.body'),supersession?replacementText:'Current tracker instructions. Related: #42.');
@@ -64,10 +65,10 @@ async function ticketScenario(t,scenario='normal'){
   store.registerProject(project);
   assert.deepEqual(store.fenceDrainedRepository(repo,'fixture-route'),[]);
   assert.deepEqual(store.selectTemporalRoute(repo,'fixture-route'),[]);
-  const acceptance=['present.txt contains present','shared.txt contains shared','second.txt contains second'];
+  const acceptance=[emptyDiscovery?'Keep the original content intact.':'present.txt contains present','shared.txt contains shared','second.txt contains second'];
   const chain=supersession||['normal','disproved'].includes(scenario);
   const fullPlan=[
-    {key:'present',outcome:'Deliver present.txt',acceptance:[acceptance[0]],covers:[0],dependencies:[],ticket:{ref:'#41'}},
+    {key:'present',outcome:emptyDiscovery?'Preserve the original content':'Deliver present.txt',acceptance:[acceptance[0]],covers:[0],dependencies:[],ticket:{ref:'#41'}},
     {key:'first',outcome:'Deliver shared.txt',acceptance:[acceptance[1]],covers:[1],dependencies:['present'],ticket:{ref:'#42'}},
     {key:'second',outcome:'Deliver the remaining files',acceptance:acceptance.slice(1),covers:[1,2],dependencies:['first'],ticket:{ref:'#43'}},
   ];
@@ -177,7 +178,7 @@ async function ticketScenario(t,scenario='normal'){
       }
       const head=await git.candidate(spec.cwd);
       if(spec.agent?.role==='developer'){
-        const key=spec.agent.task.includes('present.txt')?'present':spec.agent.task.includes('shared.txt')?'first':'second';
+        const key=emptyDiscovery||spec.agent.task.includes('present.txt')?'present':spec.agent.task.includes('shared.txt')?'first':'second';
         authors.push({key,acceptance:suppliedAssignment(spec.stdin).acceptance});
         const file={present:'present',first:'shared',second:'second'}[key];
         if(!existsSync(join(spec.cwd,file+'.txt'))||readFileSync(join(spec.cwd,file+'.txt'),'utf8')!==file){
@@ -206,7 +207,7 @@ async function ticketScenario(t,scenario='normal'){
       }
       const criteria=[];
       for(const item of task?.acceptance??[]){
-        const [path,value]=item.split(' contains ');
+        const [path,value]=emptyDiscovery?['present.txt','present']:item.split(' contains ');
         assert.equal(await git.command(spec.cwd,'show',`${head}:${path}`),value);
         criteria.push(preflight&&scenario==='existence'?{met:true,note:`${path} exists`}
           :{met:true,note:`The committed value in ${path} is ${value}`,evidence:{path,excerpt:value}});
@@ -327,6 +328,12 @@ async function ticketScenario(t,scenario='normal'){
         assert.deepEqual(observed.map(item=>item.detail),[missingEvidence,missingEvidence]);
         assert.deepEqual(authors[0].acceptance,[acceptance[0]]);
       }
+      if(emptyDiscovery){
+        assert.deepEqual(probes,[]);
+        assert.deepEqual(observed.map(item=>[item.phase,item.detail]),
+          [['planning','no files named or located'],['dispatch','no files named or located']]);
+        assert.deepEqual(authors[0].acceptance,[acceptance[0]]);
+      }
       return;
     }
     assert.deepEqual(authors.map(item=>item.key),['first','second']);
@@ -365,6 +372,7 @@ for(const [scenario,description] of [
   ['check-failed','a failed required check dispatches the ticket'],
   ['timeout','a timed-out probe dispatches with an inconclusive observation'],
   ['uncertain','a probe with insufficient evidence records its reason and dispatches the original acceptance'],
+  ['empty-discovery','empty discovery records both observations and delivers without a probe turn or owner hold'],
   ['verification-timeout','a timed-out verifier dispatches with an inconclusive observation'],
   ['child-cancelled','cancelling only the verification child dispatches with an inconclusive observation'],
   ['child-failed','losing the verification child dispatches with an inconclusive observation'],

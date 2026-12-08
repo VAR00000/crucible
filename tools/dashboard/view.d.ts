@@ -5,7 +5,7 @@ export function duration(ms:number):string;
 export function checkSeconds(value?:number):string;
 export function checkResults(item:Pick<OutcomeView,'pipeline'>):{lines:string[];total?:string};
 export function workerOutput(item:Pick<OutcomeView,'state'|'workerOutput'>):{role?:string;text:string}[];
-export function ticketFindings(item:Pick<OutcomeView,'pipeline'|'findings'|'reason'>):{lines:string[];empty?:string};
+export function ticketFindings(item:Pick<OutcomeView,'pipeline'|'findings'|'reason'|'followUps'>):{lines:string[];empty?:string};
 export function since(value:string|undefined,now?:number,compact?:boolean):string;
 export function ago(value:string|undefined,now?:number):string;
 export function stepDuration(step:StepView,now?:number):string;

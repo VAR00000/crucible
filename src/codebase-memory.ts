@@ -164,8 +164,8 @@ export function codebaseMemoryRuntimeStatus(event:{method:string;params?:unknown
 function installRoot(localAppData:string):string{return join(localAppData,'Programs','codebase-memory-mcp');}
 
 /** The recorded install, accepted only while its executable still has the recorded digest. */
-export async function installedCodebaseMemory(localAppData=process.env.LOCALAPPDATA):Promise<CodebaseMemoryInstall|undefined>{
- if(!localAppData)return;
+export async function installedCodebaseMemory(localAppData=process.env.LOCALAPPDATA,signal?:AbortSignal):Promise<CodebaseMemoryInstall|undefined>{
+ if(!localAppData||signal?.aborted)return;
  const root=installRoot(localAppData),candidates:CodebaseMemoryInstall[]=[];
  try{candidates.push(JSON.parse(readFileSync(join(root,'installed.json'),'utf8')) as CodebaseMemoryInstall);}catch{}
  // Installs made before versions were resolved left a sidecar next to each executable.
@@ -174,7 +174,8 @@ export async function installedCodebaseMemory(localAppData=process.env.LOCALAPPD
   try{const sidecar=JSON.parse(readFileSync(executable+'.herdr.json','utf8')) as {version:string;sha256:string};candidates.push({version:sidecar.version,executable,sha256:sidecar.sha256});}catch{}
  }}catch{}
  for(const install of candidates){
-  try{if(typeof install.version==='string'&&isAbsolute(install.executable)&&existsSync(install.executable)&&await sha256(install.executable)===install.sha256)return install;}catch{}
+  if(signal?.aborted)return;
+  try{if(typeof install.version==='string'&&isAbsolute(install.executable)&&existsSync(install.executable)&&await sha256(install.executable,signal)===install.sha256)return install;}catch{}
  }
  return;
 }
@@ -307,6 +308,33 @@ function cliText(stdout:string):string{
  const text=envelope.content?.find(item=>item.type==='text')?.text??'';
  if(envelope.isError===true)throw Error(`Codebase Memory CLI error: ${text||'isError'}`);
  return text;
+}
+
+/** Read candidate locations from the existing graph for this workspace. Undefined means unavailable. */
+export async function searchCodebaseMemoryLocations(workspace:string,query:string,limit:number,signal:AbortSignal){
+ try{
+  const install=await installedCodebaseMemory(undefined,signal);
+  if(!install)return;
+  const project=codebaseMemoryProjectId(workspace);
+  const options={cwd:workspace,windowsHide:true,env:cliEnvironment(process.env),signal,maxBuffer:16_000};
+  const call=async(name:string,args:Record<string,unknown>)=>JSON.parse(cliText((await run(install.executable,
+   ['cli','--quiet','--json',name,JSON.stringify({project,...args,format:'json'})],options)).stdout));
+  const status=await call('index_status',{diagnostics:'none'});
+  if(status?.status!=='ready'||status.project!==project||typeof status.root_path!=='string'||
+    resolve(status.root_path).toLowerCase()!==resolve(workspace).toLowerCase())return;
+  const result=await call('search_graph',{query,limit,max_output_tokens:2_000});
+  if(!Array.isArray(result?.cols)||!Array.isArray(result.rows)||result.rows.length>limit)return;
+  const file=result.cols.indexOf('file'),name=result.cols.indexOf('qn');
+  if(file<0||name<0||(!result.rows.length&&result.total!==0))return;
+  const locations:{path:string;symbol:string}[]=[];
+  for(const row of result.rows){
+   if(!Array.isArray(row)||typeof row[file]!=='string'||typeof row[name]!=='string'||!row[name].startsWith(project+'.'))return;
+   locations.push({path:row[file],symbol:row[name].split('.').at(-1)!});
+  }
+  return locations;
+ }catch{
+  // An absent, unreadable or slow graph leaves the existing deadline available for name discovery.
+ }
 }
 
 export interface CodebaseMemoryIndexResult {status:'indexed'|'failed';project:string;workspace:string;ms:number;nodes?:number;reason?:string}

@@ -7,6 +7,7 @@ import {architectureRules} from '../architecture.ts';
 import {CLI_BACKENDS,modelFamily,readTriageAutoApply,triageBindings} from '../backend-config.ts';
 import {applyBackendRebind} from '../backend-rebind.ts';
 import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../findings-ledger.ts';
+import {briefCaseList} from '../closed-cases.ts';
 import {GitDelivery} from '../git.ts';
 import {machineLeasesEnabled} from '../machine-lease-settings.ts';
 import {judgeRulingReview,parseTriageDecision,rulingReviewPrompt,settleTriage,triagePrompt} from '../orchestrator-triage.ts';
@@ -82,6 +83,8 @@ export async function prepareOrchestratorTriage(request){
       ledger.decisions?.find(record=>record.id===entry.decision&&record.status==='active')?.text??entry.summary);
   const context=previous?{...previous,previousError:request.previousError,previousAnswer:request.previousAnswer}
     :{stop:request.stop,reason:request.reason,brief:{outcome:team.outcome,acceptance:team.acceptance},
+    caseList:team.caseList===undefined?briefCaseList(team):team.caseList,
+    ...(request.requireCaseList?{requireCaseList:true}:{}),
     ledger:request.ledger??ledgerText(ledger,request.bounded?request.recurringClass:undefined),verdicts:request.verdicts,
     ...(request.checkTail?{checkTail:request.checkTail}:{}),...(request.recurringClass?{recurringClass:request.recurringClass}:{}),
     ...(request.checkSetup?{checkSetup:true}:{}),

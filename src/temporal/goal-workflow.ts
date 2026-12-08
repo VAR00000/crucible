@@ -376,7 +376,9 @@ export async function goalWorkflow(manifest:GoalManifest) {
           }
           const checkNames=[...result.checks??[],...result.integrationChecks??[]].flatMap(check=>check.name&&check.candidate===commit&&
             check.state==='completed'&&check.exitCode===0&&!check.failure&&!check.failureCode?[check.name]:[]);
+          const followUps=result.followUps??verification.followUps;
           const receipt:GoalOutcomeReceipt={key:item.key,workflowId,status:'Delivered',evidenceDirectory:verification.directory,
+            ...(followUps?.length?{followUps}:{}),
             satisfaction:{commit,checks:[...new Set(checkNames)],criteria:verification.ticketCriteria}};
           const covered=verification.ticketCriteria.map(({path,note},index)=>({index,path,reason:note}));
           const verified={...check,covered};
@@ -536,7 +538,9 @@ export async function goalWorkflow(manifest:GoalManifest) {
         const delivered=verified&&!!result.verification?.candidate&&landed?.status==='delivered'&&
           (landed.commit===result.verification.candidate&&landed.base===result.verification.base||!!jointDelivery)&&!!landed.policyHash;
         const aggregateFailure=result.aggregate?.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE?result.aggregate:undefined;
+        const followUps=result.followUps??result.verification?.followUps;
         const receipt:GoalOutcomeReceipt={key:item.key,workflowId,evidenceDirectory:aggregateFailure?.directory??result.verification?.directory??result.directory,
+          ...(delivered&&followUps?.length?{followUps}:{}),
           ...(delivered&&jointDelivery?{deliveredCommit:jointDelivery.delivery.commit,verifiedCandidate:jointDelivery.candidate}:{}),
           status:delivered?'Delivered':'Blocked',...(delivered&&result.narrowed?{narrowed:result.narrowed}:{}),...(result.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
         const failureCode=result.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE||result.failureCode===CRUCIBLE_GUARD_DENIED?

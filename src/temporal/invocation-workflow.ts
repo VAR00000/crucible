@@ -8,6 +8,7 @@ import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,type C
 import {ticketCheckExecutionOptions,type TicketCriterionEvidence} from '../ticket-need.ts';
 import {fileScopeImpact,type ChangeImpact} from '../change-impact.ts';
 import {contributionInput,recoveryInput,sourceVerificationInput} from './contribution-context.ts';
+import {briefCaseList,effectiveCaseList,type ClosedCase} from '../closed-cases.ts';
 import {contributionIdentities,identified} from './contribution-identity.ts';
 import {withAssignmentAcceptance} from '../invariant-verdict.ts';
 import {specificFinding} from './outcome-reason.ts';
@@ -168,7 +169,7 @@ interface LedgerLocation {state:string;intake:string;key:string;decisionRun?:str
 interface Contribution {invocation:Invocation;children?:Contribution[];observation?:InvocationOutcome;paused?:boolean;amendments?:Amendments;review?:Review;key?:string;dependencies?:string[]}
 type TransportCause='Codex connection failed'|'Codex connection closed';
 interface VerifierTransportFailure {cause:TransportCause;invocation:string;directory:string;session?:string}
-interface Verification {candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
+interface Verification {candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];followUps?:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
   ticketCriteria?:TicketCriterionEvidence[];
   /** Compact rejecting verdicts in the order their findings and evidence appear. */
   verdictReferences?:SourceVerdictReference[];
@@ -203,12 +204,13 @@ export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
 type TriageSettlement='applied'|{finding:string}|{ask:NonNullable<OwnerHold['ask']>;autoApply?:TriageAutoApplyDecision};
 interface TriageRequest {id:string;directory:string;owner:Invocation;team:Team;location:LedgerLocation;stop:TriageStop;reason:string;verdicts:string[];checkTail?:string;
   recurringClass?:string;autonomy?:'ask';bounded?:true;afterRuling?:true;ledger?:string;base?:string;checkSetup?:true;
+  requireCaseList?:true;
   contradiction?:LedgerView['contradicted'];narrowing?:NarrowingEvidence;narrowingRequest?:NarrowingRequest;
   canNarrow?:boolean;context?:TriageContext;previousError?:string;previousAnswer?:string}
 interface Policy {checks?:Invocation[];ciChecks?:CiCheck[];reuseOnIntegration?:boolean[];impact?:ChangeImpact;lessonScopeExempt?:true;policyHash?:string;finding?:string;repairRequired?:boolean;resumeCondition?:string;verificationSlot?:true}
 interface SourceVerificationContext {candidate:string;base:string;author:string;checks?:CheckObservation[];plannedChecks?:Invocation[];rejectedReview?:SourceRejection;reconciledReview?:ReconciledReview;
-  impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[];narrowedAcceptance?:string[]}
-interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevision?:number;feedback?:string[]}
+  impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[];narrowedAcceptance?:string[];caseList?:ClosedCase[]|null}
+interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevision?:number;feedback?:string[];caseList?:ClosedCase[]|null}
 interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
@@ -257,6 +259,7 @@ export interface InvocationOutcome {
   contributionClosedAt?:string;
   /** An extra first-review pass that failed twice, reported beside the signed verdict, never inside it. */
   secondOpinion?:string;
+  followUps?:string[];
   missingCheckLauncher?:true;
   authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;aggregate?:FinalReviewResult;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
 
@@ -268,7 +271,7 @@ function contributionExecution(outcome:InvocationOutcome):InvocationOutcome{
   const {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions}=outcome;
   return {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions};
 }
-interface PassedCheckReview {verifier:Invocation;verification:Verification;model?:ModelChoice}
+interface PassedCheckReview {verifier:Invocation;verification:Verification;model?:ModelChoice;followUps?:string[]}
 // Internal provenance for the final verdict and the ledger's original finding indices.
 interface VerifierRejection {findings:string[];rebuttal:boolean}
 type InvocationAttemptOutcome=InvocationOutcome&{verifierRejection?:VerifierRejection;developerRulingRequest?:true};
@@ -380,7 +383,7 @@ export interface TicketRun {
   splitDecisions:WeakMap<Split, string>;
   revokes:string[];
   revokedTexts:Set<string>;
-  effectiveBase:{from:number;invocation:string;review?:string;outcome?:string;acceptance?:string[];briefRevision?:number;steps:number}|undefined;
+  effectiveBase:{from:number;invocation:string;review?:string;outcome?:string;acceptance?:string[];caseList?:ClosedCase[]|null;briefRevision?:number;steps:number}|undefined;
   ownerNarrowingRequested:boolean;
   ledgerMemory:ReturnType<typeof emptyLedger>;
   ledgerView:LedgerView|undefined;
@@ -723,6 +726,7 @@ function amendReview(run:TicketRun,pending:string[],revoking:string[],active:str
     const narrowed=narrowedTicket(decision);
     const appliedPendingNarrowing=narrowed&&!run.currentReview.narrowed&&run.loop?.pendingNarrowing;
     const amendBrief=<T extends ResultBrief>(brief:T)=>({...brief,briefRevision:(base.briefRevision??1)+base.steps,
+      caseList:effectiveCaseList(base.caseList===undefined?briefCaseList(base):base.caseList,active),
       ...(run.narrowingRounds?{outcome:narrowed?.title??base.outcome??brief.outcome}:{}),
       acceptance:narrowed?[...narrowed.acceptance,...active.slice(active.lastIndexOf(decision!.text)+1)]:[...base.acceptance??brief.acceptance,...active]});
     const amended={...(run.review.team?{team:amendBrief(run.review.team)}:{}),...(run.narrowingRounds?{narrowed}:{}),
@@ -760,7 +764,8 @@ function restoreTicketReview(run:TicketRun,publicationBase:string|undefined,rene
 
 function amendTicketInput(run:TicketRun,pending:string[]){
   const base=run.effectiveBase??={from:run.amendments.applied,invocation:run.invocation.stdin??'',review:run.review?.invocation.stdin,
-    outcome:run.review?.team?.outcome,acceptance:run.review?.team?.acceptance,briefRevision:run.review?.team?.briefRevision,steps:0};
+    outcome:run.review?.team?.outcome,acceptance:run.review?.team?.acceptance,caseList:run.review?.team?.caseList,
+    briefRevision:run.review?.team?.briefRevision,steps:0};
   const active=run.amendments.instructions.slice(base.from).filter(instruction=>!run.revokedTexts.has(instruction));
   const correction=active.length?'\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n'
     +active.join('\n'):'';
@@ -1539,11 +1544,13 @@ async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:TriageS
   run.ticketState={phase:'triage'};
   const turn=loop.nextTriageSequence(),findings=outcome.verification?.ownerHold?.findings??outcome.verification?.findings??[];
   const pending=run.loop?.pendingNarrowing;
+  const recurring=run.ledgerView?.recurring;
   const request:TriageRequest={id:uuid4(),directory:derivedArtifactDirectory(run.owner.directory,`-triage-${turn}`),owner:run.owner,team,
     location:run.ledgerLocation,stop,reason,verdicts:findings.slice(0,8),...(outcome.verification?.checkFailure?{checkTail:findings.join(' ').slice(-2000)}:{}),
     ...(hold?.checkSetup?{checkSetup:true}:{}),
     ...(pending?{narrowing:pending.evidence,narrowingRequest:pending}:hold?.narrowing?{narrowing:hold.narrowing}:{}),
     ...(run.scopedNarrowing?{canNarrow:!!run.narrowingRounds}:{}),
+    ...(recurring&&recurring.count>=2&&recurring.class===recurringClass?{requireCaseList:true}:{}),
     ...(recurringClass?{recurringClass}:{}),bounded:true,base:outcome.verification?.base,
       ...(hold?.afterRuling?{afterRuling:true}:{}),...(hold?.ledger?{ledger:hold.ledger}:{}),
       ...(hold?.contradiction?{contradiction:hold.contradiction}:{})};
@@ -1999,12 +2006,14 @@ function mergeRejections(first:Verification,second:Verification):Verification{
 }
 
 /** Combine rejecting passes and report unavailable passes beside the signed verdict. */
-export function combineFirstPasses(reviewed:Verification,passes:(Verification|undefined)[]):{verification:Verification;secondOpinion?:string}{
+export function combineFirstPasses(reviewed:Verification,passes:(Verification|undefined)[]):{verification:Verification;secondOpinion?:string;followUps?:string[]}{
   let verification=reviewed;
   for(const second of passes)if(second?.status==='rejected')
     verification=verification.status!=='rejected'?second:mergeRejections(verification,second);
   const missing=passes.filter(second=>!second).length;
-  return {verification,...(missing?{secondOpinion:`Second opinion unavailable: ${missing} of ${passes.length} extra first-review pass${passes.length===1?'':'es'} failed twice.`}:{})};
+  const extraNotes=verification.pass?passes.flatMap(pass=>pass?.pass?pass.followUps??[]:[]):[];
+  return {verification,...(missing?{secondOpinion:`Second opinion unavailable: ${missing} of ${passes.length} extra first-review pass${passes.length===1?'':'es'} failed twice.`}:{}),
+    ...(extraNotes.length?{followUps:[...new Set([...verification.followUps??[],...extraNotes])]}:{})};
 }
 
 /**
@@ -2789,8 +2798,11 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const reconciledReview=priorBaseReview&&priorBaseReview.verification.base!==review.base&&policy?.policyHash
         ?await assessment.prepareReconciledReview(priorBaseReview,{candidate,base:review.base,policyHash:policy.policyHash}):undefined;
       const narrowedAcceptance=review.narrowingDecision?review.team?.acceptance:undefined;
+      const caseList=review.integrationMembers?null:
+        review.team&&(review.team.caseList===undefined?briefCaseList(review.team):review.team.caseList);
       const ciPlan=review.deliver&&policy?.ciChecks?.length?policy.ciChecks:undefined;
       const context={candidate,base:review.base,author:result.directory,checks,...(narrowedAcceptance?{narrowedAcceptance}:{}),
+        ...(caseList!==undefined?{caseList}:{}),
         ...(result.rebuttal&&rejected?{rebuttal:{previousFindings:rejected.findings,
           instruction:'The Developer returned the same candidate in response to these findings. Read its report under author and reassess; uphold a finding only with evidence.'}}:{}),
         ...(rejectedReview?{rejectedReview}:{}),
@@ -2975,11 +2987,12 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           evidence:[`Observed ${observed!.state}, exit code ${observed!.exitCode??'unavailable'}${reportedFailure?', with a recorded failure':''}`],directory:verifier.directory,
           ...retainedVerifierLaunchFailure(observed!,verifier.directory)});
       let reviewed=verdict;
+      let followUps=retainedReview?.followUps;
       if(concurrentPasses){
         const passes=await take(concurrentPasses);
         if(!transportHold&&completed&&!reportedFailure&&verdict.status!=='unavailable'){
           const combined=combineFirstPasses(reviewed,passes);
-          reviewed=combined.verification;secondOpinionNote=combined.secondOpinion;
+          reviewed=combined.verification;secondOpinionNote=combined.secondOpinion;followUps=combined.followUps;
         }
       }
       let verification:Verification=transportHold?{...verdict,findings:[transportFailures.at(-1)!.cause],
@@ -2998,7 +3011,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       }
       if(verification.pass&&policy?.policyHash)priorBaseReview={verifier,verification,policyHash:policy.policyHash,sourceMvp};
       observeStage?.(verification.pass?'Verified':verification.status==='rejected'?'Rejected':'Unavailable',verifier,candidate,review.base);
-      if(verification.status==='rejected'||verification.pass)observeReview?.({verifier,verification,model},reviewBeforeChecks);
+      if(verification.status==='rejected'||verification.pass)observeReview?.({verifier,verification,model,...(followUps?{followUps}:{})},reviewBeforeChecks);
       const reconciledChecks=!!candidateChecksBase&&candidateChecksBase!==review.base;
       let early:Awaited<ReturnType<typeof checksAfterReview>>|undefined;
       if(concurrentChecks){
@@ -3033,6 +3046,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         checks=checked.checks;
       }
       const outcome:InvocationOutcome={...result,contributions,checks,verification,...transportEvidence,...(secondOpinionNote?{secondOpinion:secondOpinionNote}:{}),
+        ...(verification.pass&&followUps?{followUps}:{}),
         ...(transportRecovery?.unresolvedStop?{unconfirmedVerifierStop:true as const}:{}),
         ...(review.sourceContribution&&verification.pass?{assignment:{effect:'change' as const,phase:'Contributed' as const,
           candidate:emptyContribution?review.base:candidate,base:review.base,...(emptyContribution?{integrated:true as const}:{})},

@@ -1,13 +1,15 @@
 import {execFile} from 'node:child_process';
 import {setImmediate} from 'node:timers/promises';
 import {promisify} from 'node:util';
+import {searchCodebaseMemoryLocations} from '../codebase-memory.ts';
 import {ticketEvidencePath} from '../mvp-read-shell.ts';
 import {projectGitEnvironment} from '../project-git-environment.ts';
 import {installedGit} from '../windows-long-paths.ts';
 
 const execute=promisify(execFile);
 const maxFiles=8,fileBytes=4_000,filesBytes=9_000,evidenceBytes=12_000;
-const excerptBytes=2_000,scanFileBytes=1_048_576,scanTotalBytes=4*scanFileBytes;
+const excerptBytes=2_000,historyBytes=1_500,scanFileBytes=1_048_576,scanTotalBytes=4*scanFileBytes;
+const nameSearchBytes=192_000,discoveryTermLimit=16;
 
 interface SourceFile {path:string;text?:string;excerpt?:string;symbolExcerpt?:string;finding?:string}
 interface Behavior {text:string;quoted:boolean;words:number}
@@ -18,6 +20,8 @@ const wordRun=new RegExp(`${word}+(?:${apostrophe}${word}+)*`,'gu');
 const beginsInsideWord=new RegExp(`(?<!${word})(?<!${word}${apostrophe})`,'u').source;
 const endsInsideWord=new RegExp(`(?!${word}|${apostrophe}${word})`,'u').source;
 const normalize=(text:string)=>text.replace(/[^\S\n]+/g,' ').toLowerCase();
+const bareFilename=/[\p{L}\p{N}_][\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,11}|\.[a-z][\w-]*|Dockerfile|Makefile|Procfile/iu;
+const explicitFileSuffix=/\.(?:[cm]?[jt]sx?|css|csv|go|html?|jsonc?|md|ps1|py|rs|sh|sql|toml|txt|xml|ya?ml)$/i;
 // Brackets and parentheses delimit path tokens in prose and Markdown alike.
 const scopeTokens=[
   /(`[^`\r\n]{1,260}`|"[^"\r\n]{1,260}"|(?<![\p{L}\p{M}\p{N}])'[^\r\n]{1,260}?'(?![\p{L}\p{M}\p{N}]))/u,
@@ -26,8 +30,33 @@ const scopeTokens=[
   // Leave intervening prose and explicitly dot-prefixed hints to the next match.
   /(?<!\S)\(?(?:[a-z]:[/\\]|\\\\)\S*(?<![.!?;:)])[ \t]+(?!\.\.?[/\\])[\p{L}\p{N}_.-]+[/\\]\S+/u,
   /(?<![^\s()[\]<>])(?![^\s()[\]<>]*["'`])[^\s()[\]<>]*[/\\][^\s()[\]<>]*/,
+  new RegExp(`(?<![^\\s()[\\]<>])(?:${bareFilename.source})(?=$|[\\s()[\\]<>.!?,;:])`,'u'),
 ];
 const scopeToken=new RegExp(scopeTokens.map(pattern=>pattern.source).join('|'),'giu');
+
+const commonWords=new Set('about accept add after allow and before can change check code current does during each existing file files for from has have into keep located make must new only report require should show source support that the their them then this ticket tickets use when where which will with without'.split(' '));
+
+function discoveryTerms(scopes:string[]){
+  const terms=new Set<string>();
+  for(const scope of scopes){
+    const prose=scope.replace(scopeToken,(token,quoted:string|undefined,url:string|undefined)=>
+      url||/[/\\]/.test(token)?' ':quoted?quoted.slice(1,-1):token)
+      .replace(/\S*[/\\]\S*/g,' ');
+    for(const word of prose.matchAll(/\b[a-zA-Z][a-zA-Z0-9_]{2,39}\b/g)){
+      const term=word[0].toLowerCase();
+      if(!commonWords.has(term))terms.add(term);
+      if(terms.size===discoveryTermLimit)return [...terms];
+    }
+  }
+  return [...terms];
+}
+
+function pinnedBlobPaths(listing:string){
+  return listing.split('\0').slice(0,-1).flatMap(entry=>{
+    const path=/^100[0-7]{3} blob [a-f0-9]+\t([^\0]+)$/u.exec(entry)?.[1];
+    return ticketEvidencePath(path)?[path]:[];
+  });
+}
 
 const relativePath=(hint:string)=>{
   const path=hint.replaceAll('\\','/').replace(/^\.\//,'');
@@ -38,6 +67,7 @@ function namedPath(token:string,delimited?:string){
   if(delimited)return delimited.startsWith('`')&&!/\s/u.test(delimited)?relativePath(delimited.slice(1,-1)):undefined;
   const hint=token.replace(/^\(/,'').replace(/[.!?,;:)]+$/,'');
   if(/[/\\]/.test(hint)&&/^[\p{L}\p{N}._/\\-]+$/u.test(hint))return relativePath(hint);
+  if(token===hint&&bareFilename.test(hint))return relativePath(hint);
 }
 
 // Older quoted hints can still provide history for files absent at the pinned target.
@@ -45,6 +75,27 @@ const quotedPath=(text:string)=>{
   const hint=text.slice(1,-1);
   return /[/\\]|\.[a-z0-9]{1,12}$|^(?:Dockerfile|Makefile|Procfile)$/i.test(hint)?relativePath(hint):undefined;
 };
+
+const exportListStart='^[[:space:]]*export([[:space:]]+type)?[[:space:]]*(\\{|/\\*|//|$)';
+const exportListLine=/^\s*export\b(?:\s+type\b)?\s*(?:\{|\/\*|\/\/|$)/;
+
+function namedExportExcerpt(text:string,label:string,keywords:string[]){
+  const lists=/^[^\S\n]*export\b(?:\s+type\b)?\s*\{((?:\/\*[^]*?\*\/|\/\/[^\n]*|[^{}\/]|\/(?![*/]))*)\}/gm;
+  let best:{score:number;excerpt?:string}|undefined;
+  for(const list of text.matchAll(lists)){
+    const body=list[1]!.replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g,' ');
+    const specifiers=/(?:^|,)\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*(?=,|$)/g;
+    for(const entry of body.matchAll(specifiers)){
+      const name=(entry[2]??entry[1]!).toLowerCase();
+      const score=keywords.filter(keyword=>name.includes(keyword)).length;
+      if(score<=(best?.score??0))continue;
+      const line=text.slice(0,list.index).split('\n').length;
+      const excerpt=`${label}:${line}:${list[0]}`;
+      best={score,excerpt:Buffer.byteLength(excerpt)<=excerptBytes?excerpt:undefined};
+    }
+  }
+  return best;
+}
 
 function addProse(hints:Map<string,Behavior>,text:string){
   const words=[...text.matchAll(wordRun)];
@@ -127,7 +178,7 @@ async function rankedExcerpt(raw:string,truncated:boolean,hints:Map<string,Behav
 }
 
 /** Collect bounded source evidence before the probe spends its first model request. */
-export async function collectTicketNeedEvidence(cwd:string,target:string,brief:string,tracker:string,signal:AbortSignal){
+export async function collectTicketNeedEvidence(cwd:string,target:string,brief:string,tracker:string,signal:AbortSignal,indexEnabled:boolean){
   const deadline=Date.now()+6_000;
   const executable=installedGit(cwd);
   const env=projectGitEnvironment(process.env,{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'});
@@ -151,21 +202,38 @@ export async function collectTicketNeedEvidence(cwd:string,target:string,brief:s
   };
   const named=new Map<string,Map<string,Behavior>>(),terms=new Set<string>(),unlocatedTerms=new Set<string>(),symbols=new Set<string>();
   const scopes=[...brief.split('\n'),...tracker.split('\n')];
-  const candidates=new Set<string>();
+  const candidates=new Set<string>(),possibleFiles=new Set<string>();
   for(const scope of scopes){
     if(!active()||candidates.size===maxFiles)break;
     for(const [token,delimited] of scope.matchAll(scopeToken)){
-      const path=namedPath(token,delimited)??(delimited&&quotedPath(delimited));
+      // Conventional file suffixes also identify bare names for files a ticket asks to create.
+      const path=delimited?quotedPath(delimited):/[/\\]/.test(token)||explicitFileSuffix.test(token)?namedPath(token):undefined;
       if(path)candidates.add(path);
+      else if(possibleFiles.size<maxFiles){
+        const path=namedPath(token,delimited);
+        if(path)possibleFiles.add(path);
+      }
       if(candidates.size===maxFiles)break;
     }
   }
-  // Require the entire path to match a pinned blob before treating it as a named file.
-  const entries=candidates.size?await git(filesBytes,'ls-tree','-z','--full-tree',target,'--',...candidates):undefined;
+  // Bare filename shapes and backticked identifiers can also be prose or symbols.
+  const hints=new Set([...candidates,...possibleFiles].slice(0,maxFiles));
+  const entries=hints.size?await git(filesBytes,'ls-tree','-z','--full-tree',target,'--',...hints):undefined;
   const pinnedPaths=new Set((entries??'').split('\0').flatMap(entry=>{
     const path=/^\d+ blob [a-f0-9]+\t(.*)$/u.exec(entry)?.[1];
-    return path&&candidates.has(path)?[path]:[];
+    return path&&hints.has(path)?[path]:[];
   }));
+  for(const path of pinnedPaths)candidates.add(path);
+  const missingPaths=[...candidates].filter(path=>!pinnedPaths.has(path));
+  const unresolved=[...hints].filter(path=>!candidates.has(path));
+  if(unresolved.length){
+    // Path history can include descendants. Require an exact changed file name.
+    const listing=await runGit(historyBytes,'log','-3','--format=','--no-show-signature','--no-notes',
+      '--no-renames','--name-only','-z',target,'--',...unresolved);
+    const changed=new Set((listing?.stdout.toString('utf8')??'').split('\0').slice(0,-1));
+    for(const path of unresolved)if(changed.has(path))missingPaths.push(path);
+  }
+  const hasFileHints=candidates.size>0||missingPaths.length>0;
   for(const scope of scopes){
     if(!active())break;
     const localTerms=new Set<string>(),paths=new Set<string>(),quotes=new Set<string>();
@@ -202,8 +270,79 @@ export async function collectTicketNeedEvidence(cwd:string,target:string,brief:s
   }
   const grepPatterns=(words:Iterable<string>,limit=6)=>[...new Set(words)].slice(0,limit).flatMap(term=>['-e',term]);
   const patterns=grepPatterns(terms),symbolPatterns=grepPatterns(symbols);
+  const discovered=new Map<string,string[]>();
+  const exportExcerpts=new Map<string,string>();
+  let scanRemaining=scanTotalBytes;
+  if(!hasFileHints){
+    const keywords=discoveryTerms(scopes);
+    let indexed:Awaited<ReturnType<typeof searchCodebaseMemoryLocations>>;
+    const indexTime=Math.min(1_500,deadline-Date.now());
+    if(indexEnabled&&indexTime>0&&!signal.aborted&&keywords.length){
+      indexed=await searchCodebaseMemoryLocations(cwd,keywords.join(' '),maxFiles*3,
+        AbortSignal.any([signal,AbortSignal.timeout(indexTime)]));
+      if(indexed?.length){
+        const paths=[...new Set(indexed.map(hit=>hit.path).filter(ticketEvidencePath))];
+        const listing=paths.length?await git(nameSearchBytes,'ls-tree','-z','--full-tree',target,'--',...paths):undefined;
+        const pinned=new Set(pinnedBlobPaths(listing??''));
+        for(const {path,symbol} of indexed){
+          if(!pinned.has(path))continue;
+          const names=discovered.get(path)??[];
+          if(/^[a-zA-Z_$][\w$]{2,99}$/.test(symbol))names.push(symbol);
+          discovered.set(path,names);
+        }
+        if(!discovered.size)indexed=undefined;
+      }
+    }
+    if(indexed===undefined&&active()&&keywords.length){
+      // One name search against the pinned tree. Inspect declarations and named export lists.
+      const keyword=new Set(keywords),identifier=`[[:alnum:]_$]*(${keywords.join('|')})[[:alnum:]_$]*`;
+      const declaration='^[[:space:]]*(export[[:space:]]+((default|declare|async|abstract)[[:space:]]+)*'+
+        '(function([[:blank:]]*\\*[[:blank:]]*|[[:blank:]]+)|'+
+        '(class|const|let|var|interface|type|enum|namespace)[[:space:]]+)|'+
+        '(module\\.)?exports\\.|pub[[:space:]]+(fn|struct|enum|trait|type|const|static|mod)[[:space:]]+)';
+      const [tree,exports]=await Promise.all([
+        runGit(nameSearchBytes,'ls-tree','-r','-z','--full-tree',target),
+        runGit(nameSearchBytes,'grep','--no-color','--no-textconv','--full-name','-I','-n','-z','-i','-E',
+          '-e',declaration+identifier,'-e',exportListStart,target,'--'),
+      ]);
+      const ranked=pinnedBlobPaths(tree?.stdout.toString('utf8')??'').flatMap(path=>{
+        const stem=path.slice(path.lastIndexOf('/')+1).replace(/\.[^.]+$/,'');
+        const words=new Set([stem.toLowerCase(),...stem.replace(/([a-z0-9])([A-Z])/g,'$1 $2').toLowerCase().split(/[^a-z0-9]+/)]);
+        const score=[...words].filter(word=>keyword.has(word)).length;
+        return score?[{path,score}]:[];
+      }).sort((a,b)=>b.score-a.score);
+      for(const {path} of ranked.slice(0,maxFiles))discovered.set(path,[]);
+      const listPaths=new Set<string>();
+      for(const [,object,line,source] of (exports?.stdout.toString('utf8')??'').matchAll(/([^\0]+)\0([0-9]+)\0([^\n]*)\n/g)){
+        if(!active())break;
+        if(!object?.startsWith(target+':'))continue;
+        const path=object.slice(target.length+1);
+        if(!ticketEvidencePath(path))continue;
+        if(exportListLine.test(source!)){
+          listPaths.add(path);
+          continue;
+        }
+        if(!discovered.has(path)&&discovered.size===maxFiles)continue;
+        discovered.set(path,[]);
+        const excerpt=`${object}:${line}:${source}`;
+        if(!exportExcerpts.has(path)&&Buffer.byteLength(excerpt)<=excerptBytes)exportExcerpts.set(path,excerpt);
+      }
+      for(const path of listPaths){
+        if(!active()||!scanRemaining)break;
+        if(exportExcerpts.has(path)||(!discovered.has(path)&&discovered.size===maxFiles))continue;
+        const blob=await runGit(Math.min(scanRemaining,scanFileBytes),'cat-file','blob',`${target}:${path}`);
+        if(!blob)continue;
+        scanRemaining-=blob.stdout.length;
+        const match=namedExportExcerpt(blob.stdout.toString('utf8'),`${target}:${path}`,keywords);
+        if(!match)continue;
+        discovered.set(path,[]);
+        if(match.excerpt)exportExcerpts.set(path,match.excerpt);
+      }
+    }
+    if(!discovered.size)return;
+  }
   const files:SourceFile[]=[];
-  let bytes=0,scanRemaining=scanTotalBytes;
+  let bytes=0;
   const add=async(path:string)=>{
     const result=await git(fileBytes,'cat-file','blob',`${target}:${path}`);
     const text=typeof result==='string'&&!result.includes('\u0000')?result:undefined;
@@ -213,7 +352,7 @@ export async function collectTicketNeedEvidence(cwd:string,target:string,brief:s
       file.finding=result===null?'The file exceeds the 4,000-byte read limit.':'The file could not be read as text at the target.';
       if(result===null){
         const hints=named.get(path);
-        let excerpt:string|undefined|null;
+        let excerpt=exportExcerpts.get(path);
         if(hints?.size&&scanRemaining===0)file.finding+=' The collection reached its literal search byte limit.';
         if(hints?.size&&scanRemaining>0){
           const blob=await runGit(Math.min(scanRemaining,scanFileBytes),'cat-file','blob',`${target}:${path}`);
@@ -229,7 +368,8 @@ export async function collectTicketNeedEvidence(cwd:string,target:string,brief:s
           }
         }
         if(excerpt)file.excerpt=excerpt;
-        const exact=excerpt?symbolPatterns:patterns;
+        const foundSymbols=discovered.get(path);
+        const exact=foundSymbols?.length?grepPatterns([...foundSymbols,...terms]):excerpt?symbolPatterns:patterns;
         if(exact.length){
           const match=await git(excerptBytes,'grep','--no-color','--no-textconv','--full-name','-I','-n','-F','-C','2',...exact,target,'--',path);
           if(match){
@@ -247,10 +387,11 @@ export async function collectTicketNeedEvidence(cwd:string,target:string,brief:s
     return true;
   };
   for(const path of [...named.keys()].slice(0,maxFiles))if(!await add(path))break;
-  // Search for behavior without a file hint, or where the named files yielded no source.
+  for(const path of [...discovered.keys()].slice(0,maxFiles))if(!active()||!await add(path))break;
+  // Keep the existing behavior search for named tickets, including hints that need path history.
   const search=files.some(file=>file.text!==undefined||file.excerpt)?grepPatterns(unlocatedTerms):patterns;
   let searchExceeded=false;
-  if(files.length<maxFiles&&search.length){
+  if(hasFileHints&&files.length<maxFiles&&search.length){
     const hits=await git(3_000,'grep','--full-name','-I','-l','-z','-F',...search,target,'--');
     searchExceeded=hits===null;
     for(const hit of (hits??'').split('\0').slice(0,maxFiles)){
@@ -262,9 +403,9 @@ export async function collectTicketNeedEvidence(cwd:string,target:string,brief:s
   const needsHistory=files.some(file=>file.finding)||/\b(?:regression|revert(?:ed)?|renamed|superseded|previously)\b/i.test(brief);
   const relevant=new Set(needsHistory?files.map(file=>file.path):[]);
   // Deleted and renamed paths can still have history at the pinned commit.
-  for(const path of candidates)if(!pinnedPaths.has(path))relevant.add(path);
+  for(const path of missingPaths)relevant.add(path);
   const history=relevant.size
-    ?await git(1_500,'log','-3','--format=%h %s','--no-show-signature','--no-notes',target,'--',...relevant)
+    ?await git(historyBytes,'log','-3','--format=%h %s','--no-show-signature','--no-notes',target,'--',...relevant)
     :undefined;
   const source={files,...(history?{history}:{}),...(named.size>files.length||Date.now()>=deadline||searchExceeded
     ?{finding:'The evidence search reached its limit before all candidate files could be read.'}

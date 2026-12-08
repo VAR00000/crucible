@@ -7,14 +7,15 @@ import {test} from 'node:test';
 import {GitDelivery} from '../src/git.ts';
 import {ticketVerdictInGoal} from '../src/ticket-verdict.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
+import {closedCaseBlock} from '../src/closed-cases.ts';
 import {readInvocationInput} from '../src/invocation-input.ts';
 import {LESSONS_FILE} from '../src/lessons.ts';
 import {preparePolicy} from '../src/temporal/policy.mjs';
 import type {ChangeImpact} from '../src/change-impact.ts';
 import type {Invocation} from '../src/herdr.ts';
 
-type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string}[]};
-type ReadVerification=(invocation:{id:string;cwd:string;directory:string},candidate:string,base:string,
+type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];followUps?:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string;acceptance?:string}[]};
+type ReadVerification=(invocation:{id:string;cwd:string;directory:string;stdin?:string},candidate:string,base:string,
   sourceMvp?:{binding:{candidate:string;base:string;briefRevision:number;policyHash:string};acceptance:string[]},compact?:boolean,contribution?:true)=>Promise<Verdict>;
 const activities:string='../src/temporal/activities.mjs';
 const {readVerification}=await import(activities) as {readVerification:ReadVerification};
@@ -162,4 +163,110 @@ test('a retained pass that still lists an object finding is not read as the deli
   assert.deepEqual(retained('clean',[])?.met,[true]);
   assert.equal(retained('string',['README.md lost its title']),undefined);
   assert.equal(retained('object',[{evidence:'README.md lost its title'}]),undefined,'the same reading as the activity that rejects it');
+});
+
+test('bound source verdicts require all note conversion conditions',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-closed-cases-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const git=new GitDelivery();
+  await git.command(root,'init','-b','main');
+  await git.command(root,'-c','user.name=T','-c','user.email=t@example.invalid','commit','--allow-empty','-m','base');
+  const base=await git.command(root,'rev-parse','HEAD');
+  await git.command(root,'-c','user.name=T','-c','user.email=t@example.invalid','commit','--allow-empty','-m','candidate');
+  const candidate=await git.command(root,'rev-parse','HEAD');
+  const fence=(json:string,info='crucible-cases')=>['```'+info,json,'```'].join('\n');
+  const list=fence('{"cases":[{"id":"expected","text":"Read the expected input"}]}');
+  const edge={summary:'A different input is refused',case:'none'};
+  const blocker={summary:'The expected input is refused',case:'expected'};
+  const criteria=[{met:true,note:'Expected input was read'},{met:true,note:'Read all listed cases'}];
+  const assess=(name:string,brief:string,findings:object[],extra:object={},sourceMvp?:Parameters<ReadVerification>[3])=>{
+    const directory=join(root,name);
+    claudeVerdict(directory,{candidate,pass:false,findings,...extra});
+    const stdin=ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',outcome:`Read input\n\n${brief}`,
+      acceptance:['Read the expected input','Report the matching input type']})+ROLE_EVIDENCE;
+    return readVerification({id:name,cwd:root,directory,stdin},candidate,base,sourceMvp,true);
+  };
+  await t.test('a plain rejection keeps a none finding',async()=>{
+    const verdict=await assess('plain-rejection',list,[edge]);
+    assert.equal(verdict.status,'rejected');
+    assert.deepEqual(verdict.findings,[edge.summary]);
+    assert.equal(verdict.followUps,undefined);
+  });
+  await t.test('an omitted acceptance criterion keeps the finding in the rejection',async()=>{
+    const verdict=await assess('partial-criteria',list,[edge],{criteria:criteria.slice(0,1)});
+    assert.equal(verdict.status,'rejected');
+    assert.deepEqual(verdict.findings,[edge.summary]);
+    assert.equal(verdict.followUps,undefined);
+  });
+  await t.test('a ledger citation keeps a none finding in the rejection',async()=>{
+    const acceptance='Read the expected input';
+    const verdict=await assess('ledger-acceptance',list,[edge],{criteria,ledger:[{finding:1,acceptance}]});
+    assert.equal(verdict.status,'rejected');
+    assert.deepEqual(verdict.findings,[edge.summary]);
+    assert.equal(verdict.ledger?.[0]?.acceptance,acceptance);
+    assert.equal(verdict.followUps,undefined);
+  });
+  const passed=await assess('only-note',list,[edge],{criteria});
+  assert.equal(passed.status,'passed');
+  assert.deepEqual(passed.followUps,[edge.summary]);
+  for(const [name,brief,findings] of [
+    ['missing-tag',list,[{summary:edge.summary}]],['unknown-id',list,[{...edge,case:'Expected'}]],['listed-id',list,[blocker]],
+    ['missing-block','Read inputs',[edge]],['invalid-json',fence('{invalid'),[edge]],['empty-list',fence('{"cases":[]}'),[edge]],
+    ['duplicate-id',fence('{"cases":[{"id":"a","text":"one"},{"id":"a","text":"two"}]}'),[edge]],
+    ['duplicate-block',list+'\n'+list,[edge]],['look-alike',list.replace('crucible-cases','crucible-cases-extra'),[edge]],
+    ['nested-fence',['````markdown',list,'````'].join('\n'),[edge]],
+  ] as const){
+    const verdict=await assess(name,brief,[...findings],{criteria});
+    assert.equal(verdict.status,'rejected',name);
+    assert.equal(verdict.followUps,undefined,name);
+  }
+  await t.test('mixed findings retain the whole rejection and ledger',async()=>{
+    const verdict=await assess('mixed',list,[edge,blocker],{criteria,ledger:[{finding:1,class:'edge'},{finding:2,class:'expected'}]});
+    assert.equal(verdict.status,'rejected');
+    assert.deepEqual(verdict.findings,[edge.summary,blocker.summary]);
+    assert.equal(verdict.followUps,undefined);
+    assert.deepEqual(verdict.ledger?.map(note=>[note.finding,(note as {class?:string}).class]),[[1,'edge'],[2,'expected']]);
+  });
+  const unmetCriteria=[{met:false,note:'Expected input remains unreadable'},criteria[1]];
+  const unmet=await assess('unmet-criterion',list,[edge],{pass:true,criteria:unmetCriteria});
+  assert.equal(unmet.status,'rejected','a case note cannot satisfy an unmet acceptance criterion');
+  await t.test('an unmet acceptance criterion keeps the finding in the rejection',async()=>{
+    const verdict=await assess('unmet-rejection',list,[edge],{criteria:unmetCriteria});
+    assert.equal(verdict.status,'rejected');
+    assert.deepEqual(verdict.findings,[edge.summary]);
+    assert.equal(verdict.followUps,undefined);
+  });
+  await t.test('a matching structured acceptance blocker survives an absent criteria report',async()=>{
+    const binding={candidate,base,briefRevision:1,policyHash:'p'.repeat(64)};
+    const reference='Read the expected input';
+    const finding={summary:blocker.summary,case:'none'};
+    const verdict=await assess('structured-acceptance',list,[finding],{mvpReview:{version:1,binding,findings:[{
+      ...finding,classification:'BLOCKER',basis:'acceptance',reference,location:'reader',evidence:['Input was refused'],
+    }]}},{binding,acceptance:[reference]});
+    assert.equal(verdict.status,'rejected');
+    assert.deepEqual(verdict.findings,[finding.summary]);
+    assert.equal(verdict.followUps,undefined);
+  });
+  await t.test('case fences allow only three backticks and ASCII spaces around the specified markers',async t=>{
+    const [opening,payload,closing]=list.split('\n');
+    assert.ok(opening&&payload&&closing);
+    for(const [name,start,end] of [
+      ['closing-nbsp',opening,closing+'\u00a0'],['opening-nbsp',opening+'\u00a0',closing],
+      ['long-fence','`'+opening,'`'+closing],['indented-opening',' '+opening,closing],
+      ['indented-closing',opening,' '+closing],['opening-tab',opening+'\t',closing],
+    ] as const)await t.test(name,async()=>{
+      const verdict=await assess(name,[start,payload,end].join('\n'),[edge],{criteria});
+      assert.equal(verdict.status,'rejected');
+      assert.equal(verdict.followUps,undefined);
+    });
+    const valid=await assess('fence-ascii-spaces',[opening+'  ',payload,closing+'  '].join('\r\n'),[edge],{criteria});
+    assert.equal(valid.status,'passed');
+  });
+});
+
+test('closed case parsing ignores terminated and unterminated HTML comments',async t=>{
+  const list=['```crucible-cases','{"cases":[{"id":"expected","text":"Read the expected input"}]}','```'].join('\n');
+  for(const end of ['\n-->',''])await t.test(end?'terminated':'unterminated',()=>{
+    assert.equal(closedCaseBlock('<!--\n'+list+end),undefined);
+    assert.deepEqual(closedCaseBlock(list+'\n<!--\n'+list+end),closedCaseBlock(list));
+  });
 });

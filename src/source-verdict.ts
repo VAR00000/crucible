@@ -22,16 +22,17 @@ export function namesCandidate(reported: unknown, candidate: string): boolean {
 }
 
 export function sourceVerdict(invocation: { directory: string }, candidate: string, base: string, pass: boolean,
-  findings: string[], result: Record<string, unknown>, compact: boolean, structuredBlockers = false) {
+  findings: string[], result: Record<string, unknown>, compact: boolean, structuredBlockers = false,
+  {followUps=[],raw=result}:{followUps?:string[];raw?:Record<string,unknown>}={}) {
   const evidence = Array.isArray(result.evidence) ? result.evidence : [];
   // The Verifier's class and repeat notes feed the ticket's findings ledger; a pass has none.
   const ledger = pass ? [] : ledgerNotes(verdictLedger(result.ledger, result.findings), findings.length);
   const verdict = { candidate, base, pass, status: pass ? 'passed' : 'rejected', findings, evidence,
-    directory: invocation.directory, ...(ledger.length ? { ledger } : {}) };
+    directory: invocation.directory, ...(ledger.length ? { ledger } : {}),...(followUps.length?{followUps}:{}) };
   if (!compact || !exceedsInlineSourceVerdict([findings, evidence])) return verdict;
   assertSourceVerdictArtifact(invocation.directory);
   return { ...verdict, findings: pass ? [] : [retainedSourceFindings], evidence: [retainedSourceEvidence],
-    verdictSha256: sourceVerdictDigest(result), ...(structuredBlockers ? { structuredBlockers: true } : {}) };
+    verdictSha256: sourceVerdictDigest(raw), ...(structuredBlockers ? { structuredBlockers: true } : {}) };
 }
 
 export function readRetainedSourceVerdict(directory: string, expectedDigest: string): Record<string, unknown> {

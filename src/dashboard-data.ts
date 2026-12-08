@@ -38,7 +38,9 @@ import {documentInvariants,invariantExcerpt} from './architecture.ts';
 import type {Invocation} from './herdr.ts';
 import {readInvocationInput} from './invocation-input.ts';
 import {suffixedArtifactDirectory} from './temporal-planning-artifact.ts';
-import {verdictFindings} from './findings-ledger.ts';
+import {classifyCaseFindings,verdictFindings} from './findings-ledger.ts';
+import {briefCaseList,closedCaseBlock,verificationCaseList} from './closed-cases.ts';
+import {dispatchedIssueLocation,githubIssueBudget,readDispatchedGithubIssue,validateSourceArtifact} from './issues.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
@@ -261,6 +263,23 @@ export function roleOutcome(directory:string,decisionField?:'decision'):Record<s
   if (verdicts.size>800) verdicts.delete(verdicts.keys().next().value!);
   return value;
 }
+function retainedReviewInput(native:string,directory:string){
+  const path=contained(native,directory,'invocation.json');
+  const spec=path?json<Invocation>(path):undefined;
+  try{return spec?readInvocationInput({...spec,directory}):undefined;}catch{return;}
+}
+
+function capturedTicketCases(native:string,revision:number,url:string){
+  const {directory,invocation}=dispatchedIssueLocation(join(native,'temporal-'+revision),url);
+  if(!contained(native,directory,'issue.json')||!contained(native,directory,'dispatch.sha256'))return;
+  const source=readDispatchedGithubIssue(url,invocation,directory,githubIssueBudget());
+  if(source.status!=='read')return;
+  try{
+    const {body}=JSON.parse(validateSourceArtifact(source)!.toString('utf8'));
+    return typeof body==='string'?closedCaseBlock(body):undefined;
+  }catch{return;}
+}
+
 function readVerdict(native:string,directory:string,rejected=false,repo?:string){
   const name = basename(directory);
   const candidates = /^developer/.test(name) ? [join(dirname(directory),name.replace(/^developer/,'verifier')),join(dirname(directory),'verifier')] : [directory];
@@ -269,7 +288,8 @@ function readVerdict(native:string,directory:string,rejected=false,repo?:string)
     const raw = roleOutcome(candidate);
     if (!raw) continue;
     const reported = Array.isArray(raw?.invariants) && raw.invariants.length;
-    try {return verdictView(raw,rejected,reported?reviewedInvariants(candidate,typeof raw?.candidate==='string'?raw.candidate:undefined,repo):[]);}
+    try {return verdictView(raw,rejected,reported?reviewedInvariants(candidate,typeof raw?.candidate==='string'?raw.candidate:undefined,repo):[],
+      retainedReviewInput(native,candidate));}
     // One unreadable verdict reads as such; it never leaves the whole dashboard on its last snapshot.
     catch {return {pass:raw.pass===true&&!rejected,summary:'Verdict unreadable',points:[],followUps:[],details:[]};}
   }
@@ -291,8 +311,10 @@ const hasBrokenInvariant = (raw:Record<string,unknown>) => Array.isArray(raw.inv
 /** Count a recorded individual pass while the workflow is still collecting the other reviews. */
 function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'candidate'>):boolean {
   const raw = contained(native,event.directory,'stdout.log') ? roleOutcome(event.directory) : undefined;
-  return raw?.pass===true && !raw.waiting && (!event.candidate||namesCandidate(raw.candidate,event.candidate)) &&
-    !verdictFindings(raw.findings).length && !hasBrokenInvariant(raw);
+  if(!raw)return false;
+  const {verdict}=classifyCaseFindings(raw,retainedReviewInput(native,event.directory));
+  return verdict.pass===true && !verdict.waiting && (!event.candidate||namesCandidate(verdict.candidate,event.candidate)) &&
+    !verdictFindings(verdict.findings).length && !hasBrokenInvariant(verdict);
 }
 
 function triageTurn(result:{exitCode?:number;failure?:string;failureCode?:string}|undefined,raw?:Record<string,unknown>):TriageTurnView {
@@ -1132,7 +1154,16 @@ export class DashboardData {
       const decided=child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)?.filter(decision=>
         decision.kind!=='narrow'||(receipt?!!receipt.narrowed&&decision.remainder?.url===receipt.narrowed.followUp.url
           :!!child&&decision.approvedFor?.run===child.runId));
+      const briefCases=item&&briefCaseList(item);
+      const firstDecision=decided?.[0]?.at;
+      const caseReview=events.find(event=>['Verifying','Verified','Rejected'].includes(event.stage)&&
+        (!firstDecision||event.at&&event.at<firstDecision));
+      const capturedCases=briefCases===undefined&&admission&&binding?.ticket?.tracker==='github'
+        ?capturedTicketCases(native,admission.revision,binding.ticket.url):undefined;
+      const originalCases=briefCases===undefined?capturedCases:briefCases;
+      const caseList=originalCases===undefined&&caseReview?verificationCaseList(retainedReviewInput(native,caseReview.directory)):originalCases;
       return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
+        ...(caseList!==undefined?{caseList}:{}),
         ...(receipt?.cancelled||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
         ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
         ...(unavailableOutcomes.has(key)?{stale:true as const}:{}),
@@ -1145,6 +1176,7 @@ export class DashboardData {
         workerActive:workers.length>0,
         ...(workerOutput?.length?{workerOutput}:{}),
         ...(receipt?{receipt:{status:receipt.status,failureCode:receipt.failureCode,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
+          ...(receipt.followUps?.length?{followUps:receipt.followUps}:{}),
           ...(receipt.replacement?{replacement:receipt.replacement}:{}),
           ...(receipt.narrowed?{narrowed:receipt.narrowed}:{}),
           ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
