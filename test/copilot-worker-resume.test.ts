@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -49,7 +50,7 @@ for(const mode of ['acknowledged','early exit','rewritten journal'] as const)tes
  syncBuiltinESMExports();`);
  const invocation={id,directory,cwd:root,executable:process.execPath,args:[provider],stdin:'Current complete assignment',timeoutMs:0,nativeCopilot:true,codebaseMemory:false,
   instructions:captureInstructions(root),
-  backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},agent:{role:'developer',name:'Owned role'},
+  backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'},agent:{role:'developer',name:'Owned role'},
   nativeResume:{provider:'copilot',session,path:journal,invocation:randomUUID(),directory:join(root,'previous')}};
  const manifest=join(directory,'invocation.json');writeFileSync(manifest,JSON.stringify(invocation));
  const execution=promisify(execFile)(process.execPath,[...(rewritten?['--import',pathToFileURL(preload).href]:[]),resolve('src/invocation-worker.ts'),manifest],

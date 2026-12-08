@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -20,7 +21,7 @@ test('generated public launcher checks policy before entering the CLI and always
  const sourceSettings=put('user-settings.json','retained original settings');
  writeFileSync(join(home,'settings.json'),JSON.stringify({enabledPlugins:{}}));
  const marker=join(root,'entered'),cli=put('stand-in.mjs',`import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(marker)},${JSON.stringify('entered\n')});`);
- const hash=(path:string)=>({path,sha256:publicPolicyDigest(path)}),expected={cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'};
+ const hash=(path:string)=>({path,sha256:publicPolicyDigest(path)}),expected={cli:'codex' as const,model:testModel.modelId,reasoning:'low'};
  const control={root,home,app,core:'unused-native-core',guarded:{command:{executable:prefix,args:[]},files:[hash(prefix)],sourceFiles:[],
   native:{executable:native,sha256:publicPolicyDigest(native)},catalog:hash(catalog)},nativeTestPolicy:{catalog,sha256:publicPolicyDigest(catalog)},
   copilot:{executable:copilot,sha256:publicPolicyDigest(copilot),files:[hash(plugin)],userSettings:{files:[hash(sourceSettings)]}},providerHashes:[]};

@@ -1,4 +1,6 @@
 import './require-harness.ts';
+import {config as ciInstallConfig} from './fixtures/ci-install-config.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -47,9 +49,10 @@ function seedBundledSkill(root: string) {
 interface TaskAction {executable: string; arguments: string; directory: string}
 interface ScheduledTask {name: string; action: TaskAction; boot: boolean; interval: string}
 const fixtureModels = {
-  codex: [{id: 'gpt-6-luna', reasoning: ['low']},
-    {id: 'gpt-6.2-sol', reasoning: ['low', 'medium', 'high']}, {id: 'gpt-6.2-astra', reasoning: ['low', 'high']}],
-  copilot: [{id: 'gpt-6-luna', reasoning: ['low']}, {id: 'gpt-6.1-sol', reasoning: ['low', 'medium', 'high']}],
+  codex: [{id: testModel.modelId, reasoning: ['low', 'medium', 'high']},
+    {id: 'gpt-6.2-astra', reasoning: ['low', 'medium', 'high']}],
+  copilot: [{id: testModel.modelId, reasoning: ['low', 'medium', 'high']},
+    {id: 'gpt-6.2-astra', reasoning: ['low', 'medium', 'high']}, {id: 'gpt-6.1-sol', reasoning: ['low', 'medium', 'high']}],
   claude: [{id: 'claude-haiku-5-5', reasoning: ['low']}, {id: 'haiku', reasoning: ['low']},
     {id: 'claude-sonnet-5-5', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-5', reasoning: ['low', 'high']}],
 };
@@ -190,7 +193,7 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
   const answerFile = join(base, 'answers.yaml');
   const defaultsFile = join(base, 'setup-defaults.yaml');
   writeFileSync(defaultsFile, 'Q14: false\n');
-  writeFileSync(answerFile, 'Q4: {cli: codex, model: gpt-6-luna, reasoning: low}\nQ6: false\nQ8: 2\n' +
+  writeFileSync(answerFile, `Q4: {cli: codex, model: ${testModel.modelId}, reasoning: low}\nQ6: false\nQ8: 2\n` +
     (setupSuperagent ? '' : 'Q14: false\n'));
   return {base, root, state, config, prefix, env, system, calls, output, questions, missing, cleanup, answerFile, tasks, scheduler,
     // Lifecycle tests opt out of credential and skill creation unless they exercise the Q14 default.
@@ -215,7 +218,7 @@ test('setup consumes YAML answers, builds and links a fresh installation, and re
   const f = fixture(t,{setupSuperagent:true});
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   const config = JSON.parse(readFileSync(f.config, 'utf8'));
-  assert.deepEqual(config.default, {cli: 'codex', model: 'gpt-6-luna', reasoning: 'low'});
+  assert.deepEqual(config.default, {cli: 'codex', model: testModel.modelId, reasoning: 'low'});
   assert.deepEqual(config.roles, {}, 'an explicitly selected tuple remains the default for inherited roles');
   assert.equal(config.permissions.yolo, false);
   assert.equal(config.projectDefaults.review.firstPassVerifiers, 2);
@@ -840,7 +843,7 @@ test('offline doctor checks temporary configuration and state without live prere
   assert.equal(existsSync(f.state), false);
 
   mkdirSync(f.state);
-  cpSync(new URL('./fixtures/ci-install-config.json', import.meta.url), f.config);
+  writeFileSync(f.config, JSON.stringify(ciInstallConfig));
   copyBuiltWindowsJob(f.root);
   f.system.health = async () => assert.fail('Offline doctor must skip dashboard health');
   f.system.catalog = async () => assert.fail('Offline doctor must skip agent CLI discovery');
@@ -901,7 +904,7 @@ test('doctor reports Guard history for the selected installation state', async t
   const freshState = join(f.base, 'fresh-state');
   Object.assign(f.env, {CRUCIBLE_DEFAULT_STATE: f.state});
   f.system.testLeftovers = async () => [];
-  cpSync(new URL('./fixtures/ci-install-config.json', import.meta.url), f.config);
+  writeFileSync(f.config, JSON.stringify(ciInstallConfig));
 
   const defaultRelease = {id: 'default-release', version: '1.4.0', activatedAt: '2026-03-01T00:00:00Z'};
   const separateRelease = {id: 'separate-release', version: '2.0.0', activatedAt: '2026-03-02T00:00:00Z'};
@@ -950,7 +953,7 @@ test('offline doctor gives the owner the saved remote and name of a leftover CI 
   const f=fixture(t);
   mkdirSync(f.root);
   mkdirSync(f.state);
-  cpSync(new URL('./fixtures/ci-install-config.json',import.meta.url),f.config);
+  writeFileSync(f.config, JSON.stringify(ciInstallConfig));
   const state=join(f.state,'factory.sqlite'),identity='00000000-0000-4000-8000-000000000001';
   const repo=join(f.base,'target'),candidate='a'.repeat(40);
   const check={kind:'ci',name:'CI',provider:'github-actions',branchPrefix:'crucible/old-ci',workflow:'ci.yml'} as const;
@@ -1321,8 +1324,8 @@ test('setup reports failed prerequisites in a dry run', async t => {
 });
 
 const expectedSetupModels = {
-  codex: {default: 'gpt-6.2-sol', developer: 'gpt-6.2-sol', verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
-  copilot: {default: 'gpt-6.1-sol', developer: 'gpt-6.1-sol', verifier: 'gpt-6.1-sol', rulingReview: 'gpt-6.1-sol'},
+  codex: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
+  copilot: {default: 'gpt-6.1-sol', developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.1-sol'},
   claude: {default: 'claude-sonnet-5-5', developer: 'claude-opus-5-5', verifier: 'claude-sonnet-5-5', rulingReview: 'claude-opus-5-5'},
 };
 
@@ -1337,20 +1340,22 @@ for (const cli of ['codex', 'copilot', 'claude'] as const) {
     const output = f.output.join('\n');
     assert.ok(output.includes(`PASS | orchestrator model and effort | ${cli} / ${expected.default} / medium`));
     assert.ok(output.includes(`PASS | triage model and effort | ${cli} / ${expected.default} / medium`));
-    for (const role of ['developer', 'verifier', 'rulingReview'] as const)
-      assert.ok(output.includes(`PASS | ${role} model and effort | ${cli} / ${expected[role]} / high`), output);
-    assert.doesNotMatch(output, /gpt-6-luna|haiku/i);
+    for (const role of ['developer', 'verifier', 'rulingReview'] as const) {
+      const effort = cli !== 'claude' && role !== 'rulingReview' ? 'medium' : 'high';
+      assert.ok(output.includes(`PASS | ${role} model and effort | ${cli} / ${expected[role]} / ${effort}`), output);
+    }
+    assert.doesNotMatch(output, /haiku/i);
   });
 }
 
-test('setup never proposes a test fixture model, even from a fixture-only catalog', async t => {
+test('setup requires an explicit model when only Claude fixture models are available', async t => {
   const f = fixture(t);
-  f.system.catalog = async cli => ({present: true, signedIn: true,
-    models: fixtureModels[cli].filter(({id}) => /luna|haiku/i.test(id))});
+  f.system.catalog = async cli => ({present: cli === 'claude', signedIn: cli === 'claude',
+    models: fixtureModels[cli].filter(({id}) => /haiku/i.test(id))});
   assert.equal(await f.run(['setup', '--yes']), 1, f.output.join('\n'));
   const output = f.output.join('\n');
   assert.match(output, /choose a model and effort explicitly/i);
-  assert.doesNotMatch(output, /gpt-6-luna|haiku/i);
+  assert.doesNotMatch(output, /haiku/i);
   assert.equal(existsSync(f.config), false);
 });
 

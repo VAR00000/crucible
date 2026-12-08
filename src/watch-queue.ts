@@ -69,15 +69,39 @@ export function containsRegisteredSuperagentToken(state:string,text:string):bool
   finally{db.close();}
 }
 
-export function readSuperagentSnapshot(state:string,goals:string[],now=Date.now(),{copiedState=false}={}){
+function readSuperagentQueue<T>(state:string,copiedState:boolean,read:(queue:SuperagentQueue,legacy:boolean,db:DatabaseSync)=>T){
   if(!existsSync(join(state,'watcher','queue.sqlite')))return;
   const db=openReadOnlyDatabase(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),copiedState);
   try{
     db.exec('BEGIN');
     const legacy=!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_superagents'").get();
     const readOnly=()=>{throw Error('This watcher queue is read-only.');};
-    return new SuperagentQueue(db,readOnly,reportOutput(state,{copiedState}),readOnly).snapshot(now,goals,legacy,true);
+    return read(new SuperagentQueue(db,readOnly,reportOutput(state,{copiedState}),readOnly),legacy,db);
   }finally{db.close();}
+}
+
+export function readSuperagentSnapshot(state:string,goals:string[],now=Date.now(),{copiedState=false}={}){
+  return readSuperagentQueue(state,copiedState,(queue,legacy)=>queue.snapshot(now,goals,legacy,true));
+}
+
+export function readSuperagentSetup(state:string){
+  return readSuperagentQueue(state,false,(_queue,legacy,db)=>{
+    let registrations;
+    try{
+      registrations=legacy?[]:db.prepare(`SELECT r.document,s.tool,l.paused FROM watch_superagents s
+        JOIN watch_registrations r USING(name) LEFT JOIN watch_listeners l USING(name) ORDER BY s.name`).all().map(row=>{
+        const {name,project,goal}=JSON.parse(String(row.document)) as Registration;
+        return {name,project,goal,tool:String(row.tool),paused:!!row.paused};
+      });
+    }catch{/* Chat data can still be read from its own table. */}
+    let chats;
+    try{
+      const exists=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get();
+      chats=new Map(exists?db.prepare('SELECT name,failure FROM watch_superagent_chats').all()
+        .map(row=>[String(row.name),row.failure===null?'connected' as const:'unreachable' as const]):[]);
+    }catch{/* Registration data stays available if the chat table is unreadable. */}
+    return {registrations,chats};
+  })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>()};
 }
 const retentionAge=7*24*60*60_000,retentionCount=256,maxLogBytes=256*1024;
 export const detectorOffline='Watcher events cannot arrive until the dashboard is running.';

@@ -70,12 +70,6 @@ export function githubCreateArgs(id: string, github: NonNullable<InitOptions['gi
     '--source', '.', '--remote', 'origin', '--push'];
 }
 
-/** Inferred commands, written portably: npm scripts run as `npm run <script>`, not through an installation-specific npm-cli.js path. */
-function portable(check: CheckCommand): CheckEntry {
-  const {kind: _kind, runOnContribution: _contribution, ...entry} = check;
-  return /npm-cli\.js$/i.test(entry.args[0] ?? '') ? {...entry, executable: 'npm', args: entry.args.slice(1)} : entry;
-}
-
 function formatCheck(check:CheckEntry):string {
   return [check.executable,...check.args].map(arg=>/\s/.test(arg)||!arg?`"${arg}"`:arg).join(' ');
 }
@@ -138,7 +132,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   const findings=projectSetupFindings({repo,checks,tracker},listing);
   if (!explicit && listing.files && existingCode) {
     let suggested:CheckEntry[]=[];
-    try { suggested = inferChecks(repo, listing.files).checks.map(portable); }
+    try { suggested = inferChecks(repo, listing.files,{portable:true}).checks.map(({kind:_kind,runOnContribution:_contribution,...entry})=>entry); }
     catch {/* Unknown check commands remain unset for the owner to supply. */}
     if(suggested.length){
       let finding=findings.find(item=>item.kind==='checks');
@@ -267,7 +261,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
     const lines=new Set(findings.map(finding=>finding.line));
     const messages=result.messages.filter(message=>!lines.has(message));
     const draftable=!!project.bootstrap||project.checks.length>0;
-    if(draftable&&findings.some(finding=>finding!==shown&&finding.kind!=='files')){
+    if(draftable){
       const {registerSetupProject}=await import('./project-setup-drafts.ts');
       registerSetupProject(state,project);
     }

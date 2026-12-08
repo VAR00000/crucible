@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
@@ -44,9 +45,9 @@ for(const fault of ['none','resumed','no-record','legacy','missing','disabled','
    return {data:[{cwd:fault==='foreign-cwd'?join(cwd,'foreign'):cwd,errors:fault==='catalog-error'?[{path:skills[0]!.path,message:'Parse failure'}]:[],skills:[
     {name:'code-review',path:join(cwd,'personal-code-review/SKILL.md'),enabled:true},...skills]}]} as T;
   }
-  assert.equal(method,fault==='resumed'?'thread/resume':'thread/start');return {thread:{id:'native-thread',cliVersion:'0.166.0'},model:'gpt-6-luna',reasoningEffort:'low'} as T;
+  assert.equal(method,fault==='resumed'?'thread/resume':'thread/start');return {thread:{id:'native-thread',cliVersion:'0.166.0'},model:testModel.modelId,reasoningEffort:'low'} as T;
  }};
- const options={binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const,cwd,prompt:'Use the captured applicable engineering methods.',instructions,
+ const options={binding:{cli:'codex',model:testModel.modelId,reasoning:'low'} as const,cwd,prompt:'Use the captured applicable engineering methods.',instructions,
   ...(fault==='resumed'?{session:'native-thread'}:{}),...(fault==='no-record'?{}:{record:(name:string,value:unknown)=>records.push({name,value})})};
  if(['none','resumed','no-record','legacy'].includes(fault)){
   await prepareCodexThread(connection,options);

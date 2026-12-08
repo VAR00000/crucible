@@ -43,6 +43,11 @@ if options.serve_mcp is not None:
 if not options.codex:
     parser.error("a Codex executable is required")
 fixture = Path(__file__).resolve()
+test_model = json.loads(subprocess.check_output(
+    ["node", "--input-type=module", "-e",
+     "console.log(JSON.stringify((await import(process.argv[1])).testModel))",
+     (fixture.parents[2] / "src" / "test-model.ts").as_uri()],
+    text=True, timeout=10))
 for delay in (None, 2, 5):
     with tempfile.TemporaryDirectory(prefix="herdr-upstream-") as scratch:
         home = Path(scratch) / "profile"
@@ -50,7 +55,8 @@ for delay in (None, 2, 5):
         home.mkdir()
         work.mkdir()
         args = [options.codex, "app-server", "--stdio"]
-        config = 'model = "gpt-6-luna"\nmodel_reasoning_effort = "low"\n'
+        config = (f"model = {json.dumps(test_model['modelId'])}\n"
+                  f"model_reasoning_effort = {json.dumps(test_model['reasoningEffort'])}\n")
         if delay is not None:
             config += ("[mcp_servers.isolated_delay]\n"
                        f"command = {json.dumps(sys.executable)}\n"
@@ -98,11 +104,11 @@ for delay in (None, 2, 5):
                                            "capabilities": {"experimentalApi": True}})
                 child.stdin.write('{"method":"initialized"}\n')
                 child.stdin.flush()
-                opened, opening_seconds = request(2, "thread/start", {"cwd": str(work), "model": "gpt-6-luna",
+                opened, opening_seconds = request(2, "thread/start", {"cwd": str(work), "model": test_model["modelId"],
                         "approvalPolicy": "never", "sandbox": "read-only"})
                 thread = opened["thread"]["id"]
-                if opened.get("model") != "gpt-6-luna" or opened.get("reasoningEffort") != "low":
-                    raise RuntimeError("Codex did not acknowledge Luna/Low")
+                if opened.get("model") != test_model["modelId"] or opened.get("reasoningEffort") != test_model["reasoningEffort"]:
+                    raise RuntimeError("Codex did not acknowledge the test model and effort")
                 if opened.get("sandbox", {}).get("type") != "readOnly" or opened.get("approvalPolicy") != "never":
                     raise RuntimeError("Codex did not acknowledge the read-only probe policy")
                 _, persist_seconds = request(3, "thread/inject_items", {"threadId": thread, "items": [

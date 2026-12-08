@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
@@ -23,7 +24,7 @@ function fixture(options:{parent?:{pid:number;identity:string;endpoint?:string;t
  execFileSync('git',['init','-b','main'],{cwd:repo,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(root,'factory.sqlite'));store.registerProject({id:'p',repo,target:'main',checks:[]});
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
- const backend={cli:options.legacyJournal?'copilot':'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:options.legacyJournal?'copilot':'codex',model:testModel.modelId,reasoning:'low'} as const;
  const intake=store.createNativeIntake('p',{owner,session,backend}),binding=join(root,'binding.json');
  writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,backend,
   codexServer:options.parent??{pid:process.pid,identity:owner.identity},initializing:options.initializing,bootstrap:'Load context.'}));

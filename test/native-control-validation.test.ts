@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
@@ -19,7 +20,7 @@ for(const stage of ['connect','read'])test(`retirement during native model ${sta
  const root=mkdtempSync(join(tmpdir(),'hf-retired-model-')),store=new FactoryStore(join(root,'factory.sqlite'));
  const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  const intake=store.createNativeIntake(project.id,{session,owner,backend}),file=join(root,'binding.json');
  writeFileSync(file,JSON.stringify({state:root,project:project.id,intake:intake.id,session,...owner,backend,
   codexServer:{pid:process.pid,identity:owner.identity,endpoint:'ws://127.0.0.1:1',token:'owned'},bootstrap:'Load context.'}));
@@ -54,7 +55,7 @@ test('startup retires old factory actions atomically while genuine late human in
   const pending=store.intake(intake.id);
   store.updateIntake(pending.id,pending.revision,{native:{...pending.native!,response:{input:pending.native!.input!.id,
    result:{message:'Old queued reply',notes:'Old reply',ready:false}}}});
-  const binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const binding={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
   const requested=store.requestSelection(project,{configuration:{version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},
    commands:{codex:{executable:process.execPath,args:[]}}},true);
   const retired=store.intake(intake.id);

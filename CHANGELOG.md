@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The superagent walks you through adding a project in chat, resumes where you left off, and helps route your first request.
+- Setup status reports repository readiness, configured checks and project settings without printing credentials.
+- Setup status shows the settings it can read and identifies which checks, models, permissions, spending limits or tracker settings are invalid.
+- Installing or refreshing the superagent installs a router and focused skills for setup, intake, holds and operating Crucible.
+- The installed cloud skill explains which checks can run in hosted CI and why project work stays on the local installation.
+- The superagent runs authorized commands and makes approved file edits itself during setup, intake, hold handling and recovery.
+
 - Every dashboard warning has a Mark handled action, including a warning shown on its own.
 - Open a project from the dashboard to inspect its setup, readiness, and 7- or 30-day ticket and spending stats.
 - Project Setup lists check names, stages, and executable names and hides credentials in tracker URLs.
@@ -27,7 +34,7 @@
 - Spending reports and budget holds label totals as partly unknown when the provider omits usage fields.
 - With no spending limit configured, foreground Codex turns start directly and record usage after finishing.
 
-- A warning marked handled stays hidden when the watcher records it later, even if it clears and comes back between refreshes. The new warning is shown with a fresh age.
+- A handled warning stays hidden if the watcher records it later. If the warning clears and returns between dashboard refreshes, it reappears with a fresh age.
 - Open Orchestrator tells you when the configured Crucible checkout is missing.
 - Marking a warning handled closes only that warning and its escalations.
 - Tickets landed by hand stay in Needs you while an approval or owner decision is outstanding.

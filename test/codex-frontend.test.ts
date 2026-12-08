@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
@@ -57,7 +58,7 @@ test('Codex foreground requires the real Herdr PTY before reserving conversation
  const root=mkdtempSync(join(tmpdir(),'hf-codex-front-'));
  execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(root,'factory.sqlite')),project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  try{
   const before=store.selection();
   await assert.rejects(nativeCodexChat(store,project,root,{executable:'must-not-launch',args:[]},
@@ -86,7 +87,7 @@ test('a vanished frontend PID cannot release ownership while its verified kernel
 test('failed native startup placeholders cannot poison restart and missing rollouts retain the intake for a fresh session',()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-restart-')),store=new FactoryStore(join(root,'factory.sqlite'));
  store.registerProject({id:'p',repo:root,target:'main',checks:[]});
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  try{
   const intake=store.createNativeIntake('p',{session:'placeholder',backend,input:{id:'human',prompt:'Retain this real goal',kind:'message',human:true,intentRevisions:{}}});
   assert.equal(codexResumeSession(store.intake(intake.id).native,backend),undefined);

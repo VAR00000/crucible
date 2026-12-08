@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,appendFileSync,renameSync} from 'node:fs';
@@ -26,7 +27,7 @@ test('a Codex probe aborts on the active thread’s token update before its answ
 test('required Codex resume refuses a missing or changed rollout before starting the provider',async()=>{
  const cwd=mkdtempSync(join(tmpdir(),'hf-required-codex-resume-')),id=randomUUID();
  const invocation={id,cwd,directory:cwd,executable:join(cwd,'must-not-launch'),args:[],stdin:'Continue the accepted assignment.',
-  backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const,
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'low'} as const,
   nativeResume:{provider:'codex',session:randomUUID(),path:join(cwd,'missing.jsonl'),invocation:randomUUID(),directory:cwd,required:true} as const};
  await assert.rejects(runCodexWorker(invocation,1,2,()=>{}),/Required native Codex resume rollout is unavailable/);
  const {path,session}=invocation.nativeResume;
@@ -43,7 +44,7 @@ test('active owner progress records flushed instruction proof before the role fi
  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:'root',cli_version:'0.166.0'}})+'\n');
  const prompt='Active assignment. Private fixture marker.',events=new CodexRoleEvents('root',()=>{});
  const connection={async request<T>(method:string):Promise<T>{return (method==='thread/list'?{data:[],nextCursor:null}:{turn:{id:'active'}}) as T;}};
- const running=collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(name,value)=>records.set(name,value),
+ const running=collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value),
   {id:'invocation',prompt,source:{session:'root',path:file,start:0,identity:codexInstructionBoundary(file).identity}});
  await new Promise(resolve=>setImmediate(resolve));
  try{
@@ -110,7 +111,7 @@ for(const kind of ['native','resumed','resumed-large','history-only','different-
   events.accept({method:'turn/completed',params:{threadId:'root',turn:{id:'turn',status:'completed',items:[{id:'answer',type:'agentMessage',phase:'final_answer',text:'{"message":"verified"}'}]}}});
   return {turn:{id:'turn'}} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(name,value)=>records.set(name,value),
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value),
   {id:'invocation',prompt,resumed,source:{session:'root',path:file,start:0,identity:codexInstructionBoundary(file).identity}});
  const evidence=records.get('native-instruction-evidence');assert.equal(evidence?.status,['native','resumed','resumed-large'].includes(kind)?'observed':'unavailable');
  assert.equal(evidence.invocation,'invocation');assert.match(evidence.expectedSha256,/^[a-f0-9]{64}$/);
@@ -127,7 +128,7 @@ test('an uncertain resumed assignment append cannot start inference or retry its
  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:'root',cli_version:'0.166.0'}})+'\n');
  const events=new CodexRoleEvents('root',()=>assert.fail('No result without an acknowledged assignment'));
  const connection={request:async<T>(method:string):Promise<T>=>{calls.push(method);throw Error('Uncertain native append acknowledgment');}};
- await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(name,value)=>records.set(name,value),
+ await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value),
   {id:'invocation',prompt:'Current changed assignment.',resumed:true,source:{session:'root',path:file,start:0,identity:codexInstructionBoundary(file).identity}}),/Uncertain native append/);
  assert.deepEqual(calls,['thread/inject_items']);assert.equal(records.get('native-guidance').status,'prepared');
  assert.notEqual(records.get('native-instruction-evidence')?.status,'observed');
@@ -140,7 +141,7 @@ test('a Codex role cannot silently execute a noninteractive substitute when the 
  writeFileSync(manifest,JSON.stringify({id,cwd:root,directory:root,timeoutMs:0,
   instructions:captureInstructions(root),
   executable:process.execPath,args:['-e','process.stdout.write("unexpected-provider-launch")'],
-  backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},codebaseMemory:false,stdin:'Read-only result fixture.',
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},codebaseMemory:false,stdin:'Read-only result fixture.',
   agent:{role:'developer',name:'Fixture'}}));
  let code=0;
  try{execFileSync(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{cwd:root,windowsHide:true,timeout:5000,stdio:'pipe'});}
@@ -163,8 +164,8 @@ test('native role collection keeps the same thread and waits for existing childr
    {id:'answer-'+id,type:'agentMessage',phase:'final_answer',text:first?'Still collecting.':'{"candidate":"collected"}'}]}}});
   return {turn:{id}} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(_name,value)=>records.push(value));
- assert.equal(requests.length,2);assert.equal(requests[0]!.model,'gpt-6-luna');assert.equal(requests[0]!.effort,'low');
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(_name,value)=>records.push(value));
+ assert.equal(requests.length,2);assert.equal(requests[0]!.model,testModel.modelId);assert.equal(requests[0]!.effort,'low');
  assert.equal(requests[1]!.model,undefined,'Collection preserves current native session settings');
  assert.match(JSON.stringify(requests[1]!.input),/existing-child/);
  assert.equal(output.length,1);assert.equal((output[0] as any).data.content,'{"candidate":"collected"}');assert.equal(events.complete,true);
@@ -189,7 +190,7 @@ for(const finish of ['completed','interrupted','failed','rpc-timeout'])test(`nat
   events.accept({method:'turn/completed',params:{threadId:'root',turn:{id,status,items:[child,{id:'answer-'+number,type:'agentMessage',phase:'final_answer',text:terminal?'Collected root result':'Premature result'}]}}});
   return {turn:{id}} as T;
  }};
- const running=collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{});
+ const running=collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{});
  if(finish==='completed'){
   await running;assert.equal(output.length,1);assert.equal((output[0] as any).data.content,'Collected root result');
  }else{await assert.rejects(running,finish==='rpc-timeout'?/acknowledgment timed out/:new RegExp(finish));assert.deepEqual(output,[]);}
@@ -214,7 +215,7 @@ test('a nested active grandchild prevents publication until its native family is
    {id:'answer-'+turns,type:'agentMessage',phase:'final_answer',text:turns===1?'Premature root answer':'Collected nested result'}]}}});
   return {turn:{id}} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(_name,value)=>records.push(value));
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(_name,value)=>records.push(value));
  const roots=(output as any[]).filter(event=>!event.agentId);
  assert.equal(turns,2,'An idle lead cannot hide its active witness');assert.equal(roots.length,1);assert.equal(roots[0].data.content,'Collected nested result');
  const next=requests.filter(item=>item.method==='turn/start')[1]!;assert.match(JSON.stringify(next.input),/witness/);assert.match(JSON.stringify(next.input),/lead/);
@@ -236,7 +237,7 @@ for(const problem of ['foreign-parent','cycle','conflicting-source','missing-cur
    ...(problem==='conflicting-source'?{source:{subAgent:{thread_spawn:{parent_thread_id:'foreign'}}}}:{})};
   return {data:problem==='cycle'?[child,{id:'grandchild',parentThreadId:'child',status:{type:'idle'}}]:[child],nextCursor:null} as T;
  }};
- await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{}),/native|Native/);
+ await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{}),/native|Native/);
  assert.deepEqual(output,[]);assert.ok(pages<=2,'Invalid or stalled metadata cannot cause an unbounded polling loop');
 });
 
@@ -254,7 +255,7 @@ test('family enumeration covers pagination, archived work and arbitrary nesting 
   if(!params.cursor)return {data:Array.from({length:20},(_,n)=>({id:'node-'+(n+20),parentThreadId:'node-'+(n+19),status:{type:'idle'}})),nextCursor:'parents'} as T;
   assert.equal(params.cursor,'parents');return {data:Array.from({length:20},(_,n)=>({id:'node-'+n,parentThreadId:n?'node-'+(n-1):'root',status:{type:'idle'}})),nextCursor:null} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{});
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{});
  const roots=(output as any[]).filter(event=>!event.agentId);
  assert.equal(turns,2);assert.equal(queries,6);assert.equal(roots.length,1);assert.equal(roots[0].data.content,'Root result 2');
 });
@@ -262,9 +263,9 @@ test('family enumeration covers pagination, archived work and arbitrary nesting 
 
 test('native family evidence retains actual child model, effort and rollout provenance',async()=>{
  const connection={request:async<T>(_method:string,params:Record<string,unknown>):Promise<T>=>({data:params.archived?[]:[{
-  id:'child',parentThreadId:'root',source:{subAgent:{thread_spawn:{parent_thread_id:'root',agent_path:'/root/native-child'}}},status:{type:'idle'},model:'gpt-6-luna',reasoningEffort:'low',path:'C:/owned/native-child-rollout.jsonl'}],nextCursor:null}) as T};
+  id:'child',parentThreadId:'root',source:{subAgent:{thread_spawn:{parent_thread_id:'root',agent_path:'/root/native-child'}}},status:{type:'idle'},model:testModel.modelId,reasoningEffort:'low',path:'C:/owned/native-child-rollout.jsonl'}],nextCursor:null}) as T};
  const family=await readCodexFamily(connection,'root');
- assert.deepEqual(family.threads,[{id:'child',parent:'root',active:false,model:'gpt-6-luna',reasoning:'low',path:'C:/owned/native-child-rollout.jsonl',agentPath:'/root/native-child'}]);
+ assert.deepEqual(family.threads,[{id:'child',parent:'root',active:false,model:testModel.modelId,reasoning:'low',path:'C:/owned/native-child-rollout.jsonl',agentPath:'/root/native-child'}]);
 });
 
 
@@ -277,7 +278,7 @@ test('an idle nested result still needs its parent receipt before worker publica
   submitted.push(params);turns++;if(turns===1)native.uncollected.add('witness');else native.uncollected.clear();const id=`turn-${turns}`;
   events.accept({method:'turn/completed',params:{threadId:'root',turn:{id,status:'completed',items:[{id:'answer',type:'agentMessage',phase:'final_answer',text:`Root result ${turns}`}]}}});return {turn:{id}} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{});
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{});
  assert.equal(turns,2,'Idle status cannot substitute for actual result delivery to the parent');
  const reports=(output as any[]).filter(event=>event.agentId);
  assert.deepEqual(reports.map(event=>({child:event.agentId,parent:event.parentThreadId,content:event.data.content})),[
@@ -302,7 +303,7 @@ for(const notification of [false,true])test(`a new native owner turn during rece
   }else if(changed&&!notification){result.thread.status.type='active';result.thread.turns[0]!.id='new-human-turn';result.thread.turns[0]!.status='inProgress';}
   return result as T;
  }};
- await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{}),/Native|native|activity/);assert.deepEqual(output,[]);
+ await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{}),/Native|native|activity/);assert.deepEqual(output,[]);
 });
 
 for(const spawned of [false,true])test(`native family activity during a sibling read is collected before publication (${spawned?'new descendant':'resumed child'})`,async()=>{
@@ -324,7 +325,7 @@ for(const spawned of [false,true])test(`native family activity during a sibling 
   }
   return result as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{});
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{});
  const roots=output.filter(event=>!event.agentId);
  assert.equal(starts,2);assert.equal(roots.length,1);assert.equal(roots[0].data.content,'Collected result');
 });
@@ -339,7 +340,7 @@ test('a Codex role gets one reminder each for missing JSON and missing invariant
   events.accept({method:'turn/completed',params:{threadId:'root',turn:{id,status:'completed',items:[{id:'a'+id,type:'agentMessage',phase:'final_answer',text:answers[texts.length-1]}]}}});
   return {turn:{id}} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(name,value)=>records.set(name,value),undefined,{input});
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value),undefined,{input});
  assert.equal(texts.length,3);assert.match(texts[1]!,/only that JSON object/);assert.match(texts[2]!,/every supplied architecture invariant/);
  assert.equal(output.length,1);assert.match(output[0].data.content,/"invariants"/);
  assert.ok(records.has('codex-format-retry'));
@@ -355,7 +356,7 @@ test('a Codex format reminder waits for spend admission after the first turn',as
    items:[{id:'answer',type:'agentMessage',phase:'final_answer',text:'Done.'}]}}});
   return {turn:{id:'first'}} as T;
  }};
- await assert.rejects(collectCodexRole(rpc,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{},undefined,{
+ await assert.rejects(collectCodexRole(rpc,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{},undefined,{
   input:'GUIDE\n\nAssignment:\n{"role":"verifier"}'+"\n\nBefore returning the role's JSON result, evidence.",
   admitFollowUp:()=>{admissions++;throw Error('Budget limit reached');},
  }),/Budget limit reached/);
@@ -373,7 +374,7 @@ test('a Codex usage limit waits for the stated reset and continues the same thre
    :{id,status:'completed',items:[{id:'a',type:'agentMessage',phase:'final_answer',text:'{"candidate":"abc1234","summary":"done"}'}]}}});
   return {turn:{id}} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(name,value)=>records.set(name,value),undefined,
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value),undefined,
   {sleep:async ms=>{waited.push(ms);}});
  assert.equal(texts.length,2);assert.match(texts[1]!,/usage limit has reset/);
  assert.equal(waited.length,1);assert.ok(Math.abs(waited[0]!-(2*3600_000+5*60_000+60_000))<5000,'waits until the stated reset plus a minute');
@@ -390,7 +391,7 @@ test('a Codex provider wait checks controls before starting a second turn',async
   return {turn:{id:'limited'}} as T;
  }};
  const options={sleep:async()=>{},authorizeRetry:async()=>{throw Error('Invocation stopped during a provider wait');}};
- await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{},undefined,options),
+ await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{},undefined,options),
   /stopped during a provider wait/);
  assert.equal(starts,1);
 });
@@ -402,5 +403,5 @@ test('an ordinary Codex turn failure still fails the role',async()=>{
   events.accept({method:'turn/completed',params:{threadId:'root',turn:{id:'t',status:'failed',items:[],error:{message:'stream disconnected'}}}});
   return {turn:{id:'t'}} as T;
  }};
- await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{},undefined,{sleep:async()=>assert.fail('no wait')}),/stream disconnected/);
+ await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{},undefined,{sleep:async()=>assert.fail('no wait')}),/stream disconnected/);
 });

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
@@ -104,7 +105,7 @@ test('Copilot cannot attribute an interim clearance to the model that issued the
   const end=(turnId:string)=>({type:'assistant.turn_end',data:{turnId}});
   const clear=JSON.stringify(review),objection='The proposal permits an input the owner explicitly forbids.';
   const interim=[message('interim',clear),usage('interim','claude-opus-5-5'),end('interim')];
-  const final=[message('answer',clear),usage('answer','gpt-6.2-sol'),end('answer')];
+  const final=[message('answer',clear),usage('answer',testModel.modelId),end('answer')];
   const judge=async(events:object[])=>{
     writeFileSync(join(reviewed.directory,'stdout.log'),events.map(event=>JSON.stringify(event)).join('\n'));
     return readRulingReview(reviewed.directory,ctx,false,{proposed,reviewed,ruling});
@@ -168,7 +169,7 @@ test('a duplicate key invalidates the proposer answer in either output format',a
 });
 
 for(const cli of ['codex','claude'] as const)test(`${cli} cannot clear an interim, ambiguous or mismatched verdict`,async t=>{
-  const root=scratch(t),model=cli==='codex'?'gpt-6.2-sol':'claude-opus-5-5';
+  const root=scratch(t),model=cli==='codex'?testModel.modelId:'claude-opus-5-5';
   const proposed={id:'p',directory:join(root,'proposal'),backend:cli==='codex'?claude:codex};
   const reviewed={id:'r',directory:join(root,'review'),backend:{cli}};
   for(const [spec,actual] of [[proposed,proposed.backend.model],[reviewed,model]] as const){
@@ -277,7 +278,7 @@ test('a later Codex turn cannot establish independence from the launch model or 
   const proposed={id:'p',directory:join(root,'proposal'),backend:codex};
   const reviewed={id:'r',directory:join(root,'review'),backend:codex};
   const put=(directory:string,name:string,value:unknown)=>writeFileSync(join(directory,name+'.json'),JSON.stringify(value));
-  for(const [spec,model] of [[proposed,'gpt-6.2-astra'],[reviewed,'gpt-6.2-sol']] as const){
+  for(const [spec,model] of [[proposed,'gpt-6.2-astra'],[reviewed,testModel.modelId]] as const){
     mkdirSync(spec.directory);
     put(spec.directory,'native-session',{id:spec.id,session:spec.id,provider:'codex',model});
     put(spec.directory,'model-selection',{session:spec.id,modelId:model});
@@ -294,7 +295,7 @@ test('a later Codex turn cannot establish independence from the launch model or 
     put(spec.directory,'native-checkpoint',{id:spec.id,session:spec.id,provider:'codex',path});
     put(spec.directory,'native-receipts',{thread:spec.id,turn:'answer'});
     writeFileSync(path,[{type:'session_meta',payload:{id:spec.id}},
-      {type:'turn_context',payload:{turn_id:'older',model:'gpt-6.2-sol'}},
+      {type:'turn_context',payload:{turn_id:'older',model:testModel.modelId}},
       {type:'turn_context',payload:{turn_id:'answer',model}}].map(row=>JSON.stringify(row)).join('\n'));
   }
   const result=await judge();

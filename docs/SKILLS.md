@@ -7,7 +7,7 @@
 | Kind | Who uses it |
 | --- | --- |
 | [Worker skills](../skills/worker/) | Crucible's Orchestrator, Developer and Verifier use these adaptations and Crucible-authored methods with their [role prompts](../prompts/roles/). |
-| [Superagent skill](../skills/superagent/README.md) | Install a listener, handle scoped watcher events, and verify delivery for the owner. |
+| [Superagent skills](../skills/superagent/README.md) | Walk through project setup in chat, route requests, handle scoped watcher events, and verify delivery for the owner. |
 | [Third-party skills](../skills/third-party/) | Crucible bundles pinned upstream methods for its workers. The upstream files, licences and pins live beside the skills. |
 
 ## Source and pin

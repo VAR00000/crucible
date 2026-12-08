@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -69,7 +70,7 @@ test('a project start grant fences branch switches before admission and pins the
   const global=join(state,'crucible','config.json');
   mkdirSync(join(state,'crucible'));
   writeFileSync(global,JSON.stringify({version:1,permissions:{approvalWaitMinutes:12}}));
-  const binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const binding={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
   const original={id:'sample',repo:'.',target:'main',checks:[{name:'check',executable:process.execPath,args:['-v']}],
     permissions:{yolo:false,network:['example.invalid']},backend:{default:binding}};
   const changed={...original,checks:[{...original.checks[0],args:['--help']}],permissions:{yolo:true,network:[]}};
@@ -332,20 +333,19 @@ test('every superagent JSON report redacts planted credentials while keeping eve
 
 test('superagent skill discovery includes the cru alias',()=>{
   const read=(path:string)=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
-  const [description,body]=read('skills/superagent/crucible-superagent/SKILL.md').split(/^---\s*$/m).slice(1);
+  const [description]=read('skills/superagent/crucible/SKILL.md').split(/^---\s*$/m).slice(1);
   assert.match(description??'',/^description: .*\bcru\b/m);
-  assert.match(body??'',/^Crucible, .*\bcru\b/m);
   assert.match(read('skills/README.md'),/\bcru\b/);
 });
 
 test('the superagent skill pairs anticipating owner needs with stopping repeated failures',()=>{
-  const skill=readFileSync(new URL('../skills/superagent/crucible-superagent/SKILL.md',import.meta.url),'utf8');
+  const skill=readFileSync(new URL('../skills/superagent/crucible-operate/SKILL.md',import.meta.url),'utf8');
   assert.match(skill,/^\*\*Anticipate[^\r\n]*\r?\n[^\r\n]+\r?\n\r?\n\*\*Waiters must be able to finish\.\*\*/m);
   assert.ok(skill.includes("heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once;"));
 });
 
 test('the superagent skill places the background wait rule immediately before the convergence rule',()=>{
-  const skill=readFileSync(new URL('../skills/superagent/crucible-superagent/SKILL.md',import.meta.url),'utf8');
+  const skill=readFileSync(new URL('../skills/superagent/crucible-operate/SKILL.md',import.meta.url),'utf8');
   const paragraphs=skill.split(/\r?\n\r?\n/);
   const convergence=paragraphs.findIndex(paragraph=>paragraph.startsWith('**Stop when it does not converge**'));
   assert.ok(convergence>0,'Expected the convergence rule in the shipped skill');

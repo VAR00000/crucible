@@ -1,3 +1,5 @@
+import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {nativeDiscussionEvidence,nativeSendLifetimeEvidence} from './live/codex-foreground-evidence.ts';
@@ -5,8 +7,8 @@ import {nativeWorkflowReportEvidence} from './live/codex-foreground-evidence.ts'
 import {codexComposerContains} from './live/codex-ui-proof.ts';
 
 test('a send audit rejects a late rollout turn even if shutdown cut off its journal notification',()=>{
- const backend={model:'gpt-6-luna',reasoning:'low'},journal=events();
- const context=(id:string)=>({type:'turn_context',payload:{turn_id:id,model:'gpt-6-luna',effort:'low'}});
+ const backend={model:testModel.modelId,reasoning:'low'},journal=events();
+ const context=(id:string)=>({type:'turn_context',payload:{turn_id:id,model:testModel.modelId,effort:'low'}});
  const task=(type:string,id:string)=>({type:'event_msg',payload:{type,turn_id:id}});
  const rollout=[task('task_started','turn'),context('turn'),task('task_complete','turn')];
  assert.deepEqual(nativeSendLifetimeEvidence(journal,rollout,'root',['turn'],backend),['turn']);
@@ -31,7 +33,7 @@ test('native foreground qualification requires the actual root tool, human and c
 
 test('a retained native paste can be submitted from an idle composer without the active-turn queue hint',()=>{
  const prompt='Read-only transport check. Preserve every pause.';
- assert.equal(codexComposerContains('› Read-only transport check.\n  Preserve every pause.\n\n  GPT-6-Luna low',prompt),true);
+ assert.equal(codexComposerContains(`› Read-only transport check.\n  Preserve every pause.\n\n  ${testModel.modelId.toUpperCase()} low`,prompt),true);
  assert.equal(codexComposerContains('› '+prompt+'\n  tab to queue message',prompt),true);
  assert.equal(codexComposerContains('› '+prompt+'\n\n• Saved reply.\n\n› Ask Codex to do anything',prompt),false);
  assert.equal(codexComposerContains('Hooks need review\n› '+prompt,prompt),false);

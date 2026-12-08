@@ -12,10 +12,11 @@ import {compareReleaseVersions, releaseVersion} from '../../src/release-version.
 import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema, releaseFile} from '../../src/release.ts';
 import {installationFile, pathKey} from '../../src/installation-profile.ts';
 
+import {config} from './ci-install-config.ts';
+
 const script = fileURLToPath(import.meta.url);
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
 const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-const config = JSON.parse(readFileSync(new URL('./ci-install-config.json', import.meta.url), 'utf8'));
 const dashboardPort = 18240;
 const skip = reason => console.log('SKIP | '+reason);
 

@@ -106,10 +106,12 @@ Reserve the configured branch prefix for temporary exports. The Runner sweeps th
 
 Use `%LOCALAPPDATA%\crucible\config.json` to set a default and per-role overrides. The CLI names are `copilot`, `codex` and `claude`. Install and sign in to each selected CLI. Use model and reasoning values supported by that CLI and account. Without backend settings Crucible uses its built-in Copilot default.
 
+The built-in Copilot defaults and the setup recommendations for Codex and Copilot prefer `gpt-6.2-sol` for Developer and `gpt-6.2-astra` for Verifier, both at `medium` effort. Explicit settings take precedence. Model-backed tests and live acceptance use the [release smoke model and effort](ENGINEERING.md#release-smoke-and-guard-replay).
+
 ```json
 {
   "version": 1,
-  "default": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+  "default": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
   "roles": {
     "rulingReview": { "cli": "claude", "model": "claude-haiku-5-5", "reasoning": "low" }
   }

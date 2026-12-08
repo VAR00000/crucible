@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
@@ -67,7 +68,7 @@ test(`${cli} durable child treats producer context as reference and retains scop
   parent=store.update(parent.id,parent.revision,'prepared-producer',{phase:'Working',workspace,invocation:{kind:'developer',spec:{id:'producer',directory:root,cwd:workspace.path,executable:'unused',args:[]}}});
   parent=store.assignContributions(parent.id,parent.revision,base,[{key:'hold',outcome:'Perform the controlled wait directly',acceptance:['Write readiness then hold; no additional delegates'],effect:'result'}]);
   const child=store.get(parent.contributions![0]!),childWorkspace=await git.create(project,child.id,join(root,'work',child.id),base);
-  const binding={cli,model:'gpt-6-luna',reasoning:'low' as const};
+  const binding={cli,model:testModel.modelId,reasoning:'low' as const};
   const config:BackendConfiguration={version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}};
   const command=backendAgentCommand(config,{[cli]:{executable:process.execPath,args:[]}});
   for(const role of ['developer','verifier'] as const){

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -217,7 +218,7 @@ test('planning and dispatch reach a decision from bounded pinned evidence in a l
   };
   bindTickets(intake.id,cases,41);
   assert.equal(store.tickets(intake.id).length,cases.length);
-  const codex={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const codex={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
   const backend:BackendSelection={configuration:{version:1,roles:{orchestrator:codex,developer:codex,verifier:codex,triage:codex}},
     commands:{codex:{executable:process.execPath,args:[]}}};
   const manifest=await captureGoalManifest(store,intake.id,intake.revision,join(state,'artifacts'),backend);

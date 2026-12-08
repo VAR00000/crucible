@@ -148,7 +148,7 @@ The Compose project is named `herdr-factory-temporal`. The default server and UI
 Change to the root of the target repository. This example assumes a Node project with tests and a configured Git identity. Use that project's actual check command.
 
 ```powershell
-crucible init --check "tests=node --test" --backend-cli codex --model gpt-6-luna --reasoning low
+crucible init --check "tests=node --test" --backend-cli codex --model gpt-6.2-sol --reasoning low
 ```
 
 `init` creates `crucible.json`, adds `AGENTS.md` if missing and commits the setup files. It uses the current branch as the target. If your directory is empty and you omit `--check`, it can start in [bootstrap mode](docs/REFERENCE.md#new-repositories-and-bootstrap).
@@ -166,7 +166,7 @@ Here is a minimal `crucible.json` for a repository targeting `main`. The Verifie
     { "name": "tests", "executable": "node", "args": ["--test"], "tier": "fast" }
   ],
   "backend": {
-    "default": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+    "default": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
     "roles": { "verifier": { "reasoning": "medium" } }
   }
 }

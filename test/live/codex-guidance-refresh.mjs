@@ -1,4 +1,5 @@
-// Opt-in native guidance refresh: two read-only Luna/Low turns in one real TUI.
+import {testModel} from '../../src/test-model.ts';
+// Opt-in native guidance refresh: two read-only test model/Low turns in one real TUI.
 import assert from 'node:assert/strict';
 import {cpSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,appendFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -91,13 +92,13 @@ if(!owned){
   const digest=file=>existsSync(file)?hash(readFileSync(file)):'absent',before={head:await git('rev-parse','HEAD'),provider:digest(config),factory:digest(factoryConfig)};
   record('baseline',before);
   store=new FactoryStore(join(state,'factory.sqlite'));store.registerProject({id:'p',repo,target:'main',checks:[]});
-  const owner={pid:process.pid,identity,token:randomUUID(),job},backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'};
+  const owner={pid:process.pid,identity,token:randomUUID(),job},backend={cli:'codex',model:testModel.modelId,reasoning:'low'};
   const intake=store.createNativeIntake('p',{session:randomUUID(),owner,backend,suppliedInstructions:old});
   const assignment=store.accept({project:'p',outcome:'Retain paused fixture assignment',acceptance:['Do not execute'],dependencies:[]});
   const paused=store.update(assignment.id,assignment.revision,'pause',{phase:'Paused',instructions:old});
   const bindingFile=join(root,'binding.json');let binding={state,project:'p',intake:intake.id,session:intake.native.session,...owner,backend,bootstrap:'Read retained context.'};
   const ownedInputs=new Set();
-  session=await openCodexSession({id:job,cwd:repo,directory:root,command:{executable:findCliExecutable('codex'),args:['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"']},
+  session=await openCodexSession({id:job,cwd:repo,directory:root,command:{executable:findCliExecutable('codex'),args:['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"']},
    binding:backend,prompt:capture.nativeAgentPrompt(old),record,diagnostics:data=>appendFileSync(join(root,'stderr.log'),data),
    threadReady:thread=>{
     const current=store.intake(intake.id);store.updateIntake(current.id,current.revision,{native:{...current.native,session:thread}});
@@ -133,7 +134,7 @@ if(!owned){
   assert.deepEqual(store.get(assignment.id),paused);assert.deepEqual(final.messages,[]);assert.equal(final.native.input,undefined);
   const events=readFileSync(join(root,'codex-events.jsonl'),'utf8').trim().split('\n').map(JSON.parse),starts=events.filter(event=>event.method==='turn/started'&&event.params.threadId===session.thread);
   assert.equal(starts.length,2);const rows=readFileSync(final.native.codexSession.path,'utf8').trim().split('\n').map(JSON.parse);
-  for(const event of starts){const context=rows.findLast(row=>row.type==='turn_context'&&row.payload.turn_id===event.params.turn.id)?.payload;assert.equal(context?.model,'gpt-6-luna');assert.equal(context.effort,'low');}
+  for(const event of starts){const context=rows.findLast(row=>row.type==='turn_context'&&row.payload.turn_id===event.params.turn.id)?.payload;assert.equal(context?.model,testModel.modelId);assert.equal(context.effort,'low');}
   const usage=events.findLast(event=>event.method==='thread/tokenUsage/updated'&&event.params.threadId===session.thread)?.params.tokenUsage;
   assert.equal(await git('rev-parse','HEAD'),before.head);assert.equal(await git('status','--porcelain'),'');assert.equal(digest(config),before.provider);assert.equal(digest(factoryConfig),before.factory);
   record('native-proof',{root,session:session.thread,model:backend.model,reasoning:backend.reasoning,modelTurnsStarted:starts.length,usage,oldRevision:old.revision,newRevision:final.native.suppliedInstructions.revision,

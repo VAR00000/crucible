@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
@@ -67,7 +68,7 @@ test('the Temporal scheduler starts a blocked invocation only after a raised bud
   acquireDispatchSlot:()=>{dispatch++;return {admitted:true};},releaseDispatchSlot:()=>{dispatch--;},
  }});
  const invocation={id:randomUUID(),directory:join(state,'verifier'),cwd:repo,executable:process.execPath,args:[],
-  agent:{role:'verifier',name:'Verifier'},backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}};
+  agent:{role:'verifier',name:'Verifier'},backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}};
  const args=[invocation],fingerprint=assignmentFingerprint(args);
  const admission={revision:intake.revision,address:server.address,namespace:server.namespace,taskQueue,workflowType:'invocationProof',fingerprint};
  const retained=store.recordTemporalAdmission(intake.id,admission);

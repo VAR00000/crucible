@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -35,9 +36,9 @@ for(const example of rulingCases)test(`A conservative ruling clears ${example.te
     review:{...noConflict,citations:[example.criterion],cases:[{finding:'F1',decided:example.result}]},
     drive:(_handle,reports)=>{assert.equal(reports.needs,undefined,JSON.stringify(reports.needs));}});
   assert.equal(result.verification.pass,true);
-  assert.deepEqual(launched.map(({cli,model})=>[cli,model]),[['codex','gpt-6-luna'],['claude','claude-haiku-5-5']]);
+  assert.deepEqual(launched.map(({cli,model})=>[cli,model]),[['codex',testModel.modelId],['claude','claude-haiku-5-5']]);
   assert.ok(launched[1].args.includes('--model')&&launched[1].args.includes('claude-haiku-5-5'));
   const [record]=result.reports.decided;
   assert.ok(reviews[0].prompt.includes(record.text)&&developer.at(-1).includes(record.text));
-  assert.deepEqual(record.review.models,{proposer:'codex:luna',reviewer:'claude:haiku'});
+  assert.deepEqual(record.review.models,{proposer:'codex:sol',reviewer:'claude:haiku'});
 });

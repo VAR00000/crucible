@@ -10,7 +10,7 @@ Before the first run on a repository:
 3. **A check that owns a port, database or device is `"exclusive": true`** in the project file, or two tickets will collide and one gets blamed.
 4. **Fast and full tiers have realistic time budgets**, measured, not guessed.
 5. **No foreign agent folders that block the workers** (e.g. a committed `.codex/` with hooks). Remove or neutralise first.
-6. **Roles and models are set.** Have the owner run `crucible config <file>` to check the effective settings. Triage and ruling review should be on a different model family than the Orchestrator.
+6. **Roles and models are set.** Run `crucible setup status <file> --json` and check the effective settings. Triage and ruling review should be on a different model family than the Orchestrator.
 7. **`review.firstPassVerifiers`** is set deliberately (2 catches more on round one; costs more).
 8. **Secrets** the work will need exist as local git-ignored files, and the ignore rule is committed.
 9. **Hold what cannot be done on this machine** (deploys, DNS, other machines) explicitly in the brief.

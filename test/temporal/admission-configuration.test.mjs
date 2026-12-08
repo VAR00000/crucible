@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -33,7 +34,7 @@ test('Temporal uses the admitted launch and status reads its live Developer mode
     await git.command(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'Base');
     const configFile = join(state, 'custom-project.json');
     const settings = { id: 'fixture', repo, target: 'main', checks: [{ name: 'node', executable: process.execPath, args: ['--version'] }] };
-    const binding = { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' };
+    const binding = { cli: 'codex', model: testModel.modelId, reasoning: 'low' };
     const previous = { ...binding, model: 'old-fixture-model' };
     const configuration = { version: 1, roles: { orchestrator: binding, developer: binding, verifier: binding } };
     const commands = { codex: { executable: process.execPath, args: ['--yolo'] } };

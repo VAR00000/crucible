@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -28,7 +29,7 @@ for(const cli of ['claude','copilot'] as const)test(cli+' foreground records the
  }
  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
  const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()};
- const backend={cli,model:cli==='claude'?'claude-haiku-5-5':'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli,model:cli==='claude'?'claude-haiku-5-5':testModel.modelId,reasoning:'low'} as const;
  store.registerProject({id:'sample',repo:state,target:'main',checks:[],configFile:projectFile});
  const intake=store.createNativeIntake('sample',{session,owner,backend});
  const binding:NativeBinding={state,project:'sample',intake:intake.id,session,...owner,backend,bootstrap:nativeBootstrap};

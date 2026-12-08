@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
@@ -63,7 +64,7 @@ test('native verifier guard admits source reads and denies configured checks and
 
 test('native verifier admits Codex hook names for source and retained evidence reads',()=>{
  const spec=invocation('codex-review-read','review');
- spec.backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'};
+ spec.backend={cli:'codex',model:testModel.modelId,reasoning:'low'};
  spec.mvpEvidenceReader=recoveryReaderBinding(join(home,'retained.json'),'a'.repeat(64));
  const {policy}=prepareMvpHooks(spec)!;
  const retained=JSON.parse(readFileSync(policy,'utf8'));
@@ -103,7 +104,7 @@ test('native verifier admits Codex hook names for source and retained evidence r
 
 test('generated Windows Codex hook permits a retained transcript read and denies a build', {skip:process.platform!=='win32'},()=>{
  const spec=invocation('codex-review-transport','review');
- spec.backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'};
+ spec.backend={cli:'codex',model:testModel.modelId,reasoning:'low'};
  const handler=prepareMvpHooks(spec)!.codexHooks.PreToolUse[0]!.hooks[0]!;
  const observeEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>name.toUpperCase()!=='CRUCIBLE_READ_GUARD'));
  const system=join(process.env.SystemRoot!,'System32');

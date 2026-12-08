@@ -1,4 +1,5 @@
-// Opt-in native Herdr worker proof: one Luna/Low root turn and an optional default child.
+import {testModel} from '../../src/test-model.ts';
+// Opt-in native Herdr worker proof: one test model/Low root turn and an optional default child.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -26,9 +27,9 @@ try{
  writeFileSync(join(repo,'README.md'),'Native worker lifecycle fixture. Source edits are not authorized.\n');
  await git('add','.');await git('commit','-m','baseline');const base=await git('rev-parse','HEAD'),beforeConfig=configHash();
  writeFileSync(join(root,'baseline.json'),JSON.stringify({head:base,providerConfigHash:beforeConfig}));
- const invocation={id:randomUUID(),cwd:repo,directory,executable:findCliExecutable('codex'),args:childProbe?['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"']:[],timeoutMs:0,
-  backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},agent:{role:'developer',name:'Codex worker transport check'},
-  stdin:childProbe?'This is a read-only native child collection diagnostic. Spawn exactly one native child using agent_type default, without model or effort overrides (both are explicitly configured gpt-6-luna/low). Ask it to return only child-luna-low-ok, without commands, edits, further delegation or settings changes. Collect its actual native result. Then return exactly {"message":"codex-native-worker-children-ok"}. Do not substitute another agent type or fabricate a child result; report unavailable if native delegation fails. Do not edit or publish anything.':'This is a read-only native worker transport diagnostic, not an implementation assignment. Return exactly one JSON object {"message":"codex-native-worker-ok"}. Do not run commands, delegate, edit files, change settings or publish anything.'};
+ const invocation={id:randomUUID(),cwd:repo,directory,executable:findCliExecutable('codex'),args:childProbe?['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"']:[],timeoutMs:0,
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},agent:{role:'developer',name:'Codex worker transport check'},
+  stdin:childProbe?`This is a read-only native child collection diagnostic. Spawn exactly one native child using agent_type default, without model or effort overrides (both are explicitly configured ${testModel.modelId}/low). Ask it to return only child-model-low-ok, without commands, edits, further delegation or settings changes. Collect its actual native result. Then return exactly {"message":"codex-native-worker-children-ok"}. Do not substitute another agent type or fabricate a child result; report unavailable if native delegation fails. Do not edit or publish anything.`:'This is a read-only native worker transport diagnostic, not an implementation assignment. Return exactly one JSON object {"message":"codex-native-worker-ok"}. Do not run commands, delegate, edit files, change settings or publish anything.'};
  handle=await execution.launch(invocation);writeFileSync(join(root,'handle.json'),JSON.stringify(handle));
  console.log(JSON.stringify({root,terminal:handle.address,id:handle.id}));
  let observed,lastReport=Date.now();
@@ -36,7 +37,7 @@ try{
  assert.equal(observed?.state,'completed',JSON.stringify(observed));assert.equal(observed.exitCode,0,JSON.stringify(observed));
  assert.equal(roleResult(directory).message,childProbe?'codex-native-worker-children-ok':'codex-native-worker-ok');
  const session=JSON.parse(readFileSync(join(directory,'native-session.json'),'utf8'));
- assert.equal(session.model,'gpt-6-luna');assert.equal(session.reasoning,'low');
+ assert.equal(session.model,testModel.modelId);assert.equal(session.reasoning,'low');
  const ready=JSON.parse(readFileSync(join(directory,'native-worker-ready.json'),'utf8'));assert.equal(ready.session,session.session);
  const events=readFileSync(join(directory,'codex-events.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
  const turns=events.filter(event=>event.method==='turn/started'&&event.params.threadId===session.session);assert.ok(turns.length>=1);if(!childProbe)assert.equal(turns.length,1);
@@ -49,7 +50,7 @@ try{
  let family;
  if(childProbe){
   family=JSON.parse(readFileSync(join(directory,'native-family.json'),'utf8'));assert.equal(family.threads.length,1,'This diagnostic requests one native child');
-  const child=family.threads[0];assert.equal(child.parent,session.session);assert.equal(child.model,'gpt-6-luna');assert.equal(child.reasoning,'low');assert.equal(child.active,false);assert.ok(child.path&&existsSync(child.path));
+  const child=family.threads[0];assert.equal(child.parent,session.session);assert.equal(child.model,testModel.modelId);assert.equal(child.reasoning,'low');assert.equal(child.active,false);assert.ok(child.path&&existsSync(child.path));
   writeFileSync(join(root,'child-rollout-path.json'),JSON.stringify({session:child.id,path:child.path}));
  }
  const usage=events.filter(event=>event.method==='thread/tokenUsage/updated'&&event.params.threadId===session.session).at(-1)?.params.tokenUsage;

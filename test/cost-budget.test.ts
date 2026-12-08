@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -173,7 +174,7 @@ test('worker follow-ups split usage at UTC midnight and enforce the new daily li
  const projectFile=join(state,'crucible.json'),policy={projectDay:{tokens:10}};
  writeFileSync(projectFile,JSON.stringify({costBudgets:policy}));
  const spec:Invocation={id:'fixture',directory:state,cwd:state,executable:process.execPath,args:[],
-  backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}};
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}};
  const id=costInvocationId(spec),scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'developer'};
  ledger.admit(id,scope,'codex',policy);
  writeFileSync(costBindingFile(spec),JSON.stringify({id,state,projectFile}));

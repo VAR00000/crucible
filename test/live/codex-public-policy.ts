@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,readFileSync,writeFileSync,readdirSync,openSync,readSync,closeSync,realpathSync} from 'node:fs';
 import {join,resolve,relative,isAbsolute} from 'node:path';
@@ -66,10 +67,10 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
   assert.equal(realpathSync.native(native.executable),native.executable,'Guarded native executable must be canonical');
   boundMemory={...resolved,executableSha256:hash(resolved.executable)};
  }
- const manifest={executable:native.executable,executableHash:hash(native.executable),fixedArgs:native.args,catalog:policy.catalog,catalogHash:policy.sha256,metadataOnly,
+ const manifest={testModel,executable:native.executable,executableHash:hash(native.executable),fixedArgs:native.args,catalog:policy.catalog,catalogHash:policy.sha256,metadataOnly,
   remoteGrant:remoteGrant?{...remoteGrant,configHash:hash(join(remoteGrant.home,'config.toml'))}:undefined,
   bridgePaths,sourceFiles,codebaseMemory:boundMemory,
-  policyArgs:[...nativeTestPolicyArgs(policy.catalog),'-c','model="gpt-6-luna"','-c','model_reasoning_effort="low"']};
+  policyArgs:[...nativeTestPolicyArgs(policy.catalog),'-c',`model="${testModel.modelId}"`,'-c',`model_reasoning_effort="${testModel.reasoningEffort}"`]};
  const template=new URL(import.meta.url.endsWith('.ts')?'./codex-public-policy.cs':'../../../test/live/codex-public-policy.cs',import.meta.url);
  writeFileSync(join(source,'Program.cs'),readFileSync(template,'utf8').replace('__MANIFEST__',Buffer.from(JSON.stringify(manifest)).toString('base64')));
  const project=join(source,'codex.csproj');writeFileSync(project,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>codex</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>');

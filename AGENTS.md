@@ -33,7 +33,7 @@
 ## Resource and inference discipline
 
 - Keep the development host responsive and inference economical. Avoid duplicate campaigns and stop superseded owned activity.
-- Every model-backed Factory test, live acceptance run and inference probe must explicitly use `gpt-6-luna` with reasoning effort `low`, including all descendants; Claude backend fixtures use `claude-haiku-5-5` with effort `low` instead. This applies to tests, not ordinary development work.
+- Every model-backed Factory test, live acceptance run and inference probe must explicitly use `gpt-6.2-sol` for Codex and Copilot or `claude-haiku-5-5` for Claude, with reasoning effort `low` for every role and descendant.
 - Use isolated, guarded test profiles. Verify actual provider/model/effort and executable/policy binding before inference and audit descendants afterward. Reject unsupported settings, unguarded fixtures and silent fallback. Preserve the user's normal model settings.
 - Follow [live fixture instructions](test/live/README.md). Run only the smallest live scenario needed to close a specific evidence gap.
 - Stop only verified owned processes using process identity and containment. Preserve unrelated processes and services. On pause, verify owned test activity has stopped. Follow [cleanup instructions](docs/CLEANUP.md), including Windows Temp and Temp\\2, when cleaning scratch.

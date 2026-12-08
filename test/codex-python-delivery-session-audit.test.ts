@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync,realpathSync,statSync} from 'node:fs';
@@ -7,7 +8,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {assertCodexModelTree} from './live/codex-python-delivery-session-audit.ts';
 
-const model='gpt-6-luna',reasoning='low';
+const model=testModel.modelId,reasoning='low';
 function fixture(t:test.TestContext,child:{model?:string;reasoningEffort?:string;cwd?:string;parentThreadId?:string|null}={}){
  const root=mkdtempSync(join(tmpdir(),'hf-codex-session-audit-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const invocationRoot=join(root,'invocations'),directory=join(invocationRoot,'invocation-1'),cwd=join(root,'workspace');

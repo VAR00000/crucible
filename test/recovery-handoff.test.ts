@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
@@ -77,7 +78,7 @@ test('real tool-only reader commands work under both read-only provider guards w
   const search=JSON.parse((await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',task.recoveryReader.findRoleResults],{windowsHide:true,timeout:15000})).stdout);assert.equal(search.matches.length,1);
   assert.equal(isEvidenceReadCommand(binding,binding.commandPrefix+" 'e30='"),false);
   assert.equal(isEvidenceReadCommand(binding,evidenceReadCommand(binding,{id:'assignment'}).replace(binding.sha256,'0'.repeat(64))),false);
-  const settings={version:1 as const,roles:{orchestrator:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'},developer:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'},verifier:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'}}};
+  const settings={version:1 as const,roles:{orchestrator:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'},developer:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'},verifier:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'}}};
   const codex=backendAgentCommand(settings,{codex:{executable:'unlaunched-model',args:[]}})('verifier',f.job,f.project);assert.ok(codex.mvpEvidenceReader);assert.ok(isEvidenceReadCommand(codex.mvpEvidenceReader,task.recoveryReader.tail));
  }finally{f.store.close();}
 });

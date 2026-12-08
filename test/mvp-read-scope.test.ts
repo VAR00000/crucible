@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {linkSync,mkdirSync,mkdtempSync,readFileSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -300,7 +301,7 @@ for(const provider of providers){
   const directory=join(root,'invocations',provider);
   const invocation:Invocation={id:provider,directory,cwd:workspace,executable:process.execPath,args:['--add-dir',sibling],instructions:snapshot,
    agent:{role:'verifier',name:'Fixture'},mvpMode:'review',
-   ...(provider==='copilot'?{nativeCopilot:true}:{backend:provider==='codex'?{cli:provider,model:'gpt-6-luna',reasoning:'low'}
+   ...(provider==='copilot'?{nativeCopilot:true}:{backend:provider==='codex'?{cli:provider,model:testModel.modelId,reasoning:'low'}
     :{cli:provider,model:'claude-haiku-5-5',reasoning:'low'}})};
   const guard=prepareMvpHooks(invocation)!;
   const transcript=join(directory,'stdout.log');

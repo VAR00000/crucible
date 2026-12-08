@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import {installTestDelegatePolicy,requireTestModelSupport,assertTestJournal} from './model-policy.ts';
 // Installed native picker qualification. Creates only its own repository/space.
 import assert from 'node:assert/strict';
@@ -29,7 +30,7 @@ writeFileSync(join(repo,'README.md'),'Preserve this source.');await git.command(
 const base=await git.target({repo,target:'main'}),before=await herdrApp('status');let space;
 try{
   space=await herdrApp('space.new',{name:'Native model picker proof',folder:repo,machine:'',argv:[process.execPath,launcher,'--session-id',id,
-    '--model','gpt-6-luna','--reasoning-effort','low','--plugin-dir',nativeModelPlugin(root,id),'--experimental','--yolo',
+    '--model',testModel.modelId,'--reasoning-effort','low','--plugin-dir',nativeModelPlugin(root,id),'--experimental','--yolo',
     '-i','Reply with READY. Do not use tools or modify files.']});
   const layout=await herdrApp('ls'),pane=layout.spaces.find(item=>item.id===space.space).tabs[0].terminals[0];
   const journal=join(home,'session-state',id,'events.jsonl');
@@ -42,29 +43,32 @@ try{
   let picker;
   await until(async()=>{picker=(await hc('read','--json',pane.terminal)).text;return picker.includes('Search models');});
   writeFileSync(join(root,'picker-before.txt'),picker);
-  for(let step=0;step<30&&!/^\s*❯ GPT-6 Luna\s.*Low/m.test(picker);step++){
+  const modelLabel=testModel.modelId.replaceAll('.','\\.').replaceAll('-','[ -]');
+  const selectedLow=new RegExp(`^\\s*❯ ${modelLabel}\\s.*${testModel.reasoningEffort}`,'im');
+  const appliedModel=new RegExp(`\\b${modelLabel}\\b`,'i');
+  for(let step=0;step<30&&!selectedLow.test(picker);step++){
     await hc('keys','--json',pane.terminal,'down');
     picker=(await hc('read','--json',pane.terminal)).text;
   }
-  assert.match(picker,/^\s*❯ GPT-6 Luna\s.*Low/m,'Choose an observed Luna/Low row, not an assumed menu position');
+  assert.match(picker,selectedLow,'Select the visible row for the configured test model and effort');
   writeFileSync(join(root,'picker-selected.txt'),picker);
   await hc('keys','--json',pane.terminal,'enter');
   let selected;
   await until(async()=>{
     selected=(await hc('read','--json',pane.terminal)).text;
-    return !selected.includes('Search models')&&/GPT-6 Luna/.test(selected)
-      &&retainedNativeModel(root,id)?.modelId==='gpt-6-luna'&&retainedNativeModel(root,id)?.reasoningEffort==='low';
+    return !selected.includes('Search models')&&appliedModel.test(selected)
+      &&retainedNativeModel(root,id)?.modelId===testModel.modelId&&retainedNativeModel(root,id)?.reasoningEffort==='low';
   });
   writeFileSync(join(root,'picker-applied.txt'),selected);
   await herdrApp('space.close',{id:space.space,confirmed:true});space=undefined;
-  const choice=retainedNativeModel(root,id);assert.deepEqual(choice,{modelId:'gpt-6-luna',reasoningEffort:'low'});
+  const choice=retainedNativeModel(root,id);assert.deepEqual(choice,{modelId:testModel.modelId,reasoningEffort:'low'});
   assert.equal(await git.target({repo,target:'main'}),base);assert.equal(await git.command(repo,'status','--porcelain'),'');
   const events=readFileSync(journal,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(event=>event.type==='session.model_change');
-  assert.ok(events.some(event=>event.data.source==='model_picker'&&event.data.newModel==='gpt-6-luna'
+  assert.ok(events.some(event=>event.data.source==='model_picker'&&event.data.newModel===testModel.modelId
     &&event.data.reasoningEffort==='low'),'Native journal must confirm the picker applied the selected pair');
   assertTestJournal(journal);
   assert.deepEqual(readFileSync(originalConfig),originalSettings,'The picker must preserve saved user settings');
-  writeFileSync(join(root,'proof.json'),JSON.stringify({root,id,base,choice,events,scope:'Idle native picker Luna/Low reselection only; observed selection retained after closure. Does not qualify switching to a different model, immediate closure or an active turn.'},null,2));
+  writeFileSync(join(root,'proof.json'),JSON.stringify({root,id,base,choice,events,scope:'Idle native picker test model/Low reselection only; observed selection retained after closure. Does not qualify switching to a different model, immediate closure or an active turn.'},null,2));
 }finally{
   if(space)await herdrApp('space.close',{id:space.space,confirmed:true});
   if(before.focused_pane)await herdrApp('pane.focus',{pane:before.focused_pane}).catch(()=>{});

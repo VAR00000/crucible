@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Controlled transport fault at the real native checkpoint boundary. No model turn.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,copyFileSync,existsSync} from 'node:fs';
@@ -23,7 +24,7 @@ const hash=path=>existsSync(path)?createHash('sha256').update(readFileSync(path)
 const settings=[join(userHome,'config.toml'),join(process.env.LOCALAPPDATA,'herdr-factory/config.json')].map(path=>({path,sha256:hash(path)}));
 const catalogCache=join(userHome,'models_cache.json');
 if(existsSync(catalogCache))copyFileSync(catalogCache,join(home,'models_cache.json'));
-writeFileSync(join(home,'config.toml'),'model = "gpt-6-luna"\nmodel_reasoning_effort = "low"\nsandbox_mode = "read-only"\napproval_policy = "never"\n');
+writeFileSync(join(home,'config.toml'),`model = "${testModel.modelId}"\nmodel_reasoning_effort = "low"\nsandbox_mode = "read-only"\napproval_policy = "never"\n`);
 await execute('git',['init','-b','main'],{cwd,windowsHide:true});
 const guard=await writeGuardedPublicCodex(root,policy,{executable:resolve(native),args:[]});
 const token=randomBytes(32).toString('base64url'),tokenHash=createHash('sha256').update(token).digest('hex');
@@ -55,7 +56,7 @@ try{
  connection=await connectCodex({endpoint,token,notification:event=>notifications.push(event)},()=>new DelayedSocket());
  await verifyNativeTestPolicy(connection,cwd,policy.catalog);
  const prompt='Controlled native checkpoint transport observation.';
- const opened=await prepareCodexThread(connection,{cwd,prompt,binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}});
+ const opened=await prepareCodexThread(connection,{cwd,prompt,binding:{cli:'codex',model:testModel.modelId,reasoning:'low'}});
  thread=opened.thread;validateCodexThreadDirectory(thread.cwd,cwd);assert.equal(thread.cliVersion,'0.166.0');assert.equal(opened.sandbox.type,'readOnly');assert.equal(opened.approvalPolicy,'never');
  const hooks=await readCodexHooks(connection,cwd);assert.equal(hooks.errors,0);assert.deepEqual(hooks.needsReview,[]);
  let live=true;void connection.ended.then(()=>{live=false;});

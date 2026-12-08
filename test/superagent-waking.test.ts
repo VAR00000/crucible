@@ -20,7 +20,7 @@ import {spawn} from 'node:child_process';
 import {launchFixtureSync} from ${JSON.stringify(new URL('./fixture-process.ts',import.meta.url).href)};
 import {randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,readFileSync,watch,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 const [mode,state,cli,preload,skill]=process.argv.slice(2);
 const name=process.env.CRUCIBLE_SUPERAGENT_NAME;
 const token=process.env.CRUCIBLE_SUPERAGENT_TOKEN;
@@ -87,7 +87,10 @@ if(mode==='hang'){
   setInterval(()=>{},1000);
 }
 if(mode==='answer'||mode==='claim'){
-  const text=readFileSync(skill,'utf8');
+  const entry=readFileSync(skill,'utf8');
+  const link=/\]\((\.\.\/crucible-holds\/SKILL\.md)\)/.exec(entry)?.[1];
+  assert.ok(link,'The watcher entry must direct the launcher to the holds skill');
+  const text=readFileSync(join(dirname(skill),link),'utf8');
   for(const command of ['claim','brief','answer','note'])assert.ok(text.includes('crucible superagent '+command));
   const claimed=run('superagent','claim',event,'--json');
   if(claimed.status!==0){

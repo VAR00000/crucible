@@ -153,17 +153,17 @@ Run the smoke before publishing from the root of a clean candidate checkout on W
    & .\.factory\temporal-tools\cli\temporal.exe server start-dev --ip 127.0.0.1 --port 7234 --ui-port 8234
    ```
 
-3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. The smoke requires `low` reasoning for every role. It accepts `gpt-6-luna` with Codex or Copilot and `claude-haiku-5-5` with Claude.
+3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. Use `gpt-6.2-sol` with Codex or Copilot and `claude-haiku-5-5` with Claude for smoke and live acceptance. Set reasoning effort to `low` for every role and descendant.
 
    ```json
    {
      "version": 1,
      "roles": {
-       "orchestrator": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
-       "developer": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
-       "verifier": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
-       "triage": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
-       "rulingReview": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" }
+       "orchestrator": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "developer": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "verifier": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "triage": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "rulingReview": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" }
      },
      "permissions": { "yolo": false, "network": [] }
    }

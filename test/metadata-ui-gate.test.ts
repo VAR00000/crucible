@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawn,execFile} from 'node:child_process';
@@ -37,7 +38,7 @@ test('metadata predecessor UI is held without entering the CLI while Low and app
  };
  // Keep the intended hold alive until the test observes it and closes its job.
  const id=randomUUID(),receiptPath=join(gate.receipts,session+'.json');
- const high=spawn(process.execPath,[supervisor,id,JSON.stringify(['--remote','ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="high"','resume',session]),'0'],
+ const high=spawn(process.execPath,[supervisor,id,JSON.stringify(['--remote','ws://127.0.0.1:1234','--model',testModel.modelId,'-c','model_reasoning_effort="high"','resume',session]),'0'],
    {windowsHide:true,stdio:['ignore','pipe','pipe']});
  const closed=new Promise<void>(resolve=>high.once('close',()=>resolve()));
  let diagnostics='';
@@ -69,16 +70,16 @@ test('metadata predecessor UI is held without entering the CLI while Low and app
   finally{await stopped(probe);}
  };
  for(const args of [
-  [],['exec','--model','gpt-6-luna','-c','model_reasoning_effort="high"','run'],
-  ['--model','gpt-6-luna','-c','model_reasoning_effort="high"'],
+  [],['exec','--model',testModel.modelId,'-c','model_reasoning_effort="high"','run'],
+  ['--model',testModel.modelId,'-c','model_reasoning_effort="high"'],
   ['--remote','ws://127.0.0.1:1234','--model','gpt-6-sol','-c','model_reasoning_effort="high"','resume',session],
-  ['--remote','ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="low"','--config','model_reasoning_effort="high"','resume',session],
-  ['--remote=ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="high"','resume',session],
+  ['--remote','ws://127.0.0.1:1234','--model',testModel.modelId,'-c','model_reasoning_effort="low"','--config','model_reasoning_effort="high"','resume',session],
+  ['--remote=ws://127.0.0.1:1234','--model',testModel.modelId,'-c','model_reasoning_effort="high"','resume',session],
  ]){
   const result=await run(args);assert.equal(result.status,78,result.stderr??'');
   assert.equal(existsSync(marker),false,'Unqualified UI arguments must not enter the native CLI');
  }
- for(const args of [['--remote','ws://127.0.0.1:1234','--model','gpt-6-luna','-c','model_reasoning_effort="low"','resume',session],['--version'],['app-server','--listen','stdio://'],['app-server','--listen','ws://127.0.0.1:0','--ws-auth','capability-token','--ws-token-sha256','a'.repeat(64)]]){
+ for(const args of [['--remote','ws://127.0.0.1:1234','--model',testModel.modelId,'-c','model_reasoning_effort="low"','resume',session],['--version'],['app-server','--listen','stdio://'],['app-server','--listen','ws://127.0.0.1:0','--ws-auth','capability-token','--ws-token-sha256','a'.repeat(64)]]){
   const result=await run(args);assert.equal(result.status,0,result.stderr??'');assert.match(result.stdout,/native forwarded/);
  }
  assert.equal(readdirSync(gate.receipts).length,1);

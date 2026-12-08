@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import {caseAssignmentInput,caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -257,7 +258,7 @@ test('native delegation retains the ready brief through unavailability and recon
       assert.deepEqual(store.fenceDrainedRepository(repo, 'native-dispatch-proof'), []);
       assert.deepEqual(store.selectTemporalRoute(repo, 'native-dispatch-proof'), []);
       const owner = { pid: process.pid, identity: processIdentity(process.pid), token: randomUUID() };
-      const session = randomUUID(), backend = { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' };
+      const session = randomUUID(), backend = { cli: 'codex', model: testModel.modelId, reasoning: 'low' };
       intake = store.createNativeIntake('fixture', { session, owner, backend });
       const bindingFile = join(root, 'binding.json');
       writeFileSync(bindingFile, JSON.stringify({ state: root, project: 'fixture', intake: intake.id, session, backend, ...owner }));

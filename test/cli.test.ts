@@ -67,6 +67,7 @@ const operands: Record<string, string[]> = {
   'superagent reset-session': ['fixture'],
   'schedule add': ['fixture','--name','watcher','--cron','0 9 * * *'],
   'schedule remove': ['fixture'],
+  'setup status': ['project'],
   update: ['v1.2.1'],
 };
 

@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -162,7 +163,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     return {type:'assistant.message',provider,...(provider==='codex'?{threadId:session,turnId:'answer'}:{final:true}),
       data:{content,...(provider==='codex'?{reviewMessages:[content]}:{})}};
   };
-  const triage={cli:'codex',model:'gpt-6-luna',reasoning:'low'},rulingReview={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'};
+  const triage={cli:'codex',model:testModel.modelId,reasoning:'low'},rulingReview={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'};
   const configuration={version:1,roles:{orchestrator:triage,developer:triage,verifier:triage,triage,rulingReview}};
   const commands=Object.fromEntries([triage,rulingReview].map(({cli,model})=>[cli,{executable:process.execPath,
     args:['-e',`console.log(JSON.stringify({cli:${JSON.stringify(cli)},model:${JSON.stringify(model)},args:process.argv.slice(1)}));`,'--']}]));
@@ -253,7 +254,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       reviews.push({...request,prompt:real.invocation?.stdin});
       const output=typeof review==='function'?review(real.invocation?.stdin):review;
       if(boundRoles){preparedAnswers.set(request.id,reviewEvent(output,rulingReview.cli,request.id));return real;}
-      return {...real,invocation:fixture(request,print(reviewEvent(output,'codex',request.id)),'codex','gpt-6-luna')};
+      return {...real,invocation:fixture(request,print(reviewEvent(output,'codex',request.id)),'codex',testModel.modelId)};
     },
     readRulingReview:(directory,context,independent,execution)=>activities.readRulingReview(directory,context,independent,boundRoles?execution:{
       ...execution,proposed:{...execution.proposed,backend:{cli:'claude'}},

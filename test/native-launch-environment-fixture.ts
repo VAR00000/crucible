@@ -1,3 +1,4 @@
+import {testModel} from '../src/test-model.ts';
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import type {TestContext} from 'node:test';
@@ -88,7 +89,7 @@ export async function projectStartupFixture(t:TestContext,address='fixture'){
  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
  const route=store.temporalRouteForRepository(repo)!;
  coreState=dirname(route.state);
- const backend={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const;
  const configuration={version:1 as const,roles:{orchestrator:backend,developer:backend,verifier:backend}};
  const configDirectory=join(f.app,'crucible'),bin=join(f.root,'bin'),copilot=join(bin,'copilot.exe');
  mkdirSync(configDirectory,{recursive:true});mkdirSync(bin);
@@ -111,7 +112,7 @@ export async function projectStartupFixture(t:TestContext,address='fixture'){
   }
  }
  async getAuthStatus(){return {isAuthenticated:true};}
- async listModels(){return [{id:'gpt-6-luna',supportedReasoningEfforts:['low']}];} async stop(){return [];}
+ async listModels(){return [{id:'${testModel.modelId}',supportedReasoningEfforts:['low']}];} async stop(){return [];}
  }`);
  const ps=(value:string)=>"'"+value.replaceAll("'","''")+"'";
  await execute(powershell,['-NoProfile','-NonInteractive','-Command',`Add-Type -OutputType ConsoleApplication -OutputAssembly ${ps(copilot)} -TypeDefinition @'

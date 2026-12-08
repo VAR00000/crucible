@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
@@ -65,7 +66,7 @@ test('an idle native foreground sees the prior goal advance through verification
     assert.deepEqual(store.fenceDrainedRepository(repo, 'handoff-fixture'), []);
     assert.deepEqual(store.selectTemporalRoute(repo, 'handoff-fixture'), []);
     const session = randomUUID(), owner = { pid: process.pid, identity: processIdentity(process.pid), token: randomUUID() };
-    const backend = {cli:'codex',model:'gpt-6-luna',reasoning:'low'};
+    const backend = {cli:'codex',model:testModel.modelId,reasoning:'low'};
     const initial = store.createNativeIntake(project.id, { session, owner, backend, input: { id: 'human', prompt: 'Start a separate goal', kind: 'message', intentRevisions: {}, completed: true } });
     const intake = store.updateIntake(initial.id, initial.revision, { pending: false, ready: true, temporalBackend: null,
       brief: { outcome: 'Retain the checked source and its follow-up', acceptance: ['Verify the retained candidate', 'Deliver the dependent change'], dependencies: [] },

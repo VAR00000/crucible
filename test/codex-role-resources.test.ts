@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawn,execFileSync} from 'node:child_process';
@@ -39,7 +40,7 @@ test('a durable Codex role exposes only its captured resources over the owned st
  const root=mkdtempSync(join(tmpdir(),'hf-role-resources-'));
  execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
  const instructions=captureInstructions(root),id=randomUUID(),manifest=join(root,'invocation.json');
- const invocation={id,directory:root,cwd:root,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},instructions};
+ const invocation={id,directory:root,cwd:root,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},instructions};
  writeFileSync(manifest,JSON.stringify(invocation));writeFileSync(join(root,'child.json'),JSON.stringify({id,childPid:process.pid,childIdentity:processIdentity(process.pid)}));
  const child=spawn(process.execPath,[resolve('src/codex-instruction-mcp.ts'),manifest],{cwd:root,windowsHide:true,stdio:'pipe'}),protocol=client(child);
  try{
@@ -105,7 +106,7 @@ test('role collection retains only acknowledged root and verified descendant res
   events.accept({method:'turn/completed',params:{threadId:'root',turn:{id:'owner-turn',status:'completed',items:[{id:'answer',type:'agentMessage',phase:'final_answer',text:'{"candidate":"checked"}'}]}}});
   return {turn:{id:'owner-turn'}} as T;
  }};
- await collectCodexRole(connection,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,(name,value)=>records.set(name,value));
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value));
  const evidence=records.get('native-resource-evidence');assert.ok(evidence,'Role results need observed resource provenance');
  assert.equal(evidence.invocation,'role');assert.equal(evidence.snapshotRevision,snapshot.revision);
  assert.deepEqual(evidence.reads.map((read:any)=>read.thread).sort(),['child','root']);

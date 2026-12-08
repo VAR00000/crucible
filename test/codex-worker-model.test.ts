@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,writeFileSync,renameSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -26,18 +27,18 @@ test('Codex worker records native picker changes, exposes unavailable observatio
   assert.equal(method,'thread/read');assert.deepEqual(params,{threadId:'owned',includeTurns:false});calls++;
   if(hold){held=true;return await new Promise<unknown>(resolve=>{release=resolve;}) as T;}
   if(failure)throw Error('Native connection unavailable');
-  return {thread:{id:'owned',model:'gpt-6-luna',reasoningEffort:effort}} as T;
+  return {thread:{id:'owned',model:testModel.modelId,reasoningEffort:effort}} as T;
  }},'owned',root,record,lifetime.signal);
  try{
   const snapshot=join(root,'model-selection.json'),error=join(root,'model-selection-error.json');
   await until(()=>existsSync(snapshot));
-  assert.deepEqual(retainedNativeModel(root,'owned'),{modelId:'gpt-6-luna',reasoningEffort:'low'});
+  assert.deepEqual(retainedNativeModel(root,'owned'),{modelId:testModel.modelId,reasoningEffort:'low'});
   effort='high';await until(()=>JSON.parse(readFileSync(snapshot,'utf8')).reasoningEffort==='high');
   failure=true;await until(()=>existsSync(error));
   assert.throws(()=>retainedNativeModel(root,'owned'),/Native connection unavailable/);
   assert.equal(JSON.parse(readFileSync(snapshot,'utf8')).reasoningEffort,'high','A failure cannot fabricate matching settings');
   effort='low';failure=false;await until(()=>!existsSync(error));
-  assert.deepEqual(retainedNativeModel(root,'owned'),{modelId:'gpt-6-luna',reasoningEffort:'low'});
+  assert.deepEqual(retainedNativeModel(root,'owned'),{modelId:testModel.modelId,reasoningEffort:'low'});
   hold=true;await until(()=>held);
   const before=readFileSync(snapshot,'utf8'),beforeCalls=calls;
   lifetime.abort();release({thread:{id:'owned',model:'late-model',reasoningEffort:'high'}});await observer;
@@ -48,13 +49,13 @@ test('Codex worker records native picker changes, exposes unavailable observatio
 test('worker model evidence publication failure is surfaced instead of silently ending observation',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-model-write-'));
  await assert.rejects(observeCodexWorkerModel({async request<T>():Promise<T>{
-  return {thread:{id:'owned',model:'gpt-6-luna',reasoningEffort:'low'}} as T;
+  return {thread:{id:'owned',model:testModel.modelId,reasoningEffort:'low'}} as T;
  }},'owned',root,()=>{throw Error('Evidence store unavailable');},new AbortController().signal),/Evidence store unavailable/);
 });
 
 test('a settings read begun before startup cannot acknowledge its fresh request even when the choice is unchanged',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-fresh-model-')),lifetime=new AbortController();
- const pending:((value:unknown)=>void)[]=[],choice={thread:{id:'owned',model:'gpt-6-luna',reasoningEffort:'low'}};
+ const pending:((value:unknown)=>void)[]=[],choice={thread:{id:'owned',model:testModel.modelId,reasoningEffort:'low'}};
  const observer=observeCodexWorkerModel({async request<T>():Promise<T>{
   return await new Promise<unknown>(resolve=>pending.push(resolve)) as T;
  }},'owned',root,(name,value)=>writeFileSync(join(root,name+'.json'),JSON.stringify(value)),lifetime.signal);
@@ -68,6 +69,6 @@ test('a settings read begun before startup cannot acknowledge its fresh request 
   assert.throws(()=>retainedNativeModel(root,'owned','fresh-startup'),/awaiting the current startup readback/);
   pending[2]!(choice);
   await until(()=>JSON.parse(readFileSync(join(root,'model-selection.json'),'utf8')).request==='fresh-startup');
-  assert.deepEqual(retainedNativeModel(root,'owned','fresh-startup'),{modelId:'gpt-6-luna',reasoningEffort:'low'});
+  assert.deepEqual(retainedNativeModel(root,'owned','fresh-startup'),{modelId:testModel.modelId,reasoningEffort:'low'});
  }finally{lifetime.abort();for(const resolve of pending)resolve(choice);await observer;}
 });

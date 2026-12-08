@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -183,7 +184,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
         dependencies: ['usage'], effect: 'result' }, // A legacy effect is ignored.
     ],
   };
-  const copilot = { cli: 'copilot', model: 'gpt-6-luna', reasoning: 'low' };
+  const copilot = { cli: 'copilot', model: testModel.modelId, reasoning: 'low' };
   const codex = { ...copilot, cli: 'codex' };
   const backend = {
     configuration: { version: 1, roles: { orchestrator: copilot, developer: codex, verifier: copilot } },

@@ -1,4 +1,4 @@
-import {execFile} from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
 import {lstatSync,readFileSync,statSync} from 'node:fs';
 import {readdir} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
@@ -11,8 +11,9 @@ import {installedGit} from './windows-long-paths.ts';
 export interface DraftableSetupFinding {
   kind:'architecture'|'decisions'|'checks'|'tracker';
   line:string;
+  ready?:true;
 }
-export type ProjectSetupFinding=DraftableSetupFinding|{kind:'files';line:string};
+export type ProjectSetupFinding=DraftableSetupFinding|{kind:'files';line:string;ready?:never};
 
 const projectScaffolding=/^(?:readme|license|licence|copying|notice)(?:\.[^/]*)?$|^\.git(?:ignore|attributes)$|^(?:crucible|herdr-factory)\.json$|^\.factory\/|\.(?:md|rst|adoc)$/i;
 const testFile=/(?:^|\/)(?:tests?|specs?|__tests__)\/|(?:^|\/)(?:tests?|spec)(?:\.[^/]+)?$|(?:^|\/)test_[^/]+\.[^/]+$|(?:[._-](?:tests?|spec)|Tests?)\.[^/]+$/;
@@ -25,6 +26,12 @@ export function projectSetupConfiguration(file:string,value:{repo?:unknown;check
   const checks=Array.isArray(value.checks)?value.checks:[];
   return {repo:resolve(dirname(file),value.repo),checks,missingChecks:!checks.length&&value.bootstrap!==true,
     tracker:value.tracker===undefined?undefined:parseTrackerConfig(value.tracker)};
+}
+
+export function localProjectGit(repo:string,...args:string[]):string|undefined{
+  try{return execFileSync(installedGit(repo),['-C',repo,...args],{env:projectGitEnvironment(),encoding:'utf8',
+    stdio:['ignore','pipe','ignore'],windowsHide:true,timeout:5000}).trim();}
+  catch{return;}
 }
 
 export async function projectSetupFiles(repo:string,env?:NodeJS.ProcessEnv,gitRepository=true):Promise<SetupFiles>{
@@ -90,7 +97,7 @@ export function projectSetupFindings(project:SetupConfiguration,listing:SetupFil
   const {repo}=project, findings:ProjectSetupFinding[]=[];
   const architecture=recordedArchitecture(repo);
   if(architecture?.invariants?.length){
-    if(includeReady)findings.push({kind:'architecture',line:'Readable architecture invariants found in ARCHITECTURE.md.'});
+    if(includeReady)findings.push({kind:'architecture',line:'Readable architecture invariants found in ARCHITECTURE.md.',ready:true});
   }else if(existing||includeReady){
     const root='ARCHITECTURE.md';
     let hasRoot=false;
@@ -103,13 +110,14 @@ export function projectSetupFindings(project:SetupConfiguration,listing:SetupFil
   }
   if(!architecture?.decisions) findings.push({kind:'decisions',
     line:'No readable decision records in docs/adr. The Verifier has no recorded decisions to check.'});
-  else if(includeReady)findings.push({kind:'decisions',line:'Readable decision records found in docs/adr.'});
+  else if(includeReady)findings.push({kind:'decisions',line:'Readable decision records found in docs/adr.',ready:true});
   if(!project.checks.length&&(files.some(file=>testFile.test(file)&&!projectScaffolding.test(file)&&hasFile(join(repo,file)))||hasTestScript(repo,files)))
     findings.push({kind:'checks',line:'Tests exist, but no check commands are configured in crucible.json. The Runner has no configured checks to run.'});
   else if(missing.length)findings.push(...missing);
-  else if(includeReady)findings.push({kind:'checks',line:project.checks.length?'Check commands are configured.':'No check commands are configured.'});
+  else if(includeReady)findings.push({kind:'checks',line:project.checks.length?'Check commands are configured.':'No check commands are configured.',
+    ...(project.checks.length?{ready:true as const}:{})});
   if(projectTracker(project).type==='none') findings.push({kind:'tracker',
     line:'No issue tracker is configured. Crucible keeps tickets local.'});
-  else if(includeReady)findings.push({kind:'tracker',line:'An issue tracker is configured.'});
+  else if(includeReady)findings.push({kind:'tracker',line:'An issue tracker is configured.',ready:true});
   return findings;
 }

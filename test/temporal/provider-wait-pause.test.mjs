@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
@@ -21,7 +22,7 @@ Runtime.install({logger:new DefaultLogger('WARN')});
 test('a ready provider retry stays held through a failed control read and stops on pause',{timeout:5000},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-provider-wait-control-'));
   const spec={id:randomUUID(),directory:root,cwd:root,executable:process.execPath,args:[],
-    agent:{role:'developer',name:'Provider wait fixture'},backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}};
+    agent:{role:'developer',name:'Provider wait fixture'},backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}};
   const control=()=>JSON.parse(readFileSync(join(root,'provider-wait-control.json'),'utf8'));
   let queries=0,stopped=false;
   t.mock.method(Context,'current',()=>({

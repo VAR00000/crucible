@@ -17,7 +17,7 @@ type Fields=ReadonlyMap<string,string>;
 export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string}};
 
 const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
-  status:'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
+  status:'status','setup status':'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
   cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
   submit:'start',intake:'start',land:'answer',
   'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
@@ -177,8 +177,8 @@ export async function superagentCommand(command:string,state:string,root:string,
   const output=reportOutput(state);
   const print=(value:unknown,text:string)=>console.log(fields.has('json')?output.json(value):output.text(text));
   if(command==='refresh-skill'){
-    const {skill,backup}=replaceSuperagentSkill(root,skillTool(fields));
-    print({skill,backup},`Superagent skill ${skill}`+(backup?`\nSkill backup ${backup}`:''));
+    const {skill,backup,backups,skills}=replaceSuperagentSkill(root,skillTool(fields));
+    print({skill,backup,backups,skills},[...skills.map(path=>`Superagent skill ${path}`),...backups.map(path=>`Skill backup ${path}`)].join('\n'));
     return;
   }
   const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue,actor=context?.actor,name=args[0]!;
@@ -196,10 +196,10 @@ export async function superagentCommand(command:string,state:string,root:string,
           listeningMs:seconds(fields,'listening-seconds',superagentDefaults.listeningMs),leaseMs:seconds(fields,'lease-seconds',superagentDefaults.leaseMs),
           dailyCheck:fields.has('daily-check'),keepSkill:fields.has('keep-skill'),launcher,wakeLimits:wakeLimitOptions(fields)});
         print(result,`Installed ${name} (${tool}) with watcher ${name}.\n`+
-          (result.skill?`Skill ${result.skill}\n`:'Skill installation skipped.\n')+`Token file ${result.tokenFile}\n`+
+          (result.skills?.map(path=>`Skill ${path}\n`).join('')??'Skill installation skipped.\n')+`Token file ${result.tokenFile}\n`+
           (launcher?'Automatic waking is enabled. See the Superagent page for its session and limits.':
             `Load CRUCIBLE_SUPERAGENT_TOKEN from that file and use --as ${name}.`)+
-          (fields.has('daily-check')?'\nAdded a daily check at 09:00 UTC.':'')+(result.backup?`\nSkill backup ${result.backup}`:''));
+          (fields.has('daily-check')?'\nAdded a daily check at 09:00 UTC.':'')+(result.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
         break;
       }
       case 'connect': {

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -33,7 +34,7 @@ test('legacy startup rejects a mismatched live Runner before publishing selectio
 async function fixture(claimRunner=true){
  const state=mkdtempSync(join(tmpdir(),'hf-backend-startup-')),git=new GitDelivery();await git.command(state,'init','-b','main');
  const project={id:'p',repo:state,target:'main',checks:[]},store=new FactoryStore(join(state,'factory.sqlite'));store.registerProject(project);
- const release=claimRunner?store.claimRunner():()=>{},binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const release=claimRunner?store.claimRunner():()=>{},binding={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  const configuration:BackendConfiguration={version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}};
  const qualified=async()=>({catalogs:[],executables:{codex:'qualified-codex.exe'}});
  return {state,git,project,store,configuration,qualified,close(){release();store.close();if(!claimRunner)rmSync(state,{recursive:true,force:true});}};
@@ -88,7 +89,7 @@ test('secondary assignment admission inherits the active launch instead of silen
 
 test('secondary admission preserves strict launch overrides and honors an explicit permission change',async()=>{
  const f=await fixture(false);try{
-  const args=['-c','model_catalog_json="guarded-luna.json"','--yolo'];
+  const args=['-c','model_catalog_json="guarded-model.json"','--yolo'];
   const backend={configuration:f.configuration,commands:{codex:{executable:'qualified-codex.exe',args}}};
   const selected=f.store.requestSelection(f.project,backend);f.store.completeSelection(selected.revision,f.project.id);
   const normal=await prepareStartupBackend(f.store,f.project,f.state,f.configuration,{inspect:f.qualified,inheritSelection:true,yolo:false});
@@ -100,7 +101,7 @@ test('secondary admission preserves strict launch overrides and honors an explic
 
 test('settled Temporal intake applies an explicit permission override to its next captured turn',async()=>{
  const f=await fixture(false);try{
-  const args=['-c','model_catalog_json="guarded-luna.json"','--yolo'];
+  const args=['-c','model_catalog_json="guarded-model.json"','--yolo'];
   const backend={configuration:f.configuration,commands:{codex:{executable:'qualified-codex.exe',args}}};
   const intake=f.store.createIntake(f.project.id,'First turn',{backend});
   const settled=f.store.updateIntake(intake.id,intake.revision,{pending:false});
@@ -372,7 +373,7 @@ test('admission qualifies a changed provider without borrowing another project\'
 });
 
 const triage={cli:'claude',model:'opus',reasoning:'high'} as const;
-const rulingReview={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const;
+const rulingReview={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const;
 
 test('startup qualifies commands for CLIs used only by the decision roles',async t=>{
  const f=await fixture(false);t.after(f.close);

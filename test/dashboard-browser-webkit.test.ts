@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
@@ -112,7 +113,7 @@ test('the project list opens a readable Project page on an iPhone',async t=>{
   const repo='repository/'.repeat(15)+'reports';
   const usage={total:{tokens:30,usd:0,usageStatus:'partly unknown',costStatus:'unknown'},work:[{goal:'phone-earlier-10',ticket:'outcome'}]};
   const snapshot={...structuredClone(states['phone-run']!),projectDetails:{'fixture-toolkit':{
-    setup:{repo,target:'main',tracker:{type:'none'},roles:[{role:'developer',backend:'codex',model:'gpt-6-luna',effort:'low'}],
+    setup:{repo,target:'main',tracker:{type:'none'},roles:[{role:'developer',backend:'codex',model:testModel.modelId,effort:testModel.reasoningEffort}],
       checks:[{name:'mutation',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,
       triage:{autonomy:'ask',autoApply:false,narrowingRounds:2},budgets:{projectDay:{tokens:100},machineDay:{tokens:200}},caseListRequired:false},
     readiness:[{kind:'architecture',line:'Readable architecture invariants found in ARCHITECTURE.md.'}],

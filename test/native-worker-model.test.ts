@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -40,11 +41,11 @@ test('generated Copilot observer acknowledges unchanged settings only from a rea
       if(calls===1)writeFileSync(${JSON.stringify(request)},JSON.stringify({session:'owned',request:'fresh-startup'}));
       if(calls===2)assert.equal(JSON.parse(readFileSync(${JSON.stringify(snapshot)},'utf8')).request,undefined);
       if(calls===3){assert.equal(JSON.parse(readFileSync(${JSON.stringify(snapshot)},'utf8')).request,'fresh-startup');process.exit(0);}
-      return {modelId:'gpt-6-luna',reasoningEffort:'low'};
+      return {modelId:'${testModel.modelId}',reasoningEffort:'low'};
     }}}};}
   `);
   const plugin=nativeModelPlugin(root,'owned');
   execFileSync(process.execPath,[join(plugin,'com.github.copilot/extensions/model-observer/extension.mjs')],{windowsHide:true,timeout:5000,stdio:'pipe'});
-  assert.deepEqual(retainedNativeModel(root,'owned','fresh-startup'),{modelId:'gpt-6-luna',reasoningEffort:'low'});
+  assert.deepEqual(retainedNativeModel(root,'owned','fresh-startup'),{modelId:testModel.modelId,reasoningEffort:'low'});
   assert.equal(JSON.parse(readFileSync(snapshot,'utf8')).request,'fresh-startup');
 });

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -30,7 +31,7 @@ test('foreground Codex meters its acknowledged turn and refuses another at the b
  store.registerProject({id:'sample',repo:root,target:'main',checks:[],configFile:projectFile});
  const intake=store.createNativeIntake('sample',{session:'thread'});
  assert.equal(foregroundHasCostLimits(store.project('sample'),intake),true);
- const cost=codexForegroundCost((_params,busy)=>foregroundCodexUsage(store,intake,'gpt-6-luna','low',busy));
+ const cost=codexForegroundCost((_params,busy)=>foregroundCodexUsage(store,intake,testModel.modelId,'low',busy));
  const upstream=new WebSocketServer({host:'127.0.0.1',port:0});
  await once(upstream,'listening');
  t.after(()=>upstream.close());
@@ -82,7 +83,7 @@ test('unbudgeted Codex uses direct notifications and records only after completi
  store.registerProject(project);
  const intake=store.createNativeIntake('sample',{session:'thread'});
  const tracking=codexForegroundSessionCost(foregroundHasCostLimits(project,intake),
-  (_params,busy)=>foregroundCodexUsage(store,intake,'gpt-6-luna','low',busy,true),()=> 'thread');
+  (_params,busy)=>foregroundCodexUsage(store,intake,testModel.modelId,'low',busy,true),()=> 'thread');
  assert.equal(tracking.foregroundCost,undefined,'the app server endpoint is used directly');
  assert.ok(tracking.notification);
  const turn={id:'fixture-turn'},threadId='thread';

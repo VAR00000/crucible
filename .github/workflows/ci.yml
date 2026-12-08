@@ -165,7 +165,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path -LiteralPath $env:CRUCIBLE_INSTALL_STATE) { throw 'Dry-run setup created state' }
           New-Item -ItemType Directory -Path $env:CRUCIBLE_INSTALL_STATE | Out-Null
-          Copy-Item -LiteralPath test/fixtures/ci-install-config.json -Destination $env:CRUCIBLE_INSTALL_CONFIG
+          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { config } from './test/fixtures/ci-install-config.ts'; writeFileSync(process.env.CRUCIBLE_INSTALL_CONFIG, JSON.stringify(config));"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/crucible.mjs doctor --offline --install $env:GITHUB_WORKSPACE
 
   upgrade:

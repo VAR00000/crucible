@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -54,7 +55,7 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
  }
  finish().catch(error=>{console.error(error);process.exitCode=1;});`);
  writeFileSync(manifest,JSON.stringify({id,directory,cwd:workspace,executable:process.execPath,args:[provider],stdin:'Complete the assignment.',
-  timeoutMs:mismatch?0:18000,nativeCopilot:true,backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
+  timeoutMs:mismatch?0:18000,nativeCopilot:true,backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'},
   agent:{role:'developer',name:'Fixture'},mvpMode:'change',instructions:captureInstructions(directory)}));
  const launch=async()=>{
   try{

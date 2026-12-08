@@ -1,5 +1,0 @@
-{
-  "version": 1,
-  "default": {"cli": "codex", "model": "gpt-6-luna", "reasoning": "low"},
-  "permissions": {"yolo": false}
-}

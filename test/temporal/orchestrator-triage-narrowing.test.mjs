@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -59,7 +60,7 @@ test('distinct in-scope review rounds lead to one narrowing question and a track
   assert.equal(verifier.length,3,'two rejections and one review of the narrowed brief');
   assert.equal(triages.length,2,'triage corrects the free-text proposal before asking the owner');
   assert.equal(reviews.length,1);
-  assert.deepEqual(launched.map(({cli,model})=>[cli,model]),[['codex','gpt-6-luna'],['codex','gpt-6-luna'],['claude','claude-haiku-5-5']]);
+  assert.deepEqual(launched.map(({cli,model})=>[cli,model]),[['codex',testModel.modelId],['codex',testModel.modelId],['claude','claude-haiku-5-5']]);
   assert.equal(remainderBindings,1);
   assert.equal(result.delivery?.status,'delivered');
   assert.deepEqual(deliveryBriefs.at(-1),[kept,proposal.offByDefault]);

@@ -15,6 +15,7 @@ import {shellSegments} from '../src/mvp-hook.ts';
 import {recordReleaseSmoke} from '../src/release-smoke.ts';
 import {redactCredentials} from '../src/report-output.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
+import {testModel} from '../src/test-model.ts';
 import {FactoryStore} from '../src/store.ts';
 import {inspectTemporalGoalReceipts, requestTemporalControl} from '../src/temporal-assignment-status.ts';
 import {delegateSelectedTemporalIntake} from '../src/temporal-delegation.ts';
@@ -41,7 +42,7 @@ try {
   const backend = readBackendConfiguration(process.env.LOCALAPPDATA);
   if (!backend) throw Error('Configure each smoke role explicitly.');
   for (const [role,{cli,model,reasoning}] of Object.entries(backend.roles)) {
-    if (model!==(cli==='claude'?'claude-haiku-5-5':'gpt-6-luna') || reasoning!=='low')
+    if (model!==(cli==='claude'?'claude-haiku-5-5':testModel.modelId) || reasoning!==testModel.reasoningEffort)
       throw Error(`The isolated smoke profile for ${role} must use the approved low-effort model.`);
     entry.agents[role] = `${cli}/${model}/${reasoning}`;
   }

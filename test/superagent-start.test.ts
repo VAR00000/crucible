@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -63,9 +64,9 @@ function startFixture(t:TestContext,settings:Record<string,unknown>={}){
 }
 
 test('a project start grant binds the qualified native permission settings for every backend',t=>{
-  const codex={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const codex={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
   const claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'} as const;
-  const copilot={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const;
+  const copilot={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const;
   const roles={orchestrator:codex,developer:claude,verifier:copilot};
   const f=startFixture(t,{backend:{roles},permissions:{yolo:false}}),project=loadProject(f.config);
   const select=(native:Record<string,unknown>,claudeArgs:string[]=[],copilotArgs:string[]=[])=>{

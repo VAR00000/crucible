@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -135,7 +136,7 @@ test('stream normalization rejects foreign sessions and alias matching never cro
  assert.equal(claudeModelMatches('opus','claude-opus-5-5'),true);
  assert.equal(claudeModelMatches('opus','claude-sonnet-5-5'),false);
  assert.equal(claudeModelMatches('claude-opus-5-5','claude-opus-5-5'),true);
- assert.equal(claudeModelMatches('gpt-6-luna','claude-gpt-6-luna-x'),false);
+ assert.equal(claudeModelMatches(testModel.modelId,`claude-${testModel.modelId}-x`),false);
 });
 
 test('a final answer without the JSON result gets one reminder in the same session',async()=>{

@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Model-free qualification of a retained native application-context resume.
 // The original attempt and its failed pre-fix assertion remain unchanged.
 import assert from 'node:assert/strict';
@@ -17,7 +18,7 @@ const root=resolve(process.argv[2]),directory=join(root,'invocation');
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=value=>createHash('sha256').update(value).digest('hex');
 const invocation=json(join(directory,'invocation.json')),source=json(join(directory,'native-context-source.json'));
 const baseline=json(join(root,'baseline.json')),origin=json(join(root,'source.json'));
-assert.deepEqual(invocation.backend,{cli:'codex',model:'gpt-6-luna',reasoning:'low'});
+assert.deepEqual(invocation.backend,{cli:'codex',model:testModel.modelId,reasoning:'low'});
 assert.equal(invocation.nativeResume.session,source.session);assert.equal(source.session,origin.session);
 assert.equal(source.start,baseline.historyBytes);
 const bytes=readFileSync(source.path);
@@ -33,7 +34,7 @@ assert.notEqual(turn,baseline.oldTurn);
 const completed=events.findLast(event=>event.method==='turn/completed'&&event.params.threadId===source.session)?.params.turn;
 assert.equal(completed?.id,turn);assert.equal(completed.status,'completed');
 const context=rows.findLast(row=>row.type==='turn_context'&&row.payload.turn_id===turn)?.payload;
-assert.equal(context?.model,'gpt-6-luna');assert.equal(context.effort,'low');
+assert.equal(context?.model,testModel.modelId);assert.equal(context.effort,'low');
 assert.equal(roleResult(directory).message,origin.marker);
 const canonical=rows.findLast(row=>row.type==='response_item'&&row.payload.role==='assistant'&&row.payload.phase==='final_answer'
  &&row.metadata?.client_authored===false&&row.metadata.retained_source?.complete===true&&row.metadata.retained_source.id?.turn_id===turn);
@@ -76,7 +77,7 @@ assert.equal(git('rev-parse','HEAD'),baseline.head);assert.equal(git('status','-
 const config=join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml');
 assert.equal(existsSync(config)?hash(readFileSync(config)):'absent',baseline.providerConfigHash);
 const usage=events.findLast(event=>event.method==='thread/tokenUsage/updated'&&event.params.threadId===source.session)?.params.tokenUsage;
-const proof={root,invocation:invocation.id,session:source.session,turn,instructions,usage,model:'gpt-6-luna',reasoning:'low',
+const proof={root,invocation:invocation.id,session:source.session,turn,instructions,usage,model:testModel.modelId,reasoning:'low',
  replayModelTurnsStarted:0,observedNativeTurns:1,currentCollectorReplay:true,originalHistoryPrefixPreserved:true,noUnknownAssignmentCopy:true,
  sourcePreserved:true,userConfigPreserved:true,stopped,containmentAbsent:true,terminalRemoved:true,
  readerSourceSha256:hash(readFileSync(resolve('src/codex-instructions.ts'))),

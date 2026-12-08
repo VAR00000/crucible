@@ -2,7 +2,8 @@
 import {existsSync} from 'node:fs';
 import {installerCommands, installerEnvironment} from './install-environment.mjs';
 
-const isInstaller = installerCommands.includes(process.argv[2]);
+const isInstaller = installerCommands.includes(process.argv[2]) &&
+  !(process.argv[2] === 'setup' && process.argv[3] === 'status');
 const doctor = process.argv[2] === 'doctor';
 function doctorFailure(name, detail) {
   console.log(process.argv.includes('--json') ?

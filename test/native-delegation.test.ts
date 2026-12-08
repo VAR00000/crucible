@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,appendFileSync} from 'node:fs';
@@ -20,7 +21,7 @@ async function fixture(cli:'copilot'|'codex'='copilot'){
   const store=new FactoryStore(join(root,'factory.sqlite'));
   store.registerProject({id:'p',repo,target:'main',checks:[{name:'tests',kind:'test',executable:process.execPath,args:['--version']}]});
   const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
-  const backend=cli==='codex'?{cli,model:'gpt-6-luna',reasoning:'low'}:undefined,path=join(root,'rollout.jsonl');
+  const backend=cli==='codex'?{cli,model:testModel.modelId,reasoning:'low'}:undefined,path=join(root,'rollout.jsonl');
   if(backend)writeFileSync(path,JSON.stringify({type:'session_meta',payload:{id:session,cli_version:'0.167.0'}})+'\n');
   const intake=store.createNativeIntake('p',{session,owner,...(backend?{backend,codexSession:{id:session,path}}:{})}),binding=join(root,'binding.json');
   writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,backend,bootstrap:'Load context.'}));

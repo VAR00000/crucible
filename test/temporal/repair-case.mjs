@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync} from 'node:fs';
@@ -205,9 +206,9 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         let answer;console.log=value=>{answer=value;};
         ${mode.includes('model')?String.raw`
           const modelFs=require('node:fs'),modelPath=require('node:path');
-          require('node:assert/strict').equal(process.argv[process.argv.indexOf('--model')+1],'gpt-6-luna');
+          require('node:assert/strict').equal(process.argv[process.argv.indexOf('--model')+1],'${testModel.modelId}');
           require('node:assert/strict').equal(process.argv[process.argv.indexOf('--reasoning-effort')+1],'low');
-          modelFs.writeFileSync(modelPath.join(process.argv[process.argv.indexOf('--add-dir')+1],'model-selection.json'),JSON.stringify({session,modelId:'gpt-6-luna',reasoningEffort:'low'}));
+          modelFs.writeFileSync(modelPath.join(process.argv[process.argv.indexOf('--add-dir')+1],'model-selection.json'),JSON.stringify({session,modelId:'${testModel.modelId}',reasoningEffort:'low'}));
         `:''}
         ${mode.startsWith('native-interrupt-')&&role==='verifier'?`if(!require('node:fs').existsSync(${JSON.stringify(join(root,'review-started'))})&&${finalReview?"require('node:fs').readFileSync('README.md','utf8')==='Complete usage example'":'true'}){
           require('node:fs').writeFileSync(${JSON.stringify(join(root,'review-started'))},'ready');
@@ -225,7 +226,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         event('assistant.turn_end',{turnId:'finished'});
         process.stdin.setRawMode(true);process.stdin.on('data',data=>{if(data.toString().includes('/exit'))process.exit(0)});
       `);
-      return {...spec,args:[script,'--model','gpt-6-luna','--reasoning-effort','low'],nativeCopilot:true,codebaseMemory:false,
+      return {...spec,args:[script,'--model',testModel.modelId,'--reasoning-effort','low'],nativeCopilot:true,codebaseMemory:false,
         instructions:captureInstructions(root),agent:{role,name:role+' native repair fixture'}};
     };
     owner=native(owner,'developer');reviewer=native(reviewer,'verifier');
@@ -540,7 +541,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
           assert.equal(new Set([owner.id,reviewer.id,authorRepair.id,reviewerRepair.id]).size,4,'Every native session needs a distinct identity');
           if(mode==='native-interrupt-model-review'){
             const completed=await activities.prepareResume(result.execution);
-            assert.deepEqual(completed.model,{modelId:'gpt-6-luna',reasoningEffort:'low'});
+            assert.deepEqual(completed.model,{modelId:testModel.modelId,reasoningEffort:'low'});
             assert.deepEqual(completed.observation.model,completed.model);
           }
           await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);

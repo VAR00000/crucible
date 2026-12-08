@@ -1,25 +1,29 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {parseBackendLayer,projectBackendLayer,readBackendConfiguration,resolveBackendConfiguration} from '../src/backend-config.ts';
 
-test('global configuration selects a default and complete role overrides without provider translation',()=>{
+test('global configuration preserves a saved model and applies complete role overrides',()=>{
  const localAppData=mkdtempSync(join(tmpdir(),'hf-backends-'));
  mkdirSync(join(localAppData,'herdr-factory'));
- writeFileSync(join(localAppData,'herdr-factory','config.json'),JSON.stringify({
-  version:1,default:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
+ const file=join(localAppData,'herdr-factory','config.json'),configuredModel='gpt-6-luna';
+ const contents=JSON.stringify({
+  version:1,default:{cli:'copilot',model:configuredModel,reasoning:'low'},
   roles:{developer:{cli:'codex',model:'codex-test-model',reasoning:'medium'}}
- }));
+ });
+ writeFileSync(file,contents);
  const config=readBackendConfiguration(localAppData);
  assert.deepEqual(config?.roles,{
-  orchestrator:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
+  orchestrator:{cli:'copilot',model:configuredModel,reasoning:'low'},
   developer:{cli:'codex',model:'codex-test-model',reasoning:'medium'},
-  verifier:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'}
+  verifier:{cli:'copilot',model:configuredModel,reasoning:'low'}
  });
+ assert.equal(readFileSync(file,'utf8'),contents);
 });
 
 test('missing global configuration preserves legacy startup while malformed and partial selections fail',()=>{
@@ -27,7 +31,7 @@ test('missing global configuration preserves legacy startup while malformed and 
  assert.equal(readBackendConfiguration(localAppData),undefined);
  mkdirSync(join(localAppData,'herdr-factory'));
  const file=join(localAppData,'herdr-factory','config.json');
- const valid={version:1,default:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'}};
+ const valid={version:1,default:{cli:'copilot',model:testModel.modelId,reasoning:'low'}};
  for(const value of [null,[],{}, {...valid,version:2}, {...valid,default:{cli:'other',model:'m',reasoning:'low'}},
   {...valid,roles:{developer:{cli:'codex',model:'m'}}}, {...valid,roles:{develper:valid.default}},
   {...valid,roles:null}, {...valid,default:{...valid.default,model:' '}},
@@ -43,7 +47,7 @@ test('claude is a selectable role backend with its own model and effort',()=>{
  const localAppData=mkdtempSync(join(tmpdir(),'hf-backends-'));
  mkdirSync(join(localAppData,'herdr-factory'));
  writeFileSync(join(localAppData,'herdr-factory','config.json'),JSON.stringify({
-  version:1,default:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
+  version:1,default:{cli:'copilot',model:testModel.modelId,reasoning:'low'},
   roles:{developer:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'},verifier:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'high'}}
  }));
  const config=readBackendConfiguration(localAppData);
@@ -68,12 +72,12 @@ test('project backend settings win over global ones per role and per field, most
 });
 
 test('a project can select every role without any global configuration, and incomplete results fail',()=>{
- const project=parseBackendLayer({default:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},roles:{verifier:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'}}},'project');
+ const project=parseBackendLayer({default:{cli:'copilot',model:testModel.modelId,reasoning:'low'},roles:{verifier:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'}}},'project');
  const {configuration}=resolveBackendConfiguration(undefined,project);
  assert.equal(configuration?.roles.developer.cli,'copilot');assert.equal(configuration?.roles.verifier.cli,'claude');
  assert.equal(resolveBackendConfiguration(undefined,undefined).configuration,undefined,'no configuration keeps the built-in default');
  const switched=parseBackendLayer({roles:{developer:{cli:'claude'}}},'project');
- assert.throws(()=>resolveBackendConfiguration(parseBackendLayer({version:1,default:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'}},'global'),switched),/developer.*model/);
+ assert.throws(()=>resolveBackendConfiguration(parseBackendLayer({version:1,default:{cli:'copilot',model:testModel.modelId,reasoning:'low'}},'global'),switched),/developer.*model/);
  assert.throws(()=>parseBackendLayer({default:{cli:'other'}},'project'),/cli must be/);
  assert.throws(()=>parseBackendLayer({version:1,default:{cli:'copilot',model:'m',reasoning:'low'}},'project'),/unsupported field version/);
 });
@@ -97,7 +101,7 @@ test('config reports decision role bindings and their fallbacks',t=>{
  writeFileSync(file,JSON.stringify(project));
  const plain=report();
  assert.deepEqual({triage:plain.triage,rulingReview:plain.rulingReview},fallback);
- const backend={default:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}};
+ const backend={default:{cli:'codex',model:testModel.modelId,reasoning:'low'}};
  const triage={cli:'claude',model:'opus',reasoning:'high'};
  writeFileSync(file,JSON.stringify({...project,backend:{...backend,roles:{triage}}}));
  const configured=report();

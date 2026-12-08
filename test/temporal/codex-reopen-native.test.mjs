@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import { execFile } from 'node:child_process';
@@ -51,7 +52,7 @@ function nativeReadiness(invocation, held = true) {
   const [session, checkpoint, source, remoteFence] = files.map(name => read(join(dir, `${name}.json`)));
   assert.equal(session.id, invocation.id);
   assert.deepEqual({ provider: session.provider, model: session.model, reasoning: session.reasoning },
-    { provider: 'codex', model: 'gpt-6-luna', reasoning: 'low' });
+    { provider: 'codex', model: testModel.modelId, reasoning: 'low' });
   assertQualifiedBackendVersion('codex', session.version);
   assert.equal(checkpoint.id, invocation.id);
   assert.equal(checkpoint.session, session.session);
@@ -136,7 +137,7 @@ test('Temporal reopens an interrupted Developer on the pinned native Codex app-s
     await assert.rejects(exec(guarded.command.executable, ['exec', '--help'], { windowsHide: true, timeout: 15_000 }),
       /Metadata-only launch admits only version and authenticated app-server startup/);
     const owner = { id, directory: join(root, 'author'), cwd: workspace.path, ...guarded.command,
-      backend: { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' }, backendCommand: guarded.command, codexViewerRequired:true,
+      backend: { cli: 'codex', model: testModel.modelId, reasoning: 'low' }, backendCommand: guarded.command, codexViewerRequired:true,
       stdin: live ? 'Call the read_readme tool from fixture_source exactly once. Return a JSON object with one key observed whose value is the exact returned text, including the final newline. Use no shell or other tools. Do not edit files, delegate or publish.' : 'Inspect the fixture session metadata only.',
       timeoutMs: 0, codebaseMemory: false,
       agent: { role: 'developer', name: 'Codex metadata-only Developer' } };

@@ -173,13 +173,8 @@ export const missingChecks='Declare at least one command under `checks` in the p
 export const bootstrapWithChecks='Remove `bootstrap` from the project config (crucible.json): it is only for a repository whose `checks` are still empty.';
 
 /** Reads a project config or committed revision. Init can inspect empty checks for its setup report. */
-export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string,
-  {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}): Project {
-  const value = JSON.parse(text);
-  if (!value || typeof value.id !== 'string' || !value.id.trim()
-    || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
-  if (value.quality !== undefined)
-    throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
+export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mutation?:unknown},
+  {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}){
   if (value.bootstrap !== undefined && value.bootstrap !== true) throw new Error('bootstrap must be true or absent');
   const declaredChecks=value.checks;
   if (!Array.isArray(declaredChecks) || !declaredChecks.length && !value.bootstrap && !allowEmptyChecks) throw new Error(missingChecks);
@@ -211,7 +206,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   if(ciChecks.length&&!checks.length)throw Error('A CI check requires at least one local check');
   const bootstrap=value.bootstrap===true;
   if(value.mutation!==undefined){
-    const mutation=value.mutation;
+    const mutation=value.mutation as {executable?:unknown;args?:unknown;timeoutMs?:number;maxSurvivors?:number};
     if(!mutation||typeof mutation!=='object'||Array.isArray(mutation)||
       Object.keys(mutation).some(key=>!['executable','args','timeoutMs','maxSurvivors'].includes(key))||
       typeof mutation.executable!=='string'||!mutation.executable.trim()||
@@ -222,7 +217,17 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     if(declaredChecks.length||bootstrap)checks.push({name:'mutation',kind:'test',executable:mutation.executable,args:mutation.args,
       timeoutMs:mutation.timeoutMs,mutation:{maxSurvivors:mutation.maxSurvivors??0}});
   }
-  const protectedPaths: unknown = value.remoteWriterProtectedPaths;
+  return {checks,ciChecks,bootstrap};
+}
+
+type ProjectOptions=Partial<Pick<Project,'concurrency'|'codebaseMemory'|'cleanChecks'|'cleanup'|'review'|'autonomy'|
+  'parallelism'|'maxRepairRounds'|'intake'|'planning'|'architecture'|'holds'|'stall'>>&
+  {quality?:unknown;remoteWriterProtectedPaths?:unknown};
+
+export function parseProjectOptions(value:ProjectOptions){
+  if (value.quality !== undefined)
+    throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
+  const protectedPaths = value.remoteWriterProtectedPaths;
   if (protectedPaths !== undefined && (!Array.isArray(protectedPaths) || protectedPaths.some(path =>
     typeof path !== 'string' || /[\\:\0]/.test(path) ||
     path.replace(/\/$/, '').split('/').some(part => !part || /[. ]$/.test(part))))) {
@@ -253,18 +258,28 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     Object.keys(planning).some(key=>key!=='requireCaseBlock')||
     planning.requireCaseBlock!==undefined&&typeof planning.requireCaseBlock!=='boolean'))
     throw new Error('planning.requireCaseBlock must be a boolean');
-  const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
   const architecture=value.architecture===undefined?undefined:parseArchitectureSettings(value.architecture);
-  const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
   const stall=value.stall===undefined?undefined:parseStallSettings(value.stall);
+  return {parallelism,planning,architecture,holds,stall,protectedPaths:protectedPaths as string[]|undefined};
+}
+
+export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string,
+  {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}): Project {
+  const value = JSON.parse(text);
+  if (!value || typeof value.id !== 'string' || !value.id.trim()
+    || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
+  const {checks,ciChecks,bootstrap}=parseProjectChecks(value,{allowEmptyChecks});
+  const {parallelism,planning,architecture,holds,stall,protectedPaths}=parseProjectOptions(value);
+  const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
+  const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   if(value.costBudgets!==undefined)parseCostBudgets(value.costBudgets,'project');
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
     concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
-    ...(protectedPaths===undefined?{}:{remoteWriterProtectedPaths:protectedPaths as string[]}),
+    ...(protectedPaths===undefined?{}:{remoteWriterProtectedPaths:protectedPaths}),
     ...(stall?{stall}:{}),...(planning?{planning}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),

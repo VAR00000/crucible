@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -33,7 +34,7 @@ for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground
   f.store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:undefined,
    backend:{cli:previousCli as 'copilot'|'codex',model:'old-native-model',reasoning:'medium'}}});
   f.store.setModelPreference(f.project.id,'orchestrator',{modelId:'project-model-must-not-win',reasoningEffort:'medium'});
-  const binding={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const,startup:BackendSelection={configuration:{version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},
+  const binding={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const,startup:BackendSelection={configuration:{version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},
    commands:{copilot:{executable:'qualified-copilot.exe',args:['qualified-prefix']}}};
   const selected=f.store.requestSelection(f.project,startup);f.store.completeSelection(selected.revision,f.project.id);
   const launched=join(f.root,'configured-launch.json');
@@ -48,7 +49,7 @@ for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground
    env:{...process.env,...environment}});
   const launch=JSON.parse(readFileSync(launched,'utf8')),native=f.store.intake(f.intake.id).native!;
   assert.equal(launch.executable,'qualified-copilot.exe');assert.equal(launch.args[0],'qualified-prefix');
-  assert.equal(launch.args[launch.args.indexOf('--model')+1],'gpt-6-luna');assert.equal(launch.args[launch.args.indexOf('--reasoning-effort')+1],'low');
+  assert.equal(launch.args[launch.args.indexOf('--model')+1],testModel.modelId);assert.equal(launch.args[launch.args.indexOf('--reasoning-effort')+1],'low');
   const session=launch.args[launch.args.indexOf('--session-id')+1];
   if(previousCli==='copilot')assert.equal(session,f.session);else assert.notEqual(session,f.session,'Foreign native IDs are never resumed');
   assert.deepEqual(native.backend,binding);assert.ok(native.owner?.job);assert.equal(native.owner.origin,f.intake.id);
@@ -65,7 +66,7 @@ test('an open Orchestrator can await delivery while an exclusive suite runs befo
  mkdirSync(check);
  const initial=f.store.intake(f.intake.id);
  f.store.updateIntake(initial.id,initial.revision,{native:{...initial.native!,owner:undefined}});
- const binding={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const,startup:BackendSelection={configuration:{version:1,
+ const binding={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const,startup:BackendSelection={configuration:{version:1,
   roles:{orchestrator:binding,developer:binding,verifier:binding}},commands:{copilot:{executable:'mock-copilot.exe',args:[]}}};
  const selected=f.store.requestSelection(f.project,startup);f.store.completeSelection(selected.revision,f.project.id);
  const foreground=`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},'open');
@@ -122,7 +123,7 @@ test('an open Orchestrator can await delivery while an exclusive suite runs befo
 for(const cli of ['copilot','codex'] as const)test(`a delayed ${cli} producer cannot redirect selection or overwrite project settings`,async()=>{
  const f=await fixture();try{
   const initial=f.store.intake(f.intake.id);f.store.updateIntake(initial.id,initial.revision,{native:{...initial.native!,owner:undefined}});
-  const binding={cli,model:'gpt-6-luna',reasoning:'low'},configuration={version:1 as const,roles:{orchestrator:binding,developer:binding,verifier:binding}};
+  const binding={cli,model:testModel.modelId,reasoning:'low'},configuration={version:1 as const,roles:{orchestrator:binding,developer:binding,verifier:binding}};
   const command={executable:'must-not-launch',args:[]},startup:BackendSelection={configuration,commands:{[cli]:command}};
   const first=f.store.requestSelection(f.project,startup);f.store.completeSelection(first.revision,f.project.id);const revision=f.store.selection().revision;
   const other={...f.project,id:'q'},next=f.store.requestSelection(other,startup);f.store.completeSelection(next.revision,other.id);

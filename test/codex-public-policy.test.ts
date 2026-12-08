@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,symlinkSync,writeFileSync,existsSync,readFileSync,realpathSync,unlinkSync} from 'node:fs';
@@ -42,7 +43,7 @@ test('Codex metadata launcher admits one exact guarded TUI continuation',async t
  assert.deepEqual(Object.keys(assets.project.restore.sources??{}),[],'The launcher restore must use zero package feeds');
  assert.deepEqual(assets.project.restore.configFilePaths,[join(root,'native-launcher-source','NuGet.Config')]);
  assert.ok(existsSync(join(root,'dotnet-home')));
- const args=['--remote','ws://127.0.0.1:23456','--remote-auth-token-env','HERDR_FACTORY_CODEX_WORKER_TOKEN','--model','gpt-6-luna',
+ const args=['--remote','ws://127.0.0.1:23456','--remote-auth-token-env','HERDR_FACTORY_CODEX_WORKER_TOKEN','--model',testModel.modelId,
   '-c','model_reasoning_effort="low"','-c','tui.status_line=["thread-id","model","reasoning"]','--no-alt-screen','resume',session];
  const env={...process.env,CODEX_HOME:home,HERDR_FACTORY_CODEX_WORKER_TOKEN:'controlled-test-capability'};
  const launch=(argv:string[],cwd=workspace,environment=env)=>execute(guarded.command.executable,argv,
@@ -85,7 +86,7 @@ test('Codex metadata launcher admits one exact guarded TUI continuation',async t
 
 test('public native test launcher enforces model policy at the executable boundary',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-public-policy-')),catalog=join(root,'catalog.json'),script=join(root,'provider.mjs'),marker=join(root,'started');
- writeFileSync(catalog,JSON.stringify({models:[{slug:'gpt-6-luna'}]}));
+ writeFileSync(catalog,JSON.stringify({models:[{slug:testModel.modelId}]}));
  const core=join(root,'custom core.exe'),app=join(root,'custom app.exe');
  const workspace=join(root,'project-root'),workspaceAlias=join(root,'project-root-alias');mkdirSync(workspace);symlinkSync(workspace,workspaceAlias,'junction');
  const memory={executable:join(root,'codebase-memory.exe'),workspace:workspaceAlias,cache:join(root,'cbm-cache'),runtime:join(root,'cbm-runtime')};
@@ -98,7 +99,7 @@ test('public native test launcher enforces model policy at the executable bounda
    const r=JSON.parse(line);if(r.id===undefined)continue;let result;
    if(r.method==='initialize')result={};
    else if(r.method==='account/read')result={account:{type:'chatgpt'}};
-   else if(r.method==='model/list')result={data:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]};
+   else if(r.method==='model/list')result={data:[{model:'${testModel.modelId}',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]};
    else if(r.method==='hooks/list')result={data:[{cwd:r.params.cwds[0],hooks:[],errors:[],warnings:[]}]};
    else if(r.method==='config/read')result={config:{}};
    else throw Error('Unsupported protocol request');
@@ -108,11 +109,11 @@ test('public native test launcher enforces model policy at the executable bounda
   let input='';for await(const chunk of process.stdin)input+=chunk;
   console.log(JSON.stringify({args:process.argv.slice(2),input}));if(process.argv.includes('EXIT7'))process.exitCode=7;
  }`);
- const guarded=await writeGuardedPublicCodex(root,{catalog,sha256:createHash('sha256').update(JSON.stringify({models:[{slug:'gpt-6-luna'}]})).digest('hex')},
+ const guarded=await writeGuardedPublicCodex(root,{catalog,sha256:createHash('sha256').update(JSON.stringify({models:[{slug:testModel.modelId}]})).digest('hex')},
   {executable:process.execPath,args:[script]},{HERDR_CORE_PATH:core,HERDR_APP_PATH:app},memory);
  assert.equal(guarded.codebaseMemory?.workspace,realpathSync.native(workspace));
  assert.equal(guarded.codebaseMemory?.project,codebaseMemoryProjectId(guarded.codebaseMemory!.workspace));
- await assert.rejects(writeGuardedPublicCodex(root,{catalog,sha256:createHash('sha256').update(JSON.stringify({models:[{slug:'gpt-6-luna'}]})).digest('hex')},
+ await assert.rejects(writeGuardedPublicCodex(root,{catalog,sha256:createHash('sha256').update(JSON.stringify({models:[{slug:testModel.modelId}]})).digest('hex')},
   {executable:process.execPath,args:[script]},{HERDR_CORE_PATH:core,HERDR_APP_PATH:app},{...memory,project:codebaseMemoryProjectId(workspaceAlias)}),/derived from the actual workspace/);
  const supervisor=join(root,'supervisor.mjs');
  writeFileSync(supervisor,`
@@ -185,7 +186,7 @@ test('public native test launcher enforces model policy at the executable bounda
   const returned=await invocation(args,'metadata input\n');assert.equal(returned.status,7);
   const result=JSON.parse(returned.stdout) as {args:string[];input:string};
   assert.ok(result);assert.deepEqual(result.args.slice(-args.length),args);assert.equal(result.input,'metadata input\n');
-  assert.ok(result.args.includes('model="gpt-6-luna"'));assert.ok(result.args.includes('model_reasoning_effort="low"'));
+  assert.ok(result.args.includes(`model="${testModel.modelId}"`));assert.ok(result.args.includes('model_reasoning_effort="low"'));
  });
  await t.test('accepts the read-only native footer while rejecting malformed or redirected readiness settings',async()=>{
   const args=['-c','tui.status_line='+JSON.stringify(['thread-id','model','reasoning','context-remaining'])];
@@ -197,7 +198,7 @@ test('public native test launcher enforces model policy at the executable bounda
  await t.test('metadata RPC responses arrive while the caller keeps stdin open',async()=>{
   const catalog=await inspectCodexCatalog(guarded.command,10000,root);
   assert.equal(catalog.version,'0.166.0');assert.equal(catalog.authenticated,true);
-  assert.deepEqual(catalog.models,[{id:'gpt-6-luna',reasoning:['low'],enabled:true}]);
+  assert.deepEqual(catalog.models,[{id:testModel.modelId,reasoning:['low'],enabled:true}]);
  });
  await t.test('a changed private catalog rejects before provider creation',async()=>{
   const original=readFileSync(catalog);try{
@@ -214,9 +215,9 @@ test('public native test launcher enforces model policy at the executable bounda
 
 test('direct native admission validates actual MCP arguments without starting the provider',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-public-admission-')),catalog=join(root,'catalog.json'),script=join(root,'provider.mjs'),marker=join(root,'started');
- writeFileSync(catalog,JSON.stringify({models:[{slug:'gpt-6-luna'}]}));
+ writeFileSync(catalog,JSON.stringify({models:[{slug:testModel.modelId}]}));
  writeFileSync(script,`import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(marker)},'started\\n');`);
- const policy={catalog,sha256:createHash('sha256').update(JSON.stringify({models:[{slug:'gpt-6-luna'}]})).digest('hex')};
+ const policy={catalog,sha256:createHash('sha256').update(JSON.stringify({models:[{slug:testModel.modelId}]})).digest('hex')};
  const validate=async(args:string[])=>await promisify(execFile)(guarded.validator!.executable,['__validate_only',...args],{windowsHide:true,timeout:10000});
  const workspace=realpathSync.native(root),memory={executable:join(root,'codebase-memory.exe'),workspace,project:codebaseMemoryProjectId(workspace),cache:join(root,'cache'),runtime:join(root,'runtime')};
  writeFileSync(memory.executable,'bound');memory.executable=realpathSync.native(memory.executable);

@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Opt-in, zero-turn public default startup. Never sends composer input.
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -27,9 +28,9 @@ const policy=writeNativeTestPolicy(root);
 const catalogCache=join(userHome,'models_cache.json');
 if(existsSync(catalogCache))copyFileSync(catalogCache,join(home,'models_cache.json'));
 const nativeAuthentication=join(home,'auth.json');
-writeFileSync(join(home,'config.toml'),'model = "gpt-6-luna"\nmodel_reasoning_effort = "low"\n');
+writeFileSync(join(home,'config.toml'),`model = "${testModel.modelId}"\nmodel_reasoning_effort = "low"\n`);
 mkdirSync(join(app,'herdr-factory'));
-writeFileSync(join(app,'herdr-factory/config.json'),JSON.stringify({version:1,default:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}}));
+writeFileSync(join(app,'herdr-factory/config.json'),JSON.stringify({version:1,default:{cli:'codex',model:testModel.modelId,reasoning:'low'}}));
 const memory=await prepareCodebaseMemory(repo);assert.equal(memory.status,'ready',memory.reason);
 const memoryTarget=join(app,'Programs/codebase-memory-mcp/0.12.1/codebase-memory-mcp.exe');mkdirSync(dirname(memoryTarget),{recursive:true});copyFileSync(memory.executable,memoryTarget);
 const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
@@ -49,7 +50,7 @@ await git('add','.');await git('commit','-m','cold startup fixture');
 const baseline=await git('rev-parse','HEAD');
 const sourcePaths=['src','prompts/roles'].flatMap(directory=>readdirSync(directory,{recursive:true,withFileTypes:true})
  .filter(entry=>entry.isFile()).map(entry=>join(entry.parentPath,entry.name)));
-sourcePaths.push('test/live/codex-cold-startup.mjs','test/live/codex-public-policy.ts','test/live/codex-public-policy.cs','test/live/codex-test-policy.ts');
+sourcePaths.push('src/test-model.ts','test/live/codex-cold-startup.mjs','test/live/codex-public-policy.ts','test/live/codex-public-policy.cs','test/live/codex-test-policy.ts');
 const sources=sourcePaths.sort().map(path=>({path:resolve(path),sha256:hash(resolve(path))}));
 const sourceDigest=createHash('sha256').update(JSON.stringify(sources.map(({path,sha256})=>[relative('.',path),sha256]))).digest('hex');
 const hc=async(...args)=>JSON.parse((await execute(core,args,{windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
@@ -77,7 +78,7 @@ try{
    const ready=JSON.parse(readFileSync(join(directory,'foreground-ready.json'))),ui=JSON.parse(readFileSync(join(directory,'native-ui-ready.json')));
    assert.equal(ready.session,intake.native.session);assert.equal(ui.session,ready.session);assert.equal(ui.terminal,ready.terminal);
    assert.equal(ui.terminal,intake.native.owner.terminal);
-   const tuple=JSON.parse(readFileSync(join(directory,'native-session.json')));assert.equal(tuple.version,'0.166.0');assert.equal(tuple.model,'gpt-6-luna');assert.equal(tuple.reasoning,'low');
+   const tuple=JSON.parse(readFileSync(join(directory,'native-session.json')));assert.equal(tuple.version,'0.166.0');assert.equal(tuple.model,testModel.modelId);assert.equal(tuple.reasoning,'low');
    const memoryState=events().filter(e=>e.method==='mcpServer/startupStatus/updated'&&e.params?.threadId===ready.session&&e.params?.name==='herdr_factory_codebase_memory_mcp').at(-1)?.params;
    if(memoryState?.status==='failed'||memoryState?.status==='cancelled')throw Error('Native memory startup failed before cleanup: '+JSON.stringify(memoryState));
    if(memoryState?.status==='ready'){

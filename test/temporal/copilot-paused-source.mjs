@@ -121,7 +121,7 @@ test('a guarded native Copilot source session reopens after a durable pause', { 
     join(policy.policyRoot, 'test-model-policy'), '--plugin-dir', fence] };
   const owner = { id, directory: join(root, 'author'), cwd: work.path, executable: command.executable,
     args: nativeModelArgs([...command.args, '--no-ask-user', '--yolo'], testModel),
-    nativeCopilot: true, backend: { cli: 'copilot', model: 'gpt-6-luna', reasoning: 'low' }, backendCommand: command,
+    nativeCopilot: true, backend: { cli: 'copilot', model: testModel.modelId, reasoning: 'low' }, backendCommand: command,
     modelObservation: 1, codebaseMemory: false, timeoutMs: 0, agent: { role: 'developer', name: 'Guarded source fixture' },
     stdin: 'Call factory_pause_source exactly once. Its first call writes the controlled draft, then the controller stops that invocation. ' +
       'If this assignment includes Recovery evidence, call the same tool once to read the current worktree and return its exact structured result. ' +

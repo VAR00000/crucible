@@ -576,7 +576,7 @@ test('routed Copilot specifications and native launch transport preserve the iso
   const nativeAdapter = new HerdrAdapter(core, { ...coreEnvironment, COPILOT_HOME: policy.home, LOCALAPPDATA: policy.app });
   const send = (address, prompt, signal) => promisify(execFile)(core, ['send', '--json', '--force', address, prompt],
     { env: coreEnvironment, windowsHide: true, timeout: 15_000, signal });
-  const tuple = { cli: 'copilot', model: 'gpt-6-luna', reasoning: 'low' };
+  const tuple = { cli: 'copilot', model: testModel.modelId, reasoning: 'low' };
   const backend = { configuration: { version: 1, roles: { orchestrator: tuple, developer: tuple, verifier: tuple } },
     commands: { copilot: { executable: policy.executable, args: ['--no-auto-update', '--plugin-dir', join(policy.policyRoot, 'test-model-policy')] } } };
   const projectConfigFile = join(root, 'launch.json');

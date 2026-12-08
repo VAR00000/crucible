@@ -454,7 +454,7 @@ function superagentSkillRow(system: InstallerSystem, profile: Installation, fix:
   try { copies=checkSuperagentSkills(profile.root,system.env,fix); }
   catch(error) { return {...row(name,false,`Could not read the bundled superagent skill. ${(error as Error).message}`,false),warning:true}; }
   if(!copies)return row(name,false,'This release has no bundled superagent skill.',false);
-  if(!copies.length)return row(name,false,'If an agent operates Crucible, give it the bundled crucible-superagent skill.',false);
+  if(!copies.length)return row(name,false,'If an agent operates Crucible, install the bundled Crucible skills.',false);
   const done=copies.every(copy=>copy.status==='current'||copy.status==='updated');
   const notes=copies.flatMap(copy=>{
     const {skill,status}=copy;
@@ -462,6 +462,7 @@ function superagentSkillRow(system: InstallerSystem, profile: Installation, fix:
     switch(status){
       case 'current': return [];
       case 'updated': return [skillUpdateMessage(skill,copy.backup)];
+      case 'missing': return [`${skill} is missing. Run crucible doctor --fix to install it.`];
       case 'stale': return [`${skill} matches its recorded release and is stale. Run crucible doctor --fix to refresh it.`];
       case 'modified': return [`${skill} has local edits. Kept the owner's copy. ${replace}`];
       case 'unrecorded': return [`${skill} has no recorded installation hash. Kept the existing copy. ${replace}`];
@@ -1213,7 +1214,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
         await queue.requirePrivateSuperagentQueue();
         const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
         system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
-          (installed.backup?`\nSkill backup ${installed.backup}`:''));
+          (installed.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
       }finally{queue.close();}
     }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
   }

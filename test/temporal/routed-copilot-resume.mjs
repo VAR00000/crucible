@@ -188,8 +188,8 @@ test('a copied routed planner session survives Temporal Worker replacement and p
   const command = { executable: gate.command.executable, args: [...gate.command.args, '--no-auto-update',
     ...(delegate ? ['--plugin-dir', delegate] : []), '--plugin-dir', plugin] };
   spec = { id, directory, cwd: repo, executable: command.executable,
-    args: [...command.args, '--model', 'gpt-6-luna', '--reasoning-effort', 'low', '--no-ask-user', '--yolo'],
-    nativeCopilot: true, backend: { cli: 'copilot', model: 'gpt-6-luna', reasoning: 'low' }, backendCommand: command,
+    args: [...command.args, '--model', testModel.modelId, '--reasoning-effort', 'low', '--no-ask-user', '--yolo'],
+    nativeCopilot: true, backend: { cli: 'copilot', model: testModel.modelId, reasoning: 'low' }, backendCommand: command,
     nativeResume: { provider: 'copilot', session, path: clonedJournal, invocation: session, directory: join(root, 'invocations', session), required: true },
     modelObservation: 1, codebaseMemory: false, timeoutMs: 0,
     stdin: continuation ? 'Continue the read-only planning conversation. From your preceding answer, return JSON with only the properties "priorMessage" (the exact message string you gave the user) and "outcomes" (the ordered array of outcome labels). Use the retained conversation, do not change files or delegate, and do not look up anything outside this assigned input.' :

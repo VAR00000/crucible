@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -20,7 +21,7 @@ async function fixture(){
  const candidate=await git.command(repo,'rev-parse','HEAD');await git.command(repo,'switch','main');
  const workspace=await git.create({repo,target:'main'},'owned',join(root,'worker'),base),directory=join(root,'invocation');mkdirSync(directory);
  const invocation:Invocation={id:'owned-invocation',directory,cwd:workspace.path,executable:'codex',args:[],
-  backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},agent:{role:'developer',name:'Developer'},mvpMode:'change',
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},agent:{role:'developer',name:'Developer'},mvpMode:'change',
   routineApproval:{job:'owned',generation:1,workspace,repository:repo,target:'main',commits:[candidate]}};
  writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
  writeFileSync(join(directory,'native-session.json'),JSON.stringify({id:invocation.id,session:'thread'}));

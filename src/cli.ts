@@ -134,6 +134,7 @@ const commands: Record<string, CommandSyntax> = {
     operands:[1,1],requires:'name',options:['name','cron','at','note','json']},
   'schedule list': {usage:superagentUsage+jsonUsage,options:['json']},
   'schedule remove': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
+  'setup status': {usage:' [<project>]'+jsonUsage,operands:[0,1],options:['json']},
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
     options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
   doctor: {usage: ' [--install <checkout>] [--offline | [--deep] [--fix]] [--json]', options: ['install','offline','deep','fix','json'], installer: true},
@@ -196,7 +197,7 @@ function parseCommandLine(input: string[]) {
   }
   const child = base+' '+words[0];
   const grouped=['watch','project','contract','notify','lease','superagent','schedule'].includes(base??'');
-  const subcommand = grouped&&Object.hasOwn(commands,child);
+  const subcommand = (grouped||base==='setup')&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
   if (subcommand) words.shift();
   const command = name??'chat';
@@ -376,7 +377,7 @@ async function ownerWakeExit(code:number,retryState?:string){
 }
 if(asSuperagent||watcherCommand){
   try{
-    if(explicitState===undefined&&(watcherCommand||options.has('intake')||['status','conversation','discard','dismiss','notify','land'].includes(startupCommand)))
+    if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||options.has('intake')||['status','conversation','discard','dismiss','notify','land'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
       const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
@@ -402,6 +403,23 @@ if(asSuperagent||watcherCommand){
     const message=error instanceof Error?error.message:String(error);
     console.error(output().text(superagentToken?message.replaceAll(superagentToken,'[credential redacted]'):message));
     process.exit(await ownerWakeExit(1));
+  }
+}
+if(commandName==='setup status'){
+  try{
+    const {readSetupStatus,formatSetupStatus}=await import('./setup-status.ts');
+    if(superagentContext?.scope.goal)throw Error('Setup status needs a project or installation scope.');
+    const scope=superagentContext?.scope.project;
+    if(scope&&args[2]&&args[2]!==scope)throw Error('Use the project ID assigned to this superagent.');
+    const selector=args[2]??scope;
+    if(explicitState===undefined&&!superagentContext)state=await repositoryState(selector&&existsSync(selector)
+      ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
+    const status=await readSetupStatus(state,selector,{identity:superagentContext?.actor.name,registeredOnly:!!superagentContext});
+    writeFileSync(1,(jsonOutput?output().json(status):output().text(formatSetupStatus(status)))+'\n');
+    process.exit(0);
+  }catch(error){
+    writeFileSync(2,redactCredentials((error as Error).message)+'\n');
+    process.exit(1);
   }
 }
 if(startupCommand==='dashboard'&&options.has('ensure')){

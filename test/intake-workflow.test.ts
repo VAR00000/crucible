@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -91,7 +92,7 @@ test('intake and coordination guard admit supplied sources without granting adja
       invocation:'issue',status:'read' as const,observedAt:'fixture',directory:issueDirectory,file:source}]};
     const coordination={job:job.id,reason:'Read the check output',evidence:['output'],invocation:'author',directory:coordinationDirectory};
     for(const cli of ['copilot','codex','claude'] as const){
-      const binding={cli,model:cli==='claude'?'claude-haiku-5-5':'gpt-6-luna',reasoning:'low'} as const;
+      const binding={cli,model:cli==='claude'?'claude-haiku-5-5':testModel.modelId,reasoning:'low'} as const;
       const commands={[cli]:{executable:process.execPath,args:[]}};
       const command=backendIntakeCommand({version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},commands);
       for(const active of [false,true]){

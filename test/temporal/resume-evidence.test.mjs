@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -62,7 +63,7 @@ test('Temporal keeps the exact stopped Codex author thread when renewing an inte
     const root=mkdtempSync(join(tmpdir(),'hf-resume-codex-')),adapter=new HerdrAdapter();
     const id=randomUUID(),directory=join(root,'invocation'),session=randomUUID(),path=join(root,'rollout.jsonl');
     const controlled={id,directory,cwd:root,executable:process.execPath,args:['-e','setInterval(() => {}, 1000)']};
-    const invocation={...controlled,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},
+    const invocation={...controlled,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},
       agent:{role:'developer',name:'Controlled Codex author'}};
     const handle=await adapter.launch(controlled);
     try{
@@ -181,7 +182,7 @@ test('Temporal resume requires the stopped Copilot checkpoint of the exact prede
       writeFileSync(join(continued.directory,'invocation.json'),JSON.stringify(continued));
       writeFileSync(join(continued.directory,'native-checkpoint.json'),JSON.stringify({...checkpoint,id:continued.id}));
       writeFileSync(join(continued.directory,'native-session.json'),JSON.stringify({id:continued.id,provider:'copilot',session:id,version:'1.0.105'}));
-      const model={modelId:'gpt-6-luna',reasoningEffort:'low'};
+      const model={modelId:testModel.modelId,reasoningEffort:'low'};
       writeFileSync(join(continued.directory,'model-selection.json'),JSON.stringify({session:id,...model}));
       const continuedResume=await prepareResume(continued,undefined,true);
       assert.deepEqual(continuedResume.model,model);

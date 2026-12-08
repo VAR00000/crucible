@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import {assertCaseDispatch,caseTickets} from '../src/case-dispatch.ts';
 import assert from 'node:assert/strict';
@@ -7000,7 +7001,7 @@ test('the project page keeps setup warnings visible until the owner records the 
       export:{repository:'example/checks',base:'main',author:'Fixture <fixture@example.test>'}},
   ];
   writeFileSync(file,JSON.stringify({...config,bootstrap:undefined,target:'release',tracker:{type:'github',repo:'example/records'},checks,
-    backend:{default:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},roles:{verifier:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}}},
+    backend:{default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort},roles:{verifier:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}}},
     parallelism:{maxParallelTickets:2,maxAgentsPerTicket:1,maxLocalJobs:3},concurrency:1,maxRepairRounds:4,
     autonomy:'conservative',triage:{autoApply:true,narrowingRounds:3},costBudgets:{projectDay:{tokens:1000},goal:{tokens:100}}}));
   assert.deepEqual(await projectWarnings(),[]);
@@ -7010,7 +7011,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.equal(second.setup.repo,repo);
   assert.deepEqual(second.setup.tracker,{type:'github',repo:'example/records'});
   assert.deepEqual(second.setup.roles.map(({backend,model})=>[backend,model]),[
-    ['codex','gpt-6-luna'],['codex','gpt-6-luna'],['claude','claude-haiku-5-5']]);
+    ['codex',testModel.modelId],['codex',testModel.modelId],['claude','claude-haiku-5-5']]);
   assert.deepEqual(second.setup.checks.map(({name,stage})=>[name,stage]),[['unit','fast'],['mutation','full'],['remote','CI export']]);
   assert.equal(/--api-key|opaque-check-value|opaque-env-value|verify\.yml|example\/checks/.test(JSON.stringify(second.setup)),false,
     'Setup must omit check arguments, environment values and CI workflow settings');

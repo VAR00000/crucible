@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import {caseOutcome,optionalCasePlanning} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -128,7 +129,7 @@ test('native context and delegate preserve an unacknowledged Temporal intake', a
     const identity = processIdentity(process.pid);
     assert.ok(identity);
     const owner = { pid: process.pid, token: randomUUID(), identity };
-    const backend = { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' } as const;
+    const backend = { cli: 'codex', model: testModel.modelId, reasoning: 'low' } as const;
     const intake = store.createNativeIntake('fixture', { session, owner, backend });
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
     const ready = store.updateIntake(intake.id, intake.revision, {
@@ -385,7 +386,7 @@ test('configured native startup selects a drained Temporal route without launchi
     store.registerProject(project);
     assert.deepEqual(store.fenceDrainedRepository(root, 'fixture'), []);
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
-    const backend = { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' } as const;
+    const backend = { cli: 'codex', model: testModel.modelId, reasoning: 'low' } as const;
     const configuration = { version: 1, roles: { orchestrator: backend, developer: backend, verifier: backend } } as const;
     const inspect = async () => ({ catalogs: [], executables: { codex: 'unused-codex.exe' } });
     const before = store.selection();

@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -81,7 +82,7 @@ async function ticketScenario(t,scenario='normal'){
     brief:{outcome:'Deliver the requested files',acceptance:chain?acceptance:acceptance.slice(0,1),dependencies:[]},plan,instructions:captureInstructions(state)});
   const bound=await openTickets(store,intake.id,{env:tracker.env});
   assert.equal(bound.tickets.filter(item=>item.ticket&&!item.created).length,plan.length);
-  const codex={cli:'codex',model:'gpt-6-luna',reasoning:'low'},claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'};
+  const codex={cli:'codex',model:testModel.modelId,reasoning:'low'},claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'};
   // Only short Node fixtures run. Neither a provider executable nor a real tracker is reachable here.
   const backend={configuration:{version:1,roles:{orchestrator:codex,developer:codex,verifier:claude,triage:codex,rulingReview:claude}},
     commands:{codex:{executable:process.execPath,args:[]},claude:{executable:process.execPath,args:[]}}};

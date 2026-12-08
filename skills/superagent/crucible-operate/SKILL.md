@@ -1,0 +1,22 @@
+---
+name: crucible-operate
+description: Operate the Crucible installation, register or connect a superagent, or verify delivery.
+---
+
+# Operate Crucible
+
+Use the [commands and evidence](../crucible-superagent/references/commands.md) for dashboard, worker recovery, delivery verification, lifecycle commands and machine leases.
+
+For a registration or refresh in an owner-authorized session, follow [installation and recovery](../crucible-superagent/references/watchers.md#install-and-start). In the owner's named Claude Code chat, load the identity credential securely and run `crucible superagent connect --session "<session name>" --as <superagent>`. The chat and headless sender must use the same permission-mode class or allow cross-session inbound messages. A new named session replaces the previous chat. Check the Superagent page after delivery or when it reports an unreachable chat. Follow [notification setup](../crucible-superagent/references/watchers.md#notify-the-owners-phone) for requested phone alerts.
+
+For guard refusals, use the dashboard or doctor counts by release. Report the denied command and rule for a verified Crucible fault. [Report a defect](../crucible-superagent/references/crucible-bugs.md)
+
+For releases, verify the recorded smoke delivery against the selected revision. Stable promotion needs delivery on the published canary and zero Crucible-fault stops there. Use the maintainer checkout's `docs/ENGINEERING.md` release procedure. The owner controls publication and overrides.
+
+**Anticipate what the owner needs**\
+Before sending a plan or status update, start every step that does not depend on another now, in parallel, but only within the machine's capacity: heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once; check that the plan reaches the owner's actual goal. If a constraint blocks progress, propose a way around it in the same message. Put every rule you state into the relevant code, docs or this skill. Prepare what the owner will want to see, such as links, screenshots or a dashboard. Briefly say what you changed because of this check.
+
+**Waiters must be able to finish.** Before starting any background wait, run its condition once and confirm it can become true (a search for running processes must exclude itself; prefer waiting on a task id, a file or a CI run id), give it a hard time limit, and check the effect it waits for, such as a CI run having started or a port answering, within minutes instead of trusting the notification.
+
+**Stop when it does not converge**\
+If the same kind of finding or failure returns in two rounds of reviews, CI runs or real deliveries, stop the loop. Put the evidence side by side, find the shared cause, and replace case-by-case fixes with one rule that covers the whole class or a closed list of cases, recording any problem you accept leaving open. Tell the owner what you found and how you will address it before continuing, without waiting to be asked. In every status report, name the number that matters and say whether it is falling.

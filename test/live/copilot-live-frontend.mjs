@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -59,7 +60,7 @@ export function copilotLiveFrontend({store,control,directory,hc,until}){
     if(!front?.owner?.inputReady||!front.owner.childPid||front.active)return;
     if(json(join(policy.policyRoot,'test-model-policy/ready.json')).session!==front.session)return;
     if(!events().slice(boundary).some(event=>event.type==='assistant.turn_end'&&!event.agentId))return;
-    assert.deepEqual(front.backend,{cli:'copilot',model:'gpt-6-luna',reasoning:'low'});return true;
+    assert.deepEqual(front.backend,{cli:'copilot',model:testModel.modelId,reasoning:'low'});return true;
    });
    const startup=events().slice(boundary).findLast(event=>event.type==='assistant.message'&&!event.agentId&&event.data.content&&!event.data.toolRequests?.length);
    assert.ok(startup);await rendered(startup.data.content,name+'-bootstrap');

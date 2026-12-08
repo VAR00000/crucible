@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
@@ -41,7 +42,7 @@ function externalWorker(f:Awaited<ReturnType<typeof ownerFixture>>,owner:string,
  const marker=join(directory,'executed'),manifest=join(directory,'invocation.json');
  writeFileSync(manifest,JSON.stringify({id,directory,cwd:f.workspace,executable:process.execPath,
   args:['-e',`require('fs').writeFileSync(${JSON.stringify(marker)},'executed');${complete?'':'setInterval(()=>{},1000)'}`],timeoutMs:0,
-  ...(codex?{backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}}:{})}));
+  ...(codex?{backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}}:{})}));
  const launch=writeNativeLaunch(join(directory,'launch.mjs'),fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url)),[manifest],
   {...process.env,HERDR_FACTORY_CHECK_OWNER:owner});
  const child=spawn(process.execPath,[launch],{windowsHide:true,stdio:'ignore'});

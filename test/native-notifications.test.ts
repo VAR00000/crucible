@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {spawn,execFileSync} from 'node:child_process';
@@ -20,7 +21,7 @@ test('the Copilot extension publishes the Factory answer brief and plan at sessi
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
  try{
   store.registerProject({id:'p',repo:root,target:'main',checks:[]});
-  const intake=store.createNativeIntake('p',{session,owner,backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'}});
+  const intake=store.createNativeIntake('p',{session,owner,backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'}});
   const binding=join(root,'binding.json');
   writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,bootstrap:'Load context.'}));
   let parameters:unknown;

@@ -19,12 +19,12 @@ const projectId=(key:string)=>'repo-'+createHash('sha256').update(key).digest('h
 const legacyNodeCheckReason='Node project commands are detected from package.json; advanced language metrics are unavailable without a configured collector';
 const checkFingerprint=(checks:CheckCommand[])=>createHash('sha256').update(JSON.stringify(checks)).digest('hex');
 
-function nodeCheckPolicy(repo:string):Pick<Project,'checks'|'inferredChecks'>{
+function nodeCheckPolicy(repo:string,portable=false):Pick<Project,'checks'|'inferredChecks'>{
   const manifest=JSON.parse(readFileSync(join(repo,'package.json'),'utf8'));
   if(manifest.packageManager&&!/^npm@/.test(manifest.packageManager)||!manifest.packageManager&&['pnpm-lock.yaml','yarn.lock','bun.lock','bun.lockb'].some(file=>existsSync(join(repo,file))))
     throw Error('Configure explicit project commands for the pinned package manager');
   if(typeof manifest.scripts?.test!=='string'||!manifest.scripts.test.trim())throw Error('Node startup requires a test script or explicit project checks');
-  const checks=nodeChecks(manifest);
+  const checks=nodeChecks(manifest,portable);
   return {checks,inferredChecks:{source:'npm-scripts',fingerprint:checkFingerprint(checks)}};
 }
 
@@ -73,20 +73,20 @@ export function refreshInferredNodeChecks(project:Project,store:FactoryStore):Pr
 
 const projectFiles=projectFileCandidates;
 
-function nodeChecks(manifest: { scripts: Record<string,string>; herdrFactoryCrossBaseInputs?: Record<string,unknown>; herdrFactoryShortChecks?: unknown }): Project['checks'] {
+function nodeChecks(manifest: { scripts: Record<string,string>; herdrFactoryCrossBaseInputs?: Record<string,unknown>; herdrFactoryShortChecks?: unknown },portable:boolean): Project['checks'] {
   const hasScript=(name:string)=>typeof manifest.scripts[name]==='string'&&manifest.scripts[name].trim();
   const names=['check','typecheck','build',hasScript('test:delivery')?'test:delivery':'test'].filter(hasScript);
   const shortChecks=manifest.herdrFactoryShortChecks;
   if(shortChecks!==undefined&&(!Array.isArray(shortChecks)||shortChecks.some(name=>!names.includes(name))))
     throw Error('herdrFactoryShortChecks must list detected npm check scripts');
-  const npm=[process.env.npm_execpath,join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js')].find(path=>path&&path.endsWith('npm-cli.js')&&existsSync(path));
-  if(!npm)throw Error('Cannot locate npm CLI; configure explicit project commands');
+  const npm=portable?undefined:[process.env.npm_execpath,join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js')].find(path=>path&&path.endsWith('npm-cli.js')&&existsSync(path));
+  if(!npm&&!portable)throw Error('Cannot locate npm CLI; configure explicit project commands');
   return names.map(name=>{
     const crossBaseInputs=manifest.herdrFactoryCrossBaseInputs?.[name];
     if(crossBaseInputs!==undefined&&!validCrossBaseInputs(crossBaseInputs))
       throw Error('Invalid herdrFactoryCrossBaseInputs declaration for npm run '+name);
-    return {name:'npm run '+name,kind:'test',executable:process.execPath,
-      args:[npm,'run',name],
+    return {name:'npm run '+name,kind:'test',executable:npm?process.execPath:'npm',
+      args:npm?[npm,'run',name]:['run',name],
       runOnContribution:false,...(crossBaseInputs?{crossBaseInputs}:{}),
       ...(shortChecks?.includes(name)?{verificationClass:'short' as const}:{})};
   });
@@ -209,13 +209,13 @@ const inferenceFailure='Cannot infer test commands for this repository; declare 
 const command=(name:string,executable:string,args:string[]):CheckCommand=>({name,kind:'test',executable,args,runOnContribution:false});
 
 /** Guesses check commands for common ecosystems. A convenience only: any repository can declare its own `checks`. */
-export function inferChecks(repo:string,files:string[]):Pick<Project,'checks'|'inferredChecks'>{
+export function inferChecks(repo:string,files:string[],{portable=false}={}):Pick<Project,'checks'|'inferredChecks'>{
   const root=new Set(files.filter(file=>!file.includes('/')));
   const auxiliary=/^(?:scripts|tools|vendor|test\/fixtures|tests\/fixtures)\//i;
   if(files.includes('package.json')){
     if(files.some(file=>!auxiliary.test(file)&&(file.endsWith('.csproj')||/(^|\/)(?:pyproject\.toml|setup\.py)$/.test(file))))
       throw Error('Mixed primary project manifests need explicit commands; declare them under `checks` in crucible.json.');
-    return nodeCheckPolicy(repo);
+    return nodeCheckPolicy(repo,portable);
   }
   if(root.has('Cargo.toml'))return {checks:[command('cargo test','cargo',['test'])]};
   if(root.has('go.mod'))return {checks:[command('go test','go',['test','./...'])]};

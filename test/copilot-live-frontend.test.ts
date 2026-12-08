@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
@@ -16,7 +17,7 @@ test('foreground startup failure stops its real owned process without waiting fo
  const root=mkdtempSync(join(tmpdir(),'hf-front-no-runner-')),state=join(root,'state'),home=join(root,'home');
  mkdirSync(state);mkdirSync(home);writeFileSync(join(home,'settings.json'),'{}');
  const store=new FactoryStore(join(state,'factory.sqlite')),project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
- const binding={cli:'copilot' as const,model:'gpt-6-luna',reasoning:'low'};
+ const binding={cli:'copilot' as const,model:testModel.modelId,reasoning:'low'};
  const backend={configuration:{version:1 as const,roles:{orchestrator:binding,developer:binding,verifier:binding}},
   commands:{copilot:{executable:process.execPath,args:['--no-auto-update','--plugin-dir',join(root,'test-model-policy')]}}};
  store.requestSelection(project,backend);store.completeSelection(store.selection().revision,project.id);

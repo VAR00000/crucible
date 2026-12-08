@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,appendFileSync,rmSync} from 'node:fs';
@@ -19,7 +20,7 @@ function fixture(continuation?:{ready?:boolean;submit:(prompt:string,expectedTur
  execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(root,'factory.sqlite'));store.registerProject({id:'p',repo:root,target:'main',checks:[]});
  const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()};
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const,intake=store.createNativeIntake('p',{session,owner,backend});
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const,intake=store.createNativeIntake('p',{session,owner,backend});
  const file=join(root,'binding.json');writeFileSync(file,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,backend,bootstrap:nativeBootstrap}));
  const factory=openNativeFactory(file),owned=new Set(['factory-input']),observer=codexInputObserver(factory,session,owned,continuation);
  const event=(text:string,itemId='item',clientId:string|null='tui-input',threadId:string=session,type='userMessage',method='item/started')=>({method,

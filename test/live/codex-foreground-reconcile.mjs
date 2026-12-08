@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Reconcile retained native observations after a fixture observation window.
 // Never starts a model turn; it resumes only an already-completed captured turn.
 import assert from 'node:assert/strict';
@@ -22,7 +23,7 @@ try{
  assert.equal(initial.native.discussionOnly,true);assert.equal(initial.native.input.human,true);assert.equal(store.list().length,0);
  const observed=events();nativeDiscussionEvidence(observed,thread,initial.native.input.event);
  const contexts=readFileSync(initial.native.codexSession.path,'utf8').trim().split('\n').map(JSON.parse).filter(item=>item.type==='turn_context');
- for(const context of contexts){assert.equal(context.payload.model,'gpt-6-luna');assert.equal(context.payload.effort,'low');}
+ for(const context of contexts){assert.equal(context.payload.model,testModel.modelId);assert.equal(context.payload.effort,'low');}
  for(const name of ['failed-start','first-session']){
   const owner=json(join(root,name,'frontend-owner.json'));assert.notEqual(processIdentity(owner.pid),owner.identity);assert.equal(inspectWorkerJob(owner.job),-1);
  }
@@ -63,7 +64,7 @@ try{
  const baseline=existsSync(join(root,'baseline.json'))?json(join(root,'baseline.json')):undefined;
  if(baseline)assert.equal(await git('rev-parse','HEAD'),baseline.base);
  const usage=observed.filter(event=>event.method==='thread/tokenUsage/updated').at(-1)?.params.tokenUsage;
- const proof={root,session:thread,model:'gpt-6-luna',reasoning:'low',nativeHumanReply:true,processedReceipt:true,nativeTurnCompleted:true,
+ const proof={root,session:thread,model:testModel.modelId,reasoning:'low',nativeHumanReply:true,processedReceipt:true,nativeTurnCompleted:true,
   modelTurnsStarted:1,usage,sameProviderResumed:true,resumeModelTurnsStarted:0,ownedProcessesStopped:true,
   sourcePreserved:baseline?true:null,sourceCheckoutClean:true,
   originalFixturePassed:false,originalObservationFailure:json(join(root,'failure.json')).error,

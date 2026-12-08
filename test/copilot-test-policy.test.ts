@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,appendFileSync,rmSync} from 'node:fs';
@@ -32,10 +33,10 @@ test('Copilot worker audit rejects an escaped home and wrong descendant model us
  t.after(()=>{assert.equal(dirname(resolve(root)),resolve(tmpdir()));rmSync(root,{recursive:true,force:true});});
  const session='worker-session',journalDirectory=join(home,'session-state',session);mkdirSync(journalDirectory,{recursive:true});
  const journal=join(journalDirectory,'events.jsonl'),checkpoint=join(directory,'native-checkpoint.json');
- const invocation={id:session,nativeCopilot:true,cwd,args:['--model','gpt-6-luna','--reasoning-effort','low']};
+ const invocation={id:session,nativeCopilot:true,cwd,args:['--model',testModel.modelId,'--reasoning-effort','low']};
  writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
  const policy={home} as Parameters<typeof assertCopilotInvocationPolicy>[1];
- const start={type:'session.start',data:{sessionId:session,selectedModel:'gpt-6-luna',reasoningEffort:'low',context:{cwd}}};
+ const start={type:'session.start',data:{sessionId:session,selectedModel:testModel.modelId,reasoningEffort:'low',context:{cwd}}};
  const save=(path:string,events:unknown[])=>writeFileSync(path,events.map(event=>JSON.stringify(event)).join('\n')+'\n');
  const bind=(path:string)=>writeFileSync(checkpoint,JSON.stringify({id:session,provider:'copilot',session,path,cwd}));
  save(journal,[start]);bind(journal);assertCopilotInvocationPolicy(directory,policy);
@@ -49,9 +50,9 @@ test('Copilot worker audit rejects an escaped home and wrong descendant model us
  rmSync(journal);
  assert.throws(()=>assertCopilotInvocationPolicy(directory,policy),/bypassed the isolated Copilot policy home/);
  save(journal,[start]);
- bind(journal);save(journal,[start,{type:'subagent.configured',agentId:'reviewer',data:{model:'gpt-5.6-luna',reasoningEffort:'low'}},
+ bind(journal);save(journal,[start,{type:'subagent.configured',agentId:'reviewer',data:{model:'gpt-6.1-sol',reasoningEffort:'low'}},
   {type:'subagent.started',agentId:'reviewer'}]);
- assert.throws(()=>assertCopilotInvocationPolicy(directory,policy),/delegate did not resolve to Luna\/Low/);
+ assert.throws(()=>assertCopilotInvocationPolicy(directory,policy),/delegate did not resolve to test model\/Low/);
  bind(journal);writeFileSync(checkpoint,JSON.stringify({id:session,provider:'copilot',session:'different',path:journal,cwd}));
  assert.throws(()=>assertCopilotInvocationPolicy(directory,policy),/session identity changed/);
 });

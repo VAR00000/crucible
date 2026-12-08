@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -75,7 +76,7 @@ test('nested assignment preparation retains the configured role bindings across 
   const base = await git.target(project);
   const instructions = captureInstructions(root);
   const owner = { id: randomUUID(), cwd: repo, instructions };
-  const copilot = { cli: 'copilot', model: 'gpt-6-luna', reasoning: 'low' };
+  const copilot = { cli: 'copilot', model: testModel.modelId, reasoning: 'low' };
   const codex = { ...copilot, cli: 'codex' };
   const backend = {
     configuration: { version: 1, roles: { orchestrator: copilot, developer: codex, verifier: copilot } },

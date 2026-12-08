@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {cpSync,existsSync,mkdtempSync,mkdirSync,readdirSync,readFileSync,writeFileSync,appendFileSync} from 'node:fs';
@@ -23,7 +24,7 @@ test(`Codex idle guidance supply preserves execution and uncertainty: ${mode}`,a
  const old=captureInstructions(state),store=new FactoryStore(join(state,'factory.sqlite'));let factory:ReturnType<typeof openNativeFactory>|undefined;
  try{
   store.registerProject({id:'p',repo:root,target:'main',checks:[]});
-  const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
   const intake=store.createNativeIntake('p',{session,owner,backend,suppliedInstructions:old,loadedInstructions:{revision:old.revision,session,owner:owner.token,event:'old',observed:{id:'old',timestamp:'2026-11-06T00:00:00Z'}}});
   const job=store.accept({project:'p',outcome:'Retain paused implementation',acceptance:['Preserve source'],dependencies:[]});
   const paused=store.update(job.id,job.revision,'pause',{phase:'Paused',instructions:old});
