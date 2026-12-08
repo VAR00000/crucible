@@ -1,7 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {base,now,open,overflow,skip,states,useWebKit} from './dashboard-browser-fixture.ts';
+import {base,fixture,nextDashboardPoll,now,open,overflow,recorded,recordedAction,skip,states,useWebKit} from './dashboard-browser-fixture.ts';
 
 useWebKit();
 
@@ -10,10 +11,16 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
   const errors:string[]=[];
   const snapshot=structuredClone(states['phone-run']!);
   snapshot.banners=['A worker warning','A tracker warning'];
+  snapshot.bannerEvents=['worker-warning','tracker-warning'];
+  const warningAt=new Date(2026,0,14,21,10).toISOString();
+  snapshot.superagent={detectorHeartbeat:null,registrations:[],schedules:[],log:[],
+    events:snapshot.bannerEvents.map(id=>({status:'pending',registrations:[],
+      event:{id:id!,kind:'banner',time:warningAt,reason:'Fixture warning',project:null,goal:null,ticket:null}}))};
   snapshot.whatsNew={releaseId:'fixture-release',version:'1.4.0',since:'1.3.0',sections:[]};
   snapshot.running[0]!.outcomes[0]!.title='A long ticket title that needs to truncate on an iPhone without hiding its status or time';
   const updatedAt=new Date(now-600_000).toISOString();
-  const issue={identity:'fixture-900',label:'#900',title:'Review the tracker backlog',url:'https://example.test/tickets/900',dependencies:[],updatedAt};
+  const issue={identity:'fixture-900',label:'#900',title:'Review the tracker backlog',url:'https://example.test/tickets/900',
+    dependencies:[],inProgressElsewhere:true as const,updatedAt};
   const page=await open('phone-run',{width:430,height:932,deviceScaleFactor:3,mobile:true,errors,snapshot,trackerQueue:{issues:[issue]}});
   try{
     assert.deepEqual(errors,[]);
@@ -24,6 +31,7 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     const cards=page.locator('.desk-metric');
     const queued=page.locator('#now-queued [data-desk-row]',{hasText:issue.title});
     await queued.waitFor();
+    assert.equal(await queued.getByText('In progress elsewhere',{exact:true}).isVisible(),true);
     assert.equal(await queued.locator('time').getAttribute('datetime'),updatedAt);
     for(let i=0;i<4;i++){
       assert.equal(Number(await cards.nth(i).locator('strong').textContent()),await sections.nth(i).locator('[data-desk-row]').count());
@@ -41,6 +49,16 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     assert.equal(await warnings.locator('p:visible').count(),0);
     await warnings.locator('summary').tap();
     assert.equal(await warnings.locator('p:visible').count(),2);
+    assert.deepEqual(await warnings.locator('time').allInnerTexts(),['yesterday 21:10','yesterday 21:10']);
+    await warnings.getByRole('button',{name:'Mark handled'}).first().tap();
+    await recordedAction('superagent-handle-warning');
+    assert.deepEqual(recorded().at(-1),{kind:'superagent-handle-warning',event:'worker-warning'});
+    Object.assign(snapshot.superagent.events[0]!,{status:'handled',handledBy:'owner',handledAt:new Date(now).toISOString()});
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    const remaining=page.locator('#banners .banner');
+    assert.equal(await remaining.count(),1);
+    assert.match(await remaining.innerText(),/yesterday 21:10.*A tracker warning/);
     const row=sections.nth(1).locator('[data-desk-row]').first();
     const geometry=await sections.locator('[data-desk-row]').evaluateAll(nodes=>nodes.map(node=>{
       const box=node.getBoundingClientRect();

@@ -345,6 +345,24 @@ test('a Codex role gets one reminder each for missing JSON and missing invariant
  assert.ok(records.has('codex-format-retry'));
 });
 
+test('a Codex format reminder waits for spend admission after the first turn',async()=>{
+ const events=new CodexRoleEvents('root',()=>{});
+ let starts=0,admissions=0;
+ const rpc={request:async<T>(method:string):Promise<T>=>{
+  if(method==='thread/list')return {data:[],nextCursor:null} as T;
+  assert.equal(method,'turn/start');starts++;
+  events.accept({method:'turn/completed',params:{threadId:'root',turn:{id:'first',status:'completed',
+   items:[{id:'answer',type:'agentMessage',phase:'final_answer',text:'Done.'}]}}});
+  return {turn:{id:'first'}} as T;
+ }};
+ await assert.rejects(collectCodexRole(rpc,'root',{cli:'codex',model:'gpt-6-luna',reasoning:'low'},events,()=>{},undefined,{
+  input:'GUIDE\n\nAssignment:\n{"role":"verifier"}'+"\n\nBefore returning the role's JSON result, evidence.",
+  admitFollowUp:()=>{admissions++;throw Error('Budget limit reached');},
+ }),/Budget limit reached/);
+ assert.equal(starts,1);
+ assert.equal(admissions,1);
+});
+
 test('a Codex usage limit waits for the stated reset and continues the same thread',async()=>{
  const texts:string[]=[],records=new Map<string,any>(),waited:number[]=[],output:any[]=[],events=new CodexRoleEvents('root',value=>output.push(value));
  const connection={request:async<T>(method:string,params:Record<string,any>):Promise<T>=>{

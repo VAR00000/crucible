@@ -1,6 +1,7 @@
+import {clearInvocationCost,costBindingFile,invocationCost} from '../invocation-cost.ts';
 import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../issues.ts';
 import {ArchitectureRulesChanged,assertArchitectureRules} from '../architecture.ts';
-import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationProgress,readInvocationResult} from '../herdr.ts';
+import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult} from '../herdr.ts';
 import {sharedCheckActive} from '../shared-check.ts';
 import {retainedNativeModel} from '../native-worker-model.ts';
 import {readNativeRoleCheckpoint} from '../native-role-resume.ts';
@@ -42,7 +43,7 @@ import {checkInputFiles} from '../check-environment.ts';
 import {readAffectedPaths} from '../affected-checks.ts';
 import {failedCheckOutput} from '../check-output.ts';
 import {checkBuildStepEvidence} from '../npm-check-steps.ts';
-import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED} from '../temporal-evidence-signatures.ts';
+import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,costBudgetHold} from '../temporal-evidence-signatures.ts';
 import {FactoryStore} from '../store.ts';
 import {announceBlockedTicket as announceTicket,settleTicket} from '../tickets.ts';
 import {ticketCriteriaMatchCommit,ticketCriterionEvidence} from '../ticket-verdict.ts';
@@ -1008,8 +1009,15 @@ export async function currentBackendSelection(invocation){
   }finally{store.close();}
 }
 
-export async function executeInvocation(scheduled,beforeStart){
+export async function clearCostHold(scheduled){
+  const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  if(state)clearInvocationCost(state,temporalVerifierArtifactLocation(scheduled));
+}
+
+export async function executeInvocation(scheduled,admission){
   const context=Context.current(),adapter=new HerdrAdapter();
+  const beforeStart=typeof admission==='function'?admission:undefined;
+  const costAdmission=beforeStart?undefined:admission;
   context.cancellationSignal.throwIfAborted();
   const invocation=temporalVerifierArtifactLocation(scheduled);
   const recovered=invocation!==scheduled;
@@ -1076,12 +1084,26 @@ export async function executeInvocation(scheduled,beforeStart){
       writeFileSync(staging,JSON.stringify({id:invocation.id,...value}));
       renameSync(staging,waitControl);
     };
+    const budgetBlocked=new Error('The invocation is waiting for a cost budget re-check');
+    let budgetReason;
+    const costProvider=provider??(invocation.agent||context.info.workflowType==='intakeTurnWorkflow'?'unknown':undefined);
+    const costCheck=state&&costProvider&&existsSync(join(state,'factory.sqlite'))?()=>{
+      const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+      let decision;
+      try{decision=invocationCost(store,context.info.workflowExecution,invocation,costProvider,costAdmission);}
+      finally{store.close();}
+      if(!decision)return;
+      if(!decision.admitted){budgetReason=decision.reason;throw budgetBlocked;}
+      const path=costBindingFile(invocation),serialized=JSON.stringify(decision.binding);
+      if(!publishInvocationArtifact(path,serialized)&&readFileSync(path,'utf8')!==serialized)
+        throw Error('Retained usage binding changed');
+    }:undefined;
     const planningRules=invocation.planningArchitectureRules;
-    const handle=await adapter.launch(invocation,predecessor||recovered||controlledWait||planningRules||beforeStart?async()=>{
+    const handle=await adapter.launch(invocation,predecessor||recovered||controlledWait||planningRules||beforeStart||costCheck?async()=>{
       if(planningRules)assertArchitectureRules({repo:invocation.cwd,architecture:planningRules.settings},planningRules.files);
       if(beforeStart)await beforeStart();
       if(controlledWait&&!existsSync(waitControl))writeWaitControl({});
-      if(!predecessor&&!recovered)return;
+      if(!predecessor&&!recovered){costCheck?.();return;}
       const checkStop=()=>{
         if(recovered&&context.cancellationSignal.aborted)claimVerifierTransport(invocation,'startup','cancel');
         context.cancellationSignal.throwIfAborted();
@@ -1121,6 +1143,7 @@ export async function executeInvocation(scheduled,beforeStart){
         if(!matches)throw stale;
         if(control&&!predecessor.fenceDispatch)await checkControls(control);
       }
+      costCheck?.();
       if(predecessor?.fenceDispatch||recovered){
         let claimed;
         try{claimed=claimVerifierTransport(invocation,'dispatch','launch');}
@@ -1133,6 +1156,7 @@ export async function executeInvocation(scheduled,beforeStart){
         }
       }
     }:undefined,recovered,()=>{retained=true;}).catch(async error=>{
+      if(error===budgetBlocked)return budgetBlocked;
       if(error instanceof ArchitectureRulesChanged)admissionFailures.set(error,PLANNING_ARCHITECTURE_CHANGED);
       if(predecessor?.fenceDispatch)context.cancellationSignal.throwIfAborted();
       if(error instanceof InvocationDirectoryError && context.info.activityType==='executeInvocation' && context.info.workflowExecution &&
@@ -1156,6 +1180,7 @@ export async function executeInvocation(scheduled,beforeStart){
       return error;
     });
     if(handle===paused)return await settlePause();
+    if(handle===budgetBlocked)return {state:'unavailable',directory:invocation.directory,failure:budgetReason,failureCode:costBudgetHold};
     if(handle instanceof Error)return {state:'unavailable',directory:invocation.directory,failure:handle.message,
       failureCode:admissionFailures.get(handle),...execution};
     const readWait=(name='')=>{
@@ -1166,8 +1191,9 @@ export async function executeInvocation(scheduled,beforeStart){
     };
     // Only a provider-limited model role reads its owning workflow's controls; checks and publications have none.
     const owner=controlledWait?context.info.workflowExecution:undefined;
-    const stopAtProviderWait=async()=>{
+    const stopAtProviderWait=async(costWaiting=false)=>{
       await adapter.stop(handle);
+      if(costWaiting&&state)clearInvocationCost(state,invocation);
       return {state:'interrupted',directory:invocation.directory,failureCode:PROVIDER_WAIT_PAUSED,...execution};
     };
     let nextWaitQuery=0,readyAttempt;
@@ -1195,6 +1221,14 @@ export async function executeInvocation(scheduled,beforeStart){
       const output=!invocation.agent&&!invocation.nativeCopilot&&observed.state==='completed'&&observed.exitCode!==0
         ?failedCheckOutput(observed.directory??invocation.directory):undefined;
       const attempt=controlledWait?readWait()?.attempt:undefined;
+      const costWaiting=controlledWait&&invocationCostWait(invocation)?.waiting===true;
+      if(costWaiting&&observed.state==='running'&&Date.now()>=nextWaitQuery){
+        nextWaitQuery=Date.now()+1000;
+        const control=await context.client.withDeadline(Date.now()+2000,()=>context.client.workflow.getHandle(owner.workflowId,owner.runId).query('controlState'))
+          .catch(()=>undefined);
+        context.cancellationSignal.throwIfAborted();
+        if(control?.pausedByUser||control?.pausedByGoal)return await stopAtProviderWait(true);
+      }
       if(Number.isSafeInteger(attempt)&&attempt!==readWait('-ended')?.attempt){
         const saved=readWait('-control');
         if(saved?.attempt===attempt&&saved.decision==='pause')return await stopAtProviderWait();
@@ -1391,38 +1425,43 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
   const invocation=temporalVerifierArtifactLocation(scheduled);
   const recovered=invocation!==scheduled;
   const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  const finish=status=>{
+    if(state)try{clearInvocationCost(state,invocation);}
+    catch(error){workerLogger(state)('cost-hold-cleanup',{invocation:invocation.id,reason:String(error)});}
+    return status;
+  };
   const stopped=()=>{
     if(state)workerLogger(state)('invocation-recovery',{pid:process.pid,invocation:invocation.id,action:'stopped',
       reason:holdRecoveredVerifier?'paused':'stop requested'});
-    return 'stopped';
+    return finish('stopped');
   };
   if(holdRecoveredVerifier){
     if(!recovered)throw Error('The pause fence requires the original overlong Verifier invocation');
     recoveredVerifierPause(invocation,true);
   }
   const manifest=join(invocation.directory,'invocation.json');
-  if(context.info.activityType==='stopInvocation' && await noLaunchAtOverlongLocation(adapter,invocation))return 'unstarted';
+  if(context.info.activityType==='stopInvocation' && await noLaunchAtOverlongLocation(adapter,invocation))return finish('unstarted');
   if(recovered){
     if(existsSync(manifest)?readFileSync(manifest,'utf8')!==JSON.stringify(invocation):hasNativeLaunchEvidence(invocation.directory))
       throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
     // The wrapper can publish process records before competing for startup.
     // Only the startup decision determines whether role work still needs stopping.
-    if(claimVerifierTransport(invocation,'startup','cancel'))return 'unstarted';
+    if(claimVerifierTransport(invocation,'startup','cancel'))return finish('unstarted');
   }
   // Admission and cancellation share one exclusive dispatch decision, even
   // if the launch activity lost its heartbeat before it could report a result.
   const fenced=invocation.verifierTransportPredecessor?.fenceDispatch;
-  if(!recovered&&fenced&&claimVerifierTransport(invocation,'dispatch','cancel'))return 'unstarted';
+  if(!recovered&&fenced&&claimVerifierTransport(invocation,'dispatch','cancel'))return finish('unstarted');
   // A late Core request cannot run the role after losing the startup claim.
   // A wrapper that won it already published its exact containment receipt.
-  if(!recovered&&fenced&&claimVerifierTransport(invocation,'startup','cancel'))return 'unstarted';
+  if(!recovered&&fenced&&claimVerifierTransport(invocation,'startup','cancel'))return finish('unstarted');
   const heartbeat=globalThis.setInterval(()=>context.heartbeat({stopping:invocation.id}),1000);
   try{
     const retainedManifest=existsSync(manifest);
     if(retainedManifest?readFileSync(manifest,'utf8')!==JSON.stringify(invocation):hasNativeLaunchEvidence(invocation.directory))
       throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
     if(!fenced&&!recovered&&context.info.activityType==='stopInvocation'&&!exceedsWindowsComponentLimit(invocation.directory)&&
-      adapter.fenceUnstartedInvocation(invocation))return 'unstarted';
+      adapter.fenceUnstartedInvocation(invocation))return finish('unstarted');
     if(!retainedManifest)
       throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
     const exact={id:invocation.id,directory:invocation.directory,address:`retained:${invocation.id}`};

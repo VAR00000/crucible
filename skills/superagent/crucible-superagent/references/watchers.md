@@ -4,6 +4,10 @@
 
 1. Get the owner's choice of state directory, agent tool, and project or goal scope. Have the owner set up the identity from their terminal. Setup's Q14 creates a wait registration across all projects or adopts the existing `superagent` registration with its saved scope. For a new scoped identity, skip Q14 and use the install command with the owner's project ID. For a goal-only scope, replace `--project '<project id>'` with `--goal '<goal id>'`. Keep both flags if the owner chose both. Omit scope flags only with the owner's choice to listen across all projects.
 
+   For the owner's connected Claude Code chat, use `crucible superagent install lookout --tool claude --project '<project id>' --state '<state directory>'`. Load the credentials in step 4, then connect from the named chat as directed in the skill.
+
+   For a launcher that starts a standing session, use
+
    ```powershell
    crucible superagent install lookout --tool codex --project '<project id>' --state '<state directory>' --launcher auto --launcher-cwd '<working directory>' --daily-check -- --skip-git-repo-check
    ```
@@ -16,7 +20,7 @@
 
 3. For automatic waking, let Crucible start the session. Have the owner add a one-time reminder for the scoped registration from their terminal, using the example below without its `--as` flag. Watch the page for the first wake result and standing session ID. Crucible resumes that session on later events and starts a fresh one only when the prior session is unavailable. The owner can reset it on the page. Return when you have processed the available events so Crucible can wake you again.
 
-4. For a manual listener, use `crucible superagent install lookout --tool <tool> --project '<project id>' --state '<state directory>'` if setup did not give you an identity with the chosen scope. Apply the same scope flags as above. Keep the token file path from install available privately. Load it in PowerShell, choose a run UUID, and keep both values in the session environment.
+4. For a connected chat or manual listener, use `crucible superagent install lookout --tool <tool> --project '<project id>' --state '<state directory>'` if setup did not give you an identity with the chosen scope. Apply the same scope flags as above. Keep the token file path from install available privately. Load it in PowerShell, choose a run UUID, and keep both values in the session environment.
 
    ```powershell
    $env:CRUCIBLE_STATE = '<state directory>'
@@ -24,10 +28,9 @@
    $env:CRUCIBLE_SUPERAGENT_TOKEN = (Get-Content -Raw -LiteralPath '<token file from install>').Trim()
    $env:CRUCIBLE_SUPERAGENT_RUN = [guid]::NewGuid().ToString()
    crucible superagent heartbeat --as $env:CRUCIBLE_SUPERAGENT_NAME --json
-   crucible watch wait --name $env:CRUCIBLE_SUPERAGENT_NAME --as $env:CRUCIBLE_SUPERAGENT_NAME --timeout 120
    ```
 
-   Use the name from install. Check for `listening: true`. Keep one wait at a time and repeat it after an empty timeout. If the harness starts a new shell for each command, load the token from the file and reuse the session's UUID in that shell. A separate listening session gets its own UUID. Automatic waking needs no harness background command.
+   Use the name from install and check for `listening: true`. If using manual listening, run `crucible watch wait --name $env:CRUCIBLE_SUPERAGENT_NAME --as $env:CRUCIBLE_SUPERAGENT_NAME --timeout 120`. Keep one wait at a time and repeat it after an empty timeout. If the harness starts a new shell for each command, load the token from the file and reuse the session's UUID in that shell. A separate listening session gets its own UUID. Automatic waking needs no harness background command.
 
 ## Handle each kind
 

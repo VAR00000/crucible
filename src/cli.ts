@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {invocationSpendReport} from './invocation-cost.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync, readFileSync,writeFileSync } from 'node:fs';
 import {randomUUID} from 'node:crypto';
@@ -75,6 +76,7 @@ const commands: Record<string, CommandSyntax> = {
   whatsnew: {usage: ' [--since <version>] [--json]', options: ['since','json']},
   discard: {usage: ' <intake-id>', operands: [1,1]},
   dismiss: {usage: ' <intake-id>', operands: [1,1]},
+  land: {usage: ' <goal> (<base>..<tip> | --in-progress) [--outcome <key>]'+superagentUsage,operands:[1,2],options:['in-progress','outcome']},
   dashboard: {usage: ' [--no-open | --origin <origin> | --revoke | --ensure [--json]]', options: ['no-open','origin','revoke','ensure','json']},
   'project archive': {usage: ' <project-id>', operands: [1,1]},
   'project unarchive': {usage: ' <project-id>', operands: [1,1]},
@@ -97,7 +99,7 @@ const commands: Record<string, CommandSyntax> = {
   'watch list': {usage: ' [--name <name> --progress]'+superagentUsage, options: ['name','progress']},
   'watch unregister': {usage: ' --name <name>', options: ['name'], requires: 'name'},
   'watch wait': {usage: ' --name <name> [--timeout <seconds>] [--no-detector-check]'+superagentUsage, options: ['name','timeout','no-detector-check'], requires: 'name'},
-  'watch ack': {usage: ' --name <name> <event-id-or-hold>'+superagentUsage, operands: [1,1], options: ['name'], requires: 'name'},
+  'watch ack': {usage: ' [--name <name>] <event-id-or-hold>'+superagentUsage, operands: [1,1], options: ['name']},
   'notify test': {usage: ' [--json]', options: ['json']},
   'notify escalate': {usage: ' <event-id>'+superagentUsage+' [--reason <text>] [--json]', operands: [1,1], options: ['reason','json']},
   'lease acquire': {usage: ' --kind <suite|scenario|browser|agent|build> [--exclusive] [--urgent] [--max-wait <seconds>] [--max-duration <seconds>] [--owner-pid <pid>] [--json]',
@@ -112,6 +114,7 @@ const commands: Record<string, CommandSyntax> = {
     operands:[1,1],requires:'tool',options:['tool','project','goal','events','daily-check','keep-skill','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
       'launcher','launcher-cwd','launcher-protocol',...wakeLimitOptions,'json']},
   'superagent refresh-skill': {usage:' --tool <codex|claude|copilot>'+jsonUsage,requires:'tool',options:['tool','json']},
+  'superagent connect': {usage:' --session <name> --as <name>'+jsonUsage,requires:'as',options:['session','json']},
   'superagent list': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent remove': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
   'superagent permissions': {usage:' <name> [--grant <a,b>] [--revoke <a,b>] [--project <id>]'+jsonUsage,operands:[1,1],options:['grant','revoke','project','json']},
@@ -142,7 +145,7 @@ const commands: Record<string, CommandSyntax> = {
 const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
   'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
-  'as','tool','grant','revoke','cron','at','note','reason','event','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
+  'as','session','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
   'launcher','launcher-cwd',...wakeLimitOptions]);
 const exclusiveOptions = [
   ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke','ensure'],
@@ -224,6 +227,7 @@ function parseCommandLine(input: string[]) {
     if (found.length>1) fail('Choose one of '+found.map(flag => '--'+flag).join(', ')+'.');
   }
   if (spec.requires&&!options.has(spec.requires)) fail('--'+spec.requires+' is required.');
+  if (name==='superagent connect'&&!options.has('session')) fail('--session is required.');
   if (name==='schedule add'&&!options.has('cron')&&!options.has('at')) fail('Choose --cron or --at.');
   if (name==='superagent complete'&&!options.has('reason')) fail('--reason is required.');
   if (name==='notify escalate'&&options.has('reason')&&!options.has('as')) fail('Use --as with --reason.');
@@ -250,12 +254,15 @@ function parseCommandLine(input: string[]) {
   const limit = name==='status'&&!options.has('intake') ? 0 : max;
   if (operands.length<min||operands.length>limit||operands.includes(''))
     fail('Unexpected or missing positional arguments.');
+  if(name==='land'&&options.has('in-progress')===(operands.length===2))
+    fail('Provide a commit range or use --in-progress.');
   if(lease==='release'){
     const id=options.has('stale')?/^[a-z0-9-]+$/i:/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
     if(!id.test(operands[0]??''))fail('Provide a machine lease ID from lease acquire or lease list.');
   }
   if (watcher==='list'&&options.has('name')!==options.has('progress'))
     fail('--name and --progress must be used together.');
+  if(watcher==='ack'&&options.has('as')&&!options.has('name'))fail('--name is required with --as.');
   if (watcher==='register') {
     if (tail&&!forwarding) fail('Use --command <executable> to pass arguments after --.');
     if (options.has('webhook')!==options.has('secret-file')) fail('--webhook and --secret-file must be used together.');
@@ -313,7 +320,10 @@ if(asSuperagent){
 }
 if (spec.installer&&!asSuperagent) {
   const {installer} = await import('./installer.ts');
-  process.exit(await installer(input));
+  const code=await installer(input);
+  // When stdout is piped, console.log can return before the report has been written.
+  await new Promise<void>((resolve,reject)=>process.stdout.write('',error=>error?reject(error):resolve()));
+  process.exit(code);
 }
 if(lease&&!asSuperagent){
   const {leaseCommand}=await import('./lease-cli.ts');
@@ -365,7 +375,7 @@ async function ownerWakeExit(code:number,retryState?:string){
 }
 if(asSuperagent||watcherCommand){
   try{
-    if(explicitState===undefined&&(watcherCommand||options.has('intake')||['status','conversation','discard','dismiss','notify'].includes(startupCommand)))
+    if(explicitState===undefined&&(watcherCommand||options.has('intake')||['status','conversation','discard','dismiss','notify','land'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
       const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
@@ -467,8 +477,15 @@ try{
   }
 }catch(error){console.error(String(error));process.exit(1);}
 if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!args[1])||temporalIntakeCommand||
-  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','backfill-acceptance'].includes(startupCommand))){
+  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','land','backfill-acceptance'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
+}
+if(startupCommand==='land'){
+  try{
+    const {landTicket}=await import('./land-cli.ts');
+    console.log(output().text(await landTicket(state,args[1]!,args[2],options.get('outcome'),superagentContext)));
+  }catch(error){console.error(output().text((error as Error).message));process.exitCode=1;}
+  process.exit();
 }
 if(startupCommand==='notify'){
   const {notifyCommand}=await import('./notify-command.ts');
@@ -494,7 +511,7 @@ if(readOnly&&!existsSync(stateFile)){
     process.exit(1);
   }
   if(startupCommand==='status'){
-    console.log(output().json({release:activeRelease(state),goals:[]},2));
+    console.log(output().json({release:activeRelease(state),goals:[],...(jsonOutput?{cost:invocationSpendReport(state)}:{})},2));
   }else if(startupCommand==='backfill-acceptance')console.log('No delivered tickets found.');
   else console.log('[]');
   process.exit(0);
@@ -812,7 +829,7 @@ try {
       });
       const {control,...details}='control' in status?status:{...status,control:undefined};
       const {controlRevision,revision:_appliedRevision,...controlState}=control??{};
-      const report=output().json({...details,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state)},2);
+      const report=output().json({...details,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal))}:{})},2);
       if (unreachable) {
         console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
         console.log(report);
@@ -862,7 +879,7 @@ try {
         if(result.status==='not-applicable'){
           console.error(result.reason);
           process.exitCode=1;
-        }else record('recheck','Re-check the same candidate.',options.get('reason'));
+        }else record('recheck','kind' in result?'Re-check the cost budget.':'Re-check the same candidate.',options.get('reason'));
       }
     } else {
       const expectedRevision = Number(args[3]);
@@ -901,11 +918,12 @@ try {
       }
     }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
-    const goals=await Promise.all(store.intakes().filter(intake=>superagentSees(superagentContext,intake)).map(async intake => ({ intake: intake.id, project: intake.project,
+    const visible=store.intakes().filter(intake=>superagentSees(superagentContext,intake));
+    const goals=await Promise.all(visible.map(async intake => ({ intake: intake.id, project: intake.project,
       ...(intake.release?{release:intake.release}:{}),
       status: intake.temporalAdmission || (intake.pending && intake.temporalTurn)
         ? await temporalConversationStatus(store,intake.id,address,undefined,{readOnly}) : store.goalStatus(intake.id) })));
-    console.log(output().json({release:activeRelease(state),goals},2));
+    console.log(output().json({release:activeRelease(state),goals,...(jsonOutput?{cost:invocationSpendReport(state,store,visible,!!(superagentContext?.scope?.project||superagentContext?.scope?.goal))}:{})},2));
   } else if (command === 'backfill-acceptance') {
     const {backfillTicketAcceptance}=await import('./tickets.ts');
     const apply=applyBackfill;

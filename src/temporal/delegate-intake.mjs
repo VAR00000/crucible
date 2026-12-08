@@ -1,3 +1,4 @@
+import { deliveryState } from '../delivery-start.ts';
 import { join } from 'node:path';
 import { Client, Connection } from '@temporalio/client';
 import { captureInstructions } from '../engineering-skills.ts';
@@ -13,18 +14,23 @@ import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '..
 export async function delegateTemporalIntake(store, state, id, revision, ensureWorker = ensureTemporalWorker, providedClient, yolo) {
   const initial = store.intake(id);
   const route = store.temporalRouteForIntake(id);
-  if (!route || initial.revision !== revision || initial.pending || !initial.ready ||
+  if (!route || initial.revision !== revision || initial.dashboardDismissedAt || initial.pending || !initial.ready ||
       !initial.brief || initial.invocation || initial.job || initial.jobs?.length ||
       initial.native?.discussionOnly || initial.native?.codexGoalPaused) {
     throw new Error('Delegate only a current settled intake on the selected Temporal route');
   }
   store.assertTemporalDispatchOpen(id, 'temporalAdmission');
-  if (!initial.temporalAdmission?.startIssued && !initial.temporalAdmission?.runId) {
+  if (initial.temporalAdmission?.cancelStartRequested) throw new Error('Delivery start cancellation is pending');
+  const initialDelivery = deliveryState(initial);
+  if (initialDelivery.kind === 'idle' || initialDelivery.kind === 'queued' || initialDelivery.kind === 'ended' && !initialDelivery.admission) {
     store.assertContinuationScope(initial);
     assertTemporalIssueSources(initial.sources, 'goal delegation');
   }
   // The instructions are pinned when the settled plan is approved, even if worker startup then fails.
-  const approvedRevision = initial.instructions ? revision : store.updateIntake(id, revision, { instructions: captureInstructions(state) }).revision;
+  const approvedRevision = initial.temporalAdmission && initial.instructions ? revision : store.updateIntake(id, revision, {
+    instructions: initial.instructions ?? captureInstructions(state),
+    ...(!initial.temporalAdmission?{start:true,deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined}:{}),
+  }).revision;
   const worker = await ensureWorker(store, state, id);
   const assertCurrent = expected => {
     const current = store.intake(id);
@@ -55,9 +61,11 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   const dispatch = async client => {
     const current = assertCurrent(approved.revision);
     const retained = current.temporalAdmission;
-    if (retained?.startIssued || retained?.runId) {
-      if (retained.taskQueue !== worker.taskQueue) throw new Error('Retained Temporal start belongs to a different task queue');
-      await reconcileRoutedGoal(client, store, id, retained);
+    if (retained?.cancelStartRequested) throw new Error('Delivery start cancellation is pending');
+    const delivery = deliveryState(current);
+    if (delivery.kind === 'starting' || delivery.kind === 'never-started' || delivery.kind === 'running') {
+      if (delivery.admission.taskQueue !== worker.taskQueue) throw new Error('Retained Temporal start belongs to a different task queue');
+      await reconcileRoutedGoal(client, store, id, delivery.admission);
     } else {
       const directory = join(state, 'native', id, 'artifacts', 'temporal-' + approved.revision);
       await startRoutedGoal(client, store, id, approved.revision, worker.taskQueue, directory, current.temporalBackend ?? undefined);

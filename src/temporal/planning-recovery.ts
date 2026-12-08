@@ -6,6 +6,8 @@ import {WatchQueue} from '../watch-queue.ts';
 import {failedPlanningNotice,planningQuestionNotice} from '../watch-events.ts';
 import {workerLogger} from '../worker-log.ts';
 import {reconcileIntakeTurn} from './intake-turn-client.ts';
+import {deliveryState} from '../delivery-start.ts';
+import {reconcileDeliveryStart} from '../temporal-assignment-status.ts';
 
 function recoveredNotice(draft:Intake) {
   if(draft.pending||draft.dashboardDismissedAt)return;
@@ -22,7 +24,7 @@ function recoveredNotice(draft:Intake) {
 
 type Binding={address:string;taskQueue:string};
 
-/** Apply acknowledged turns at startup and when subsequently observed by the worker. */
+/** Recover planning results and stalled goal starts at startup and during worker observation. */
 export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowClient,binding:Binding,signal:AbortSignal,
   notifications?:{state:string;reported:Map<string,number>}){
   const report=notifications?workerLogger(notifications.state):undefined;
@@ -62,6 +64,22 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
         }finally{queue.close();}
       }
   }
+  const projects=new Map(store.projects().map(project=>[project.id,project]));
+  await Promise.all(store.intakes().filter(intake=>{
+    const state=deliveryState(intake,projects.get(intake.project));
+    return state.kind==='never-started'||state.kind==='queued'&&state.stalled||intake.temporalAdmission?.cancelStartRequested;
+  }).map(async intake=>{
+    if(signal.aborted)return;
+    const retained=intake.temporalAdmission??intake.temporalTurn;
+    if(retained&&(retained.taskQueue!==binding.taskQueue||retained.namespace!==client.options.namespace||
+      retained.address&&retained.address!==binding.address))return;
+    try{await reconcileDeliveryStart(store,intake,binding.address,client,signal);}
+    catch(error){
+      if(signal.aborted)return;
+      if(report)report('observation-error',{detail:String(error)});
+      else console.warn('Could not recover a delivery start',error);
+    }
+  }));
 }
 
 /** Reconcile acknowledged dashboard turns even when dashboard supervision is disabled. */

@@ -305,7 +305,7 @@ test('running pipeline rows show status without repeating the row name',()=>{
     {name:'Orchestrator triage',state:'current'}, {name:'Developer',state:'current'},
   ]}).flatMap(lane=>lane.steps);
   assert.deepEqual(rows.map(row=>[row.name,row.current,row.currentStatus]),[
-    ['Orchestrator triage',false,'Running'], ['Developer',true,'Running'],
+    ['Orchestrator triage',true,'Running'], ['Developer',true,'Running'],
   ]);
 });
 

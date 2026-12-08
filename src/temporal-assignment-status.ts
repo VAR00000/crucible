@@ -1,7 +1,10 @@
+import {hasCostHold,requestCostRecheck} from './invocation-cost.ts';
+import {costRecheckSignal} from './temporal-evidence-signatures.ts';
 import { Client, Connection, ServiceError, WorkflowNotFoundError, WorkflowUpdateFailedError, WorkflowUpdateStage,
   type WorkflowClient, type WorkflowExecutionDescription } from '@temporalio/client';
 import type proto from '@temporalio/proto';
 import { dirname, join } from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import { samePath, stateLocation } from './path-identity.ts';
 import { type GoalOutcomeReceipt } from './assignment-result.ts';
 import type { FactoryStore, Intake, TemporalAdmission } from './store.ts';
@@ -24,6 +27,8 @@ import type {Decision} from './superagent-queue.ts';
 import type {RecheckRequest,RecheckResult} from './owner-hold.ts';
 import type {OutcomeControlRequest,OutcomeControlResult,OutcomeControlState} from './temporal-outcome-control.ts';
 import type {PauseAcknowledgement} from './temporal/invocation-workflow.ts';
+import {deliveryAdmissionStalled,deliveryCancelledBeforeStart,deliveryNeverStarted,deliveryNotStartedYet,deliveryStartProblem,
+  deliveryState} from './delivery-start.ts';
 import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
 
 type AdmissionField = 'temporalAdmission' | 'temporalTurn';
@@ -61,13 +66,16 @@ export async function recordedTemporalAssignment(client: WorkflowClient, store: 
   return describeRetainedAssignment(client,retained,runId);
 }
 
+class TemporalAssignmentMismatch extends Error {}
+
 async function describeRetainedAssignment(client: WorkflowClient, retained: TemporalAdmission, runId?: string) {
   const handle = client.getHandle(retained.workflowId, runId, { followRuns: false });
   const execution = await temporalReadbackRpc('Temporal DescribeWorkflowExecution', () => handle.describe());
-  if (execution.workflowId !== retained.workflowId || !execution.runId || (runId && execution.runId !== runId) ||
-      !matchesTemporalAssignment(execution, retained.taskQueue, retained.fingerprint, retained.workflowType)) {
+  if (execution.workflowId !== retained.workflowId || !execution.runId || (runId && execution.runId !== runId)) {
     throw new Error('Temporal run does not match the retained intake assignment');
   }
+  if(!matchesTemporalAssignment(execution,retained.taskQueue,retained.fingerprint,retained.workflowType))
+    throw new TemporalAssignmentMismatch('Temporal run does not match the retained intake assignment');
   return { handle: runId ? handle : client.getHandle(retained.workflowId, execution.runId, { followRuns: false }), execution };
 }
 
@@ -257,7 +265,9 @@ export async function routedAssignmentStatus(client: WorkflowClient, store: Fact
     actions?: {action:'retry';label:string;outcome:string}[];
   }> {
   const goal = await recordedTemporalAssignment(client, store, intake);
-  onGoalRunning?.(goal.execution.status.name === 'RUNNING');
+  const {runId,status:executionStatus}=goal.execution;
+  onGoalRunning?.(deliveryState(store.intake(intake),undefined,undefined,
+    {runId,status:executionStatus.name}).kind==='running'&&executionStatus.name==='RUNNING');
   const completed=outcome?await completedGoalResult(goal):undefined;
   const selected=outcome&&goal.execution.type==='goalWorkflow'&&goal.execution.status.name==='RUNNING'
     ?await temporalReadbackRpc('Temporal QueryWorkflow (outcomeControl)',()=>goal.handle.query<OutcomeControlState,[string]>('outcomeControl',outcome))
@@ -354,12 +364,64 @@ async function withTemporalBinding<T>(retained:TemporalAdmission, endpoint:strin
   return withTemporalBinding(retained,endpoint,use);
 }
 
+type StartCancellation = {status:'cancellation-requested'|'already-ended';runId:string};
+
+/** Reconcile only the retained delivery identity. A failed read leaves the start fenced. */
+export async function reconcileDeliveryStart(store:FactoryStore,intake:Intake,address:string,
+  client?:WorkflowClient,signal?:AbortSignal):Promise<boolean>{
+  return !!await resolveDeliveryStart(store,intake,address,client,signal);
+}
+
+async function resolveDeliveryStart(store:FactoryStore,intake:Intake,address:string,
+  client?:WorkflowClient,signal?:AbortSignal,cancelQueued=false):Promise<boolean|StartCancellation>{
+  const state=deliveryState(intake,store.projects().find(project=>project.id===intake.project));
+  if(signal?.aborted||state.kind==='idle'||state.kind==='ended')return false;
+  const admission=state.admission,cancel=admission?.cancelStartRequested;
+  if(!cancel&&(state.kind==='running'||state.kind==='starting'||state.kind==='queued'&&!state.stalled&&!cancelQueued))
+    return false;
+  const unchanged=()=>isDeepStrictEqual(store.intake(intake.id),intake);
+  if(!unchanged())return false;
+  const route=store.temporalRouteForIntake(intake.id);
+  if(!route||!samePath(route.state,store.filename)||admission?.routeAttempt&&admission.routeAttempt!==route.attempt)
+    throw Error('Delivery start needs its selected Temporal route.');
+  if(state.kind==='queued')
+    return store.settleUnstartedDelivery(intake,route.attempt,cancelQueued?deliveryCancelledBeforeStart:deliveryAdmissionStalled);
+
+  const retained=state.admission,endpoint=retained.address??address;
+  const resolve=async (workflow:WorkflowClient)=>{
+    if(workflow.options.namespace!==retained.namespace||temporalClientAddress(workflow)!==endpoint)
+      throw Error('Delivery start belongs to a different Temporal binding.');
+    let recorded:Awaited<ReturnType<typeof describeRetainedAssignment>>;
+    try{
+      recorded=await describeRetainedAssignment(workflow,retained,retained.runId);
+    }catch(error){
+      if(retained.runId)throw error;
+      const reason=error instanceof TemporalAssignmentMismatch?'The workflow at the retained ID did not match the delivery assignment.':
+        error instanceof WorkflowNotFoundError?deliveryNeverStarted:undefined;
+      if(!reason)throw error;
+      return !signal?.aborted&&store.settleUnstartedDelivery(intake,route.attempt,reason);
+    }
+    if(signal?.aborted||!unchanged())return false;
+    const {execution,handle}=recorded,runId=execution.runId;
+    const closed=cancel&&deliveryState({...intake,temporalAdmission:{...retained,runId}},undefined,
+      undefined,{runId,status:execution.status.name}).kind==='ended';
+    if(cancel&&!closed){
+      await handle.cancel();
+      await settleCancelledTickets(store,intake.id);
+    }
+    store.recordTemporalAdmission(intake.id,{...retained,address:endpoint},runId,cancel);
+    return cancel?{status:closed?'already-ended':'cancellation-requested',runId} as const:true;
+  };
+  return client?client.withDeadline(Date.now()+5000,()=>resolve(client)):withTemporalBinding(retained,endpoint,resolve);
+}
+
 /** Server-side Describe works for paused and owner-waiting goals while their worker is absent. */
 export function workerIntakeCandidates(store:FactoryStore) {
   const worker=store.runnerOwner()?.temporal;
   return store.intakes().reverse().flatMap(intake=>{
     const retained=intake.temporalAdmission ?? (intake.pending ? intake.temporalTurn : undefined);
-    if(!retained || (!retained.runId && retained.startIssued===false)) return [];
+    if(!retained || (intake.temporalAdmission ? deliveryState(intake).kind==='queued' :
+      !retained.runId&&retained.startIssued===false)) return [];
     if(worker && (retained.taskQueue!==worker.taskQueue || retained.namespace!==worker.namespace ||
       (retained.address && retained.address!==worker.address))) return [];
     return [{id:intake.id,retained}];
@@ -400,18 +462,32 @@ export async function temporalIntakeFinished(store:FactoryStore,intake:Intake):P
   const route=store.temporalRouteForIntake(intake.id);
   if(retained.address&&retained.routeAttempt&&retained.routeAttempt!==route?.attempt&&store.retiredTemporalAssignmentState(intake)){
     const status=await inspectRetiredTemporalAssignment(retained,retained.address,retained.runId);
-    return status.status==='COMPLETED'||status.status==='CANCELLED';
+    return deliveryState(intake,undefined,undefined,status).kind==='ended';
   }
   return withTemporalIntake(store,intake.id,'127.0.0.1:7233',async client=>{
     const {execution}=await recordedTemporalAssignment(client,store,intake.id);
-    return !!execution.closeTime&&execution.status.name!=='CONTINUED_AS_NEW';
+    return deliveryState(intake,undefined,undefined,{runId:execution.runId,status:execution.status.name}).kind==='ended';
   });
+}
+
+function pendingDeliveryStatus(store:FactoryStore,current:Intake) {
+  const state=deliveryState(current,store.projects().find(project=>project.id===current.project));
+  if(state.kind==='queued')return {workflowId:state.admission?.workflowId,status:'START_NOT_ISSUED' as const,
+    diagnostic:deliveryStartProblem(state)?.step??deliveryNotStartedYet,runId:undefined};
+  if(state.kind==='starting'||state.kind==='never-started')
+    return {workflowId:state.admission.workflowId,runId:undefined,status:'START_UNACKNOWLEDGED' as const,
+      ...(state.kind==='never-started'?{diagnostic:deliveryStartProblem(state)?.step}:{})};
+  if(state.kind==='ended'&&state.failure)
+    return {workflowId:undefined,runId:undefined,status:'DELIVERY_START_ENDED' as const,diagnostic:state.failure};
 }
 
 export async function inspectTemporalIntake(store: FactoryStore, intake: string, address: string, outcome?: string,
   {readOnly=false,onGoalRunning}: {readOnly?:boolean;onGoalRunning?:(running:boolean)=>void}={}):
-  Promise<Awaited<ReturnType<typeof routedAssignmentStatus>> & { workflowType?: 'intakeTurnWorkflow'; retired?: true; tickets?: ReturnType<typeof ticketView>[] }> {
+  Promise<(Awaited<ReturnType<typeof routedAssignmentStatus>> & { workflowType?: 'intakeTurnWorkflow'; retired?: true;
+    tickets?: ReturnType<typeof ticketView>[] }) | NonNullable<ReturnType<typeof pendingDeliveryStatus>>> {
   const current = store.intake(intake);
+  const delivery=!outcome&&pendingDeliveryStatus(store,current);
+  if(delivery)return delivery;
   const field = statusAdmissionField(current);
   const planning = field === 'temporalTurn';
   if (planning && outcome) throw new Error('Outcome keys require a Temporal goal workflow');
@@ -833,6 +909,11 @@ export async function controlRoutedAssignment(client: WorkflowClient, store: Fac
       assertCurrent?.();
     }
     if(command.kind==='cancel'){
+      const {execution}=node;
+      const current=store.intake(intake);
+      if(!command.outcome&&deliveryState(current,undefined,undefined,
+        {runId:execution.runId,status:execution.status.name}).kind==='ended')
+        return {status:'already-ended' as const,runId:execution.runId};
       await node.handle.cancel();
       return {status:'cancellation-requested' as const,runId:node.execution.runId};
     }
@@ -853,13 +934,47 @@ async function executeControlUpdate<T>(handle:Awaited<ReturnType<typeof recorded
   return temporalReadbackRpc(`Temporal PollWorkflowExecutionUpdate (${name})`,()=>update.result());
 }
 
+async function settleCancelledTickets(store:FactoryStore,intake:string,outcome?:string) {
+  for(const ticket of store.tickets(intake).filter(item=>
+    (!item.settlement||ticketCloseFailure(item))&&(!outcome||item.outcome===outcome)))
+    await settleTicket(store,intake,ticket.outcome,{outcome:'Cancelled',reason:'the human cancelled it'});
+}
+
 export async function requestTemporalControl(store: FactoryStore, intake: string, address: string, command: AssignmentControl, assertCurrent?: () => void) {
-  try {
-    const result = await withTemporalIntake(store, intake, address, client => controlRoutedAssignment(client, store, intake, command, assertCurrent));
-    if (command.kind === 'cancel') {
-      for (const ticket of store.tickets(intake).filter(item => (!item.settlement || ticketCloseFailure(item)) && (!command.outcome || item.outcome === command.outcome)))
-        await settleTicket(store, intake, ticket.outcome, { outcome: 'Cancelled', reason: 'the human cancelled it' });
+  if(command.kind==='cancel'&&!command.outcome){
+    for(;;){
+      const current=store.intake(intake),state=deliveryState(current);
+      if(state.kind==='ended'&&state.failure)return {
+        status:state.wasIssued?'delivery-never-started' as const:'cancelled-before-delivery-started' as const,
+        reason:state.failure,
+      };
+      if(state.kind==='ended')return {status:'already-ended' as const,runId:state.admission?.runId};
+      if(state.kind==='idle'||state.kind==='running'&&!state.admission.cancelStartRequested)break;
+      assertCurrent?.();
+      if(state.kind!=='queued'&&!state.admission.cancelStartRequested){
+        store.markDeliveryStartCancellation(current);
+        continue;
+      }
+      const result=await resolveDeliveryStart(store,current,address,undefined,undefined,true);
+      if(typeof result==='object')return result;
+      if(!result&&isDeepStrictEqual(store.intake(intake),current))
+        throw Error('Could not settle cancellation on the selected Temporal route.');
     }
+  }
+  try {
+    if(command.kind==='cancel'&&!command.outcome){
+      const source=store.intake(intake),turn=source.temporalTurn;
+      if(!source.temporalAdmission&&turn?.runId&&hasCostHold(store,intake,turn.workflowId))
+        return withTemporalIntake(store,intake,address,async client=>{
+          const {handle,execution}=await recordedTemporalAssignment(client,store,intake,'temporalTurn');
+          assertCurrent?.();
+          await handle.cancel();
+          return {status:'cancellation-requested' as const,runId:execution.runId};
+        },'temporalTurn');
+    }
+    const result = await withTemporalIntake(store, intake, address, client => controlRoutedAssignment(client, store, intake, command, assertCurrent));
+    if(command.kind==='cancel'&&!(result&&typeof result==='object'&&'status' in result&&result.status==='already-ended'))
+      await settleCancelledTickets(store,intake,command.outcome);
     return result;
   } catch (error) {
     if(command.outcome&&missingHistory(error))throw closedOutcome(intake,command.outcome);
@@ -887,12 +1002,14 @@ export function statusReadbackUnavailable(error:unknown):boolean {
 
 export async function temporalConversationStatus(store: FactoryStore, intake: string, address: string, outcome?: string, options?: {readOnly?:boolean}) {
   const current = store.intake(intake);
+  const delivery=!outcome&&pendingDeliveryStatus(store,current);
+  if(delivery)return {engine:'temporal' as const,...delivery};
   const field = statusAdmissionField(current);
   const retained = current[field];
   if (!retained || (field === 'temporalTurn' && !current.pending)) return;
   const identity = { engine: 'temporal' as const, workflowId: retained.workflowId, runId: retained.runId,
     ...(field === 'temporalTurn' ? { workflowType: 'intakeTurnWorkflow' as const } : {}) };
-  if (!retained.runId) return { ...identity, status: 'START_UNACKNOWLEDGED' as const };
+  if (!retained.runId) return {...identity,status:'START_UNACKNOWLEDGED' as const};
   try {
     return { engine: 'temporal' as const, ...await inspectTemporalIntake(store, intake, address, outcome, options) };
   } catch (error) {
@@ -979,6 +1096,21 @@ export async function requestTemporalSuperagentDecision(store:FactoryStore,intak
 
 /** Re-check a ticket or the standalone final review of its goal. */
 export async function requestTemporalRecheck(store:FactoryStore,intake:string,address:string,key?:string,hold?:string){
+  if(!hold){
+    const waiting=requestCostRecheck(store,intake,key);
+    if(waiting.length){
+      const source=store.intake(intake);
+      await Promise.all(waiting.map(async ({wake})=>{
+        if(!wake)return;
+        const field=wake.workflowId===source.temporalTurn?.workflowId?'temporalTurn':'temporalAdmission';
+        try{
+          await withTemporalIntake(store,intake,address,client=>
+            client.getHandle(wake.workflowId,wake.runId).signal(costRecheckSignal(wake.invocationId)),field);
+        }catch(error){if(!missingHistory(error))throw error;}
+      }));
+      return {status:'recheck-requested' as const,kind:'cost-budget' as const};
+    }
+  }
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
     if(!key){

@@ -1,0 +1,72 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {appendFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname,join} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {claudeTranscriptPath} from '../src/claude-worker.ts';
+import {invocationSpendReport,requestCostRecheck} from '../src/invocation-cost.ts';
+import {nativeBootstrap} from '../src/native-journal.ts';
+import {observeFactory} from '../src/native-notifications.ts';
+import type {NativeBinding} from '../src/native-tools.ts';
+import {nativeWorkerJournalPath} from '../src/native-worker.ts';
+import {processIdentity} from '../src/process-identity.ts';
+import {FactoryStore} from '../src/store.ts';
+
+for(const cli of ['claude','copilot'] as const)test(cli+' foreground records the current turn and blocks at 100%',async t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-native-cost-')),store=new FactoryStore(join(state,'factory.sqlite'));
+ const projectFile=join(state,'crucible.json');
+ const budget=(tokens:number)=>writeFileSync(projectFile,JSON.stringify({costBudgets:{goal:{tokens}}}));
+ budget(10);
+ for(const [name,value] of Object.entries({CLAUDE_CONFIG_DIR:join(state,'claude'),COPILOT_HOME:join(state,'copilot'),
+  CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:state,CRUCIBLE_CONFIG:join(state,'global.json')})){
+  const previous=process.env[name];process.env[name]=value;
+  t.after(()=>{if(previous===undefined)delete process.env[name];else process.env[name]=previous;});
+ }
+ t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+ const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()};
+ const backend={cli,model:cli==='claude'?'claude-haiku-5-5':'gpt-6-luna',reasoning:'low'} as const;
+ store.registerProject({id:'sample',repo:state,target:'main',checks:[],configFile:projectFile});
+ const intake=store.createNativeIntake('sample',{session,owner,backend});
+ const binding:NativeBinding={state,project:'sample',intake:intake.id,session,...owner,backend,bootstrap:nativeBootstrap};
+ const bindingPath=join(state,'binding.json');writeFileSync(bindingPath,JSON.stringify(binding));
+ type Decision={decision?:string;reason?:string}|undefined;
+ function exercise(submit:(prompt:string)=>Decision,stop:()=>Decision){
+  const path=cli==='claude'?claudeTranscriptPath(session,state):nativeWorkerJournalPath(session);
+  mkdirSync(dirname(path),{recursive:true});
+  const evidence=(id:string)=>JSON.stringify(cli==='claude'
+   ?{type:'assistant',sessionId:session,message:{id,model:backend.model,usage:{input_tokens:8,output_tokens:2,cache_read_input_tokens:0,cache_creation_input_tokens:0}}}
+   :{type:'session.usage_record',data:{usage:{apiCallId:id,model:backend.model,inputTokens:8,outputTokens:2,cacheReadTokens:0,cacheWriteTokens:0}}})+'\n';
+  writeFileSync(path,evidence('previous'));
+  assert.equal(submit(nativeBootstrap),undefined);
+  appendFileSync(path,evidence('current')+evidence('current'));
+  assert.equal(stop(),undefined);
+  assert.equal(invocationSpendReport(state,store).goals[0]?.spend.tokens,10);
+  assert.match(submit('A follow-up')?.reason??'',/reached its limit/);
+  assert.equal(store.intake(intake.id).native?.input?.kind,'bootstrap');
+  budget(20);
+  assert.equal(submit('A follow-up')?.decision,'block');
+  requestCostRecheck(store,intake.id);
+  assert.equal(submit('A follow-up'),undefined);
+ }
+ if(cli==='claude'){
+  const bridge=fileURLToPath(new URL('../src/native-bridge.ts',import.meta.url));
+  const hook=(mode:string,payload:object):Decision=>{
+   const output=execFileSync(process.execPath,[bridge,mode,bindingPath],{input:JSON.stringify(payload),encoding:'utf8'});
+   return output?JSON.parse(output):undefined;
+  };
+  exercise(prompt=>hook('claude-hook',{hook_event_name:'UserPromptSubmit',session_id:session,cwd:state,prompt}),
+   ()=>hook('claude-stop',{hook_event_name:'Stop'}));
+ }else{
+  await observeFactory(async({hooks})=>{
+   exercise(prompt=>hooks.onUserPromptSubmitted({cwd:state,prompt},{sessionId:session}) as Decision,
+    ()=>hooks.onAgentStop({stopReason:'end_turn'}) as Decision);
+   const current=store.intake(intake.id);
+   store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:undefined}});
+   return {sessionId:session,log:async()=>{}};
+  },bindingPath);
+ }
+});

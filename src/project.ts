@@ -1,3 +1,4 @@
+import {parseCostBudgets} from './cost-budget.ts';
 import type { GitProject } from './git.ts';
 import type { Invocation } from './herdr.ts';
 import { createHash } from 'node:crypto';
@@ -226,6 +227,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
   const stall=value.stall===undefined?undefined:parseStallSettings(value.stall);
+  if(value.costBudgets!==undefined)parseCostBudgets(value.costBudgets,'project');
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,

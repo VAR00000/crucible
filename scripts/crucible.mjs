@@ -3,9 +3,16 @@ import {existsSync} from 'node:fs';
 import {installerCommands, installerEnvironment} from './install-environment.mjs';
 
 const isInstaller = installerCommands.includes(process.argv[2]);
+const doctor = process.argv[2] === 'doctor';
+function doctorFailure(name, detail) {
+  console.log(process.argv.includes('--json') ?
+    JSON.stringify({ok:false,status:'error',error:detail,checks:[{name,status:'FAIL',detail,required:true}]}) :
+    `Crucible doctor\nFAIL | ${name} | ${detail}`);
+}
 const problem = isInstaller && installerEnvironment();
 if (problem) {
-  console.log(problem);
+  if (doctor && process.argv.includes('--json')) doctorFailure('Runtime environment', problem);
+  else console.log(problem);
   process.exitCode = 1;
 } else {
   const built = new URL('../dist/src/cli.js', import.meta.url);
@@ -17,7 +24,9 @@ if (problem) {
     await import(entry);
   } catch (error) {
     if (!isInstaller && entry) throw error;
-    console.error('Crucible needs its build. Run the Git-source setup command in the Quick start, or build an authorized release checkout.');
+    const fix = 'Run the Git-source setup command in the Quick start, or build an authorized release checkout.';
+    if (doctor) doctorFailure('Doctor startup', (error instanceof Error ? error.message : String(error)) + ' ' + fix);
+    else console.error('Crucible needs its build. ' + fix);
     process.exitCode = 1;
   }
 }

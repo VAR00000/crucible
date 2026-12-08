@@ -491,7 +491,7 @@ test('a claim fences a second run and a second superagent, expires after a crash
   superagents.claim(event,b,start+9_001);
   assert.throws(()=>superagents.assertClaim(event,a,start+9_002),/being handled by second/);
   superagents.ownerAnswered(event,'answer','Use line breaks.','Owner choice.',start+9_002);
-  assert.equal(superagents.snapshot(start+9_002).events[0]?.status,'handled');
+  assert.equal(superagents.snapshot(start+9_002).events.find(item=>item.event.id===event)?.status,'handled');
   assert.deepEqual(superagents.log().slice(0,2).map(row=>[row.superagent,row.action,row.decision]),
     [['owner','answer','Use line breaks.'],['owner','override claim',null]]);
 });
@@ -527,7 +527,7 @@ test('a retry after claimant expiry reuses the accepted Temporal update',async t
     accepted.resolve();
     await response.promise;
   },()=>start);
-  const superseded=assert.rejects(interrupted,/superseded/);
+  const superseded=assert.rejects(interrupted,/Already resolved by second at .*: Use JSON\./);
   try{
     await accepted.promise;
     const now=start+limits.leaseMs+1;

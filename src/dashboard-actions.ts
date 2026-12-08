@@ -7,11 +7,13 @@ import {isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {FactoryStore} from './store.ts';
 import {factoryRoot} from './dashboard-launch.ts';
 import {approvalPresentation,writeApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
-import {invocationDirectories} from './dashboard-data.ts';
+import {invocationDirectories,temporalWorkflowUrl} from './dashboard-data.ts';
 import {repositoryProjectFile} from './backend-config.ts';
-import {openIntakeQuestion,retireIntake} from './intake-workflow.ts';
+import {openIntakeQuestion,recoverIntakeDeliveryStart,retireIntake} from './intake-workflow.ts';
 import {dependentOffers,type GoalReport,verifyDependentOffer} from './dependent-tickets.ts';
 import {retainedTicketReports} from './ticket-verdict.ts';
+import {deliveryState} from './delivery-start.ts';
+import {workerApprovalWatchKey} from './watch-events.ts';
 
 /**
  * The live invocation whose approval record holds this request, still pending and within its wait.
@@ -163,7 +165,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
   try {
     const intake = store.intakes().find(item=>item.id===request.intake);
     if (!intake) return {ok:false,message:'That goal no longer exists.'};
-    const admitted = !!intake.temporalAdmission?.runId;
+    const delivery=deliveryState(intake);
+    const admitted = delivery.kind==='running'||delivery.kind==='ended'&&!!delivery.admission;
     switch (request.kind) {
       case 'reply': {
         if (!text) return {ok:false,message:'Write a reply first.'};
@@ -179,9 +182,18 @@ export async function performAction(state:string,request:ActionRequest,options:{
         return {ok:true,message:'Reply sent. The Orchestrator is answering.'};
       }
       case 'retry': {
+        const current=await recoverIntakeDeliveryStart(store,intake);
+        const recovered=deliveryState(current);
+        if(recovered.kind==='ended'&&recovered.failure&&!current.dashboardDismissedAt&&!request.outcome){
+          if(request.revision!==undefined&&request.revision!==intake.revision)
+            return {ok:false,message:'The delivery start changed. Refresh Needs you.'};
+          await launch(['delegate',current.id,String(current.revision)]);
+          return {ok:true,message:'Starting delivery from the retained plan.'};
+        }
         const project = intake.temporalProject ?? store.project(intake.project);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
-        if (!admitted) return {ok:false,message:'Only stopped work with a ticket can be run again.'};
+        if(recovered.kind!=='running'&&!(recovered.kind==='ended'&&recovered.admission))
+          return {ok:false,message:'Only stopped work with a ticket can be run again.'};
         const bindings=store.tickets(intake.id);
         const chosen = retryBinding(bindings,request.outcome);
         if (!chosen.binding) return {ok:false,message:chosen.error!};
@@ -189,8 +201,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
         const ticket = chosen.binding.ticket!;
         if (!file) return {ok:false,message:`No project file is known for ${project.id}.`};
         const reason = text ? ` Its previous run stopped: ${text}` : '';
-        const runId=intake.temporalAdmission!.runId!,report=options.report?.(runId);
-        const running=report?.runId===runId&&report.status==='RUNNING';
+        const runId=recovered.admission!.runId!,report=options.report?.(runId);
+        const running=deliveryState(current,undefined,undefined,report).kind==='running'&&report?.runId===runId&&report.status==='RUNNING';
         if(running&&!report.receipts.some(receipt=>receipt.key===key&&receipt.status==='Blocked'&&!receipt.cancelled))
           return {ok:false,message:'Only stopped work with a ticket can be run again.'};
         let evidence:string|undefined;
@@ -236,13 +248,18 @@ export async function performAction(state:string,request:ActionRequest,options:{
       case 'discard': case 'dismiss':
         return await retireIntake(store,intake,request.kind);
       case 'pause': case 'resume': case 'cancel': {
-        if (!admitted) return {ok:false,message:'This goal is not running.'};
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
         const status = await import('./temporal-assignment-status.ts');
         if (request.kind==='cancel') {
-          await status.requestTemporalControl(store,intake.id,address,{kind:'cancel'});
-          return {ok:true,message:'Cancellation requested.'};
+          if(delivery.kind==='idle'||delivery.kind==='ended'&&!delivery.failure&&!admitted)
+            return {ok:false,message:'This goal is not running.'};
+          const result=await status.requestTemporalControl(store,intake.id,address,{kind:'cancel'});
+          const settled=deliveryState(store.intake(intake.id));
+          const ended=result&&typeof result==='object'&&'status' in result&&result.status==='already-ended';
+          return {ok:true,message:(settled.kind==='ended'&&settled.failure)||
+            (ended?'Delivery already ended.':'Cancellation requested.')};
         }
+        if (!admitted) return {ok:false,message:'This goal is not running.'};
         const control = await status.withTemporalIntake(store,intake.id,address,async client=>
           (await status.recordedTemporalAssignment(client,store,intake.id)).handle.query<{controlRevision:number}>('controlState'));
         await status.requestTemporalControl(store,intake.id,address,{kind:request.kind,expectedRevision:control.controlRevision,updateId:randomUUID()});
@@ -279,16 +296,21 @@ export async function performAction(state:string,request:ActionRequest,options:{
         return {ok:true,message:applied==='override'?'Override sent: the decision is revoked and the ticket asks you how to continue.':'Answer applied; the ticket continues with it.'};
       }
       case 'approve': case 'decline': {
-        if (!admitted) return {ok:false,message:'This goal is not running.'};
+        const admission=intake.temporalAdmission;
+        if (!admission?.runId) return {ok:false,message:'This goal is not running.'};
         const {invocation,thread,request:requestId} = request;
         if (typeof invocation!=='string' || typeof thread!=='string' || (typeof requestId!=='string' && typeof requestId!=='number'))
           return {ok:false,message:'No worker request was named.'};
-        const found = pendingRequestDirectory(state,intake.id,invocation,thread,requestId,options.active?.(intake.temporalAdmission!.runId!));
+        const found = pendingRequestDirectory(state,intake.id,invocation,thread,requestId,options.active?.(admission.runId));
         if (!found) return {ok:false,message:'That request is no longer waiting: the worker, its terminal or the deadline already answered it, or the worker stopped.'};
         if (request.kind==='approve' && found.declineOnly) return {ok:false,message:'This request can only be declined here; answer it in the worker terminal instead.'};
+        const {recordWorkerApproval}=await import('./superagent-actions.ts');
+        const run=temporalWorkflowUrl(process.env.HERDR_TEMPORAL_UI??'http://localhost:8233',admission.namespace,admission.workflowId,admission.runId);
+        const key=workerApprovalWatchKey(run,invocation,thread,requestId);
         const decision = request.kind==='approve' ? 'accept' : 'decline';
         if (!writeApprovalAnswer(found.directory,{invocation,thread,requestId,decision,by:'dashboard'},found.deadline))
           return {ok:false,message:'This request was already answered or its deadline passed.'};
+        recordWorkerApproval(state,intake.id,key,request.kind);
         return {ok:true,message:(request.kind==='approve'?'Approval':'Decline')+' sent; the worker applies it within seconds.'};
       }
       case 'open': {

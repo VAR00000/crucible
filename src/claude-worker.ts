@@ -1,3 +1,4 @@
+import type {ProviderUsage} from './provider-usage.ts';
 import {spawn} from 'node:child_process';
 import {closeSync,existsSync,fstatSync,mkdirSync,openSync,readdirSync,readFileSync,readSync,realpathSync,writeFileSync,writeSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -255,7 +256,7 @@ function render(event:Normalized):string|undefined{
 
 /** Called only by the already-contained invocation wrapper. */
 export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr:number,record:(name:string,value:unknown)=>void,
- options:{sleep?:(ms:number)=>Promise<void>}={}):Promise<void>{
+ options:{sleep?:(ms:number)=>Promise<void>;usage?:ProviderUsage;admitFollowUp?:()=>void|Promise<void>}={}):Promise<void>{
  const backend=invocation.backend as BackendBinding|undefined;
  if(backend?.cli!=='claude'||invocation.nativeCopilot||!invocation.stdin||!isNativeSessionUuid(invocation.id))throw Error('Invalid native Claude role binding');
  const resume=invocation.nativeResume;
@@ -300,6 +301,13 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
    budget!.observe(request.id,request.input+probeTokens(event.usage.output_tokens));
   }
  };
+ const recordUsage=(line:string)=>{
+  if(budget)observeUsage(line);
+  if(options.usage){
+   const event=JSON.parse(line);
+   if(event.session_id===session)options.usage.claude(event,attempt);
+  }
+ };
  const watch=()=>{
   if(!stream.init)return;
   transcript??=new ClaudeTranscript(resuming?resume!.path:claudeTranscriptPath(session,invocation.cwd),session);
@@ -320,7 +328,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
   const lines=partial.slice(0,end);partial=partial.slice(end+1);
   for(const line of lines.split('\n')){
    if(!line.trim())continue;
-   if(budget)try{observeUsage(line);}catch(error){fail(error);break;}
+   try{recordUsage(line);}catch(error){fail(error);break;}
    const wasInitialized=!!stream.init;
    for(const event of stream.accept(line)){
     writeSync(stdout,JSON.stringify(event)+'\n');
@@ -343,7 +351,10 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  const exit=await new Promise<{code:number|null;signal:NodeJS.Signals|null}>((resolve,reject)=>{
   child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
  }).finally(()=>{clearInterval(observer);closeSync(raw);});
- if(partial.trim())for(const event of stream.accept(partial))writeSync(stdout,JSON.stringify(event)+'\n');
+ if(partial.trim())try{
+  recordUsage(partial);
+  for(const event of stream.accept(partial))writeSync(stdout,JSON.stringify(event)+'\n');
+ }catch(error){fail(error);}
  try{watch();}catch(error){failure??=error instanceof Error?error:Error(String(error));}
  if(failure)throw failure;
  const limit=stream.result?.isError?providerLimit(stream.result.text):undefined;
@@ -358,6 +369,11 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  /** A usage limit is a wait, not a failure: record it for the dashboard, wait for the reset (or back off), then continue the same session. */
  const attempt=async(resumeSession:string|undefined,prompt:string):Promise<string>=>{
   for(;;){
+   if(launches){
+    const held=options.admitFollowUp?.();
+    if(held)await held;
+   }
+   options.usage?.beginClaude(launches);
    try{return await turn(resumeSession,prompt,launches++);}
    catch(error){
     if(budget||!(error instanceof ProviderLimit)||waits>=MAX_PROVIDER_WAITS)throw error;

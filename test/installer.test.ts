@@ -30,10 +30,11 @@ import {dailyReleaseNotice, latestPublishedRelease} from '../src/public-releases
 import {WatchQueue} from '../src/watch-queue.ts';
 import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {workerLogger} from '../src/worker-log.ts';
+import {readWorkerLog,workerLogger} from '../src/worker-log.ts';
 import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
 import {requireHookFixtureRoot, watchAcl, watchHookState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
+import {exemptFixtureConsistency} from './suite-consistency.ts';
 
 const installedVersion = '4.5.6';
 const superagentSkill = 'crucible-superagent';
@@ -594,6 +595,84 @@ test('doctor consistency readback loads without source-only worker modules',()=>
     await import(${JSON.stringify(audit)});
   `],{encoding:'utf8',windowsHide:true});
   assert.equal(result.status,0,result.stderr);
+});
+
+test('doctor reports why the worker log is unreadable in text and JSON',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  mkdirSync(join(f.state,'worker.log'));
+  const {reason}=readWorkerLog(f.state);
+  assert.match(reason??'',/not a regular file|EISDIR|EPERM|EACCES/);
+  const expected='worker log unreadable: '+reason;
+  for(const json of [false,true]){
+    f.output.length=0;
+    await f.run(['doctor',...(json?['--json']:[])]);
+    const output=f.output.join('\n');
+    assert.doesNotMatch(output,/No worker exit is recorded/);
+    if(json){
+      const log=JSON.parse(output).checks.find((check:{name:string})=>check.name==='Worker log');
+      assert.equal(log?.status,'WARN');
+      assert.equal(log?.detail,expected);
+    }else{
+      assert.ok(output.includes('WARN | Worker log | '+expected),output);
+    }
+  }
+});
+
+test('doctor retains its audit when a check throws and reports the failure in each output format',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  exemptFixtureConsistency(f.state,'Doctor must report the same deliberately stalled admission during each read-only invocation.');
+  const store=new FactoryStore(join(f.state,'factory.sqlite'));
+  const repo=join(f.base,'project');
+  mkdirSync(repo);
+  assert.equal(spawnSync('git',['init','-b','main',repo],{windowsHide:true}).status,0);
+  store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const draft=store.createIntake('fixture','Deliver the change.');
+  store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:true,
+    brief:{outcome:'Deliver the change.',acceptance:['Verified'],dependencies:[]}});
+  store.close();
+  const run=f.system.run!;
+  f.system.run=(command,args,...rest)=>{
+    if(command==='git'&&args[0]==='--version')throw Error('fixture Git probe failed');
+    return run(command,args,...rest);
+  };
+  // A directory in place of the file fails consistently even on elevated accounts.
+  mkdirSync(join(f.root,'CHANGELOG.md'));
+  for(const offline of [false,true])for(const json of [false,true]){
+    f.output.length=0;
+    assert.equal(await f.run(['doctor',...(offline?['--offline']:[]),...(json?['--json']:[])]),1);
+    const output=f.output.join('\n');
+    assert.match(output,/Consistency audit.*Delivery admission stalled/i);
+    if(json){
+      const report=JSON.parse(output);
+      assert.equal(report.ok,false);
+      assert.ok(report.checks.some((check:{name:string;detail:string})=>check.name==='Git'&&check.detail.includes('fixture Git probe failed')));
+      if(!offline){
+        const changelog=report.checks.find((check:{name:string})=>check.name==='CHANGELOG.md');
+        assert.equal(changelog?.status,'FAIL');
+        assert.match(changelog.detail,/EISDIR|EPERM|EACCES/);
+        assert.ok(report.checks.some((check:{name:string;status:string})=>check.name==='Watchers'&&check.status==='PASS'));
+      }
+    }else{
+      assert.match(output,/FAIL \| Git \| .*fixture Git probe failed/);
+      if(!offline){
+        assert.match(output,/FAIL \| CHANGELOG\.md \| .*(?:EISDIR|EPERM|EACCES)/);
+        assert.match(output,/PASS \| Watchers \|/);
+      }
+    }
+  }
+  for(const json of [false,true]){
+    const cli=fileURLToPath(new URL('../scripts/crucible.mjs',import.meta.url));
+    const result=spawnSync(process.execPath,[cli,'doctor','--offline',...(json?['--json']:[])],
+      {cwd:f.base,env:{...process.env,...f.env},encoding:'utf8',windowsHide:true,timeout:15_000});
+    assert.ifError(result.error);
+    assert.match(result.stdout,/Delivery admission stalled/i,result.stderr);
+    if(json)assert.ok(JSON.parse(result.stdout).checks.some((check:{name:string})=>check.name==='Consistency audit'));
+    else assert.match(result.stdout,/Crucible doctor/);
+  }
 });
 
 test('doctor lists consistency findings and closes a handled escalation only after confirmation',async t=>{

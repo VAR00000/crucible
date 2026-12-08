@@ -1,3 +1,5 @@
+import {costAdmission,executeWithCostRecheck,waitForCostRecheck} from './cost-admission.ts';
+import type {CostAdmission} from '../invocation-cost.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewBinding,AggregateReviewOutcome,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
 import type {IssueRequest,IssueSource} from '../issues.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
@@ -34,7 +36,7 @@ import {retainRemoteCheck,runRemoteCheck} from './ci-workflow.ts';
 import type {CheckContention,SharedCheckOwner} from '../shared-check.ts';
 import {DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../repository-ownership.ts';
-import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
+import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,costBudgetHold,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
 import {eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,type LoopAction,type RepairKinds} from '../loop-controller.ts';
 import {finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
 import {busyCheckEndpoint,busyCheckOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
@@ -48,7 +50,7 @@ import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedR
   type NarrowingRequest,type OwnerRuleCard,type TriageAutoApplyDecision,type TriageContext,type TriageDecision,type TriageStop} from '../orchestrator-triage.ts';
 
 interface InvocationActivities {
-  executeInvocation(invocation:Invocation):Promise<Pick<InvocationOutcome,
+  executeInvocation(invocation:Invocation,cost?:CostAdmission):Promise<Pick<InvocationOutcome,
     'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'>>;
   stopInvocation(invocation:Invocation,holdRecoveredVerifier?:true):Promise<void|'unstarted'|'stopped'>;
 }
@@ -316,8 +318,9 @@ export const amendInstruction=defineSignal<[string]>('amend');
 type HoldAnswer={answer:string;superagent?:true;recording?:Promise<OwnerHold|undefined>}|
   {instruction:string;superagent?:never;recording?:never};
 
-export async function invocationProof(invocation:Invocation,children:Contribution[]=[],review?:Review,observation?:InvocationOutcome,initiallyPaused=false,amendments:Amendments={instructions:[],applied:0},preserveRecoveryInput=false,goalManaged=false,initialControlRevision=0):Promise<InvocationOutcome>{
+export async function invocationProof(invocation:Invocation,children:Contribution[]=[],review?:Review,observation?:InvocationOutcome,initiallyPaused=false,amendments:Amendments={instructions:[],applied:0},preserveRecoveryInput=false,goalManaged=false,initialControlRevision=0,costRepair?:number):Promise<InvocationOutcome>{
   const run=prepareTicket(invocation,children,review,observation,initiallyPaused,amendments,preserveRecoveryInput,goalManaged,initialControlRevision);
+  run.costRepair=costRepair;
   try{
     if(initiallyPaused){await condition(()=>run.resumeRequested);run.resumeRequested=false;run.control.phase='Running';}
     for(;;){
@@ -371,6 +374,7 @@ export interface TicketRun {
   currentReview:Review | undefined;
   contributions:InvocationOutcome[]|undefined;
   repairs:number;
+  costRepair?:number;
   teamRepairSequence:number;
   ownerRechecks:number;
   recheckRequests:number;
@@ -826,6 +830,11 @@ async function startNested(run:TicketRun,workflowId:string,args:Parameters<typeo
     else await condition(()=>!run.inherited.paused);
   }
   const inheritedArgs:Parameters<typeof invocationProof>=[args[0],args[1],args[2],args[3],args[4],args[5],args[6],true];
+  const repair=run.costRepair||run.repairs;
+  if(repair&&(args[0].agent||args[0].nativeCopilot||args[0].backend)){
+    inheritedArgs[8]=0;
+    inheritedArgs[9]=repair;
+  }
   const child=startChild(invocationProof,{workflowId,args:inheritedArgs,cancellationType:'WAIT_CANCELLATION_COMPLETED'});
   run.nestedChildren.set(workflowId,child);
   try{
@@ -922,7 +931,7 @@ function developTicket(run:TicketRun,briefRevision:number,offerIntegration:Retur
     },run.transportRecovery,(prior,policy)=>{
       run.recordedSupersededAttempt=true;
       recordAttempt(run,prior,policy);
-    },offerIntegration,observeAttemptPhase.bind(undefined,run));
+    },offerIntegration,observeAttemptPhase.bind(undefined,run),run.costRepair||run.repairs);
 }
 
 function retainInvocationModels(run:TicketRun,result:InvocationOutcome){
@@ -2414,7 +2423,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
   rejectedAttempt?:RejectedAttempt,observeStage?:ObserveStage,observeReview?:(review:PassedCheckReview,retainForChecks:boolean)=>void,
   transportRecovery?:TransportRecoveryControl,recordSupersededAttempt?:(outcome:InvocationOutcome,policy?:Policy)=>void,
   offerIntegration?:(member:Omit<TicketIntegrationMember,'key'|'workflowId'>)=>Promise<IntegratedDelivery|undefined>,
-  observeAttemptPhase?:(phase:'integrating'|'final-review')=>void):Promise<InvocationAttemptOutcome>{
+  observeAttemptPhase?:(phase:'integrating'|'final-review')=>void,costRepair?:number):Promise<InvocationAttemptOutcome>{
   let invoked=false;
   let publishing:string|undefined;
   let openCheckWorkspace:{repo:Pick<Project,'repo'>;path:string;owner?:string}|undefined;
@@ -2534,7 +2543,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         const execution=executing.ticketCheckTokenLimit!==undefined?ticketCheckExecution:
           executing.finalReviewAttempt?finalReviewExecution:
           executing.decisionRole?replacementExecution:activities;
-        result=await execution.executeInvocation(executing);
+        const cost=costAdmission(executing,review?.ticket?.key,costRepair);
+        result=cost?await execution.executeInvocation(executing,cost):await execution.executeInvocation(executing);
         const retainExecution=retried||executing.nativeCopilot||
           executing.nativeResume?.provider==='codex'&&executing.nativeResume.required;
         if(retainExecution&&!result.execution)result={...result,execution:executing};
@@ -2542,6 +2552,13 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       finally{
         view?.();
         if(gated)await CancellationScope.nonCancellable(()=>dispatch.releaseDispatchSlot(executing,slot));
+      }
+      if(result.failureCode===costBudgetHold){
+        observeStage?.('Waiting',executing,undefined,undefined,result.failure);
+        await waitForCostRecheck(executing);
+        if(boundary)await boundary();
+        result=undefined;
+        continue;
       }
       // Ticket Verifiers and final goal reviewers are retried by their callers.
       if(!developerTurn||!incompleteModelTurn(result)||!patched('retry-incomplete-model-turn'))break;
@@ -2889,7 +2906,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           const replacement=new CancellationScope();
           transportRecovery.replacement=replacement;
           view?.(verifier);
-          try{return await replacement.run(()=>replacementExecution.executeInvocation(verifier));}
+          try{return await replacement.run(()=>executeWithCostRecheck(replacementExecution.executeInvocation,verifier,review.ticket?.key,costRepair));}
           catch(error){
             const cancelled=isCancellation(error);
             const disposition=await CancellationScope.nonCancellable(()=>replacementStop.stopInvocation(verifier))

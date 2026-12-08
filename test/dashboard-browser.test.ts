@@ -230,7 +230,7 @@ for (const width of [390,1440]) {
       const banners = page.locator('#banners');
       const alert = banners.getByText(warning,{exact:false});
       assert.ok(await alert.isVisible());
-      assert.deepEqual(await banners.locator('.banner').allInnerTexts(),[warning]);
+      assert.deepEqual(await banners.locator('.warning-message').allInnerTexts(),[warning]);
       assert.equal(await banners.getAttribute('role'),'alert');
       assert.equal(await page.getByText(guardInfo,{exact:true}).count(),0);
       assert.equal(await overflow(page),0);
@@ -260,7 +260,7 @@ test('parallel review highlights both running steps on phone and desktop',async 
         ['desk-pulse','desk-pulse']);
       assert.deepEqual(await running.locator('.desk-step-current').allInnerTexts(),['Reviewing','Running']);
       assert.deepEqual(await running.locator('.desk-step-time .elapsed').allInnerTexts(),['3 min 00 s','1 min 00 s']);
-      assert.deepEqual(await pipeline.locator('[aria-current=step] .desk-step-line > strong').allInnerTexts(),['Checks']);
+      assert.deepEqual(await pipeline.locator('[aria-current=step] .desk-step-line > strong').allInnerTexts(),['Verifier','Checks']);
       assert.equal(await verifier.getByText('1 of 2 passed',{exact:true}).isVisible(),true);
       assert.equal(await overflow(page),0);
       await verifier.evaluate(node=>node.scrollIntoView({block:'center'}));
@@ -473,7 +473,7 @@ test('History and Drafts show recent work with its pipeline, review evidence and
     assert.match(await delivered.locator('.desk-chip').innerText(),/Delivered/);
     await rows.nth(1).click();
     const card = page.locator('#desk-detail');
-    assert.deepEqual(await card.locator('.desk-step-line > strong').allInnerTexts(),['Planning','Ticket filed','Developer','Verifier','Repair 1','Verifier','Checks','Merged']);
+    assert.deepEqual(await card.locator('.desk-step-line > strong').allInnerTexts(),['Planning','Ticket filed','Developer','Verifier','Repair','Verifier','Checks','Merged']);
     assert.match(await card.locator('[data-marker=failed]').innerText(),/README sample (?:output )?duplicates/i);
     const verdictLink = card.getByRole('link',{name:'Verifier',exact:true}).last();
     const anchor = (await verdictLink.getAttribute('href'))!.slice(1);
@@ -631,7 +631,7 @@ test('repair, blocked and provider-limit states say what happened and what comes
   if (skip()) return t.skip(skip() as string);
   let page = await open('repair');
   let body = await detail(page,'Summary statistics');
-  assert.match(await body.locator('article').innerText(),/Developer repairing \(round 1\)[\s\S]*Verifier[\s\S]*Repair 1/);
+  assert.match(await body.locator('article').innerText(),/Developer repairing \(round 1\)[\s\S]*Verifier[\s\S]*Repair/);
   await body.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by the Factory: architecture invariant 1 violated/);
   await shot(page,'repair-wide');

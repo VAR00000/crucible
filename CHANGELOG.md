@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- Crucible records the token usage, model and effort reported for each agent invocation and marks missing usage as unknown.
+- Owners can set goal, project and machine spending limits, set a share for a role and supply model prices for dollar limits.
+- Crucible warns at 80% of a cost budget and holds new work at the limit until the owner raises the budget and chooses Re-check or stops the goal.
+- `crucible status --json` shows spending by goal, ticket and repair round, daily project and machine totals, and budget states.
+
+- Foreground Claude, Copilot and Codex turns count toward spending limits, and new turns are blocked at the limit.
+- Codex and Claude workers wait for a budget Re-check before starting another turn when the limit is reached.
+- Follow-up turns count toward the daily spending limit for the UTC day they start.
+- Spending reports and budget holds label totals as partly unknown when the provider omits usage fields.
+- With no spending limit configured, foreground Codex turns start directly and record usage after finishing.
+
+- A handled warning stays hidden if the watcher records it later. If the warning clears and returns between dashboard refreshes, it reappears with a fresh age.
+- Marking a warning handled closes only that warning and its escalations.
+- Tickets landed by hand stay in Needs you while an approval or owner decision is outstanding.
+- Warnings without a watcher event can be marked handled in the browser and keep their original time across reloads.
+- Opening the current Orchestrator decision shows earlier decisions, including revoked ones.
+- Warnings show when they appeared, and the owner can mark them handled for every watcher from Now or the command line.
+- Recorded hand landings appear as delivered and count toward deliveries in the last 24 hours.
+- Up next shows when a ticket is in progress elsewhere based on its branch or a hand landing record.
+- The superagent brief shows the current phase of a running goal.
+- Ticket timelines highlight every step running in parallel.
+- Ticket timelines explain stops, number rounds once, and show rulings on the steps they affect.
+- You can cancel queued delivery immediately. If its start was already issued, Crucible checks for the workflow and cancels it if found.
+- Status distinguishes queued delivery, unconfirmed starts, and starts that have stalled.
+- Doctor reports unresolved delivery starts and leaves settled starts out of the consistency findings.
+- The dashboard and status show when delivery has yet to start, and cancellation says when it happened before delivery started.
+- Doctor shows why the worker log could not be read in both text and JSON.
+- The worker and consistency audit can recover a delivery start whose workflow never reported back.
+- You can cancel, discard or run again a delivery that never started.
+- Needs you distinguishes stalled admissions from unconfirmed starts and delivery workflows that never started.
+- Doctor keeps its other findings in text and JSON when it cannot read the changelog or another check fails.
+- Connect a named Claude Code chat to receive its superagent's watcher events directly, with claim and answer commands.
+- Connecting another chat tells the previous chat that it was replaced.
+- Superagent shows why chat delivery failed while Crucible retries and keeps the event available to listeners. It flags attempts that used the wrong chat, changed the message, or sent it more than once.
+- The global configuration can select a different command to deliver chat messages using the same confirmation format as Claude Code.
+- Chat messages include an event ID so recipients can recognize duplicate deliveries.
+- Superagent answer, recheck and complete report who already resolved a hold, when, and what they decided.
+- The brief for a handled event includes who handled it, when, and what they decided, including scheduled reminders.
+- Owner cards show when a superagent claimed the hold.
+- A superagent receives one notice with the resolver, time and decision when someone else resolves its claimed hold.
+- Approving or declining a worker request from the dashboard records the owner's decision in the watcher history.
+- When a dashboard answer closes an escalation, its brief shows who answered the hold, when, and what they decided.
+
 - Now keeps tickets waiting for overlapping work in Running and marks them as waiting.
 - Running rows keep their elapsed time visible as it updates.
 - The phone header fits at 360 pixels with release notes and notification controls visible.

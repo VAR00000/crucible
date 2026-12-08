@@ -28,6 +28,7 @@ const operands: Record<string, string[]> = {
   status: ['--intake', 'goal', 'outcome'],
   discard: ['goal'],
   dismiss: ['goal'],
+  land: ['goal','base..tip'],
   'project archive': ['project'],
   'project unarchive': ['project'],
   open: ['goal'],
@@ -50,6 +51,7 @@ const operands: Record<string, string[]> = {
   'lease release': ['00000000-0000-4000-8000-000000000001'],
   'superagent install': ['fixture','--tool','codex','--daily-check'],
   'superagent refresh-skill': ['--tool','codex'],
+  'superagent connect': ['--session','owner-chat','--as','fixture'],
   'superagent remove': ['fixture'],
   'superagent permissions': ['fixture'],
   'superagent heartbeat': ['--as','fixture'],
@@ -230,7 +232,7 @@ test('CLI preflights help and malformed arguments for every command in its usage
 
   const rootUsage = 'Usage: crucible [command]';
   const usage = await run(['--help'], 'help', rootUsage);
-  for (const command of ['install','refresh-skill','list','remove','permissions','log','brief','note','heartbeat','claim'])
+  for (const command of ['install','refresh-skill','connect','list','remove','permissions','log','brief','note','heartbeat','claim'])
     assert.match(usage, new RegExp(`^crucible superagent ${command}\\b`, 'm'));
   const commands = [...new Set(usage.split('\n').filter(line => line.startsWith('crucible '))
     .flatMap(line => [...line.matchAll(/\bcrucible ([\w-]+)(?: ([a-z][a-z|-]*)(?= |$))?/g)])

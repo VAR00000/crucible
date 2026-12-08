@@ -1,3 +1,4 @@
+import {workerUsage} from './invocation-cost.ts';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,10 +50,12 @@ const report=(state:string)=>{
   reportFactoryPane(app,state,invocation.agent?.name??'Factory worker',task);
 };
 report('working');
+const cost=workerUsage(invocation);
 function record(name: string, value: unknown): void {
   const temporary = join(invocation.directory, `${name}.tmp`);
   writeFileSync(temporary, JSON.stringify(value));
   renameSync(temporary, join(invocation.directory, `${name}.json`));
+  if(name==='model-selection')cost?.selection(value);
 }
 
 const stdout = openSync(join(invocation.directory, 'stdout.log'), 'wx');
@@ -182,11 +185,24 @@ if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
     await prepareMemory();
     if(invocation.stdin!==undefined)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin,{flag:'wx'});
     assertTemporalIssueSources(invocation.temporalIssueSources, 'role launch');
-    await runNative(invocation,stdout,stderr,record);
+    const admitFollowUp=cost?.followUp&&((signal?:AbortSignal)=>{
+      const waiting=cost.followUp!(signal);
+      if(!waiting)return;
+      const remaining=deadlineAt===null?null:deadlineAt-Date.now();
+      clearTimeout(deadline);
+      record('cost-wait',{id:invocation.id,waiting:true});
+      return waiting.then(()=>{
+        deadlineAt=remaining===null?null:Date.now()+remaining;
+        record('cost-wait',{id:invocation.id,waiting:false,deadlineAt});
+        deadline=commandDeadline(deadlineAt);
+      });
+    });
+    await runNative(invocation,stdout,stderr,record,{usage:cost?.usage,admitFollowUp});
     clearTimeout(deadline);
     if(invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   }catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
   finally{clearTimeout(deadline);process.removeListener('SIGINT',ignoreInterrupt);closeSync(stdout);closeSync(stderr);}
+  try{cost?.finish();}catch(error){failure??=String(error);}
   const exitCode=failure?-1:0;
   record('result',{id:invocation.id,exitCode,failure,failureCode,...memoryUsage(),completedAt:new Date().toISOString()});
   report(failure?'idle':'done');process.exit(failure?1:0);
@@ -274,7 +290,8 @@ try{
     if(resume?.required&&!resuming)throw Error('Required native Copilot resume journal is unavailable');
     if(resuming&&realpathSync.native(resume.path).toLowerCase()!==realpathSync.native(nativeWorkerJournalPath(session)).toLowerCase())throw Error('Native Copilot resume journal location changed');
     const prompt=nativeWorkerPrompt(invocation.directory);
-    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt,budget:nativeBudget});
+    cost?.copilot(session);
+    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt,budget:nativeBudget,usage:cost?.usage});
     if(resume?.required&&(!validBackendVersion(journal.sessionInfo?.version)||!journal.sessionInfo?.cwd||
       realpathSync.native(journal.sessionInfo.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase()))
       throw Error('Required native Copilot resume journal workspace or version is invalid');
@@ -389,6 +406,7 @@ child.once('close', async (exitCode, signal) => {
   if(nativeJournal){
     try{
       captureJournal('settled');
+      cost?.finish();
       failure??=nativeJournal.error??(!observeCompletion()?'Native worker exited before completing its assigned turn':undefined);
     }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }

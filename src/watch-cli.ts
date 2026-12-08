@@ -56,6 +56,10 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
   try {
     if(!actor&&queue.superagents.hasSuperagents())
       queue.superagents.record({superagent:'owner',action:'watch '+command,event:command==='ack'?id:undefined,result:'requested'});
+    if(command==='ack'&&!actor&&queue.superagents.markWarningHandled(id!)){
+      writeFileSync(1,'Warning marked handled.\n');
+      return;
+    }
     if(name&&!actor&&(command==='ack'||command==='list')&&queue.superagents.requiresWatchCredential(name))
       throw Error('Use --as with the installed superagent’s credential to read or acknowledge that registration.');
     switch(command) {
@@ -85,6 +89,7 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
         break;
       }
       case 'ack':
+        if(!name)throw Error('Use --name to acknowledge an owner request for one watcher.');
         if(actor)queue.superagents.event(id!,actor);
         if(!queue.acknowledge(name!,id!))throw Error('No matching owner request is in this watcher’s scope.');
         if(actor)queue.superagents.record({superagent:actor.name,action:'watch ack',event:id,result:'ok'});

@@ -93,17 +93,17 @@ function baseStatus(item, needsYou) {
     running:{label:'Running',icon:'●',tone:'live'},
     waiting:/provider limit/i.test(item.step??'') ? {label:'Provider limit',icon:'⏸',tone:'waiting'} :
       /^Paus/.test(item.step??'') ? {label:'Paused',icon:'⏸',tone:'waiting'} : waiting,
-    queued:{label:'Queued',icon:'○',tone:'quiet'},
+    queued:{label:item.inProgressElsewhere?'In progress elsewhere':'Queued',icon:'○',tone:'quiet'},
     // Never ran because a prerequisite stopped: calm, and distinct from a ticket that is blocked itself.
     held:{label:'Not started',icon:'◌',tone:'held'},
     blocked:{label:'Blocked',icon:'✕',tone:'blocked'},
-    delivered:{label:'Delivered',icon:'✓',tone:'done'},
+    delivered:{label:item.step==='Delivered (landed by hand)'?item.step:'Delivered',icon:'✓',tone:'done'},
     finished:{label:'No change',icon:'–',tone:'quiet'},
     stopped:{label:item.step==='Cancelled'?'Cancelled':'Stopped',icon:'■',tone:'quiet'},
   })[item.state] ?? {label:'Unknown',icon:'·',tone:'quiet'};
 }
 
-export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',waiting:'⏸',todo:''})[state] ?? '';
+export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',stopped:'■',waiting:'⏸',todo:''})[state] ?? '';
 
 /** Project grouping is fixed. Now defaults to running work ordered by its original start. */
 export function queueGroups(rows, projects, {search='',project='',status='',sort='updated',descending=false}={}) {
@@ -144,6 +144,11 @@ function appearanceFor(item, card) {
 }
 
 function statusFor(item={}, card) {
+  if(item.deliveryStartNeedsOwner){
+    const label=item.step;
+    return {label,icon:'!',tone:'attention',rowStatus:label,stepStatus:label,stepBadge:label,ownerStep:true,
+      currentText:label,graphIcon:'!',graphWord:label,liveRowStatus:label};
+  }
   const base = appearanceFor(item,card);
   const kind = card?.content?.kind;
   const fault = kind ? kind==='crucible-fault' : item.step==='Crucible fault';
@@ -166,7 +171,7 @@ function statusFor(item={}, card) {
   currentText = card?.content?.ruleCard?.summary[0] ?? currentText;
   const phase = 'key' in item ? phaseOf(item) : item.state==='waiting'?'external-wait':item.state==='planning'?'running':item.state;
   const graph = PHASES[phase]??PHASES.running;
-  const graphStatus = owner||['Superseded','Report ready','Delivered (not verified)'].includes(item.step)||card&&graph.word==='Needs you';
+  const graphStatus = owner||['Superseded','Report ready','Delivered (not verified)','Delivered (landed by hand)'].includes(item.step)||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
     graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
@@ -293,11 +298,11 @@ export function ticketStatusItem(goal, outcome) {
 }
 
 export const pipelineMarkers = {passed:['✓','Passed'],failed:['×','Rejected or failed'],running:['','Running'],owner:['!','Waiting for you'],
-  unreached:['','Not reached'],neutral:['·','Neutral']};
+  stopped:['■','Stopped'],unreached:['','Not reached'],neutral:['·','Neutral']};
 
 const noReason = /^(?:(?:rejected|failed|blocked|unavailable)[.!:]?|rejected:\s*no reason given[.!]?)$/i;
 function failureReason(step, item) {
-  const text = [step.verdict?.summary,...step.verdict?.points??[],...step.findings??[],step.note].find(line=>line?.trim()&&!noReason.test(line.trim()));
+  const text = [step.verdict?.summary,...step.verdict?.points??[],...step.findings??[],step.stopReason,step.note].find(line=>line?.trim()&&!noReason.test(line.trim()));
   return text?.trim().split(/\r?\n/,1)[0].replace(/^rejected:\s*/i,'') ||
     (step===item.pipeline?.findLast(other=>other.state==='failed') && item.reason) ||
     'No reason was recorded for this step.';
@@ -348,7 +353,7 @@ export function ticketFindings(item) {
   return {lines,empty};
 }
 
-const stepStates = new Set(['done','current','failed','waiting','todo']);
+const stepStates = new Set(['done','current','failed','stopped','waiting','todo']);
 const availableStep = step => typeof step?.name==='string'&&(step.gap||stepStates.has(step.state)) ? step
   : {name:detailsUnavailable,state:'unavailable'};
 
@@ -375,7 +380,8 @@ export function pipelineLanes(item={}, card) {
     : isLive ? reached.findLast(step=>step.state==='current'&&(value.label!=='Ruling review'||step.name==='Ruling review')) ??
       (value.label==='Preparing a ruling' ? reached.findLast(step=>step.name==='Orchestrator triage'&&step.triage) : undefined)
     : isDelivered ? reached.findLast(step=>['Merged','Final review'].includes(step.name)&&step.state==='done')
-    : item.state==='blocked' ? reached.findLast(step=>step.state==='failed') : undefined;
+    : item.state==='blocked' ? reached.findLast(step=>step.state==='failed')
+    : item.state==='stopped' ? reached.findLast(step=>step.state==='stopped'||step.state==='failed') : undefined;
   if (!current&&/^CI (passed|failed|unavailable)$/.test(item.step??''))
     current = reached.findLast(step=>step.id?.startsWith('ci-')&&step.state!=='current');
   if (!current) {
@@ -393,6 +399,16 @@ export function pipelineLanes(item={}, card) {
     if (value.label==='Preparing a ruling') future.unshift({name:'Ruling review',state:'todo'});
     steps.splice(pending<0?steps.length:pending,0,...future);
   }
+  const decisions=new Map();
+  for(const decision of list(item.decisions)){
+    const findings=list(decision.review?.overrules).map(item=>item.finding?.trim()).filter(Boolean);
+    const affected=steps.findLast(step=>step.state==='failed'&&step.at<=decision.at&&
+      [...list(step.findings),...list(step.verdict?.points),...list(step.verdict?.findings)].some(finding=>findings.includes(finding.trim())));
+    const hold=steps.findLast(step=>step.owner&&step.at<=decision.at&&(!step.end||decision.at<=step.end));
+    const ruling=steps.findLast(step=>step.name==='Orchestrator triage'&&step.at<=decision.at&&(!step.end||decision.at<=step.end));
+    const affectedStep=affected??hold??ruling;
+    if(affectedStep)decisions.set(affectedStep,[...decisions.get(affectedStep)??[],decision]);
+  }
   const lanes = [];
   let lane;
   for (const step of steps) {
@@ -407,18 +423,18 @@ export function pipelineLanes(item={}, card) {
     else if (rulingInProgress && lane?.label==='Ruling' && step.state==='todo') label = '';
     if (!lane||label!==lane.label) {lane = {label,steps:[]};lanes.push(lane);}
     const proposal = step.name==='Orchestrator triage'||/^(proposed:|prepared a proposal\b)/i.test(step.note??'');
-    const marker = step.state==='todo'?'unreached':step.state==='failed'?'failed'
+    const marker = step.state==='todo'?'unreached':step.state==='failed'?'failed':step.state==='stopped'?'stopped'
       : step===current&&waitingForOwner?'owner':step.state==='current'&&!step.neutral?'running'
       : step.state==='done'&&!step.neutral&&!proposal?'passed':'neutral';
     const previous = lane.steps.at(-1);
-    const isCurrent = step===current;
-    const name = isCurrent&&(currentLabel||waitingForOwner)?currentLabel??value.label:step.name;
+    const isCurrent = step===current||marker==='running';
+    const name = step===current&&(currentLabel||waitingForOwner)?currentLabel??value.label:repair?'Repair':step.name;
     const badge = isCurrent ? value.stepBadge : marker==='running' ? 'Running' : undefined;
     const status = marker==='running'&&step.name==='Verifier' ? 'Reviewing' : badge;
     const currentStatus = status===name||step.state==='current'&&step.id?.startsWith('ci-') ? undefined : status;
     lane.steps.push({...step,name,marker,current:isCurrent,currentStatus,
       connected:!!previous&&!previous.gap&&!step.gap&&previous.marker!=='unreached'&&marker!=='unreached',
-      reason:marker==='failed'?failureReason(step,item):undefined});
+      reason:marker==='failed'||marker==='stopped'?failureReason(step,item):undefined,decisions:decisions.get(step)});
   }
   return lanes;
 }
@@ -742,9 +758,12 @@ function nowRows(snapshot,blocks,trackers,now) {
   for(const [project,queue] of trackers)for(const issue of list(queue?.issues)){
     const key=JSON.stringify([project,issue.identity]);
     const retained=byTicket.get(key)??byTicket.get(JSON.stringify([project,issue.url]));
-    if(retained)retained.priority=issue.priority;
+    if(retained){
+      retained.priority=issue.priority;
+      if(issue.inProgressElsewhere)retained.chip=outcomeStatus({...retained.outcome,inProgressElsewhere:true});
+    }
     else if(!known.has(key)&&!known.has(JSON.stringify([project,issue.url]))) {
-      const outcome={key:issue.identity,ticket:issue,title:issue.title,state:'queued',step:'Up next'};
+      const outcome={key:issue.identity,ticket:issue,title:issue.title,state:'queued',step:'Up next',inProgressElsewhere:issue.inProgressElsewhere};
       add({id:'tracker/'+key,project,ticket:issue.label,title:issue.title,url:issue.url,priority:issue.priority,updated:issue.updatedAt,
         chip:outcomeStatus(outcome)},'queued');
     }
@@ -761,6 +780,7 @@ function comparePriority(a,b) {
 
 /** The one figure a request's row shows: "4 of 8 delivered", "repairing, round 2", "blocked after 3 repairs". */
 export function figure(goal, now=Date.now(), ticketsShown=false) {
+  if(goal.deliveryStartNeedsOwner)return goal.step;
   const outcomes = list(goal.outcomes);
   const single = outcomes.length===1 ? outcomes[0] : undefined;
   const rounds = single?.rounds ?? goal.rounds;
@@ -827,7 +847,8 @@ export function projectTickets(view, project, trackerQueue) {
     const entry = byIdentity.get(issue.identity);
     if (!entry) add(issue.identity,{key:issue.identity,ticket:issue,title:issue.title,state:'queued',phase:'tracker-queued',
       step:'Queued',rounds:0,pipeline:[],repairs:[]});
-    else if (phaseOf(entry.outcome)==='delivered') entry.outcome = {...entry.outcome,phase:'open',state:'queued',step:'Open',ticket:issue};
+    else if (phaseOf(entry.outcome)==='delivered'&&entry.outcome.step!=='Delivered (landed by hand)')
+      entry.outcome = {...entry.outcome,phase:'open',state:'queued',step:'Open',ticket:issue};
   }
   for (const issue of list(trackerQueue?.issues)) {
     const entry = byIdentity.get(issue.identity);

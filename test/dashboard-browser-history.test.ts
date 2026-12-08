@@ -81,7 +81,7 @@ test('a failed check reads as Checks rejected with its output, then the repair, 
   const page = await open('check-repair');
   const card = (await detail(page,/./,'History')).locator('#desk-detail');
   const names = (await card.locator('.desk-step-line > strong').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
-  assert.deepEqual(names,['Planning','Ticket filed','Developer','Verifier','Checks','Repair 1','Verifier','Checks','Merged']);
+  assert.deepEqual(names,['Planning','Ticket filed','Developer','Verifier','Checks','Repair','Verifier','Checks','Merged']);
   await card.getByRole('tab',{name:'Evidence'}).click();
   const failed = card.locator('.story-item.failed');
   assert.match(await failed.locator(':scope > summary').innerText(),/^✕\s*Checks\s+failed[\s\S]*check 1 of 2 failed/);

@@ -1,10 +1,14 @@
+import {execFile} from 'node:child_process';
 import {join} from 'node:path';
+import {promisify} from 'node:util';
 import {FactoryStore} from './store.ts';
 import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import type {TicketLink} from './dashboard-model.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
+import {installedGit} from './windows-long-paths.ts';
 
 export interface ProjectTrackerQueue {
-  issues: (TicketLink & {identity:string;dependencies:string[];updatedAt?:string;priority?:[group:number,rank:string,number:string]})[];
+  issues: (TicketLink & {identity:string;dependencies:string[];updatedAt?:string;inProgressElsewhere?:true;priority?:[group:number,rank:string,number:string]})[];
   note?:string;
 }
 
@@ -22,15 +26,40 @@ function priority(label:string):bigint|undefined {
 
 function compare(a:bigint,b:bigint){return a<b?-1:Number(a>b);}
 
+const runGit=promisify(execFile);
+
+async function externalBranchTickets(repo:string,target:string,env:NodeJS.ProcessEnv){
+  const git=installedGit(repo);
+  const run=async (...args:string[])=>{
+    try{return (await runGit(git,args,{cwd:repo,windowsHide:true,timeout:4000,maxBuffer:4*1024*1024,
+      env:projectGitEnvironment(env,{GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never'})})).stdout.trim().split(/\r?\n/).filter(Boolean);}
+    catch{return undefined;}
+  };
+  const [refs,remotes]=await Promise.all([run('for-each-ref','--format=%(refname)','refs/heads','refs/remotes'),run('remote')]);
+  const remoteRefs=new Map(await Promise.all((remotes??[]).map(async remote=>[remote,await run('ls-remote','--heads','--refs','--',remote)] as const)));
+  const branches=(refs??[]).flatMap(ref=>{
+    const tracking=/^refs\/remotes\/([^/]+)\/(.+)$/.exec(ref);
+    if(tracking)return remoteRefs.get(tracking[1]!)===undefined?[tracking[2]!]:[];
+    return [ref.slice('refs/heads/'.length)];
+  });
+  for(const lines of remoteRefs.values())for(const line of lines??[]){
+    const ref=line.split('\t')[1];
+    if(ref?.startsWith('refs/heads/'))branches.push(ref.slice('refs/heads/'.length));
+  }
+  return new Set(branches.filter(branch=>branch!==target&&branch!=='main'&&!branch.startsWith('factory/')).flatMap(branch=>
+    [...branch.matchAll(/(?:^|\/)(?:(?:work|issue|ticket|fix|gh|ab)[-/#]?)?#?(\d+)(?=$|[-_/])/gi)].map(match=>String(BigInt(match[1]!)))));
+}
+
 export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.ProcessEnv=process.env,copiedState=false):Promise<ProjectTrackerQueue>{
   try{
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true,copiedState});
-    let project;
-    try{project=store.project(id);}finally{store.close();}
+    let project,landings;
+    try{project=store.project(id);landings=store.ticketLandings(id);}finally{store.close();}
     const tracker=openTracker(projectTracker(project),project.repo,env);
     if(!tracker)return {issues:[]};
     const result=await tracker.listOpen();
     if(!result.ok)return unavailable;
+    const external=result.value.length?await externalBranchTickets(project.repo,project.target,env):new Set<string>();
     const seen=new Set<string>();
     const ranked=result.value.flatMap(({ref,title,body='',labels=[],updatedAt})=>{
       const identity=ticketIdentity(tracker,ref);
@@ -46,7 +75,9 @@ export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.
         const key=target&&ticketIdentity(tracker,target);
         return key&&key!==identity?[key]:[];
       });
+      const landing=landings.get(ref.url);
       const issue={identity,title,url:ref.url,label:(ref.tracker==='github'?'#':'AB#')+ref.id,dependencies:[...new Set(dependencies)],
+        ...((landing&&!landing.commit||external.has(String(number)))?{inProgressElsewhere:true as const}:{}),
         ...(updatedAt&&Number.isFinite(Date.parse(updatedAt))?{updatedAt}:{})};
       return [{group,rank,number,issue:{...issue,priority:[group,String(rank),String(number)] as [number,string,string]}}];
     });

@@ -3,6 +3,13 @@ import { isGrpcDeadlineError, isGrpcServiceError } from '@temporalio/client';
 export const temporalConnectTimeout = 15_000;
 export const temporalWorkflowTimeout = 25_000;
 
+/** Temporal run IDs are UUIDv7. The first 48 bits are the start time in milliseconds. */
+export function runStartedAt(runId?:string):string|undefined {
+  if (!runId || runId[14]!=='7') return;
+  const ms = parseInt(runId.replace(/-/g,'').slice(0,12),16);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
 export class TemporalRpcError extends Error {
   constructor(operation: string, cause: unknown) {
     const message = cause instanceof Error ? cause.message : String(cause);

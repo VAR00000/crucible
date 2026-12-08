@@ -264,6 +264,7 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | `pause` or `resume` with `--intake <intake-id> <control-revision> <request-id> [outcome]` | Control the whole goal or the named outcome. Use the current control revision and a stable request ID. |
 | `cancel --intake <intake-id> [outcome]` | Withdraw a goal or named outcome. |
 | `recheck --intake <intake-id> [<outcome>]` | Re-check the current hold. Supply the outcome for a ticket hold. Omit it for a standalone final review hold. |
+| `land <goal> <base>..<tip> [--outcome <key>]` | Record a hand landing already on main or the project's target branch. Use `--in-progress` in place of the range to mark external work in Up next. The owner or a scoped superagent with the `answer` permission can record either. |
 | `narrow --intake <intake-id> <outcome>` | Ask the Orchestrator to consider narrowing at the next eligible Verifier rejection. |
 | `amend --intake <intake-id> <control-revision> <request-id> <message.txt> [outcome]` | Apply revised instructions at the current control revision. |
 | `conversation [intake-id]` and `config [project.json]` | Read retained conversations or effective configuration. |
@@ -347,10 +348,13 @@ crucible watch list
 crucible watch unregister --name <name>
 crucible watch wait --name <name> [--timeout <seconds>] [--no-detector-check]
 crucible watch ack --name <name> <event-id-or-hold>
+crucible watch ack <warning-event-id>
 crucible watch list --name <name> --progress
 ```
 
 Use the same `--state <directory>` as the dashboard for a custom state. A new registration receives the matching holds open in the latest confirmed snapshot, then follows new events. Project and goal filters match those IDs. Global warnings and idle events go to unscoped registrations. Acknowledging a hold skips its pending wake for that name. If multiple holds share an ID, use the event ID. The owner still answers the request through the normal dashboard or CLI action.
+
+The owner can select **Mark handled** on a warning or run `crucible watch ack <warning-event-id>`. This closes the warning and its escalation for every watcher and records who closed it and when. A related request in Needs you keeps its own response.
 
 Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `project`, `goal`, `ticket`, and a one-line `reason`. The project and goal fields contain IDs and the ticket field contains a label such as `#17`. An inapplicable field is `null`. Reasons use fixed wording.
 
@@ -403,7 +407,19 @@ The permission listing and the **Superagent** page show approved projects. `cruc
 
 Superagent intake and submission refuse text containing the token of any registered superagent or an owner credential from the selected state before retaining the request or filing a ticket. Conversation reports redact recognized credentials from displayed text. Other pasted secrets may appear in conversation reports.
 
-1. Use the event ID from an automatic wake, or take an event from `crucible watch wait --name <name> --as <name>`. Claim it with `crucible superagent claim <event> --as <name>`, then read `crucible superagent brief <event> --as <name> --json`. The brief gives the goal, ticket and its reviews in order, findings, proposal, cause of the hold, waiting tickets, earlier owner decisions in the same project and finding class, steering paths, available commands and recent personal notes.
+#### Connect the owner's Claude Code chat
+
+Name the running Claude Code session. In that chat's environment, load the installed superagent credential and select the watcher state as above. Run `crucible superagent connect --session "<session name>" --as <superagent>`. Each identity has one connected chat. Connecting a different session sends a replacement notice to the previous chat.
+
+Crucible sends the registration's events into the connected chat as peer messages. Each starts with `Crucible:` and includes `event <id>`, the event kind, project, goal, ticket, reason, and the `superagent claim` and `superagent answer` commands. Replacement notices also carry an ID. Delivery is at-least-once. If the worker exits after sending and before recording confirmation in the watcher queue, it can send the same message again. The chat can recognize duplicates by their event IDs. A hold resolved by another listener before delivery is skipped. Claim the event by its existing pick-up deadline to avoid an owner phone escalation.
+
+The default sender runs a short headless `claude -p --allowedTools SendMessage` call. Sender and receiver must be in the same Claude Code permission-mode class unless the receiving chat allows cross-session inbound messages. If a send fails or is held, the **Superagent** page shows `chat unreachable: <reason>`. Crucible retries with increasing delays and the existing listener paths remain available.
+
+To override the sender, set `"superagentChatCommand": {"executable": "<native executable>", "args": []}` in the global `config.json` or the file selected by `CRUCIBLE_CONFIG`. Crucible appends the session name and full message as two arguments. The command must exit zero and emit Claude Code stream JSON showing exactly one `SendMessage` call with the session name in `to` and the full message in `message`, followed by its successful tool result and a final result with `is_error: false` and `result: "CRUCIBLE_MESSAGE_DELIVERED"`.
+
+#### Handle events
+
+1. Use the event ID from a connected chat or an automatic wake, or take an event from `crucible watch wait --name <name> --as <name>`. Claim it with `crucible superagent claim <event> --as <name>`, then read `crucible superagent brief <event> --as <name> --json`. The brief gives the goal, ticket and its reviews in order, findings, proposal, cause of the hold, waiting tickets, earlier owner decisions in the same project and finding class, steering paths, available commands and recent personal notes.
 2. Use `crucible superagent answer <event> <decision.json> --as <name>` with `{"answer":"<offered ID>","reason":"<evidence>"}` for a ticket hold. Crucible checks the offered text against the live ticket. Use `{"decision":"<full text>","reason":"<evidence>"}` for a planning reply. If that reply settles the brief, the owner starts the draft. The owner also takes questions that need their terminal. For evidence now available on the same candidate, use `crucible superagent recheck <event> --reason <text> --as <name>`. Retry the decision shown in a fresh brief's `pendingDecision` using the same inputs. Expiry abandons the claimant's saved intent in the audit and lets the owner or a new claimant choose an answer for a hold that remains open.
 3. Use `crucible superagent complete <event> --reason <text> --as <name>` for processed reminders, warnings and run notices. Use `crucible superagent release <event> [--as <name>]` to hand back a claim. The owner can replace a claimant's answer while the hold is open. The action log records the override, and a retry of the same ruling uses the same update ID after a crash. `watch ack` acknowledges watcher receipt and the Superagent page tracks completion.
 4. `crucible superagent note <text> --as <name>` appends a private superagent notebook entry. Each brief includes the latest 32 entries, newest first. `crucible superagent log [--as <name>] [--json]` shows the most recent 256 actions within a 512 KiB budget, with actor, time, event, action, result, full decision and stated reason. A superagent sees its own entries. The owner sees all entries and can open a ticket's **Superagent decision** directly from the dashboard.
@@ -502,6 +518,17 @@ The captured project contract sets the required delivery checks. The Developer s
 `timeouts` accepts `developer`, `verifier` and `check` in milliseconds. Roles default to no deadline and checks to one hour. Use `0` to remove a deadline. `checkBudget.fastSeconds` and `checkBudget.fullSeconds` default to 120 and 600. These budgets produce warnings. The dashboard can also show that a check failed and then passed on the same candidate and base.
 
 `concurrency` is an optional positive model capacity. Interactive Orchestrator startup needs capacity for at least two. `parallelism` defaults to `"auto"` and sizes admissions from machine capacity. An object with positive integer `maxParallelTickets`, `maxAgentsPerTicket` or `maxLocalJobs` sets the corresponding project bounds. The scheduler holds new starts after 60 seconds of continuous pressure.
+
+### Agent cost budgets
+
+Set `costBudgets` in the global `config.json` or the project's `crucible.json`. A project setting overrides the corresponding global default.
+
+- `goal` limits total spend for a goal, including its planning and repair turns.
+- `projectDay` limits spend for the project each UTC day. `machineDay` limits all projects on the machine each UTC day and belongs in the global file.
+- Each limit accepts `tokens`, `usd`, or both. `roleShares` assigns a fraction of the goal limit to each listed role. For example, `"roleShares": {"verifier": 0.4}` caps Verifier spend at 40% of the goal limit.
+- To use `usd`, add global `costBudgets.prices` entries by provider and reported model. Each entry gives `input`, `output` and `cached` rates in USD per million tokens, with `cacheCreation` for providers that bill cache writes separately. Crucible includes no prices.
+
+For example, `"costBudgets": {"goal": {"tokens": 200000}, "projectDay": {"tokens": 800000}}` sets token limits for a project. `crucible status --json` shows recorded spend and counts invocations with unknown usage or cost. Daily totals use the UTC day each turn starts, including follow-ups. Running turns can finish after a limit is reached. Raise the applicable limit and run `crucible recheck --intake <intake-id>` to release the held work, or cancel the goal. Reopen a foreground Codex session after adding its first spending limit so it starts with admission enabled.
 
 ### Machine leases
 

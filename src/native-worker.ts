@@ -1,3 +1,4 @@
+import type {ProviderUsage} from './provider-usage.ts';
 import {existsSync,openSync,closeSync,fstatSync,readSync,writeSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
@@ -32,6 +33,7 @@ export class NativeWorkerJournal {
   private replaying=false;
   private identity:string|undefined;
   private budget?:TicketCheckTokenBudget;
+  private usage?:ProviderUsage;
   sessionInfo:{session:string;path:string;version?:string;cwd?:string}|undefined;
   complete=false;
   error:string|undefined;
@@ -42,9 +44,9 @@ export class NativeWorkerJournal {
       return {path,bytes:this.offset,sha256:this.observed.copy().digest('hex')};
     return;
   }
-  constructor(session:string,output:number,options:{resume?:boolean;expectedPrompt?:string;budget?:TicketCheckTokenBudget}={}){
+  constructor(session:string,output:number,options:{resume?:boolean;expectedPrompt?:string;budget?:TicketCheckTokenBudget;usage?:ProviderUsage}={}){
     this.session=session;this.output=output;this.expectedPrompt=options.expectedPrompt;
-    this.budget=options.budget;
+    this.budget=options.budget;this.usage=options.usage;
     if(options.resume){
       const file=nativeWorkerJournalPath(session),length=statSync(file).size;this.replaying=true;
       while(this.offset<length){const before=this.offset;this.capture();if(this.offset<=before)throw Error('Retained native worker journal is unavailable; attachment made no progress');}
@@ -80,6 +82,8 @@ export class NativeWorkerJournal {
       const lines=this.partial.slice(0,end+1);this.partial=this.partial.slice(end+1);
       for(const line of lines.split('\n').filter(Boolean)){
         const event=JSON.parse(line);
+        if(this.usage&&!this.replaying&&this.identified&&event.type==='session.usage_record'&&(!this.expectedPrompt||this.requested))
+          this.usage.copilot(event.data?.usage);
         if(this.budget&&this.identified&&this.requested){
           if(event.agentId)throw Error('A ticket check delegated to another agent');
           if(event.type==='session.usage_record'){

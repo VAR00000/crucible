@@ -4,10 +4,11 @@ import {stallDefaults,type StallSettings} from './project.ts';
 
 export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','escalation'] as const;
 export type WakeKind=typeof wakeKinds[number];
-export const watchKinds=[...wakeKinds,'progress','scheduled'] as const;
+export const watchKinds=[...wakeKinds,'progress','scheduled','hold-resolved'] as const;
 export type WatchKind=typeof watchKinds[number];
+export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:WatchKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
-  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence};
+  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
 export const ownerNotice=(kind:WatchKind)=>kind==='needs-owner'||kind==='stalled';
@@ -52,6 +53,11 @@ export interface WatchObservation {
 }
 
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
+  'worker-recovery':'The Factory worker cannot restart.','worker-down':'The Factory worker is down.'};
+export const isDashboardBannerSummary=(reason:string)=>Object.values(bannerReasons).includes(reason);
+export const workerApprovalWatchKey=(run:string,invocation:string,thread:string,requestId:string|number)=>
+  identity(run,'approval',invocation,thread,requestId);
 export const planningWatchHold=(goal:string,index:number,question:string)=>identity(goal,'planning',index,question.trim().slice(0,6000));
 export function failedPlanningNotice(goal:string,project:string,revision:number|undefined):WatchCandidate {
   return {key:identity(goal,'planning-failed',revision),stable:true,
@@ -90,16 +96,21 @@ function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation
   }
 }
 
-function banner(line:string):WatchCandidate {
-  let key:string,reason:string;
-  if(line.startsWith('Temporal is not reachable')) [key,reason]=['temporal','Temporal is unreachable.'];
+export function dashboardBanner(line:string):WatchCandidate {
+  const budget=/^Cost budget \[([\w/-]+)\] (.*? reached 80% of its limit\.)/.exec(line);
+  if(budget){
+    const warningKey='cost-budget:'+budget[1];
+    return {key:warningKey,stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:budget[2]!,warningKey}};
+  }
+  let condition:keyof typeof bannerReasons='generic';
+  if(line.startsWith('Temporal is not reachable')) condition='temporal';
   else if(line.startsWith('No Factory worker is running for this state. ')) {
     const advice=line.slice('No Factory worker is running for this state. '.length);
-    [key,reason]=advice.startsWith('Factory worker restarts are failing.')||advice.startsWith('Factory worker restart is waiting because worker.log could not record the attempt.')
-      ?['worker-recovery','The Factory worker cannot restart.']
-      :['worker-down','The Factory worker is down.'];
-  } else [key,reason]=[identity(line),'The dashboard raised a warning.'];
-  return {key:'banner:'+key,event:{kind:'banner',project:null,goal:null,ticket:null,reason}};
+    condition=advice.startsWith('Factory worker restarts are failing.')||advice.startsWith('Factory worker restart is waiting because worker.log could not record the attempt.')
+      ?'worker-recovery':'worker-down';
+  }
+  const warningKey='banner:'+(condition==='generic'?'':condition+':')+identity(line);
+  return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey}};
 }
 
 const goalReasons:Readonly<Record<GoalResult,string>>={
@@ -121,7 +132,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
       observation.stallGoals![id]={unavailableOutcomes:sample.unavailableOutcomes,strandedUnknown:sample.strandedUnknown};
   }
   observation.goals=Object.create(null) as NonNullable<WatchObservation['goals']>;
-  candidates.push(...view.banners.map(banner));
+  candidates.push(...view.banners.map(dashboardBanner));
   const goals=new Map([...view.history,...view.drafts,...view.needsYou,...view.running].map(goal=>[goal.id,goal]));
   const needs=new Set(view.needsYou.map(goal=>goal.id));
   for(const goal of goals.values()) {
@@ -166,7 +177,8 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
       }
       const freshProgress=attention&&!goal.stale&&!outcome.stale;
       const approval=outcome.approval;
-      if(freshProgress&&approval&&!approval.answered)notice(identity(run,'approval',approval.invocation,approval.thread,approval.requestId),'A worker needs approval.',ticket,true,'worker',undefined,outcome.key);
+      if(freshProgress&&approval&&!approval.answered)notice(workerApprovalWatchKey(run,approval.invocation,approval.thread,approval.requestId),
+        'A worker needs approval.',ticket,true,'worker',undefined,outcome.key);
       if(freshProgress&&outcome.step.endsWith(' waiting at a terminal prompt'))
         notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since,'worker',undefined,outcome.key);
       const kind=outcome.parentHold?.kind??(freshProgress?outcome.needsOwner:undefined);

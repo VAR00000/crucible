@@ -1,3 +1,5 @@
+import {executeWithCostRecheck} from './cost-admission.ts';
+import type {CostAdmission} from '../invocation-cost.ts';
 import {ActivityFailure,CancellationScope,TimeoutFailure,isCancellation,proxyActivities,uuid4} from '@temporalio/workflow';
 import {MAX_ORCHESTRATOR_RULINGS} from '../orchestrator-triage.ts';
 import type {Invocation} from '../herdr.ts';
@@ -34,15 +36,15 @@ export const ticketCheckActivities=proxyActivities<{
   stopInvocation(invocation:Invocation):Promise<void|'stopped'|'unstarted'>;
 }>(options);
 const boundedTurn=proxyActivities<{
-  executeInvocation(invocation:Invocation):Promise<Pick<InvocationOutcome,'state'|'exitCode'|'directory'|'failure'|'failureCode'|'execution'>>;
+  executeInvocation(invocation:Invocation,cost?:CostAdmission):Promise<Pick<InvocationOutcome,'state'|'exitCode'|'directory'|'failure'|'failureCode'|'execution'>>;
 }>(ticketCheckExecutionOptions);
 
-async function runTurn(spec:Invocation):Promise<{invocation?:Invocation;finding?:string}>{
+async function runTurn(spec:Invocation,ticket:string):Promise<{invocation?:Invocation;finding?:string}>{
   const invocation={...spec,timeoutMs:TICKET_CHECK_TIMEOUT_MS,readOnlyTicketCheck:true as const,
     // Recorded preparation results without an allowance retain the original invocation arguments on replay.
     ticketCheckTokenLimit:spec.ticketCheckTokenLimit??TICKET_CHECK_TOKEN_LIMIT,codebaseMemory:false};
   try{
-    const result=await boundedTurn.executeInvocation(invocation);
+    const result=await executeWithCostRecheck(boundedTurn.executeInvocation,invocation,ticket);
     if(result.state==='completed'&&result.exitCode===0&&!result.failure&&!result.failureCode)
       return {invocation:result.execution??{...invocation,directory:result.directory}};
     if(result.failureCode==='INVOCATION_DEADLINE')return {finding:'The ticket probe reached its time limit.'};
@@ -67,7 +69,7 @@ async function reviewScope(input:Prepared,proposal:Invocation,check:TicketNeedCh
   const context={...input.context,ticketCheck:{commit,covered:check.covered}};
   const id=uuid4(),directory=input.owner.directory+'-review';
   const prepared=await ticketCheckActivities.prepareRulingReview({id,directory,owner:input.owner,team:input.team,ruling,context});
-  const reviewed=prepared.invocation&&(await runTurn(prepared.invocation)).invocation;
+  const reviewed=prepared.invocation&&(await runTurn(prepared.invocation,input.location.key)).invocation;
   if(!reviewed)return;
   const review=await ticketCheckActivities.readRulingReview(reviewed.directory,context,false,{proposed:proposal,reviewed,ruling});
   if(!review.cleared)return;
@@ -90,7 +92,7 @@ export async function checkGoalTicket(manifest:GoalManifest,key:string,phase:Tic
     checkout='checkout' in input?input.checkout:undefined;
     acceptance=input.acceptance;
     check={...check,commit:input.target,remaining:input.acceptance};
-    const turn='invocation' in input&&input.invocation?await runTurn(input.invocation):undefined;
+    const turn='invocation' in input&&input.invocation?await runTurn(input.invocation,key):undefined;
     if(!turn?.invocation)return {check:{...check,detail:input.finding??turn?.finding??'The Orchestrator ticket check did not complete.'},acceptance};
     const {invocation}=turn;
     const args=[invocation.directory,input.owner.cwd,input.target,input.acceptance,phase,at] as const;

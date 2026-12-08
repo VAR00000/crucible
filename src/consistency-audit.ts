@@ -9,7 +9,8 @@ import {intakeProject} from './intake-workflow.ts';
 import {samePath,stateLocation} from './path-identity.ts';
 import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
 import {closeHandledWatchWarning,handledWatchWarnings} from './superagent-queue.ts';
-import {recordedGoalChild,recordedTemporalAssignment,withTemporalIntake} from './temporal-assignment-status.ts';
+import {reconcileDeliveryStart,recordedGoalChild,recordedTemporalAssignment,withTemporalIntake} from './temporal-assignment-status.ts';
+import {deliveryStartProblem,deliveryState} from './delivery-start.ts';
 import {reconcileIntakeTurn} from './temporal/intake-turn-client.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {retainedDeliveryCandidate,retainedTicketReports} from './ticket-verdict.ts';
@@ -17,7 +18,7 @@ import {settleObservedDelivery} from './tickets.ts';
 import {checkWatchQueueLocation} from './watch-security.ts';
 
 type Field='temporalTurn'|'temporalAdmission';
-type Kind='intake-closed'|'goal-closed'|'warning-handled'|'delivery-missing'|'lock-ended';
+type Kind='intake-closed'|'goal-closed'|'warning-handled'|'delivery-missing'|'lock-ended'|'delivery-start';
 interface Finding {kind:Kind;line:string;repair?:()=>boolean|Promise<boolean>}
 interface Binding {address:string;namespace:string;taskQueue:string}
 type Options={address?:string;env?:NodeJS.ProcessEnv;offline?:boolean;namespace?:string};
@@ -139,7 +140,7 @@ function writeWatcher(state:string,path:string,write:(db:DatabaseSync)=>boolean)
   try{return write(db);}finally{db.close();}
 }
 
-/** Compare only the five supported cases. Failed reads are reported separately from observed drift. */
+/** Failed reads are reported separately from observed drift. */
 export function auditConsistency(store:FactoryStore,options?:Options){
   return auditStateConsistency(stateLocation(store.filename),store,options);
 }
@@ -171,12 +172,23 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
   }
 
   const reports=retainedTicketReports(state);
+  const projects=new Map(store?.projects().map(project=>[project.id,project]));
   if(store)for(const intake of store.intakes()){
+    const admission=intake.temporalAdmission;
+    const binding=admission??intake.temporalTurn;
+    const selected=!namespace||!binding||binding.namespace===namespace&&(!binding.address||binding.address===address);
+    const run=admission?.runId,report=run?reports[run]?.value:undefined;
+    const delivery=deliveryState(intake,projects.get(intake.project),Date.now(),report);
+    const startProblem=selected&&delivery.kind!=='ended'&&deliveryStartProblem(delivery);
+    if(startProblem){
+      findings.push({kind:'delivery-start',line:`Intake ${intake.id}. ${startProblem.step}. ${startProblem.reason}`,
+        ...(!offline||delivery.kind==='queued'?
+          {repair:()=>repairStore(writer=>reconcileDeliveryStart(writer,intake,address??'127.0.0.1:7233'))}:{})});
+    }
     const tickets=store.tickets(intake.id);
-    const run=intake.temporalAdmission?.runId,report=run?reports[run]?.value:undefined;
     const displayedRunning=active.has(intake.id);
     const savedReceipts=report?.runId===run&&Array.isArray(report?.receipts)?report.receipts:[];
-    const finishedReport=report?.runId===run&&Array.isArray(report?.receipts)&&report.status!=='RUNNING'&&!report.progressUnavailable;
+    const finishedReport=report?.runId===run&&Array.isArray(report?.receipts)&&delivery.kind==='ended'&&!report.progressUnavailable;
     const needsPublication=(receipt:GoalOutcomeReceipt)=>receipt?.status==='Delivered'&&receipt.workflowId&&
       !deliveryCommit(store,intake,receipt)&&!retainedPublication(receipt,report,run)&&
       !tickets.some(ticket=>ticket.outcome===receipt.key&&fullCommit(ticket.settlement?.commit));
@@ -204,7 +216,8 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
           }catch{unavailable.push(`Could not read the delivery receipts for goal ${intake.id}.`);}
           return recorded.execution.status.name;
         });
-        if(!isClosed(status)||!planning&&!displayedRunning)continue;
+        if(planning?!isClosed(status):!displayedRunning||
+          deliveryState(intake,undefined,undefined,{runId:retained.runId,status}).kind!=='ended')continue;
         findings.push({kind:planning?'intake-closed':'goal-closed',
           line:planning?`Intake ${intake.id} is pending after its planning workflow ended (${status}).`:
             `Goal ${intake.id} is still shown as running after its workflow ended (${status}).`,

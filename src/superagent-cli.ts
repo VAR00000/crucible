@@ -19,9 +19,9 @@ export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{proj
 const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
   status:'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
   cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
-  submit:'start',intake:'start',
+  submit:'start',intake:'start',land:'answer',
   'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
-  'superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
+  'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
   'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
 };
 
@@ -202,6 +202,12 @@ export async function superagentCommand(command:string,state:string,root:string,
           (fields.has('daily-check')?'\nAdded a daily check at 09:00 UTC.':'')+(result.backup?`\nSkill backup ${result.backup}`:''));
         break;
       }
+      case 'connect': {
+        const session=superagentText(fields.get('session'),'The session name',context?.token,256);
+        const result=queue.connectSuperagentChat(actor!,session);
+        print(result,`Connected ${result.name} to Claude Code session ${result.session}.`);
+        break;
+      }
       case 'list': {
         if(actor)superagents.record({superagent:actor.name,action:'list',result:'ok'});
         const list=superagents.registrations().flatMap(({superagent})=>superagent&&(!actor||superagent.name===actor.name)?[superagent]:[]);
@@ -270,12 +276,16 @@ export async function superagentCommand(command:string,state:string,root:string,
       case 'answer': {
         const input=readSuperagentDecision(args[1]!,context?.token);
         const target=superagents.event(name,actor);
-        if(actor&&target.work?.applied==null)superagents.assertClaim(name,actor);
+        superagents.assertNotResolvedByAnother(target.resolution,actor);
+        if(actor&&target.work?.applied==null)superagents.assertClaim(name,actor,undefined,true);
         const prior=actor||target.work?.intent_by==='owner'?
           target.work?.applied!=null&&target.work.intent?JSON.parse(target.work.intent) as Decision:superagents.pendingDecision(target.work):null;
         const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:
           (await superagentBrief(state,superagents,name,actor)).proposal?.suggestions.find(answer=>answer.id===input.answer)?.amendment;
-        if(chosen===undefined)throw Error('That answer is not offered. Read a fresh brief before choosing.');
+        if(chosen===undefined){
+          superagents.assertNotResolvedByAnother(superagents.event(name,actor).resolution,actor);
+          throw Error('That answer is not offered. Read a fresh brief before choosing.');
+        }
         const decision=superagentText(chosen,'The decision',context?.token,64*1024);
         const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason});
         print(result,`${name} ${result.status}.`);

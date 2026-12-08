@@ -12,7 +12,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {dirname,join,relative} from 'node:path';
-import {QueryNotRegisteredError} from '@temporalio/client';
+import {Connection,QueryNotRegisteredError,WorkflowNotFoundError,WorkflowClient} from '@temporalio/client';
+import {CostLedger,costBanners,type CostScope} from '../src/cost-budget.ts';
 import {GitDelivery} from '../src/git.ts';
 import {ciEvidenceText} from '../src/remote-ci.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -35,24 +36,247 @@ import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
 import {dashboardTickets,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,stepDuration,trackerLinks} from '../tools/dashboard/view.js';
-import {superagentWarnings} from '../tools/dashboard/superagent-view.js';
+import {dashboardWarnings,superagentWarnings} from '../tools/dashboard/superagent-view.js';
 import {openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
 import {dispatchedIssueLocation,nextIssue} from '../src/issues.ts';
 import {finalReviewReport} from '../src/final-review.ts';
-import {routedAssignmentStatus} from '../src/temporal-assignment-status.ts';
-import {watchObservation,type StallSample,type WatchCandidate} from '../src/watch-events.ts';
+import {requestTemporalControl,routedAssignmentStatus} from '../src/temporal-assignment-status.ts';
+import {dashboardBanner,watchObservation,type StallSample,type WatchCandidate} from '../src/watch-events.ts';
 import {inspectWatchQueue,WatchQueue} from '../src/watch-queue.ts';
 import {collectPlanningStalls,collectStalls} from '../src/dashboard-stall-data.ts';
 import {withStallNotices} from '../src/dashboard-stall-view.ts';
-import {fixtureGit,limits} from './superagent-fixture.ts';
+import {cliDouble,fixtureGit,limits} from './superagent-fixture.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
 import {assertFixtureConsistency} from './fixture-consistency.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {loadProject,type StallSettings} from '../src/project.ts';
 import type {TemporalReportSnapshot} from '../src/temporal-workflow-reports.ts';
 import {assignmentFingerprint} from '../src/temporal/assignment-client.ts';
+import {deliveryState} from '../src/delivery-start.ts';
+
+test('the worker recovers stalled delegation on its route and the dashboard offers one way back',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-delegation-recovery-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'fixture',repo,target:'main',checks:[],stall:{activityMinutes:1}});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const binding={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233'};
+  const draft=(kind:'local'|'unissued'|'missing'|'matching'|'mismatched'|'unavailable'|'recent'|'queued')=>{
+    const intake=store.createIntake('fixture','Deliver '+kind);
+    const planning={...binding,revision:intake.revision,workflowType:'intakeTurnWorkflow' as const,fingerprint:'planning'};
+    const turn=store.recordTemporalAdmission(intake.id,planning);
+    assert.ok(store.claimTemporalStart(intake.id,turn.workflowId));
+    const age=kind==='recent'||kind==='queued'?0:kind==='missing'?2*60_000:9*60*60_000;
+    const time=(Date.now()-age).toString(16).padStart(12,'0');
+    store.recordTemporalAdmission(intake.id,planning,time.slice(0,8)+'-'+time.slice(8)+'-7000-8000-000000000000');
+    const settled=store.updateIntake(intake.id,intake.revision,{ready:true,pending:false,start:true,
+      temporalBackend:{commands:{},frozenPermissions:true},
+      brief:{outcome:'Deliver '+kind,acceptance:['Verified'],dependencies:[]}});
+    if(kind!=='local'&&kind!=='recent'){
+      const admission=store.recordTemporalAdmission(intake.id,{...binding,revision:settled.revision,
+        workflowType:'goalWorkflow',fingerprint:'delivery'});
+      assert.equal(admission.startIssued,false);
+      if(kind!=='unissued'&&kind!=='queued'){
+        assert.ok(store.claimTemporalStart(intake.id,admission.workflowId));
+        store.updateIntake(intake.id,settled.revision,{deliveryStartAt:Date.now()-age});
+      }
+    }
+    return store.intake(intake.id);
+  };
+  const local=draft('local'),unissued=draft('unissued'),missing=draft('missing'),matching=draft('matching'),mismatched=draft('mismatched');
+  const unavailable=draft('unavailable'),recent=draft('recent'),queued=draft('queued');
+  const runId=randomUUID();
+  let routeUnavailable=true;
+  const client={options:{namespace:binding.namespace},connection:{options:{address:binding.address}},
+    withDeadline:(_deadline:number,read:()=>unknown)=>read(),
+    getHandle:(workflowId:string)=>({describe:async()=>{
+      if(workflowId===missing.temporalAdmission?.workflowId)throw new WorkflowNotFoundError('missing',workflowId,undefined);
+      if(workflowId===unavailable.temporalAdmission?.workflowId){
+        if(routeUnavailable)throw Error('Fixture connection failed');
+        throw new WorkflowNotFoundError('missing',workflowId,undefined);
+      }
+      assert.ok([matching.temporalAdmission?.workflowId,mismatched.temporalAdmission?.workflowId].includes(workflowId),workflowId);
+      return {workflowId,runId,type:'goalWorkflow',taskQueue:binding.taskQueue,
+        memo:{assignmentFingerprint:workflowId===matching.temporalAdmission?.workflowId?'delivery':'different'}};
+    }})} as unknown as WorkflowClient;
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  const read=()=>data.refresh(undefined,undefined,{readOnly:true});
+  const before=await read();
+  const queuedGoal=before.running.find(goal=>goal.id===queued.id);
+  assert.equal(queuedGoal?.step,'Delivery not started yet');
+  assert.equal(queuedGoal?.pipeline[1]?.state,'todo');
+  assert.deepEqual(queuedGoal?.actions,['cancel']);
+  assert.equal(nowBoard(before,projectBlocks(before)).flatMap(section=>section.rows)
+    .find(row=>row.goal?.id===queued.id)?.currentStep,'Delivery not started yet');
+  for(const [intake,step] of [[local,'Delivery admission stalled'],[unissued,'Delivery admission stalled'],
+    [missing,'Delivery start unconfirmed']] as const){
+    assert.ok(!before.running.some(goal=>goal.id===intake.id));
+    assert.equal(before.needsYou.find(goal=>goal.id===intake.id)?.step,step);
+  }
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const audit=await auditConsistency(store,{offline:true});
+  const localFinding=audit.findings.find(finding=>finding.line.includes(local.id));
+  assert.match(localFinding?.line??'',/delivery admission stalled/i);
+  assert.match(audit.findings.find(finding=>finding.line.includes(unissued.id))?.line??'',/delivery admission stalled/i);
+  assert.ok(localFinding?.repair);
+  assert.equal(await localFinding.repair(),true);
+  assert.equal(await localFinding.repair(),false);
+  assert.ok(audit.findings.some(finding=>finding.line.includes(missing.id)));
+  assert.ok(!audit.findings.some(finding=>finding.line.includes(recent.id)));
+  const {recoverPlanningTurns}=await import('../src/temporal/planning-recovery.ts');
+  const signal=new AbortController().signal;
+  await recoverPlanningTurns(store,client,{...binding,taskQueue:'other'},signal);
+  assert.equal(store.intake(matching.id).temporalAdmission?.runId,undefined);
+  t.mock.method(console,'warn',()=>{});
+  await recoverPlanningTurns(store,client,binding,signal);
+  assert.equal(store.intake(matching.id).temporalAdmission?.runId,runId);
+  assert.equal(store.intake(mismatched.id).temporalAdmission,undefined);
+  assert.match(store.intake(mismatched.id).deliveryStartFailure??'',/did not match/);
+  assert.deepEqual(store.intake(unavailable.id),unavailable);
+  const view=await read();
+  const board=nowBoard(view,projectBlocks(view));
+  for(const [intake,step] of [[local,'Delivery admission stalled'],[unissued,'Delivery admission stalled'],
+    [missing,'Delivery never started']] as const){
+    const rows=view.needsYou.filter(goal=>goal.id===intake.id);
+    assert.equal(rows.length,1);
+    assert.equal(rows[0]?.step,step);
+    assert.equal(rows[0]?.since,undefined);
+    assert.deepEqual(ownerCases(rows[0]!).flatMap(card=>card.controls.map(control=>control.label)).sort(),['Discard','Run again']);
+    assert.ok(!view.running.some(goal=>goal.id===intake.id));
+    assert.deepEqual(board.find(section=>section.id==='needs')?.rows.filter(row=>row.goal?.id===intake.id)
+      .map(row=>[row.currentStep,row.chip.label]),[[step,step]]);
+  }
+  const cancelDraft=draft('local'),discardDraft=draft('local');
+  const cli=(...args:string[])=>spawnSync(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
+    ...args,'--state',state],{cwd:state,encoding:'utf8',windowsHide:true,timeout:15_000,
+    env:{...process.env,LOCALAPPDATA:state,USERPROFILE:state,HERDR_FACTORY_DASHBOARD:'off'}});
+  const status=cli('status','--intake',queued.id);
+  assert.equal(status.status,0,status.stderr);
+  assert.equal(JSON.parse(status.stdout).diagnostic,'Delivery not started yet');
+  const conversation=cli('conversation',queued.id);
+  assert.equal(conversation.status,0,conversation.stderr);
+  assert.equal(JSON.parse(conversation.stdout).status.diagnostic,'Delivery not started yet');
+  const cancelledUnissued=cli('cancel','--intake',unissued.id);
+  assert.equal(cancelledUnissued.status,0,cancelledUnissued.stderr);
+  assert.equal(JSON.parse(cancelledUnissued.stdout).status,'cancelled-before-delivery-started');
+  const cancelledQueued=cli('cancel','--intake',queued.id);
+  assert.equal(cancelledQueued.status,0,cancelledQueued.stderr);
+  assert.equal(JSON.parse(cancelledQueued.stdout).status,'cancelled-before-delivery-started');
+  assert.equal(store.claimTemporalStart(queued.id,queued.temporalAdmission!.workflowId),false);
+  assert.equal(deliveryState(store.intake(queued.id)).kind,'ended');
+  assert.equal(cli('discard',queued.id).status,0);
+  const cancelledIssued=cli('cancel','--intake',missing.id);
+  assert.equal(cancelledIssued.status,0,cancelledIssued.stderr);
+  assert.equal(JSON.parse(cancelledIssued.stdout).status,'delivery-never-started');
+  const cancelled=cli('cancel','--intake',cancelDraft.id);
+  assert.equal(cancelled.status,0,cancelled.stderr);
+  assert.equal(JSON.parse(cancelled.stdout).status,'cancelled-before-delivery-started');
+  assert.equal(cli('discard',cancelDraft.id).status,0);
+  const discarded=cli('discard',discardDraft.id);
+  assert.equal(discarded.status,0,discarded.stderr);
+  assert.ok(store.intake(discardDraft.id).dashboardDismissedAt);
+  for(const intake of [local,unissued,mismatched])
+    assert.equal((await performAction(state,{kind:'discard',intake:intake.id})).ok,true);
+  routeUnavailable=false;
+  await recoverPlanningTurns(store,client,binding,signal);
+  assert.equal((await performAction(state,{kind:'discard',intake:unavailable.id})).ok,true);
+  const savedTicket={intake:missing.id,outcome:'outcome',title:'Retained ticket',reason:'Tracker disabled'};
+  assert.ok(store.claimTicket(savedTicket));
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
+  const retriedRun=randomUUID();
+  const launch=async(args:string[])=>{
+    assert.deepEqual(args,['delegate',missing.id,String(store.intake(missing.id).revision)]);
+    const retryClient={options:client.options,connection:client.connection,
+      start:async(type:string,request:{workflowId:string;taskQueue:string;memo:unknown})=>({
+        describe:async()=>({...request,type,runId:retriedRun}),
+      }),getHandle:()=>({})};
+    await delegateTemporalIntake(store,state,args[1],Number(args[2]),async()=>binding,retryClient);
+  };
+  assert.equal((await performAction(state,{kind:'retry',intake:missing.id},{launch})).ok,true);
+  const retried=store.intake(missing.id);
+  assert.equal(retried.deliveryStartFailure,undefined);
+  assert.equal(retried.temporalAdmission?.runId,retriedRun);
+  assert.notEqual(retried.temporalAdmission?.workflowId,missing.temporalAdmission?.workflowId);
+  assert.deepEqual(store.tickets(missing.id),[savedTicket]);
+  store.updateIntake(recent.id,recent.revision,{start:false});
+  assert.deepEqual((await auditConsistency(store,{offline:true})).findings,[]);
+});
+
+test('delivery state and cancellation follow the retained start and run records',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-delivery-cancel-'));
+  const {repo}=fixtureGit(root);
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const project={id:'fixture',repo,target:'main',checks:[],stall:{activityMinutes:1}};
+  store.registerProject(project);
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const address='127.0.0.1:7233',namespace='fixture',taskQueue='fixture',fingerprint='fixture';
+  const {readGoalPlan}=await import('../src/temporal/goal-preparation.ts');
+  const executions=new Map<string,{runId:string;status:{name:string}}>();
+  const cancellations:string[]=[];
+  t.mock.method(Connection.prototype,'ensureConnected',async()=>{});
+  t.mock.method(WorkflowClient.prototype,'getHandle',(workflowId:string,runId?:string)=>({
+    describe:async()=>{
+      const execution=executions.get(workflowId);
+      if(!execution)throw new WorkflowNotFoundError('missing',workflowId,runId);
+      return {...execution,workflowId,type:'goalWorkflow',taskQueue,memo:{assignmentFingerprint:fingerprint}};
+    },
+    cancel:async()=>{
+      const execution=executions.get(workflowId)!;
+      assert.equal(runId,execution.runId);
+      execution.status={name:'CANCELLED'};
+      cancellations.push(workflowId);
+    },
+  }));
+  for(const [kind,exists] of [
+    ['queued',false],['starting',false],['starting',true],['never-started',false],['never-started',true],
+    ['running',true],['ended',true],
+  ] as const){
+    const draft=store.createIntake(project.id,'Deliver a fixture');
+    const ready=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,
+      brief:{outcome:'Deliver fixture',acceptance:['Verified'],dependencies:[]}});
+    const route=store.temporalRouteForIntake(draft.id)!;
+    const goal=JSON.stringify({intake:ready,route}),manifest={path:join(root,draft.id+'.json'),
+      sha256:createHash('sha256').update(goal).digest('hex')};
+    writeFileSync(manifest.path,goal);
+    store.bindTemporalGoalManifest(draft.id,ready.revision,manifest.path,manifest.sha256,route.attempt);
+    const request={address,namespace,taskQueue,fingerprint,revision:ready.revision,workflowType:'goalWorkflow' as const};
+    const admission=store.recordTemporalAdmission(draft.id,request);
+    const id=admission.workflowId,runId=randomUUID();
+    if(kind!=='queued')assert.ok(store.claimTemporalStart(draft.id,id));
+    if(kind==='never-started')store.updateIntake(draft.id,ready.revision,{deliveryStartAt:Date.now()-60_000});
+    if(exists)executions.set(id,{runId,status:{name:kind==='ended'?'COMPLETED':'RUNNING'}});
+    if(kind==='running'||kind==='ended')store.recordTemporalAdmission(draft.id,request,runId);
+    const current=store.intake(draft.id);
+    const observed=kind==='ended'?{runId,status:'COMPLETED'}:undefined;
+    assert.equal(deliveryState(current,project,Date.now(),observed).kind,kind);
+    if(kind==='ended')assert.equal(deliveryState(current,project,Date.now(),{runId:'other',status:'COMPLETED'}).kind,'running');
+    if(kind==='starting'){
+      assert.equal(deliveryState(current,project,current.deliveryStartAt!+59_999).kind,'starting');
+      assert.equal(deliveryState(current,project,current.deliveryStartAt!+60_000).kind,'never-started');
+    }
+
+    const result=await requestTemporalControl(store,draft.id,address,{kind:'cancel'});
+    assert.ok(result&&typeof result==='object'&&'status' in result);
+    assert.equal(result.status,kind==='ended'?'already-ended':exists?'cancellation-requested':
+      kind==='queued'?'cancelled-before-delivery-started':'delivery-never-started');
+    const settled=store.intake(draft.id);
+    const execution=executions.get(id);
+    assert.equal(deliveryState(settled,project,Date.now(),execution&&{runId,status:execution.status.name}).kind,'ended');
+    assert.equal(cancellations.includes(id),exists&&kind!=='ended');
+    assert.equal(settled.temporalAdmission?.cancelStartRequested,undefined);
+    assert.equal(store.claimTemporalStart(draft.id,id),false);
+    if(!exists)await assert.rejects(readGoalPlan(manifest,true),/start is no longer admitted/);
+  }
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  assert.deepEqual((await auditConsistency(store,{offline:true})).findings,[]);
+});
 
 test('consistency audit keeps delivery receipts and recognizes their changes on target or main',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-audit-delivery-'));
@@ -281,6 +505,86 @@ test('the watcher retains and clears each stall episode and projects its evidenc
   assert.equal(queue.acknowledge('observer',resumed.id),true);
   assert.deepEqual(withStallNotices(second,queue.openStalls()).banners,second.banners);
   assert.ok(queue.wakeEventsAfter(0).events.some(event=>event.id===resumed.id));
+});
+
+test('connected superagent chat reports send failure and keeps the owner phone deadline after delivery',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-phones-'));
+  const start=Date.UTC(2026,0,15,12);
+  const view=structuredClone(fixtureStates(start).running!);
+  const goal=view.running[0]!;
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  let now=start;
+  t.mock.method(Date,'now',()=>now);
+  const sent:string[]=[];
+  const phones=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async (_device,message)=>{sent.push(message.body);return 201;}});
+  const phone=phones.subscribe({endpoint:'https://fcm.googleapis.com/fcm/send/chat-phone',keys:{
+    auth:randomBytes(16).toString('base64url'),p256dh:createECDH('prime256v1').generateKeys().toString('base64url'),
+  }});
+  phones.setKinds(phone,['needs-owner','escalation']);
+  const actor={name:'lookout',run:randomUUID()};
+  queue.installSuperagent({name:actor.name,credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),tool:'claude',
+    project:goal.project,events:['needs-owner'],...limits},now);
+  const sample:StallSample={case:'activity',attempt:'developer',outcome:goal.outcomes[0]!.key,step:'Developing',
+    since:new Date(now-46*60_000).toISOString(),waitsFor:'Waiting for output or a state change.'};
+  const poll=(samples:StallSample[])=>{
+    queue.reportDetector();
+    queue.observe(watchObservation({...view,at:new Date(now).toISOString()},undefined,new Map([[goal.id,{samples}]])));
+    phones.observe(queue);
+  };
+  queue.connectSuperagentChat(actor,'owner-chat');
+  t.mock.method(queue,'verifyHooks',async()=>true);
+  const {WatchDelivery}=await import('../src/watch-delivery.ts');
+  const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
+  let failure:string|undefined='Message held by permission mode.';
+  const chatMessages:string[]=[];
+  const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:10,sendChat:async(_session,text)=>{
+    chatMessages.push(text);
+    return failure;
+  }});
+  t.after(async()=>{await delivery.stop();phones.close();queue.close();rmSync(state,{recursive:true,force:true});});
+  poll([sample]);
+  const event=queue.openStalls()[0]!.event;
+  assert.equal(queue.superagents.event(event.id,actor,now).event.kind,'stalled');
+  await delivery.pump();
+  const render=()=>{
+    let contents:unknown[]=[];
+    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
+      replaceChildren:(...children:unknown[])=>{contents=children;}};
+    renderSuperagentPage(page,queue.superagents.snapshot(now),false,{},
+      {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
+    return contents.flat(Infinity).filter(value=>typeof value==='string');
+  };
+  assert.ok(render().includes('chat unreachable: Message held by permission mode.'));
+  failure=undefined;
+  now+=10;
+  await delivery.pump();
+  const recovered=render();
+  assert.ok(recovered.includes('owner-chat'));
+  assert.ok(recovered.includes('Chat connected'));
+  assert.ok(!recovered.includes('chat unreachable: Message held by permission mode.'));
+  queue.connectSuperagentChat(actor,'new-owner-chat');
+  failure='Claude Code SendMessage addressed a different session.';
+  await delivery.pump();
+  const replacement=chatMessages.at(-1);
+  assert.match(replacement??'',/was replaced.*\(event [^)]+\)/);
+  assert.ok(render().includes('Previous chat owner-chat unreachable: '+failure));
+  assert.ok(render().includes('Chat connected'));
+  failure=undefined;
+  now+=10;
+  await delivery.pump();
+  assert.equal(chatMessages.at(-1),replacement);
+  assert.ok(!render().some(value=>value.startsWith('Previous chat owner-chat unreachable:')));
+  assert.equal(queue.superagents.ownerEvent(goal.id,goal.outcomes[0]!.key,undefined,undefined,now),undefined);
+  assert.equal(queue.ownerWakeTarget(event.id).event,null);
+  assert.equal((await phones.deliver()).sent,0);
+  now=start+limits.pickupMs;
+  queue.tickSuperagent(now);
+  phones.observe(queue);
+  const wake=queue.ownerWakeTarget(event.id).event!;
+  assert.notEqual(wake,event.id);
+  assert.deepEqual(queue.superagents.event(wake,undefined,now).event.stall,event.stall);
+  assert.equal((await phones.deliver()).sent,1);
+  assert.equal(sent.length,1);
 });
 
 test('stall notices use scoped superagent deferral and the existing owner phone category',async t=>{
@@ -725,17 +1029,23 @@ test('Needs you marks the claimed hold until the superagent releases it',async t
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-claimed-hold-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),view={...fixtureStates(now)['two-holds']!,at:new Date(now).toISOString()};
-  const goal=view.needsYou[0]!,actor={name:'lookout',run:randomUUID()};
-  queue.installSuperagent({name:actor.name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),...superagentDefaults},now);
+  const goal=view.needsYou[0]!,name='lookout',token='sa_'+randomBytes(32).toString('base64url');
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...superagentDefaults},now);
   queue.observe(watchObservation(view));
   const event=queue.superagents.snapshot(now).events.find(row=>row.event.kind==='needs-owner'&&row.event.goal===goal.id)!;
-  const cards=()=>ownerCases(withSuperagentDashboard(view,queue.superagents.snapshot(now)).needsYou[0]!);
+  const cards=()=>ownerCases(withSuperagentDashboard(view,queue.superagents.snapshot()).needsYou[0]!);
   const handling=()=>cards().filter(card=>'superagentHandling' in card.content&&card.content.superagentHandling);
-  queue.superagents.claim(event.event.id,actor,now);
+  const run=cliDouble(state,{},token,queue.state);
+  const claim=run(['superagent','claim',event.event.id,'--json'],name);
+  assert.equal(claim.status,0,claim.stderr);
   assert.equal(cards().filter(card=>card.attention).length,2);
   assert.equal(handling().length,1);
   assert.equal(handling()[0]?.attention,true);
-  queue.superagents.release(event.event.id,actor,now);
+  const content=handling()[0]!.content;
+  assert.ok('superagentHandling' in content);
+  assert.equal(content.superagentHandling,`superagent is handling, claimed at ${JSON.parse(claim.stdout).since}`);
+  const release=run(['superagent','release',event.event.id],name);
+  assert.equal(release.status,0,release.stderr);
   assert.equal(handling().length,0);
 });
 
@@ -790,11 +1100,14 @@ test('the dashboard drops acknowledged and handled escalation banners while reta
   assert.equal(snapshot().events.find(item=>item.event.id===escalation)?.status,'handled');
 });
 
-test('the dashboard shows why a second owner answer was refused',async t=>{
+test('a dashboard hold answer records the escalation resolution and reports a refused second answer',async t=>{
   const {Connection,WorkflowClient,WorkflowUpdateFailedError}=await import('@temporalio/client');
+  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-owner-answer-'));
   const store=new FactoryStore(join(state,'factory.sqlite'));
-  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const queue=new WatchQueue(state,{autoOwnerWake:false}),{superagents}=queue;
+  t.after(()=>{queue.close();store.close();rmSync(state,{recursive:true,force:true});});
   await new GitDelivery().command(state,'init','-b','main');
   const project={id:'p',repo:state,target:'main',checks:[]};
   store.registerProject(project);
@@ -803,20 +1116,60 @@ test('the dashboard shows why a second owner answer was refused',async t=>{
   const intake=store.createIntake(project.id,'Deliver a ticket',{project});
   const admission={workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0,workflowType:'goalWorkflow' as const};
   store.updateIntake(intake.id,intake.revision,{temporalAdmission:admission});
-  const child='goal/outcome/a',refusal='This question was already answered';
+  const child='goal/outcome/a',refusal='This question was already answered',decision='Use CSV.';
   const goalExecution={workflowId:admission.workflowId,runId:admission.runId,taskQueue:admission.taskQueue,type:'goalWorkflow',
     memo:{assignmentFingerprint:admission.fingerprint},status:{name:'RUNNING'}};
   const childExecution={...goalExecution,workflowId:child,runId:'child-run',type:'invocationProof',
     parentExecution:{workflowId:goalExecution.workflowId,runId:goalExecution.runId}};
   t.mock.method(Connection.prototype,'ensureConnected',async()=>{});
+  let answered=false;
   const getHandle=(id:string)=>({
     describe:async()=>id===child?childExecution:goalExecution,
-    query:async()=>id===child?{controlRevision:2}:[{key:'a',workflowId:child}],
-    executeUpdate:async()=>{throw new WorkflowUpdateFailedError('Workflow Update failed',new Error(refusal));},
+    query:async()=>id===child?{controlRevision:2,needs:{ask:{suggestions:[{id:'A1',amendment:decision}]}}}:[{key:'a',workflowId:child}],
+    executeUpdate:async()=>{
+      if(answered)throw new WorkflowUpdateFailedError('Workflow Update failed',new Error(refusal));
+      answered=true;
+    },
   });
   t.mock.method(WorkflowClient.prototype,'getHandle',getHandle as unknown as typeof WorkflowClient.prototype.getHandle);
-  const response=await performAction(state,{kind:'amend',intake:intake.id,outcome:'a',hold:'H2',answer:'A1'});
-  assert.deepEqual(response,{ok:false,message:refusal});
+  const actor={name:'lookout',run:randomUUID()},now=Date.now();
+  queue.installSuperagent({name:actor.name,credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+    tool:'codex',events:['needs-owner'],...superagentDefaults},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:[intake.id],uncertain:[],candidates:[{
+    key:'hold',hold:'H2',holdType:'ticket',outcome:'a',stable:true,
+    event:{kind:'needs-owner',project:project.id,goal:intake.id,ticket:null,reason:'Choose an export format.'},
+  }]});
+  const source=superagents.snapshot(now).events.find(item=>item.event.kind==='needs-owner')!.event.id;
+  assert.equal((await queue.wait(actor.name,{actor,timeoutMs:0}))?.id,source);
+  superagents.claim(source,actor,now);
+  const {seq,event}=superagents.event(source,undefined,now);
+  superagents.escalateOwner(seq,event,now);
+  const warning=superagents.snapshot(now).events.find(item=>item.event.relatedEvent===source);
+  assert.equal(warning?.status,'unhandled');
+  const escalation=warning!.event.id;
+  queue.connectSuperagentChat(actor,'fixture-chat');
+  const answer=()=>performAction(state,{kind:'amend',intake:intake.id,outcome:'a',hold:'H2',answer:'A1'});
+  assert.deepEqual(await answer(),{ok:true,message:'Answer applied; the ticket continues with it.'});
+  assert.equal(superagents.snapshot().events.find(item=>item.event.id===escalation)?.status,'handled');
+  const audit=superagents.log().find(row=>row.event===source&&row.result==='handled');
+  assert.ok(audit);
+  const resolution={actor:'owner',at:audit.time,decision};
+  const view={...context,state,running:[],needsYou:[],history:[],recent:[],drafts:[],banners:[]};
+  const brief=buildSuperagentBrief(superagents,escalation,undefined,view,[]);
+  assert.equal(brief.handled,true);
+  assert.deepEqual(brief.resolution,resolution);
+  const notice=await queue.wait(actor.name,{actor,timeoutMs:0});
+  assert.deepEqual([notice?.kind,notice?.relatedEvent,notice?.reason,notice?.resolution],
+    ['hold-resolved',source,'Hold resolved by owner.',resolution]);
+  const chat=queue.reserveChatSend(actor.name,Date.now(),1_000);
+  assert.ok(chat&&'event' in chat);
+  assert.equal(chat.event.id,notice?.id);
+  const {chatMessage}=await import('../src/superagent-chat.ts');
+  const message=chatMessage(chat);
+  assert.ok(message.includes(`Resolved by owner at ${audit.time}`));
+  assert.ok(message.includes(`Decision: ${decision}`));
+  assert.doesNotMatch(message,/crucible superagent (?:claim|answer)/);
+  assert.deepEqual(await answer(),{ok:false,message:refusal});
 });
 
 test('the dashboard API redacts credentials pasted into goal and superagent report text',async t=>{
@@ -1073,7 +1426,7 @@ test('a parallel check does not pass a Verifier that has no verdict yet',()=>{
   const live = outcomeView(outcome({events}),{status:'RUNNING',target:'main'},new Map(),new Set());
   const steps = pipelineLanes(live).flatMap(lane=>lane.steps);
   assert.deepEqual(steps.filter(step=>['Verifier','Checks'].includes(step.name)).map(step=>[step.name,step.marker,step.current,step.currentStatus]),
-    [['Verifier','running',false,'Reviewing'],['Checks','running',true,'Running']]);
+    [['Verifier','running',true,'Reviewing'],['Checks','running',true,'Running']]);
 });
 
 test('a first-pass verdict leaves the Verifier step running while another review and a check run',()=>{
@@ -1404,7 +1757,7 @@ test('the watcher reads dashboard attention, ticket and terminal states without 
     ['needs-owner','#9','A worker needs approval.'],['progress','#10','Ticket delivered.'],['goal-ended','#8','Goal terminated.']
   ].sort());
   assert.equal(observed.candidates.find(item=>item.hold==='H1')?.event.goal,'g1');
-  assert.ok(observed.candidates.some(item=>item.key==='banner:worker-down'));
+  assert.ok(observed.candidates.some(item=>item.key.startsWith('banner:worker-down:')));
   assert.ok(!JSON.stringify(observed).includes(secret));
 });
 
@@ -3228,7 +3581,7 @@ test('a paused goal shows automatic worker recovery, its failure reason and the 
   assert.match(restarting[0]!,/Automatically restarting.*Last Factory worker exit.*crash/);
   const failing=view('Factory worker restarts are failing. Herdr refused launch.');
   assert.match(failing.banners[0]!,/restarts are failing.*Herdr refused launch/);
-  assert.ok(watchObservation(failing).candidates.some(item=>item.key==='banner:worker-recovery'));
+  assert.ok(watchObservation(failing).candidates.some(item=>item.key.startsWith('banner:worker-recovery:')));
   assert.match(view('Factory worker was stopped on request. To start it, run crucible run --intake g1.').banners.join(),
     /stopped on request.*crucible run --intake g1/);
 });
@@ -4505,7 +4858,7 @@ test('live walkthrough rules: a plan being started, a repair that never submitte
   const settled = goal({admitted:false,status:undefined,tickets:[],outcomes:[],lastSpeaker:'assistant',ready:true,starting:true,
     lastReply:'Settled.',turns:[{at:at(3),end:at(1)}]});
   const starting = goalView(settled,NOW);
-  assert.deepEqual([starting.state,starting.active,starting.needsYou,starting.actions],['planning',true,false,[]],'a plan the owner said go to is not asked again');
+  assert.deepEqual([starting.state,starting.active,starting.needsYou,starting.actions],['planning',true,false,['cancel']],'an approved plan can be cancelled while delivery starts');
   const events = terminalEvents({directory:'x/developer-repair-1',repairHistory:{attempts:[
     {invocation:'dev',directory:'x/developer',candidate:'c1',verification:{status:'rejected',directory:'x/verifier'}},
     {invocation:'dev-repair-1',directory:'x/developer-repair-1'}]}});
@@ -4859,6 +5212,7 @@ test('a Codex command waiting for approval reads as waiting on the owner, not as
 test('a pending request in a delegated team member is found, answered from the dashboard, and the latest Codex activity is the tail',async()=>{
   const state = mkdtempSync(join(tmpdir(),'hf-dashboard-approval-'));
   const store = new FactoryStore(join(state,'factory.sqlite'));
+  const queue = new WatchQueue(state);
   try {
     store.registerProject({id:'p',repo:state,target:'main',checks:[]});
     const created = store.createIntake('p','Pin uv',{brief:{outcome:'Pin uv.',acceptance:['pinned'],dependencies:[]},backend:null});
@@ -4877,7 +5231,7 @@ test('a pending request in a delegated team member is found, answered from the d
     const deadline = new Date(Date.now()+28*60_000).toISOString(); // Real time: the answer is checked against the clock.
     writeFileSync(join(member,'native-approvals.json'),JSON.stringify({version:1,invocation:'member',requests:[{invocation:'member',thread:'t',turn:'u',item:'i',requestId:0,
       method:'item/commandExecution/requestApproval',status:'pending',command,cwd:member,reason:'Fetch PyPI metadata',observedAt:at(2),waitUntil:deadline}]}));
-    const data = new DashboardData(state,'http://localhost:8233/');
+    const data = new DashboardData(state,process.env.HERDR_TEMPORAL_UI??'http://localhost:8233/');
     data.health = {value:{runs:new Set([intake.temporalAdmission.runId])}};
     data.reports.set(intake.temporalAdmission.runId,{value:{status:'RUNNING',runId:intake.temporalAdmission.runId,receipts:[],
       progress:[{key:'outcome',workflowId:'goal/outcome',runId:'child',revision:0,controlRevision:0,paused:false,
@@ -4894,12 +5248,50 @@ test('a pending request in a delegated team member is found, answered from the d
     assert.match(view.reason!,/Developer asks:.*powershell\.exe.*Fetch PyPI metadata/);
     const {performAction} = await import('../src/dashboard-actions.ts');
     store.updateIntake(intake.id,created.revision,{temporalAdmission:intake.temporalAdmission});
+    const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+    const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+    const name='lookout',token='sa_'+randomBytes(32).toString('base64url'),{superagents}=queue;
+    queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),
+      events:['needs-owner'],...superagentDefaults});
+    const run=cliDouble(state,{},token,queue.state);
+    const dashboard=(current:typeof view)=>({...context,at:new Date().toISOString(),needsYou:[current],running:[],recent:[],drafts:[],history:[],banners:[]});
+    const claimApproval=(current:typeof view)=>{
+      const sample=dashboard(current),observation=watchObservation(sample);
+      const approval=observation.candidates.find(candidate=>candidate.holdType==='worker');
+      assert.ok(approval);
+      queue.observe(observation);
+      const entry=superagents.snapshot().events.find(row=>row.status==='pending'&&row.event.reason==='A worker needs approval.');
+      assert.ok(entry);
+      const id=entry.event.id,claim=run(['superagent','claim',id],name);
+      assert.equal(claim.status,0,claim.stderr);
+      return id;
+    };
+    const checkResolution=(id:string,current:typeof view,decision:string)=>{
+      const sample=dashboard(current);
+      assert.equal(superagents.snapshot().events.find(row=>row.event.id===id)?.status,'handled');
+      queue.observe(watchObservation(sample));
+      const audit=superagents.log().find(row=>row.event===id&&row.result==='handled');
+      assert.ok(audit);
+      const resolution={actor:'owner',at:audit.time,decision};
+      const brief=buildSuperagentBrief(superagents,id,undefined,sample,[]);
+      assert.equal(brief.handled,true);
+      assert.deepEqual(brief.resolution,resolution);
+      const notice=run(['watch','wait','--name',name,'--timeout','0','--no-detector-check'],name);
+      assert.equal(notice.status,0,notice.stderr);
+      const event=JSON.parse(notice.stdout);
+      assert.deepEqual([event.kind,event.relatedEvent,event.resolution],['hold-resolved',id,resolution]);
+      const complete=run(['superagent','complete',id,'--reason','Reviewed.'],name);
+      assert.equal(complete.status,1,complete.stdout);
+      assert.ok(complete.stderr.includes(`Already resolved by owner at ${audit.time}: ${decision}`),complete.stderr);
+    };
+    const first=claimApproval(view);
     assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:0},{active:()=>[]})).ok,false,'an empty active list is authoritative');
     const answered = await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:0});
     assert.deepEqual(answered,{ok:true,message:'Approval sent; the worker applies it within seconds.'});
     const sent = goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed'));
     assert.equal(sent.approval?.answered,'accept');assert.ok(!sent.actions.includes('approve'),'an answered request offers no second answer');
     assert.match(sent.next!,/approval was sent; the worker applies it/);
+    checkResolution(first,sent,'Approved the worker request.');
     const {approvalAnswerPath} = await import('../src/native-command-approvals.ts');
     const {readFileSync} = await import('node:fs');
     assert.equal(JSON.parse(readFileSync(approvalAnswerPath(member,'t',0),'utf8')).decision,'accept');
@@ -4911,11 +5303,14 @@ test('a pending request in a delegated team member is found, answered from the d
     writeFileSync(join(member,'native-approvals.json'),requests({waitUntil:at(1)}));
     assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'past its deadline');
     writeFileSync(join(member,'native-approvals.json'),requests({scopes:'x'.repeat(20_001)}));
+    const second=claimApproval(goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')));
     assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'the endpoint must also reject an undisplayable request');
+    assert.equal(superagents.snapshot().events.find(row=>row.event.id===second)?.status,'claimed');
     assert.equal((await performAction(state,{kind:'decline',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,true);
+    checkResolution(second,goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')),'Declined the worker request.');
     writeFileSync(join(member,'native-approvals.json'),requests({}));writeFileSync(join(member,'result.json'),'{}');
     assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'finished invocation');
-  } finally {store.close();rmSync(state,{recursive:true,force:true});}
+  } finally {queue.close();store.close();rmSync(state,{recursive:true,force:true});}
 });
 
 test('a Codex worker\'s tail follows its retained event journal, not the final message of an earlier turn',async()=>{
@@ -6475,4 +6870,382 @@ test('the project page keeps setup warnings visible until the owner records the 
   writeFileSync(join(repo,'docs','adr','001.md'),'# Keep records ordered\n');
   writeFileSync(file,JSON.stringify({...config,tracker:{type:'github'}}));
   assert.deepEqual(await projectWarnings(),[]);
+});
+
+test('706 owner handles a warning and its escalation for every watcher',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-handle-'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  const sent:string[]=[];
+  const phones=new OwnerNotifications(dashboardCredentials(state,state),{send:async (_device,message)=>{sent.push(message.body);return 201;}});
+  t.after(()=>{phones.close();queue.close();rmSync(state,{recursive:true,force:true});});
+  const phone=phones.subscribe({endpoint:'https://fcm.googleapis.com/fcm/send/fixture-warning',keys:{
+    auth:randomBytes(16).toString('base64url'),p256dh:createECDH('prime256v1').generateKeys().toString('base64url'),
+  }});
+  phones.setKinds(phone,['banner','escalation']);
+  for(const name of ['first','second'])queue.register({name,events:['banner','escalation']});
+  const time=new Date().toISOString();
+  const common={project:null,goal:null,ticket:null};
+  queue.observe({time,complete:true,active:[],uncertain:[],candidates:[{key:'warning',event:{...common,kind:'banner',reason:'Fixture warning'}}]});
+  const warning=queue.superagents.snapshot().events.find(row=>row.event.kind==='banner')!.event;
+  queue.observe({time,complete:true,active:[],uncertain:[],candidates:[{key:'escalation',event:{...common,kind:'escalation',
+    relatedEvent:warning.id,reason:'Fixture escalation'}}]});
+  const escalation=queue.superagents.snapshot().events.find(row=>row.event.kind==='escalation')!.event;
+  phones.observe(queue);
+  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-handle-warning',event:escalation.id}).ok,true);
+  const snapshot=queue.superagents.snapshot();
+   const records=snapshot.log.filter(row=>row.superagent==='owner'&&row.event===escalation.id&&row.result==='handled');
+   assert.equal(records.length,1);
+   for(const event of [warning,escalation])assert.deepEqual(queue.superagents.event(event.id,undefined).resolution,
+     {actor:'owner',at:records[0]!.time,decision:'Warning marked handled.'});
+  assert.ok(snapshot.events.filter(row=>[warning.id,escalation.id].includes(row.event.id)).every(row=>row.status==='handled'));
+  for(const name of ['first','second'])assert.equal(await queue.wait(name,{timeoutMs:0}),undefined);
+  assert.equal((await phones.deliverOfflineOwnerWakes(queue,escalation.id)).sent,0);
+  assert.deepEqual(sent,[]);
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:'fixture',tokenHash:hashSuperagentToken('fixture'),...limits},Date.now());
+  queue.observe({time,complete:true,active:[],uncertain:[],candidates:[{key:'another',event:{...common,kind:'escalation',reason:'Another warning'}}]});
+  const another=queue.superagents.snapshot().events.find(row=>row.event.reason==='Another warning')!.event;
+  const result=spawnSync(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
+    'watch','ack',another.id,'--name','lookout','--state',state],{cwd:state,encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(queue.superagents.snapshot().events.find(row=>row.event.id===another.id)?.handledBy,'owner');
+});
+
+test('706 manual landing reaches the delivery count and external branches reach Up next',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-manual-land-'));
+  const {repo}=fixtureGit(state),{env}=fakeTrackerTools(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  t.after(()=>{data.close();store.close();rmSync(state,{recursive:true,force:true});});
+  const project={id:'p',repo,target:'main',checks:[],tracker:{type:'github' as const,repo:'acme/widgets'}};
+  store.registerProject(project);
+  const intake=store.createIntake('p','Manual delivery',{brief:{outcome:'Manual delivery',acceptance:['A change'],dependencies:[]}});
+  store.claimTicket({intake:intake.id,outcome:'outcome',title:'Manual delivery',ticket:{tracker:'github',id:'41',
+    url:'https://github.com/acme/widgets/issues/41'}});
+  const runLand=(...args:string[])=>spawnSync(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
+    'land',intake.id,...args,'--state',state],{cwd:repo,encoding:'utf8'});
+  const board=async()=>{
+    const now=Date.now();
+    const snapshot=dashboardView([goalView(await data.goalFacts(store,store.intake(intake.id),'fixture'),now)],
+      {...context,at:new Date(now).toISOString()});
+    const issues=join(state,'open-issues.json');
+    writeFileSync(issues,JSON.stringify([41,42,43].map(id=>({title:'Fixture '+id,html_url:'https://github.com/acme/widgets/issues/'+id}))));
+    const tracker=await readProjectTrackerQueue(state,'p',{...env,FAKE_GH_OPEN_ISSUES_FILE:issues});
+    return nowBoard(snapshot,projectBlocks(snapshot),new Map([['p',tracker]]),now);
+  };
+  await git.command(repo,'branch','work-42');
+  const remote=join(state,'remote.git');
+  await git.command(state,'clone','--bare',repo,remote);
+  await git.command(remote,'branch','issue-43-fix');
+  await git.command(repo,'remote','add','origin',remote);
+  let result=runLand('--in-progress');
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual((await board()).find(section=>section.id==='queued')?.rows.map(row=>[row.ticket,row.chip.label]),
+    ['#41','#42','#43'].map(label=>[label,'In progress elsewhere']));
+  const unattached=await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit-tree',
+    await git.command(repo,'rev-parse','HEAD^{tree}'),'-p','HEAD','-m','Unlanded candidate');
+  result=runLand('HEAD..'+unattached);
+  assert.notEqual(result.status,0);
+  assert.match(result.stderr,/must already be on main/);
+  writeFileSync(join(repo,'landed.txt'),'Conflict resolved by the owner');
+  await git.command(repo,'add','landed.txt');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','Landed change');
+  result=runLand('HEAD^..HEAD');
+  assert.equal(result.status,0,result.stderr);
+  const delivered=(await board()).find(section=>section.id==='delivered');
+  assert.equal(delivered?.count,1);
+  assert.equal(delivered?.rows[0]?.chip.label,'Delivered (landed by hand)');
+});
+
+test('a hand landing keeps outstanding approval and owner decision cards actionable',()=>{
+  const manualLanding={goal:'g1',outcome:'outcome',at:at(1),by:'owner',base:'a'.repeat(40),commit:'b'.repeat(40),branch:'main'};
+  const approval={invocation:'worker',thread:'thread',requestId:1,method:'approval',role:'Developer' as const};
+  const needs={kind:'recheck' as const,id:'H1',reason:'The candidate needs a fresh check.'};
+  const board=(facts:Partial<OutcomeFacts>)=>{
+    const snapshot=dashboardView([goalView(goal({outcomes:[outcome({manualLanding,ticket:ticket('8'),
+      events:[event('Working',4),event('NeedsOwner',2)],...facts})]}),NOW)],context);
+    return {snapshot,now:nowBoard(snapshot,projectBlocks(snapshot),new Map(),NOW)};
+  };
+  for(const [facts,kind] of [[{approval,needs:null},'approval'],[{needs},'re-check']] as const){
+    const {snapshot,now}=board(facts);
+    const waiting=snapshot.needsYou[0]?.outcomes[0];
+    assert.equal(waiting?.need?.kind,kind);
+    assert.match(waiting?.handLandingNotice??'',/landed by hand, still waiting for you/i);
+    assert.equal(now.find(section=>section.id==='needs')?.rows[0]?.ticket,'#8');
+    assert.equal(now.find(section=>section.id==='delivered')?.count,0);
+  }
+  const {now}=board({needs:null});
+  assert.equal(now.find(section=>section.id==='needs')?.count,0);
+  assert.equal(now.find(section=>section.id==='delivered')?.count,1);
+});
+
+test('dashboard warning ids distinguish exact text within and across conditions',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-warning-identity-'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const {dashboardSuperagentAction,withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const banners=['Fixture warning A','Fixture warning B','Temporal is not reachable (one)',
+    'Temporal is not reachable (two)','A warning from an older watcher'];
+  const time=new Date().toISOString();
+  const candidates=banners.slice(2,4).map(dashboardBanner);
+  for(const [key,reason] of [['legacy-generic','The dashboard raised a warning.'],['legacy-exact',banners[4]!]] as const){
+    candidates.push({key,event:{kind:'banner',project:null,goal:null,ticket:null,reason}});
+  }
+  const observe=(candidates:WatchCandidate[])=>queue.observe({time,complete:false,active:[],uncertain:[],candidates});
+  observe(candidates);
+  const view={...dashboardView([],context),banners};
+  const snapshot=()=>queue.superagents.snapshot();
+  const ids=withSuperagentDashboard(view,snapshot()).bannerEvents!;
+  assert.deepEqual(ids.slice(0,2),[null,null]);
+  assert.ok(ids.slice(2).every(Boolean));
+  assert.equal(new Set(ids.slice(2)).size,3);
+  const [first,second]=ids.slice(2);
+  observe([first!,second!].map(id=>({key:`escalation:${id}`,event:{kind:'escalation',project:null,goal:null,ticket:null,
+    reason:'Fixture escalation',relatedEvent:id}})));
+  const escalation=(id:string)=>snapshot().events.find(row=>row.event.relatedEvent===id)!;
+  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-handle-warning',event:escalation(first!).event.id}).ok,true);
+  assert.equal(escalation(first!).handledBy,'owner');
+  assert.equal(escalation(second!).handledBy,undefined);
+});
+
+type WarningElement={tag:string;attrs:Record<string,unknown>|null;children:(WarningElement|string|null|WarningElement[])[]};
+const warningElement=(tag:string,attrs:WarningElement['attrs'],...children:WarningElement['children']):WarningElement=>({tag,attrs,children});
+const warningMount=()=>({dataset:{},items:[] as WarningElement[],querySelector:()=>null,
+  replaceChildren(...items:WarningElement[]){this.items=items;}});
+const warningChild=(mount:ReturnType<typeof warningMount>,tag:string)=>mount.items[0]?.children.find((child):child is WarningElement=>
+  !!child&&typeof child==='object'&&!Array.isArray(child)&&child.tag===tag);
+
+function fixtureWarningStorage(t:TestContext){
+  const storage=new Map<string,string>();
+  const localStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),
+  }});
+  t.after(()=>{
+    if(localStorage)Object.defineProperty(globalThis,'localStorage',localStorage);
+    else Reflect.deleteProperty(globalThis,'localStorage');
+  });
+}
+
+test('a late watcher event keeps a dismissed dashboard warning hidden until it recurs',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-warning-occurrence-'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const message='Fixture dashboard warning';
+  fixtureWarningStorage(t);
+  let mount=warningMount();
+  const snapshot=(time:string,present=true)=>withSuperagentDashboard(
+    {...dashboardView([],context),at:time,banners:present?[message]:[]},queue.superagents.snapshot(Date.parse(time)));
+  const render=(time:string,present=true)=>dashboardWarnings(mount,warningElement,snapshot(time,present),
+    {now:Date.parse(time),handle:()=>assert.fail('The warning has no event when the owner dismisses it.')});
+  const observe=(time:string,present=true)=>queue.observe({time,complete:true,active:[],uncertain:[],
+    candidates:present?[dashboardBanner(message)]:[]});
+
+  const start=new Date().toISOString();
+  const time=(seconds:number)=>new Date(Date.parse(start)+seconds*1000).toISOString();
+  render(start);
+  assert.equal(mount.items.length,1);
+  const button=warningChild(mount,'button');
+  assert.equal(button?.children[0],'Mark handled');
+  (button?.attrs?.onclick as ()=>void)();
+  assert.equal(mount.items.length,0);
+
+  observe(time(1));
+  assert.ok(snapshot(time(2)).bannerEvents?.[0]);
+  render(time(2));
+  assert.equal(mount.items.length,0,'the watcher event is part of the dismissed occurrence');
+  mount=warningMount();
+  render(time(2));
+  assert.equal(mount.items.length,0,'the stored dismissal still applies after reload');
+
+  observe(time(3),false);
+  render(time(3),false);
+  assert.equal(mount.items.length,0);
+  mount=warningMount();
+  render(time(4));
+  assert.equal(mount.items.length,1);
+  const warningTime=()=> warningChild(mount,'time')?.attrs?.dateTime;
+  assert.equal(warningTime(),time(4),'the retained event belongs to the earlier occurrence');
+  observe(time(5));
+  render(time(6));
+  assert.equal(mount.items.length,1);
+  assert.equal(warningTime(),time(4),'watcher recording keeps the recurrence time');
+  assert.ok(mount.items[0]?.children.some(child=>typeof child==='object'&&child&&!Array.isArray(child)&&child.tag==='a'));
+
+  const handledId=snapshot(time(6)).bannerEvents?.[0];
+  assert.ok(handledId);
+  assert.equal(queue.superagents.markWarningHandled(handledId),true);
+  render(time(6));
+  assert.equal(mount.items.length,0);
+
+  observe(time(7),false);
+  observe(time(8));
+  const recurringId=snapshot(time(9)).bannerEvents?.[0];
+  assert.ok(recurringId);
+  assert.notEqual(recurringId,handledId);
+  render(time(9));
+  assert.equal(mount.items.length,1,'a new occurrence is visible even if the dashboard missed the clear');
+  assert.equal(warningTime(),time(8),'the recurrence has its own age');
+});
+
+test('Mark handled follows a cost warning when it gains hold details',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-cost-warning-handled-'));
+  const ledger=new CostLedger(join(state,'spend.sqlite'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();ledger.close();rmSync(state,{recursive:true,force:true});});
+  fixtureWarningStorage(t);
+  const {dashboardSuperagentAction,withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'orchestrator'};
+  const policy={goal:{tokens:10}};
+  const start='2026-12-08T12:00:00.000Z',refresh='2026-12-08T12:00:01.000Z',limit='2026-12-08T12:00:02.000Z';
+  const admit=ledger.admit('first',scope,'claude',policy,start);
+  assert.ok(admit.admitted);
+  ledger.observe('first',[{input:6,output:2,cached:0,cacheCreation:0}],policy,start);
+  const sample=(at:string)=>{
+    const view=dashboardView([],{...context,at,budgetBanners:costBanners(ledger,state,at)});
+    queue.observe(watchObservation(view));
+    return withSuperagentDashboard(view,queue.superagents.snapshot(Date.parse(at)));
+  };
+  const initial=sample(start);
+  const id=initial.bannerEvents?.[0];
+  assert.ok(id);
+  assert.match(initial.banners[0]??'',/reached 80% of its limit\.$/);
+  const visible=warningMount(),observer=warningMount();
+  const render=(mount:ReturnType<typeof warningMount>,view:DashboardView,handle:(event:string)=>void)=>{
+    dashboardWarnings(mount,warningElement,view,{now:Date.parse(view.at),handle});
+  };
+  const handle=(event:string)=>{
+    assert.equal(event,id);
+    assert.equal(dashboardSuperagentAction(state,{kind:'superagent-handle-warning',event}).ok,true);
+  };
+  render(visible,initial,handle);
+  render(observer,sample(refresh),handle);
+  assert.equal(warningChild(observer,'time')?.attrs?.dateTime,start);
+
+  ledger.observe('first',[{input:8,output:2,cached:0,cacheCreation:0}],policy,limit);
+  assert.equal(ledger.admit('second',scope,'claude',policy,limit).admitted,false);
+  const held=sample(limit);
+  assert.match(held.banners[0]??'',/Goal goal is held/);
+  assert.equal(held.bannerEvents?.[0],id);
+  render(visible,held,handle);
+  assert.equal(warningChild(visible,'time')?.attrs?.dateTime,start);
+  const button=warningChild(visible,'button');
+  assert.equal(button?.children[0],'Mark handled');
+  (button?.attrs?.onclick as ()=>void)();
+  const resolved=sample(limit);
+  assert.equal(resolved.superagent?.events.find(row=>row.event.id===id)?.handledBy,'owner');
+  for(const mount of [visible,observer,warningMount()]){
+    render(mount,resolved,handle);
+    assert.equal(mount.items.length,0);
+  }
+});
+
+test('706 the timeline marks parallel workers, explains a stop, and attaches rulings',()=>{
+  const events=[event('Working',30),event('Submitted',20),event('Verifying',15,'a/verifier'),
+    event('Checking',10,'a/check',{check:{phase:'candidate',position:1,total:1,startedAt:at(10)}})];
+  const helper={name:'Helper review',state:'current' as const,at:at(12),contribution:'Helper'};
+  const live=outcomeView(outcome({events,relatedSteps:[helper]}),{status:'RUNNING',target:'main'},new Map(),new Set());
+  const steps=(item:ReturnType<typeof outcomeView>)=>pipelineLanes(item).flatMap(lane=>lane.steps);
+  assert.deepEqual(steps(live).filter(step=>step.current).map(step=>step.name),['Verifier','Helper review','Checks']);
+  const decision={id:'decision',kind:'rule' as const,title:'Keep the API',text:'Keep the API',at:at(4),by:'owner' as const,status:'active' as const};
+  const stopped=outcomeView(outcome({events:[...events,event('NeedsOwner',5),event('Working',3,'a/developer-repair-1')],decided:[decision],cancelled:true,
+    receipt:{status:'Cancelled',reason:'The owner cancelled the run.'}}),{status:'CANCELLED',target:'main'},new Map(),new Set());
+  const timeline=steps(stopped);
+  assert.equal(timeline.find(step=>step.name==='Waited for you')?.decisions?.[0]?.id,decision.id);
+  const repair=timeline.find(step=>step.name==='Repair');
+  assert.equal(repair?.marker,'stopped');
+  assert.equal(repair?.reason,'The owner cancelled the run.');
+});
+
+test('706 the superagent brief waits for the selected running goal phase',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-brief-phase-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const intake=store.createIntake('p','Running work',{brief:{outcome:'Work',acceptance:['fixture'],dependencies:[]}});
+  const runId=randomUUID();
+  store.updateIntake(intake.id,intake.revision,{temporalAdmission:{runId,revision:0,namespace:'default',taskQueue:'fixture',
+    fingerprint:'fixture',workflowId:'goal'}});
+  queue.observe({time:at(0),complete:true,active:[intake.id],uncertain:[],candidates:[{key:'progress',
+    event:{kind:'progress',goal:intake.id,project:'p',ticket:null,reason:'Fixture progress'}}]});
+  const id=queue.superagents.snapshot().events.find(row=>row.event.kind==='progress')!.event.id;
+  t.mock.method(DashboardData.prototype,'observeTemporal',async function(this:DashboardData){
+    this.health={value:{runs:new Set([runId])}};
+  });
+  const report:TemporalReportSnapshot={runId,status:'RUNNING',receipts:[],progress:[{key:'outcome',workflowId:'goal/outcome',
+    runId:'child',revision:0,controlRevision:0,paused:false,events:[{stage:'Working',sequence:1,revision:0,invocation:'fixture',directory:'developer',at:at(1)}]}]};
+  const fixture='data:text/javascript,'+encodeURIComponent(`
+    export async function inspectTemporalGoalReports(){
+      await new Promise(resolve=>setTimeout(resolve,30));
+      return ${JSON.stringify(report)};
+    }`);
+  const hooks=registerHooks({resolve(specifier,scope,next){
+    if(scope.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+      return {url:fixture,shortCircuit:true};
+    return next(specifier,scope);
+  }});
+  t.after(()=>hooks.deregister());
+  const timeout=globalThis.setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms:number)=>timeout(fn,ms===4000?0:ms));
+  const {superagentBrief}=await import('../src/superagent-brief.ts');
+  const brief=await superagentBrief(state,queue.superagents,id);
+  assert.equal(brief.goal?.state,'running');
+  assert.equal(brief.goal?.step,'Developer working');
+});
+
+test('cost budget banners produce one watcher event per scope and UTC day',t=>{
+  const at=Date.UTC(2026,11,8),view=structuredClone(fixtureStates(at).running!);
+  const state=mkdtempSync(join(tmpdir(),'crucible-cost-watcher-'));
+  let queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const observe=(day:string,detail='')=>{
+    view.at=day+'T12:00:00.000Z';
+    view.banners=['Cost budget ['+day+'/goal/sample] Goal sample budget reached 80% of its limit.'+detail];
+    queue.observe(watchObservation(view));
+  };
+  const notices=()=>queue.wakeEventsAfter(0).events.filter(({reason})=>reason.includes('cost budget')||reason.includes('Goal sample budget'));
+  observe('2026-12-08');
+  assert.equal(notices().length,1);
+  queue.close();
+  queue=new WatchQueue(state,{autoOwnerWake:false});
+  observe('2026-12-08',' Goal sample is held.');
+  assert.equal(notices().length,1);
+  observe('2026-12-09');
+  assert.equal(notices().length,2);
+});
+
+
+test('the dashboard shows partly unknown spend on a cost hold',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-partial-cost-banner-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'orchestrator'};
+ const policy={goal:{tokens:10}};
+ const at='2026-12-08T12:00:00Z';
+ ledger.admit('first',scope,'claude',policy,at);
+ ledger.observe('first',[{input:6,output:4,cached:0}],policy,at);
+ assert.equal(ledger.admit('second',scope,'claude',policy,at).admitted,false);
+ const view=structuredClone(fixtureStates(Date.parse(at)).running!);
+ view.banners=costBanners(ledger,state,at);
+ assert.match(view.banners.join(' '),/Goal goal is held.*10 tokens recorded.*partly unknown usage/);
+});
+
+test('the dashboard reports a daily hold on the day a follow-up spends its budget',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-daily-cost-banner-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'orchestrator'};
+ const policy={projectDay:{tokens:10}},first='2026-12-08T23:59:59Z',next='2026-12-09T00:00:01Z';
+ ledger.admit('first',scope,'claude',policy,first);
+ ledger.observe('first',[{input:6,output:4,cached:0,cacheCreation:0}],policy,first);
+ const followup=ledger.readmit('first',policy,next);
+ assert.ok(followup.admitted&&followup.id);
+ ledger.observe(followup.id,[{input:8,output:2,cached:0,cacheCreation:0}],policy,next);
+ assert.equal(ledger.readmit('first',policy,next).admitted,false);
+ const view=structuredClone(fixtureStates(Date.parse(next)).running!);
+ view.banners=costBanners(ledger,state,next);
+ assert.match(view.banners.join(' '),/Project sample.*10 tokens recorded/);
 });

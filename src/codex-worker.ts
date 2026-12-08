@@ -1,3 +1,4 @@
+import type {ProviderUsage} from './provider-usage.ts';
 import {existsSync,writeSync} from 'node:fs';
 import type {Invocation} from './herdr.ts';
 import {openCodexSession} from './codex-session.ts';
@@ -38,7 +39,7 @@ export function codexRoleCommand(invocation:Invocation){
 }
 
 /** Called only by the already-contained invocation wrapper. */
-export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:number,record:(name:string,value:unknown)=>void):Promise<void>{
+export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:number,record:(name:string,value:unknown)=>void,options:{usage?:ProviderUsage;admitFollowUp?:(signal:AbortSignal)=>void|Promise<void>}={}):Promise<void>{
  if(invocation.backend?.cli!=='codex'||invocation.nativeCopilot||!invocation.stdin)throw Error('Invalid native Codex role binding');
  const resume=invocation.nativeResume;
  if(resume&&(resume.provider!=='codex'||!resume.session||!resume.path))throw Error('Invalid native Codex role resume binding');
@@ -109,11 +110,11 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
     })]);
    }
   }
-  events=new CodexRoleEvents(session.thread,value=>writeSync(stdout,JSON.stringify(value)+'\n'),invocation.decisionRole==='rulingReview',budget);
+  events=new CodexRoleEvents(session.thread,value=>writeSync(stdout,JSON.stringify(value)+'\n'),invocation.decisionRole==='rulingReview',budget,options.usage);
   if(invocation.instructions)events.observeResources({invocation:invocation.id,snapshot:invocation.instructions});
   if(!source)throw Error('Native Codex role instruction source is unavailable');
   await Promise.race([collectCodexRole(session.connection,session.thread,invocation.backend,events,record,{id:invocation.id,prompt:rolePrompt,source,resumed:!!resuming},
-   {input:invocation.stdin,decisionRole:invocation.decisionRole,singleTurn:!!budget,authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
+   {input:invocation.stdin,decisionRole:invocation.decisionRole,singleTurn:!!budget,admitFollowUp:options.admitFollowUp&&(()=>options.admitFollowUp!(modelObservation.signal)),authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
    observeCodexWorkerModel(session.connection,session.thread,invocation.directory,record,modelObservation.signal),
    session.closed.then(end=>{throw end.error??Error(`Native Codex ${end.component} exited before role completion (${end.code})`);}),
    session.connection.ended.then(end=>{throw end.reason;})]);
@@ -125,7 +126,7 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
 /** The request boundary is native app-server RPC; events remain bound to its acknowledged root turn. */
 export async function collectCodexRole(connection:Pick<CodexConnection,'request'>,thread:string,backend:BackendBinding,events:CodexRoleEvents,
  record:(name:string,value:unknown)=>void,instructions?:{id:string;prompt:string;source:CodexInstructionSource;resumed?:boolean},
- followUp:{input?:string;decisionRole?:Invocation['decisionRole'];singleTurn?:boolean;sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
+ followUp:{input?:string;decisionRole?:Invocation['decisionRole'];singleTurn?:boolean;admitFollowUp?:()=>void|Promise<void>;sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
  const asked=new Set<string>();let waits=0,reminded=false;
  const expected=instructions?.prompt.trim(),sha256=instructions?createHash('sha256').update(instructions.prompt).digest('hex'):undefined;
  const observation=instructions?codexInstructionJournal(instructions.source,{applicationAssignment:instructions.resumed,validate:()=>{
@@ -160,6 +161,11 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
  }
  let first=true,text='Execute the complete factory assignment supplied in developer context. Return its required structured result, collecting any delegated work before finishing.';
  for(;;){
+  if(!first){
+   const held=followUp.admitFollowUp?.();
+   if(held)await held;
+  }
+  events.startUsage();
   let sentAt:string|undefined;
   const observeDispatch=(status:'sent'|'settled')=>{
    if(!instructions)return;

@@ -1,3 +1,4 @@
+import {deliveryState} from './delivery-start.ts';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -6,7 +7,7 @@ import {publicationReadback} from './publication-readback.ts';
 import {GitDelivery} from './git.ts';
 import {finalReviewReport} from './final-review.ts';
 
-import {FactoryStore} from './store.ts';
+import {FactoryStore,type Intake} from './store.ts';
 import {processIdentity} from './process-identity.ts';
 import {setTimeout} from 'node:timers/promises';
 import {HerdrAdapter} from './herdr.ts';
@@ -145,14 +146,16 @@ function boundContext(){
     && !(owner.childPid!==undefined&&processIdentity(owner.childPid)===owner.childIdentity)))throw Error('The native frontend ownership has changed');
   return {binding:b,intake};
 }
-function capture(data:{sessionId:string;cwd:string;prompt:string;agentId?:string},event?:string){
+function capture(data:{sessionId:string;cwd:string;prompt:string;agentId?:string},event?:string,admit?:(intake:Intake)=>void){
   if(data.agentId)return;
   const {binding:b,intake}=boundContext();
   if(typeof data.prompt!=='string'||!data.prompt.trim())throw Error('A native user prompt is required');
   const report=copilotWorkflowReportInput(store,intake,data.sessionId,data.prompt.trim());
-  if(report.known)return report.blocked?{decision:'block',reason:report.blocked}:undefined;
+  if(report.blocked)return {decision:'block',reason:report.blocked};
+  if(data.sessionId!==b.session&&!/^[a-f\d-]{36}$/i.test(data.sessionId))throw Error('Invalid native session identity');
+  admit?.(intake);
+  if(report.known)return;
   if(data.sessionId!==b.session){
-    if(!/^[a-f\d-]{36}$/i.test(data.sessionId))throw Error('Invalid native session identity');
     const captured=store.updateIntake(intake.id,intake.revision,{native:{...intake.native!,input:{id:randomUUID(),prompt:data.prompt.trim(),kind:'message',intentRevisions:{}}}});
     const created=store.newNativeGoal(captured.id,captured.revision,{session:data.sessionId});
     writeFileSync(filename,JSON.stringify({...b,intake:created.id,session:data.sessionId}));return;
@@ -350,7 +353,8 @@ async function call(name:string,args:any){
     if(intake.native?.codexGoalPaused)throw Error('The captured native goal is paused; preserve it until the human resumes');
     const admission=intake.temporalAdmission;
     if(admission){
-      if(admission.startIssued&&!admission.runId&&intake.ready&&!intake.pending){
+      const state=deliveryState(intake);
+      if((state.kind==='starting'||state.kind==='never-started')&&!admission.cancelStartRequested&&intake.ready&&!intake.pending){
         const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
         const status=await delegateSelectedTemporalIntake(store,b.state,intake.id,intake.revision);
         return {delegated:true,status};
@@ -653,7 +657,7 @@ const commands:NativeTool[]=tools.map(tool=>({name:'factory-'+tool.name,descript
     catch(error){return {resultType:'failure',textResultForLlm:String(error),error:String(error)};}
   }}));
 const {observeDelegation,...hooks}=nativeHelperHooks(store,context);
-return {store,binding,context,capture,stop,continuePlanning,tools:commands,hooks,observeDelegation,instructions:(session:string)=>{
+return {store,binding,boundContext,context,capture,stop,continuePlanning,tools:commands,hooks,observeDelegation,instructions:(session:string)=>{
   const current=boundContext();
   if(current.binding.session!==session||current.intake.native?.session!==session)throw Error('The native conversation session has changed');
   return current.intake.native.suppliedInstructions;

@@ -9,7 +9,7 @@ import {FactoryStore} from './store.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {matchesWatchKind,ownerNotice,ownerNoticeKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
+import {closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
@@ -23,6 +23,10 @@ type QueuedEvent={seq:number;body:string};
 type ReadClaim={name:string;progress:boolean;first:number;seq:number;lease:string;event:WatchEvent;run?:string;priority:boolean};
 type Writer=(event:WatchEvent)=>void;
 export type WatchClaim={name:string;seq:number;event:WatchEvent;lease:string;wake:Hook;attempt:number};
+type ChatConnection={name:string;session:string;generation:string;cursor:number;progress_cursor:number;
+  lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number};
+export type ChatClaim={name:string;session:string;generation:string;lease:string;attempt:number}&
+  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string});
 export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|null;stdoutBytes?:number;stderrBytes?:number;stdout?:string;stderr?:string};
 
 const detectorWindow=15_000,readLeaseMs=30_000,maxHookAttempts=5;
@@ -99,8 +103,15 @@ function logLine(body:string,output:ReturnType<typeof reportOutput>) {
 
 const watchName=superagentName;
 const withEscalations=(events:WatchKind[])=>events.some(ownerNotice)&&!events.includes('escalation')?[...events,'escalation' as const]:events;
-const watchScope=`(e.recipient=$name OR e.recipient IS NULL AND ${matchesWatchKind('e.kind','SELECT value FROM json_each($events)')}
-  AND ($project IS NULL OR e.project=$project) AND ($goal IS NULL OR e.goal=$goal))`;
+const eventScope=(name:string,events:string,project:string,goal:string)=>
+  `(e.recipient=${name} OR e.recipient IS NULL AND ${matchesWatchKind('e.kind',`SELECT value FROM json_each(${events})`)}
+  AND (${project} IS NULL OR e.project=${project}) AND (${goal} IS NULL OR e.goal=${goal}))`;
+const watchScope=eventScope('$name','$events','$project','$goal');
+const pendingChatEvent=`${eventScope('c.name',"json_extract(r.document,'$.events')",
+  "json_extract(r.document,'$.project')","json_extract(r.document,'$.goal')")} AND ${superagentEventOpen('c.name')}
+  AND (e.seq>CASE WHEN e.kind='progress' THEN c.progress_cursor ELSE c.cursor END OR EXISTS
+    (SELECT 1 FROM watch_pending_holds WHERE name=c.name AND seq=e.seq))
+  AND NOT EXISTS (SELECT 1 FROM watch_superagent_chat_sent WHERE name=c.name AND seq=e.seq)`;
 const unreadEvent=`e.seq>$cursor AND e.replay_only=0 AND ${watchScope}
   AND NOT EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=$name AND seq=e.seq)
   AND NOT EXISTS (SELECT 1 FROM watch_priority_reads WHERE name=$name AND seq=e.seq)`;
@@ -382,7 +393,7 @@ export class WatchQueue {
       this.queueIdentity=lstatSync(this.queuePath,{bigint:true});
       initializeWatchDatabase(this.db,busyMs);
       this.superagents=new SuperagentQueue(this.db,work=>this.transaction(work),this.output,this.emitSuperagentEscalation,
-        (event,now)=>this.closeRecoveredWorkerBanners(event,now));
+        (event,now)=>this.closeRecoveredWorkerBanners(event,now),(candidate,time)=>this.emit(candidate,time));
     } catch(error) {this.db.close();throw error;}
   }
 
@@ -417,7 +428,8 @@ export class WatchQueue {
   detectorRunning(now=Date.now()) {return detectorFresh(this.meta('detector'),now);}
 
   private hasHooks() {
-    return !!this.db.prepare("SELECT 1 FROM watch_registrations WHERE json_extract(document,'$.wake.method') IN ('command','webhook','superagent') LIMIT 1").get();
+    return !!this.db.prepare(`SELECT 1 FROM watch_registrations WHERE json_extract(document,'$.wake.method') IN ('command','webhook','superagent')
+      UNION ALL SELECT 1 FROM watch_superagent_chats LIMIT 1`).get();
   }
 
   get hookWarning() {return this.meta('hooks-disabled')&&this.hasHooks()?hookSecurityWarning:undefined;}
@@ -562,6 +574,8 @@ export class WatchQueue {
   /** Queue one durable escalation for scoped watchers and owner phone delivery. */
   private emitSuperagentEscalation=(source:WatchEvent,superagent:string,reason:string,now:number)=>{
     const relatedEvent=source.kind==='escalation'?source.relatedEvent:source.id;
+    if(this.db.prepare(`SELECT 1 FROM watch_events e JOIN watch_superagent_work w USING(seq)
+      WHERE w.warning_handled_at IS NOT NULL AND (e.id=? OR e.id=?)`).get(source.id,relatedEvent??null))return;
     if(relatedEvent)this.superagents.settleEventDeadlines(relatedEvent,now);
     const existing=relatedEvent?this.db.prepare(`SELECT id FROM watch_events WHERE kind='escalation' AND replay_only=0
       AND json_extract(body,'$.relatedEvent')=? ORDER BY seq LIMIT 1`).get(relatedEvent):source;
@@ -825,6 +839,8 @@ export class WatchQueue {
   private tail() {return Number(this.meta('tail'));}
 
   ownerWakeTarget(id:string):{hold:number|null;event:string|null} {
+    if(this.db.prepare(`SELECT 1 FROM watch_events e JOIN watch_superagent_work w USING(seq)
+      WHERE e.id=? AND e.replay_only=1 AND w.warning_handled_at IS NOT NULL`).get(id))return {hold:0,event:id};
     const row=this.db.prepare(`SELECT ${phoneHold} AS hold, ${holdWake} AS event FROM watch_events e ${eventSource}
       WHERE e.id=?`).get(id) as {hold:number|null;event:string|null}|undefined;
     return row??{hold:this.meta(resolvedWakePrefix+id)===undefined?null:0,event:id};
@@ -856,9 +872,11 @@ export class WatchQueue {
     const live=queuedHolds?this.db.prepare(`SELECT e.seq FROM watch_events e
       WHERE e.seq IN (SELECT value FROM json_each(?))
       AND (EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq)
-        OR e.owner_escalation!=e.id AND EXISTS (SELECT 1 FROM watch_events wake WHERE wake.id=e.owner_escalation))`)
+        OR e.owner_escalation!=e.id AND EXISTS (SELECT 1 FROM watch_events wake WHERE wake.id=e.owner_escalation AND wake.replay_only=0))`)
       .all(JSON.stringify(queuedHolds)).map(row=>Number(row.seq)):[];
-    return {cursor:tail,events:rows.filter(event=>event.seq>after),holds:rows.filter(event=>event.hold!==null),live};
+    const closedWarnings=this.db.prepare(`SELECT e.id FROM watch_events e JOIN watch_superagent_work w USING(seq)
+      WHERE e.replay_only=1 AND w.warning_handled_at IS NOT NULL`).all().map(row=>String(row.id));
+    return {cursor:tail,events:rows.filter(event=>event.seq>after),holds:rows.filter(event=>event.hold!==null),live,closedWarnings};
   }
 
   private prune(cutoff:string) {
@@ -875,7 +893,13 @@ export class WatchQueue {
         AND (e.kind!='goal-ended' OR NOT EXISTS (
           SELECT 1 FROM watch_events progress WHERE progress.kind='progress' AND progress.goal=e.goal AND progress.project IS e.project
         ))
+        AND NOT EXISTS (SELECT 1 FROM watch_superagent_chats c JOIN watch_registrations r USING(name) WHERE ${pendingChatEvent})
         AND NOT (${openDashboardEscalation})
+        AND NOT EXISTS (SELECT 1 FROM watch_superagent_work w WHERE w.seq=e.seq AND w.warning_handled_at>=?)
+        AND (e.kind!='banner' OR NOT EXISTS (
+          SELECT 1 FROM watch_checkpoint c,json_each(c.document,'$.edges') edge
+          WHERE c.id=1 AND json_extract(edge.value,'$[0]')=json_extract(e.body,'$.warningKey')
+        ))
         AND NOT EXISTS (
           SELECT 1 FROM watch_events source WHERE e.kind='escalation' AND e.replay_only=0
             AND source.id=json_extract(e.body,'$.relatedEvent') AND (
@@ -887,7 +911,7 @@ export class WatchQueue {
           SELECT 1 FROM watch_events escalation WHERE escalation.kind='escalation'
             AND json_extract(escalation.body,'$.relatedEvent')=e.id AND escalation.seq>e.seq
         )
-      ORDER BY e.seq LIMIT 128`).all(this.tail()-retentionCount,cutoff);
+      ORDER BY e.seq LIMIT 128`).all(this.tail()-retentionCount,cutoff,Date.parse(cutoff));
     if(!consumed.length)return;
     const seqs=JSON.stringify(consumed.map(row=>row.seq));
     // Keep hold identity after pruning so a direct escalation cannot revive a resolved wake.
@@ -1174,7 +1198,8 @@ export class WatchQueue {
         this.audit(event,{...details,superseded:true});
         return;
       }
-      const acknowledged=this.db.prepare('SELECT 1 FROM watch_acknowledged WHERE name=? AND seq=?').get(claim.name,claim.seq);
+      const acknowledged=this.db.prepare(`SELECT 1 FROM watch_events e WHERE seq=? AND (e.replay_only=1
+        OR EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=? AND seq=e.seq))`).get(claim.seq,claim.name);
       const retry=!!result.failure&&!acknowledged&&claim.attempt<maxHookAttempts;
       const now=Date.now();
       this.superagents.settleEventDeadlines(claim.event.id,now);
@@ -1186,6 +1211,90 @@ export class WatchQueue {
       }
       this.audit(result.failure&&!acknowledged&&!retry?'undeliverable':event,
         {...details,...(retry?{retryAt:new Date(retryAt).toISOString()}:{})});
+    });
+  }
+
+  connectSuperagentChat(actor:SuperagentActor,session:string){
+    if(!session.trim()||session.trim()!==session||/[\x00-\x1f\x7f]/.test(session)||Buffer.byteLength(session)>256)
+      throw Error('Use a Claude Code session name of up to 256 bytes on one line.');
+    return this.change(()=>{
+      const {name}=actor;
+      this.superagents.assertActor(actor);
+      this.superagents.require(name,'watch','connect chat');
+      const current=this.chatConnection(name);
+      if(current?.session===session)return {name,session};
+      const registration=this.row(name)!;
+      this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,generation,cursor,progress_cursor) VALUES (?,?,?,?,?)
+        ON CONFLICT(name) DO UPDATE SET session=excluded.session,generation=excluded.generation,
+          failure=NULL,attempts=0,retry_at=0`).run(name,session,randomUUID(),registration.cursor,registration.progress_cursor);
+      if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,event_id) VALUES (?,?,?)')
+        .run(name,current.session,current.generation);
+      return {name,session};
+    });
+  }
+
+  private chatConnection(name:string){
+    return this.db.prepare('SELECT * FROM watch_superagent_chats WHERE name=?').get(name) as ChatConnection|undefined;
+  }
+
+  private chatReplacement(name:string,now:number){
+    return this.db.prepare(`SELECT id,session,attempts,event_id FROM watch_superagent_chat_replacements
+      WHERE name=? AND retry_at<=? ORDER BY id LIMIT 1`).get(name,now) as
+      {id:number;session:string;attempts:number;event_id:string|null}|undefined;
+  }
+
+  private chatEvent(name:string){
+    return this.db.prepare(`SELECT e.seq,e.body FROM watch_superagent_chats c JOIN watch_registrations r USING(name)
+      CROSS JOIN watch_events e WHERE c.name=? AND ${pendingChatEvent} ORDER BY e.seq LIMIT 1`).get(name) as QueuedEvent|undefined;
+  }
+
+  chatRoute(name:string,now:number){
+    const chat=this.chatConnection(name);
+    if(!chat)return 'fallback';
+    if(chat.lease_until>now)return 'connected';
+    if(this.chatReplacement(name,now))return 'send';
+    if(this.superagents.paused(name))return 'connected';
+    if(chat.retry_at<=now&&this.chatEvent(name))return 'send';
+    return chat.failure?'fallback':'connected';
+  }
+
+  reserveChatSend(name:string,now:number,leaseMs:number):ChatClaim|undefined{
+    return this.change(()=>{
+      const chat=this.chatConnection(name);
+      if(!chat||chat.lease_until>now)return;
+      const replacement=this.chatReplacement(name,now);
+      const event=!replacement&&chat.retry_at<=now&&!this.superagents.paused(name)?this.chatEvent(name):undefined;
+      if(!replacement&&!event)return;
+      const lease=randomUUID();
+      this.db.prepare('UPDATE watch_superagent_chats SET lease=?,lease_until=? WHERE name=?').run(lease,now+leaseMs,name);
+      const claim={name,lease,generation:chat.generation};
+      if(replacement)return {...claim,attempt:replacement.attempts+1,session:replacement.session,replacement:replacement.id,
+        eventId:replacement.event_id??`chat-replacement-${replacement.id}`};
+      return {...claim,attempt:chat.attempts+1,session:chat.session,seq:event!.seq,
+        event:JSON.parse(this.output.text(event!.body)) as WatchEvent};
+    });
+  }
+
+  settleChatSend(claim:ChatClaim,failure:string|undefined,retryAt:number){
+    this.change(()=>{
+      const chat=this.chatConnection(claim.name);
+      if(!chat||chat.lease!==claim.lease)return;
+      const reason=failure?this.output.text(failure).slice(0,200):null;
+      if('replacement' in claim){
+        if(failure)this.db.prepare('UPDATE watch_superagent_chat_replacements SET failure=?,attempts=?,retry_at=? WHERE id=?')
+          .run(reason,claim.attempt,retryAt,claim.replacement);
+        else this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE id=?').run(claim.replacement);
+      }else{
+        if(!failure){
+          this.db.prepare(`INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq)
+            SELECT ?,seq FROM watch_events WHERE seq=?`).run(claim.name,claim.seq);
+          const cursor=claim.event.kind==='progress'?'progress_cursor':'cursor';
+          this.db.prepare(`UPDATE watch_superagent_chats SET ${cursor}=max(${cursor},?) WHERE name=?`).run(claim.seq,claim.name);
+        }
+        if(chat.generation===claim.generation)this.db.prepare(`UPDATE watch_superagent_chats SET failure=?,attempts=?,retry_at=?
+          WHERE name=?`).run(reason,failure?claim.attempt:0,failure?retryAt:0,claim.name);
+      }
+      this.db.prepare('UPDATE watch_superagent_chats SET lease=NULL,lease_until=0 WHERE name=?').run(claim.name);
     });
   }
 

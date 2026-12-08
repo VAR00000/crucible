@@ -15,7 +15,7 @@ export function superagentDashboardSnapshot(view:DashboardView,now:number) {
           pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000,
           waking:{limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000},session:'11111111-1111-4111-8111-111111111111',
             pausedReason:'The superagent exceeded its maximum run duration and was stopped.',cooldownUntil:null}}},
-      {name:'backup',method:'wait',events:['needs-owner'],paused:true,lastEvent:null,lastWake:null,lastWakeResult:null,
+      {name:'backup',method:'wait',events:['needs-owner'],paused:false,lastEvent:null,lastWake:null,lastWakeResult:null,
         superagent:{name:'backup',tool:'claude',createdBy:'owner',createdAt:time,permissions:['watch'],listening:false,lastHeartbeat:null,
           pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000}},
     ],

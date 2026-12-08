@@ -13,6 +13,7 @@ export function initializeFactorySchema(db:DatabaseSync) {
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tickets (intake TEXT NOT NULL, outcome TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (intake, outcome));
+      CREATE TABLE IF NOT EXISTS ticket_landings (project TEXT NOT NULL, ticket TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (project, ticket));
       CREATE TABLE IF NOT EXISTS ticket_backfill_comments (identity TEXT PRIMARY KEY NOT NULL);
       CREATE TABLE IF NOT EXISTS ci_branch_cleanup (identity TEXT PRIMARY KEY NOT NULL, repo TEXT NOT NULL, document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ci_export_scopes (repository TEXT COLLATE NOCASE NOT NULL, branch_prefix TEXT NOT NULL, PRIMARY KEY (repository, branch_prefix));

@@ -4,6 +4,8 @@ const labels={'needs-owner':'Owner hold',banner:'Warning','goal-ended':'Goal fin
   scheduled:'Scheduled reminder',escalation:'Escalation'};
 const statuses={pending:'Pending',claimed:'Claimed',handled:'Handled',unhandled:'Unhandled'};
 const date=(h,value,empty='Never')=>value?h('time',{dateTime:value,title:value},clock(value)):empty;
+const dashboardWarningsKey='hf-dashboard-warnings';
+const localWarnings=new WeakMap();
 const limitFields=[['minIntervalMs','Minimum interval (seconds)',1000,86400],['runsPerHour','Runs per hour',1,3600],
   ['runsPerDay','Runs per day',1,86400],['maxRunMs','Maximum duration (seconds)',1000,86400]];
 
@@ -15,32 +17,96 @@ export function superagentDecisionLink(h,answer){
 export function superagentWarningEvents(snapshot){
   const rows=snapshot?.events??[],escalations=rows.filter(row=>row.event.kind==='escalation');
   const reported=new Set(escalations.map(row=>row.event.relatedEvent));
-  return [...escalations.filter(row=>row.status!=='handled'&&row.escalationOpen!==false),
-    ...rows.filter(row=>row.event.kind!=='escalation'&&row.status==='unhandled'&&!reported.has(row.event.id))]
+  return [...escalations.filter(row=>!row.handledAt&&row.status!=='handled'&&row.escalationOpen!==false),
+    ...rows.filter(row=>!row.handledAt&&row.event.kind!=='escalation'&&row.status==='unhandled'&&!reported.has(row.event.id))]
     .map(row=>row.event);
 }
 
-export function superagentWarnings(h,snapshot){
-  return superagentWarningEvents(snapshot).map(event=>
-    h('p',{class:'banner superagent-warning'},event.kind==='escalation'
-      ? 'Superagent escalation for '+event.superagent+' · '+event.reason
-      : 'Superagent event unhandled: '+event.reason,' ',
-    h('a',{href:'/superagent?event='+encodeURIComponent(event.id)},'View event'+(event.ticket?' '+event.ticket:''))));
+function warningRow(h,event,message,handle,now,time=event.time){
+  return h('p',{class:'banner superagent-warning'},
+    h('time',{dateTime:time,title:time},clock(time,now)),' ',
+    message??(event.kind==='escalation'
+      ? 'Superagent escalation'+(event.superagent?' for '+event.superagent:'')+' · '+event.reason
+      : 'Superagent event unhandled: '+event.reason),' ',
+    h('a',{href:'/superagent?event='+encodeURIComponent(event.id)},'View event'+(event.ticket?' '+event.ticket:'')),
+    handle?h('button',{type:'button',class:'desk-link',onclick:()=>handle(event.id)},'Mark handled'):null);
 }
 
-export function dashboardWarnings(mount,h,view,{problem,offline,refreshedAt}){
+export function superagentWarnings(h,snapshot){
+  return superagentWarningEvents(snapshot).map(event=>warningRow(h,event));
+}
+
+function savedWarnings(mount){
+  if(localWarnings.has(mount))return localWarnings.get(mount);
+  try{
+    const saved=JSON.parse(localStorage.getItem(dashboardWarningsKey)??'[]');
+    return {records:new Map(Array.isArray(saved)?saved:saved.records)};
+  }catch{return {records:new Map()};}
+}
+
+function saveWarnings(mount,state){
+  localWarnings.set(mount,state);
+  try{localStorage.setItem(dashboardWarningsKey,JSON.stringify({...state,records:[...state.records]}));}
+  catch{/* Keep the page's warning state. */}
+}
+
+export function dashboardWarnings(mount,h,view,options){
+  const {problem,offline,refreshedAt,handle,now=Date.now()}=options;
   const snapshot=view?.superagent;
-  const events=superagentWarningEvents(snapshot);
-  const lines=[...(view?.banners??[]),problem,offline,view?staleness(refreshedAt??view.at):''];
-  const messages=[...new Set(lines.filter(Boolean))];
-  const key=JSON.stringify([messages,events]);
+  const rows=new Map((snapshot?.events??[]).map(row=>[row.event.id,row]));
+  const events=new Map(superagentWarningEvents(snapshot).map(event=>[event.id,{event}]));
+  const escalations=new Map([...events.values()].filter(({event})=>event.kind==='escalation'&&event.relatedEvent)
+    .map(({event})=>[event.relatedEvent,event]));
+  const {records:previous}=savedWarnings(mount);
+  const previousEvents=new Map([...previous.values()].filter(record=>record.eventId).map(record=>[record.eventId,record]));
+  const local=view?new Map():new Map(previous);
+  const banners=new Map((view?.banners??[]).map((message,index)=>[message,rows.get(view.bannerEvents?.[index])]));
+  const messages=new Set([...banners.keys(),problem,offline,view?staleness(refreshedAt??view.at,now):''].filter(Boolean));
+  const shown=[];
+  for(const message of messages){
+    const row=banners.get(message);
+    const event=row?.event;
+    const previousMessage=previous.get(message);
+    const prior=(event&&previousEvents.get(event.id))??(previousMessage?.eventId?undefined:previousMessage);
+    let record=prior??{time:event?.time??new Date(now).toISOString()};
+    if(event&&(!record.eventId||row.handledBy&&!record.handled))
+      record={...record,eventId:event.id,handled:record.handled||!!row.handledBy};
+    local.set(message,record);
+    if(row){
+      for(const {event} of events.values()){
+        const source=event.kind==='escalation'?rows.get(event.relatedEvent)?.event:event;
+        if(source?.id===row.event.id||row.event.warningKey&&source?.warningKey===row.event.warningKey)events.delete(event.id);
+      }
+    }
+    if(record.handled)continue;
+    if(event){
+      const warning=escalations.get(event.id)??event;
+      events.set(warning.id,{event:warning,message,time:record.time});
+    }else shown.push([message,record.time]);
+  }
+  const state={records:local};
+  if(!localWarnings.has(mount)||local.size!==previous.size||[...local].some(([message,record])=>previous.get(message)!==record))
+    saveWarnings(mount,state);
+  else localWarnings.set(mount,state);
+  const dismiss=message=>{
+    const state=savedWarnings(mount),{records}=state;
+    records.set(message,{...records.get(message),handled:true});
+    saveWarnings(mount,state);
+    dashboardWarnings(mount,h,view,options);
+  };
+  const warnings=[...events.values()];
+  const key=JSON.stringify([shown.map(([message,time])=>[message,time,clock(time,now)]),!!handle,
+    warnings.map(row=>[row,clock(row.time??row.event.time,now)])]);
   if(mount.dataset.key===key)return;
   mount.dataset.key=key;
   const expanded=mount.querySelector('details')?.open??false;
-  const warnings=[...superagentWarnings(h,snapshot),...messages.map(text=>h('p',{class:'banner'},text))];
-  mount.replaceChildren(...(warnings.length>1
-    ?[h('details',{class:'banner-fold',open:expanded},h('summary',null,warnings.length+' warnings'),warnings)]
-    :warnings));
+  const items=[...warnings.map(({event,message,time})=>warningRow(h,event,message,handle,now,time)),
+    ...shown.map(([message,time])=>h('p',{class:'banner'},h('time',{dateTime:time,title:time},clock(time,now)),
+      ' ',h('span',{class:'warning-message'},message),
+      handle?h('button',{type:'button',class:'desk-link',onclick:()=>dismiss(message)},'Mark handled'):null))];
+  mount.replaceChildren(...(items.length>1
+    ?[h('details',{class:'banner-fold',open:expanded},h('summary',null,items.length+' warnings'),items)]
+    :items));
 }
 
 export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,actionAttrs,actionKey}){
@@ -61,7 +127,8 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
     }));
   const limitDrafts=new Map([...page.querySelectorAll('.superagent-limit-form')].filter(form=>form.dataset.draft==='true')
     .map(form=>[form.dataset.name,new FormData(form)]));
-  const focus=page.contains(document.activeElement)?document.activeElement.dataset.superagentFocus:undefined;
+  const active=page.ownerDocument.activeElement;
+  const focus=page.contains(active)?active.dataset.superagentFocus:undefined;
   page.dataset.key=key;page.dataset.detector=String(detectorHeartbeat);
 
   const command=(label,kind,extra,confirmText)=>owner?h('button',{type:'button',class:'secondary',
@@ -105,11 +172,14 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   const listeners=registrations.map(entry=>{
     const {name,superagent,paused}=entry;
     const waking=superagent?.waking,resume=paused||!!waking?.pausedReason;
-    return h('li',null,title(name,superagent?(superagent.listening?'Listening':'Not listening'):(paused?'Paused':'Registered'),
-      superagent?.listening?'listening':resume||superagent?'quiet':''),
+    const chatConnected=!!entry.chat&&!entry.chat.failure&&!paused;
+    const status=paused?'Paused':chatConnected?'Chat connected':superagent?(superagent.listening?'Listening':'Not listening'):'Registered';
+    return h('li',null,title(name,status,
+      chatConnected||superagent?.listening?'listening':resume||superagent?'quiet':''),
       data([['Tool and wake method',[superagent?.tool,entry.method].filter(Boolean).join(' · ')],
         ['Scope',[entry.project,entry.goal].filter(Boolean).join(' / ')||'All goals'],['Events',entry.events.join(', ')],
         ['Last event',entry.lastEvent?h('a',{href:'/superagent?event='+encodeURIComponent(entry.lastEvent)},entry.lastEvent):'None'],
+        ...(entry.chat?[['Connected chat',entry.chat.session]]:[]),
         ['Last wake',entry.lastWake?[date(h,entry.lastWake),' · '+entry.lastWakeResult]:'Never'],
         ...(superagent?[[ 'Last heartbeat',date(h,superagent.lastHeartbeat)],['Permissions',superagent.permissions.join(', ')||'None'],
           ...(superagent.startGrants?.length?[['Start grants',superagent.startGrants.map(grant=>grant.project).join(', ')]]:[]),
@@ -122,6 +192,9 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
           ...(waking.cooldownUntil?[['Waking resumes',date(h,waking.cooldownUntil)]]:[]),
         ]:[])]),
       paused&&superagent?h('p',{class:'muted'},'Paused by owner'):null,
+      entry.chat?.failure?h('p',{class:'superagent-escalated'},'chat unreachable: '+entry.chat.failure):null,
+      entry.chat?.replacementFailures?.map(({session,reason})=>h('p',{class:'superagent-escalated'},
+        'Previous chat '+session+' unreachable: '+reason)),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,
       superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start')):null,
       waking?limitEditor(name,waking.limits):null,
@@ -135,7 +208,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
       ['Next run',date(h,item.nextRun,'Finished')],['Last run',date(h,item.lastRun)]]),
     item.note?h('p',null,item.note):null,
     command((item.paused?'Resume schedule ':'Pause schedule ')+item.name,'superagent-schedule-pause',{name:item.name,paused:!item.paused})));
-  const eventRow=({event,status,claim,escalatedAt,escalation,registrations:names})=>h('li',{id:'superagent-event-'+event.id,
+  const eventRow=({event,status,claim,escalatedAt,escalation,handledAt,handledBy,registrations:names})=>h('li',{id:'superagent-event-'+event.id,
     class:selection.event===event.id?'superagent-selected':undefined},title(event.schedule??labels[event.kind]??event.kind,statuses[status],status),
     h('p',null,event.reason),event.note?h('p',null,event.note):null,
     data([['Event',h('code',null,event.id)],['Detected',date(h,event.time)],
@@ -144,6 +217,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
       ...(names.length?[['Listeners',names.join(', ')]]:[])]),
     claim?h('p',null,'Claimed by '+claim.name,' since ',date(h,claim.since),' · lease until ',date(h,claim.until)):null,
     escalatedAt?h('p',{class:'superagent-escalated'},escalation+' Escalated ',date(h,escalatedAt)):null,
+    handledAt?h('p',null,'Warning marked handled by '+handledBy+' ',date(h,handledAt)):null,
     claim?command('Release '+event.id,'superagent-release',{event:event.id}):null);
   const actionDetails=row=>h('div',{class:'superagent-action-detail'},
     row.decision?h('pre',null,row.decision):null,

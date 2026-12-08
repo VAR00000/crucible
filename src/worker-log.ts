@@ -74,15 +74,16 @@ async function observedExit(state:string,pid:number,identity:string) {
   }
 }
 
-export function readWorkerLog(state:string):{events:WorkerEvent[];unavailable:boolean} {
+export function readWorkerLog(state:string):{events:WorkerEvent[];unavailable:boolean;reason?:string} {
   const events:WorkerEvent[]=[];
-  let unavailable=false;
+  let reason:string|undefined;
   for(const name of ['worker.log.1','worker.log']) {
     let fd:number|undefined;
     try {
       fd=openSync(join(state,name),'r');
       const file=fstatSync(fd);
-      if(!file.isFile()||file.size>256*1024){unavailable=true;continue;}
+      if(!file.isFile()){reason??=name+' is not a regular file';continue;}
+      if(file.size>256*1024){reason??=name+' exceeds the 256 KiB read limit';continue;}
       const buffer=Buffer.alloc(file.size);
       const length=readSync(fd,buffer);
       for(const line of buffer.toString('utf8',0,length).split('\n')){
@@ -91,17 +92,18 @@ export function readWorkerLog(state:string):{events:WorkerEvent[];unavailable:bo
           const item=JSON.parse(line) as WorkerEvent|null;
           if(!item||typeof item.at!=='string'||typeof item.event!=='string'||
             [item.identity,item.reason,item.detail,item.signal].some(value=>value!=null&&typeof value!=='string')||
-            (item.code!=null&&typeof item.code!=='number'))unavailable=true;
+            (item.code!=null&&typeof item.code!=='number'))reason??=name+' contains an invalid worker event';
           else events.push(item);
-        } catch {unavailable=true;}
+        } catch {reason??=name+' contains invalid JSON';}
       }
     } catch (error) {
-      if(name==='worker.log'||(error as NodeJS.ErrnoException).code!=='ENOENT')unavailable=true;
+      const {code,message}=error as NodeJS.ErrnoException;
+      if(name==='worker.log'||code!=='ENOENT')reason??=name+' could not be read ('+(code??message)+')';
     } finally {
-      if(fd!==undefined)try {closeSync(fd);}catch {unavailable=true;}
+      if(fd!==undefined)try {closeSync(fd);}catch(error){reason??=name+' could not be closed ('+(error as Error).message+')';}
     }
   }
-  return {events,unavailable};
+  return {events,unavailable:reason!==undefined,reason};
 }
 
 export function workerEvents(state:string):WorkerEvent[] {

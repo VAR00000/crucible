@@ -1,3 +1,4 @@
+import {deliveryState} from '../delivery-start.ts';
 import {ticketAdmission} from '../machine-probe.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
@@ -69,7 +70,8 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
     throw new Error('Goal manifest needs a selected route and current settled intake');
   }
   const { notes, brief, plan, sources, instructions, project } = intake;
-  if (!intake.temporalAdmission?.startIssued && !intake.temporalAdmission?.runId) {
+  const delivery=deliveryState(intake);
+  if (delivery.kind==='idle'||delivery.kind==='queued'||delivery.kind==='ended'&&!delivery.admission) {
     assertTemporalIssueSources(sources, 'goal admission');
   }
   const approvedIntake:GoalInput['intake']={id,project,revision,notes,brief,plan,sources,instructions,ready:true,pending:false,messages:[]};
@@ -138,6 +140,11 @@ export async function readGoalPlan(manifest: GoalManifest,includeTrackerTickets?
   if(!includeTrackerTickets)return plan;
   const store=new FactoryStore(goal.route.state,{readOnly:true});
   try{
+    const intake=store.intake(goal.intake.id),admission=intake.temporalAdmission;
+    // A withdrawn start can still arrive at Temporal after a negative Describe.
+    if(admission?.cancelStartRequested||
+      admission?.revision!==goal.intake.revision&&intake.temporalGoalManifest?.revision!==goal.intake.revision)
+      throw ApplicationFailure.nonRetryable('The delivery start is no longer admitted.');
     const external=new Set(store.tickets(goal.intake.id).filter(item=>item.ticket&&item.created!==true&&!item.settlement).map(item=>item.outcome));
     return plan.map(item=>external.has(item.key)?{...item,trackerTicket:true}:item);
   }finally{store.close();}

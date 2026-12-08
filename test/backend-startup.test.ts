@@ -241,17 +241,21 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
   await assert.rejects(delegateTemporalIntake(f.store,f.state,intake.id,intake.revision,startup,client),/revision changed/i);
   const raced=f.store.intake(intake.id);
   assert.ok(raced.instructions);
-  assert.deepEqual(raced,{...intake,instructions:raced.instructions,revision:intake.revision+2,pending:true});
+  assert.equal(typeof raced.deliveryStartAt,'number');
+  assert.deepEqual(raced,{...intake,instructions:raced.instructions,revision:intake.revision+2,pending:true,
+    start:true,deliveryStartAt:raced.deliveryStartAt});
   assert.deepEqual(f.store.tickets(intake.id),[]);
   return;
  }
  if(scenario==='missing-file'){
   rmSync(explicit);
   await assert.rejects(delegateTemporalIntake(f.store,f.state,intake.id,intake.revision,startup,client),/Cannot read project configuration/);
-  // Only the approval's instruction pin is retained; the captured launch is not changed.
+  // Retain the approval and start time for recovery, without changing the captured launch.
   const retained=f.store.intake(intake.id);
   assert.ok(retained.instructions);
-  assert.deepEqual(retained,{...intake,instructions:retained.instructions,revision:intake.revision+1});
+  assert.equal(typeof retained.deliveryStartAt,'number');
+  assert.deepEqual(retained,{...intake,instructions:retained.instructions,revision:intake.revision+1,
+    start:true,deliveryStartAt:retained.deliveryStartAt});
   assert.deepEqual(f.store.tickets(intake.id),[]);
   return;
  }

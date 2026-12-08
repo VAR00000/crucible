@@ -1,3 +1,4 @@
+import type {ProviderUsage} from './provider-usage.ts';
 import type {CodexNotification} from './codex-connection.ts';
 import {codexResourceReads} from './codex-resource-reads.ts';
 import type {InstructionSnapshot} from './engineering-skills.ts';
@@ -27,9 +28,10 @@ export class CodexRoleEvents {
  private resources?:ReturnType<typeof codexResourceReads>;
  private progressObserver?: (turn:string)=>void;
  private budget?:TicketCheckTokenBudget;
- constructor(thread:string,emit:(value:Record<string,unknown>)=>void,rulingReview=false,budget?:TicketCheckTokenBudget){
+ private usage?:ProviderUsage;
+ constructor(thread:string,emit:(value:Record<string,unknown>)=>void,rulingReview=false,budget?:TicketCheckTokenBudget,usage?:ProviderUsage){
   this.thread=thread;this.emit=emit;this.settled=new Promise(resolve=>{this.settle=resolve;});
-  this.budget=budget;
+  this.budget=budget;this.usage=usage;
   if(rulingReview)this.reviewMessages=[];
  }
  observeResources(binding:{invocation:string;snapshot:InstructionSnapshot}):void{
@@ -91,9 +93,10 @@ export class CodexRoleEvents {
   this.turn=undefined;this.answer=undefined;this.collectionNeeded=undefined;this.pending=[];
   this.settled=new Promise(resolve=>{this.settle=resolve;});return children;
  }
+ startUsage():void{this.usage?.beginCodex();}
  bindTurn(turn:string):void{
   if(!turn||this.previousTurns.has(turn)||this.turn&&this.turn!==turn)throw Error('Codex role turn identity has changed');
-  this.turn=turn;this.resources?.acknowledge(turn);const pending=this.pending;this.pending=[];
+  this.turn=turn;this.usage?.bindCodex(this.thread,turn);this.resources?.acknowledge(turn);const pending=this.pending;this.pending=[];
   for(const event of pending)this.accept(event);
  }
  accept(event:CodexNotification):void{
@@ -108,6 +111,14 @@ export class CodexRoleEvents {
      if(typeof parent==='string')this.nativeParents.set(id,parent);
     }
    }
+  }
+  if(event.method==='thread/tokenUsage/updated'&&this.usage){
+   let id=params?.threadId;
+   const visited=new Set<string>();
+   while(typeof id==='string'&&id!==this.thread&&!visited.has(id)){
+    visited.add(id);id=this.nativeParents.get(id);
+   }
+   if(id===this.thread)this.usage.codex(params);
   }
   if(params?.threadId!==this.thread)return;
   if(event.method==='thread/tokenUsage/updated')this.budget?.observe(this.thread,params.tokenUsage?.total?.totalTokens);
@@ -139,7 +150,10 @@ export class CodexRoleEvents {
   if(!Array.isArray(item.receiverThreadIds)||!item.agentsStates)throw Error('Invalid Codex native child observation');
   for(const child of item.receiverThreadIds){
    if(typeof child!=='string'||!child||child===this.thread)throw Error('Invalid Codex native child identity');
-   if(['spawnAgent','sendInput','resumeAgent','followupTask','sendMessage'].includes(item.tool))this.children.add(child);
+   if(['spawnAgent','sendInput','resumeAgent','followupTask','sendMessage'].includes(item.tool)){
+    this.children.add(child);
+    if(!this.nativeParents.has(child))this.nativeParents.set(child,this.thread);
+   }
    if(!this.children.has(child))continue;
    const status=item.agentsStates[child]?.status;
    if(['interrupted','completed','errored','shutdown','notFound'].includes(status))this.children.delete(child);

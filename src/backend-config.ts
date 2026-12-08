@@ -1,3 +1,4 @@
+import {mergeCostPolicy,parseCostBudgets,type CostPolicy} from './cost-budget.ts';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
@@ -73,17 +74,18 @@ export function sameBackendSelection(a:BackendSelection|undefined,b:BackendSelec
 }
 
 /** One configuration level: a partial default and partial role settings. */
-export interface BackendLayer {default:Partial<BackendBinding>;roles:Partial<Record<FactoryRole|DecisionRole,Partial<BackendBinding>>>}
+export interface BackendLayer {default:Partial<BackendBinding>;roles:Partial<Record<FactoryRole|DecisionRole,Partial<BackendBinding>>>;costBudgets?:CostPolicy}
 export type BackendSource='project role'|'project default'|'global role'|'global default';
 type BindingSources=Record<keyof BackendBinding,BackendSource>;
 export type BackendSources=Record<FactoryRole,BindingSources>&Partial<Record<DecisionRole,BindingSources>>;
 
 /** Validate the global file (which carries `version: 1`) or a project config's `backend` section. */
 export function parseBackendLayer(value:unknown,level:'global'|'project'):BackendLayer{
- const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults','selfTarget']:['default','roles']);
+ const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults','selfTarget','superagentChatCommand','costBudgets']:['default','roles']);
  if(level==='global'&&object.version!==1)throw Error('version must be 1');
  const roles=object.roles===undefined?{}:record(object.roles,[...BACKEND_ROLES]);
- return {default:object.default===undefined?{}:binding(object.default),
+ const costBudgets=object.costBudgets===undefined?undefined:mergeCostPolicy(parseCostBudgets(object.costBudgets,'global'),{});
+ return {...(costBudgets?{costBudgets}:{}),default:object.default===undefined?{}:binding(object.default),
   roles:Object.fromEntries(Object.entries(roles).map(([role,setting])=>[role,binding(setting)]))};
 }
 
@@ -103,6 +105,20 @@ export function resolveOwnerTimeoutHours(localAppData:string|undefined,project?:
  return project?.ownerTimeoutHours??(localAppData?readGlobalConfiguration(localAppData)?.holds?.ownerTimeoutHours:undefined)??DEFAULT_OWNER_TIMEOUT_HOURS;
 }
 
+type ChatCommand={executable:string;args:string[]};
+
+export function readSuperagentChatCommand(localAppData:string):ChatCommand|undefined {
+ return readGlobalConfiguration(localAppData)?.superagentChatCommand;
+}
+
+function parseSuperagentChatCommand(value:unknown):ChatCommand {
+ const {executable,args=[]}=record(value,['executable','args']);
+ if(typeof executable!=='string'||!executable.trim()||executable.includes('\0')||!Array.isArray(args)||
+   args.some(arg=>typeof arg!=='string'||arg.includes('\0')))
+  throw Error('superagentChatCommand requires an executable and optional string arguments');
+ return {executable,args};
+}
+
 function readGlobalConfiguration(localAppData:string){
  const file=globalConfigFile(localAppData);
  let contents:string;
@@ -118,7 +134,8 @@ function readGlobalConfiguration(localAppData:string){
   if(value.dashboard!==undefined)parseDashboardOrigins(value.dashboard);
   const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
-  return {file,value,triage,holds,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
+  const superagentChatCommand=value.superagentChatCommand===undefined?undefined:parseSuperagentChatCommand(value.superagentChatCommand);
+  return {file,value,triage,holds,superagentChatCommand,costBudgets:layer.costBudgets,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
  }
  catch(error){throw Error(`Invalid backend configuration ${file}: ${String(error)}`);}
 }
@@ -128,7 +145,7 @@ export function projectBackendLayer(file:string):BackendLayer|undefined{
  return projectLayer(readProjectConfiguration(file),file);
 }
 
-function readProjectConfiguration(file:string,required=false):{backend?:unknown;permissions?:unknown;id?:unknown;repo?:unknown;target?:unknown;checks?:unknown;cleanChecks?:unknown}|undefined{
+function readProjectConfiguration(file:string,required=false):{backend?:unknown;permissions?:unknown;costBudgets?:unknown;id?:unknown;repo?:unknown;target?:unknown;checks?:unknown;cleanChecks?:unknown}|undefined{
  try{return JSON.parse(readFileSync(file,'utf8'));}
  catch(error){if(!required&&(error as NodeJS.ErrnoException).code==='ENOENT')return;throw Error(`Cannot read project configuration ${file}: ${String(error)}`);}
 }
@@ -209,6 +226,7 @@ export function readProjectAdmission(localAppData:string,file:string,state?:stri
 }
 
 function admissionConfiguration(global:ReturnType<typeof readGlobalConfiguration>,projectFile:string|undefined,project:ReturnType<typeof readProjectConfiguration>,yolo?:boolean){
+ mergeCostPolicy(global?.costBudgets??{},project?.costBudgets===undefined?{}:parseCostBudgets(project.costBudgets,'project'));
  const {configuration}=resolveBackendConfiguration(global?.backend,projectFile?projectLayer(project,projectFile):undefined);
  const permissions=resolvePermissionLayers(global?permissionsSection(global.value,global.file):undefined,
   projectFile?permissionsSection(project,projectFile):undefined,yolo);
@@ -246,6 +264,7 @@ export function repositoryProjectFile(repo:string):string|undefined{
 /** Effective per-role backend and worker permissions with the level each value came from, for `config` and `init`. */
 export function describeBackendConfiguration(localAppData:string,projectFile?:string,yolo?:boolean){
  const global=readGlobalConfiguration(localAppData),project=projectFile?readProjectConfiguration(projectFile):undefined;
+ const costBudgets=mergeCostPolicy(global?.costBudgets??{},project?.costBudgets===undefined?{}:parseCostBudgets(project.costBudgets,'project'));
  const {configuration,sources}=resolveBackendConfiguration(global?.backend,projectFile?projectLayer(project,projectFile):undefined);
  const permissions=resolvePermissions(localAppData,projectFile,yolo);
  const roles=Object.fromEntries(BACKEND_ROLES.map(role=>{
@@ -254,7 +273,7 @@ export function describeBackendConfiguration(localAppData:string,projectFile?:st
   return [role,binding?{...binding,from:sources?.[role]}:fallback];
  }));
  return {global:globalConfigFile(localAppData),project:projectFile??null,
-  roles,warnings:projectFile&&project?projectCheckWarnings(projectFile,project):[],
+  ...(Object.keys(costBudgets).length?{costBudgets}:{}),roles,warnings:projectFile&&project?projectCheckWarnings(projectFile,project):[],
   permissions:{yolo:{value:permissions.yolo,from:permissions.from.yolo},network:{value:permissions.network,from:permissions.from.network},
    approvalWaitMinutes:{value:permissions.approvalWaitMinutes,from:permissions.from.approvalWaitMinutes}}};
 }

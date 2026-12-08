@@ -131,7 +131,7 @@ test('native context and delegate preserve an unacknowledged Temporal intake', a
     const intake = store.createNativeIntake('fixture', { session, owner, backend });
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
     const ready = store.updateIntake(intake.id, intake.revision, {
-      ready: true, brief: { outcome: 'Retain the request', acceptance: ['Request retained'], dependencies: [] },
+      ready: true, deliveryStartAt: Date.now(), brief: { outcome: 'Retain the request', acceptance: ['Request retained'], dependencies: [] },
     });
     const admission = store.recordTemporalAdmission(intake.id, {
       revision: ready.revision, namespace: 'default', taskQueue: 'fixture', fingerprint: 'fixture', workflowType: 'goalWorkflow',
@@ -146,7 +146,8 @@ test('native context and delegate preserve an unacknowledged Temporal intake', a
         assert.equal(result.resultType, 'success', result.textResultForLlm);
         const value = JSON.parse(result.textResultForLlm);
         assert.equal(value.delegated, true);
-        assert.deepEqual(value.status, { engine: 'temporal', workflowId: admission.workflowId, status: 'START_UNACKNOWLEDGED' });
+        assert.deepEqual(value.status, { engine: 'temporal', workflowId: admission.workflowId, status: 'START_NOT_ISSUED',
+          diagnostic: 'Delivery not started yet' });
       }
       assert.deepEqual(store.intake(intake.id), before);
       const context=factory.tools.find(tool=>tool.name==='factory-context')!;

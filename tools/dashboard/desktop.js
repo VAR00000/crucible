@@ -37,7 +37,10 @@ export function desktopDashboard(root, ui) {
     {type:'button',class:className,onclick:click,'data-desk-focus':focus,...attrs},glyph?icon(glyph):null,text);
   const start = project => button('Start work',()=>openSheet({start:project??filters.project}),{className:'primary',glyph:'plus',focus:'start'});
   const mark = block => h('span',{class:'desk-mark',style:'--project:'+accentOf(block.id),'aria-hidden':'true'},block.mark);
-  const chip = value => h('span',{class:'desk-chip '+value.tone},h('i',{'aria-hidden':'true'}),value.label);
+  const chip = value => {
+    const wrap=['In progress elsewhere','Delivered (landed by hand)'].includes(value.label);
+    return h('span',{class:'desk-chip '+value.tone+(wrap?' desk-chip-wrap':'')},h('i',{'aria-hidden':'true'}),value.label);
+  };
   const target = row => ({detail:row.goal.id,ticket:row.outcome?.key});
   const openRow = row => {selected=row.id;openSheet(row.url?{tracker:row.id}:target(row));};
   const title = (name, description, ...actions) => h('header',{class:'desk-heading'},h('div',null,h('h1',null,name),description?h('p',null,description):null),
@@ -142,6 +145,10 @@ export function desktopDashboard(root, ui) {
     setText(link.firstElementChild,row.ticket||(now||row.goal?.state==='planning'?'':'—'));
     setText(link.lastElementChild,row.title);
     if (link.title!==row.title) link.title = row.title;
+    const landing=row.outcome?.handLandingNotice;
+    const landingNote=ticket.querySelector('.desk-landing-note');
+    if(landing&&!landingNote)ticket.append(h('p',{class:'muted desk-landing-note'},landing));
+    else if(!landing)landingNote?.remove();
     const answer=row.sub?undefined:(row.outcome??row.goal)?.superagentAnswer;
     if(ticket.dataset.superagentAnswer!==String(answer?.id??'')){
       ticket.querySelector('.superagent-attribution')?.remove();
@@ -487,13 +494,18 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
   const flow = pipelineLanes({...statusItem,pipeline,rulingSteps:item.rulingSteps},card);
   const evidenceSteps = flow.flatMap(group=>group.steps).filter(step=>step.verdict||step.findings?.length);
   const reviewAnchors = new Set(item.reviews?.map(review=>review.anchor).filter(Boolean));
-  const current = flow.flatMap(group=>group.steps).find(step=>step.current);
+  const current = flow.flatMap(group=>group.steps).findLast(step=>step.current);
   const currentText = value.currentText;
   const button = (text,click,attrs={}) => h('button',{type:'button',class:'desk-link',onclick:click,...attrs},text);
   const open = (other,ticket) => openSheet({detail:other.id,ticket:ticket?.key});
   const links = entry => h('div',{class:'desk-detail-links'},entry);
   const label = item===goal?'':ticketLabel(item);
-  const decisions = item.decisions??[];
+  const inlineDecisions = new Set(flow.flatMap(group=>group.steps.flatMap(step=>(step.decisions??[]).map(decision=>decision.id))));
+  const decisions = (item.decided?[item.decided]:item.decisions??[])
+    .filter(decision=>tab!=='pipeline'||!inlineDecisions.has(decision.id));
+  const decisionBlock = decision => decision.id===item.decided?.id
+    ? decidedLine({goal,outcome:item,decided:decision})
+    : ui.kept(owner+':decision:'+decision.id,null,h('summary',null,decision.title),decisionDetail(decision));
   const dependencies = (item.dependsOn??[]).map(key=>goal.outcomes.find(ticket=>ticket.key===key)).filter(Boolean);
   const context = (heading, ...children) => ui.kept(owner+':context:'+heading,{class:'desk-context-section',open:true},
     h('summary',null,heading),...children);
@@ -591,6 +603,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
                   h('ul',{'aria-label':'Acceptance to keep'},keptAcceptance.map(criterion=>h('li',null,criterion)))):null,
                 triage.direction?h('p',null,triage.direction):null)
                 : triageSummary ? h('p',{class:'muted'},triageSummary) : null,
+              step.decisions?.map(decisionBlock),
               step.checkRuns?.length ? h('div',{class:'desk-check-runs'},
                 [['candidate','Candidate'],['integration','Integration']].map(([phase,label])=>{
                   const runs = step.checkRuns.filter(run=>run.phase===phase);
@@ -621,9 +634,8 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
         item.caseList?.length?context('Closed case list',h('ul',{'aria-label':'Closed case list'},
           item.caseList.map(item=>h('li',null,h('code',null,item.id),' · '+item.text)))):null,
         context('Check results',checkResultsBlock(item,true)),
-        context('Decisions',item.decided?decidedLine({goal,outcome:item,decided:item.decided}):
-          decisions.length?decisions.map(decision=>ui.kept(owner+':decision:'+decision.id,null,h('summary',null,decision.title),decisionDetail(decision)))
-          : h('p',{class:'muted'},'No decisions recorded.')),
+        decisions.length?context('Decisions',decisions.map(decisionBlock)):
+          inlineDecisions.size?null:context('Decisions',h('p',{class:'muted'},'No decisions recorded.')),
         context('Dependencies',dependencies.length?h('ul',null,dependencies.map(ticket=>h('li',null,
           button([...new Set([ticketLabel(ticket),ticket.title])].join(' '),()=>open(goal,ticket)))))
           : h('p',{class:'muted'},item.after?.length?item.after.join(', '):'No prerequisites.')))));
@@ -633,7 +645,7 @@ function eventHistory({h},item) {
   const events = [...(item.pipeline??[]).filter(step=>step.state!=='todo'&&step.at&&!item.rulingSteps?.some(ruling=>ruling.name===step.name&&ruling.at===step.at)),
     ...item.rulingSteps??[]].flatMap(step=>[
       step.at?{at:step.at,label:step.name,text:step.end&&step.end!==step.at?'Started':step.note??step.verdict?.summary}:null,
-      step.end&&step.end!==step.at?{at:step.end,label:step.name,text:step.verdict?.summary??step.note??'Finished'}:null,
+      step.end&&step.end!==step.at?{at:step.end,label:step.name,text:step.stopReason??step.verdict?.summary??step.note??'Finished'}:null,
     ]).filter(Boolean).sort((a,b)=>a.at.localeCompare(b.at));
   return events.length ? h('ol',{class:'desk-events'},events.map(event=>h('li',null,
     h('time',{dateTime:event.at,title:event.at},clock(event.at)),h('div',null,h('strong',null,event.label),event.text?h('p',null,event.text):null))))

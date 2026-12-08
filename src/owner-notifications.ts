@@ -204,12 +204,14 @@ export class OwnerNotifications{
         save.run('watch_feed_version','2');
       }
       const live=upgrading?batch.holds.flatMap(({hold})=>hold?[hold]:[]):batch.live;
-      const closed=`(kind='needs-owner' OR hold_seq IS NOT NULL)
-        AND (hold_seq IS NULL OR hold_seq NOT IN (SELECT value FROM json_each(?)))`;
+      const closed=`((kind='needs-owner' OR hold_seq IS NOT NULL)
+        AND (hold_seq IS NULL OR hold_seq NOT IN (SELECT value FROM json_each(?))))
+        OR event IN (SELECT value FROM json_each(?))`;
       const liveHolds=JSON.stringify(live);
-      this.db.prepare(`DELETE FROM push_events WHERE status IN ('pending','failed') AND ${closed}`).run(liveHolds);
+      const closedWarnings=JSON.stringify(batch.closedWarnings.map(hash));
+      this.db.prepare(`DELETE FROM push_events WHERE status IN ('pending','failed') AND (${closed})`).run(liveHolds,closedWarnings);
       // Keep the in-flight claim until the request settles, but suppress retries after closure.
-      this.db.prepare(`UPDATE push_events SET hold_seq=0 WHERE status='sending' AND hold_seq IS NOT 0 AND ${closed}`).run(liveHolds);
+      this.db.prepare(`UPDATE push_events SET hold_seq=0 WHERE status='sending' AND hold_seq IS NOT 0 AND (${closed})`).run(liveHolds,closedWarnings);
       if(batch.cursor===cursor)return;
       for(const event of batch.events){
         if(event.hold===0||!event.ownerWake)continue;

@@ -1,3 +1,4 @@
+import {costBanners,normalizedCostState,readCostLedger} from './cost-budget.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {CiCheck,CiReceipt,CiRunProgress} from './ci-check.ts';
@@ -11,14 +12,14 @@ import {affectedChecksForCandidate} from './startup.ts';
 import {verificationPolicyHash} from './verification-policy.ts';
 import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,watch,writeFileSync,type FSWatcher} from 'node:fs';
 import {basename,dirname,isAbsolute,join,relative} from 'node:path';
-import {samePath} from './path-identity.ts';
+import {canonicalPath,samePath} from './path-identity.ts';
 import {promisify} from 'node:util';
 import {codexLog,roleLog} from './dashboard-activity.ts';
 import {roleResult} from './role-result.ts';
 import {guardDenials,guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {readableText} from './outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
-import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
+import {FactoryStore,type Intake,type TemporalAdmission,type TicketLanding} from './store.ts';
 import {RepositoryOwnership} from './repository-ownership.ts';
 import {ticketCloseFailure,type TicketBinding} from './tickets.ts';
 import {boundTicketIdentity} from './tracker.ts';
@@ -57,6 +58,14 @@ import type {StallGoal} from './watch-events.ts';
 import type {WorkflowClient} from '@temporalio/client';
 import {reconcileTemporalPlanningTurn} from './temporal-delegation.ts';
 import {distributionRoot} from './installation-profile.ts';
+import {runStartedAt} from './temporal-rpc.ts';
+import {deliveryStartProblem,deliveryState} from './delivery-start.ts';
+
+export {runStartedAt};
+
+export function temporalWorkflowUrl(ui:string,namespace:string,workflowId:string,runId:string){
+  return new URL(`/namespaces/${encodeURIComponent(namespace)}/workflows/${encodeURIComponent(workflowId)}/${encodeURIComponent(runId)}`,ui).href;
+}
 
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
@@ -76,13 +85,6 @@ function contains(root:string,path:string) {
     const local = relative(realpathSync.native(root),target);
     return !!local && !isAbsolute(local) && !local.startsWith('..');
   } catch {return false;}
-}
-
-/** Temporal run IDs are UUIDv7: their first 48 bits are the start time in milliseconds. */
-export function runStartedAt(runId?:string):string|undefined {
-  if (!runId || runId[14]!=='7') return;
-  const ms = parseInt(runId.replace(/-/g,'').slice(0,12),16);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
 }
 
 /** A ticket's decision records, kept with its findings ledger across reruns; a finished ticket shows them from there. */
@@ -734,7 +736,8 @@ export class DashboardData {
 
   private readFacts(store:FactoryStore,intakes:Intake[],projects:ReturnType<FactoryStore['projects']>,names:Map<string,string>,
     bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number){
-    if(!reuse)return Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,bindings.get(intake.id)??[])));
+    const landings=new Map([...new Set(intakes.map(intake=>intake.project))].map(project=>[project,store.ticketLandings(project)]));
+    if(!reuse)return Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,bindings.get(intake.id)??[],landings.get(intake.project))));
     this.watchArtifacts(this.state);
     if(this.routeState)this.watchArtifacts(this.routeState);
     const byProject=new Map(projects.map(project=>[project.id,project]));
@@ -754,9 +757,11 @@ export class DashboardData {
       const id=intake.id,admission=intake.temporalAdmission,binding=admission??intake.temporalTurn;
       const report=admission?.runId?this.reports.get(admission.runId):undefined;
       const tickets=bindings.get(id)??[],cached=this.history.get(id);
-      const inputs=[intake,byProject.get(intake.project),tickets,report?.value,report?.unavailable,
+      const project=byProject.get(intake.project);
+      const inputs=[intake,project,deliveryState(intake,project,at,report?.value),tickets,report?.value,report?.unavailable,
         binding&&this.bindingUnavailable(binding),admission?.runId&&this.missing.has(admission.runId),
-        turnsOf(intake).map(turn=>this.turnEnds.get(turn.runId!)),this.artifactEpoch,this.artifactVersions.get(id)];
+        turnsOf(intake).map(turn=>this.turnEnds.get(turn.runId!)),this.artifactEpoch,this.artifactVersions.get(id),
+        tickets.map(item=>item.ticket&&landings.get(intake.project)?.get(item.ticket.url))];
       const live=intake.pending||report?.value?.status==='RUNNING';
       const unchanged=cached&&isDeepStrictEqual(inputs,cached.inputs)&&
         (cached.ledgerRevision===ledgerRevision||!cached.ledgers.some(name=>(this.ledgerVersions.get(name)??0)>cached.ledgerRevision));
@@ -764,7 +769,7 @@ export class DashboardData {
         cached.ledgerRevision=ledgerRevision;
         return cached.facts;
       }
-      const result=await this.goalFacts(store,intake,names.get(intake.project)??intake.project,tickets);
+      const result=await this.goalFacts(store,intake,names.get(intake.project)??intake.project,tickets,landings.get(intake.project));
       const facts=cached&&isDeepStrictEqual(result,cached.facts)?cached.facts:result;
       const ledgers=facts.outcomes.map(({key})=>ticketLedgerName(tickets.find(ticket=>ticket.outcome===key)?.ticket?.url??id+'/'+key));
       this.history.delete(id);
@@ -802,7 +807,8 @@ export class DashboardData {
         {...outcome,checkTime:{...outcome.checkTime}}:outcome)}));
     markSuperseded(current);
     checkTrends(current);
-    const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.continuedDependants&&goal.ready);
+    const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.starting||goal.deliveryStartProblem||
+      goal.continuedDependants&&goal.ready);
     const goals=selected.map(goal=>goalView(goal,at));
     const expires=selected.reduce((expiry,goal)=>Math.min(expiry,goalViewExpiry(goal,at)),Infinity);
     if(reuse)this.classified={facts,changes,goals,at,expires};
@@ -892,7 +898,7 @@ export class DashboardData {
   }
 
   async refresh(supervisor?:WorkerSupervisor,watcherWarning?:string,options:{
-    project?:string;readOnly?:boolean;copiedState?:boolean;watchStalls?:boolean;mode?:'observe'|'publish'|'both'
+    project?:string;intake?:string;readOnly?:boolean;copiedState?:boolean;watchStalls?:boolean;mode?:'observe'|'publish'|'both'
   }={}) {
     const observe=options.mode!=='publish',reuse=options.mode!==undefined,watchOnly=options.mode==='observe';
     const store = new FactoryStore(join(this.state,'factory.sqlite'),{readOnly:true,copiedState:options.copiedState});
@@ -903,13 +909,14 @@ export class DashboardData {
       const owner = store.runnerOwner();
       if(observe){
         const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
-        for (const binding of [owner?.temporal,...intakes.map(intake=>intake.temporalAdmission??intake.temporalTurn)]) {
+        const observed=options.intake?intakes.filter(intake=>intake.id===options.intake):intakes;
+        for (const binding of [owner?.temporal,...observed.map(intake=>intake.temporalAdmission??intake.temporalTurn)]) {
           if (binding) bindings.set(this.bindingKey(binding),binding);
         }
         const pending = new Map(intakes.flatMap(intake=>intake.pending&&!intake.native&&!intake.temporalAdmission&&
           intake.temporalTurn?.runId?[[intake.temporalTurn.runId,intake.id] as const]:[]));
         const writable=!options.readOnly&&!options.copiedState&&!this.routeState;
-        const turnsToClose = intakes.flatMap(turnsOf).filter(turn=>turn.runId&&
+        const turnsToClose = observed.flatMap(turnsOf).filter(turn=>turn.runId&&
           (writable&&pending.has(turn.runId)||!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId))).reverse();
         let writer:FactoryStore|undefined;
         try {
@@ -958,7 +965,7 @@ export class DashboardData {
         workerLogger(this.state)('observation-error',{detail:String(error)});
       }
       const lastRead=(run:string|undefined)=>run?this.reports.get(run)?.at??'':'';
-      const toRead = observe?intakes.filter(({temporalAdmission:admission})=>admission?.runId&&!this.bindingUnavailable(admission)&&
+      const toRead = observe?intakes.filter(({id,temporalAdmission:admission})=>(!options.intake||id===options.intake)&&admission?.runId&&!this.bindingUnavailable(admission)&&
         !this.reading.has(admission.runId)&&readPriority(admission.runId,this.reports,running,this.missing)>0)
         .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing)||
           lastRead(a.temporalAdmission?.runId).localeCompare(lastRead(b.temporalAdmission?.runId))):[];
@@ -989,7 +996,10 @@ export class DashboardData {
         } finally {this.reading.delete(runId);}
       }):[];
       // A run without a live worker can take many seconds to answer; it lands in a later refresh instead of holding this one.
-      if(reads.length)await Promise.race([Promise.all(reads),new Promise(resolve=>setTimeout(resolve,4000).unref())]);
+      if(reads.length){
+        if(options.intake)await Promise.all(reads);
+        else await Promise.race([Promise.all(reads),new Promise(resolve=>setTimeout(resolve,4000).unref())]);
+      }
       if(!options.readOnly&&(!reuse||this.needsRetention))this.needsRetention=!this.retain();
       const log=readWorkerLog(this.state);
       const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',worker,longPathWarning:this.longPathWarning,watcherWarning,
@@ -1015,7 +1025,12 @@ export class DashboardData {
           :undefined;
         this.guardSummary={release:release.id,expires:Date.now()+30_000,line};
       }
-      const context={state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+      let budgetBanners:string[]=[];
+      if(!options.copiedState)try{
+        budgetBanners=readCostLedger(this.state,ledger=>costBanners(ledger,normalizedCostState(this.state),new Date(sampled).toISOString(),
+          projects.map(project=>canonicalPath(project.repo))))??[];
+      }catch{budgetBanners=['Agent spend is unavailable.'];}
+      const context={budgetBanners,state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
@@ -1077,7 +1092,8 @@ export class DashboardData {
     } finally {store.close();}
   }
 
-  async goalFacts(store:FactoryStore,intake:Intake,projectName:string,bindings=store.tickets(intake.id)):Promise<GoalFacts> {
+  async goalFacts(store:FactoryStore,intake:Intake,projectName:string,bindings=store.tickets(intake.id),
+    landings:ReadonlyMap<string,TicketLanding>=store.ticketLandings(intake.project)):Promise<GoalFacts> {
     const admission = intake.temporalAdmission;
     const binding = admission ?? intake.temporalTurn;
     const endpointUnavailable = !!binding && this.bindingUnavailable(binding);
@@ -1086,6 +1102,7 @@ export class DashboardData {
     const capture = retainedGoalCapture(this.routeState??this.state,intake);
     const capturedProject = capture?.project ?? intake.temporalProject;
     const project = capturedProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
+    const delivery=deliveryState(intake,project,Date.now(),report);
     const messages = intake.messages ?? [], scopedMessages=messages.slice(intake.continuationMessageIndex??0);
     const tickets = bindings.map(ticketLink).filter((item):item is TicketLink=>!!item);
     const native = this.artifactRoot(intake.id);
@@ -1101,9 +1118,10 @@ export class DashboardData {
     const machinePauses=machineLeasesEnabled()&&admission?.runId&&readParallelism(this.state,intake.project)?.paused;
     const unavailableOutcomes = new Set(report?.unavailableOutcomes);
     const keys = [...new Set([...plan.map(item=>item.key),...children.map(child=>child.key),
-      ...(report?.receipts??[]).map(receipt=>receipt.key),...unavailableOutcomes])];
+      ...(report?.receipts??[]).map(receipt=>receipt.key),...unavailableOutcomes,
+      ...bindings.filter(item=>item.ticket&&landings.has(item.ticket.url)).map(item=>item.outcome)])];
     const temporal = (workflowId:string,runId:string) => admission
-      ? new URL(`/namespaces/${encodeURIComponent(admission.namespace)}/workflows/${encodeURIComponent(workflowId)}/${encodeURIComponent(runId)}`,this.temporalUi).href : undefined;
+      ? temporalWorkflowUrl(this.temporalUi,admission.namespace,workflowId,runId) : undefined;
     const paused = report?.controlPhase==='Pausing'?'pausing':report?.pausedByUser?'user':report?.paused?'paused':undefined;
     if (admission?.runId) {
       if (paused && !this.pausedSince.has(admission.runId)) this.pausedSince.set(admission.runId,now());
@@ -1121,6 +1139,7 @@ export class DashboardData {
       const ticketHold = report?.ticketHolds&&Object.hasOwn(report.ticketHolds,key)?report.ticketHolds[key]:undefined;
       const liveChecks = report?.ticketChecks&&Object.hasOwn(report.ticketChecks,key)?report.ticketChecks[key]:undefined;
       const ticket = ticketLink(binding);
+      const manualLanding=ticket&&landings.get(ticket.url);
       const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
       const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
       const contributionEvents = reported.filter(event=>event.stage==='Contribution integrated');
@@ -1204,7 +1223,7 @@ export class DashboardData {
         const activity = latestActivity([directory],directory);
         return {name:contributionName(directory)??basename(directory),...(activity?.now?{tail:{role:activity.role,text:activity.now,at:activity.at}}:{})};
       }) : [];
-      const delivered = [...events].reverse().find(event=>event.stage==='Delivered')?.candidate ?? binding?.settlement?.commit;
+      const delivered = manualLanding?.commit??events.findLast(event=>event.stage==='Delivered')?.candidate??binding?.settlement?.commit;
       const stop = child?.stop;
       const judged = [...events].reverse().find(event=>['Verified','Rejected'].includes(event.stage));
       const said = judged && !live && contained(native,judged.directory,'stdout.log') ? roleLog(judged.directory)?.final : undefined;
@@ -1234,7 +1253,7 @@ export class DashboardData {
       return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
         ...(caseList!==undefined?{caseList}:{}),
         ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
-        ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
+        ...(ticket?{ticket}:{}),...(manualLanding?{manualLanding}:{}),dependencies:item?.dependencies??[],events,started:!!child,
         ...(unavailableOutcomes.has(key)?{stale:true as const}:{}),
         ...(item&&'dependencyReasons' in item&&item.dependencyReasons?{dependencyReasons:item.dependencyReasons}:{}),
         ...(child?.ticketIntegration?{integration:child.ticketIntegration}:{}),
@@ -1293,14 +1312,16 @@ export class DashboardData {
       ...(workers.length?{workers}:{}),
       pending:intake.pending,planningClosed:!!intake.temporalTurn?.runId&&
         (this.turnEnds.has(intake.temporalTurn.runId)||this.turnMissing.has(intake.temporalTurn.runId)),
-      starting:!!intake.start&&!intake.dashboardDismissedAt,lastSpeaker,lastReply:reply?.trim().slice(0,6000),
+      starting: delivery.kind==='queued'||delivery.kind==='starting',lastSpeaker,lastReply:reply?.trim().slice(0,6000),
+      deliveryStartUnissued:delivery.kind==='queued',
+      deliveryStartProblem:deliveryStartProblem(delivery),
       ownerPending:messages.at(-1)?.ownerPending,
       planningError:intake.lastError,ready:intake.ready,revision:intake.revision,
       ...(intake.planningReadbackFailureRevision===intake.revision?{planningReadbackFailed:true as const}:{}),
       dismissed:!!intake.dashboardDismissedAt,
       // A closed request records why in its outcome; a question can carry an empty placeholder brief.
       noWork:!admission && !!intake.brief?.outcome?.trim() && !intake.brief.acceptance?.length,
-      turns,ticketsAt,tickets,admitted:!!admission?.runId,status:report?.status,
+      turns,ticketsAt,tickets,admitted:delivery.kind==='running'||delivery.kind==='ended'&&!!delivery.admission,status:report?.status,
       ciChecks:capture? (capture.project.ciChecks??[]).map(check=>check.name)
         : (capturedProject??(!admission?project:undefined))?.ciChecks?.map(check=>check.name),
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,

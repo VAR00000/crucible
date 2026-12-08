@@ -5,6 +5,7 @@ import type {IntakeWorkflow,Project} from './project.ts';
 import type {FactoryStore,Intake} from './store.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {retainedTicketReports} from './ticket-verdict.ts';
+import {deliveryState} from './delivery-start.ts';
 
 /** Route names a human can answer with; naming one opts out of the suggestion. */
 export const intakeRoutes=['grill-with-docs','grilling','to-spec','to-tickets','architecture','research','prototype','diagnosing-bugs',
@@ -83,8 +84,10 @@ export function retryOrigin(store:FactoryStore,value:string,project:Project,mess
 
 /** Both the dashboard and CLI retire the same intake at its observed revision. */
 export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discard'|'dismiss'):Promise<{ok:boolean;message:string}>{
+  intake=await recoverIntakeDeliveryStart(store,intake);
   if(kind==='discard'){
-    if(intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError&&!intake.continuedDependantsOf)
+    const state=deliveryState(intake);
+    if(!(state.kind==='ended'&&state.failure)&&intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError&&!intake.continuedDependantsOf)
       return {ok:false,message:'Only an unanswered plan or a settled conversation can be discarded.'};
   }else if(!await finishedIntake(store,intake))return {ok:false,message:'Only finished work can be dismissed.'};
   store.updateIntake(intake.id,intake.revision,
@@ -92,9 +95,18 @@ export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discar
   return {ok:true,message:kind==='discard'?'Draft discarded.':'Dismissed.'};
 }
 
+export async function recoverIntakeDeliveryStart(store:FactoryStore,intake:Intake):Promise<Intake>{
+  const state=deliveryState(intake,store.projects().find(project=>project.id===intake.project));
+  if(state.kind!=='never-started'&&!(state.kind==='queued'&&state.stalled)&&!intake.temporalAdmission?.cancelStartRequested)return intake;
+  const {reconcileDeliveryStart}=await import('./temporal-assignment-status.ts');
+  await reconcileDeliveryStart(store,intake,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233');
+  return store.intake(intake.id);
+}
+
 async function finishedIntake(store:FactoryStore,intake:Intake):Promise<boolean>{
-  if(intake.temporalAdmission){
-    if(!intake.temporalAdmission.runId)return false;
+  const state=deliveryState(intake);
+  if(state.kind==='ended')return true;
+  if(state.kind==='running'){
     const {temporalIntakeFinished}=await import('./temporal-assignment-status.ts');
     return temporalIntakeFinished(store,intake);
   }

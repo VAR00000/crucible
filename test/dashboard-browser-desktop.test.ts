@@ -453,7 +453,7 @@ for (const width of [390,1440]) {
         const banners = fold.locator('.banner');
         assert.equal(await banners.first().isVisible(),false);
         await summary.click();
-        assert.deepEqual(await banners.allTextContents(),snapshot.banners);
+        assert.deepEqual(await banners.locator('.warning-message').allTextContents(),snapshot.banners);
         assert.deepEqual(await page.evaluate(()=>({
           width:window.innerWidth,fits:document.documentElement.scrollWidth<=window.innerWidth
         })),{width,fits:true},path);

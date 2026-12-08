@@ -212,7 +212,7 @@ test('on a phone a ticket pipeline connects only reached steps within a round an
         dot:dot.left+dot.width/2,connected:item.classList.contains('connected'),
         outgoing:getComputedStyle(item,'::before').content!=='none'};
     }));
-    assert.deepEqual(steps.map(step=>step.name),['Developer','Verifier','Repair 1','Verifier','Checks','Merged']);
+    assert.deepEqual(steps.map(step=>step.name),['Developer','Verifier','Repair','Verifier','Checks','Merged']);
     assert.deepEqual(steps.map(step=>step.marker),['passed','failed','running','unreached','unreached','unreached']);
     assert.equal(new Set(steps.map(step=>Math.round(step.dot))).size,1,'markers align');
     assert.deepEqual(steps.map(step=>[step.connected,step.outgoing]),[[false,true],[true,false],[false,false],[false,false],[false,false],[false,false]]);
@@ -439,9 +439,11 @@ test('a ticket amended and resumed shows its repairs and holds in order',async t
       const card = (await detail(page,'Feed publication')).locator('article');
       const all = await card.locator('.desk-step-line strong').allInnerTexts();
       assert.equal(all.filter(text=>/^Waited for you/.test(text)).length,2);
-      assert.equal(all.filter(text=>/^Repair \d/.test(text)).length,5);
-      assert.ok(all.indexOf('Developer')<all.indexOf('Repair 1'));
-      assert.ok(all.indexOf('Repair 4')<all.indexOf('Repair 5'));
+      assert.equal(all.filter(text=>text==='Repair').length,5);
+      assert.ok(all.indexOf('Developer')<all.indexOf('Repair'));
+      const rounds=await card.locator('.desk-lane h3').allInnerTexts();
+      assert.deepEqual(rounds.filter(text=>/^Round /.test(text)),['Round 1 · initial attempt',
+        ...[2,3,4,5,6].map(round=>'Round '+round+' · repair')]);
       assert.match(await card.locator('.desk-step',{hasText:'Waited for you'}).first().innerText(),/decided: re-planning/);
       assert.equal(await overflow(page),0);
       if (width===390) await shot(page,'resumed-phone');

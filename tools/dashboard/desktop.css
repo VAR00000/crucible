@@ -179,6 +179,7 @@ button.desk-sort { width: 100%; min-height: 38px; display: flex; gap: 5px; align
   font-size: 11px; line-height: 1.4; font-weight: 650;
 }
 .desk-chip i, .desk-activity-cell i { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.desk-chip.desk-chip-wrap { max-width:100%; white-space:normal; }
 .desk-activity-cell i { margin-right: 6px; background: var(--live); vertical-align: 2px; }
 .desk-link { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 5px; border: 0; background: transparent;
   color: var(--lilac); font-size: 12px; font-weight: 650; text-align: left; border-radius: 4px; }
@@ -398,6 +399,7 @@ html.graph-full .desk-graph-section > header { display: none; }
   .now-board .desk-ticket-number { min-width:0; }
   .now-board .desk-ticket-number:empty { display:none; }
   .now-board .desk-chip { max-width:clamp(72px,29vw,220px); display:block; overflow:hidden; text-overflow:ellipsis; }
+  .now-board .desk-chip.desk-chip-wrap { max-width:clamp(72px,29vw,220px); }
   .now-board .desk-chip i, .now-board .now-status-chip { display:none; }
   .now-board .now-step-chip { display:inline; }
   .desk-group th div { padding: 4px 10px; gap: 6px; flex-wrap: wrap; }

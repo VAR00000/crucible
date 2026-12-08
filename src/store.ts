@@ -3,6 +3,7 @@ export const RUNNER_PROTOCOL=81;
 export const TEMPORAL_WORKER_PROTOCOL=106;
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import type { Workspace } from './git.ts';
 import type { Invocation, Handle, VerificationTiming } from './herdr.ts';
 import { processIdentity } from './process-identity.ts';
@@ -15,6 +16,7 @@ import type {ModelChoice} from './native-model.ts';
 import type {BackendBinding} from './backend-config.ts';
 import type { IssueRequest, IssueSource, RetainedIssue } from './issues.ts';
 import { validatePlan,isInformationalReply } from './planning.ts';
+import {deliveryState} from './delivery-start.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import { goalReview, type GoalReview } from './goal-review.ts';
 import { RepositoryOwnership } from './repository-ownership.ts';
@@ -28,6 +30,9 @@ import {activeRelease} from './release.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {initializeFactorySchema} from './factory-schema.ts';
 import type {CiBranchCleanup,CiExportScope} from './ci-check.ts';
+
+export type TicketLanding = {goal:string;outcome:string;at:string;by:string}
+  & ({base:string;commit:string;branch:string}|{commit?:undefined});
 
 export interface Brief {
   effect?:'change'|'result';
@@ -129,6 +134,7 @@ export interface TemporalAdmission {
   workflowId: string;
   runId?: string;
   startIssued?: boolean;
+  cancelStartRequested?: true;
 }
 
 export interface Intake {
@@ -169,6 +175,9 @@ export interface Intake {
   ready: boolean;
   /** The settled brief may start without a further human instruction. */
   start?: boolean;
+  deliveryStartAt?: number;
+  deliveryStartFailure?: string;
+  deliveryStartWasIssued?: true;
   snapshotAt?: string;
   invocation?: { spec: Invocation; handle?: Handle; jobRevision?: number; jobRevisions?: Record<string, number>; issue?: IssueRequest; slotJob?: string;
     intentRevisions?: Record<string,number>; notes?: string; input?: string };
@@ -773,6 +782,23 @@ export class FactoryStore {
     return groups;
   }
 
+  ticketLandings(project:string):Map<string,TicketLanding>{
+    try {
+      return new Map(this.database.prepare('SELECT ticket,document FROM ticket_landings WHERE project=?').all(project)
+        .map(row=>[String(row.ticket),JSON.parse(String(row.document)) as TicketLanding]));
+    }catch(error){if(/no such table/.test(String(error)))return new Map();throw error;}
+  }
+
+  recordTicketLanding(project:string,ticket:string,record:TicketLanding):boolean{
+    return !!this.database.prepare(`INSERT INTO ticket_landings VALUES (?,?,?)
+      ON CONFLICT(project,ticket) DO UPDATE SET document=excluded.document
+      WHERE json_extract(ticket_landings.document,'$.commit') IS NULL OR
+        json_extract(excluded.document,'$.commit') IS NOT NULL AND (
+          json_extract(ticket_landings.document,'$.commit') IS NOT json_extract(excluded.document,'$.commit') OR
+          json_extract(ticket_landings.document,'$.base') IS NOT json_extract(excluded.document,'$.base')
+        )`).run(project,ticket,JSON.stringify(record)).changes;
+  }
+
   /** Inserts a binding only if the outcome has none yet; returns whether this caller owns it. */
   claimTicket(binding: import('./tickets.ts').TicketBinding): boolean {
     return Number(this.database.prepare('INSERT OR IGNORE INTO tickets VALUES (?, ?, ?)')
@@ -944,6 +970,29 @@ export class FactoryStore {
     finally { reservation?.close(); }
   }
 
+  private replaceIntakeRecord(intake:Intake,next:Intake):boolean {
+    const document=this.database.prepare('SELECT document FROM intakes WHERE id=?').get(intake.id)?.document;
+    if(typeof document!=='string'||!isDeepStrictEqual(JSON.parse(document),intake))return false;
+    // Admission and its start claim can change without advancing the intake revision.
+    return this.database.prepare('UPDATE intakes SET document=? WHERE id=? AND document=?')
+      .run(JSON.stringify(next),intake.id,document).changes>0;
+  }
+
+  markDeliveryStartCancellation(intake:Intake):boolean {
+    const state=deliveryState(intake);
+    if(state.kind!=='starting'&&state.kind!=='never-started')return false;
+    return this.replaceIntakeRecord(intake,{...intake,temporalAdmission:{...state.admission,cancelStartRequested:true}});
+  }
+
+  settleUnstartedDelivery(intake:Intake,attempt:string,reason:string):boolean {
+    const route=this.temporalRouteForIntake(intake.id),state=deliveryState(intake);
+    if(route?.attempt!==attempt||state.kind==='running'||state.kind==='ended'||state.kind==='idle')return false;
+    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,
+      deliveryStartAt:undefined,deliveryStartFailure:reason,
+      deliveryStartWasIssued:state.kind==='queued'?undefined:true,
+      temporalAdmission:undefined,temporalGoalManifest:undefined});
+  }
+
   /** Native observation changes activity only; concurrent human/control data stays authoritative. */
   observeCodexActivity(id:string,session:string,ownerToken:string,active:boolean):Intake {
     this.database.exec('BEGIN IMMEDIATE');
@@ -968,6 +1017,7 @@ export class FactoryStore {
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
+      start:false,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
   }
@@ -1475,7 +1525,7 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  recordTemporalAdmission(id: string, request: Omit<TemporalAdmission, 'workflowId'|'runId'|'startIssued'|'routeAttempt'>, runId?: string): TemporalAdmission {
+  recordTemporalAdmission(id: string, request: Omit<TemporalAdmission, 'workflowId'|'runId'|'startIssued'|'routeAttempt'|'cancelStartRequested'>, runId?: string, cancelledStart=false): TemporalAdmission {
     this.database.exec('BEGIN IMMEDIATE');
     let reservation:DatabaseSync|undefined;
     try {
@@ -1504,7 +1554,8 @@ export class FactoryStore {
       if(!retained)reservation=this.repositories.reserveTemporalAdmission(repo,route);
       if (retained && runId) this.repositories.acknowledgeTemporalStart(repo, route, intake.id, retained, runId, request.address);
       const admission = { ...(retained ?? { ...request, routeAttempt: route.attempt, workflowId: `${prefix}-${id}-${request.revision}`, startIssued: false }),
-        ...(runId ? { runId, ...(!retained?.address&&request.address?{address:request.address}:{}) } : {}) };
+        ...(runId ? { runId, ...(!retained?.address&&request.address?{address:request.address}:{}) } : {}),
+        ...(cancelledStart?{cancelStartRequested:undefined}:{}) };
       const release=intake.release??(!retained?activeRelease(this.state)?.id:undefined);
       this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify({ ...intake, release, [field]: admission }), id);
       this.database.exec('COMMIT');
@@ -1536,7 +1587,9 @@ export class FactoryStore {
       reservation=this.repositories.reserveTemporalAdmission(repo,route);
       this.repositories.recordTemporalStart(reservation, route, intake.id, admission);
       this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(
-        JSON.stringify({ ...intake, [field]: { ...admission, startIssued: true } }), id,
+        JSON.stringify({ ...intake,
+          ...(admission.workflowType==='goalWorkflow'?{deliveryStartAt:Date.now()}:{}),
+          [field]: { ...admission, startIssued: true } }), id,
       );
       // Once the intake claim is visible, the repository must already refuse unused rollback.
       reservation.exec('COMMIT');

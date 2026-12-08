@@ -23,11 +23,14 @@ export async function runSuperagentDecision(superagents:SuperagentQueue,id:strin
   try{
     await apply(key,decision,target,fence);
   }catch(error){
-    superagents.finishDecision(id,actor,attempt.attempt,decision,'failed',now(),error instanceof SuperagentDecisionRefused);
+    if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'failed',now(),error instanceof SuperagentDecisionRefused)&&actor)
+      superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
     throw error;
   }
-  if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'handled',now()))
+  if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'handled',now())){
+    if(actor)superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
     throw Error('The event decision was superseded. Read a fresh brief.');
+  }
   return {event:id,key,status:'handled'};
 }
 
@@ -94,4 +97,15 @@ export function recordOwnerHold(state:string,goal:string,outcome:string|undefine
       });
     }catch{console.error('Could not record the owner’s action in the watcher queue.');}
   };
+}
+
+export function recordWorkerApproval(state:string,goal:string,key:string,action:'approve'|'decline'){
+  const decision=action==='approve'?'Approved the worker request.':'Declined the worker request.';
+  try{
+    existingQueue(state,({superagents})=>{
+      const event=superagents.workerApprovalEvent(goal,key);
+      if(event)superagents.ownerAnswered(event,action,decision,undefined);
+      else if(superagents.hasSuperagents())superagents.record({superagent:'owner',action,decision,goal,result:'ok'});
+    });
+  }catch{console.error('Could not record the owner’s action in the watcher queue.');}
 }

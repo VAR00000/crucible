@@ -1,4 +1,12 @@
 import type {SuperagentSnapshot} from '../../src/superagent-queue.ts';
+import type {DashboardView} from '../../src/dashboard-model.ts';
+
+export function dashboardWarnings<T>(
+  mount:{dataset:DOMStringMap;querySelector(selector:'details'):{open:boolean}|null;replaceChildren(...children:T[]):void},
+  h:(tag:string,attrs:Record<string,unknown>|null,...contents:(T|string|null|T[])[])=>T,
+  view:DashboardView|undefined,
+  options:{problem?:string;offline?:string;refreshedAt?:string;now?:number;handle?:(event:string)=>void},
+):void;
 
 export function superagentWarnings<T>(
   h:(tag:string,attrs:Record<string,string>,...contents:(T|string)[])=>T,

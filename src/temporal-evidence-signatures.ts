@@ -1,3 +1,5 @@
+export const costBudgetHold='COST_BUDGET_HOLD';
+export const costRecheckSignal=(invocation:string)=>'costRecheck/'+invocation;
 export const TEMPORAL_ISSUE_SOURCE_UNAVAILABLE = 'TEMPORAL_ISSUE_SOURCE_UNAVAILABLE';
 export const CRUCIBLE_GUARD_DENIED = 'CRUCIBLE_GUARD_DENIED';
 export const PLANNING_ARCHITECTURE_CHANGED = 'PLANNING_ARCHITECTURE_CHANGED';

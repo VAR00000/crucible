@@ -104,6 +104,15 @@ function commandAdmission(directory:string,verification:boolean) {
   return existsSync(path)?JSON.parse(readFileSync(path,'utf8')):undefined;
 }
 
+export function invocationCostWait(invocation:Pick<Invocation,'id'|'directory'>):{waiting:true}|{waiting:false;deadlineAt:number|null}|undefined{
+  const path=join(invocation.directory,'cost-wait.json');
+  if(!existsSync(path))return;
+  const wait=JSON.parse(readFileSync(path,'utf8'));
+  if(wait.id!==invocation.id)throw Error('Cost wait identity mismatch');
+  if(wait.waiting===true||wait.waiting===false&&(wait.deadlineAt===null||Number.isFinite(wait.deadlineAt)))return wait;
+  throw Error('Invalid cost wait evidence');
+}
+
 export function invocationProgress(handle:Pick<Handle,'id'|'directory'>) {
   try{
     const started=JSON.parse(readFileSync(join(handle.directory,'started.json'),'utf8'));
@@ -517,12 +526,14 @@ export class HerdrAdapter {
         const commandStart=commandAdmission(handle.directory,!!manifest.verificationSlot)??
           (manifest.verificationSlot||started.machineLeasePending?undefined:started);
         if(commandStart && commandStart.id!==handle.id) throw Error('Command admission identity mismatch');
-        if (timeout>0&&commandStart&&Date.now() - Date.parse(commandStart.startedAt) >= timeout) {
+        const costWait=manifest.agent||manifest.backend||manifest.nativeCopilot?invocationCostWait(handle):undefined;
+        const deadlineAt=costWait?(costWait.waiting?null:costWait.deadlineAt):commandStart?Date.parse(commandStart.startedAt)+timeout:null;
+        if (timeout>0&&commandStart&&deadlineAt!==null&&Date.now()>=deadlineAt) {
           const timedOutAt=new Date().toISOString();
           const elapsed=Date.parse(timedOutAt)-Date.parse(commandStart.startedAt);
           const path=join(handle.directory,'deadline-observed.json');
           if(!existsSync(path))writeFileSync(path,JSON.stringify({id:handle.id,timeoutMs:timeout,
-            deadlineAt:Date.parse(commandStart.startedAt)+timeout,timedOutAt,
+            deadlineAt,timedOutAt,
             verificationTiming:manifest.verificationSlot?{...commandStart,runMs:elapsed}:undefined}));
           await this.stop(handle);
           return manifest.sharedCheck?readInvocationResult(handle):deadlineObservation(handle,path);

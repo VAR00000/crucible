@@ -347,6 +347,29 @@ test('at 390 px worker activity, update age and project summary fit',async t=>{
   } finally {await page.close();}
 });
 
+test('a folded dashboard warning without a watcher event keeps its age and can be marked handled',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot={...structuredClone(states.idle!),banners:['Fixture warning one','Fixture warning two']};
+  const page=await open('idle',{snapshot});
+  try{
+    const fold=page.locator('.banner-fold');
+    const summary=fold.locator('summary');
+    await summary.click();
+    const first=page.locator('.banner').filter({hasText:'Fixture warning one'});
+    const second=page.locator('.banner').filter({hasText:'Fixture warning two'});
+    const detected=await second.locator('time').getAttribute('datetime');
+    assert.ok(detected);
+    await first.getByRole('button',{name:'Mark handled'}).click();
+    await first.waitFor({state:'detached'});
+    await page.clock.fastForward(60_000);
+    await page.reload();
+    await second.waitFor();
+    assert.equal(await first.count(),0);
+    assert.equal(await second.locator('time').getAttribute('datetime'),detected);
+    assert.equal(await second.getByRole('button',{name:'Mark handled'}).count(),1);
+  }finally{await page.close();}
+});
+
 test('at phone width the Orchestrator\'s question is tapped by answer, a decision shows with Override, and a team ticket shows its contributors',async t=>{
   if (skip()) return t.skip(skip() as string);
   const scenario = states.orchestrator!;

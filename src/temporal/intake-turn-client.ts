@@ -137,8 +137,9 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   // "proceed" or "skip" on a suggested route or scope line asks for the work to be done; some models settle it without start.
   const prompt = latest.messages.findLast(item => item.role === 'user');
   const goAhead = ready && isGoAhead(prompt?.content);
+  const starting = !prompt?.superagentDecision && (start || goAhead);
   return store.updateIntake(id, latest.revision, {
-    pending: false, ready, start: !prompt?.superagentDecision && (start || goAhead), notes, brief, plan, lastError: undefined,
+    pending: false, ready, start: starting, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, lastError: undefined,
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(ownerPending!==undefined?{ownerPending}:{}) }],
   });

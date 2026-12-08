@@ -11,7 +11,7 @@ import {ownerNotice} from './watch-events.ts';
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
 export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false){
-  const {event,hold,holdType,outcome,work}=superagents.event(id,actor,now);
+  const {event,hold,holdType,outcome,work,resolution}=superagents.event(id,actor,now);
   if(actor)superagents.markStaleGoalEvent(event,actor.name);
   const goals=new Map([...view.history,...view.drafts,...view.recent,...view.needsYou,...view.running].map(goal=>[goal.id,goal]));
   const source=event.goal?goals.get(event.goal):undefined;
@@ -44,7 +44,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     commands.push(`crucible superagent recheck ${id} --reason "<reason>"${suffix}`);
   if(actor&&work&&work.handled==null&&!ownerNotice(event.kind)&&permissions?.includes('watch'))
     commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
-  return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,
+  return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,resolution,
     goal:goal?{id:goal.id,project:goal.project,title:goal.title,state:goal.state,step:goal.step,reason:goal.reason,
       question:holdType==='planning'?goal.openPlanningQuestion??goal.question:undefined,finalReview:goal.finalReview,aggregateHold:goal.aggregateHold}:null,
     ticket:ticket?{key:ticket.key,title:ticket.title,label:ticket.ticket?.label,state:ticket.state,step:ticket.step,reason:ticket.reason,
@@ -71,7 +71,13 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
     if(project)steering=['ARCHITECTURE.md','CONTEXT.md','GLOSSARY.md','docs/adr',LESSONS_FILE]
       .map(path=>join(project.repo,path)).filter(path=>existsSync(path));
   }finally{store.close();}
-  const view=event.goal?await new DashboardData(state,ui,'superagent',()=>undefined).refresh(undefined,undefined,{project:event.project,readOnly:true}):
-    {state,at:new Date().toISOString(),build:'',temporalUi:ui,banners:[],projects:[],running:[],needsYou:[],history:[],recent:[],drafts:[]};
+  if(event.goal){
+    const data=new DashboardData(state,ui,'superagent',()=>undefined);
+    try {
+      const view=await data.refresh(undefined,undefined,{project:event.project,intake:event.goal,readOnly:true});
+      return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer);
+    } finally {data.close();}
+  }
+  const view={state,at:new Date().toISOString(),build:'',temporalUi:ui,banners:[],projects:[],running:[],needsYou:[],history:[],recent:[],drafts:[]};
   return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer);
 }

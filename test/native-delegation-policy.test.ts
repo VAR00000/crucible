@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {cpSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {cpSync,mkdirSync,mkdtempSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
@@ -32,6 +32,7 @@ test('native delegation customization preserves tool and security rules while re
 test('replacement processes retain captured delegation guidance after an installation update',()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-policy-retention-')),install=join(root,'install');
   for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+  symlinkSync(resolve('node_modules'),join(install,'node_modules'),'junction');
   const policy=join(install,'prompts/roles/native-delegation-policy.json');
   const first={exclusions:['Old workload restriction.'],content:'Required independent contexts: policy A.'};
   writeFileSync(policy,JSON.stringify(first));

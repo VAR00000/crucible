@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {cpSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {cpSync,mkdtempSync,mkdirSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -13,6 +13,7 @@ import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 for(const mode of ['idle','cold-idle','busy','child-idle','child-running','resumed-child','resumed-thinking','resumed-between-tools','policy-change','tampered-policy','reload-failure','retry','lost-ack','read-failure','activity-during-reload','activity-during-tasks'])test('native guidance refresh checkpoint: '+mode,async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-idle-guidance-')),install=join(root,'install'),state=join(root,'state');mkdirSync(install);mkdirSync(state);
   for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+  symlinkSync(resolve('node_modules'),join(install,'node_modules'),'junction');
   copyBuiltWindowsJob(install);
   const capture=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
   const {observeFactory}=await import(pathToFileURL(join(install,'src/native-notifications.ts')).href);

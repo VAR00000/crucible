@@ -12,6 +12,7 @@ import {NativeConnection} from '@temporalio/worker';
 import {FactoryStore} from '../../src/store.ts';
 import {GitDelivery} from '../../src/git.ts';
 import {auditConsistency} from '../../src/consistency-audit.ts';
+import {retireIntake} from '../../src/intake-workflow.ts';
 import {reconcileIntakeTurn} from '../../src/temporal/intake-turn-client.ts';
 import {WatchQueue} from '../../src/watch-queue.ts';
 import {assignmentFingerprint,startRoutedIntakeTurn} from '../../src/temporal/assignment-client.ts';
@@ -157,5 +158,34 @@ test('worker restart applies a completed planning reply and an evidence-only del
   assert.ok(closed?.repair);
   assert.equal(await closed.repair(),true);
   assert.equal(await closed.repair(),false);
+  await assertFixtureConsistency(store,address);
+
+  const interruptedStart=()=>{
+    const draft=store.createIntake('fixture','Deliver a retained plan.');
+    const ready=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,start:true,
+      brief:{outcome:'Deliver fixture',acceptance:['Verified'],dependencies:[]}});
+    const admission=store.recordTemporalAdmission(draft.id,{...request,revision:ready.revision,
+      fingerprint:assignmentFingerprint([[]])});
+    assert.ok(store.claimTemporalStart(draft.id,admission.workflowId));
+    store.updateIntake(draft.id,ready.revision,{deliveryStartAt:0});
+    return {id:draft.id,...admission};
+  };
+  const lost=interruptedStart(),absent=interruptedStart();
+  const started=await client.start('goalWorkflow',{workflowId:lost.workflowId,taskQueue,args:[[]],
+    memo:{assignmentFingerprint:lost.fingerprint}});
+  try{
+    const audit=await auditConsistency(store,{address});
+    const findings=audit.findings.filter(finding=>finding.kind==='delivery-start');
+    assert.equal(findings.length,2);
+    const receipt=findings.find(finding=>finding.line.includes(lost.id));
+    assert.ok(receipt?.repair);
+    assert.equal(await receipt.repair(),true);
+    assert.equal(store.intake(lost.id).temporalAdmission?.runId,started.firstExecutionRunId);
+    assert.equal(await receipt.repair(),false);
+  }finally{await started.terminate('Fixture complete');}
+  await restart();
+  assert.equal(store.intake(absent.id).temporalAdmission,undefined);
+  assert.match(store.intake(absent.id).deliveryStartFailure??'',/No delivery workflow was recorded/);
+  assert.ok((await retireIntake(store,store.intake(absent.id),'discard')).ok);
   await assertFixtureConsistency(store,address);
 });

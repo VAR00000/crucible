@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {cpSync,mkdtempSync,mkdirSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {cpSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -317,28 +317,31 @@ test('developer handoffs provide adapted TDD guidance and verifier handoffs prov
 
 test('missing skill support fails native startup before routing, changing selection or frontend ownership',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-skill-install-')),install=join(root,'factory');mkdirSync(install);
-  execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
-  for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
-  copyBuiltWindowsJob(install);
-  const missing=join(install,'skills/third-party/matt-pocock/prototype/LOGIC.md');unlinkSync(missing);
-  const {nativeChat}=await import(pathToFileURL(join(install,'src/native-frontend.ts')).href);
-  const store=new FactoryStore(join(root,'factory.sqlite'));
   try{
-    const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
-    const unrouted=()=>assert.equal(store.temporalRouteForRepository(root),undefined,'skill validation precedes Temporal routing');
-    await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LOGIC\.md/);
-    unrouted();assert.deepEqual(store.intakes(),[]);assert.deepEqual(store.nativeFrontends('p'),[]);
-    writeFileSync(missing,'Substituted personal skill');
-    await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LOGIC\.md/);
-    unrouted();assert.deepEqual(store.intakes(),[]);
-    writeFileSync(missing,readFileSync(resolve('skills/third-party/matt-pocock/prototype/LOGIC.md')));
-    const license=join(install,'skills/third-party/matt-pocock/LICENSE');unlinkSync(license);
-    await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LICENSE/);
-    unrouted();assert.deepEqual(store.intakes(),[]);
-    writeFileSync(license,'Unverified replacement license');
-    await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LICENSE/);
-    unrouted();assert.deepEqual(store.intakes(),[]);
-  }finally{store.close();}
+    execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
+    for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+    copyBuiltWindowsJob(install);
+    symlinkSync(realpathSync(resolve('node_modules')),join(install,'node_modules'),'junction');
+    const missing=join(install,'skills/third-party/matt-pocock/prototype/LOGIC.md');unlinkSync(missing);
+    const {nativeChat}=await import(pathToFileURL(join(install,'src/native-frontend.ts')).href);
+    const store=new FactoryStore(join(root,'factory.sqlite'));
+    try{
+      const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
+      const unrouted=()=>assert.equal(store.temporalRouteForRepository(root),undefined,'skill validation precedes Temporal routing');
+      await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LOGIC\.md/);
+      unrouted();assert.deepEqual(store.intakes(),[]);assert.deepEqual(store.nativeFrontends('p'),[]);
+      writeFileSync(missing,'Substituted personal skill');
+      await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LOGIC\.md/);
+      unrouted();assert.deepEqual(store.intakes(),[]);
+      writeFileSync(missing,readFileSync(resolve('skills/third-party/matt-pocock/prototype/LOGIC.md')));
+      const license=join(install,'skills/third-party/matt-pocock/LICENSE');unlinkSync(license);
+      await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LICENSE/);
+      unrouted();assert.deepEqual(store.intakes(),[]);
+      writeFileSync(license,'Unverified replacement license');
+      await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LICENSE/);
+      unrouted();assert.deepEqual(store.intakes(),[]);
+    }finally{store.close();}
+  }finally{rmSync(root,{recursive:true,force:true});}
 });
 
 test('fresh orchestration and worker handoffs use project quality policy without the retired UB bundle',async()=>{
