@@ -1,6 +1,7 @@
 import {workerUsage} from './invocation-cost.ts';
+import {mutationFailure} from './mutation-check.ts';
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
 import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './herdr.ts';
 import { GitDelivery } from './git.ts';
@@ -332,8 +333,10 @@ try{
   cwd: invocation.cwd, windowsHide: true, windowsVerbatimArguments: launch.windowsVerbatimArguments,
   ...(invocation.nativeCopilot?{stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))}:
     {stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
-      ...(invocation.checkAdmission?{env:{...process.env,HERDR_CHECK_BASE:invocation.checkAdmission.base,
-        HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}}:{})}),
+      ...(invocation.checkAdmission||invocation.mutation?{env:{...process.env,
+        ...(invocation.checkAdmission?{HERDR_CHECK_BASE:invocation.checkAdmission.base,
+          HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}:{}),
+        ...(invocation.mutation?{HERDR_MUTATION_FILES:JSON.stringify(invocation.mutation.files)}:{})}}:{})}),
 });}catch(error){
   try{finishSharedCheck?.(false);}catch{/* Report the command startup failure below. */}
   const failure=error as NodeJS.ErrnoException;
@@ -414,6 +417,14 @@ child.once('close', async (exitCode, signal) => {
   if(nativeJournal&&!failure&&invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   closeSync(stdout);
   closeSync(stderr);
+  if(invocation.mutation&&exitCode===0&&!failure){
+    const report=join(invocation.directory,'stdout.log');
+    try{
+      failure=statSync(report).size>64*1024?'Mutation report exceeds 64 KiB.':
+        mutationFailure(readFileSync(report,'utf8'),invocation.mutation.maxSurvivors);
+    }catch(error){failure=`Could not read the mutation report: ${String(error)}`;}
+    if(failure)exitCode=1;
+  }
   const ownedCompletion=exitRequested&&nativeJournal?.complete&&!nativeJournal.error&&!failure;
   const completedCode=ownedCompletion?0:failure&&exitCode===0?-1:exitCode??-1;
   const checkContention=settleSharedCheck(completedCode!==0);

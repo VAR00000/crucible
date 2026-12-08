@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {defaultPayloadConverter as codec} from '@temporalio/common';
 import proto from '@temporalio/proto';
 import {VMWorkflowCreator,parseWorkflowCode} from '@temporalio/worker/lib/internal';
+import {CHECK_FIXTURE_PREREQUISITE} from '../../src/temporal-evidence-signatures.ts';
 import {factoryWorkflows} from './service.mjs';
 
 // Drive the workflow isolate one activation at a time. This exposes the exact
@@ -15,9 +16,10 @@ async function scenario(t,mode){
   const workflow=await creator.createWorkflow({info,randomnessSeed:[1],now:0,showStackTraceSources:false});
   t.after(()=>workflow.dispose());
   const owner={id:'owner',directory:'owner',cwd:'repo',executable:'node',args:[]};
+  const fixtureFailure=mode.startsWith('integration fixture');
   const review={base:'base',invocation:{...owner,id:'review',directory:'review'},repair:true,deliver:true,concurrentDelivery:true,
     project:{checks:[{name:'full',tier:'full'},{name:'unit'}],
-      maxRepairRounds:mode.endsWith('deadline')||mode==='conflict'||mode==='missing step'?1:0}};
+      maxRepairRounds:mode.endsWith('deadline')||mode==='missing step'||fixtureFailure?2:mode==='conflict'?1:0}};
   const args=[owner,[],review,undefined,false,{instructions:[],applied:0},false,true];
   const encode=value=>codec.toPayload(value),decode=payload=>codec.fromPayload(payload);
   const activate=async jobs=>{
@@ -28,12 +30,19 @@ async function scenario(t,mode){
   };
   let jobs=[{initializeWorkflow:{arguments:args.map(encode)}}],base='base',candidate='candidate',moved=false;
   const timers=[];
-  let busyAttempts=0,conflicted=false,lifecycle;
+  let busyAttempts=0,conflicted=false,lifecycle,repairInput,fixtureTimeout;
+  const integrationCandidates=[];
   const completed=value=>({completed:{result:encode(value)}});
   const activities={
     acquireDispatchSlot:()=>({admitted:true}),
     releaseDispatchSlot:()=>{},
-    executeInvocation:spec=>({state:'completed',exitCode:0,directory:spec.directory}),
+    executeInvocation:spec=>{
+      if((mode==='missing step'||fixtureFailure)&&spec.id==='owner-repair-1'){
+        repairInput=spec.stdin;
+        candidate='repaired';
+      }
+      return {state:'completed',exitCode:0,directory:spec.directory};
+    },
     readDeliveryBase:()=>base,
     reviewCandidate:()=>({candidate}),
     preparePolicy:(owner,_candidate,currentBase)=>{
@@ -41,7 +50,7 @@ async function scenario(t,mode){
       const checks=['full','fast'].map((tier,index)=>({
         ...owner,id:owner.id+'-check-'+index,directory:owner.directory+'/check-'+index,
         ...(legacy?{}:{checkTier:tier,checkName:index?'unit':'full'}),
-        checkAdmission:{candidate,base:currentBase},
+        checkAdmission:{candidate,base:currentBase},...(fixtureFailure?{timeoutMs:2000}:{}),
       }));
       return {policyHash:'policy',reuseOnIntegration:[false,true],checks};
     },
@@ -49,7 +58,7 @@ async function scenario(t,mode){
     canReuseCheck:()=>true,
     prepareSourceReconciliation:()=>({...owner,id:'reconcile'}),
     prepareReconciledReview:()=>undefined,
-    changedFailedCheckInputs:()=>false,
+    changedFailedCheckInputs:()=>mode==='integration fixture restored',
     deliverCandidate:()=>{
       if(mode==='busy'&&busyAttempts++<12)return {status:'busy'};
       if(mode==='recheck')return {status:'recheck',index:1};
@@ -70,6 +79,7 @@ async function scenario(t,mode){
       }else if(command.startChildWorkflowExecution){
         const {seq,input}=command.startChildWorkflowExecution,spec=decode(input[0]);
         let result=activities.executeInvocation(spec);
+        if(mode==='missing step'&&spec.id.startsWith('review'))assert.ok(repairInput,'A failed gate cannot reach the Verifier');
         if(spec.id==='reconcile'&&mode==='conflict'&&!conflicted){conflicted=true;result={...result,exitCode:1};}
         else if(spec.id==='reconcile')candidate='integrated';
         // The repairing Developer starts: read what the lifecycle says about the attempt that ended in the conflict.
@@ -82,21 +92,27 @@ async function scenario(t,mode){
         if(mode==='missing step'&&spec.id==='owner-check-1')
           result={...result,exitCode:1,output:'Run compile first',
             buildSteps:{scripts:[{script:'compile',coveredBy:['compile'],installRuns:false}]}};
+        if(fixtureFailure&&spec.id.includes('-integration')){
+          integrationCandidates.push(candidate);
+          if(spec.id==='owner-check-0-integration')result={...result,exitCode:-1,
+            failure:'Required check fixture prerequisite: compiler missing',failureCode:CHECK_FIXTURE_PREREQUISITE};
+        }
         if(mode==='recheck'&&spec.id==='owner-check-1-integration')result={...result,exitCode:1,output:'fresh test failed'};
         jobs.push({resolveChildWorkflowExecutionStart:{seq,succeeded:{runId:'child'}}},
           {resolveChildWorkflowExecution:{seq,result:completed(result)}});
       }else if(command.startTimer&&mode.endsWith('deadline')){
         const [response]=await activate([{queryWorkflow:{queryId:'q',queryType:'workflowReports'}}]);
         return decode(response.respondToQuery.succeeded.response).events.at(-1);
-      }else if(command.startTimer&&mode==='busy'){
+      }else if(command.startTimer&&fixtureFailure){
+        const {seq,startToFireTimeout}=command.startTimer;
+        if(Number(startToFireTimeout.seconds)===2)fixtureTimeout=seq;
+        else jobs.push({fireTimer:{seq:fixtureTimeout}});
+      }else if(command.cancelTimer&&fixtureFailure)continue;
+      else if(command.startTimer&&mode==='busy'){
         timers.push(Number(command.startTimer.startToFireTimeout.seconds));
         jobs.push({fireTimer:{seq:command.startTimer.seq}});
-      }else if(command.completeWorkflowExecution)return {...decode(command.completeWorkflowExecution.result),timers,lifecycle};
+      }else if(command.completeWorkflowExecution)return {...decode(command.completeWorkflowExecution.result),timers,lifecycle,repairInput,integrationCandidates};
       else assert.fail('Unexpected command '+Object.keys(command));
-    }
-    if(mode==='missing step'&&!commands.length){
-      const [response]=await activate([{queryWorkflow:{queryId:'q',queryType:'workflowReports'}}]);
-      return decode(response.respondToQuery.succeeded.response);
     }
   }
   assert.fail('Workflow did not reach the expected boundary');
@@ -108,12 +124,19 @@ test('a publication recheck rejection retains its findings at the repair cap',as
   assert.equal(result.delivery,undefined);
 });
 
-test('a missing required build step routes the ticket to an owner decision',async t=>{
-  const report=await scenario(t,'missing step');
-  assert.equal(report.needs?.kind,'decision');
-  assert.equal(report.needs?.ownerOnly,true);
-  assert.match(report.needs.reason,/Add npm run compile as a project check after Install/);
-  assert.equal(report.events.at(-1)?.stage,'NeedsOwner');
+test('a missing required build step goes to the Developer before the Verifier',async t=>{
+  const result=await scenario(t,'missing step');
+  assert.match(result.repairInput,/Add npm run compile as a project check after Install/);
+  assert.match(result.repairInput,/Run compile first/);
+  assert.deepEqual(result.repairKinds,{verifier:0,check:1,merge:0});
+  assert.equal(result.delivery.status,'delivered');
+});
+for(const mode of ['restored','timeout'])test('an integration prerequisite goes to the Developer after '+mode,async t=>{
+  const result=await scenario(t,'integration fixture '+mode);
+  assert.match(result.repairInput,/Required check fixture prerequisite: compiler missing/);
+  assert.deepEqual(result.integrationCandidates,['candidate','repaired']);
+  assert.deepEqual(result.repairKinds,{verifier:0,check:1,merge:0});
+  assert.equal(result.delivery.status,'delivered');
 });
 test('busy publication backs off in the outcome workflow and caps its timer',async t=>{
   const result=await scenario(t,'busy');
@@ -142,10 +165,10 @@ test('a merge conflict with the moved target is a merge repair, never a Verifier
   assert.ok(!stages.includes('Rejected'),'no review ran, so nothing was rejected: '+stages.join(', '));
   assert.match(result.lifecycle.find(event=>event.stage==='Merge conflict').detail,/Reconcile the candidate with the current target/);
 });
-test('a candidate deadline wait uses the position and identity within the fast stage',async t=>{
+test('a candidate deadline wait uses the position and identity within the full gate',async t=>{
   const event=await scenario(t,'deadline');
   assert.equal(event.stage,'Waiting');
-  assert.deepEqual(event.check,{phase:'candidate',position:1,total:1,tier:'fast',name:'unit'});
+  assert.deepEqual(event.check,{phase:'candidate',position:2,total:2,tier:'fast',name:'unit'});
 });
 test('a pre-tier candidate deadline keeps its original stage position after the policy is recaptured',async t=>{
   const event=await scenario(t,'legacy deadline');

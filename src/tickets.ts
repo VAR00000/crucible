@@ -1,4 +1,5 @@
-import type {FactoryStore,Intake,TicketSpec} from './store.ts';
+import {formatCaseBlock,omitCaseBlocks,withoutCaseBlocks} from './closed-cases.ts';
+import type {FactoryStore,Intake,PlannedOutcome,TicketSpec} from './store.ts';
 import {bootstrapAcceptance,type Project} from './project.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {randomUUID} from 'node:crypto';
@@ -8,7 +9,7 @@ import {GitDelivery} from './git.ts';
 import {blockedRoots,shortReason} from './outcome-text.ts';
 import {expiredOwnerResponse} from './owner-hold.ts';
 import {narrowedTicket,type DecisionRecord,type NarrowedTicket,type Remainder} from './orchestrator-triage.ts';
-import {acceptanceSection,backfillProjectClosed,checklist,openTracker,projectTracker,ticketAcceptanceRegistration,ticketIdentity,validatedTicketRef,
+import {acceptanceSection,backfillProjectClosed,checklist,existingOutcomeTicket,openTracker,projectTracker,rerunOutcomeRef,ticketAcceptanceRegistration,ticketIdentity,validatedTicketRef,
   type AcceptanceItem,type TicketRef,type Tracker} from './tracker.ts';
 import {archivedProjects} from './dashboard-archive.ts';
 import {stateLocation} from './path-identity.ts';
@@ -27,6 +28,7 @@ export interface TicketBinding {
   answerableNotice?:string;
   ciEvidence?:Record<string,{candidate:string;name:string;conclusion:string;directory:string;url?:string;commented?:true}>;
   needChecks?:TicketNeedCheck[];
+  checkSuggestions?:string[];
   settlement?:TicketSettlement;
 }
 export interface TicketSettlement {
@@ -74,9 +76,9 @@ interface Outcome {key:string;outcome:string;acceptance:string[];dependencies:st
 function outcomes(intake:Intake):Outcome[]{
   const brief=intake.brief!;
   if(!intake.plan){
-    // Run again names the ticket it reruns: bind it even when the planner wrote a new ticket instead of its ref.
-    const rerun=brief.ticket?.ref||intake.continuationOf?undefined:[...intake.messages].reverse().find(item=>item.role==='user')?.content.match(/\(ticket ref (\S+?)\)/)?.[1];
-    return [{key:'outcome',outcome:brief.outcome,acceptance:brief.acceptance,dependencies:[],ticket:rerun?{ref:rerun}:brief.ticket,changesDecision:brief.changesDecision}];
+    const rerun=brief.ticket?.ref?undefined:rerunOutcomeRef(intake);
+    return [{key:'outcome',outcome:brief.outcome,acceptance:brief.acceptance,dependencies:[],
+      ticket:rerun?{ref:rerun}:brief.ticket,changesDecision:brief.changesDecision}];
   }
   const ordered:Outcome[]=[],seen=new Set<string>();
   const visit=(item:Outcome)=>{
@@ -88,6 +90,27 @@ function outcomes(intake:Intake):Outcome[]{
   return ordered;
 }
 
+/** Give a new goal one setup ticket before its feature tickets are opened. */
+export function addGateSetup(store:FactoryStore,intake:Intake,selected:Project):Intake{
+  const {brief}=intake;
+  if(!brief||selected.checks.some(check=>!check.mutation)||intake.plan?.some(item=>item.gateSetup)||intake.temporalGoalManifest||intake.temporalAdmission)return intake;
+  const items=outcomes(intake);
+  let key='gate-setup';
+  while(items.some(item=>item.key===key))key+='-setup';
+  const acceptance=bootstrapAcceptance({...selected,bootstrap:true},[]);
+  const cases=formatCaseBlock(acceptance.map((text,index)=>({id:String(index+1),text})));
+  const setup:PlannedOutcome={key,gateSetup:true,outcome:'Set up project checks\n\n'+cases,acceptance,
+    covers:[brief.acceptance.length],dependencies:[]};
+  const tracker=!intake.plan&&openTracker(projectTracker(selected),selected.repo);
+  const source=tracker&&intake.sources?.find(item=>item.status==='read'&&item.message>=(intake.continuationMessageIndex??0)&&
+    (!intake.continuationOf||intake.continuationMessageIndex!==undefined)&&tracker.parseRef(item.url));
+  const plan:PlannedOutcome[]=intake.plan??items.map(item=>({...brief,...item,covers:brief.acceptance.map((_,index)=>index),
+    ...(item.ticket?.ref||!source?{}:{ticket:{ref:source.url}})}));
+  return store.updateIntake(intake.id,intake.revision,{brief:{...brief,acceptance:[...brief.acceptance,...acceptance]},
+    plan:[setup,...plan.map(item=>({...item,dependencies:[key,...item.dependencies],
+      dependencyReasons:{...item.dependencyReasons,[key]:'The project check commands in crucible.json provide the delivery checks for this ticket.'}}))]});
+}
+
 const firstSentence=(text:string)=>{
   const line=text.trim().split(/\r?\n/)[0]!.replace(/\s+/g,' ');
   return line.length<=100?line:line.slice(0,97).replace(/\s+\S*$/,'')+'...';
@@ -95,7 +118,7 @@ const firstSentence=(text:string)=>{
 
 function ticketBody(intake:Intake,item:Outcome,dependencies:string[]){
   const description=item.ticket?.body?.trim()||[item.outcome,intake.plan||!intake.notes.trim()?'':`## Decisions\n${intake.notes.trim()}`].filter(Boolean).join('\n\n');
-  const prefix=description+'\n\n';
+  const prefix=withoutCaseBlocks(description)+'\n\n';
   const marker=`_Crucible intake ${intake.id}, outcome \`${item.key}\`. The factory comments the delivering commit and closes this ticket when the outcome is delivered._`;
   return {marker,acceptanceOffset:prefix.length,body:prefix+[acceptanceSection(item.acceptance),'## Delivery',
     ...(item.changesDecision?.length?[`Changes recorded architecture decision: invariant ${item.changesDecision.join(', ')}. The delivery updates ARCHITECTURE.md or its decision record.`]:[]),
@@ -115,7 +138,7 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
     store.assertContinuationScope(intake);
     let tracker:Tracker|undefined|null=null;
     for(const item of outcomes(intake)){
-      const title=item.ticket?.title?.trim()||firstSentence(item.outcome);
+      const title=withoutCaseBlocks(item.ticket?.title??'').trim()||firstSentence(withoutCaseBlocks(item.outcome));
       const previous=store.tickets(id).find(ticket=>ticket.outcome===item.key);
       if(previous&&!previous.pending)continue;
       using writer=ticketWriter(store,id,item.key,previous?.owner);
@@ -125,9 +148,7 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
         :!store.claimTicket({intake:id,outcome:item.key,title,pending:true,owner:writer.owner,claimedAt:new Date().toISOString()}))continue;
       tracker??=trackerFor(store,intake,options);
       const binding:TicketBinding={intake:id,outcome:item.key,title};
-      const source=!intake.plan?intake.sources?.find(entry=>entry.message>=(intake.continuationMessageIndex??0)&&
-        (!intake.continuationOf||intake.continuationMessageIndex!==undefined)&&entry.status==='read'&&tracker?.parseRef(entry.url)):undefined;
-      const existing=item.ticket?.ref??source?.url;
+      const existing=tracker&&existingOutcomeTicket(intake,item,tracker);
       if(!tracker)binding.reason=noTracker;
       else if(existing){
         const ref=tracker.parseRef(existing);
@@ -139,11 +160,13 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
         else binding.reason=`The named ticket ${JSON.stringify(existing)} is not a ${tracker.config.type} issue or work item.`;
       }else{
         const linked=item.dependencies.map(key=>store.tickets(id).find(other=>other.outcome===key)?.ticket?.url).filter((url):url is string=>!!url);
-        const {body,marker,acceptanceOffset}=ticketBody(intake,item,linked);
+        const [outcome,...criteria]=omitCaseBlocks([item.outcome,...item.acceptance]);
+        const acceptance=criteria.filter(text=>text.trim());
+        const {body,marker,acceptanceOffset}=ticketBody(intake,{...item,outcome:outcome!,acceptance},linked);
         const found=previous?await tracker.findByBodyMarker(marker,claimedAt):undefined;
         if(found&&!found.ok){failures.push(found.reason);continue;}
-        const created=found?.value?{ok:true as const,value:{...found.value,...ticketAcceptanceRegistration(tracker,body,item.acceptance,acceptanceOffset)}}
-          :await tracker.create({title,body,acceptanceOffset,acceptance:item.acceptance});
+        const created=found?.value?{ok:true as const,value:{...found.value,...ticketAcceptanceRegistration(tracker,body,acceptance,acceptanceOffset)}}
+          :await tracker.create({title,body,acceptanceOffset,acceptance});
         if(created.ok){
           const {acceptanceHash,acceptanceOffset,...ticket}=created.value;
           Object.assign(binding,{ticket,created:true,acceptanceHash,acceptanceOffset});
@@ -173,11 +196,13 @@ function acceptanceText(items:AcceptanceItem[],listed:boolean,changed:string[],n
 function settlementText(result:TicketResult,target:string,items:AcceptanceItem[],listed:boolean,changed:string[],notice?:string,repeated?:string[]):string{
   if(result.outcome==='Superseded')return `The owner confirmed this ticket was superseded by ${result.replacement}.\n\n${result.reason}`;
   if(result.outcome==='Delivered'){
+    const criteria=omitCaseBlocks(result.acceptance??[]);
     const narrowed=narrowedTicket(result.decisions?.findLast(decision=>decision.kind==='narrow'&&decision.status==='active'&&decision.narrowing));
     return `${result.alreadySatisfied?'Already satisfied and verified by Crucible':'Delivered by Crucible'}${result.commit?` in commit ${result.commit}`:''} on \`${target}\`.`+
     (narrowed?`\n\nNarrowed to ${narrowed.title}. ${narrowed.loss}\nFollow-up: ${narrowed.followUp.url}`:'')+
     acceptanceText(items,listed,changed,notice,repeated)+
-    (result.criteria?.length?'\n\nIndependent evidence per criterion:\n'+result.criteria.map(({path,note},index)=>`- ${result.acceptance?.[index]} (${path}) — ${note}`).join('\n'):'')+
+    (result.criteria?.length?'\n\nIndependent evidence per criterion:\n'+result.criteria.flatMap(({path,note},index)=>criteria[index]?.trim()?[
+      `- ${criteria[index]} (${path}) — ${note}`]:[]).join('\n'):'')+
     (result.checks?.length?`\n\nRequired checks passed:\n${result.checks.map(name=>`- ${name}`).join('\n')}`:'')+
     (result.notes?.length?`\n\nWarnings (not blocking):\n${result.notes.map(note=>`- ${note}`).join('\n')}`:'');
   }
@@ -228,14 +253,16 @@ function acceptanceItems(intake:Intake,key:string,result:TicketResult,selected:P
     return {text,met:!changed.has(text)&&(delivered
       ?position>=0&&(aligned||position===positions!.lastIndexOf(text))&&result.met?.[position]===true:result.met?.[index]===true)};
   });
+  const names=omitCaseBlocks(acceptance);
   const tagged=new Set(planned?.factoryObligations??[]);
-  const items=reviewed.map((item,index)=>{
-    if(!delivered||changed.has(item.text))return item;
-    if(tagged.has(index))return {text:item.text+' (done by Crucible at delivery)',met:true};
-    return item;
-  });
-  return {reviewed,items,verified:!!delivered?.met?.length&&!!positions,
-    changed:acceptance.flatMap(text=>changed.has(text)?[`${text} — changed or dropped by ${changed.get(text)}.`]:[])};
+  const published=reviewed.flatMap((item,index)=>names[index]?.trim()?[{
+    review:{...item,text:names[index]!},
+    checklist:delivered&&!changed.has(item.text)&&tagged.has(index)
+      ?{text:names[index]!+' (done by Crucible at delivery)',met:true}:{...item,text:names[index]!},
+  }]:[]);
+  return {reviewed:published.map(item=>item.review),items:published.map(item=>item.checklist),verified:!!delivered?.met?.length&&!!positions,
+    changed:acceptance.flatMap((text,index)=>changed.has(text)&&names[index]?.trim()?[
+      `${names[index]} — changed or dropped by ${changed.get(text)}.`]:[])};
 }
 
 /** Record the outcome on its tracker ticket once. Delivered and superseded tickets can close. */
@@ -278,11 +305,12 @@ export async function settleTicket(store:FactoryStore,id:string,key:string,resul
       ...(alreadySatisfied?{alreadySatisfied}:{}),...(checks?.length?{checks}:{}),
       ...(result.outcome==='Superseded'?{replacement:result.replacement}:{})};
     const {reviewed,items,verified,changed}=acceptanceItems(intake,key,result,selected);
+    const checkNotes=binding.checkSuggestions?.length?'\n\nSuggested checks:\n'+binding.checkSuggestions.map(note=>'- '+note).join('\n'):'';
     if(options.satisfactionAction==='observe'){
       if(!externalSatisfaction||!tracker||!ref)return;
       // Claim before posting. A lost acknowledgement must not cause another evidence comment.
       if(store.claimTicketNotice(id,key,`satisfaction:${commit}`)){
-        const text=settlementText(result,selected.target,items,verified,changed);
+        const text=withoutCaseBlocks(settlementText(result,selected.target,items,verified,changed)+checkNotes);
         await tracker.comment(ref,text,()=>options.canSettle?.()===false?'The ticket check expired.':undefined).catch(()=>undefined);
       }
       return store.tickets(id).find(item=>item.outcome===key);
@@ -297,7 +325,7 @@ export async function settleTicket(store:FactoryStore,id:string,key:string,resul
     const notice=result.outcome==='Delivered'&&!verified?(result.met?.length
       ?"The final passing review's criteria could not be matched to the planned acceptance."
       :'The final passing review had no per-criterion results available.'):update?.conflict;
-    const text=retry?retry.comment:externalSatisfaction?undefined:settlementText(result,selected.target,items,verified&&!update?.complete,changed,notice,update?.repeated);
+    const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result,selected.target,items,verified&&!update?.complete,changed,notice,update?.repeated)+checkNotes);
     const closing=result.outcome==='Delivered'||result.outcome==='Superseded';
     const marker=tracker?.config.type==='github'?`<!-- ${commentMarker} -->`:commentMarker;
     let comment=text===undefined?undefined:`${text}\n\n${marker}`;

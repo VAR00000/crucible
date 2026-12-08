@@ -5,6 +5,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
+import {mutationFailure} from '../src/mutation-check.ts';
 import {loadProject,missingChecks} from '../src/project.ts';
 import {checksForStage} from '../src/check-stages.ts';
 import type {Invocation} from '../src/herdr.ts';
@@ -32,7 +33,7 @@ function bootstrapRepository(t:TestContext){
   return {project,author,base,commit};
 }
 
-test('empty checks are allowed only in bootstrap',t=>{
+test('empty checks require explicit bootstrap',t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-bootstrap-config-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const file=join(root,'herdr-factory.json');
@@ -93,4 +94,23 @@ test('a bootstrap candidate may declare its checks in crucible.json beside the o
   const policy=await preparePolicy(f.author,declared,f.base,f.project);
   assert.equal(policy.finding,undefined);
   assert.deepEqual(policy.checks?.map(check=>[check.executable,check.args]),[['python',['-m','unittest']]]);
+});
+
+test('mutation receives committed changed paths and defaults to zero survivors',async t=>{
+  const f=bootstrapRepository(t);
+  const candidate=f.commit({id:'fresh',repo:'.',target:'main',checks:[{name:'tests',executable:'node',args:['--version']}],
+    mutation:{executable:'node',args:['mutation.mjs']}},'declare mutation');
+  const policy=await preparePolicy(f.author,candidate,f.base,f.project);
+  assert.deepEqual(policy.checks!.at(-1)!.mutation,{
+    maxSurvivors:0,files:['herdr-factory.json','tool.py'],
+  });
+});
+
+
+test('mutation thresholds count reported survivors and malformed output fails closed',()=>{
+  const report=JSON.stringify(['file.js: invert condition','file.js: remove call']);
+  assert.equal(mutationFailure(report,2),undefined);
+  assert.match(mutationFailure(report,1)!,/maximum 1[\s\S]*invert condition[\s\S]*remove call/);
+  assert.match(mutationFailure('no report',0)!,/JSON array/);
+  assert.match(mutationFailure('[""]',0)!,/JSON array/);
 });

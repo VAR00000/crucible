@@ -30,6 +30,7 @@ export interface CheckCommand {
   exclusive?: boolean;
   /** fast (default): unit tests, lints, architecture checks a Developer runs while working; full: slower integration tests. */
   tier?: CheckTier;
+  mutation?: {maxSurvivors:number};
 }
 type CheckDeclaration=Omit<CheckCommand,'kind'> & {kind:'test'} |
   Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
@@ -66,6 +67,7 @@ export interface Project extends GitProject {
   intake?:{workflow:IntakeWorkflow};
   /** The project's architecture house-rules file (default .factory/architecture.md). */
   architecture?:ArchitectureSettings;
+  planning?:{requireCaseBlock?:boolean};
   /** Per-tier time budget for a delivery's checks (default fast 120 s, full 600 s); going over is a warning, never a block. */
   checkBudget?:CheckBudget;
   /** Defaults on. Run required checks in a detached checkout of the candidate. */
@@ -110,10 +112,11 @@ export function parseParallelism(value:unknown):Parallelism{
 export type IntakeWorkflow='suggest'|'skip'|'auto';
 
 export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directory' | 'cwd'>,
-  checks: CheckCommand[], timeoutMs: number, verificationSlot?: true, checkAdmission?:Invocation['checkAdmission'], policyHash?:string, repo?:string): Invocation[] {
+  checks: CheckCommand[], timeoutMs: number, verificationSlot?: true, checkAdmission?:Invocation['checkAdmission'], policyHash?:string, repo?:string, changedFiles:string[]=[]): Invocation[] {
   return checks.map((check, index) => ({ id: `${author.id}-check-${index}`, directory: join(author.directory, `check-${index}`),
     cwd: author.cwd, executable: check.executable, args: check.args, timeoutMs: checkBudget(check, timeoutMs),
     checkName:check.name,checkTier:check.tier??'fast',
+    ...(check.mutation?{mutation:{...check.mutation,files:changedFiles}}:{}),
     ...(verificationSlot ? { verificationSlot, ...shortCheckAdmission(check) } : {}),...(checkAdmission?{checkAdmission}:{}),
     ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,check.name)}:{}),
     ...(repo?{sharedCheck:{key:exclusiveCheckKey(repo,check.name)}}:{}),
@@ -155,10 +158,12 @@ export const projectFileName=(repo:string)=>!existsSync(join(repo,PROJECT_FILE))
 
 /** In a bootstrap repository every assignment also declares the project's checks, which its delivery then runs. */
 export function bootstrapAcceptance(project:Pick<Project,'bootstrap'|'repo'>,acceptance:string[]):string[]{
-  return project.bootstrap?[...acceptance,projectFileName(project.repo)+' declares under `checks` the real commands that build and test '+
+  if(!project.bootstrap)return acceptance;
+  const criterion=projectFileName(project.repo)+' declares under `checks` the real commands that build and test '+
     'this project, each as {"name": "...", "executable": "...", "args": ["..."]} run from the repository root without a shell; '+
     "they pass on the candidate, they actually run the project's tests (not vacuous), and the `bootstrap` field is removed. "+
-    'Files the project generates when it builds or runs (caches, build output) are listed in .gitignore and not committed.']:acceptance;
+    'Where the stack supports them, include type checking, linting and tests. Ignore generated caches and build output in Git.';
+  return acceptance.includes(criterion)?acceptance:[...acceptance,criterion];
 }
 
 /** Every project is defined by its check commands; a project without one cannot be delivered. */
@@ -175,10 +180,11 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   if (value.quality !== undefined)
     throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
   if (value.bootstrap !== undefined && value.bootstrap !== true) throw new Error('bootstrap must be true or absent');
-  if (!Array.isArray(value.checks) || !value.checks.length && !value.bootstrap && !allowEmptyChecks) throw new Error(missingChecks);
-  if (value.bootstrap && value.checks.length) throw new Error(bootstrapWithChecks);
+  const declaredChecks=value.checks;
+  if (!Array.isArray(declaredChecks) || !declaredChecks.length && !value.bootstrap && !allowEmptyChecks) throw new Error(missingChecks);
+  if (value.bootstrap && declaredChecks.length) throw new Error(bootstrapWithChecks);
   const ciChecks:CiCheck[]=[];
-  const checks:CheckCommand[]=value.checks.flatMap((declared:CheckDeclaration|CiCheck):CheckCommand[]=>{
+  const checks:CheckCommand[]=declaredChecks.flatMap((declared:CheckDeclaration|CiCheck):CheckCommand[]=>{
     // An ordinary command is the default kind.
     const check=declared&&typeof declared==='object'&&!('kind' in declared)?{...(declared as object),kind:'test'} as CheckDeclaration:declared;
     if(check?.kind==='ci'){ciChecks.push(parseCiCheck(check));return [];}
@@ -202,6 +208,19 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     return [Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand];
   });
   if(ciChecks.length&&!checks.length)throw Error('A CI check requires at least one local check');
+  const bootstrap=value.bootstrap===true;
+  if(value.mutation!==undefined){
+    const mutation=value.mutation;
+    if(!mutation||typeof mutation!=='object'||Array.isArray(mutation)||
+      Object.keys(mutation).some(key=>!['executable','args','timeoutMs','maxSurvivors'].includes(key))||
+      typeof mutation.executable!=='string'||!mutation.executable.trim()||
+      !Array.isArray(mutation.args)||mutation.args.some((arg:unknown)=>typeof arg!=='string')||
+      mutation.maxSurvivors!==undefined&&(!Number.isSafeInteger(mutation.maxSurvivors)||mutation.maxSurvivors<0))
+      throw Error('mutation needs an executable, args, and an optional non-negative maxSurvivors');
+    // Keep an invalid empty checks list empty in the setup report.
+    if(declaredChecks.length||bootstrap)checks.push({name:'mutation',kind:'test',executable:mutation.executable,args:mutation.args,
+      timeoutMs:mutation.timeoutMs,mutation:{maxSurvivors:mutation.maxSurvivors??0}});
+  }
   if (value.concurrency !== undefined && (!Number.isSafeInteger(value.concurrency) || value.concurrency < 1)) {
     throw new Error('Concurrency must be a positive integer');
   }
@@ -222,6 +241,11 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   if(value.maxRepairRounds!==undefined&&(!Number.isSafeInteger(value.maxRepairRounds)||value.maxRepairRounds<1))throw new Error('maxRepairRounds must be a positive integer');
   if(value.intake!==undefined&&(!value.intake||typeof value.intake!=='object'||!['suggest','skip','auto'].includes(value.intake.workflow)))
     throw new Error('intake.workflow must be "suggest", "skip" or "auto"');
+  const planning=value.planning as Project['planning'];
+  if(planning!==undefined&&(!planning||typeof planning!=='object'||Array.isArray(planning)||
+    Object.keys(planning).some(key=>key!=='requireCaseBlock')||
+    planning.requireCaseBlock!==undefined&&typeof planning.requireCaseBlock!=='boolean'))
+    throw new Error('planning.requireCaseBlock must be a boolean');
   const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
   const architecture=value.architecture===undefined?undefined:parseArchitectureSettings(value.architecture);
   const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
@@ -231,9 +255,9 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
-    concurrency: value.concurrency, timeouts: value.timeouts, ...(value.bootstrap ? { bootstrap: true as const } : {}),
+    concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
-    ...(stall?{stall}:{}),
+    ...(stall?{stall}:{}),...(planning?{planning}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),
     ...(value.review?.firstPassVerifiers!==undefined||value.review?.allowPartialVerifiers!==undefined?{review:{

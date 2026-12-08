@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {readBackendConfiguration} from '../src/backend-config.ts';
 import {resolveAdmissionBackend} from '../src/backend-startup.ts';
+import {formatCaseBlock} from '../src/closed-cases.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {loadProject} from '../src/project.ts';
 import {shellSegments} from '../src/mvp-hook.ts';
@@ -67,7 +68,10 @@ try {
   const qualified = await resolveAdmissionBackend(store,project,{},projectFile,instructions);
   if (!isDeepStrictEqual(qualified.configuration,backend)) throw Error('The smoke backend changed during qualification.');
   const outcome = 'Add greeting.txt containing Hello, Crucible! and commit it.';
-  const task = {outcome,acceptance:[outcome],dependencies:[],effect:'change'};
+  const cases = formatCaseBlock([{
+    id:'greeting',text:'greeting.txt exists at the repository root with exactly "Hello, Crucible!" and is committed.'
+  }]);
+  const task = {outcome,acceptance:[`${outcome}\n\n${cases}`],dependencies:[],effect:'change'};
   const intake = store.createIntake(project.id,outcome,{brief:task,project,projectConfigFile:projectFile,instructions,
     backend:{...qualified,frozenPermissions:true}});
   id = intake.id;

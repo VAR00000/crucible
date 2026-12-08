@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {executeFixture,fixtureProcessTimeoutMs} from './fixture-process.ts';
@@ -146,7 +147,7 @@ async function fixture(codebaseMemory=true){
   const project={id:'p',repo,target:'main',codebaseMemory,checks:[{name:'docs',kind:'test' as const,executable:process.execPath,args:['--version']}]};
   const store=new FactoryStore(join(root,'factory.sqlite'));store.registerProject(project);const initial=store.createIntake('p','Document the project');
   const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
-  const intake=store.updateIntake(initial.id,initial.revision,{pending:false,ready:true,brief:{outcome:'Document',acceptance:['README explains the project'],dependencies:[]},native:{session,owner}} as any);
+  const intake=store.updateIntake(initial.id,initial.revision,{pending:false,ready:true,brief:{outcome:caseOutcome('Document','README explains the project.'),acceptance:['README explains the project'],dependencies:[]},native:{session,owner}} as any);
   const binding=join(root,'native.json');writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,bootstrap:'Load factory context.'}));
   return {root,repo,store,intake,session,owner,binding,project,git};
 }
@@ -193,7 +194,7 @@ test('native tools require captured human delegation, retain the settled brief a
     await prompt(f.binding,f.session,f.repo,'What is the status?');response=await command(f.binding,'delegate',{authorized:true});assert.equal(response.resultType,'failure');assert.deepEqual(f.store.list(),[]);
     const settled=f.store.intake(f.intake.id);f.store.updateIntake(settled.id,settled.revision,{pending:false,ready:true});
     await prompt(f.binding,f.session,f.repo,'implement');response=await command(f.binding,'delegate');assert.notEqual(response.resultType,'failure',JSON.stringify(response));
-    assert.equal(f.store.list().length,1);assert.equal(f.store.list()[0]!.phase,'Queued');assert.equal(f.store.list()[0]!.outcome,'Document');
+    assert.equal(f.store.list().length,1);assert.equal(f.store.list()[0]!.phase,'Queued');assert.equal(f.store.list()[0]!.outcome,f.intake.brief!.outcome);
     assert.equal(await f.git.command(f.repo,'status','--porcelain'),'');
   }finally{f.store.close();}
 });

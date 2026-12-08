@@ -67,7 +67,7 @@ const commands: Record<string, CommandSyntax> = {
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report',...permissions]},
   send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
-  delegate: {usage: ' <intake-id> <revision>'+permissionUsage, operands: [2,2], options: permissions},
+  delegate: {usage: ' <intake-id> <revision> [--dispatch-as-is]'+permissionUsage, operands: [2,2], options: [...permissions,'dispatch-as-is']},
   submit: {usage: ' <project.json> <brief.json>'+permissionUsage+superagentUsage, operands: [2,2], options: permissions},
   status: {usage: ' [--intake <intake-id> [outcome]]'+superagentUsage, operands: [0,1], options: ['intake','json']},
   'backfill-acceptance': {usage: ' [--apply]', options: ['apply']},
@@ -711,7 +711,7 @@ try {
     ensureTemporalRoute(store, project);
     {
       const continuing=previous?.temporalAdmission?.runId&&!!openIntakeQuestion(previous);
-      if (previous && (!store.temporalRouteForIntake(previous.id) || !continuing && (previous.native || previous.job ||
+      if (previous && (!store.temporalRouteForIntake(previous.id) || !continuing && (previous.native&&!(previous.caseHold&&previous.native.input?.completed) || previous.job ||
           previous.jobs?.length || previous.temporalAdmission || previous.invocation))) {
         throw new Error(`Start separate work with crucible intake "${args[1]}" "${args[2]}"${stateOption!==undefined?` --state "${state}"`:''}. To change an assigned outcome, use crucible amend --intake ${previous.id} <revision> <request-id> <message.txt> <outcome>.`);
       }
@@ -800,7 +800,7 @@ try {
   } else if (command === 'delegate') {
     const revision = Number(args[2]);
     const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
-    console.log(output().json(await delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag),2));
+    console.log(output().json(await delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,options.has('dispatch-as-is')),2));
   } else if (temporalIntakeCommand) {
     const intake = options.get('intake')!;
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';

@@ -1,3 +1,4 @@
+import type {CaseHold,CaseOverride} from './case-dispatch.ts';
 // The dashboard's view model: plain facts in, what the owner reads out. No I/O here; dashboard-data.ts gathers the facts.
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
@@ -34,7 +35,7 @@ export interface TimedEvent {
   ci?:import('./temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   github?:import('./ci-check.ts').GitHubRunStatus;
   triage?:TriageTurnView;
-  check?:{phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
+  check?:{mutation?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; details:string[];
@@ -57,6 +58,8 @@ export interface RepairKinds {verifier:number; check:number; merge:number}
 export interface Tail {role:string; text:string; at?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
+  mutation?:'not configured';
+  checkSuggestions?:string[];
   caseList?:ClosedCase[]|null;
   /** The worker's recent activities, kept by the data layer across refreshes. */
   activity?:Tail[];
@@ -134,6 +137,9 @@ export interface GoalFacts {
   dependentContinuationProblem?:string;
   pending:boolean; planningClosed?:boolean; lastSpeaker?:'user'|'assistant'; lastReply?:string; ownerPending?:boolean; planningError?:string; noWork:boolean;
   planningReadbackFailed?:true;
+  caseHold?:CaseHold;
+  caseOverrideAllowed?:boolean;
+  caseOverrides?:CaseOverride[];
   openPlanningQuestion?:string;
   turns:{at?:string; end?:string}[]; ticketsAt?:string; tickets:TicketLink[];
   ciChecks?:string[];
@@ -204,6 +210,7 @@ export type OutcomeState = 'running'|'waiting'|'queued'|'held'|'blocked'|'delive
 export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks'; at?:string; end?:string; summary:string;
   evidence?:string; rule?:string; findings?:string[]; verdict?:Verdict; work?:{name:string;at?:string;end?:string}; anchor?:string; contribution?:string}
 export interface OutcomeView {
+  mutation?:'not configured';
   caseList?:ClosedCase[];
   followUps?:string[];
   superagentAnswer?:SuperagentAction;
@@ -326,7 +333,7 @@ export interface GoalView {
   /** All needs carried by the dashboard snapshot, including concurrent needs on a ticket. */
   needs?:Need[];
 }
-export type Action = 'reply'|'start'|'discard'|'dismiss'|'pause'|'resume'|'cancel'|'open'|'retry'|'approve'|'decline'|'recheck'|'amend'|'revoke'|'continue-dependants';
+export type Action = 'reply'|'start'|'discard'|'dismiss'|'pause'|'resume'|'cancel'|'open'|'retry'|'approve'|'decline'|'recheck'|'amend'|'revoke'|'continue-dependants'|'dispatch-as-is';
 export type NeedKind = 'question'|'re-check'|'approval'|'owner-decision'|'re-planning'|'blocked-after-repairs'|'blocked'|'crucible-fault'|'external-wait'|'dependent-continuation';
 /**
  * One way out, as a button with a short verb label; `why` is the one line under it. Runtime actions are the existing
@@ -808,7 +815,8 @@ function currentStep(event:TimedEvent|undefined, round:number, target:string):{s
   const since = event.check?.startedAt ?? event.at;
   switch (event.stage) {
     case 'Working': return {step:round?`Developer repairing (round ${round})`:'Developer working',since};
-    case 'Submitted': return {step:'Verifier starting',since};
+    case 'Submitted': return {step:event.detail??'Verifier starting',since};
+    case 'GateRejected': return {step:'Required checks failed; output goes to the Developer',since};
     case 'Verifying': return {step:'Verifier reviewing',since};
     case 'Triage': return {step:'Orchestrator triage',since};
     case 'Verified': return {step:'Checks starting',since};
@@ -980,7 +988,9 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     facts.decided?.filter(item=>item.status==='active').map(item=>item.text)??[]);
   const base = {key:facts.key,title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
     ...(caseList?{caseList}:{}),
-    ...(facts.receipt?.followUps?.length?{followUps:facts.receipt.followUps}:{}),
+    ...(facts.mutation?{mutation:facts.mutation}:{}),
+    ...(facts.checkSuggestions?.length||facts.receipt?.followUps?.length?
+      {followUps:[...new Set([...facts.receipt?.followUps??[],...facts.checkSuggestions??[]])]}:{}),
     ...(facts.stale?{stale:facts.stale}:{}),
     ...(facts.parentHold?{parentHold:facts.parentHold}:{}),
     ...(replacement?{replacement}:{}),
@@ -1197,6 +1207,8 @@ function planningStep(goal:GoalFacts):StepView {
   const turns = goal.turns.length;
   const note = turns===1?'1 Orchestrator turn':turns+' Orchestrator turns';
   if (goal.pending && !goal.planningClosed) return {name:'Planning',state:'current',at:first,note};
+  if (!goal.admitted && goal.caseHold?.exhausted)
+    return {name:'Planning',state:'waiting',at:first,end:last?.end,note:'waiting for your dispatch decision'};
   if (!goal.admitted && !goal.deliveryStartProblem &&
     goal.lastSpeaker==='assistant' && !goal.noWork && goal.ownerPending!==false)
     return {name:'Planning',state:'waiting',at:first,end:last?.end,note:goal.ready?'waiting for your go':'waiting for your reply'};
@@ -1235,7 +1247,11 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     outcome.after = facts.dependencies.map(dep=>goal.outcomes.find(item=>item.key===dep)?.ticket?.label ?? titles.get(dep) ?? dep);
   }
   if (outcomes.length>1) outcomes.sort((a,b)=>(a.order??0)-(b.order??0));
+  const overrides=(goal.caseOverrides??[]).map(override=>({
+    key:override.key,step:{name:'Dispatch as is',state:'done' as const,at:override.at,note:'Owner approved dispatch without a case block.'},
+  }));
   for (const outcome of outcomes) {
+    outcome.pipeline.unshift(...overrides.filter(item=>item.key===outcome.key).map(item=>item.step));
     const facts = goal.outcomes.find(item=>item.key===outcome.key)!;
     if (facts.dependencies.length) outcome.dependsOn = [...facts.dependencies];
     if (outcome.step==='Crucible fault'&&outcome.ticket&&!goal.dismissed&&!goal.superseded) outcome.canRetry=true;
@@ -1268,7 +1284,9 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.permission?{permission:goal.permission}:{}),
     ...(goal.workers?.length?{workers:goal.workers}:{}),
     ...(goal.outcomes.length>1?{split:{count:goal.outcomes.length,...(goal.route?{route:goal.route}:{})}}:{})};
-  const front = [planningStep(goal),ticketStep(goal)];
+  const front = [planningStep(goal),ticketStep(goal),...(outcomes.length===1?[]:overrides.map(item=>({
+    ...item.step,note:`${titles.get(item.key)??item.key}. ${item.step.note}`,
+  })))];
   if (!goal.admitted) front.push(...remoteCiSteps(goal.ciChecks??[],[],false));
   const rounds = outcomes.reduce((sum,outcome)=>sum+outcome.rounds,0);
   const turn = goal.turns.at(-1);
@@ -1292,6 +1310,9 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       return {...base,state:'planning',step:`Orchestrator planning${goal.turns.length>1?` (turn ${goal.turns.length})`:''}`,
         since:turn?.at,rounds:0,pipeline:front,active:true,needsYou:false,tail:goal.planningTail,actions:[]};
     }
+    if (goal.caseHold && !goal.dismissed && !goal.superseded) return {...base,state:'question',step:goal.caseHold.exhausted?'Acceptance needs your decision':'Acceptance needs your reply',
+      since:end,rounds:0,pipeline:front,active:false,needsYou:true,question:goal.caseHold.question,revision:goal.revision,
+      actions:[...(goal.caseHold.exhausted?[]:['reply' as const]),...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
     if (goal.ready && goal.starting) return {...base,state:'planning',
       step:goal.deliveryStartUnissued?deliveryNotStartedYet:'Starting delivery: creating tickets',since:end,
       rounds:0,pipeline:[{...front[0]!,state:'done'},goal.deliveryStartUnissued?front[1]!:{...front[1]!,state:'current'},...front.slice(2)],
@@ -1476,6 +1497,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     return {kind:'question',question:goal.question,summary:goal.pipeline[0]?.state==='failed'?'Planning failed.': 'The Orchestrator asks: '+sentence(goal.question,220),
       suggestions:ordered([...quick.map((item,index)=>index ? item : {...item,primary:true as const}),
         {label:'Answer',action:'answer',why:'Opens the conversation with a reply box.',...(quick.length?{}:{primary:true as const})},
+        goal.actions.includes('dispatch-as-is')&&{label:'Dispatch as is',action:'dispatch-as-is',why:'Approve this ticket without a case block.'},
         goal.actions.includes('discard')&&{label:'Discard',action:'discard',rare:true}])};
   }
   const owed = selected??goal.outcomes.find(outcome=>outcome.phase==='needs-owner');

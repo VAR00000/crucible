@@ -1,3 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
+import { assertCaseDispatch, caseTickets, caseWasOverridden } from '../case-dispatch.ts';
+import { briefCaseList, omitCaseBlocks } from '../closed-cases.ts';
+import { suppliedAssignment } from '../invariant-verdict.ts';
+import { intakeProject } from '../intake-workflow.ts';
+import { bootstrapAcceptance } from '../project.ts';
 import { assignmentFingerprint } from '../assignment-fingerprint.ts';
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError, type WorkflowClient, type WorkflowStartOptions } from '@temporalio/client';
 import { matchesTemporalAssignment, temporalClientAddress } from '../temporal-assignment-status.ts';
@@ -9,18 +15,7 @@ import type { goalWorkflow, intakeTurnWorkflow, invocationProof } from './workfl
 import { temporalReadbackRpc } from '../temporal-rpc.ts';
 import { activationInProgress, lockInstallationStartup } from '../worker-ownership.ts';
 
-interface AssignmentStart {
-  workflowId: string;
-  taskQueue: string;
-  args: Parameters<typeof invocationProof>;
-}
-
 export { assignmentFingerprint } from '../assignment-fingerprint.ts';
-
-/** The caller must supply the same retained ID and inputs on each admission retry. */
-export async function startAssignment(client: WorkflowClient, request: AssignmentStart) {
-  return startRetainedWorkflow<typeof invocationProof>(client, 'invocationProof', request);
-}
 
 async function startRetainedWorkflow<T extends (...args:any[])=>Promise<any>>(
   client: WorkflowClient, workflowType: NonNullable<TemporalAdmission['workflowType']>,
@@ -47,16 +42,41 @@ async function startRetainedWorkflow<T extends (...args:any[])=>Promise<any>>(
 
 /** Start the already approved intake through its selected route and retain the receipt. */
 export async function startRoutedAssignment(
-  client: WorkflowClient, store: FactoryStore, intake: string, revision: number, taskQueue: string, args: AssignmentStart['args'],
+  client: WorkflowClient, store: FactoryStore, intake: string, revision: number, taskQueue: string, args: Parameters<typeof invocationProof>,
 ) {
   const route = store.temporalRouteForIntake(intake);
   if (!route) throw new Error('Intake needs a selected Temporal repository route');
   const [owner, children, review, ...remainder] = args;
-  const project = store.project(store.intake(intake).project);
+  const current = store.intake(intake);
+  const project = intakeProject(store, current);
+  if (!current.temporalAdmission?.startIssued && !current.temporalAdmission?.runId && project.planning?.requireCaseBlock !== false) {
+    assertCaseDispatch(project, current);
+    const supplied = suppliedAssignment(owner.stdin);
+    const cases = briefCaseList(supplied ?? {});
+    const suppliedBrief = typeof supplied?.outcome === 'string' && Array.isArray(supplied.acceptance) &&
+      supplied.acceptance.every(item => typeof item === 'string')
+      ? [supplied.outcome, ...supplied.acceptance] as string[] : undefined;
+    const comparable = (brief: string[]) => {
+      const [outcome, ...acceptance] = omitCaseBlocks(brief);
+      return {outcome, acceptance:acceptance.filter(text => text.trim())};
+    };
+    const suppliedScope = suppliedBrief && comparable(suppliedBrief);
+    const goal = supplied?.goal as {intake?:unknown;key?:unknown} | undefined;
+    const tickets = caseTickets(project, current);
+    const matches = suppliedScope ? tickets.filter(ticket =>
+      (goal === undefined || goal?.intake === intake && goal.key === ticket.key) &&
+      isDeepStrictEqual(suppliedScope, comparable([ticket.outcome, ...bootstrapAcceptance(project, ticket.acceptance)]))) : [];
+    const [ticket] = matches;
+    const approved = ticket && matches.length === 1 && tickets.filter(item => item.identity === ticket.identity).length === 1 && (cases
+      ? isDeepStrictEqual(cases, briefCaseList(ticket))
+      : isDeepStrictEqual(suppliedBrief, [ticket.outcome, ...bootstrapAcceptance(project, ticket.acceptance)])
+        && caseWasOverridden(current, ticket));
+    if (!approved) throw new Error('Routed assignment needs its approved case list or an override for the supplied brief');
+  }
   if (review?.project && (review.project.id !== project.id || review.project.repo !== project.repo || review.project.target !== project.target)) {
     throw new Error('Temporal assignment review belongs to another project or target');
   }
-  const bound: AssignmentStart['args'] = [owner, children, review ? { ...review, temporalRoute: route } : undefined, ...remainder];
+  const bound: Parameters<typeof invocationProof> = [owner, children, review ? { ...review, temporalRoute: route } : undefined, ...remainder];
   return startRoutedWorkflow<typeof invocationProof>(client, store, intake, revision, taskQueue, 'invocationProof', bound);
 }
 

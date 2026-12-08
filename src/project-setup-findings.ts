@@ -3,7 +3,7 @@ import {lstatSync,readFileSync,statSync} from 'node:fs';
 import {readdir} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
 import {recordedArchitecture} from './architecture.ts';
-import type {Project} from './project.ts';
+import {missingChecks,type Project} from './project.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {parseTrackerConfig,projectTracker} from './tracker.ts';
 import {installedGit} from './windows-long-paths.ts';
@@ -17,12 +17,13 @@ export type ProjectSetupFinding=DraftableSetupFinding|{kind:'files';line:string}
 const projectScaffolding=/^(?:readme|license|licence|copying|notice)(?:\.[^/]*)?$|^\.git(?:ignore|attributes)$|^(?:crucible|herdr-factory)\.json$|^\.factory\/|\.(?:md|rst|adoc)$/i;
 const testFile=/(?:^|\/)(?:tests?|specs?|__tests__)\/|(?:^|\/)(?:tests?|spec)(?:\.[^/]+)?$|(?:^|\/)test_[^/]+\.[^/]+$|(?:[._-](?:tests?|spec)|Tests?)\.[^/]+$/;
 
-type SetupConfiguration=Pick<Project,'repo'|'tracker'>&{checks:readonly unknown[]};
+type SetupConfiguration=Pick<Project,'repo'|'tracker'>&{checks:readonly unknown[];missingChecks?:boolean};
 type SetupFiles={files:string[];error?:undefined}|{files?:undefined;error:string};
 
-export function projectSetupConfiguration(file:string,value:{repo?:unknown;checks?:unknown;tracker?:unknown}):SetupConfiguration{
+export function projectSetupConfiguration(file:string,value:{repo?:unknown;checks?:unknown;bootstrap?:unknown;tracker?:unknown}):SetupConfiguration{
   if(typeof value.repo!=='string')throw Error('Invalid project configuration');
-  return {repo:resolve(dirname(file),value.repo),checks:Array.isArray(value.checks)?value.checks:[],
+  const checks=Array.isArray(value.checks)?value.checks:[];
+  return {repo:resolve(dirname(file),value.repo),checks,missingChecks:!checks.length&&value.bootstrap!==true,
     tracker:value.tracker===undefined?undefined:parseTrackerConfig(value.tracker)};
 }
 
@@ -81,9 +82,10 @@ function hasTestScript(repo:string,files:readonly string[]):boolean{
 }
 
 export function projectSetupFindings(project:SetupConfiguration,listing:SetupFiles):ProjectSetupFinding[]{
-  if(listing.error!==undefined)return [{kind:'files',line:'Could not list repository files: '+listing.error}];
+  const missing:ProjectSetupFinding[]=project.missingChecks?[{kind:'checks',line:missingChecks}]:[];
+  if(listing.error!==undefined)return [{kind:'files',line:'Could not list repository files: '+listing.error},...missing];
   const {files}=listing;
-  if(!hasProjectCode(files))return [];
+  if(!hasProjectCode(files))return missing;
   const {repo}=project, findings:ProjectSetupFinding[]=[];
   const architecture=recordedArchitecture(repo);
   if(!architecture?.invariants?.length){
@@ -100,6 +102,7 @@ export function projectSetupFindings(project:SetupConfiguration,listing:SetupFil
     line:'No readable decision records in docs/adr. The Verifier has no recorded decisions to check.'});
   if(!project.checks.length&&(files.some(file=>testFile.test(file)&&!projectScaffolding.test(file)&&hasFile(join(repo,file)))||hasTestScript(repo,files)))
     findings.push({kind:'checks',line:'Tests exist, but no check commands are configured in crucible.json. The Runner has no configured checks to run.'});
+  else findings.push(...missing);
   if(projectTracker(project).type==='none') findings.push({kind:'tracker',
     line:'No issue tracker is configured. Crucible keeps tickets local.'});
   return findings;

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -76,7 +77,7 @@ test('a project start grant fences branch switches before admission and pins the
   git('add','crucible.json');git('commit','-m','Approved configuration');git('switch','-c','drift');
   writeFileSync(config,JSON.stringify(changed));
   git('commit','-am','Change checks and permissions');git('switch','main');
-  writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
+  writeFileSync(brief,JSON.stringify({outcome:caseOutcome('Use JSON.','The response is JSON.'),acceptance:['The response is JSON.']}));
   writeFileSync(request,'Use JSON.');
   const file=join(state,'factory.sqlite'),store=new FactoryStore(file);
   const project=loadProject(config);

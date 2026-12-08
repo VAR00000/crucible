@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -46,7 +47,7 @@ function temporalGoal(f:Awaited<ReturnType<typeof fixture>>){
   assert.deepEqual(f.store.fenceDrainedRepository(f.repo,'fixture'),[]);
   assert.deepEqual(f.store.selectTemporalRoute(f.repo,'fixture'),[]);
   const intake=f.store.createIntake(f.initial.id,'Implement the next scoped change',{
-    brief:{outcome:'Implement the next scoped change',acceptance:['The changed behavior works'],dependencies:[]},backend:null});
+    brief:{outcome:caseOutcome('Implement the next scoped change','The changed behavior works.'),acceptance:['The changed behavior works'],dependencies:[]},backend:null});
   return f.store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(f.root)});
 }
 
@@ -65,7 +66,7 @@ test('next ordinary assignment captures refreshed inferred checks through normal
   const f=await fixture(t);await f.addAffected();
   const intake=f.store.createIntake(f.initial.id,'Implement the scoped change');
   const ready=f.store.updateIntake(intake.id,intake.revision,{pending:false,ready:true,
-    brief:{outcome:'Implement the scoped change',acceptance:['The changed behavior works'],dependencies:[]}});
+    brief:{outcome:caseOutcome('Implement the scoped change','The changed behavior works.'),acceptance:['The changed behavior works'],dependencies:[]}});
   const job=await delegateNativeIntake(f.store,ready);
   assert.deepEqual(f.store.project(job.project).checks.map(check=>check.args.at(-1)),['check','build','test:delivery']);
   assert.equal(f.store.get(job.id).phase,'Queued');

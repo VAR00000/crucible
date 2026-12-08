@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome,optionalCasePlanning} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -306,7 +307,7 @@ test('a routed native answer retains discussion and a retryable settled goal whe
   const store = new FactoryStore(join(root, 'factory.sqlite'));
   try {
     await new GitDelivery().command(root, 'init', '-b', 'main');
-    store.registerProject({ id: 'fixture', repo: root, target: 'main', checks: [] });
+    store.registerProject({ ...optionalCasePlanning, id: 'fixture', repo: root, target: 'main', checks: [] });
     assert.deepEqual(store.fenceDrainedRepository(root, 'fixture'), []);
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
     const identity = processIdentity(process.pid);
@@ -454,7 +455,7 @@ test('CLI reads a retained Temporal start and fences legacy worker startup', asy
     const config = join(root, 'project.json');
     const brief = join(root, 'brief.json');
     writeFileSync(config, JSON.stringify({ ...project, checks: [{ name: 'fixture', kind: 'test', executable: 'unused', args: [] }] }));
-    writeFileSync(brief, JSON.stringify({ outcome: 'Read the fixture', acceptance: ['Record the finding'], effect: 'result' }));
+    writeFileSync(brief, JSON.stringify({ outcome: caseOutcome('Read the fixture','Record the finding'), acceptance: ['Record the finding'], effect: 'result' }));
     const originalAppData = process.env.LOCALAPPDATA;
     process.env.LOCALAPPDATA = root;
     const release = store.claimRunner();

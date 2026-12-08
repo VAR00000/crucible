@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,existsSync,rmSync} from 'node:fs';
@@ -194,7 +195,7 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
  const attempt='admission-fixture';
  assert.deepEqual(f.store.fenceDrainedRepository(project.repo,attempt),[]);
  assert.deepEqual(f.store.selectTemporalRoute(project.repo,attempt),[]);
- const brief={outcome:'Plan',acceptance:['It works'],dependencies:[]};
+ const brief={outcome:caseOutcome('Plan','It works'),acceptance:['It works'],dependencies:[]};
  const legacy=scenario.startsWith('legacy');
  let intake=f.store.createIntake(project.id,'Plan',legacy?undefined:{project,brief,backend:captured});
  if(legacy){
@@ -293,8 +294,8 @@ test('two slow ticket bindings leave the first goal start a full RPC deadline',a
  assert.deepEqual(f.store.selectTemporalRoute(project.repo,'fixture'),[]);
  const intake=f.store.createIntake(project.id,'Plan',{project,brief:{outcome:'Plan',acceptance:['It works'],dependencies:[]}});
  const planned=f.store.updateIntake(intake.id,intake.revision,{plan:[
-  {key:'first',outcome:'First ticket',acceptance:['First part works'],covers:[0],dependencies:[]},
-  {key:'second',outcome:'Second ticket',acceptance:['Second part works'],covers:[0],dependencies:['first']},
+  {key:'first',outcome:caseOutcome('First ticket','First part works'),acceptance:['First part works'],covers:[0],dependencies:[]},
+  {key:'second',outcome:caseOutcome('Second ticket','Second part works'),acceptance:['Second part works'],covers:[0],dependencies:['first']},
  ]});
  let now=Date.now(),deadline=0,remaining=0;
  t.mock.method(Date,'now',()=>now);

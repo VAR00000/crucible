@@ -24,7 +24,7 @@ const goalPreparation=proxyActivities<{
   readGoalConcurrency(manifest:GoalManifest):Promise<number|undefined>;
   releaseGoalSlot(manifest:GoalManifest,owner:string):Promise<void>;
   goalSlotYielded():Promise<void>;
-  prepareGoalOutcome(manifest:GoalManifest,outcome:GoalOutcome,identity:string,roleIds?:GoalRoleInvocationIds,check?:TicketNeedCheck):Promise<Parameters<typeof invocationProof>>;
+  prepareGoalOutcome(manifest:GoalManifest,outcome:GoalOutcome,identity:string,roleIds?:GoalRoleInvocationIds,check?:TicketNeedCheck,setupCommit?:string):Promise<Parameters<typeof invocationProof>>;
 }>({startToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED'});
 const ownerExpiry=proxyActivities<{
   settleExpiredOwnerHold(state:string,intake:string,key:string,reason:string):Promise<void>;
@@ -455,7 +455,10 @@ export async function goalWorkflow(manifest:GoalManifest) {
       const dependencies=prerequisites.length&&interruptiblePendingWork()
         ?await Promise.race([dependencyWork,condition(()=>!!stopped()).then(()=>undefined)]):await dependencyWork;
       if(stopped())return stopped()!;
-      const blockers=dependencies!.filter(receipt=>receipt.status==='Blocked'||receipt.status==='Cancelled');
+      const setupPrerequisite=plan.find(item=>item.gateSetup&&prerequisites.includes(item.key));
+      const setup=setupPrerequisite&&patched('require-delivered-setup-ticket')?setupPrerequisite:undefined;
+      const blockers=dependencies!.filter(receipt=>receipt.status==='Blocked'||receipt.status==='Cancelled'||
+        receipt.key===setup?.key&&receipt.status!=='Delivered');
       if(blockers.length)return settle({key:item.key,status:'Blocked',blockedBy:blockers.map(receipt=>receipt.key),reason:blockers
         .map(receipt=>`Waits for ${receipt.key}, which is ${receipt.status.toLowerCase()}: ${receipt.waiting?.reason??receipt.reason??'no reason was recorded'}`).join('; ').slice(0,2000)});
       // Ticket satisfaction and supersession test the original brief. A pending
@@ -595,6 +598,12 @@ export async function goalWorkflow(manifest:GoalManifest) {
         finally{settlingTickets.delete(item.key);}
         await unchecked(proposal,'The confirmed supersession could not be recorded.');
       };
+      const prepareOutcome=(identity:string,roles:GoalRoleInvocationIds,check?:TicketNeedCheck)=>{
+        const setupCommit=setup&&evidence.get(setup.key)?.candidate;
+        return setupCommit?goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check,setupCommit):
+          check?goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check):
+            goalPreparation.prepareGoalOutcome(manifest,item,identity,roles);
+      };
       const invoke=async():Promise<GoalOutcomeReceipt>=>{
         if(pausedByUser)await condition(()=>!pausedByUser||!!stopped());
         if(stopped())return stopped()!;
@@ -603,8 +612,8 @@ export async function goalWorkflow(manifest:GoalManifest) {
           if(!prepared){
             const identity=uuid4(),roles={developer:uuid4(),verifier:uuid4()};
             prepared=scope?.decision
-              ?await goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,{...scope.check,applied:true})
-              :await goalPreparation.prepareGoalOutcome(manifest,item,identity,roles);
+              ?await prepareOutcome(identity,roles,{...scope.check,applied:true})
+              :await prepareOutcome(identity,roles);
           }
           if(stopped())return stopped()!;
           if(scope?.decision&&prepared[2]?.base!==scope.check.commit){
@@ -623,7 +632,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
               await unchecked(scope,'The ruling could not be recorded.');
             }
             if(applied)prepared[2]={...prepared[2],preflightDecision:record};
-            else prepared=await goalPreparation.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()});
+            else prepared=await prepareOutcome(uuid4(),{developer:uuid4(),verifier:uuid4()});
           }
         }
         finally{activeStages--;}
@@ -636,7 +645,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         const workflowId=`${workflowInfo().workflowId}/outcome/${item.key}`;
         outcomeExecutions.set(item.key,workflowId);
         if(item!==finalChange&&args[2]?.ticket&&args[2].team&&args[2].deliver&&
-          args[2].project&&!args[2].project.bootstrap&&!args[2].checks?.length&&plan.length>1){
+          args[2].project&&!args[2].project.bootstrap&&!setup&&!args[2].checks?.length&&plan.length>1){
           args[2].integrationTicket=item.key;
           eligible.add(item.key);
         }

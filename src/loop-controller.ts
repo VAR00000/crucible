@@ -6,6 +6,7 @@ type Action='repair'|'focused-repair'|'triage'|'owner-hold';
 type NarrowingDisposition={kind:'applied'|'shown-to-owner'}|{kind:'declined';reason:string}|{kind:'moot';candidate:string};
 
 export interface RejectionSignals {
+  recheck?:boolean;
   focus?:'class-note'|'rebuttal'|'check-note';
   triage?:'recurring'|'after-ruling'|'undefined-term';
   owner?:'contradiction'|'historical-only';
@@ -55,7 +56,7 @@ export function nextLoopAction(inputs:LoopInputs):LoopAction{
     case 'verifier': {
       const {rung,rejection,limit,signals,pendingNarrowing}=inputs;
       if(signals.owner||rung==='owner-hold')return {kind:'owner-hold'};
-      if(pendingNarrowing)return {kind:rung==='repair'||rung==='focused'?'triage':'owner-hold'};
+      if(pendingNarrowing)return {kind:!signals.recheck&&(rung==='repair'||rung==='focused')?'triage':'owner-hold'};
       if(rung==='owner-answered'){
         // The resumed attempt and one repair are the two attempts after an answer.
         return {kind:rejection>=2?'owner-hold':'repair'};
@@ -132,10 +133,10 @@ export class LoopController {
     if(verifier+check+merge)return {verifier,check,merge};
   }
 
-  /** Check, merge and other execution failures keep their existing limits outside the Verifier ladder. */
-  recordRepair(cause:RepairCause,verifierVerdict:boolean,candidate?:string,authored?:string):boolean{
+  /** Rejections handled by the review ladder do not spend the separate execution repair allowance. */
+  recordRepair(cause:RepairCause,controlledRejection:boolean,candidate?:string,authored?:string):boolean{
     this.repairKinds[cause]++;
-    if(verifierVerdict)return false;
+    if(controlledRejection)return false;
     const repairs=this.executionRepairs;
     repairs.rounds++;
     if(repairs.last?.cause==='check'&&(authored??candidate)!==repairs.last.candidate)repairs.sourceChanges++;
@@ -194,9 +195,9 @@ export class LoopController {
     return {request,...disposition};
   }
 
-  reject(signals:RejectionSignals):Action{
+  reject(signals:RejectionSignals,limit=this.limit):Action{
     const rejection=this.round+1;
-    const {kind:action}=nextLoopAction({stage:'verifier',rung:this.stage,rejection,limit:this.limit,signals,pendingNarrowing:!!this.narrowing});
+    const {kind:action}=nextLoopAction({stage:'verifier',rung:this.stage,rejection,limit,signals,pendingNarrowing:!!this.narrowing});
     this.completed=rejection;
     if(action==='owner-hold')this.hold();
     else if(action==='triage')this.stage='triaged';

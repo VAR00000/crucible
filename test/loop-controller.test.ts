@@ -13,6 +13,7 @@ const cases: {name:string;limit?:number;prior?:number;signals?:RejectionSignals;
   {name:'configured triage at four',limit:6,prior:3,action:'triage',rung:'triaged'},
   {name:'repair after triage',prior:3,action:'focused-repair',rung:'triaged'},
   {name:'fifth rejection holds',prior:4,action:'owner-hold',rung:'owner-hold'},
+  {name:'zero repair budget holds on the first rejection',limit:0,action:'owner-hold',rung:'owner-hold'},
   {name:'spent takes precedence over triage',limit:1,signals:{triage:'recurring'},action:'owner-hold',rung:'owner-hold'},
   {name:'a two-round limit has no automatic triage rejection',limit:2,action:'repair',rung:'repair'},
   ...(['recurring','after-ruling','undefined-term'] as const).map(triage=>({
@@ -23,6 +24,7 @@ const cases: {name:string;limit?:number;prior?:number;signals?:RejectionSignals;
   {name:'narrowing and a class signal use the same turn',narrowing:true,signals:{triage:'recurring'},action:'triage',rung:'triaged'},
   {name:'narrowing still uses an available turn at the limit',limit:1,narrowing:true,action:'triage',rung:'triaged'},
   {name:'narrowing after triage goes to the owner',prior:3,narrowing:true,action:'owner-hold',rung:'owner-hold'},
+  {name:'narrowing after a re-check goes to the owner',prior:1,narrowing:true,signals:{recheck:true},action:'owner-hold',rung:'owner-hold'},
   ...(['contradiction','historical-only'] as const).map(owner=>({
     name:owner,signals:{owner,triage:'after-ruling' as const},action:'owner-hold',rung:'owner-hold',
   })),
@@ -186,4 +188,22 @@ test('merge conflicts between two reviews charge no rejection, advance no rung a
   const bounded=new LoopController(2);
   assert.deepEqual([1,2,3].map(()=>bounded.recordRepair('merge',false)),[false,false,true],'merge repairs stop after the repair limit');
   assert.deepEqual([bounded.round,bounded.rung],[0,'repair']);
+});
+
+test('gate failures and independent rejections share the same review allowance',()=>{
+  const loop=new LoopController(5);
+  loop.recordRepair('check',true,'first');
+  assert.equal(loop.reject({}),'repair');
+  loop.recordRepair('check',true,'second');
+  assert.equal(loop.reject({}),'focused-repair');
+  assert.equal(loop.rung,'focused');
+  loop.recordRepair('check',true,'third');
+  assert.equal(loop.reject({}),'triage');
+  assert.equal(loop.rung,'triaged');
+  loop.recordRepair('verifier',true);
+  assert.equal(loop.reject({}),'focused-repair');
+  loop.recordRepair('check',true,'fifth');
+  assert.equal(loop.reject({}),'owner-hold');
+  assert.equal(loop.round,5);
+  assert.deepEqual(loop.recordedRepairs,{check:4,verifier:1,merge:0});
 });

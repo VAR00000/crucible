@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,appendFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -35,7 +36,7 @@ test('a native Codex goal reaches the real dispatcher without requesting a repea
    content:[{type:'input_text',text:'<codex_internal_context source="user_goal">\nUser set the goal: "Implement the open GitHub issues in priority precedence"\nUser set goal status: "active".\n</codex_internal_context>'}],
    internal_chat_message_metadata_passthrough:{content_item_kinds:['user.goal'],content_item_metadata:[{provenance:{type:'harness',hook:false}}]}}})+'\n');
   const current=f.factory.context().intake;
-  f.store.updateIntake(current.id,current.revision,{ready:true,pending:false,brief:{outcome:'Implement open issues in priority precedence',acceptance:['Each accepted issue is verified'],dependencies:[]}});
+  f.store.updateIntake(current.id,current.revision,{ready:true,pending:false,brief:{outcome:caseOutcome('Implement open issues in priority precedence','Each accepted issue is verified'),acceptance:['Each accepted issue is verified'],dependencies:[]}});
   // A project without checks cannot be delegated: the Orchestrator gets the configuration error to relay, nothing starts.
   const project=f.store.project('p');f.store.registerProject({...project,checks:[]});
   const refused=await f.factory.tools.find(tool=>tool.name==='factory-delegate')!.handler({});

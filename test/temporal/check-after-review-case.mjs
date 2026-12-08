@@ -29,18 +29,19 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     await command('add','.');await command('commit','-m','baseline');
     const common="const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();";
     const runs=join(root,'runs.jsonl'),freed=join(root,'environment-free'),failures=join(root,'failures');
+    const reviewed=join(root,'reviewed-');
     // flaky: the first run fails; environmental: fails until the environment is free; source: fails until the source is fixed.
     const flaky=mode==='flaky full check'||mode==='two flaky full checks';
     const failure=name=>flaky?`!fs.existsSync(${JSON.stringify(failures+name)})&&(fs.writeFileSync(${JSON.stringify(failures+name)},'1'),true)`
       :mode==='source repair after a check failure'?"!fs.existsSync('change.txt')||fs.readFileSync('change.txt','utf8')!=='fixed'"
       :`!fs.existsSync(${JSON.stringify(freed)})&&fs.existsSync('change.txt')`;
-    // The candidate stage gets the same treatment as integration: a fast check that fails after a clean review.
+    // These failures start at integration, after the candidate gates and the review have passed.
     const developerCheckout=mode==='environmental fast check in the Developer checkout';
     const goal=mode.startsWith('environmental');
     const tier=mode==='environmental fast check in a goal'||developerCheckout?'fast':'full';
-    const checks=(mode==='two flaky full checks'?['system','journal']:['system']).map(name=>({name,kind:'test',tier,executable:process.execPath,
+    const checks=(mode==='two flaky full checks'?['system','journal']:['system']).map(name=>({name,kind:'test',tier,runOnIntegration:true,executable:process.execPath,
       args:['-e',common+`fs.appendFileSync(${JSON.stringify(runs)},JSON.stringify([${JSON.stringify(name)},git('rev-parse','HEAD')])+'\\n');`+
-        `if(${failure(name)}){console.error(${JSON.stringify(goal?'port 7233 is already in use':'AssertionError: expected 2 records, got 1')});process.exit(17);}`]}));
+        `if(fs.existsSync(${JSON.stringify(reviewed)}+git('rev-parse','HEAD'))&&(${failure(name)})){console.error(${JSON.stringify(goal?'port 7233 is already in use':'AssertionError: expected 2 records, got 1')});process.exit(17);}`]}));
     const project={id:'after-review',repo,target:'main',checks,maxRepairRounds:1,...(developerCheckout?{cleanChecks:false}:{})};
     const base=await git.target(project);
     const id=randomUUID();
@@ -49,7 +50,8 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       const role=(role,body)=>({id:id+'-'+name+'-'+role,directory:join(root,name+'-'+role),cwd:workspace.path,executable:process.execPath,args:['-e',common+body],timeoutMs:15000});
       // Every Developer reports its candidate, as a Codex or Claude role does; a team ticket reads that report.
       const author=role('developer',script+";console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),summary:'done',evidence:['ran']}));");
-      const verifier=role('verifier',"console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['Read the committed change']}));");
+      const verifier=role('verifier',`fs.writeFileSync(${JSON.stringify(reviewed)}+git('rev-parse','HEAD'),'reviewed');`+
+        "console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['Read the committed change']}));");
       // The goal's re-check ticket uses a team assignment to verify that Re-check reads the correct artifact.
       const team=goal&&name==='first'?{team:{id:'first',outcome:'Refresh data',acceptance:['The data refreshes'],directory:join(root,'first-team'),project}}:{};
       return [author,[],{invocation:verifier,base,project,repair:true,deliver:true,concurrentDelivery:true,...team}];
@@ -108,7 +110,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     if(mode==='flaky full check'){
       assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.verification));
       assert.equal(result.repairs,0);assert.equal(repairInputs.length,0);
-      assert.deepEqual(executed().map(([name])=>name),['system','system']);
+      assert.deepEqual(executed().map(([name])=>name),['system','system','system']);
       const receipt=result.integrationChecks.find(check=>check.name==='system');
       assert.ok(receipt.flakyRetryOf,'the receipt names the failed run');
       assert.match(receipt.execution.directory,/check-0-integration-recheck$/);
@@ -120,7 +122,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       // Each flaky check gets its own re-run; neither reaches the Developer.
       assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.verification));
       assert.equal(repairInputs.length,0);
-      assert.deepEqual(executed().map(([name])=>name),['system','system','journal','journal']);
+      assert.deepEqual(executed().map(([name])=>name),['system','journal','system','system','journal','journal']);
       assert.ok(result.integrationChecks.every(check=>check.flakyRetryOf));
       return;
     }

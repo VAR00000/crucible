@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseAssignmentInput,caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {dockerCiSkip, herdrCoreSkip} from '../fixture-prerequisites.ts';
 import { execFile } from 'node:child_process';
@@ -59,13 +60,13 @@ test('CLI recovery starts, reuses and replaces the owned native Temporal worker'
     assert.deepEqual(store.selectTemporalRoute(repo, 'native-worker-proof'), []);
     const intake = store.createIntake('fixture', 'Retain a paused run');
     const ready = store.updateIntake(intake.id, intake.revision, {
-      ready: true, pending: false, brief: { outcome: 'Stay paused until a human resumes', acceptance: ['No launch'], dependencies: [] },
+      ready: true, pending: false, brief: { outcome: caseOutcome('Stay paused until a human resumes','No launch before resume.'), acceptance: ['No launch'], dependencies: [] },
     });
     const route = store.temporalRouteForIntake(intake.id);
     server = await service(root);
     const client = new Client({ connection: server.connection, namespace: server.namespace });
     const marker = join(root, 'unexpected-role-launch');
-    const invocation = { id: randomUUID(), directory: join(root, 'invocation'), cwd: repo, executable: process.execPath,
+    const invocation = { id: randomUUID(), directory: join(root, 'invocation'), cwd: repo, executable: process.execPath, stdin: caseAssignmentInput(ready.brief),
       args: ['-e', 'require("node:fs").writeFileSync(process.argv[1], "unexpected");', marker] };
     workflow = await startRoutedAssignment(client.workflow, store, intake.id, ready.revision, factoryTaskQueue(route.state),
       [invocation, [], undefined, undefined, true]);

@@ -28,16 +28,17 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
     if(mode==='ignored generated input')writeFileSync(join(repo,'.gitignore'),'generated.cjs\ncheck-cache\n');
     await command('add','.');await command('commit','-m','baseline');
     const common="const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();";
-    const runs=join(root,'runs.jsonl'),recheckFlag=join(root,'recheck');
+    const runs=join(root,'runs.jsonl'),recheckFlag=join(root,'recheck'),reviewed=join(root,'reviewed');
     const checks=['system','unit'].map((name,index)=>({name,kind:'test',executable:process.execPath,
       ...(mode==='untiered'?{}:{tier:index?'fast':'full',runOnIntegration:mode==='fresh fast integration'&&index===1}),
       args:['-e',common+`fs.appendFileSync(${JSON.stringify(runs)},JSON.stringify([${JSON.stringify(name)},git('rev-parse','HEAD'),fs.readFileSync('target.txt','utf8'),process.cwd()])+'\\n');`+
-        (mode==='integration repair'&&!index?"if(fs.readFileSync('change.txt','utf8')!=='fixed'){console.error('system: missing repair');process.exit(1);}":'')+
+        (mode==='integration repair'&&!index?`if(fs.existsSync(${JSON.stringify(reviewed)})&&fs.readFileSync('change.txt','utf8')!=='fixed'){console.error('system: missing repair');process.exit(1);}`:'')+
         (mode==='ignored generated input'&&index?"require('./change.cjs');fs.writeFileSync('check-cache',git('rev-parse','HEAD'));":'')+
         (mode==='ignored generated input'&&!index?"require('node:assert/strict').equal(fs.readFileSync('check-cache','utf8'),git('rev-parse','HEAD'));":'')+
         (mode==='final repair round'&&!index?"console.error('system: missing repair '+fs.readFileSync('change.txt','utf8'));process.exit(1);":'')+
         (mode==='publication recheck failure'&&index?`if(fs.existsSync(${JSON.stringify(recheckFlag)})){console.error('unit: publication input failed');process.exit(1);}`:'')]}));
-    const project={id:'tiers',repo,target:'main',checks,maxRepairRounds:mode==='publication recheck failure'?0:1};
+    if(mode==='ignored generated input')checks.reverse();
+    const project={id:'tiers',repo,target:'main',checks,maxRepairRounds:mode==='publication recheck failure'?0:mode==='ignored generated input'?2:1};
     const base=await git.target(project),id=randomUUID(),workspace=await git.create(project,id,join(root,'owner'));
     const role=(name,script)=>({id:id+'-'+name,directory:join(root,name),cwd:workspace.path,executable:process.execPath,args:['-e',common+script],timeoutMs:15000});
     const author=role('developer',mode==='ignored generated input'?`const repair=fs.existsSync('change.cjs');
@@ -55,7 +56,8 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
       git('commit','-m',repair?'commit generated input':'candidate');`:`const repair=fs.existsSync('change.txt');
       if(repair)require('node:assert/strict').match(fs.readFileSync(0,'utf8'),/system: missing repair/);
       fs.writeFileSync('change.txt',repair?'fixed':'submitted');git('add','change.txt');git('commit','-m',repair?'repair':'candidate');`);
-    const verifier=role('verifier',"console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['Read the committed change']}));");
+    const verifier=role('verifier',`fs.writeFileSync(${JSON.stringify(reviewed)},'reviewed');`+
+      "console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['Read the committed change']}));");
     t.mock.method(HerdrAdapter.prototype,'checkEnvironment',async()=>checkEnvironment());
     const server=await startTemporal();
     const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
@@ -72,7 +74,7 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
         if(mode==='moved at publication'&&!moved)await advance();
         if(mode==='publication recheck failure'&&!requestedFresh){
           requestedFresh=true;
-          unlinkSync(join(request[2].checks[0].directory,'result.json'));
+          unlinkSync(join(request[2].checks.find(check=>check.name==='unit').directory,'result.json'));
           writeFileSync(recheckFlag,'1');
         }
         return activities.deliverCandidate(...request);
@@ -89,7 +91,8 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
     const result=await worker.runUntil(async()=>{
       if(mode==='final repair round'){
         const receipts=await client.workflow.execute('goalWorkflow',{workflowId:id,taskQueue:id,args:[{path:'fixture',sha256:'fixture'}]});
-        assert.equal(receipts[0].status,'Blocked');assert.match(receipts[0].reason,/Stopped after 1 repair rounds/);
+        assert.equal(receipts[0].status,'Blocked');
+        assert.match(receipts[0].reason,/Required check system did not pass[\s\S]*system: missing repair submitted/);
         return client.workflow.getHandle(receipts[0].workflowId).result();
       }
       if(mode==='two outcomes'){
@@ -108,11 +111,10 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
     const executed=readFileSync(runs,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line));
     if(mode==='final repair round'||mode==='publication recheck failure'){
       assert.equal(await git.target(project),base);
-      assert.equal(result.repairs,project.maxRepairRounds);assert.equal(result.verification.status,'unavailable');
+      assert.equal(result.repairs,0);assert.equal(result.verification.status,'unavailable');
       assert.equal(result.delivery,undefined);
-      assert.match(result.verification.findings.join('\n'),mode==='final repair round'?/system: missing repair fixed/:/unit: publication input failed/);
-      // A failure after a passed review is re-run once before repair; a publication recheck is not.
-      assert.deepEqual(executed.map(([name])=>name),mode==='final repair round'?['unit','system','system','unit','system','system']:['unit','system','unit']);
+      assert.match(result.verification.findings.join('\n'),mode==='final repair round'?/system: missing repair submitted/:/unit: publication input failed/);
+      assert.deepEqual(executed.map(([name])=>name),mode==='final repair round'?['system']:['system','unit','system','unit']);
       return;
     }
     assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.verification));
@@ -122,43 +124,41 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
     const integrationRuns=result.integrationChecks.filter(check=>!check.reusedFrom&&!check.carriedFrom);
     if(mode==='ignored generated input'){
       assert.equal(result.repairs,1);
-      // The failing candidate check ran and failed after a clean review, so it is run once more before the repair.
-      assert.deepEqual(executed.map(([name])=>name),['unit','unit','unit','system']);
-      assert.ok(executed.slice(0,2).every(([,commit])=>commit!==tip));
-      assert.ok(executed.slice(2).every(([,commit])=>commit===tip));
+      assert.deepEqual(executed.map(([name])=>name),['unit','unit','system','system']);
+      assert.ok(executed.slice(0,1).every(([,commit])=>commit!==tip));
+      assert.ok(executed.slice(1).every(([,commit])=>commit===tip));
       assert.equal(readFileSync(join(repo,'generated.cjs'),'utf8'),'module.exports = 1;');
       assert.equal(candidateRuns[0].checkWorkspace,'clean');
       assert.notEqual(candidateRuns[0].cwd,workspace.path);
       assert.equal(integrationRuns[0].cwd,candidateRuns[0].cwd);
-      assert.equal(executed[0][3],executed[1][3],'the re-run uses the same checkout');
-      assert.notEqual(executed[0][3],executed[2][3],'a repair uses a fresh checkout generation');
-      assert.equal(executed[2][3],executed[3][3],'the candidate and integration checks share the same attempt');
-      assert.equal(candidateRuns[0].execution.cwd,executed[2][3]);
+      assert.notEqual(executed[0][3],executed[1][3],'a repair uses a fresh checkout generation');
+      assert.equal(executed[1][3],executed[3][3],'the candidate and integration checks share the same attempt');
+      assert.equal(candidateRuns[0].execution.cwd,executed[1][3]);
       assert.equal(existsSync(executed[0][3]),false);
-      assert.equal(existsSync(executed[2][3]),false);
+      assert.equal(existsSync(executed[1][3]),false);
       assert.equal(readFileSync(join(workspace.path,'generated.cjs'),'utf8'),'module.exports = 1;');
       assert.equal(existsSync(join(workspace.path,'check-cache')),false);
     }else if(mode==='untiered'){
       assert.deepEqual(executed.map(([name])=>name),['system','unit']);
       assert.equal(candidateRuns.length,2);assert.equal(integrationRuns.length,0);
     }else if(mode==='two outcomes'){
-      assert.deepEqual(executed.map(([name])=>name),['unit','system','unit','system']);
-      assert.deepEqual(executed.map(([,commit])=>commit),[result.delivery.base,result.delivery.base,tip,tip]);
+      assert.deepEqual(executed.map(([name])=>name),['system','unit','system','system','unit','system']);
+      assert.deepEqual(executed.map(([,commit])=>commit),[result.delivery.base,result.delivery.base,result.delivery.base,tip,tip,tip]);
       assert.equal(readFileSync(join(repo,'sibling.txt'),'utf8'),'first');
       assert.equal(readFileSync(join(repo,'change.txt'),'utf8'),'submitted');
     }else if(mode==='fresh fast integration'){
-      assert.deepEqual(executed.map(([name])=>name),['unit','system','unit']);
+      assert.deepEqual(executed.map(([name])=>name),['system','unit','system','unit']);
       assert.deepEqual(integrationRuns.map(check=>check.tier),['full','fast']);
       assert.ok(executed.every(([,commit])=>commit===tip));
     }else if(mode==='moved target'||mode==='moved at publication'){
       assert.ok(moved);
-      assert.deepEqual(executed.map(([name,,input])=>[name,input]),[['unit','original'],
-        ...(mode==='moved at publication'?[['system','original']]:[]),['system','updated'],['unit','updated']]);
+      assert.deepEqual(executed.map(([name,,input])=>[name,input]),[['system','original'],['unit','original'],
+        ...(mode==='moved at publication'?[['system','original']]:[]),['system','updated'],['unit','updated'],['system','updated']]);
       assert.ok(executed.slice(-2).every(([,commit])=>commit===tip));
       assert.equal(integrationRuns.length,2);
     }else{
-      assert.deepEqual(executed.map(([name])=>name),mode==='integration repair'?['unit','system','system','unit','system']:['unit','system']);
-      assert.equal(candidateRuns.length,1);assert.match(candidateRuns[0].invocation,/-check-1$/);
+      assert.deepEqual(executed.map(([name])=>name),mode==='integration repair'?['system','unit','system','system','system','unit','system']:['system','unit','system']);
+      assert.equal(candidateRuns.length,2);assert.match(candidateRuns[1].invocation,/-check-1$/);
       assert.equal(integrationRuns.length,1);assert.match(integrationRuns[0].invocation,/-check-0-integration$/);
       assert.equal(result.repairs,mode==='integration repair'?1:0);
       assert.equal(executed.at(-1)[1],tip);

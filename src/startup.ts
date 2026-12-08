@@ -1,3 +1,4 @@
+import {caseQuestion,missingCaseTicket} from './case-dispatch.ts';
 import {createHash} from 'node:crypto';
 import {existsSync,lstatSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
@@ -246,6 +247,13 @@ export async function delegateNativeIntake(store:FactoryStore,intake:Intake){
   // explicit integration targets retain their original authority.
   const project=original.targetSource==='checkout'?await prepareProject(original.repo,store):original;
   if(!project.checks.length&&!project.bootstrap)throw Error(missingChecks);
+  const missing=missingCaseTicket(project,intake);
+  if(missing){
+    const hold=intake.caseHold??caseQuestion(missing,intake);
+    if(!intake.caseHold)store.updateIntake(intake.id,intake.revision,{ready:false,start:false,caseHold:hold,
+      messages:[...intake.messages,{role:'assistant',content:hold.question,ownerPending:true}]});
+    throw Error(hold.question);
+  }
   store.registerProject(project);
   const job=store.delegateIntake(intake.id,intake.revision,project.id);
   store.requestSelection(project);

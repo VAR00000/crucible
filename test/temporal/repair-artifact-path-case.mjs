@@ -1,4 +1,5 @@
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {caseAssignmentInput,caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -118,7 +119,7 @@ test(recoveryCases.get(scenario), { skip: herdrCoreSkip || process.platform !== 
   assert.deepEqual(store.fenceDrainedRepository(repo, queue), []);
   assert.deepEqual(store.selectTemporalRoute(repo, queue), []);
   const intake = store.createIntake(project.id, 'Review the existing candidate', {
-    brief: { outcome: 'Review the existing source', acceptance: ['Verify README.md'], dependencies: [] }, backend: null,
+    brief: { outcome: caseOutcome('Review the existing source','Verify README.md.'), acceptance: ['Verify README.md'], dependencies: [] }, backend: null,
   });
   const server = await startTemporal();
   const connection = await NativeConnection.connect({ address: server.address });
@@ -164,7 +165,7 @@ test(recoveryCases.get(scenario), { skip: herdrCoreSkip || process.platform !== 
       return activities.executeInvocation(spec);
     });
     const workflow = await startRoutedAssignment(client.workflow, store, intake.id, intake.revision, queue,
-      [owner, [], { invocation: verifier, base }, undefined, false, undefined, false, true]);
+      [{ ...owner, stdin: caseAssignmentInput(intake.brief) }, [], { invocation: verifier, base }, undefined, false, undefined, false, true]);
     const child = client.workflow.getHandle(`${workflow.workflowId}/review/${verifier.id}`);
     const blocked = await before.runUntil(() => waitFor(async () => {
       const state = await child.describe().catch(error => {

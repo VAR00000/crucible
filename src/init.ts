@@ -121,7 +121,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     const project=projectSetupConfiguration(existing,config);
     assertNotFactoryRepository(project.repo,undefined,false,options.state);
     const findings=projectSetupFindings(project,await projectSetupFiles(project.repo,env));
-    return {repo, file: existing, changed: false, bootstrap: !!config.bootstrap, findings,
+    return {repo, file: existing, changed: false, bootstrap: config.bootstrap===true, findings,
       messages: [`Already initialized: ${existing} exists; nothing changed (use --force to rewrite it${existing === legacy ? ` as ${configFile}` : ''}).`,
         ...findings.map(finding=>finding.line)]};
   }
@@ -176,7 +176,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     must(repo, 'commit', '-q', '-m', 'Configure Crucible', '--only', '--', ...written);
     messages.push(`Committed ${written.join(' and ')} on ${target.out}.`);
   }
-  if (bootstrap&&!existingCode) messages.push('Bootstrap: no checks yet. The first goal scaffolds the project and declares its real checks in crucible.json.');
+  if (bootstrap) messages.push('Bootstrap: no checks yet. The setup ticket declares the project checks in crucible.json before feature work starts.');
   messages.push(...projectCheckWarnings(file,config));
 
   if (options.github) {
@@ -258,7 +258,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
     const project = loadProject(result.file,undefined,state,{allowEmptyChecks:true});
     const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
     const summary={project: {file: result.file, id: project.id, target: project.target,
-      checks: !project.checks.length ? 'no configured check commands' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
+      checks: project.bootstrap ? 'bootstrap: declared by the setup ticket' : !project.checks.length ? 'no configured check commands' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
         ...(project.ciChecks??[]).map(check=>`${check.name} (GitHub Actions ${check.workflow} on ${check.export?.repository??check.remote})`)]},
       backend};
     const next=`cd "${result.repo}" and run crucible to describe a goal to the Orchestrator `+

@@ -12,7 +12,7 @@ import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 
 export interface TemporalLifecycleEvent {
  sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;policyHash?:string;detail?:string;
- at?:string;check?:{position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
+ at?:string;check?:{mutation?:true;position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
  /** A provider usage limit's reset time, when the provider stated one. */
  resumeAt?:string;
  ci?:{name:string;url?:string;conclusion?:string};
@@ -85,10 +85,11 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
  })};
 }
 
-interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;checkWorkspace?:'clean'|'developer';
+interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;mutation?:true;checkWorkspace?:'clean'|'developer';
  contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
-interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;kind?:string;verification?:{status:string;directory?:string};checks?:TerminalCheck[];
+interface TerminalVerification {status:string;directory?:string;gateRejected?:true;reviewedDirectory?:string}
+interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;kind?:string;gateFirst?:true;verification?:TerminalVerification;checks?:TerminalCheck[];
  ciChecks?:CiReceipt[];ciReview?:{status:'passed';directory:string};secondOpinion?:string}
 interface TerminalContribution {
  directory:string;contribution?:{key:string};assignment?:{integrated?:true};contributionClosedAt?:string;
@@ -97,11 +98,11 @@ interface TerminalContribution {
  * The lifecycle of a finished outcome, rebuilt from its result: each attempt's Developer, Verifier verdict and
  * candidate and integration checks, then the delivery. Invocation IDs that the result does not keep are left empty.
  */
-export function terminalEvents(result:{directory?:string;verification?:{status:string;directory?:string;candidate?:string};
+export function terminalEvents(result:{directory?:string;gateFirst?:true;verification?:(TerminalVerification&{candidate?:string});
  checks?:TerminalCheck[];integrationChecks?:TerminalCheck[];delivery?:{status?:string;commit?:string;base?:string;policyHash?:string};repairHistory?:{attempts?:TerminalAttempt[]};
  contributions?:TerminalContribution[];ciChecks?:CiReceipt[];ciReview?:TerminalAttempt['ciReview'];targetSatisfaction?:true;secondOpinion?:string}):TemporalLifecycleEvent[]{
  const attempts:TerminalAttempt[]=result.repairHistory?.attempts?.length?result.repairHistory.attempts
-  :[{directory:result.directory,candidate:result.verification?.candidate,verification:result.verification,checks:result.checks,
+  :[{directory:result.directory,candidate:result.verification?.candidate,gateFirst:result.gateFirst,verification:result.verification,checks:result.checks,
     ciChecks:result.ciChecks,ciReview:result.ciReview,secondOpinion:result.secondOpinion}];
  const events:TemporalLifecycleEvent[]=[];
  const push=(stage:string,directory:string|undefined,extra:Partial<TemporalLifecycleEvent>={})=>{
@@ -113,21 +114,30 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
    push('Working',attempt.directory,{invocation:attempt.invocation??''});
    if(attempt.candidate||attempt.verification)push('Submitted',attempt.directory,{invocation:attempt.invocation??'',...(attempt.candidate?{candidate:attempt.candidate}:{})});
   }
-  const verdict=attempt.ciReview??attempt.verification;
-  // An attempt that ended in a merge conflict with the target was never reviewed.
-  if(attempt.kind==='merge'&&verdict===attempt.verification)push(MERGE_CONFLICT_STAGE,attempt.directory);
-  else if(verdict){
-   push('Verifying',verdict.directory);
-   push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory,
-    attempt.secondOpinion?{detail:attempt.secondOpinion}:{});
-  }
+  const reportVerdict=()=>{
+   const verdict=attempt.ciReview??attempt.verification;
+   const reviewed=attempt.verification?.reviewedDirectory;
+   const detail=attempt.secondOpinion?{detail:attempt.secondOpinion}:{};
+   // An attempt that ended in a merge conflict with the target was never reviewed.
+   if(attempt.kind==='merge'&&verdict===attempt.verification)push(MERGE_CONFLICT_STAGE,attempt.directory);
+   else if(reviewed){
+    push('Verifying',reviewed);
+    push('Verified',reviewed,detail);
+   }
+   else if(attempt.verification?.gateRejected)push('GateRejected',attempt.directory);
+   else if(verdict){
+    push('Verifying',verdict.directory);
+    push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory,detail);
+   }
+  };
+  if(!attempt.gateFirst)reportVerdict();
   // The result's own check list is complete for the final attempt; the attempt record may hold only part of it.
   const listed=number===attempts.length-1&&finalChecks.length?finalChecks:attempt.checks??[];
   const runs=listed.filter(check=>!check.reusedFrom&&!check.carriedFrom);
-  for(const phase of ['candidate','integration'] as const){
+  const reportChecks=(phase:'candidate'|'integration')=>{
    const checks=runs.filter(check=>(check.stage??'candidate')===phase);
    for(const [index,check] of checks.entries()){
-    const timing=check.verificationTiming,position={phase,tier:check.tier,name:check.name,position:index+1,total:checks.length,checkWorkspace:check.checkWorkspace};
+    const timing=check.verificationTiming,position={phase,tier:check.tier,name:check.name,position:index+1,total:checks.length,checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:check.mutation}:{})};
     const end=timing?.startedAt&&Number.isFinite(timing.runMs)?new Date(Date.parse(timing.startedAt)+timing.runMs!).toISOString():undefined;
     push('Checking',check.directory,{invocation:check.invocation,...(timing?.queuedAt?{at:timing.queuedAt}:{}),
      check:{...position,...(timing?.startedAt?{startedAt:timing.startedAt}:{})}});
@@ -137,13 +147,23 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
      ...(passed?{}:{detail:check.failure??`Exit code ${check.exitCode??'unavailable'}`})});
    }
   }
-  for(const receipt of (number===attempts.length-1?result.ciChecks??attempt.ciChecks:attempt.ciChecks)??[]){
-   const ci={name:receipt.check.name,url:receipt.run?.url};
-   const scope={candidate:receipt.candidate,base:receipt.base,policyHash:receipt.policyHash};
-   push('Waiting for CI',receipt.directory,{...scope,invocation:receipt.identity,at:receipt.startedAt,ci});
-   push(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',receipt.directory,
-    {...scope,invocation:receipt.identity,at:receipt.completedAt,detail:receipt.reason,ci:{...ci,conclusion:receipt.conclusion}});
+  const reportCi=()=>{
+   for(const receipt of (number===attempts.length-1?result.ciChecks??attempt.ciChecks:attempt.ciChecks)??[]){
+    const ci={name:receipt.check.name,url:receipt.run?.url};
+    const scope={candidate:receipt.candidate,base:receipt.base,policyHash:receipt.policyHash};
+    push('Waiting for CI',receipt.directory,{...scope,invocation:receipt.identity,at:receipt.startedAt,ci});
+    push(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',receipt.directory,
+     {...scope,invocation:receipt.identity,at:receipt.completedAt,detail:receipt.reason,ci:{...ci,conclusion:receipt.conclusion}});
+   }
+  };
+  reportChecks('candidate');
+  if(attempt.gateFirst){
+   reportCi();
+   reportVerdict();
   }
+  reportChecks('integration');
+  if(attempt.verification?.reviewedDirectory&&attempt.verification.gateRejected)push('GateRejected',attempt.directory);
+  if(!attempt.gateFirst)reportCi();
  }
  const lastDirectory=attempts.at(-1)?.directory;
  // An owner that failed after the recorded attempts (a repair that never submitted) is the final round.

@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import {randomUUID} from 'node:crypto';
@@ -61,8 +62,8 @@ test('planning turn without a structured result is retried once',{timeout:120_00
 const valid={message:'Plan settled.',notes:'Keep scope',ready:true,start:true,
   brief:{outcome:'Publish articles',acceptance:['Articles publish with images'],dependencies:[]},
   plan:[
-    {key:'images',outcome:'Generate images',acceptance:['Images have metadata'],covers:[0],dependencies:[]},
-    {key:'publish',outcome:'Publish',acceptance:['Markdown renders'],covers:[0],
+    {key:'images',outcome:caseOutcome('Generate images','Images have metadata'),acceptance:['Images have metadata'],covers:[0],dependencies:[]},
+    {key:'publish',outcome:caseOutcome('Publish','Markdown renders'),acceptance:['Markdown renders'],covers:[0],
       dependencies:[{on:'images',reason:'Completes Article image metadata before Markdown validation and build.'}]},
   ]};
 const withPublish=fields=>({...valid,plan:[valid.plan[0],{...valid.plan[1],...fields}]});

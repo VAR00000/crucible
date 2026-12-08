@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import {herdrCoreSkip, dockerCiSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
@@ -39,7 +40,7 @@ async function nativeServiceRecovery(t,usePostgres,planning=false){
   const repo=join(root,'repo'),storePath=join(root,'factory.sqlite');
   const reply={message:'The disposable README is ready for review.',notes:'Keep the source unchanged.',ready:true,
     brief:{outcome:'Review fixture README',acceptance:['Read the committed README'],dependencies:[]},
-    plan:[{key:'read',outcome:'Read the committed README',effect:'result',acceptance:['Cite the README'],covers:[0],dependencies:[]}]};
+    plan:[{key:'read',outcome:caseOutcome('Read the committed README','Cite the README'),effect:'result',acceptance:['Cite the README'],covers:[0],dependencies:[]}]};
   const invocation={id,directory:join(root,'invocation'),cwd:planning?repo:root,executable:process.execPath,timeoutMs:usePostgres?150000:90000,
     args:['-e',`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(launches)},'writer');
       const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);

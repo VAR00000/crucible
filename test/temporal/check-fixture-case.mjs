@@ -22,18 +22,16 @@ const startTemporal = sharedTemporalService();
 
 export function checkFixtureCase(scenario){
 test(scenario==='deadline'
-  ? 'Temporal recovers a deadline on the replacement check after a missing fixture'
+  ? 'Temporal returns a missing fixture and a later check deadline to the Developer'
   : scenario==='live'
-  ? 'Temporal reports live Windows checks beside independent review without admitting a model turn'
+  ? 'Temporal reports live Windows checks before independent review without admitting a model turn'
   : scenario==='queued'
   ? 'Temporal check fixture drains a cancelled queued Windows check before teardown'
   : scenario==='exhausted'
-  ? 'Temporal holds for the owner after one changed-input fixture retry'
-  : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and reuses bound checks after restoration', { skip: herdrCoreSkip, timeout: 180_000 }, async t => {
+  ? 'Temporal returns an unrestored fixture failure to the Developer within the check timeout'
+  : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and returns the failure before checking again', { skip: herdrCoreSkip, timeout: 180_000 }, async t => {
   const locked=scenario==='locked', exhausted=scenario==='exhausted';
   const timedOut=scenario==='deadline';
-  const originalPath=process.env.PATH;
-  if(timedOut)t.after(()=>{process.env.PATH=originalPath;});
   const live = scenario === 'live', queued = scenario === 'queued' || live;
   const retain = process.env.HERDR_ORDINARY_DELIVERY_EVIDENCE;
   const root = mkdtempSync(join(tmpdir(), 'hf-tcheck-'));
@@ -76,8 +74,8 @@ test(scenario==='deadline'
   await git.command(repo, 'config', 'core.longpaths', 'true');
   const testPath = 'test/temporal/qualified.test.mjs';
   const testBody = `import {execFileSync} from 'node:child_process';
-    import {appendFileSync} from 'node:fs';
-    if(${timedOut}&&!process.env.PATH.includes(${JSON.stringify(join(root,'corrected-tooling'))}))await new Promise(()=>setInterval(()=>{},1000));
+    import {appendFileSync,existsSync} from 'node:fs';
+    if(${timedOut}&&!existsSync('.factory/check-ready'))await new Promise(()=>setInterval(()=>{},1000));
     const version = execFileSync('.factory/temporal-tools/cli/temporal.exe', ['--version'], {encoding: 'utf8', windowsHide: true});
     if (!/^temporal version \\d+/.test(version)) throw Error(version);
     appendFileSync(${JSON.stringify(join(root, 'suite.log'))}, version);`;
@@ -107,9 +105,10 @@ test(scenario==='deadline'
   const project = { id: 'fixture', repo, target: 'main', qualityPolicy: { mode: 'project-checks', reason: 'Model-free Node fixture' }, checks: [
     { name: 'first required check', kind: 'test', ...(live ? heldCheck(0, 0)
       : { executable: process.execPath, args: ['-e', 'console.log("first check")'] }) },
-    { name: live ? 'second required check' : 'npm test', kind: 'test', ...(timedOut?{timeoutMs:10_000}:{}), ...(live ? heldCheck(1, 7)
+    { name: live ? 'second required check' : 'npm test', kind: 'test', ...(timedOut?{timeoutMs:10_000}:exhausted?{timeoutMs:3_000}:{}), ...(live ? heldCheck(1, 7)
       : { executable: process.execPath, args: [npm, 'test', '--', testPath] }) },
   ] };
+  if(exhausted)project.maxRepairRounds=2;
   // The restoration scenarios provision a declared, ignored tool in the Developer's workspace on purpose: only the
   // cleanChecks opt-out runs checks there. A clean checkout of the commit never contains an ignored tool.
   if (!queued) project.cleanChecks = false;
@@ -129,10 +128,14 @@ test(scenario==='deadline'
       const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8',windowsHide:true}).trim();
       ${body}`] });
   const owner = role(id, 'owner', `
-    if(${timedOut}&&fs.readFileSync(0,'utf8').includes('Repair evidence:')){
-      console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));process.exit(0);
+    const input=fs.readFileSync(0,'utf8');
+    if(input.includes('Repair evidence:')){
+      require('node:assert/strict').match(input,/fixture prerequisite|deadline/i);
+      if(!${exhausted}&&(!${timedOut}||input.includes('fixture prerequisite'))){
+        console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));process.exit(0);
+      }
     }
-    fs.writeFileSync('test/fixture.txt','selected by the candidate');
+    fs.appendFileSync('test/fixture.txt','selected by the candidate\\n');
     git('add','.');git('commit','-m','fixture');console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`);
   const verifier = role(crypto.randomUUID(), 'verifier', String.raw`
     console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['Read the fixture']}));`);
@@ -161,7 +164,7 @@ test(scenario==='deadline'
   const launches = [];
   let firstDelivery;
   let missing;
-  let retryFailure;
+  let deadlineFailure;
   let waiting;
   const workflows = await factoryWorkflows();
   const worker = await createFactoryWorker({ connection, namespace: server.namespace, taskQueue: id,
@@ -170,18 +173,18 @@ test(scenario==='deadline'
         launches.push(spec.id);
         invocations.set(spec.id, spec);
         if (queued && spec.id === owner.id + '-check-0') queuedCheck = spec;
-        if(exhausted&&spec.id.startsWith(owner.id+'-check-1-fixture-'))rmSync(tool,{force:true});
+        if(timedOut&&spec.checkName==='npm test'&&deadlineFailure){
+          writeFileSync(join(cwd,'.factory','check-ready'),'ready');
+        }
         const result = await activities.executeInvocation(spec);
         if(timedOut&&result.failureCode==='INVOCATION_DEADLINE'){
-          assert.ok(spec.id.startsWith(owner.id+'-check-1-fixture-'));
+          assert.match(spec.directory,/-repair-1(?:[\\/]|$)/);
+          deadlineFailure=result;
           // The final output drain can change the diagnostic after observation.
           writeFileSync(join(spec.directory,'stdout.log'),'final diagnostic output');
         }
         if (spec.id === owner.id + '-check-1') firstDelivery = { spec, result };
-        if (result.failureCode === 'CHECK_FIXTURE_PREREQUISITE') {
-          if(missing)retryFailure={spec,result};
-          else missing={spec,result};
-        }
+        if (result.failureCode === 'CHECK_FIXTURE_PREREQUISITE') missing??={spec,result};
         return result;
       },
     } });
@@ -216,12 +219,7 @@ test(scenario==='deadline'
             await report();
             assert.ok(messages.some(message => /Runner queued required check 1 of 2/.test(message)), messages.join('\n'));
             assert.ok(!messages.some(message => /Runner started/.test(message)));
-            while (!messages.some(message => / Verified at /.test(message)) && Date.now() < deadline) {
-              await setTimeout(100);
-              await report();
-            }
-            assert.ok(messages.some(message => / Verified at /.test(message)), messages.join('\n'));
-            assert.ok(!messages.some(message => /Runner started/.test(message)), messages.join('\n'));
+            assert.ok(!messages.some(message => /Verified at/.test(message)), messages.join('\n'));
             for (const holder of slotHolders) await stopFixtureInvocation(holder);
             const waitForCheckStart = async directory => {
               const child = join(directory, 'child.json');
@@ -243,8 +241,8 @@ test(scenario==='deadline'
             writeFileSync(releases[1], 'finish');
             const outcome = await server.connection.withDeadline(deadline, () => handle.result());
             assert.deepEqual(outcome.checks.map(check => check.exitCode), [0, 7]);
-            assert.match(outcome.checks[1].directory, /-recheck$/);
-            assert.equal(launches.filter(invocation => invocation.startsWith(owner.id + '-check-1')).length, 2);
+            assert.equal(launches.filter(invocation => invocation.startsWith(owner.id + '-check-1')).length, 1);
+            assert.equal(existsSync(verifier.directory),false);
             await report();
             assert.ok(messages.some(message => /Runner failed required check 2 of 2.*exit code 7/i.test(message)), messages.join('\n'));
             await Worker.runReplayHistory(workflows, await handle.fetchHistory(), id);
@@ -299,32 +297,7 @@ test(scenario==='deadline'
         await unlock();
         assert.equal(await activities.changedFailedCheckInputs(missing.spec,receipt,missing.spec),true,
           'The retained prerequisite can be inspected after the exclusive file lock is released');
-      }else restoreTools();
-      if(timedOut){
-        const until=Date.now()+60_000;
-        let diagnosis;
-        while(!diagnosis&&Date.now()<until){
-          diagnosis=(await handle.query('workflowReports')).events.find(event=>event.detail?.includes('Watching its execution environment'));
-          if(!diagnosis)await setTimeout(200);
-        }
-        assert.ok(diagnosis,'The timed-out replacement must reach owner diagnosis');
-        mkdirSync(join(root,'corrected-tooling'));
-        process.env.PATH=originalPath+';'+join(root,'corrected-tooling');
-      }
-      if(exhausted){
-        const deadline=Date.now()+25_000;
-        let reports;
-        while(Date.now()<deadline){
-          reports=await handle.query('workflowReports');
-          if(reports.needs)break;
-          await setTimeout(100);
-        }
-        assert.equal(reports?.needs?.kind,'recheck');
-        assert.ok(retryFailure);
-        assert.ok(reports.events.some(event=>event.detail?.includes('Automatic check fixture recovery is exhausted')));
-        assert.ok(!reports.events.some(event=>event.stage==='Waiting'&&event.invocation===retryFailure.spec.id));
-        return;
-      }
+      }else if(!exhausted)restoreTools();
       // The restored command can queue behind other fixtures in the affected run.
       return await server.connection.withDeadline(Date.now() + 60_000, () => handle.result());
     } finally {
@@ -352,11 +325,13 @@ test(scenario==='deadline'
   }
   const target = await git.target(project);
   if(exhausted){
-    assert.ok(retryFailure);
-    assert.equal(launches.filter(id=>id.startsWith(owner.id+'-check-1')).length,2);
+    assert.equal(result.repairs,1,'The Developer received the failure before the second gate');
+    assert.deepEqual(result.repairKinds,{verifier:0,check:2,merge:0});
+    assert.match(result.verification.findings.join(' '),/fixture prerequisite/i);
+    assert.equal(launches.filter(id=>id.startsWith(owner.id+'-check-1')).length,1);
     assert.equal(target,base,'The failed required check cannot publish the candidate');
     assert.equal(existsSync(join(root,'suite.log')),false);
-    t.diagnostic(JSON.stringify({base,target,initial:missing.spec.id,retry:retryFailure.spec.id}));
+    assert.ok(!launches.some(id=>id.startsWith(verifier.id)));
     return;
   }
   if(result.delivery?.status!=='delivered'){
@@ -373,14 +348,16 @@ test(scenario==='deadline'
   assert.equal(result.delivery.status, 'delivered', JSON.stringify(result));
   assert.equal(target, result.verification.candidate);
   if(timedOut){
-    assert.equal(result.repairs,1);
-    assert.equal(launches.filter(id=>id===verifier.id).length,1);
+    assert.equal(result.repairs,2);
+    assert.ok(deadlineFailure);
+    assert.equal(launches.filter(id=>id.startsWith(verifier.id)).length,1);
     assert.match(suite,/^temporal version /);
     return;
   }
-  assert.equal(launches.filter(id => id === verifier.id).length, 1);
-  assert.equal(launches.filter(id => id === owner.id).length, 1);
-  assert.equal(launches.filter(id => id.startsWith(owner.id + '-check-')).length, 3);
+  assert.equal(result.repairs,1);
+  assert.equal(launches.filter(id => id.startsWith(verifier.id)).length, 1);
+  assert.equal(launches.filter(id => id.startsWith(owner.id + '-check-')).length, 2);
+  assert.ok(!launches.some(id=>id.includes('-fixture-')));
   assert.deepEqual(result.integrationChecks.map(check => check.reusedFrom), result.checks.map(check => check.invocation));
   assert.match(suite, /^temporal version \d+\.\d+\.\d+[^\n]+\r?\n$/);
 });

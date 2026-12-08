@@ -1,5 +1,4 @@
 import '../require-harness.ts';
-import {reviewAndCheckCase,reviewCancelsCheckCase} from './review-checks-concurrent-case.mjs';
+import {reviewAndCheckCase} from './review-checks-concurrent-case.mjs';
 
 reviewAndCheckCase(1,1);
-reviewCancelsCheckCase();

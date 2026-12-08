@@ -1,6 +1,6 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {Worker} from '@temporalio/worker';
@@ -9,13 +9,14 @@ import {fixtureTriageCommands,triageScenario} from './orchestrator-triage-case.m
 import {factoryWorkflows} from './service.mjs';
 
 const passWhen='Accept the fixture candidate.';
-const countReviews=root=>readFileSync(join(root,'verifier-inputs.jsonl'),'utf8').trim().split('\n').length;
+const countReviews=root=>existsSync(join(root,'verifier-inputs.jsonl'))?readFileSync(join(root,'verifier-inputs.jsonl'),'utf8').trim().split('\n').length:0;
 const countDevelopers=root=>readFileSync(join(root,'developer-inputs.jsonl'),'utf8').trim().split('\n').length;
 const findings=Array.from({length:12},(_,i)=>({finding:`Independent finding ${i+1}`,class:'unclassified'}));
 async function replayAtHold(handle){
   const history=await handle.fetchHistory();
   const markers=history.events.flatMap(event=>event.markerRecordedEventAttributes?.details?.['patch-data']?.payloads??[]);
-  assert.deepEqual(markers,[]);
+  assert.deepEqual(markers.map(payload=>JSON.parse(Buffer.from(payload.data).toString()).id),
+    ['deterministic-ticket-gates-first']);
   await Worker.runReplayHistory(await factoryWorkflows(),history,handle.workflowId);
 }
 
@@ -35,6 +36,28 @@ test('five Verifier rejections use one triage turn and open one owner hold', {ti
     }});
   assert.equal(holds.size,1);
   assert.equal(result.result.verification.pass,true);
+});
+
+test('gate rejections focus the Developer and reach triage before any Verifier turn',{timeout:120_000},async t=>{
+  let hold;
+  const {result,developer,verifier,triages}=await triageScenario(t,{...fixtureTriageCommands,roundFindings:[null],
+    passWhen,trackedGoal:true,autoApply:false,
+    executeCheck:spec=>({state:'completed',directory:spec.directory,exitCode:hold?0:7,output:hold?'':'fixture assertion failed'}),
+    drive:async(handle,{needs},root)=>{
+      if(!needs||hold)return false;
+      assert.equal(needs.kind,'recheck');
+      assert.match(needs.reason,/unit.*exit code 7.*fixture assertion failed/s);
+      assert.equal(countDevelopers(root),3);
+      assert.equal(countReviews(root),0);
+      hold=needs.id;
+      await handle.signal('recheck');
+      return true;
+    }});
+  assert.ok(hold);
+  assert.match(developer[2],/Identify what the last repair missed/);
+  assert.deepEqual(triages.map(({stop})=>stop),['replan']);
+  assert.equal(verifier.length,1);
+  assert.equal(result.delivery?.status,'delivered');
 });
 
 test('an owner answer allows one further repair before the next hold', {timeout:120_000},async t=>{
@@ -78,8 +101,9 @@ for(const historical of [false,true])test(historical
   ?'a historical-only contribution hold goes straight to the owner'
   :'a repeated spent contribution goes to the owner after one automatic triage', {timeout:120_000},async t=>{
   const finding=historical?'The original RED run was never captured':'The helper still needs a source fix';
-  const {result,triages}=await triageScenario(t,{...fixtureTriageCommands,passWhen,trackedGoal:true,
-    contributionFinding:{finding,note:{finding:1,...(historical?{historicalUnavailable:true,class:'criterion: RED'}:{})}},
+  const suggestion='Add a regression check for the helper output.';
+  const {result,triages,checkSuggestions}=await triageScenario(t,{...fixtureTriageCommands,passWhen,trackedGoal:true,
+    contributionFinding:{finding,checkSuggestions:[suggestion],note:{finding:1,...(historical?{historicalUnavailable:true,class:'criterion: RED'}:{})}},
     drive:async(handle,{needs,decided},_root,{triages})=>{
       if(!needs)return false;
       assert.equal(needs.kind,'decision');
@@ -91,6 +115,7 @@ for(const historical of [false,true])test(historical
       return true;
     }});
   assert.equal(triages.length,historical?0:1);
+  assert.deepEqual(checkSuggestions,[suggestion]);
   assert.equal(result.verification.pass,true);
 });
 
@@ -111,10 +136,10 @@ test('an environmental hold permits one attempt after an amendment',
           attempts=countDevelopers(root);
           await handle.signal('amend','Reopen the check while the environment is unavailable.');
         }else{
-          assert.equal(needs.kind,'decision');
-          assert.deepEqual(needs.findings,[finding]);
+          assert.equal(needs.kind,'recheck');
+          assert.match(needs.reason,/port is busy/);
           assert.equal(countDevelopers(root),attempts+1);
-          assert.equal(countReviews(root),2);
+          assert.equal(countReviews(root),0,'Neither failed candidate reached the Verifier');
           assert.deepEqual(triages.map(({stop})=>stop),[]);
           writeFileSync(join(root,'environment-ready'),'ready');
           await handle.signal('amend',passWhen);

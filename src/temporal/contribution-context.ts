@@ -19,8 +19,11 @@ export function contributionInput(original:string|undefined,contributions:Contri
 
 export function sourceVerificationInput(original:string|undefined,contributions:ContributionEvidence[],context:object):string {
   const instructions=hasContributionAmendments(contributions)?contributionInput(original,contributions):original;
+  const gate='deterministicGate' in context&&context.deterministicGate===true
+    ?'\n\nThe required checks passed on this candidate. Treat behavior established by their results as settled. Review the ticket acceptance and design that those checks leave open. For a blocking finding a check could decide, add a concrete check suggestion to the verdict’s checkSuggestions array.'
+    :'';
   const guidance='ciEvidenceAfterVerdict' in context&&context.ciEvidenceAfterVerdict===true?ciGuidance:'';
-  return (instructions??'')+guidance+'\n\nVerification candidate:\n'+JSON.stringify(context);
+  return (instructions??'')+gate+guidance+'\n\nVerification candidate:\n'+JSON.stringify(context);
 }
 
 export function recoveryInput(input:string,evidence:string):string {
@@ -37,4 +40,13 @@ export function isContributionInput(original:string|undefined,actual:unknown):bo
     if(actual.startsWith(prefix))try{return Array.isArray(JSON.parse(actual.slice(prefix.length)));}catch{return false;}
   }
   return false;
+}
+
+export function verificationCandidateContext(input:string|undefined):Record<string,unknown>|undefined{
+  const marker='\n\nVerification candidate:\n';
+  const start=input?.lastIndexOf(marker)??-1;
+  if(input&&start>=0)try{
+    const context:unknown=JSON.parse(input.slice(start+marker.length));
+    if(context&&typeof context==='object'&&!Array.isArray(context))return context as Record<string,unknown>;
+  }catch{/* Historical or incomplete input has no bound context. */}
 }

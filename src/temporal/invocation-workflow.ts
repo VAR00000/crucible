@@ -3,7 +3,7 @@ import type {CostAdmission} from '../invocation-cost.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewBinding,AggregateReviewOutcome,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
 import type {IssueRequest,IssueSource} from '../issues.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
-import {ActivityFailure,ApplicationFailure,CancellationScope,TimeoutFailure,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
+import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,TimeoutFailure,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import type {Invocation,VerificationTiming} from '../herdr.ts';
 import type {Project} from '../project.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,type CheckCheckout} from '../check-stages.ts';
@@ -34,7 +34,7 @@ import type {TemporalLifecycleEvent} from '../temporal-workflow-reports.ts';
 import {ciEvidenceText,type CiCheck,type CiReceipt} from '../ci-check.ts';
 import {retainRemoteCheck,runRemoteCheck} from './ci-workflow.ts';
 import type {CheckContention,SharedCheckOwner} from '../shared-check.ts';
-import {DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
+import {DEFAULT_CHECK_TIMEOUT_MS,DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../repository-ownership.ts';
 import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,costBudgetHold,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
 import {eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,type LoopAction,type RepairKinds} from '../loop-controller.ts';
@@ -130,6 +130,7 @@ const assessment=proxyActivities<{
   prepareReconciledReview(previous:ReconciliationReviewOrigin,current:{candidate:string;base:string;policyHash:string}):Promise<ReconciledReview|undefined>;
   changedFailedCheckInputs(spec:Invocation,receipt:CheckObservation,next:Invocation,checkout?:string):Promise<boolean>;
   canRetainCheckReview(spec:Invocation,verdict:Verification,sourceMvp:SourceMvpReview|undefined):Promise<boolean>;
+  recordTicketCheckSuggestions(location:{state:string;intake:string;key:string},suggestions:string[]):Promise<void>;
   recordFindingsRejection(location:LedgerLocation,rejection:LedgerRejection):Promise<LedgerView>;
   recordFindingsRulings(location:LedgerLocation,rulings:{instructions:string[];briefRevision:number;run:string;settles?:string;by?:'owner'|'orchestrator';decision?:string}):Promise<LedgerView>;
   prepareOrchestratorTriage(request:TriageRequest):Promise<{invocation?:Invocation;finding?:string;context:TriageContext}>;
@@ -179,6 +180,9 @@ interface Verification {candidate?:string;base:string;transportPolicyHash?:strin
   verdictReferences?:SourceVerdictReference[];
   /** A required check, not the Verifier, rejected the candidate; afterReview: it failed after a passed review and again on a re-run. */
   checkFailure?:CheckFailure;
+  gateRejected?:true;
+  reviewedDirectory?:string;
+  checkSuggestions?:string[];
   /** The Runner?s merge with the moved target needs repair. */
   reconciliation?:true;
   outsideContribution?:true;
@@ -218,27 +222,28 @@ interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevisio
 interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
+interface Review {checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
   targetSatisfaction?:true;preflightDecision?:DecisionRecord;initialLedgerView?:LedgerView;
   /** Null represents a current ticket with no applied narrowing. Earlier histories omit the field. */
   narrowingDecision?:string|null;
   integrationTicket?:string;integrationGroup?:TicketIntegrationGroup;
   integrationMembers?:TicketIntegrationMember[];integrationTree?:string}
 interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number}
-interface CheckObservation {flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
+interface CheckObservation {mutation?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 interface ReconciliationReviewOrigin extends PassedCheckReview {
   policyHash:string;sourceMvp?:SourceMvpReview;
 }
 interface ReconciledReview {previous:Verification;current:{base:string;candidate:string};targetChanges:string;candidateChanges:string}
-type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'verificationTiming'|'tier'|'name'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
+type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'failure'|'verificationTiming'|'tier'|'name'|'mutation'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
 type ChangedFile = Pick<ChangeImpact['files'][number], 'status'|'path'|'previousPath'>;
 interface RepairAttempt {
   sequence:number;invocation:string;directory:string;briefRevision:number;candidate?:string;base:string;policyHash?:string;kind?:keyof RepairKinds;
-  verification?:Pick<Verification,'status'|'directory'>;
+  verification?:Pick<Verification,'status'|'directory'|'gateRejected'|'reviewedDirectory'>;
   secondOpinion?:string;
   verifierTransportFailures?:VerifierTransportFailure[];
   aggregate?:{pass:boolean;directory:string};
+  gateFirst?:true;
   checks?:RepairCheck[];
   ciChecks?:CiReceipt[];
   ciReview?:{status:'passed';directory:string};
@@ -254,6 +259,7 @@ function contributionFinding(child:InvocationOutcome):string{
   return specificFinding(child.verification?.findings)??child.failure??child.delivery?.finding??`observed ${child.state}, exit code ${child.exitCode??'unavailable'}`;
 }
 export interface InvocationOutcome {
+  gateFirst?:true;
   stopRequested?:true;
   ciChecks?:CiReceipt[];
   ciReview?:RepairAttempt['ciReview'];
@@ -287,6 +293,7 @@ interface RejectedAttempt {outcome:InvocationOutcome;policyHash?:string;briefRev
   verifierRejection?:VerifierRejection;
   sourceRejection?:SourceRejection&MvpReviewBinding}
 const repairHistoryLimit=8;
+const candidateCiGateRecovery='candidate-ci-gate-recovery';
 
 function repairChangedFiles(impact:ChangeImpact){
   const files:ChangedFile[]=[];
@@ -881,7 +888,8 @@ function prepareRepair(run:TicketRun,outcome:InvocationOutcome,verification:Veri
       ...(outcome.rebuttal?{rebuttalReviewed:true as const}:{})};
   }
   const checkNote=repairVerification.checkFailure?.kind==='ci'
-    ?'The independent review and local checks passed. Use the retained CI run, failed jobs and log tails as diagnostic evidence. '
+    ?(repairVerification.gateRejected?'The local candidate checks passed. ':'The independent review and local checks passed. ')+
+      'Use the retained CI run, failed jobs and log tails as diagnostic evidence. '
     :repairVerification.checkFailure?.afterReview
     ?'The independent review passed; a required check then failed, also on a re-run of the same candidate and base. Use the retained failure to diagnose the required check. '
     :'';
@@ -902,6 +910,11 @@ function prepareRepair(run:TicketRun,outcome:InvocationOutcome,verification:Veri
 
 function transportControlRevision(run:TicketRun){
   return `${run.controlRevision}:${run.inherited.revision}`;
+}
+
+function checkSuggestionTicket(review:Review|undefined){
+  return review?.checkSuggestionTicket??(review?.ticket&&review.temporalRoute
+    ?{state:review.temporalRoute.state,...review.ticket}:undefined);
 }
 
 function developTicket(run:TicketRun,briefRevision:number,offerIntegration:ReturnType<typeof prepareIntegration>):Promise<InvocationAttemptOutcome>{
@@ -1091,11 +1104,18 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       if(expired)return expired;
       continue;
     }
+    const recheck=run.recheckingOutcome;
     const briefRevision=startAttempt(run);
     let attempt:InvocationAttemptOutcome;
     try{attempt=await developTicket(run,briefRevision,offerIntegration);}
     finally{run.awaitingInvocation=false;run.transportRecovery=undefined;}
     const {verifierRejection,developerRulingRequest,...result}=attempt;
+    if(result.verification?.checkSuggestions?.length){
+      const {checkSuggestions,...verification}=result.verification;
+      const location=checkSuggestionTicket(run.currentReview);
+      if(location)await assessment.recordTicketCheckSuggestions(location,checkSuggestions);
+      result.verification=verification;
+    }
     const jointlyDelivered=run.ticketIntegration?.state==='delivered'&&result.delivery?.status==='delivered';
     if(!jointlyDelivered&&!result.unconfirmedVerifierStop&&(run.goalManaged||run.pauseAfterOperation))await waitAtPauseBoundary(run);
     retainInvocationModels(run,result);
@@ -1177,7 +1197,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       run.ledgerView=recorded;
       ledgerAction=classifyLedgerAction(run,recorded,controlled);
     }
-    const {classNote:initialClassNote,ladder,narrowing}=classifyRepairLadder(run,controlled,recorded,ledgerAction);
+    const {classNote:initialClassNote,ladder,narrowing}=classifyRepairLadder(run,controlled,recorded,ledgerAction,recheck);
     let classNote=initialClassNote;
     let ladderHold:OwnerHold|undefined;
     switch(ledgerAction?.kind){
@@ -1232,8 +1252,10 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       if(ladder.action==='owner-hold'){
         if(run.currentReview?.sourceContribution)return escalate(run,hold,{needs:'contribution',outcome});
         if(canHold||settlement){
+          const gateStop=repairVerification.gateRejected
+            ?{outcome,briefRevision,policyHash:run.attemptPolicy?.policyHash,checks:run.attemptChecks}:undefined;
           const expired=await escalate(run,hold,{...outcomeEscalation,holdKind:'provided',
-            triage:false,settlement});
+            context:{outcome,triage,checkStop:gateStop??checkStop},triage:false,settlement,...(gateStop?{bindCheck:true}:{})});
           if(expired)return expired;
           continue;
         }
@@ -1321,7 +1343,8 @@ function classifyCheckStop(run:TicketRun,outcome:InvocationOutcome,verification:
     verification.directory===run.rejectedAttempt.outcome.verification?.directory?run.rejectedAttempt:undefined;
   const failedCheck=run.loop&&verification?.candidate?observedFailedCheck(outcome):undefined;
   const environmental=failedCheck&&verification?.status==='unavailable'&&isEnvironmentalCheckFailure(failedCheck,verification.findings);
-  const checkStop=environmental||failedAfterReview(outcome,run.passedReview)
+  const resumableCiGate=verification?.gateRejected&&verification.status==='unavailable'&&verification.checkFailure?.kind==='ci'&&verification.resumeCondition;
+  const checkStop=environmental||resumableCiGate||failedAfterReview(outcome,run.passedReview)
     ?{outcome,policyHash:run.attemptPolicy?.policyHash,briefRevision,passedReview:run.passedReview,checks:run.attemptChecks}:sameReviewedStop??(
       verification?.ownerHold?.kind==='recheck'&&verification.checkFailure&&run.rejectedAttempt?.outcome.verification?.directory===verification.directory
       ?run.rejectedAttempt:undefined);
@@ -1342,7 +1365,7 @@ function renewCheckAttempt(run:TicketRun,outcome:InvocationOutcome){
   // Keep the Developer result and review bound to their original executions.
   run.observation={state:outcome.state,exitCode:outcome.exitCode,directory:outcome.directory,
     execution:outcome.execution??run.owner,...(outcome.model?{model:outcome.model}:{})};
-  run.recheckingOutcome=!!run.loop?.pendingNarrowing;
+  run.recheckingOutcome=true;
   const validationOwner=run.loop&&run.currentReview?.validationOwner;
   run.owner=renewed(validationOwner?{...run.owner,...validationOwner}:run.owner);
   if(run.currentReview)run.currentReview={...run.currentReview,invocation:renewed(run.currentReview.invocation),checks:run.currentReview.checks?.map(renewed),
@@ -1365,15 +1388,19 @@ function recordAttempt(run:TicketRun,outcome:InvocationOutcome,policy?:Policy){
     ['candidate',outcome.checks],['integration',outcome.integrationChecks],
   ] as const).flatMap(([stage,observations])=>{
     return (observations??[]).filter(check=>!check.reusedFrom&&!check.carriedFrom)
-      .map(({invocation,candidate,base,state,exitCode,directory,verificationTiming,tier,name,checkWorkspace,contentionSuggestion})=>
-        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(verificationTiming?{verificationTiming}:{}),
+      .map(({invocation,candidate,base,state,exitCode,directory,failure,verificationTiming,tier,name,mutation,checkWorkspace,contentionSuggestion})=>
+        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(mutation?{mutation}:{}),...(verificationTiming?{verificationTiming}:{}),
+          ...(verification?.reviewedDirectory&&directory===verification.directory&&failure?{failure}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{})}));
   }):[];
   run.repairHistory.push({sequence:++run.attemptSequence,invocation:outcome.execution?.id??run.owner.id,directory:outcome.directory,
     briefRevision:run.currentReview.team?.briefRevision??(1+run.amendments.applied),
     candidate:verification?.candidate,base:verification?.base??run.currentReview.base,
     policyHash:policy?.policyHash??outcome.delivery?.policyHash,
-    verification:verification&&{status:verification.status,directory:verification.directory},
+    verification:verification&&{status:verification.status,directory:verification.directory,
+      ...(verification.gateRejected?{gateRejected:true}:{}),
+      ...(verification.reviewedDirectory?{reviewedDirectory:verification.reviewedDirectory}:{})},
+    ...(outcome.gateFirst?{gateFirst:true}:{}),
     ...(outcome.secondOpinion?{secondOpinion:outcome.secondOpinion}:{}),
     ...(verification?.status==='rejected'?{kind:repairKind(verification)}:{}),
     ...(outcome.verifierTransportFailures?.length?{verifierTransportFailures:outcome.verifierTransportFailures}:{}),
@@ -1426,6 +1453,8 @@ function recordVerdict(run:TicketRun,outcome:InvocationOutcome,attemptPolicy:Pol
   // A merge conflict with the moved target ended the attempt before any review: it is no Verifier rejection.
   else if(outcome.verification?.status==='rejected'&&repairKind(outcome.verification)==='merge')
     observeStage(run,MERGE_CONFLICT_STAGE,run.owner,outcome.verification.candidate,outcome.verification.base,outcome.verification.findings[0]);
+  else if(outcome.verification?.gateRejected)
+    observeStage(run,'GateRejected',run.owner,outcome.verification.candidate,outcome.verification.base,outcome.verification.findings[0]);
   else if(outcome.verification&&!outcome.verification.pass)
     observeStage(run,outcome.verification.status==='rejected'?'Rejected':'Unavailable',run.owner,outcome.verification.candidate,outcome.verification.base);
   const {delivery,verification}=outcome;
@@ -1647,8 +1676,8 @@ async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:TriageS
 function classifyOutcomeAction(run:TicketRun,answerableStops:boolean,needsRepair:boolean|undefined,verification:Verification|undefined,reviewedCheckFailed:boolean,outcome:InvocationOutcome,verifiedDelivery:boolean){
   const action=nextLoopAction({stage:'outcome',answerableStops,needsRepair,hasRepairContext:!!(run.review&&verification),
     status:verification?.status,checkHoldAmended:run.loop?.checkHoldAmended,
-    sourceRejected:verification?.status==='rejected'&&repairKind(verification)==='verifier',
-    reviewedCheckFailed,ownerRecheck:run.rejectedAttempt?.ownerRecheck,
+    sourceRejected:verification?.status==='rejected'&&(verification.gateRejected||repairKind(verification)==='verifier'),
+    reviewedCheckFailed:reviewedCheckFailed&&!verification?.gateRejected,ownerRecheck:run.rejectedAttempt?.ownerRecheck,
     guardDenied:outcome.failureCode===CRUCIBLE_GUARD_DENIED,verifiedDelivery,unconfirmedVerifierStop:outcome.unconfirmedVerifierStop,
     resumeCondition:verification?.resumeCondition});
   if('clearCheckAmendment' in action&&action.clearCheckAmendment)run.loop?.clearCheckHoldAmendment();
@@ -1669,7 +1698,11 @@ function classifyRepair(run:TicketRun,verification:Verification|undefined,outcom
   const next=repairReview.team?run.teamRepairSequence+1:run.repairs+1;
   const maxRepairs=repairReview.project?.maxRepairRounds??DEFAULT_MAX_REPAIR_ROUNDS;
   const kind=repairKind(repairVerification);
-  const controlled=run.loop&&verifierRejection?{loop:run.loop,rejection:verifierRejection}:undefined;
+  const standaloneCiGate=repairVerification.gateRejected&&repairVerification.checkFailure?.kind==='ci'&&!run.currentReview?.team;
+  // A standalone CI gate can use the configured number of Developer repairs before returning its final failure.
+  const rejectionLimit=standaloneCiGate&&patched(candidateCiGateRecovery)?maxRepairs+1:undefined;
+  const controlled=run.loop&&(verifierRejection||repairVerification.gateRejected)
+    ?{loop:run.loop,rejection:verifierRejection,rejectionLimit}:undefined;
   const exhausted=run.loop!.recordRepair(kind,!!controlled,repairVerification.candidate,outcome.authoredCandidate);
   return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted};
 }
@@ -1682,8 +1715,7 @@ function classifyLedgerAction(run:TicketRun,recorded:LedgerView,controlled:Retur
     contributionLedger:run.currentReview?.sourceContribution?run.ledgerMemory:undefined});
 }
 
-function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof classifyRepair>['controlled'],recorded:LedgerView|undefined,ledgerAction:LoopAction|undefined){
-  // Both fresh and retained Verifier verdicts enter the same ladder with the current ledger view.
+function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof classifyRepair>['controlled'],recorded:LedgerView|undefined,ledgerAction:LoopAction|undefined,recheck:boolean){
   let classNote='';
   const recurring=recorded?.recurring;
   const hasClassNote=!!recurring&&recurring.count>=2;
@@ -1693,14 +1725,16 @@ function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof classif
     proposeNarrowing(run,run.ownerNarrowingRequested?'owner':'verifier',narrowing);
     run.ownerNarrowingRequested=false;
   }
-  const ladder=controlled&&{
-    loop:controlled.loop,
-    ownerContinuation:controlled.loop.rung==='owner-answered',
-    action:controlled.loop.reject({
-      focus:hasClassNote?'class-note':controlled.rejection.rebuttal?'rebuttal':undefined,
+  const loop=controlled?.loop;
+  const ladder=loop&&{
+    loop,
+    ownerContinuation:loop.rung==='owner-answered',
+    action:loop.reject({
+      recheck:recheck&&!!loop.pendingNarrowing&&patched('owner-narrowing-after-recheck'),
+      focus:hasClassNote?'class-note':controlled?.rejection?.rebuttal?'rebuttal':undefined,
       owner:ledgerKind==='contradiction'||ledgerKind==='historical-only'?ledgerKind:undefined,
       triage:recorded?.triage?.kind,
-    }),
+    },controlled?.rejectionLimit),
   };
   if(ladder){
     if(hasClassNote)classNote=classRepairInstruction(recurring)+lessonInstruction;
@@ -1722,8 +1756,10 @@ function spentRepairOutcome(run:TicketRun,outcome:InvocationOutcome,repairVerifi
 
 function repairLadderHold(run:TicketRun,ladder:NonNullable<ReturnType<typeof classifyRepairLadder>['ladder']>,ladderHold:OwnerHold|undefined,maxRepairs:number,repairVerification:Verification,narrowing:NarrowingEvidence|undefined,answerableStops:boolean){
   const ladderLimit=ladder.ownerContinuation?2:maxRepairs;
-  const baseHold:OwnerHold=ladderHold??{kind:'decision',findings:repairVerification.findings.slice(0,8),
+  const gate=repairVerification.gateRejected;
+  const baseHold:OwnerHold=ladderHold??{kind:gate?'recheck':'decision',findings:repairVerification.findings.slice(0,8),
     reason:narrowing?`The Verifier found new defects within acceptance in ${narrowing.rounds} ${narrowing.rounds===1?'review':'successive reviews'}.`
+      :gate?`Required checks still fail after ${ladder.loop.round} rejected attempts. ${repairVerification.findings[0]??''}`
       :ladder.action==='triage'?`The Verifier rejected the ticket in ${ladder.loop.round} reviews.`
       :`Stopped after ${ladderLimit} repair rounds; the last findings remain.`};
   const hold=carryNarrowing(run,baseHold);
@@ -1733,7 +1769,7 @@ function repairLadderHold(run:TicketRun,ladder:NonNullable<ReturnType<typeof cla
 
 function buildLedgerRejection(run:TicketRun,next:number,briefRevision:number,controlled:ReturnType<typeof classifyRepair>['controlled'],repairVerification:Verification):LedgerRejection{
   return {run:workflowInfo().workflowId,round:next,briefRevision,
-    findings:controlled?.rejection.findings??repairVerification.findings,
+    findings:controlled?.rejection?.findings??repairVerification.findings,
     notes:repairVerification.ledger??[],...(repairVerification.candidate?{candidate:repairVerification.candidate}:{}),
     ...(run.narrowingRounds&&!repairVerification.verdictSha256&&!repairVerification.verdictReferences
       ?{acceptance:run.currentReview?.team?.acceptance}:{})};
@@ -2025,6 +2061,7 @@ function mergeRejections(first:Verification,second:Verification):Verification{
     ...(outsideContribution&&second.outsideContribution?{outsideContribution}:{}),
     ...(findingSummaries||second.findingSummaries?{findingSummaries:[...findingSummaries??first.findings,...second.findingSummaries??second.findings].slice(0,8)}:{}),
     ...(verdictReferences.length?{verdictReferences}:{}),
+    ...(second.checkSuggestions?.length?{checkSuggestions:[...new Set([...first.checkSuggestions??[],...second.checkSuggestions])]}:{}),
     findings:[...first.findings,...second.findings],evidence:[...first.evidence,...second.evidence],
     ledger:[...first.ledger??[],...(second.ledger??[]).map(note=>({...note,finding:note.finding+first.findings.length}))]};
 }
@@ -2122,6 +2159,7 @@ function retryModelInvocation(spec:Invocation):Invocation{
 }
 
 interface CheckReuse {policyHash:string;previous?:CheckObservation[];eligible?:boolean[];origins?:Array<CheckReceiptOrigin|undefined>}
+interface CheckRetry {suffix:string;index?:number}
 
 // The activity confirms the exact scoped suite and its selector before any reuse.
 const deliverySuiteSpec=(spec:Invocation)=>!!spec.checkAdmission?.target&&!spec.crossBaseInputs&&!spec.affectedCheck&&
@@ -2152,8 +2190,10 @@ function failedCheckForRetry(outcome:InvocationOutcome,rejected:Verification,req
       const check=required[index];
       const spec=check&&integration?{...check,id:check.id+'-integration',directory:derivedArtifactDirectory(check.directory,'-integration')}:check;
       if(check&&spec&&receipt.invocation===spec.id&&receipt.directory===rejected.directory&&receipt.candidate===rejected.candidate&&receipt.base===rejected.base&&
-        repairableCheckFailure(receipt,spec.checkAdmission)){
-        const phase=integration?'integration' as const:'candidate' as const,stage=checksForStage(required,phase);
+        (repairableCheckFailure(receipt,spec.checkAdmission)||
+          rejected.gateRejected&&!!spec.checkAdmission&&receipt.failureCode===CHECK_FIXTURE_PREREQUISITE)){
+        const phase=integration?'integration' as const:'candidate' as const;
+        const stage=outcome.gateFirst&&!integration?required:checksForStage(required,phase);
         return {receipt,spec,index,progress:{phase,position:stage.indexOf(check)+1,total:stage.length,tier:check.checkTier??'fast',name:check.checkName,checkWorkspace:check.checkWorkspace}};
       }
     }
@@ -2205,9 +2245,9 @@ function failedAfterReview(outcome:InvocationOutcome,review:PassedCheckReview|un
 }
 
 async function runChecks(loop:LoopController|undefined,owner:Invocation,candidate:string,base:string,required:Invocation[],integration=false,boundary?:()=>Promise<void>,
-  startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,onlyIndex?:number,skip?:ReadonlySet<number>,retrySuffix?:string):Promise<{checks:CheckObservation[];verification?:Verification}>{
+  startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,onlyIndex?:number,skip?:ReadonlySet<number>,retry?:CheckRetry,deterministicGate=false):Promise<{checks:CheckObservation[];verification?:Verification}>{
       const checks:CheckObservation[]=[];
-      const selected=checksForStage(required,integration?'integration':'candidate');
+      const selected=deterministicGate?required:checksForStage(required,integration?'integration':'candidate');
       for(const [position,requiredCheck] of selected.entries()){
         const index=required.indexOf(requiredCheck);
         if(onlyIndex!==undefined&&index!==onlyIndex||skip?.has(index))continue;
@@ -2217,6 +2257,7 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
         const nativeEvidence=!!logical.nativeCopilot;
         let check=integration&&nativeEvidence?{...physical,id:uuid4()}:physical;
         // A re-run keeps the logical receipt identity and executes beside the original run.
+        const retrySuffix=retry&&(retry.index===undefined||retry.index===index)?retry.suffix:undefined;
         if(retrySuffix)check={...physical,id:logical.id+retrySuffix,directory:derivedArtifactDirectory(logical.directory,retrySuffix)};
         const before=await assessment.reviewCandidate(check,base);
         if('finding' in before||before.candidate!==candidate)return {checks,
@@ -2237,11 +2278,15 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           if(carried){checks.push(carried);continue;}
         }
         const checkProgress:TemporalLifecycleEvent['check']=observeStage?{position:position+1,total:selected.length,
-          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace}:undefined;
-        const execute=(spec:Invocation)=>{
+          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:true as const}:{})}:undefined;
+        const execute=(spec:Invocation):Promise<InvocationOutcome>=>{
           if(checkProgress)observeStage?.('Checking',spec,candidate,base,undefined,checkProgress);
-          return runAssignmentChild(`${workflowInfo().workflowId}/check/${spec.id}`,
+          const observation=runAssignmentChild(`${workflowInfo().workflowId}/check/${spec.id}`,
             nativeEvidence?[spec,[],undefined,undefined,false,{instructions:[],applied:0},true]:[spec],startStage);
+          return deterministicGate?observation.catch((error:unknown)=>{
+            if(CancellationScope.current().consideredCancelled||isCancellation(error)||!(error instanceof ChildWorkflowFailure))throw error;
+            return {state:'unavailable',directory:spec.directory,exitCode:-1,failure:String(error.cause instanceof ActivityFailure?error.cause.cause??error.cause:error.cause??error)} satisfies InvocationOutcome;
+          }):observation;
         };
         let contentionSuggestion:string|undefined,contentionRetries=0,contentionDeadline:number|undefined,contentionExhausted=false;
         const run=async()=>{
@@ -2296,10 +2341,12 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           }
         };
         let checked=await run();
+        const fixtureGate=checked.failureCode===CHECK_FIXTURE_PREREQUISITE&&!!check.checkAdmission&&
+          (deterministicGate||patched('bound-required-check-prerequisites'));
         let fixtureRetry=false;
         let fixtureRecoveryExhausted=false;
         while(checked.failureCode===CHECK_FIXTURE_PREREQUISITE&&check.checkAdmission){
-          if(fixtureRetry||loop?.hasEnvironmentalRecheck(candidate)){
+          if(!fixtureGate&&(fixtureRetry||loop?.hasEnvironmentalRecheck(candidate))){
             fixtureRecoveryExhausted=true;
             break;
           }
@@ -2307,22 +2354,33 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           const receipt:CheckObservation={invocation:failed.id,candidate,base,state:checked.state,exitCode:checked.exitCode,
             directory:checked.directory,failure:checked.failure,failureCode:checked.failureCode};
           observeStage?.('Waiting',failed,candidate,base,`${checked.failure}. ${checkFixtureResumeCondition}`,checkProgress);
-          let delayMs=1000;
-          for(;;){
-            if(boundary)await boundary();
-            const target=check.checkAdmission.target;
-            if(target){
-              const head=await assessment.readDeliveryBase(target);
-              if(head!==base&&head!==candidate){
-                checked={...checked,failureCode:'OBSOLETE_CHECK_INPUT',failure:'Required check target moved while waiting for its fixture'};
-                break;
+          const target=check.checkAdmission.target;
+          const waitForFixture=async()=>{
+            let delayMs=1000;
+            for(;;){
+              if(boundary)await boundary();
+              if(target){
+                const head=await assessment.readDeliveryBase(target);
+                if(head!==base&&head!==candidate){
+                  if(!fixtureGate)
+                    checked={...checked,failureCode:'OBSOLETE_CHECK_INPUT',failure:'Required check target moved while waiting for its fixture'};
+                  return false;
+                }
               }
+              if(await assessment.changedFailedCheckInputs(failed,receipt,failed))return true;
+              await sleep(delayMs);
+              delayMs=Math.min(delayMs*2,600_000);
             }
-            if(await assessment.changedFailedCheckInputs(failed,receipt,failed))break;
-            await sleep(delayMs);
-            delayMs=Math.min(delayMs*2,600_000);
+          };
+          if(fixtureGate){
+            await CancellationScope.withTimeout(check.timeoutMs||DEFAULT_CHECK_TIMEOUT_MS,waitForFixture).catch(error=>{
+              if(!isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
+            });
+            // The original failure goes to the Developer even if the fixture became ready.
+            break;
           }
-          if(checked.failureCode==='OBSOLETE_CHECK_INPUT')break;
+          // Replay the original recovery path for histories without the prerequisite bound.
+          if(!await waitForFixture())break;
           if(boundary)await boundary();
           const suffix='-fixture-'+uuid4();
           check={...physical,id:logical.id+suffix,directory:derivedArtifactDirectory(logical.directory,suffix)};
@@ -2332,7 +2390,7 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           checked=await run();
         }
         checks.push({invocation:logical.id,name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',candidate,base:base,state:checked.state,exitCode:checked.exitCode,directory:checked.directory,
-          failure:checked.failure,failureCode:checked.failureCode,...checkLocation(checked.execution??check),
+          failure:checked.failure,failureCode:checked.failureCode,...(check.mutation?{mutation:true as const}:{}),...checkLocation(checked.execution??check),
           ...(checked.missingCheckLauncher?{missingCheckLauncher:true as const}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{}),
           ...(contentionRetries?{contentionRetried:true as const}:{}),
@@ -2340,13 +2398,14 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           ...(reuse?{policyHash:reuse.policyHash}:{}),
           ...(checked.verificationTiming?{verificationTiming:checked.verificationTiming}:{}),
           ...(physical!==logical||fixtureRetry||contentionRetries||retrySuffix||nativeEvidence&&checked.execution?{execution:checked.execution??check}:{})});
+        const didFail=checked.state!=='completed'||checked.exitCode!==0||checked.failure||checked.failureCode;
         const after=await assessment.reviewCandidate(check,base),currentOwner=await assessment.reviewCandidate(owner,base);
-        if('finding' in after||after.candidate!==candidate||'finding' in currentOwner||currentOwner.candidate!==candidate){
+        if((!(deterministicGate||fixtureGate)||!didFail)&&('finding' in after||after.candidate!==candidate||'finding' in currentOwner||currentOwner.candidate!==candidate)){
           if(checkProgress)observeStage?.('CheckFailed',check,candidate,base,'Candidate changed during required checks',checkProgress);
           return {checks,verification:{candidate,base:base,pass:false,status:'unavailable',
             findings:['Candidate changed during required checks'],evidence:[],directory:check.directory}};
         }
-        if(checked.state!=='completed'||checked.exitCode!==0||checked.failure||checked.failureCode){
+        if(didFail){
           const deadlineRepair=checked.failureCode==='INVOCATION_DEADLINE'&&!!check.checkAdmission;
           const exhausted=fixtureRecoveryExhausted?
             `Automatic check fixture recovery is exhausted. ${checkFixtureResumeCondition} Continue through an authorized retained-candidate assignment.`:undefined;
@@ -2357,7 +2416,21 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           if(checkProgress)observeStage?.(stage,checked.execution??check,candidate,base,
             (checked.failure ? `${checked.failure}${exhausted?' '+exhausted:''}` : `Observed ${checked.state}, exit code ${checked.exitCode??'unavailable'}`)+contentionNote,checkProgress);
           else if(exhausted)observeStage?.('Unavailable',checked.execution??check,candidate,base,`${checked.failure}. ${exhausted}`);
-          const findings=[`Required check ${check.id} did not pass${checked.failure?`: ${checked.failure}`:''}${contentionNote?'.'+contentionNote:''}${checked.output?`${contentionNote?'':'.'} Its output ends:\n${checked.output}`:''}${checkoutNote}`];
+          const gate=deterministicGate||fixtureGate;
+          const findings=[`Required check ${gate?(check.checkName??check.id):check.id} did not pass${gate?` (exit code ${checked.exitCode??'unavailable'})`:''}${checked.failure?`: ${checked.failure}`:''}${contentionNote?'.'+contentionNote:''}${checked.output?`${contentionNote?'':'.'} Its output ends:\n${checked.output}`:''}${checkoutNote}`];
+          const receipt=checks.at(-1)!;
+          const gateEnvironment=!!loop&&checked.failureCode!==CHECK_FIXTURE_PREREQUISITE&&(
+            receipt.contentionExhausted||checked.state==='unavailable'&&checked.exitCode===undefined&&!checked.failureCode||
+            !checked.failureCode&&!!checked.output&&(busyCheckOutput(checked.output)||busyCheckEndpoint(checked.output)));
+          if(gate&&checked.failureCode!=='OBSOLETE_CHECK_INPUT'&&!gateEnvironment){
+            const exit=checked.exitCode??'unavailable';
+            const buildHold=checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));
+            return {checks,verification:{candidate,base,pass:false,status:'rejected',gateRejected:true,directory:check.directory,
+              checkFailure:{name:check.checkName,tier:check.checkTier??'fast',stage:integration?'integration':'candidate'},
+              findings:[...findings,
+                ...(buildHold?[buildHold.reason]:[])],
+              evidence:[`Observed ${checked.state}, exit code ${exit}`]}};
+          }
           const repairableLauncher=checked.failureCode==='ENOENT'&&!!check.checkAdmission&&repairableCheckFailure(checked,check.checkAdmission);
           const environmental=loop&&!repairableLauncher&&isEnvironmentalCheckFailure(checks.at(-1)!,findings);
           const buildHold=!environmental&&checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));
@@ -2400,7 +2473,7 @@ async function checksAfterReview(loop:LoopController|undefined,owner:Invocation,
       failed.contentionExhausted||failed.contentionRetried||index<0)return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
     const earlier=run.checks.slice(0,-1);
     for(const check of earlier)done.add(indexOf(check));
-    const again=await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse&&{policyHash:reuse.policyHash},observeStage,checkout,index,undefined,'-recheck');
+    const again=await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse&&{policyHash:reuse.policyHash},observeStage,checkout,index,undefined,{suffix:'-recheck'});
     const rerun=again.checks.at(-1);
     if(!rerun)return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
     const receipt:CheckObservation={...rerun,...(again.verification?{}:{flakyRetryOf:failed.directory})};
@@ -2451,6 +2524,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         if(previous&&!contributionLead)return previous;
         let assigned=prerequisites.length?{...child.invocation,stdin:contributionInput(child.invocation.stdin,prerequisites)}:child.invocation;
         let childReview=contributionLead?{...child.review!,contributionLead}:child.review;
+        const suggestionTicket=checkSuggestionTicket(review);
+        if(childReview&&suggestionTicket)childReview={...childReview,checkSuggestionTicket:suggestionTicket};
         let childrenToRun=child.children??[],prior=child.observation;
         if(previous&&contributionLead&&childReview){
           const base=reviewedBase(previous);
@@ -2748,7 +2823,12 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         const finding=await assessment.validateIntegrationCandidate(invocationLocation(review.invocation),review.base,candidate,review.integrationTree!,review.integrationMembers);
         if(finding)return {...result,verification:{base:review.base,candidate,status:'unavailable',pass:false,findings:[finding],evidence:[],directory:invocation.directory}};
       }
-      if(!review.targetSatisfaction)observeStage?.('Submitted',author,candidate,review.base);
+      const deterministicGate=!!(review.project?.checks.length||review.project?.bootstrap||review.checks?.length)&&patched('deterministic-ticket-gates-first');
+      if(deterministicGate)result={...result,gateFirst:true};
+      if(!review.targetSatisfaction){
+        if(deterministicGate)observeStage?.('Submitted',author,candidate,review.base,'Required checks starting');
+        else observeStage?.('Submitted',author,candidate,review.base);
+      }
       const emptyContribution=!!review.contributionLead&&(candidate===review.base||await assessment.contributionHasEmptyDiff(invocation.cwd,review.base,candidate));
       // An empty diff changes nothing: the Verifier's report is the outcome and no check or merge applies.
       const unchanged=candidate===review.base||emptyContribution;
@@ -2759,7 +2839,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         :await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,admission)):undefined;
       if(review.integrationMembers&&policy?.policyHash!==review.integrationMembers[0]?.policyHash)
         return {...result,delivery:{status:'unavailable',finding:policy?.finding??'The merged candidate changed the captured check policy.'}};
-      const required=unchanged&&!review.targetSatisfaction?[]:[...(policy?.checks??[]),...(review.checks??[])];
+      const required=unchanged&&!review.targetSatisfaction&&!deterministicGate?[]:[...(policy?.checks??[]),...(review.checks??[])];
       observePolicy?.(policy,required);
       const checkWorkspace=!policy?.finding&&required.find(check=>check.checkWorkspace==='clean')?.cwd;
       const checkRepo=review.project&&{repo:review.project.repo};
@@ -2778,9 +2858,10 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       try{
       const rejected=rejectedAttempt?.outcome.verification;
       let priorReview:PassedCheckReview|undefined;
+      let candidateFixtureRetry:CheckRetry|undefined;
       const sameRejectedCandidate=rejectedAttempt&&rejected&&rejected.candidate===candidate&&rejected.base===review.base&&rejectedAttempt.policyHash===policy?.policyHash;
       if(sameRejectedCandidate&&rejectedAttempt.ownerRecheck)priorReview=rejectedAttempt.passedReview;
-      if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck&&rejected.checkFailure?.kind==='ci'){
+      if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck&&!rejected.gateRejected&&rejected.checkFailure?.kind==='ci'){
         const reason='The remote CI finding still applies to the unchanged candidate. Choose Re-check to try the same commit again.';
         return {...result,contributions,ciChecks:rejectedAttempt.outcome.ciChecks,ciReview:rejectedAttempt.outcome.ciReview,verification:{...rejected,status:'unavailable',
           ownerHold:{kind:'recheck',reason,findings:rejected.findings},resumeCondition:reason}};
@@ -2807,7 +2888,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         const observed=failed?.receipt??observedFailedCheck(rejectedAttempt.outcome);
         const checkHold=!changed&&observed?unchangedCheckHold(observed,rejected):undefined;
         // An unchanged candidate after a Verifier rejection is the Developer's rebuttal: review it once more.
-        const rebuttal=!changed&&!failed&&!checkHold;
+        const rebuttal=!changed&&!failed&&!checkHold&&!rejected.gateRejected;
         // A second rejection of the same candidate goes back to the Developer as findings; the Verifier ladder bounds the loop.
         if(rebuttal&&rejectedAttempt.rebuttalReviewed)return {...result,contributions,checks:rejectedAttempt.outcome.checks,
           ...(rejectedAttempt.verifierRejection?{verifierRejection:{...rejectedAttempt.verifierRejection,rebuttal:true}}:{}),
@@ -2820,6 +2901,10 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
               'Resolve the retained finding or change the failed command’s environment before rechecking.'}};
         if(rebuttal)result={...result,rebuttal:true};
         priorReview=rejectedAttempt.passedReview;
+        if(changed&&failed?.progress.phase==='candidate'&&failed.receipt.failureCode===CHECK_FIXTURE_PREREQUISITE&&
+          patched('candidate-fixture-retry-artifact')){
+          candidateFixtureRetry={index:failed.index,suffix:'-fixture-'+uuid4()};
+        }
         if(changed&&failed&&rejectedAttempt.checks){
           const eligible=reusableChecks(policy);
           for(const receipt of rejectedAttempt.outcome.checks??[]){
@@ -2834,8 +2919,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         verification:{candidate,base:review.base,pass:false,status:review.repair&&policy.repairRequired?'rejected':'unavailable',
           findings:[policy.finding],evidence:[],directory:invocation.directory,
           ...(policy.resumeCondition?{resumeCondition:policy.resumeCondition}:{})}};
-      const checkPolicy=policy?.policyHash?{policyHash:policy.policyHash,origins:checkOrigins}:undefined;
-      const reviewBeforeChecks=!!policy;
+      const checkPolicy=policy?.policyHash?{policyHash:policy.policyHash,origins:deterministicGate?undefined:checkOrigins}:undefined;
+      const reviewBeforeChecks=!!policy&&!deterministicGate;
       const movedWhileQueued=async(checks:CheckObservation[])=>{
         if(checks.at(-1)?.failureCode!=='OBSOLETE_CHECK_INPUT'||!review.concurrentDelivery||!review.project)return false;
         const target=await assessment.readDeliveryBase(review.project);
@@ -2843,11 +2928,66 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       };
       let checks:CheckObservation[]=[];
       if(!reviewBeforeChecks){
-        const checked=await runChecks(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout);
+        const checked=await runChecks(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout,undefined,undefined,candidateFixtureRetry,deterministicGate);
         retainCompletedChecks(checkOrigins,required,checked.checks,false,reusableChecks(policy));
         if(await movedWhileQueued(checked.checks))continue;
         if(checked.verification)return {...result,contributions,...checked};
         checks=checked.checks;
+      }
+      const runCiGate=async(directoryForEvidence:string,beforeReview:boolean):Promise<{checks:CiReceipt[];verification?:Verification;moved?:true}>=>{
+        const ciChecks:CiReceipt[]=[];
+        if(policy?.ciChecks?.length&&review.project&&policy.policyHash){
+          const {repo,target}=review.project, policyHash=policy.policyHash;
+          const deadline=review.ownerResponseTimeoutMs??(review.project.holds?.ownerTimeoutHours??DEFAULT_OWNER_TIMEOUT_HOURS)*MILLISECONDS_PER_HOUR;
+          const ticket=review.ticket&&review.temporalRoute?{...review.ticket,state:review.temporalRoute.state}:undefined;
+          const state=review.temporalRoute?.state;
+          for(const [index,check] of policy.ciChecks.entries()){
+            if(boundary)await boundary();
+            if(review.concurrentDelivery){
+              const actual=await assessment.readDeliveryBase(review.project);
+              if(actual!==review.base&&actual!==candidate)return {checks:ciChecks,moved:true};
+            }
+            const prior=ciPasses[index];
+            const reusable=prior&&prior.candidate===candidate&&prior.base===review.base&&prior.policyHash===policyHash?prior:undefined;
+            const identity=reusable?.identity??uuid4();
+            const directory=reusable?.directory??derivedArtifactDirectory(invocation.directory,`-ci-${identity}`);
+            const receipt=reusable?await retainRemoteCheck(reusable,directoryForEvidence,ticket):
+              await runRemoteCheck({check,repo,target,cwd:invocation.cwd,candidate,base:review.base,policyHash,identity,directory,...(state?{state}:{})},
+              directoryForEvidence,ticket,deadline,(reason,run,attempt)=>observeStage?.('Waiting for CI',
+                {...invocation,id:attempt?.identity??identity,directory:attempt?.directory??directory},candidate,review.base,reason,
+                undefined,undefined,{name:check.name,url:run?.url}),boundary);
+            ciChecks.push(receipt);
+            if(receipt.status==='passed')ciPasses[index]=receipt;
+            observeStage?.(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',
+              {...invocation,id:receipt.identity,directory:receipt.directory},candidate,
+              review.base,receipt.reason,undefined,receipt.completedAt,{name:check.name,url:receipt.run?.url,conclusion:receipt.conclusion});
+            if(review.concurrentDelivery){
+              const actual=await assessment.readDeliveryBase(review.project);
+              if(actual!==review.base&&actual!==candidate)return {checks:ciChecks,moved:true};
+            }
+            if(receipt.status!=='passed'){
+              const finding=`Required CI check ${check.name}: ${receipt.conclusion}.${receipt.run?' '+receipt.run.url:''}${receipt.reason?' '+receipt.reason:''}`;
+              const recheck=(receipt.status==='unavailable'||receipt.setupFailure)&&(!beforeReview||patched(candidateCiGateRecovery));
+              return {checks:ciChecks,
+                verification:{candidate,base:review.base,pass:false,status:recheck?'unavailable':'rejected',
+                directory:receipt.directory,findings:[finding,ciEvidenceText(receipt)],evidence:[receipt.directory],
+                checkFailure:{kind:'ci',name:check.name,stage:beforeReview?'candidate':'integration'},
+                ...(beforeReview?{gateRejected:true}:{}),
+                ...(recheck?{resumeCondition:receipt.setupFailure?'Resolve the reported CI setup failure and choose Re-check.':
+                  receipt.conclusion==='queued'?'Choose Re-check when a CI runner is available.':
+                  receipt.conclusion==='cancelled'?'Choose Re-check when ready to start a new CI run.':
+                    'Restore access to the configured CI service and choose Re-check.'}:{})}};
+            }
+          }
+        }
+        return {checks:ciChecks};
+      };
+      const earlyCi=deterministicGate&&policy?.ciChecks?.length?await runCiGate(invocation.directory,true):undefined;
+      if(earlyCi?.moved)continue;
+      if(earlyCi?.verification)return {...result,contributions,checks,ciChecks:earlyCi.checks,verification:earlyCi.verification};
+      if(deterministicGate&&review.concurrentDelivery&&review.project){
+        const actual=await assessment.readDeliveryBase(review.project);
+        if(actual!==review.base&&actual!==candidate)continue;
       }
       const priorSourceRejection=rejectedAttempt?.sourceRejection;
       const rejectedReview=priorSourceRejection&&priorSourceRejection.candidate!==candidate&&priorSourceRejection.base===review.base&&
@@ -2858,8 +2998,11 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const narrowedAcceptance=review.narrowingDecision?review.team?.acceptance:undefined;
       const caseList=review.integrationMembers?null:
         review.team&&(review.team.caseList===undefined?briefCaseList(review.team):review.team.caseList);
-      const ciPlan=review.deliver&&policy?.ciChecks?.length?policy.ciChecks:undefined;
-      const context={candidate,base:review.base,author:result.directory,checks,...(narrowedAcceptance?{narrowedAcceptance}:{}),
+      const ciPlan=!deterministicGate&&review.deliver&&policy?.ciChecks?.length?policy.ciChecks:undefined;
+      const context={candidate,base:review.base,author:result.directory,checks,
+        ...(deterministicGate?{deterministicGate:true as const}:{}),
+        ...(earlyCi?.checks.length?{ciChecks:earlyCi.checks.map(receipt=>({name:receipt.check.name,conclusion:receipt.conclusion,url:receipt.run?.url}))}:{}),
+        ...(narrowedAcceptance?{narrowedAcceptance}:{}),
         ...(caseList!==undefined?{caseList}:{}),
         ...(result.rebuttal&&rejected?{rebuttal:{previousFindings:rejected.findings,
           instruction:'The Developer returned the same candidate in response to these findings. Read its report under author and reassess; uphold a finding only with evidence.'}}:{}),
@@ -2877,7 +3020,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const passCount=review.project?.review?.firstPassVerifiers??1;
       const reviewEachCandidate=passCount>1&&patched('run-configured-verifiers-on-each-candidate-review');
       const allowPartial=review.project?.review?.allowPartialVerifiers===true;
-      const retainedReview=reviewBeforeChecks&&priorReview&&
+      const retainedReview=(reviewBeforeChecks||deterministicGate)&&priorReview&&
         (!reviewEachCandidate||allowPartial||priorReview.firstPassVerifiersCompleted===passCount)&&
         await assessment.canRetainCheckReview(priorReview.verifier,priorReview.verification,sourceMvp)
         ?priorReview:undefined;
@@ -2989,7 +3132,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         return recordPassCompletion?{reason:reason.replace(/\s+/g,' ').trim().slice(0,160)||'No usable verdict',invocation:last}:undefined;
       };
       // Preserve the previous Verifier dispatch order when replaying older histories.
-      const needsFirstPasses=reviewEachCandidate||!rejectedAttempt||(recordPassCompletion&&!allowPartial&&!!rejectedAttempt.outcome.secondOpinion);
+      const firstReview=!rejectedAttempt||deterministicGate&&rejected?.gateRejected&&!rejected.reviewedDirectory&&!loop?.recordedRepairs?.verifier;
+      const needsFirstPasses=reviewEachCandidate||firstReview||(recordPassCompletion&&!allowPartial&&!!rejectedAttempt?.outcome.secondOpinion);
       const concurrentPasses=!retainedReview&&needsFirstPasses&&passCount>1
         ?holdResult(Promise.all(Array.from({length:passCount-1},(_,index)=>secondOpinion(index+2)))):undefined;
       let observed=await runVerifier();
@@ -3107,8 +3251,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         recordPassCompletion?secondOpinionNote:undefined);
       if(verification.status==='rejected'||verification.pass)observeReview?.({verifier,verification,model,
         ...(firstPassVerifiersCompleted?{firstPassVerifiersCompleted}:{}),
-        ...(recordPassCompletion?reviewCompletion:{}),...(followUps?{followUps}:{})},reviewBeforeChecks);
-      const reconciledChecks=!!candidateChecksBase&&candidateChecksBase!==review.base;
+        ...(recordPassCompletion?reviewCompletion:{}),...(followUps?{followUps}:{})},reviewBeforeChecks||deterministicGate&&!!review.deliver);
+      const reconciledChecks=!deterministicGate&&!!candidateChecksBase&&candidateChecksBase!==review.base;
       let early:Awaited<ReturnType<typeof checksAfterReview>>|undefined;
       if(concurrentChecks){
         // A rejection does not wait for a check still running or waiting beside it: cancel it and join before its checkout is released.
@@ -3138,7 +3282,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
             priorRevision={outcome:{...result,contributions,checks:checked.checks,verification,...transportEvidence},policy};
           continue;
         }
-        if(checked.verification)return {...result,contributions,...checked,...transportEvidence,...(recordPassCompletion?reviewCompletion:{})};
+        if(checked.verification)return {...result,contributions,...checked,...transportEvidence,...(recordPassCompletion?reviewCompletion:{}),
+          verification:checked.verification.gateRejected?{...checked.verification,reviewedDirectory:verification.directory}:checked.verification};
         checks=checked.checks;
       }
       const outcome:InvocationOutcome={...result,contributions,checks,verification,...transportEvidence,...reviewCompletion,
@@ -3172,53 +3317,25 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           priorRevision={outcome:{...outcome,integrationChecks:integration.checks},policy};
         if(await movedWhileQueued(integration.checks))continue;
         const integrated:InvocationOutcome & {integrationChecks:CheckObservation[]}={...outcome,integrationChecks:integration.checks};
-        const integrationFailure=(verification:Verification):InvocationOutcome=>({...integrated,verification,
-          ...(review.repair&&verification.status==='rejected'?{}:{delivery:{status:'unavailable',finding:'Required integration checks did not pass'}})});
+        const integrationFailure=(failed:Verification):InvocationOutcome=>({...integrated,
+          verification:failed.gateRejected?{...failed,reviewedDirectory:verification.directory}:failed,
+          ...(review.repair&&failed.status==='rejected'?{}:{delivery:{status:'unavailable',finding:'Required integration checks did not pass'}})});
         if(integration.verification)return integrationFailure(integration.verification);
         if(boundary)await boundary();
-        if(policy?.ciChecks?.length&&review.project&&policy.policyHash){
-          const {repo,target}=review.project, policyHash=policy.policyHash;
-          const deadline=review.ownerResponseTimeoutMs??(review.project.holds?.ownerTimeoutHours??DEFAULT_OWNER_TIMEOUT_HOURS)*MILLISECONDS_PER_HOUR;
-          const ticket=review.ticket&&review.temporalRoute?{...review.ticket,state:review.temporalRoute.state}:undefined;
-          const state=review.temporalRoute?.state;
-          const ciChecks=integrated.ciChecks=[] as CiReceipt[];
-          for(const [index,check] of policy.ciChecks.entries()){
-            if(boundary)await boundary();
-            if(review.concurrentDelivery){
-              const actual=await assessment.readDeliveryBase(review.project);
-              if(actual!==review.base&&actual!==candidate)continue reconcileCandidate;
-            }
-            const prior=ciPasses[index];
-            const reusable=prior&&prior.candidate===candidate&&prior.base===review.base&&prior.policyHash===policyHash?prior:undefined;
-            const identity=reusable?.identity??uuid4();
-            const directory=reusable?.directory??derivedArtifactDirectory(invocation.directory,`-ci-${identity}`);
-            const receipt=reusable?await retainRemoteCheck(reusable,verifier.directory,ticket):
-              await runRemoteCheck({check,repo,target,cwd:invocation.cwd,candidate,base:review.base,policyHash,identity,directory,...(state?{state}:{})},
-              verifier.directory,ticket,deadline,(reason,run,attempt)=>observeStage?.('Waiting for CI',
-                {...invocation,id:attempt?.identity??identity,directory:attempt?.directory??directory},candidate,review.base,reason,
-                undefined,undefined,{name:check.name,url:run?.url}),boundary);
-            ciChecks.push(receipt);
-            if(receipt.status==='passed')ciPasses[index]=receipt;
-            observeStage?.(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',
-              {...invocation,id:receipt.identity,directory:receipt.directory},candidate,
-              review.base,receipt.reason,undefined,receipt.completedAt,{name:check.name,url:receipt.run?.url,conclusion:receipt.conclusion});
-            if(review.concurrentDelivery){
-              const actual=await assessment.readDeliveryBase(review.project);
-              if(actual!==review.base&&actual!==candidate)continue reconcileCandidate;
-            }
-            if(receipt.status!=='passed'){
-              const finding=`Required CI check ${check.name}: ${receipt.conclusion}.${receipt.run?' '+receipt.run.url:''}${receipt.reason?' '+receipt.reason:''}`;
-              const recheck=receipt.status==='unavailable'||receipt.setupFailure;
-              return {...integrated,ciReview:{status:'passed',directory:verification.directory},
-                verification:{candidate,base:review.base,pass:false,status:recheck?'unavailable':'rejected',
-                directory:receipt.directory,findings:[finding,ciEvidenceText(receipt)],evidence:[receipt.directory],
-                checkFailure:{kind:'ci',name:check.name,stage:'integration'},
-                ...(recheck?{resumeCondition:receipt.setupFailure?'Resolve the reported CI setup failure and choose Re-check.':
-                  receipt.conclusion==='queued'?'Choose Re-check when a CI runner is available.':
-                  receipt.conclusion==='cancelled'?'Choose Re-check when ready to start a new CI run.':
-                    'Restore access to the configured CI service and choose Re-check.'}:{})}};
+        if(earlyCi?.checks.length){
+          integrated.ciChecks=earlyCi.checks;
+          if(verifier.directory!==invocation.directory){
+            const ticket=review.ticket&&review.temporalRoute?{...review.ticket,state:review.temporalRoute.state}:undefined;
+            for(const receipt of earlyCi.checks){
+              const retained=await retainRemoteCheck(receipt,verifier.directory,ticket);
+              if(retained.status!=='passed')return {...integrated,delivery:{status:'unavailable',finding:retained.reason}};
             }
           }
+        }else if(!deterministicGate&&policy?.ciChecks?.length&&review.project&&policy.policyHash){
+          const ci=await runCiGate(verifier.directory,false);
+          if(ci.moved)continue;
+          integrated.ciChecks=ci.checks;
+          if(ci.verification)return {...integrated,ciReview:{status:'passed',directory:verification.directory},verification:ci.verification};
         }
         if(review.targetSatisfaction&&review.project){
           if(await assessment.readDeliveryBase(review.project)!==candidate)
@@ -3270,7 +3387,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         do{
           if(boundary)await boundary();
           const {execution:_authorExecution,contributions:_team,...evidence}=integrated;
-          const publicationReview=reconciledChecks?{...review,candidateChecksBase}:review;
+          const publicationReview=deterministicGate?{...review,deterministicGate:true as const}:reconciledChecks?{...review,candidateChecksBase}:review;
           delivery=checkout||sourceMvp?await publication.deliverCandidate(owner,publicationReview,evidence,policy,verifier,sourceMvp,checkout):
             await publication.deliverCandidate(owner,publicationReview,evidence,policy,verifier);
           if(delivery.status==='busy'){
@@ -3366,6 +3483,7 @@ export interface GoalOutcome {
   effect: 'change';
   dependencies: string[];
   trackerTicket?:true;
+  gateSetup?:true;
 }
 
 

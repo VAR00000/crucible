@@ -96,6 +96,7 @@ async function postCiEvidence(receipt,ticket){
 export const recordRemoteCi=(receipt,verifierDirectory,ticket)=>observe(()=>{
   mkdirSync(receipt.directory,{recursive:true});
   retain(receipt.directory,'ci-evidence.json',receipt);
+  mkdirSync(verifierDirectory,{recursive:true});
   retain(verifierDirectory,`ci-${receipt.identity}.json`,receipt);
   if(ticket)void postCiEvidence(receipt,ticket).catch(()=>{});
 });

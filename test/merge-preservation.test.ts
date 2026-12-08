@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
@@ -84,7 +85,7 @@ test('joint integration stages conflicts and binds its resolution to every sourc
  t.after(()=>store.close());
  ensureTemporalRoute(store,project);
  const keys=['alpha','beta','gamma'];
- const plan=keys.map((key,index)=>({key,outcome:'Keep '+key,acceptance:['Read '+key],covers:[index],dependencies:[]}));
+ const plan=keys.map((key,index)=>({key,outcome:caseOutcome('Keep '+key,'Read '+key),acceptance:['Read '+key],covers:[index],dependencies:[]}));
  const brief={outcome:'Keep every behavior',acceptance:plan.flatMap(item=>item.acceptance),dependencies:[]};
  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
  store.updateIntake(intake.id,intake.revision,{brief,plan,ready:true,pending:false,instructions:captureInstructions(root)});

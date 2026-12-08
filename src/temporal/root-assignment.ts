@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { caseTickets, caseWasOverridden } from '../case-dispatch.ts';
 import { backendAgentCommand } from '../backend-command.ts';
 import type { BackendSelection } from '../backend-config.ts';
-import { briefCaseList, closedCaseBlock } from '../closed-cases.ts';
+import { briefCaseList, closedCaseBlock, formatCaseBlock, omitCaseBlocks } from '../closed-cases.ts';
 import { factoryWorkspaceBranch, GitDelivery } from '../git.ts';
 import type { GoalRoleInvocationIds } from '../native-model.ts';
 import type { Invocation } from '../herdr.ts';
@@ -101,8 +102,18 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   const deadlines = invocationTimeouts(project);
   const ticketSource = root.ticketSource;
   const sources = ticketSource?.file ? [...intake.sources ?? [], ticketSource] : intake.sources;
+  const localCases=briefCaseList(job);
+  let developerJob=job;
+  if(root.remainingAcceptance){
+    developerJob={...job,acceptance:root.remainingAcceptance};
+    if(localCases&&!briefCaseList(developerJob)){
+      const [outcome,...criteria]=omitCaseBlocks([job.outcome,...job.acceptance]);
+      developerJob={...developerJob,outcome:outcome+'\n\n'+formatCaseBlock(localCases),
+        acceptance:root.remainingAcceptance.map(text=>criteria[job.acceptance.indexOf(text)]??text).filter(text=>text.trim())};
+    }
+  }
   const make = (role: 'developer'|'verifier'): Invocation => {
-    const assigned=role==='developer'&&root.remainingAcceptance?{...job,acceptance:root.remainingAcceptance}:job;
+    const assigned=role==='developer'?developerJob:job;
     const command = commandForRole(role, assigned, project);
     return supplyTemporalEvidenceReader({
       ...command, id: root.roleIds?.[role] ?? root.id + '-' + role, directory: join(root.directory, role), cwd: workspace.path,
@@ -113,8 +124,14 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
     },root.evidenceReader);
   };
   const resultBrief = { id: job.id, outcome: job.outcome, acceptance: job.acceptance, briefRevision: job.briefRevision };
-  let caseList=briefCaseList(resultBrief);
-  if(caseList===undefined&&ticketSource?.status==='read'&&ticketSource.file){
+  let caseList=localCases;
+  const overrides=intake.caseOverrides?.length?caseTickets(project,intake):[];
+  const ticket=overrides.find(item=>item.key===(root.planKey??'outcome'));
+  // A single-ticket rerun can bind an issue from its intake message. The manifest keeps the dispatch source, not the conversation.
+  const sourcedTicket=ticket&&!intake.plan&&!ticket.ticket?.ref&&ticketSource
+    ?caseTickets(project,{...intake,brief:{...brief,ticket:{ref:ticketSource.url}}})[0]:undefined;
+  const dispatchAsIs=ticket&&caseWasOverridden(intake,ticket)||sourcedTicket&&caseWasOverridden(intake,sourcedTicket);
+  if(caseList===undefined&&!dispatchAsIs&&ticketSource?.status==='read'&&ticketSource.file){
     const {body}=JSON.parse(validateSourceArtifact(ticketSource)!.toString('utf8'));
     if(typeof body==='string')caseList=closedCaseBlock(body);
   }

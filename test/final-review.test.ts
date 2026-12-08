@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -35,7 +36,7 @@ test('aggregate preparation reviews the retained scope after pending cancellatio
   assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
   const keys=['first','removed','last'];
   const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:keys.map((key,index)=>({
-    key,outcome:key,acceptance:[acceptance[index]!],covers:[index],dependencies:[],
+    key,outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],dependencies:[],
   }))});
   const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'goal'));
   const candidate=await git.target(project);
@@ -90,8 +91,8 @@ test('final review uses retained issue bodies and comments and distinguishes wai
     url:intakeUrl,message:0,status:'read',observedAt:new Date().toISOString(),invocation:'reference-issue',
     directory:intakeDirectory,file:intakeFile,sha256:createHash('sha256').update(intakeBytes).digest('hex'),
   }],plan:[
-    {key:'export',outcome:'Export the data',acceptance:[goal.acceptance[0]!],covers:acceptance.map((_,index)=>index).filter(index=>index!==1&&index!==59),dependencies:[]},
-    {key:'archive',outcome:'Archive the result',acceptance:[goal.acceptance[1]!],covers:[1,59],dependencies:[]},
+    {key:'export',outcome:caseOutcome('Export the data',goal.acceptance[0]!),acceptance:[goal.acceptance[0]!],covers:acceptance.map((_,index)=>index).filter(index=>index!==1&&index!==59),dependencies:[]},
+    {key:'archive',outcome:caseOutcome('Archive the result',goal.acceptance[1]!),acceptance:[goal.acceptance[1]!],covers:[1,59],dependencies:[]},
   ]});
   const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'goal'));
   const candidate=await git.target(project);

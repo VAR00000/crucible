@@ -34,16 +34,18 @@ test('overflowed artifact siblings retain input binding and distinct determinist
   }
 });
 
-for (const fixtureRetry of [false, true]) test(
-  `Temporal ${fixtureRetry ? 'fixture recovery and integration' : 'integration'} preserves valid long check artifacts`,
+for (const scenario of ['integration', 'fixture recovery and integration', 'integration prerequisite failure']) test(
+  `Temporal ${scenario} preserves valid long check artifacts`,
   // The outer guard also covers service startup, Worker creation, and replay.
   { timeout: 120_000 }, async t => {
+    const fixtureRetry = scenario === 'fixture recovery and integration';
+    const fixtureFailure = scenario === 'integration prerequisite failure';
     const root = mkdtempSync(join(tmpdir(), 'hf-derived-path-'));
     const queue = randomUUID(), candidate = 'a'.repeat(40), base = 'b'.repeat(40);
     const owner = { id: randomUUID(), directory: join(root, 'author'), cwd: root, executable: process.execPath, args: [] };
     const verifier = { ...owner, id: randomUUID(), directory: join(root, 'reviewer') };
     const check = retainInvocationInput({ ...owner, id: randomUUID(), directory: join(root, 'c'.repeat(250)),
-      stdin: 'Retained required-check input', ...(fixtureRetry ? { checkAdmission: {} } : {}) });
+      stdin: 'Retained required-check input', ...(fixtureRetry || fixtureFailure ? { checkAdmission: { candidate, base } } : {}) });
     const attempts = [];
     const server = await service(root, { persistent: false });
     let connection;
@@ -58,6 +60,8 @@ for (const fixtureRetry of [false, true]) test(
       acquireDispatchSlot: acquireFixtureDispatchSlot, releaseDispatchSlot,
       async executeInvocation(spec) {
         attempts.push(spec);
+        if (fixtureRetry && spec.id === owner.id + '-repair-1')
+          assert.match(spec.stdin, /Fixture prerequisite restored before the next attempt/);
         if (spec.stdinArtifact) assert.equal(readInvocationInput(spec), 'Retained required-check input');
         try { mkdirSync(spec.directory, { recursive: true }); }
         catch (error) {
@@ -65,7 +69,8 @@ for (const fixtureRetry of [false, true]) test(
             failure: `${error.code}: ${spec.directory}`, failureCode: error.code };
         }
         writeFileSync(join(spec.directory, 'invocation.json'), JSON.stringify(spec));
-        if (fixtureRetry && spec.id === check.id) return { state: 'completed', exitCode: 1, directory: spec.directory,
+        if ((fixtureRetry && spec.id === check.id) || (fixtureFailure && spec.id === check.id+'-integration'))
+          return { state: 'completed', exitCode: 1, directory: spec.directory,
           failure: 'Fixture prerequisite restored before the next attempt', failureCode: CHECK_FIXTURE_PREREQUISITE };
         return { state: 'completed', exitCode: 0, directory: spec.directory };
       },
@@ -77,11 +82,17 @@ for (const fixtureRetry of [false, true]) test(
     } });
     await worker.runUntil(() => server.connection.withAbortSignal(t.signal, async () => {
       const workflow = await client.workflow.start('invocationProof', { workflowId: queue, taskQueue: queue,
-        args: [owner, [], { invocation: verifier, base, checks: [check], deliver: true }] });
+        args: [owner, [], { invocation: verifier, base, checks: [check], deliver: true, ...(fixtureRetry ? { repair: true } : {}) }] });
       const result = await workflow.result();
-      assert.equal(result.delivery?.status, 'delivered', JSON.stringify(result));
-      assert.equal(result.checks[0].invocation, check.id);
-      assert.equal(result.integrationChecks[0].invocation, check.id + '-integration');
+      if(fixtureFailure){
+        assert.equal(result.verification.status,'rejected');
+        assert.equal(result.verification.checkFailure.stage,'integration');
+        assert.match(result.verification.findings[0],/Fixture prerequisite restored before the next attempt/);
+        assert.equal(result.delivery.status,'unavailable');
+      }else assert.equal(result.delivery?.status,'delivered',JSON.stringify(result));
+      const checkedId = fixtureRetry ? check.id + '-repair-1' : check.id;
+      assert.equal(result.checks[0].invocation, checkedId);
+      assert.equal(result.integrationChecks[0].invocation, checkedId + '-integration');
       assert.equal(result.checks[0].candidate, candidate);
       assert.equal(result.integrationChecks[0].base, base);
       assert.equal(dirname(result.integrationChecks[0].directory), dirname(check.directory));
@@ -90,11 +101,12 @@ for (const fixtureRetry of [false, true]) test(
       if (fixtureRetry) {
         assert.match(result.checks[0].execution.id, /-fixture-/);
         assert.equal(dirname(result.checks[0].directory), dirname(check.directory));
+        assert.equal(result.repairs, 1);
       } else assert.equal(result.checks[0].directory, check.directory);
+      assert.equal(attempts.filter(spec=>spec.id.startsWith(checkedId+'-integration')).length,1);
       assert.ok(attempts.every(spec => basename(spec.directory).length <= 255));
       const history = await workflow.fetchHistory();
       await Worker.runReplayHistory(workflows, history, queue);
-      t.diagnostic('Long original component retained; derived checks complete with distinct bound artifacts');
     }));
   },
 );

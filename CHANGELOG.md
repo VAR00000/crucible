@@ -45,6 +45,29 @@
 - Approving or declining a worker request from the dashboard records the owner's decision in the watcher history.
 - When a dashboard answer closes an escalation, its brief shows who answered the hold, when, and what they decided.
 
+- The Runner finishes the candidate’s required checks before starting the Verifier and sends failures back with the check name, exit code and recent output.
+- Missing, timed-out and crashed check commands fail the candidate gate.
+- A missing prerequisite in any required check, including integration, goes back to the Developer after a bounded wait, even if it is restored during that wait.
+- A project with an empty check list must explicitly enable bootstrap.
+- Repeated required check failures trigger focused repairs and can go to the Orchestrator for triage under the same repair limit as Verifier rejections.
+- A failed re-check with a pending narrowing request returns to the owner before another repair.
+- The Verifier focuses on acceptance and design that passing checks leave open.
+- Goals for projects without configured checks get a setup ticket that must land before feature work starts.
+- Projects can configure a mutation check that rejects candidates with too many surviving mutants and lists them.
+- Tickets show when mutation is unconfigured.
+- Tickets keep suggestions for turning mechanical findings into checks, including suggestions from reviews of their contributions.
+
+- Renaming a planned tracker ticket keeps its acceptance answer and any override for the same brief.
+- Routed assignments use the acceptance cases approved for the ticket being dispatched.
+- Developers start tickets only once their local briefs contain a valid list of acceptance cases or the owner approves an override.
+- When a ticket needs clearer acceptance, Needs you shows one question for the owner to answer before work starts.
+- Owners can choose Dispatch as is on the question or use a CLI flag, and the ticket timeline records their choice.
+- After you answer an acceptance question, an unresolved ticket asks for a dispatch decision once.
+- Routed assignments require the approved acceptance cases or an owner override.
+- Developers keep the acceptance case list when a ticket is partly complete.
+- Case lists beside HTML comments stay out of published tracker text.
+- Projects can opt out of requiring acceptance case lists before dispatch.
+
 - Now keeps tickets waiting for overlapping work in Running and marks them as waiting.
 - Running rows keep their elapsed time visible as it updates.
 - The phone header fits at 360 pixels with release notes and notification controls visible.

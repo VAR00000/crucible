@@ -1,4 +1,6 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
+import {withoutCaseBlocks} from '../../src/closed-cases.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -52,8 +54,8 @@ const retainedAuthor = {
 };
 const brief = { outcome: goal, effect: 'result', dependencies: [], acceptance: [first, second] };
 const plan = [
-  { key: 'summary', outcome: first, effect: 'result', acceptance: [first], covers: [0], dependencies: [] },
-  { key: 'example', outcome: second, effect: 'result', acceptance: [second], covers: [1], dependencies: ['summary'] },
+  { key: 'summary', outcome: caseOutcome(first,first), effect: 'result', acceptance: [first], covers: [0], dependencies: [] },
+  { key: 'example', outcome: caseOutcome(second,second), effect: 'result', acceptance: [second], covers: [1], dependencies: ['summary'] },
 ];
 const plannerRequest = `${goal}. Skip the planning interview and prepare the brief now. This is a read-only assessment, with no code changes or external dependencies. `
   + `Plan two result outcomes, labeled exactly “${first}” and “${second}”. The example assessment depends on the summary assessment. `
@@ -63,8 +65,8 @@ function assertPlanningResult(settled) {
   assert.equal(settled.brief?.effect, 'result');
   assert.deepEqual(settled.brief.dependencies, []);
   assert.equal(settled.plan?.length, 2);
-  const summary = settled.plan.find(item => item.outcome === first);
-  const example = settled.plan.find(item => item.outcome === second);
+  const summary = settled.plan.find(item => withoutCaseBlocks(item.outcome) === first);
+  const example = settled.plan.find(item => withoutCaseBlocks(item.outcome) === second);
   assert.ok(summary && example, 'The live plan must preserve the two requested outcome labels');
   for (const outcome of [summary, example]) {
     assert.equal(outcome.effect ?? settled.brief.effect, 'result');
@@ -584,7 +586,7 @@ test('routed Copilot specifications and native launch transport preserve the iso
   assert.deepEqual(store.fenceDrainedRepository(repo, 'copilot-fixture'), []);
   assert.deepEqual(store.selectTemporalRoute(repo, 'copilot-fixture'), []);
   const intake = changeScenario ? store.createIntake(project.id, changeOutcome, { backend, projectConfigFile, brief: {
-    outcome: changeOutcome, effect: 'change', acceptance: [`Preserve the original README and append exactly ${JSON.stringify(sourceLine)}`], dependencies: [],
+    outcome: caseOutcome(changeOutcome,`Preserve the original README and append exactly ${JSON.stringify(sourceLine)}`), effect: 'change', acceptance: [`Preserve the original README and append exactly ${JSON.stringify(sourceLine)}`], dependencies: [],
   } }) : store.createIntake(project.id, planningScenario ? plannerRequest : goal, { backend, projectConfigFile });
   server = await service(root);
   connection = await connectTemporalWorker(server.address);

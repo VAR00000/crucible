@@ -81,7 +81,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         setInterval(()=>{},100);
       }else{
         if(${checkBefore})assert.notEqual(documentation,'Still incomplete');
-        else if(${checkRepair||rereview})assert.equal(documentation,'Complete usage example');
+        else if(${checkRepair})assert.equal(documentation,'Complete usage example');
         else assert.ok(documentation);
         if(${environmentRepair})assert.ok(process.env.PATH.includes(${JSON.stringify(tooling)}));
       }`]}]};
@@ -122,20 +122,8 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         if(${policyRepair}){
           assert.match(evidence.verification.findings[0],/leftover Git conflict markers/);
         }else if(${checkRepair}||${checkBefore}&&evidence.verification.directory===evidence.checks[0]?.directory){
-          const retried=${!deadlineRepair&&!executableRepair};
-          assert.match(evidence.verification.findings[0],retried
-            ? /^Check failed after a passed review, and again on a re-run of the same candidate and base\. Required check .* did not pass/
-            : /^Required check .* did not pass/);
-          if(retried){
-            const at=evidence.checks.at(-1),prior=at.directory.slice(0,-'-recheck'.length);
-            assert.match(at.directory,/-recheck$/);
-            const first=JSON.parse(fs.readFileSync(require('node:path').join(prior,'invocation.json'),'utf8'));
-            const second=JSON.parse(fs.readFileSync(require('node:path').join(at.directory,'invocation.json'),'utf8'));
-            assert.equal(second.id,first.id+'-recheck');
-            assert.deepEqual(second.checkAdmission,first.checkAdmission);
-            assert.equal(second.executable,first.executable);
-            assert.deepEqual(second.args,first.args);
-          }
+          assert.match(evidence.verification.findings[0],/^Required check .* did not pass/);
+          assert.equal(evidence.verification.gateRejected,true);
           if(${launcherCheck}){
             assert.ok(evidence.checks[0].exitCode>0);
             assert.match(fs.readFileSync(require('node:path').join(evidence.checks[0].directory,'stderr.log'),'utf8'),/factory-fixture-check.*not recognized/);
@@ -152,8 +140,8 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
           assert.equal(evidence.checks[0].base,${JSON.stringify(base)});
         }else {
           assert.ok(evidence.verification.findings.includes('Usage example incomplete'),JSON.stringify(evidence.verification.findings));
-          assert.ok(!(evidence.checks??[]).some(check=>check.state==='completed'&&check.exitCode===0),
-            'Repair input cannot carry a passing speculative check from a rejected attempt');
+          assert.ok((evidence.checks??[]).every(check=>check.state==='completed'&&check.exitCode===0),
+            'Only passed candidate checks precede a Verifier rejection');
           if(${largeVerdict})assert.equal(evidence.verification.evidence[0],${JSON.stringify(verdictMarker.split(' '))}.join(' ')+' original source evidence'.repeat(12000));
         }}
       if(repair&&${toolCheck}){
@@ -285,8 +273,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
           const directory=join(invocation.directory,'check-0');
           settledReviews.add(directory);
           if(!rejected)return verdict;
-          // Settle the speculative check before returning the rejection so the fixture
-          // exercises receipt discard even when the check completes successfully.
+          // A passing gate must already be recorded before the independent verdict.
           const deadline=Date.now()+20000;
           while(Date.now()<deadline){
             const {events}=await handle.query('workflowReports');
@@ -296,7 +283,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
             }
             await setTimeout(50,undefined,{signal:context.cancellationSignal});
           }
-          throw ApplicationFailure.nonRetryable(`Speculative check did not settle beside rejected review ${verdict.directory}`);
+          throw ApplicationFailure.nonRetryable(`Candidate check did not pass before rejected review ${verdict.directory}`);
         }
         return verdict;
       },async prepareSourceRepair(...args){
@@ -382,12 +369,9 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
       }else{
         const result=await workflow.result();assert.equal(result.repairs,amendedRepair?0:sameCandidate&&!frozen?3:stillBroken||checkBefore?2:1,JSON.stringify(result));
         if(!checkRepair&&!checkBefore){
-          assert.equal(result.repairKinds.check,0,'A speculative check cannot charge a check repair round');
-          for(const attempt of result.repairHistory.attempts.filter(item=>item.kind==='verifier')){
-            assert.ok(!(attempt.checks??[]).some(check=>check.state==='completed'&&check.exitCode===0),
-              `Rejected attempt ${attempt.sequence} retained a passing check`);
-            assert.equal(attempt.remainingChecks??0,0);
-          }
+          assert.equal(result.repairKinds.check,0,'Passing candidate gates do not use a check repair round');
+          for(const attempt of result.repairHistory.attempts.filter(item=>item.kind==='verifier'))
+            assert.ok((attempt.checks??[]).every(check=>check.state==='completed'&&check.exitCode===0));
         }
         const assertCheckLaunches=()=>{
           for(const directory of rejectedChecks.keys())assert.ok(result.repairHistory.attempts.some(attempt=>
@@ -395,8 +379,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
           `A discarded speculative launch must belong to the rejected attempt ${directory}`);
           const settled=new Set(rejectedChecks.values());
           const attempts=result.repairHistory.attempts;
-          const receipts=[...(result.checks??[]),...(result.integrationChecks??[]),
-            ...attempts.filter(attempt=>attempt.kind==='check').flatMap(attempt=>attempt.checks??[])];
+          const receipts=[...(result.checks??[]),...(result.integrationChecks??[]),...attempts.flatMap(attempt=>attempt.checks??[])];
           for(const receipt of receipts.filter(check=>check.name==='documentation')){
             settled.add(receipt.directory);
             if(receipt.directory.endsWith('-recheck'))settled.add(receipt.directory.slice(0,-'-recheck'.length));
@@ -475,11 +458,11 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
               sameEnvironment:readReceipt(check,'started').checkEnvironment===readReceipt(failed,'started').checkEnvironment}));
           }
           assert.equal(result.delivery?.status,'delivered',JSON.stringify(result));
-          assert.equal(result.verification.directory,reviewer.directory);
+          assert.equal(result.verification.directory,reviewer.directory+'-repair-1');
           const fresh=result.checks.at(-1);
           if(mode==='restored-check-executable'){
-            assert.equal(readFileSync(join(root,'paid-check'),'utf8'),'passed\n');
-            assert.equal(result.checks[0].carriedFrom.receipt.invocation,owner.id+'-check-0');
+            assert.equal(readFileSync(join(root,'paid-check'),'utf8'),'passed\npassed\n');
+            assert.equal(result.checks[0].carriedFrom,undefined);
           }
           assert.equal(fresh.exitCode,0);
           assert.equal(fresh.candidate,candidate);
@@ -508,7 +491,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
             assert.equal(result.verification.resumeCondition,'Lift the source freeze');
             assert.deepEqual(result.verification.evidence,['Reviewed the rejected example']);
             assert.equal(result.delivery,undefined);
-            assert.deepEqual(result.checks??[],[],'A frozen rejected candidate retains no check receipts');
+            assert.ok((result.checks??[]).every(check=>check.exitCode===0),'A frozen candidate retains only passing candidate receipts');
             assert.ok(!result.integrationChecks?.length,'A rejected candidate cannot reach integration checks');
             assert.equal(await git.target(project),base,'A rejected candidate cannot change the target');
             assert.equal(readFileSync(join(root,'reviews'),'utf8'),'review\n');
@@ -549,8 +532,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         }
         if(finalReview){assert.equal(result.delivery?.status,'delivered',result.delivery?.finding);assert.notEqual(result.verification.directory,reviewer.directory+'-repair-1');}
         assert.equal(readFileSync(join(root,'reviews'),'utf8'),
-          // The conflict-marker policy runs before review; a check that fails after a passing review needs a second review.
-          policyRepair||deadlineEnvironment||!deadlineRepair&&checkRepair&&mode!=='native-check-repair'?'review\n':'review\nreview\n');
+          policyRepair||checkRepair?'review\n':'review\nreview\n');
         if(deadlineRepair)await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);
         if(mode==='native-repair'||checkRepair&&!environmentRepair&&!deadlineRepair||mode==='native-interrupt-model-review'){
           const authorRepair=JSON.parse(readFileSync(owner.directory+'-repair-1/invocation.json','utf8'));

@@ -3,7 +3,7 @@ import type {ProjectTrackerQueue} from '../../src/dashboard-tracker.ts';
 
 export function duration(ms:number):string;
 export function checkSeconds(value?:number):string;
-export function checkResults(item:Pick<OutcomeView,'pipeline'>):{lines:string[];total?:string};
+export function checkResults(item:Pick<OutcomeView,'pipeline'|'mutation'>):{lines:string[];total?:string};
 export function workerOutput(item:Pick<OutcomeView,'state'|'workerOutput'>):{role?:string;text:string}[];
 export function ticketFindings(item:Pick<OutcomeView,'pipeline'|'findings'|'reason'|'followUps'>):{lines:string[];empty?:string};
 export function since(value:string|undefined,now?:number,compact?:boolean):string;

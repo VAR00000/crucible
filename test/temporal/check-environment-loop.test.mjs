@@ -56,34 +56,30 @@ for(const mode of ['busy endpoint','changed candidate','hung check peer','cleare
   });
 }
 
-test('fixture recovery and peer contention share one automatic re-check',{skip,timeout:120_000},async t=>{
+test('a restored fixture goes to the Developer before peer contention can retry the new attempt',{skip,timeout:120_000},async t=>{
   const attempts=[];
-  let hold;
-  const {result}=await triageScenario(t,{...fixtureTriageCommands,roundFindings:[null],passWhen,trackedGoal:true,
+  const {result,developer,verifier}=await triageScenario(t,{...fixtureTriageCommands,roundFindings:[null],passWhen,trackedGoal:true,
     environmentalCheck:true,changedFailedCheckInputs:()=>true,sharedChecksRunning:()=>false,
     executeCheck:spec=>{
-      if(hold)return {state:'completed',directory:spec.directory,exitCode:0};
       attempts.push(spec);
       if(attempts.length===1)return {state:'completed',directory:spec.directory,exitCode:1,
         failure:'Required check fixture is missing',failureCode:CHECK_FIXTURE_PREREQUISITE};
-      return {state:'completed',directory:spec.directory,exitCode:17,output:'port is busy',
+      if(attempts.length===2)return {state:'completed',directory:spec.directory,exitCode:17,output:'port is busy',
         checkContention:{peers:[{pid:1,identity:'fixture'}]}};
+      return {state:'completed',directory:spec.directory,exitCode:0};
     },
-    drive:async(handle,{needs},root,{triages})=>{
-      if(!needs||needs.id===hold)return false;
-      assert.equal(hold,undefined);
-      assert.equal(needs.kind,'recheck');
-      assert.match(needs.reason,/unit.*exit code 17.*port is busy/s);
-      assert.equal(attempts.length,2);
-      assert.match(attempts[1].id,/-fixture-/);
-      assert.equal(attempts[1].checkAdmission.candidate,attempts[0].checkAdmission.candidate);
-      assert.equal(countDevelopers(root),1);
-      assert.equal(triages.length,0);
-      hold=needs.id;
-      await handle.signal('recheck');
-      return true;
+    drive:async(_handle,{needs})=>{
+      assert.equal(needs,undefined);
+      return false;
     }});
-  assert.ok(hold);
+  assert.equal(developer.length,2);
+  assert.match(developer[1],/Required check fixture is missing/);
+  assert.equal(verifier.length,1);
+  assert.equal(result.repairKinds?.check,1);
+  assert.ok(!attempts.some(spec=>spec.id.includes('-fixture-')));
+  assert.match(attempts[2].id,/-busy-/);
+  assert.notEqual(attempts[0].checkAdmission.candidate,attempts[1].checkAdmission.candidate);
+  assert.equal(attempts[1].checkAdmission.candidate,attempts[2].checkAdmission.candidate);
   assert.equal(result.delivery?.status,'delivered');
 });
 
@@ -132,6 +128,6 @@ test('a type parameter binding error with a peer still goes to Developer repair'
       return false;
     }});
   assert.equal(probes,0);
-  assert.equal(result.repairKinds?.check,1);
+  assert.equal(result.repairKinds?.check,2);
   assert.equal(result.delivery?.status,'delivered');
 });

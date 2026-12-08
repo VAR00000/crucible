@@ -34,7 +34,8 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
     // Check receipts use this logical path. Execution gets a fresh checkout beside it.
     const cwd=workspace==='clean'?join(process.env.HERDR_TEMPORAL_FACTORY_STATE??dirname(author.directory),'c',
       createHash('sha256').update(author.cwd).digest('hex').slice(0,24)):author.cwd;
-    const checks=projectCheckInvocations({...checkOwner,cwd},required,timeouts.check,verificationSlot,checkAdmission,policyHash,project.repo)
+    const checks=projectCheckInvocations({...checkOwner,cwd},required,timeouts.check,verificationSlot,checkAdmission,policyHash,project.repo,
+      [...new Set(impact.files.flatMap(file=>file.previousPath?[file.previousPath,file.path]:[file.path]))])
       .map(spec=>workspace?{...spec,checkWorkspace:workspace}:spec);
     const conflicts=await leftoverConflictMarkers(git,author.cwd,base,candidate);
     if(conflicts)return {checks,impact,policyHash,repairRequired:true,finding:`Candidate contains leftover Git conflict markers:\n${conflicts}`};
@@ -66,7 +67,7 @@ async function leftoverConflictMarkers(git,workspace,base,candidate){
 
 // A bootstrap repository has no checks yet: its first candidate declares them in its own crucible.json (herdr-factory.json
 // in a repository set up before the rename), and that delivery runs exactly those. Anything else is a finding for the Developer.
-async function bootstrapChecks(git,workspace,candidate,project){
+export async function bootstrapChecks(git,workspace,candidate,project){
   let file,text;
   for(const name of [PROJECT_FILE,LEGACY_PROJECT_FILE]){
     try{text=await git.command(workspace,'show',`${candidate}:${name}`);file=name;break;}catch{/* Try the former name. */}
@@ -74,7 +75,7 @@ async function bootstrapChecks(git,workspace,candidate,project){
   if(file===undefined){file=projectFileName(project.repo);return `Bootstrap: the candidate has no ${file}; declare the project's real check commands under \`checks\` there.`;}
   try{
     const declared=loadProject(join(project.repo,file),text);
-    if(!declared.checks.length)throw Error('`checks` is still empty');
+    if(declared.bootstrap)throw Error('`checks` is still empty');
     if(declared.ciChecks?.length)throw Error('Complete bootstrap with local checks before enabling remote CI in the project configuration');
     const {bootstrap:_bootstrap,...rest}=project;
     return {...rest,checks:declared.checks};

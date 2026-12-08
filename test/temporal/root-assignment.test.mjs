@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -46,7 +47,7 @@ test('an explicit submission captures its own checks and refuses a changed retai
   assert.deepEqual(store.selectTemporalRoute(repo, 'first-submit'), []);
   assert.ok(!store.projects().some(project => project.id === automatic.id));
   const checks = [{ name: 'explicit check', kind: 'test', executable: process.execPath, args: ['--version'], runOnIntegration: true }];
-  const brief = { outcome: 'Exercise the project plan', acceptance: ['The right checks are captured'], dependencies: [] };
+  const brief = { outcome: caseOutcome('Exercise the project plan','The right checks are captured'), acceptance: ['The right checks are captured'], dependencies: [] };
   const config = join(state, 'explicit.json'), briefFile = join(state, 'brief.json');
   writeFileSync(config, JSON.stringify({ ...automatic, checks }));
   writeFileSync(briefFile, JSON.stringify(brief));
@@ -92,7 +93,7 @@ test('normal routed admission refreshes automatic plans and keeps legacy explici
   assert.deepEqual(store.selectTemporalRoute(repo, 'ordinary'), []);
   const ready = (temporalProject) => {
     const intake = store.createIntake(automatic.id, 'Update behavior', {
-      brief: { outcome: 'Update behavior', acceptance: ['Behavior is covered'], dependencies: [] },
+      brief: { outcome: caseOutcome('Update behavior','Behavior is covered'), acceptance: ['Behavior is covered'], dependencies: [] },
       backend: null, ...(temporalProject ? { project: temporalProject } : {}),
     });
     return store.updateIntake(intake.id, intake.revision, { instructions: captureInstructions(repo) });

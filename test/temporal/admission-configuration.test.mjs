@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -43,7 +44,7 @@ test('Temporal uses the admitted launch and status reads its live Developer mode
     assert.deepEqual(store.fenceDrainedRepository(repo, 'config-fixture'), []);
     assert.deepEqual(store.selectTemporalRoute(repo, 'config-fixture'), []);
     const intake = store.createIntake(project.id, 'A settled plan', { project,
-      brief: { outcome: 'Run the Developer fixture', acceptance: ['Launch is observed'], dependencies: [] },
+      brief: { outcome: caseOutcome('Run the Developer fixture','Launch is observed'), acceptance: ['Launch is observed'], dependencies: [] },
       backend: { configuration: { ...configuration, roles: { ...configuration.roles, developer: previous } }, commands },
     });
     writeFileSync(configFile, JSON.stringify({ ...settings, backend: { default: binding },

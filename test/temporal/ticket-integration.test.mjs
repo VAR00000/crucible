@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {Context} from '@temporalio/activity';
 import {Client} from '@temporalio/client';
@@ -98,7 +99,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
   const acceptance=keys.map(key=>'Keep '+key+' in the implementation and its tests');
   const brief={outcome:'Deliver the behaviors',acceptance,dependencies:[]};
   const intake=store.createIntake(project.id,brief.outcome,{project,brief});
-  const plan=keys.map((key,index)=>({key,outcome:'Implement '+key,acceptance:[acceptance[index]],covers:[index],dependencies:[]}));
+  const plan=keys.map((key,index)=>({key,outcome:caseOutcome('Implement '+key,acceptance[index]),acceptance:[acceptance[index]],covers:[index],dependencies:[]}));
   store.updateIntake(intake.id,intake.revision,{brief,plan,ready:true,pending:false,instructions:captureInstructions(root)});
   const {tickets}=await openTickets(store,intake.id);
   assert.equal(tickets.filter(binding=>binding.ticket).length,keys.length);

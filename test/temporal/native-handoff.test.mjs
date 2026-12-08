@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import { randomUUID } from 'node:crypto';
@@ -69,8 +70,8 @@ test('an idle native foreground sees the prior goal advance through verification
     const intake = store.updateIntake(initial.id, initial.revision, { pending: false, ready: true, temporalBackend: null,
       brief: { outcome: 'Retain the checked source and its follow-up', acceptance: ['Verify the retained candidate', 'Deliver the dependent change'], dependencies: [] },
       plan: [
-        { key: 'guide', outcome: 'Write the guide', acceptance: ['The guide is verified and delivered'], dependencies: [], covers: [0] },
-        { key: 'follow-up', outcome: 'Extend the verified guide', acceptance: ['The follow-up is verified and delivered'], dependencies: ['guide'], covers: [1] },
+        { key: 'guide', outcome: caseOutcome('Write the guide','The guide is verified and delivered'), acceptance: ['The guide is verified and delivered'], dependencies: [], covers: [0] },
+        { key: 'follow-up', outcome: caseOutcome('Extend the verified guide','The follow-up is verified and delivered'), acceptance: ['The follow-up is verified and delivered'], dependencies: ['guide'], covers: [1] },
       ] });
     const file=join(root,'binding.json');
     const bind=intake=>writeFileSync(file,JSON.stringify({state:root,project:project.id,intake:intake.id,session:intake.native.session,backend,...owner}));
@@ -166,7 +167,7 @@ test('an idle native foreground sees the prior goal advance through verification
         const changed = store.newNativeGoal(previous.id, previous.revision, {session:randomUUID()});
         const current = store.updateIntake(changed.id, changed.revision, {pending:false,ready:true,temporalBackend:null,
           native:{...changed.native,input:{...changed.native.input,completed:true}},
-          brief:{outcome:'Keep the separate scheduler goal open',acceptance:['Keep its own execution'],dependencies:[]}});
+          brief:{outcome:caseOutcome('Keep the separate scheduler goal open','Keep its own execution'),acceptance:['Keep its own execution'],dependencies:[]}});
         bind(current);
         const admittedSecond=await start(current);
         second=client.getHandle(admittedSecond.workflowId,admittedSecond.runId);

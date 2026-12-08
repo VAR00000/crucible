@@ -8,7 +8,7 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
 import {githubCreateArgs,initCommand,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
-import {loadProject} from '../src/project.ts';
+import {loadProject,missingChecks} from '../src/project.ts';
 
 const installation=fileURLToPath(new URL('../',import.meta.url));
 
@@ -280,15 +280,31 @@ test('init and offline doctor report tests with empty checks and no bootstrap wi
   writeFileSync(join(repo,'records.test.js'),'// Tests\n');
   git(repo,'add','--all');git(repo,'commit','-qm','Initial code');
   const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
-  const report=JSON.parse(execFileSync(process.execPath,[cli,'init',repo,'--json'],{
+  const initReport=()=>JSON.parse(execFileSync(process.execPath,[cli,'init',repo,'--json'],{
     cwd:repo,env:{...env,LOCALAPPDATA:root,CRUCIBLE_CONFIG:join(root,'global.json')},encoding:'utf8',windowsHide:true,
   }));
+  const report=initReport();
   assert.equal(report.changed,false);
+  assert.equal(report.project.checks,'no configured check commands');
   assert.match(report.findings.find((finding:{kind:string})=>finding.kind==='checks')?.line??'',/Tests exist/);
+  assert.equal(existsSync(join(root,'crucible','factory.sqlite')),false);
   assert.deepEqual(await doctorSetupFindings(root,repo,env,git),report.findings.map((finding:{line:string})=>finding.line));
   assert.equal(git(repo,'rev-list','--count','HEAD'),'1');
   assert.equal(git(repo,'status','--porcelain'),'');
   assert.throws(()=>loadProject(config),/Declare at least one command/);
+
+  git(repo,'rm','records.test.js');
+  const mutation={executable:'node',args:['mutation.js']};
+  const project={id:'existing',repo:'.',target:'main',checks:[],mutation};
+  writeFileSync(config,JSON.stringify(project));
+  const missing=initReport();
+  assert.equal(missing.project.checks,'no configured check commands');
+  assert.deepEqual(missing.findings,[{kind:'checks',line:missingChecks}]);
+  assert.deepEqual(await doctorSetupFindings(root,repo,env,git),[missingChecks]);
+  assert.equal(existsSync(join(root,'crucible','factory.sqlite')),false);
+
+  writeFileSync(config,JSON.stringify({...project,bootstrap:true}));
+  assert.equal(initReport().project.checks,'bootstrap: declared by the setup ticket');
 });
 
 test('init and offline doctor expose Git listing timeouts and output limits',async t=>{

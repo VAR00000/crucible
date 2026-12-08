@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseAssignmentInput,caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -139,10 +140,10 @@ test('pause readback survives a slow describe and reuses the exact update after 
     assert.deepEqual(store.fenceDrainedRepository(repo, 'control-proof'), []);
     assert.deepEqual(store.selectTemporalRoute(repo, 'control-proof'), []);
     const intake = store.createIntake('fixture', 'Retain the pause', {
-      brief: { outcome: 'Hold this assignment', acceptance: ['Read back the hold'], dependencies: [] }, backend: null,
+      brief: { outcome: caseOutcome('Hold this assignment','Read back the hold.'), acceptance: ['Read back the hold'], dependencies: [] }, backend: null,
     });
     const priority = store.createIntake('fixture', 'Keep the priority goal running', {
-      brief: { outcome: 'Continue priority work', acceptance: ['Leave the writer live'], dependencies: [] }, backend: null,
+      brief: { outcome: caseOutcome('Continue priority work','Leave the writer live.'), acceptance: ['Leave the writer live'], dependencies: [] }, backend: null,
     });
     const queue = 'factory-control-proof-' + randomUUID();
     const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
@@ -169,7 +170,7 @@ test('pause readback survives a slow describe and reuses the exact update after 
     try {
       const startWriter = (assignment, release) => server.connection.withDeadline(Date.now() + 25_000, () =>
         startRoutedAssignment(client, store, assignment.id, assignment.revision, queue,
-        [{ id: randomUUID(), directory: root, cwd: repo, executable: process.execPath, args: ['-e',
+        [{ id: randomUUID(), directory: root, cwd: repo, executable: process.execPath, stdin: caseAssignmentInput(assignment.brief), args: ['-e',
           "const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync(process.argv[1])) clearInterval(timer); }, 100);",
           release] }]));
       await startWriter(intake, releaseFile);
@@ -266,7 +267,7 @@ test('native delegation retains the ready brief through unavailability and recon
       const captured = store.intake(intake.id);
       const answer = await tool('answer', { turn: captured.native.input.id, revision: captured.revision,
         result: { message: 'The brief is ready.', notes: 'Keep this request.', ready: true,
-          brief: { effect: 'result', outcome: 'Read the fixture', acceptance: ['Return the fixture result'], dependencies: [] } },
+          brief: { effect: 'result', outcome: caseOutcome('Read the fixture','Return the fixture result.'), acceptance: ['Return the fixture result'], dependencies: [] } },
       });
       assert.equal(answer.resultType, 'failure');
       assert.match(answer.textResultForLlm, /connection\/GetSystemInfo at 127\.0\.0\.1:1/i);

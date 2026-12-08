@@ -4,6 +4,8 @@ import { defaultPayloadConverter, WorkflowNotFoundError, type WorkflowClient, ty
 import type { Invocation } from '../herdr.ts';
 import { validateSourceArtifact, type IssueSource } from '../issues.ts';
 import { readScopedInvocationArtifact } from '../invocation-input.ts';
+import { applyCasePlanning } from '../case-dispatch.ts';
+import { intakeProject } from '../intake-workflow.ts';
 import { isGoAhead, validateIntakeReply } from '../planning.ts';
 import type { FactoryStore, TemporalAdmission } from '../store.ts';
 import { matchesTemporalAssignment } from '../temporal-assignment-status.ts';
@@ -131,7 +133,8 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   } catch {
     return fail(unavailable + ' because the saved reply is missing or invalid.');
   }
-  const { message, notes, ready, start, brief, plan, ownerPending } = validated;
+  const project=intakeProject(store,latest);
+  const { message, notes, ready, start, brief, plan, ownerPending, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
   if(ready&&latest.continuationOf)try{store.assertContinuationScope({...latest,brief,plan});}
   catch(error){return fail((error as Error).message);}
   // "proceed" or "skip" on a suggested route or scope line asks for the work to be done; some models settle it without start.
@@ -139,7 +142,7 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const goAhead = ready && isGoAhead(prompt?.content);
   const starting = !prompt?.superagentDecision && (start || goAhead);
   return store.updateIntake(id, latest.revision, {
-    pending: false, ready, start: starting, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, lastError: undefined,
+    pending: false, ready, start: starting, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(ownerPending!==undefined?{ownerPending}:{}) }],
   });

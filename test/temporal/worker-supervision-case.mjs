@@ -1,4 +1,5 @@
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -103,7 +104,7 @@ test(exhaust
     assert.deepEqual(store.selectTemporalRoute(repo,'supervision'),[]);
     const draft=store.createIntake(project.id,'Recover one delivery', {project});
     const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,instructions:captureInstructions(state),
-      brief:{outcome:'Recover one delivery',acceptance:['README says recovered'],dependencies:[]}});
+      brief:{outcome:caseOutcome('Recover one delivery','README says recovered'),acceptance:['README says recovered'],dependencies:[]}});
     const route=store.temporalRouteForIntake(intake.id);
     const workspace=await git.create(project,randomUUID(),join(root,'workspace'));
     const author={id:randomUUID(),directory:join(root,'author'),cwd:workspace.path,executable:process.execPath,timeoutMs:120_000,

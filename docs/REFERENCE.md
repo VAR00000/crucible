@@ -19,7 +19,9 @@ Put `crucible.json` at the repository root. Discovery prefers it over `herdr-fac
 | `verificationClass` | `"short"` assigns an ordinary command to the Windows short-check slot. |
 | `crossBaseInputs` | `{"exclude":["exact/repo-relative/path"]}` declares inputs for receipt reuse across a change of base. |
 
-`checks` must be nonempty outside bootstrap. Declare coverage, mutation or other measurements as commands if the project requires them. The old `quality` block is rejected.
+An empty or omitted `checks` array starts a goal with a setup ticket. Configure ordinary measurements such as coverage as commands.
+
+Set the optional top-level `mutation` object with `executable`, `args`, and optionally `timeoutMs` and `maxSurvivors` (default 0). The command receives the committed repository-relative changed paths as a JSON array in `HERDR_MUTATION_FILES`, including both paths for a rename. Exit zero and write one JSON array of surviving mutant descriptions to stdout (up to 64 KiB). Write other diagnostics to stderr. Crucible rejects malformed reports, failed commands and counts above the threshold. The ticket shows `mutation: not configured` when the check is absent.
 
 Checks do not install dependencies automatically. With `cleanChecks` enabled, declare installation in `checks` or use a command that prepares its own environment each time it runs. `crucible init` and `crucible config` warn when they see a Node or Python project with no recognizable install step. Both accept `--json` and report this under `warnings`.
 
@@ -57,7 +59,7 @@ Add a `ci` entry alongside at least one local command in the project's `checks` 
 
 The named remote must have one GitHub push URL. Give the worker Git credentials that can create and delete temporary branches and whose pushes trigger workflows. For private repositories, supply `GH_TOKEN` or `GITHUB_TOKEN` with Actions read access in the worker environment. Keep credentials out of the config and remote URL.
 
-Goal admission requires a current Temporal worker for projects with CI checks. The Verifier reviews the candidate and the check plan. The Runner uses the later passing run for any acceptance that requires observed green CI. After the source verdict and local integration checks pass, a named-remote check pushes the exact candidate to `<branchPrefix>/<unique ID>` and waits durably for its matching push run. Each configured check gets one temporary branch per attempt. A source repair with a new commit needs its own passing run. Internal contributions and already-satisfied deliveries skip CI.
+Goal admission requires a current Temporal worker for projects with CI checks. After the local candidate checks pass, a named-remote check pushes the exact candidate to `<branchPrefix>/<unique ID>` and waits durably for its matching push run. Each configured check gets one temporary branch per attempt. A source repair with a new commit needs its own passing run. The Verifier receives the passing CI results. Internal contributions skip CI.
 
 **Waiting for CI** links to the run when available. `timeoutMs` is a positive wait in milliseconds, up to 24 hours, with a default of one hour. The configured owner timeout can shorten it. Crucible retries an unavailable service within that window. If the run is still queued at the deadline, Crucible waits for Re-check on the same candidate. A failed run or a pipeline that started and exceeded the deadline sends evidence to the Developer for repair.
 
@@ -155,21 +157,21 @@ Crucible refuses Factory clones by default. A separate builder installation can 
 
 The guard prevents accidental targeting of the live installation, with deeper deliberate constructions inside the clone's Git metadata and malicious workers outside its threat model.
 
-Use one `--check "<name>=<command line>"` per explicit check. Without those flags, `init` infers checks when possible. An empty repository or one with only placeholder files can start with `"bootstrap": true` and `"checks": []`. The first delivery must commit the real checks and remove `bootstrap`. Delivery verifies against that committed policy.
+Use one `--check "<name>=<command line>"` per explicit check. Without those flags, `init` infers checks when possible. An empty repository or one with only placeholder files can start with `"bootstrap": true` and `"checks": []`. The setup ticket commits the real checks and removes `bootstrap`. Feature tickets wait for setup delivery and use the checks from its delivered commit.
 
 `--force` rewrites existing setup and converts `herdr-factory.json` to `crucible.json`. `--github` requests creation and a push through `gh`. It defaults to private and accepts an optional owner and repository name. Without it, initialization is local.
 
 ## Repair rounds, re-checks and the findings ledger
 
-`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the Verifier rejection limit (N, default 5).
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the shared candidate gate and Verifier rejection limit (N, default 5).
 
 | Rung | When it applies |
 |---|---|
 | Repair | The first rejection sends findings to the Developer. |
 | Focused repair | From the second rejection, or earlier when recurring findings, a rebuttal, or check evidence supplies focused guidance. |
 | Triage | At rejection N−2, or earlier for repeated findings, a rejection after a ruling, an undefined term, a Developer ruling request, or new in-scope defects. One Orchestrator turn per rejection and brief revision considers all applicable signals. It can answer with a split or narrowing, using any narrowing evidence from the ledger. An applied ruling preserves the remaining rounds. A required check can be triaged once per candidate. |
-| Environmental re-check | The first environmental check failure on a candidate retries automatically using the retained Developer result. Retrying locally after a busy peer clears uses that allowance. A changed candidate starts a new allowance. |
-| Environmental owner hold | A second environmental failure on the same candidate opens a Re-check hold with the required check and its observed evidence. Neither failure consumes a Developer repair round. An explicit Re-check grants a fresh attempt. |
+| Environmental re-check | After source review, the first environmental check failure on a candidate retries automatically using the retained Developer result. Retrying locally after a busy peer clears uses that allowance. A changed candidate starts a new allowance. |
+| Environmental owner hold | After source review, a second environmental failure on the same candidate opens a Re-check hold with the required check and its observed evidence. Neither failure consumes a Developer repair round. An explicit Re-check grants a fresh attempt. |
 | Owner hold | At rejection N, when triage needs the owner or cannot proceed, or when the evidence requires a direct owner decision. If narrowing qualifies after the triage turn is used, the hold shows the option and its findings. An approved scope change applies before the next Developer attempt. Other owner answers allow two Developer attempts before the next hold. |
 | End | The owner deadline expires or the rounds run out without an eligible owner. A contribution sends its hold to the parent. |
 
@@ -189,7 +191,7 @@ Unless `triage.autoApply` is enabled, the owner approves the proposal for the cu
 
 Set the boolean `triage.autoApply` in the global `config.json` or override it in the project `crucible.json`. It defaults to `false` because independent reviews found that a proposal could clear despite changing a requirement. [Issue 593](https://github.com/VAR00000/crucible/issues/593)
 
-A check that ran and failed after a passed review can run once more on the same candidate and base before it goes back to the Developer. Repeated failure on unchanged source can leave the ticket held for **Re-check**. Restore the prerequisite, then choose **Re-check** to rerun the recorded command on the retained candidate. **Run again** starts a new request for a ticket whose run has stopped.
+A missing prerequisite in a candidate check goes back to the Developer even if it is restored during the wait. The wait uses the check's configured timeout, or the default check timeout when the command has no deadline. A check that ran and failed after a passed review can run once more on the same candidate and base before it goes back to the Developer. Repeated failure on unchanged source can leave the ticket held for **Re-check**. Restore the prerequisite, then choose **Re-check** to rerun the recorded command on the retained candidate. **Run again** starts a new request for a ticket whose run has stopped.
 
 `holds.ownerTimeoutHours` defaults to 168 hours (seven days) and can be set in the global `config.json` or overridden in the project `crucible.json`. When the owner hold expires, the outcome ends Blocked with its blocker and dependent reasons preserved, and Crucible comments on the tracker ticket with instructions for starting another attempt.
 
@@ -218,6 +220,14 @@ Before delegation, the owner's latest message can select `skip` for that turn. U
 File intake can read GitHub issue URLs through `gh`. The plan can bind an outcome to an existing issue or create a ticket through the configured tracker. Tracker failures are reported with the binding. Local delivery can continue.
 
 When delegation retries a pending ticket filing, Crucible looks for its exact marker in the tracker before creating a ticket. Checking goal status retries pending settlements. For finished goals, it also retries failed tracker closes. A settlement retry looks for the original comment before posting.
+
+By default, each ticket needs a closed case list in its local brief before dispatch. Set `planning.requireCaseBlock` to `false` in the project configuration to make case lists optional. The Orchestrator derives it from the request and acceptance, including for tracker issues bound to the goal. The block stays in the local brief. Use a fenced block with the info string `crucible-cases` and JSON with a nonempty `cases` array. Each case has a unique whitespace-free ID and single-line observable acceptance text.
+
+```crucible-cases
+{"cases":[{"id":"empty","text":"An empty export contains only its header."}]}
+```
+
+If scope needs clarification, the Orchestrator asks one question for the ticket under **Needs you**. Answer there or use `crucible intake <project.json> <answers.txt> <intake-id>`. The Orchestrator uses the answer to write the cases and start requested work. If it still cannot write a valid case list, the ticket returns to **Needs you** for a dispatch or discard decision. To approve dispatch without cases, choose **Dispatch as is** on the question or use `crucible delegate <intake-id> <revision> --dispatch-as-is`. The ticket timeline records the owner's override.
 
 **Still needed?** is the first step of an existing tracker ticket's pipeline. The Orchestrator checks at planning and again before dispatch, ahead of the Developer slot. It reads Git objects at the pinned target commit from a temporary detached worktree with no files checked out. It also reads earlier delivery evidence and links from the ticket description.
 
@@ -505,11 +515,11 @@ An interactive start can move the old state home when it is idle. The migration 
 
 ## Local verification
 
-The captured project contract sets the required delivery checks. The Developer supplies focused author evidence and commits a candidate. A Verifier assesses the candidate against acceptance and project rules. The runtime alone executes required delivery checks and retains the results and revision bindings.
+The captured project contract sets the required delivery checks. The Developer supplies focused author evidence and commits a candidate. The Runner executes the required delivery checks and retains the results and revision bindings. The Verifier receives passing results and assesses acceptance and design where the checks leave questions open. The ticket retains suggestions for converting mechanical findings into checks.
 
 | Stage | Runtime requirement |
 | --- | --- |
-| Candidate | Runs fast checks, which can overlap independent source review. |
+| Candidate | Runs required fast, full and remote CI checks before independent source review. A failed or unexecutable command uses the ticket’s review allowance and sends the Developer its diagnostic. |
 | Integration | Reconciles the current target and verifies the resulting candidate. Runs full checks and any fast checks that need fresh execution. Matching fast-check receipts can be reused. |
 | Delivery | Records the observed update to the local target. Tracked edits or file collisions in a checked-out target can block it. |
 

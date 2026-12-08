@@ -26,6 +26,7 @@ export interface Invocation {
   sharedCheck?: {key:string};
   waitForExclusiveCheck?: true;
   checkName?:string;
+  mutation?: {maxSurvivors:number;files:string[]};
   checkTier?: import('./check-budget.ts').CheckTier;
   checkAdmission?: {candidate:string;base:string;target?:import('./git.ts').GitProject};
   checkWorkspace?: 'clean' | 'developer';

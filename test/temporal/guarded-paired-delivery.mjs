@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {caseOutcome} from '../case-fixture.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -111,7 +112,7 @@ try {
   const brief = { outcome: 'Deliver both fixture files', effect: 'change', dependencies: [], acceptance: items.map(task) };
   let intake = store.createIntake(project.id, brief.outcome, { brief, backend, projectConfigFile });
   intake = store.updateIntake(intake.id, intake.revision, { plan: items.map(item => ({ key: item.key,
-    outcome: task(item), acceptance: [task(item)], covers: [item.index], effect: 'change', dependencies: [] })) });
+    outcome: caseOutcome(task(item),task(item)), acceptance: [task(item)], covers: [item.index], effect: 'change', dependencies: [] })) });
   server = await service(root);
   process.env.HERDR_TEMPORAL_ADDRESS = server.address;
   connection = await connectTemporalWorker(server.address);

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
@@ -276,7 +277,7 @@ test('Codex discovers the brief and both plan locations while Factory validates 
   assert.deepEqual(new Set(planSchema.items.required),new Set(['key','outcome','acceptance','dependencies','covers']));
 
   const brief={outcome:'Export invoices as CSV',acceptance:['Downloaded CSV contains invoice dates and totals'],dependencies:[]};
-  const item={key:'export',outcome:brief.outcome,acceptance:brief.acceptance,dependencies:[],covers:[0]};
+  const item={key:'export',outcome:caseOutcome(brief.outcome,brief.acceptance[0]!),acceptance:brief.acceptance,dependencies:[],covers:[0]};
   const args={turn:before.native!.input!.id,revision:before.revision,
    result:{ready:true,message:'The export requirements are settled.',notes:'Export invoice dates and totals.',discussionOnly:true,brief,plan:[item]}};
   const validate=fromJsonSchema(schema)['~standard'].validate;

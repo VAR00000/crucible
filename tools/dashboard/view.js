@@ -328,6 +328,7 @@ export function checkResults(item) {
     const where = run.phase==='integration'&&workspace?'integration, '+workspace:workspace||run.phase;
     return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   });
+  if(item.mutation)lines.push('mutation: '+item.mutation);
   return {lines,...(total?{total}:{})};
 }
 

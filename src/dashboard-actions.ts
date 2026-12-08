@@ -170,7 +170,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
     switch (request.kind) {
       case 'reply': {
         if (!text) return {ok:false,message:'Write a reply first.'};
-        if (intake.dashboardDismissedAt||(!admitted&&intake.continuedDependantsOf)||(admitted ? !openIntakeQuestion(intake) : intake.pending))
+        if(intake.caseHold?.exhausted)return {ok:false,message:intake.caseHold.question};
+        if (intake.dashboardDismissedAt||(!admitted&&intake.continuedDependantsOf&&!intake.caseHold)||(admitted ? !openIntakeQuestion(intake) : intake.pending))
           return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
         const project = intake.temporalProject ?? store.project(intake.project);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
@@ -239,6 +240,13 @@ export async function performAction(state:string,request:ActionRequest,options:{
         }
         const {count}=offer.summary;
         return {ok:true,message:`Starting ${count} dependent ${count===1?'ticket':'tickets'} with the original briefs.`};
+      }
+      case 'dispatch-as-is': {
+        if(admitted||intake.pending||intake.dashboardDismissedAt||!intake.caseHold||request.revision!==intake.revision||
+          intake.native?.discussionOnly||intake.native?.codexGoalPaused||!store.temporalRouteForIntake(intake.id))
+          return {ok:false,message:'This acceptance question is no longer current.'};
+        await launch(['delegate',intake.id,String(intake.revision),'--dispatch-as-is']);
+        return {ok:true,message:'Dispatch override requested.'};
       }
       case 'start': {
         if (admitted || !intake.ready || intake.pending) return {ok:false,message:'This plan is not waiting to start.'};

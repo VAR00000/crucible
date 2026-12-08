@@ -1,4 +1,6 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
+import {assertCaseDispatch,caseTickets} from '../src/case-dispatch.ts';
 import assert from 'node:assert/strict';
 import {createECDH,createHash,randomBytes,randomUUID} from 'node:crypto';
 import {test,type TestContext} from 'node:test';
@@ -35,9 +37,9 @@ import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
-import {dashboardTickets,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,stepDuration,trackerLinks} from '../tools/dashboard/view.js';
+import {checkResults,dashboardTickets,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
 import {dashboardWarnings,superagentWarnings} from '../tools/dashboard/superagent-view.js';
-import {openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
+import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
 import {dispatchedIssueLocation,nextIssue} from '../src/issues.ts';
@@ -75,7 +77,7 @@ test('the worker recovers stalled delegation on its route and the dashboard offe
     store.recordTemporalAdmission(intake.id,planning,time.slice(0,8)+'-'+time.slice(8)+'-7000-8000-000000000000');
     const settled=store.updateIntake(intake.id,intake.revision,{ready:true,pending:false,start:true,
       temporalBackend:{commands:{},frozenPermissions:true},
-      brief:{outcome:'Deliver '+kind,acceptance:['Verified'],dependencies:[]}});
+      brief:{outcome:caseOutcome('Deliver '+kind,'Verified'),acceptance:['Verified'],dependencies:[]}});
     if(kind!=='local'&&kind!=='recent'){
       const admission=store.recordTemporalAdmission(intake.id,{...binding,revision:settled.revision,
         workflowType:'goalWorkflow',fingerprint:'delivery'});
@@ -197,7 +199,8 @@ test('the worker recovers stalled delegation on its route and the dashboard offe
       }),getHandle:()=>({})};
     await delegateTemporalIntake(store,state,args[1],Number(args[2]),async()=>binding,retryClient);
   };
-  assert.equal((await performAction(state,{kind:'retry',intake:missing.id},{launch})).ok,true);
+  const retry=await performAction(state,{kind:'retry',intake:missing.id},{launch});
+  assert.equal(retry.ok,true,retry.message);
   const retried=store.intake(missing.id);
   assert.equal(retried.deliveryStartFailure,undefined);
   assert.equal(retried.temporalAdmission?.runId,retriedRun);
@@ -5991,8 +5994,8 @@ async function dependentRerunFixture(t:TestContext,{retainedOnly=false}={}){
   const brief={outcome:'Publish reports',acceptance:['Rows are counted.','The panel shows the count.','The export shows the count.','The report schema is present.'],dependencies:[]};
   const plan=[
     {key:'count',outcome:'Count rows',acceptance:['Rows are counted.'],covers:[0],dependencies:[]},
-    {key:'panel',outcome:`Show the count from ${candidate.slice(0,9)} on the panel`,acceptance:[`The panel reads the count from ${candidate}.`],covers:[1],dependencies:['count','schema']},
-    {key:'export',outcome:'Add the count to the export',acceptance:['The export matches the panel count.'],covers:[2],dependencies:['panel']},
+    {key:'panel',outcome:caseOutcome(`Show the count from ${candidate.slice(0,9)} on the panel`,`The panel reads the count from ${candidate}.`),acceptance:[`The panel reads the count from ${candidate}.`],covers:[1],dependencies:['count','schema']},
+    {key:'export',outcome:caseOutcome('Add the count to the export','The export matches the panel count.'),acceptance:['The export matches the panel count.'],covers:[2],dependencies:['panel']},
     {key:'schema',outcome:'Provide the report schema',acceptance:['The report schema is present.'],covers:[3],dependencies:[]},
   ];
   const data=new DashboardData(state,context.temporalUi,'fixture',()=>undefined);
@@ -6110,7 +6113,7 @@ for (const retainedOnly of [false,true]) test(`a delivered rerun offers one cont
   const continued=store.intakes().at(-1)!;
   assert.equal(store.intakes().length,3);
   assert.deepEqual(launches,[['delegate',continued.id,'0']]);
-  assert.deepEqual(continued.plan,[{...plan[1],outcome:`Show the count from ${delivered} on the panel`,
+  assert.deepEqual(continued.plan,[{...plan[1],outcome:caseOutcome(`Show the count from ${delivered} on the panel`,`The panel reads the count from ${delivered}.`),
     acceptance:[`The panel reads the count from ${delivered}.`],covers:[0],dependencies:[]},{...plan[2],covers:[1]}]);
   assert.deepEqual(continued.brief?.acceptance,brief.acceptance.slice(1,3));
   assert.deepEqual(store.tickets(continued.id).map(binding=>binding.ticket),refs.slice(1,3));
@@ -6233,7 +6236,7 @@ test('the rerun offers the captured dependants after reports and original artifa
   const continued=store.intakes().at(-1)!;
   assert.deepEqual(launches,[['delegate',continued.id,'0']]);
   assert.deepEqual(store.tickets(continued.id).map(binding=>binding.ticket),refs.slice(1,3));
-  assert.deepEqual(continued.plan,[{...plan[1],outcome:`Show the count from ${delivered} on the panel`,
+  assert.deepEqual(continued.plan,[{...plan[1],outcome:caseOutcome(`Show the count from ${delivered} on the panel`,`The panel reads the count from ${delivered}.`),
     acceptance:[`The panel reads the count from ${delivered}.`],covers:[0],dependencies:[]},{...plan[2],covers:[1]}]);
   assert.deepEqual(continued.brief?.acceptance,brief.acceptance.slice(1,3));
   assert.ok(continued.notes.includes(base),'the original prerequisite evidence was captured with the rerun');
@@ -7248,4 +7251,216 @@ test('the dashboard reports a daily hold on the day a follow-up spends its budge
  const view=structuredClone(fixtureStates(Date.parse(next)).running!);
  view.banners=costBanners(ledger,state,next);
  assert.match(view.banners.join(' '),/Project sample.*10 tokens recorded/);
+});
+
+test('a failed integration prerequisite keeps the completed independent review in the dashboard history',()=>{
+  const failure='Required check fixture prerequisite: compiler missing';
+  const events=terminalEvents({gateFirst:true,directory:'developer',
+    verification:{status:'rejected',directory:'integration',gateRejected:true,reviewedDirectory:'verifier'},
+    checks:[{invocation:'candidate',directory:'candidate',state:'completed',name:'Build',exitCode:0}],
+    integrationChecks:[{invocation:'integration',directory:'integration',state:'completed',name:'Build',exitCode:-1,failure}]});
+  assert.deepEqual(events.map(event=>event.stage),['Working','Submitted','Checking','CheckPassed','Verifying','Verified',
+    'Checking','CheckFailed','GateRejected']);
+  assert.equal(events.at(-2)?.detail,failure);
+  const view=goalView(goal({outcomes:[outcome({events:events.map(event=>({...event,at:new Date(NOW).toISOString()}))})]}),NOW).outcomes[0];
+  assert.equal(view?.pipeline.find(step=>step.name==='Verifier')?.state,'done');
+  assert.equal(view?.pipeline.find(step=>step.name==='Checks')?.state,'failed');
+});
+
+test('a failed gate re-check shows the pending narrowing in Needs you',()=>{
+  const reason='Narrowing option: defer "Publish releases" to a follow-up ticket.';
+  const finding='Publication duplicates releases.';
+  const view=goalView(goal({outcomes:[outcome({events:[event('Working',7),event('Checking',4,'a/recheck'),
+    event('CheckFailed',3,'a/recheck'),event('GateRejected',2),event('NeedsOwner',1)],
+    needs:{kind:'recheck',id:'H2',reason,findings:[finding]}})]}),NOW);
+  const need=needOf(view);
+  assert.equal(need?.kind,'re-check');
+  assert.equal(need?.id,'H2');
+  assert.match(need?.summary??'',/Narrowing option: defer/);
+  assert.deepEqual(view.outcomes[0]?.holdFindings,[finding]);
+});
+
+test('the setup ticket comes first and dashboard details retain missing mutation and check suggestions',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-gate-dashboard-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const project={id:'fixture',repo,target:'main',checks:[],bootstrap:true as const};
+  const draft=store.createIntake(project.id,'Export a file',{project,brief:{outcome:caseOutcome('Export a file','The file has a header'),
+    acceptance:['The file has a header'],dependencies:[]}});
+  const intake=addGateSetup(store,draft,project);
+  assert.doesNotThrow(()=>assertCaseDispatch(project,intake));
+  assert.deepEqual(store.intake(intake.id).plan?.map(item=>[item.key,item.dependencies]),
+    [['gate-setup',[]],['outcome',['gate-setup']]]);
+  assert.equal(addGateSetup(store,intake,project).revision,intake.revision);
+  const opened=await openTickets(store,intake.id);
+  assert.deepEqual(opened.tickets.map(ticket=>ticket.outcome),['gate-setup','outcome']);
+  const suggestion='Add a test for the export header.';
+  store.recordTicketCheckSuggestions(intake.id,'outcome',[suggestion,suggestion]);
+  const admitted=store.updateIntake(intake.id,store.intake(intake.id).revision,{pending:false,temporalAdmission:{
+    workflowId:'goal',runId:'fixture-run',revision:intake.revision,namespace:'default',taskQueue:'fixture',fingerprint:'fixture'}});
+  const facts=await new DashboardData(state,'http://127.0.0.1:1/').goalFacts(store,admitted,'Fixture');
+  const view=goalView(facts,NOW);
+  const feature=view.outcomes.find(item=>item.key==='outcome');
+  assert.ok(feature);
+  assert.ok(checkResults(feature).lines.includes('mutation: not configured'));
+  assert.ok(ticketFindings(feature).lines.includes('Note: '+suggestion));
+  const events=terminalEvents({gateFirst:true,directory:'developer',verification:{status:'rejected',directory:'check',gateRejected:true},
+    checks:[{invocation:'check',directory:'check',state:'completed',name:'mutation',exitCode:1}]});
+  assert.deepEqual(events.map(event=>event.stage),['Working','Submitted','Checking','CheckFailed','GateRejected']);
+  const rejected=goalView(goal({outcomes:[outcome({events:events.map(event=>({...event,at:new Date(NOW).toISOString()}))})]}),NOW).outcomes[0]!;
+  assert.equal(rejected.pipeline.find(step=>step.name==='Verifier')?.state,'todo');
+  const held=goalView(goal({outcomes:[outcome({events:[...events,event('Triage',2),event('NeedsOwner',1)],
+    needs:{kind:'recheck',reason:'The required check still fails after repeated attempts.'}})]}),NOW);
+  assert.equal(needOf(held)?.kind,'re-check');
+  assert.equal(held.outcomes[0]?.pipeline.find(step=>step.name==='Verifier')?.state,'todo');
+});
+
+test('planning holds vague tickets until the owner answers or explicitly dispatches as is',async t=>{
+  const {state,store,project,data,snapshot}=await dependentRerunFixture(t);
+  t.after(()=>data.close());
+  const {defaultPayloadConverter}=await import('@temporalio/client');
+  const {startRoutedGoal,startRoutedIntakeTurn}=await import('../src/temporal/assignment-client.ts');
+  const {readGoalPlan,prepareGoalOutcome}=await import('../src/temporal/goal-preparation.ts');
+  const {reconcileIntakeTurn}=await import('../src/temporal/intake-turn-client.ts');
+  const {retainIntakeReply}=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
+  const {closedCaseBlock,formatCaseBlock}=await import('../src/closed-cases.ts');
+  const {captureInstructions}=await import('../src/engineering-skills.ts');
+  const instructions=captureInstructions(state);
+  const encode=(value:unknown)=>({payloads:[defaultPayloadConverter.toPayload(value)]});
+  const runs=new Map<string,object>();
+  const address='127.0.0.1:1',taskQueue='fixture';
+  const manifests:Parameters<typeof readGoalPlan>[0][]=[];
+  let reply:object;
+  const client={
+    options:{namespace:'default'},connection:{options:{address}},
+    getHandle:(id:string)=>runs.get(id),
+    start:async(type:string,request:{workflowId:string;taskQueue:string;memo:unknown;args:[{directory:string}]})=>{
+      const {workflowId,memo,args:[invocation]}=request,runId=randomUUID();
+      const describe=async()=>({type,workflowId,taskQueue,memo,runId,status:{name:type==='goalWorkflow'?'RUNNING':'COMPLETED'}});
+      let handle:object={describe};
+      if(type==='intakeTurnWorkflow'){
+        const {directory}=invocation;
+        mkdirSync(directory,{recursive:true});
+        writeFileSync(join(directory,'stdout.log'),JSON.stringify(reply));
+        const retained=await retainIntakeReply(directory);
+        assert.ok(retained.path,JSON.stringify(retained));
+        handle={describe,result:async()=>retained,
+          fetchHistory:async()=>({events:[
+            {workflowExecutionStartedEventAttributes:{firstExecutionRunId:runId,originalExecutionRunId:runId,input:encode(invocation)}},
+            {eventId:2,activityTaskScheduledEventAttributes:{activityType:{name:'executeInvocation'},input:encode(invocation)}},
+            {activityTaskCompletedEventAttributes:{scheduledEventId:2,result:encode({state:'completed',exitCode:0,directory})}},
+            {activityTaskScheduledEventAttributes:{activityType:{name:'retainIntakeReply'},input:encode(directory)}},
+          ]})};
+      }else manifests.push(invocation as unknown as Parameters<typeof readGoalPlan>[0]);
+      runs.set(workflowId,handle);
+      return handle;
+    },
+  } as unknown as Parameters<typeof startRoutedGoal>[0];
+  const vague={outcome:'Adjust the report',acceptance:['The report is improved.'],dependencies:[]};
+  const cases=[{id:'empty',text:'An empty report displays a row count of zero.'}];
+  const precise={...vague,outcome:vague.outcome+'\n\n'+formatCaseBlock(cases),acceptance:[cases[0]!.text]};
+  const plan=async(id:string,brief:typeof vague & {ticket?:{ref:string}},answer:object={})=>{
+    reply={message:'Starting the report change.',notes:'Change the report.',ready:true,start:true,brief,...answer};
+    const turn=store.intake(id),invocation={id:randomUUID(),directory:join(state,randomUUID()),cwd:project.repo,
+      executable:process.execPath,args:[],timeoutMs:1000};
+    await startRoutedIntakeTurn(client,store,id,turn.revision,taskQueue,invocation);
+    return reconcileIntakeTurn(client,store,id);
+  };
+  const draft=(message:string)=>store.createIntake(project.id,message,{project,instructions,backend:{commands:{},frozenPermissions:true}});
+  const start=(intake:ReturnType<typeof draft>)=>startRoutedGoal(client,store,intake.id,intake.revision,taskQueue,join(state,randomUUID()));
+  const raw=store.createIntake(project.id,'Unreviewed brief',{project,brief:vague,instructions});
+  await assert.rejects(start(raw),/What observable result/);
+
+  const request=draft('Adjust the report.');
+  const held=await plan(request.id,vague);
+  assert.equal(held.start,false);
+  assert.equal(held.ready,false);
+  assert.equal(held.messages.filter(item=>item.role==='assistant').length,1);
+  const question=(await snapshot()).needsYou.find(goal=>goal.id===held.id);
+  assert.match(question?.question??'',/observable/i);
+  assert.ok(question?.needs?.some(need=>need.suggestions.some(item=>item.label==='Dispatch as is')));
+  await assert.rejects(start(held));
+  assert.equal(manifests.length,0);
+
+  const unanswered=await plan(draft('Clarify the report.').id,vague);
+  store.requestIntakeMessage(unanswered.id,cases[0]!.text);
+  const exhausted=await plan(unanswered.id,vague);
+  const decision=(await snapshot()).needsYou.find(goal=>goal.id===exhausted.id);
+  assert.match(decision?.question??'',/could not write a case list after your answer/i);
+  assert.deepEqual(decision?.actions,['dispatch-as-is','discard']);
+  assert.throws(()=>store.requestIntakeMessage(exhausted.id,'Try the same case again'),/could not write a case list/i);
+  assert.equal((await performAction(state,{kind:'reply',intake:exhausted.id,text:'Try again'},{launch:async()=>assert.fail()})).ok,false);
+
+  const sent=await performAction(state,{kind:'reply',intake:held.id,text:cases[0]!.text},{
+    launch:async args=>{
+      assert.equal(args[0],'intake');
+      assert.equal(args[3],held.id);
+      store.requestIntakeMessage(held.id,readFileSync(args[2]!,'utf8').trim());
+    },
+  });
+  assert.equal(sent.ok,true);
+  const answered=await plan(held.id,precise);
+  assert.equal(answered.start,true);
+  assert.deepEqual(closedCaseBlock(answered.brief!.outcome),cases);
+  await start(answered);
+
+  const trackedProject={...project,tracker:{type:'github' as const,repo:'acme/widgets'}};
+  const tracker=fakeTrackerTools(state);
+  const issueDraft=store.createIntake(project.id,'Show zero for an empty report.',{project:trackedProject,instructions});
+  const clear=await plan(issueDraft.id,{...precise,ticket:{ref:'#41'}});
+  const bound=await openTickets(store,clear.id,{env:tracker.env});
+  assert.equal(bound.tickets[0]?.ticket?.id,'41');
+  assert.ok(tracker.calls().every(call=>!['edit','create','comment'].includes(call.args[1]!)));
+  await start(clear);
+  const [outcome]=await readGoalPlan(manifests[0]!);
+  const [developer,,review]=await prepareGoalOutcome(manifests[0]!,outcome!,'case-fixture');
+  assert.equal(await new GitDelivery().command(developer.cwd,'rev-parse','HEAD'),await new GitDelivery().target(project));
+  assert.deepEqual(review.team!.caseList,cases);
+
+  const filed=await plan(store.createIntake(project.id,'File the report change.',{project:trackedProject,instructions}).id,
+    {...precise,outcome:vague.outcome+'\n\n<!-- local cases -->'+formatCaseBlock(cases)});
+  await openTickets(store,filed.id,{env:tracker.env});
+  const created=tracker.calls().find(call=>call.args[1]==='create');
+  assert.ok(created);
+  assert.ok(created.stdin.includes(cases[0]!.text));
+  assert.doesNotMatch(created.stdin,/crucible-cases|local cases|"id":"empty"/);
+  assert.equal(manifests.length,2);
+
+  const override=await plan(draft('Adjust the report another way.').id,{...vague,outcome:vague.outcome+'\n\n'+formatCaseBlock([])},
+    {ready:false,start:false,ownerPending:true,caseQuestion:'outcome',message:'Which fields should the report include?'});
+  assert.equal((await snapshot()).needsYou.find(goal=>goal.id===override.id)?.question,'Which fields should the report include?');
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
+  const worker=async()=>({address,namespace:'default',taskQueue});
+  const result=await performAction(state,{kind:'dispatch-as-is',intake:override.id,revision:override.revision},{
+    launch:async args=>{
+      assert.deepEqual(args,['delegate',override.id,String(override.revision),'--dispatch-as-is']);
+      await delegateTemporalIntake(store,state,override.id,override.revision,worker,client,undefined,true);
+    },
+  });
+  assert.equal(result.ok,true);
+  assert.equal(manifests.length,3);
+  assert.equal(store.intake(override.id).caseOverrides?.[0]?.key,caseTickets(project,override)[0]?.identity);
+  const runId=store.intake(override.id).temporalAdmission!.runId!;
+  const at=new Date().toISOString();
+  data.reports.set(runId,{at,value:{runId,status:'RUNNING',startedAt:at,receipts:[]}});
+  const board=await snapshot();
+  assert.ok(!board.needsYou.some(goal=>goal.id===override.id));
+  const view=board.running.find(goal=>goal.id===override.id);
+  assert.ok(view?.outcomes[0]);
+  assert.ok(pipelineLanes(view.outcomes[0]).flatMap(lane=>lane.steps).some(step=>step.name==='Dispatch as is'));
+
+  await delegateTemporalIntake(store,state,exhausted.id,exhausted.revision,worker,client,undefined,true);
+  assert.equal(manifests.length,4);
+  assert.equal(store.intake(exhausted.id).caseOverrides?.[0]?.key,caseTickets(project,exhausted)[0]?.identity);
+
+  const trackedDraft=store.createIntake(project.id,'Confirm the report criteria.',{project:trackedProject,instructions});
+  const trackedReport={...vague,key:'report',covers:[0],ticket:{ref:'#42'}};
+  const trackedQuestion=await plan(trackedDraft.id,vague,{plan:[trackedReport]});
+  store.requestIntakeMessage(trackedQuestion.id,cases[0]!.text);
+  const renamed=await plan(trackedDraft.id,vague,{plan:[{...trackedReport,key:'totals'}]});
+  assert.equal(renamed.caseHold?.key,trackedQuestion.caseHold?.key);
+  const renamedDecision=(await snapshot()).needsYou.find(goal=>goal.id===renamed.id);
+  assert.match(renamedDecision?.question??'',/could not write a case list after your answer/i);
+  assert.deepEqual(renamedDecision?.actions,['dispatch-as-is','discard']);
 });

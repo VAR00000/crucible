@@ -1,0 +1,4 @@
+## Closed cases
+
+- Require a closed case list for each ticket unless `project.planning.requireCaseBlock` is false. End the local `brief.outcome` or each `plan` item's `outcome` with a fenced `crucible-cases` block containing `{"cases":[{"id":"empty","text":"An empty export contains only its header."}]}`. Derive observable cases from the request and acceptance, including for bound tracker issues. Use unique IDs without whitespace and single-line case text. Keep the block out of tracker text.
+- If a required case list needs clarification, ask one focused question for the ticket in `message`. Keep the draft `brief`, any `plan`, and the tracker reference or local outcome key. Set `ready:false`, `ownerPending:true`, and `caseQuestion` to the plan key or `"outcome"`. In the JSON planning turn also set `start:false`. Use the owner's answer to write the block, or retain the draft for the owner's dispatch decision if the cases remain unresolved.

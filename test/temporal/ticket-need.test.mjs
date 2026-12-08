@@ -1,4 +1,5 @@
 import '../require-harness.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter,once} from 'node:events';
@@ -41,7 +42,9 @@ async function ticketScenario(t,scenario='normal'){
   const project={id:'need',repo,target:'main',concurrency:1,triage:{autoApply:true},
     parallelism:{maxParallelTickets:1,maxAgentsPerTicket:2,maxLocalJobs:2},
     tracker:{type:'github',repo:'acme/widgets'},checks:[
-      {name:'fast',kind:'test',executable:process.execPath,args:['-e',"require('node:assert/strict').equal(require('node:fs').readFileSync('present.txt','utf8'),'present')"]},
+      {name:'fast',kind:'test',executable:process.execPath,args:['-e',
+        "require('node:assert/strict').equal(require('node:fs').readFileSync('present.txt','utf8'),'present');"+
+        (scenario==='check-failed'?"require('node:assert/strict').equal(require('node:fs').readFileSync('ready.txt','utf8'),'ready');":'')]},
       {name:'full',kind:'test',tier:'full',executable:process.execPath,args:['-e',"require('node:assert/strict').ok(require('node:fs').existsSync('present.txt'))"]},
     ]};
   const baseline=await git.target(project);
@@ -68,9 +71,9 @@ async function ticketScenario(t,scenario='normal'){
   const acceptance=[emptyDiscovery?'Keep the original content intact.':'present.txt contains present','shared.txt contains shared','second.txt contains second'];
   const chain=supersession||['normal','disproved'].includes(scenario);
   const fullPlan=[
-    {key:'present',outcome:emptyDiscovery?'Preserve the original content':'Deliver present.txt',acceptance:[acceptance[0]],covers:[0],dependencies:[],ticket:{ref:'#41'}},
-    {key:'first',outcome:'Deliver shared.txt',acceptance:[acceptance[1]],covers:[1],dependencies:['present'],ticket:{ref:'#42'}},
-    {key:'second',outcome:'Deliver the remaining files',acceptance:acceptance.slice(1),covers:[1,2],dependencies:['first'],ticket:{ref:'#43'}},
+    {key:'present',outcome:caseOutcome(emptyDiscovery?'Preserve the original content':'Deliver present.txt',acceptance[0]),acceptance:[acceptance[0]],covers:[0],dependencies:[],ticket:{ref:'#41'}},
+    {key:'first',outcome:caseOutcome('Deliver shared.txt',acceptance[1]),acceptance:[acceptance[1]],covers:[1],dependencies:['present'],ticket:{ref:'#42'}},
+    {key:'second',outcome:caseOutcome('Deliver the remaining files',...acceptance.slice(1)),acceptance:acceptance.slice(1),covers:[1,2],dependencies:['first'],ticket:{ref:'#43'}},
   ];
   const plan=chain?fullPlan:fullPlan.slice(0,1);
   const draft=store.createIntake(project.id,'Deliver three files');
@@ -170,17 +173,24 @@ async function ticketScenario(t,scenario='normal'){
       }
       if(spec.checkName){
         checks.push([spec.checkName,spec.checkAdmission.candidate]);
-        if(scenario==='check-failed'&&spec.checkAdmission.candidate===baseline){
+        const observed=await executeFixtureCommand(spec);
+        if(scenario==='check-failed'&&spec.checkName==='fast'&&spec.checkAdmission.candidate===baseline){
+          assert.notEqual(observed.exitCode,0,'The baseline must keep failing the configured check');
           preflightCheckFailures++;
-          return executeFixtureCommand({...spec,args:['-e','process.exit(1)']});
         }
-        return executeFixtureCommand(spec);
+        return observed;
       }
       const head=await git.candidate(spec.cwd);
       if(spec.agent?.role==='developer'){
-        const key=emptyDiscovery||spec.agent.task.includes('present.txt')?'present':spec.agent.task.includes('shared.txt')?'first':'second';
+        const [title]=spec.agent.task.split('\n',1);
+        const key=emptyDiscovery||title==='Deliver present.txt'?'present':title==='Deliver shared.txt'?'first':'second';
         authors.push({key,acceptance:suppliedAssignment(spec.stdin).acceptance});
         const file={present:'present',first:'shared',second:'second'}[key];
+        if(scenario==='check-failed'){
+          writeFileSync(join(spec.cwd,'ready.txt'),'ready');
+          await git.command(spec.cwd,'add','ready.txt');
+          await git.command(spec.cwd,'commit','-m','Fix the required check input');
+        }
         if(!existsSync(join(spec.cwd,file+'.txt'))||readFileSync(join(spec.cwd,file+'.txt'),'utf8')!==file){
           writeFileSync(join(spec.cwd,file+'.txt'),file);
           await git.command(spec.cwd,'add',file+'.txt');
@@ -321,8 +331,12 @@ async function ticketScenario(t,scenario='normal'){
       assert.ok(observed.at(-1).detail);
       if(scenario!=='stale')assert.ok(!tracker.calls().some(call=>/Already satisfied and verified/.test(call.stdin)));
       if(scenario==='stale')assert.equal(advanced,true);
-      if(['no-criteria','existence','disproved','stale','check-failed'].includes(scenario))assert.ok(preflightVerdicts);
-      if(scenario==='check-failed')assert.ok(preflightCheckFailures);
+      if(['no-criteria','existence','disproved','stale'].includes(scenario))assert.ok(preflightVerdicts);
+      if(scenario==='check-failed'){
+        assert.ok(preflightCheckFailures);
+        assert.equal(preflightVerdicts,0,'The failed gate prevents a satisfaction review');
+        assert.notEqual(await git.target(project),baseline);
+      }
       if(scenario==='timeout')assert.match(observed.at(-1).detail,/time limit/);
       if(scenario==='uncertain'){
         assert.deepEqual(observed.map(item=>item.detail),[missingEvidence,missingEvidence]);

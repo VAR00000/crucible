@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {Context} from '@temporalio/activity';
@@ -203,7 +204,7 @@ test('planning and dispatch reach a decision from bounded pinned evidence in a l
       [`index-history-${index}`,`Recognize aliases again in \`${path}\`.`,path,'still-needed'] as const),
   ] as const;
   const acceptance=cases.map(([,item])=>item);
-  const plan=cases.map(([key,item],index)=>({key,outcome:item,acceptance:[item],covers:[index],
+  const plan=cases.map(([key,item],index)=>({key,outcome:caseOutcome(item,item.replace(/[\r\n\u2028\u2029]+\s*/g,' ')),acceptance:[item],covers:[index],
     dependencies:[],ticket:{ref:`#${41+index}`}}));
   const draft=store.createIntake(project.id,'Export changes');
   const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,
@@ -225,7 +226,7 @@ test('planning and dispatch reach a decision from bounded pinned evidence in a l
   const indexedAcceptance=indexedCases.map(([,item])=>item);
   const indexedIntake=store.updateIntake(indexedDraft.id,indexedDraft.revision,{ready:true,pending:false,
     brief:{outcome:'Check source discovery',acceptance:indexedAcceptance,dependencies:[]},
-    plan:indexedCases.map(([key,item],index)=>({key,outcome:item,acceptance:[item],covers:[index],dependencies:[],ticket:{ref:`#${200+index}`}})),
+    plan:indexedCases.map(([key,item],index)=>({key,outcome:caseOutcome(item,item),acceptance:[item],covers:[index],dependencies:[],ticket:{ref:`#${200+index}`}})),
     instructions:captureInstructions(state)});
   bindTickets(indexedIntake.id,indexedCases,200);
   const indexedManifest=await captureGoalManifest(store,indexedIntake.id,indexedIntake.revision,join(state,'indexed-artifacts'),backend);

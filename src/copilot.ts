@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import type { AgentCommand, IntakeCommand } from './role-command.ts';
 import { invocationTimeouts } from './timeouts.ts';
 import {copilotSessionArgs} from './copilot-session.ts';
-import {engineeringGuidance,engineeringMethods,instructionRoot,nativeSkillRoot,rolePromptsDirectory} from './engineering-skills.ts';
+import {engineeringGuidance,engineeringMethods,instructionRoot,nativeSkillRoot,rolePromptsDirectory,withPlanningCases} from './engineering-skills.ts';
 import {intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
 import {architectureRules,architectureRulesLine,recordedArchitecture} from './architecture.ts';
 import {readLessons} from './lessons.ts';
@@ -178,7 +178,8 @@ export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs =
   // The planning turn gets its own short contract first; only the architecture method is embedded, the other routes are references.
   // A capture that predates the planning contract uses the installed one, with its own captured methods.
   const captured=join(root,snapshot?'roles':rolePromptsDirectory,'planning.md');
-  const planning=readFileSync(existsSync(captured)?captured:join(instructionRoot(),rolePromptsDirectory,'planning.md'),'utf8').trimEnd();
+  const contract=existsSync(captured)?captured:join(instructionRoot(),rolePromptsDirectory,'planning.md');
+  const planning=withPlanningCases(readFileSync(contract,'utf8').trimEnd(),snapshot);
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? 'copilot.exe', stdin: `${planning}\n\nThis turn:\n`
       + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules)].filter(Boolean).join(' ')

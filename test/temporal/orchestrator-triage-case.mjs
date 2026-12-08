@@ -70,8 +70,14 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     writeFileSync(join(repo,'docs','adr','oversized.md'),Buffer.alloc(8*1024*1024+1,65));
   }
   await command('add','.');await command('commit','-m','base');
+  const verifierInputs=join(root,'verifier-inputs.jsonl');
+  const environmentReady=join(root,'environment-ready');
+  const scopedCheck=environmentalCheck&&roundFindings?.some(finding=>finding?.acceptance);
+  // Let the first review establish the fixture's scope evidence before the check failure.
+  const afterFirstReview=scopedCheck
+    ?`require('node:fs').existsSync(${JSON.stringify(verifierInputs)}) && `:'';
   const project={id:'triage',repo,target:'main',checks:[{name:exclusiveFull?'full':'unit',kind:'test',executable:process.execPath,
-    args:['-e',environmentalCheck?`if (!require('node:fs').existsSync(${JSON.stringify(join(root,'environment-ready'))})) {
+    args:['-e',environmentalCheck?`if (${afterFirstReview}!require('node:fs').existsSync(${JSON.stringify(environmentReady)})) {
       console.error(${JSON.stringify(typeof environmentalCheck==='string'?environmentalCheck:'port is busy')}); process.exit(17);
     }`:''],
     ...(environmentalCheck?{tier:'full'}:{}),
@@ -86,10 +92,11 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
   }
   const base=await git.target(project),id=randomUUID(),workspace=await git.create(project,id,join(root,'owner'));
-  const inputs=join(root,'developer-inputs.jsonl'),verifierInputs=join(root,'verifier-inputs.jsonl');
+  const inputs=join(root,'developer-inputs.jsonl');
   const common="const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();";
   const role=(name,script)=>({id:id+'-'+name,directory:join(root,name),cwd:workspace.path,executable:process.execPath,args:['-e',common+script],timeoutMs:120000});
   const author=role('developer',`const input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(inputs)},JSON.stringify(input)+'\\n');
+    ${scopedCheck&&environmentalCheck===true?`if(input.includes('Reopen the check.'))fs.writeFileSync(${JSON.stringify(environmentReady)},'ready');`:''}
     if(${developerAsks}&&input.includes('Repair attempt')&&!input.includes('Settled by Orchestrator')){
       console.log(JSON.stringify({rulingRequest:{class:${JSON.stringify(className)},term:${JSON.stringify(term)},inputClass:'dates with uncertain zone or year format'}}));
       process.exit(0);
@@ -130,6 +137,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       const pass=${!!contributionFinding.pass}||fs.readFileSync(0,'utf8').includes(${JSON.stringify(passWhen)});
       console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,
         findings:pass?[]:[${JSON.stringify(contributionFinding.finding)}],ledger:pass?[]:[${JSON.stringify(contributionFinding.note)}],
+        checkSuggestions:${JSON.stringify(contributionFinding.checkSuggestions??[])},
         evidence:['Reviewed helper.txt']}));`),cwd:child.path};
     children.push({key:'helper',invocation,review:{invocation:childVerifier,base,project:childProject,repair:true,sourceContribution:true}});
   }
@@ -329,16 +337,18 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     }
   });
   const result=await polling;
+  let checkSuggestions;
   if(tracker&&result.delivery?.status==='delivered'){
     const store=new FactoryStore(route.state);
     try{
       const binding=await settleObservedDelivery(store,intake,result.goal[0],{env:tracker.env});
       assert.equal(binding?.settlement?.closed,true);
+      checkSuggestions=store.tickets(intake).find(ticket=>ticket.outcome==='feed')?.checkSuggestions;
     }finally{store.close();}
   }
   const lines=file=>existsSync(file)?readFileSync(file,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
   return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),root,launched,prepareAttempts,remainderBindings,
-    trackerCalls:tracker?.calls(),deliveryBriefs};
+    trackerCalls:tracker?.calls(),deliveryBriefs,checkSuggestions};
 }
 
 /** Answers the current owner question once with the answer `pick` chooses, through the same update the dashboard uses. */

@@ -185,6 +185,9 @@ export interface Intake {
   lastError?: string;
   /** Binds a readback failure to one owner event across worker and dashboard refreshes. */
   planningReadbackFailureRevision?: number;
+  caseHold?: import('./case-dispatch.ts').CaseHold;
+  caseAnswers?: (import('./case-dispatch.ts').CaseAnswer|string)[];
+  caseOverrides?: import('./case-dispatch.ts').CaseOverride[];
   job?: string;
   delegatedRevision?: number;
   intentRevision?: number;
@@ -192,7 +195,14 @@ export interface Intake {
   coordination?: { job: string; reason: string; evidence: string[]; invocation: string; directory: string; intentRevisions?: Record<string,number> };
 }
 
+function nativePlanningBlocked(intake:Intake):boolean {
+  const native=intake.native;
+  return !!native&&(!!native.owner?.retiring||!intake.temporalTurnIssue&&!(intake.caseHold&&native.input?.completed));
+}
+
 export interface PlannedOutcome {
+  /** Factory-owned prerequisite for a goal admitted without configured checks. */
+  gateSetup?:true;
   effect?:Brief['effect'];
   key: string;
   outcome: string;
@@ -880,6 +890,14 @@ export class FactoryStore {
       .run(JSON.stringify(checks),intake,outcome).changes===1;
   }
 
+  recordTicketCheckSuggestions(intake:string,outcome:string,suggestions:string[]):void{
+    this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.checkSuggestions',json(
+      (SELECT json_group_array(value) FROM (
+        SELECT value FROM json_each(document,'$.checkSuggestions')
+        UNION SELECT value FROM json_each(?) ORDER BY value LIMIT 32))))
+      WHERE intake=? AND outcome=?`).run(JSON.stringify(suggestions),intake,outcome);
+  }
+
   claimTicketSettlement(intake:string,outcome:string,settlement:import('./tickets.ts').TicketSettlement,previous?:import('./tickets.ts').TicketSettlement):boolean{
     return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.settlement',json(?))
       WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement') IS json(?)`)
@@ -1012,6 +1030,7 @@ export class FactoryStore {
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
+    if (current.caseHold?.exhausted) throw new Error(current.caseHold.question);
     return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
       ...(temporal?.superagentDecision?{superagentDecision:temporal.superagentDecision}:{}) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
@@ -1545,7 +1564,7 @@ export class FactoryStore {
       }
       const blocked = runId || intake.revision !== request.revision || intake.invocation || intake.job || intake.jobs?.length;
       if (!retained && (blocked || (planning
-        ? !intake.pending || (intake.native && (!intake.temporalTurnIssue || intake.native.owner?.retiring)) || intake.temporalAdmission || intake.messages.at(-1)?.role !== 'user'
+        ? !intake.pending || nativePlanningBlocked(intake) || intake.temporalAdmission || intake.messages.at(-1)?.role !== 'user'
         : !intake.ready || !intake.brief || intake.pending || intake.native?.discussionOnly || intake.native?.codexGoalPaused))) {
         throw new Error(planning ? 'Temporal planning needs a current unassigned human turn' : 'Temporal admission needs a current settled and unassigned intake');
       }
@@ -1578,7 +1597,7 @@ export class FactoryStore {
       if (!route || admission?.workflowId !== workflowId ||
           (admission.routeAttempt !== undefined && admission.routeAttempt !== route.attempt) ||
           admission.startIssued !== false || admission.runId || intake.revision !== admission.revision ||
-          (planning ? !intake.pending || (intake.native && (!intake.temporalTurnIssue || intake.native.owner?.retiring)) || intake.temporalAdmission
+          (planning ? !intake.pending || nativePlanningBlocked(intake) || intake.temporalAdmission
             : intake.pending || intake.native?.discussionOnly || intake.native?.codexGoalPaused)) {
         this.database.exec('COMMIT');
         return false;

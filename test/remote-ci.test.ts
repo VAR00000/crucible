@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -834,7 +835,7 @@ test('a live 1.4.0 worker cannot admit a goal with remote CI',async t=>{
   store.registerProject({...config([local,ci]),repo});
   assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
   assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
-  const intake=store.createIntake('target','Export reports',{brief:{outcome:'Export reports',
+  const intake=store.createIntake('target','Export reports',{brief:{outcome:caseOutcome('Export reports','The candidate has a green CI run'),
     acceptance:['The candidate has a green CI run'],dependencies:[]}});
   const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root)});
   const queue=factoryTaskQueue(store.temporalRouteForIntake(intake.id)!.state);

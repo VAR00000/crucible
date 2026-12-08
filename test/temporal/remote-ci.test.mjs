@@ -24,8 +24,9 @@ const startTemporal=sharedTemporalService({...activities,
   resolveRemoteCi:request=>cases.get(request.repo).driver.resolve(request),
   pushRemoteCi:async (request,destination)=>{
     const fixture=cases.get(request.repo);
-    assert.equal(readFileSync(fixture.order,'utf8').trim().split(/\r?\n/).at(-1),'local');
-    assert.ok(readFileSync(fixture.order,'utf8').includes('reviewed'));
+    const stages=readFileSync(fixture.order,'utf8').trim().split(/\r?\n/);
+    assert.equal(stages.at(-1),'local');
+    assert.equal(stages.filter(stage=>stage==='reviewed').length,0);
     fixture.pushes.push(request.candidate);
     return fixture.driver.push(request,destination,signal());
   },
@@ -91,10 +92,10 @@ for (const mode of ['local failure','red repair','service recovery','service dea
         fs.writeFileSync('change.txt',repair?'fixed':'first');git('add','change.txt');git('commit','-m',repair?'repair':'candidate');`);
       const verifier=spec('verifier',append('reviewed')+`
         const input=fs.readFileSync(0,'utf8');
-        require('node:assert/strict').match(input,/"plannedCiChecks"/);
+        const context=JSON.parse(input.split('Verification candidate:\\n').at(-1));
+        require('node:assert/strict').equal(context.ciChecks?.[0]?.name,'Build remotely');
         const needsGreen=input.includes('Acceptance: The candidate has an observed green CI run.');
-        const deferred=input.includes('CI evidence arrives after this verdict')&&input.includes('The Runner uses a passing run to satisfy');
-        const pass=!needsGreen||deferred;
+        const pass=!needsGreen||context.ciChecks[0].conclusion==='success';
         console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,findings:pass?[]:['No green run was observed'],evidence:['Read the change']}));`);
       if(mode==='green acceptance')verifier.stdin='Acceptance: The candidate has an observed green CI run.';
       const args=['-e',source+append('local')+(mode==='local failure'?'process.exit(1);':'')];
@@ -182,6 +183,8 @@ for (const mode of ['local failure','red repair','service recovery','service dea
           assert.ok(existsSync(join(result.ciChecks[0].directory,'ci-evidence.json')));
         }
       }
+      const expectedReviews=['red repair','service recovery','green acceptance','export retry succeeds'].includes(mode)?1:0;
+      assert.equal(readFileSync(order,'utf8').trim().split(/\r?\n/).filter(stage=>stage==='reviewed').length,expectedReviews);
       assert.equal(await git.command(bare,'show-ref'),`${base} refs/heads/main`,mode);
     });
   });

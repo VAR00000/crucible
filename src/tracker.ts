@@ -1,3 +1,4 @@
+import type {Intake,TicketSpec} from './store.ts';
 import {execFileSync,spawn} from 'node:child_process';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {existsSync,mkdtempDisposableSync,writeFileSync} from 'node:fs';
@@ -140,6 +141,20 @@ export function trackerFromRemote(remote:string|undefined):TrackerConfig{
     if(identity.provider==='github')return {type:'github',repo:`${identity.owner}/${identity.repository}`};
     return {type:'azure-devops',organization:`https://dev.azure.com/${identity.organization}`,project:identity.project};
   }catch{return {type:'none'};}
+}
+
+/** The existing tracker issue a brief will bind, including an issue read during single-ticket intake. */
+export function existingOutcomeTicket(intake:Pick<Intake,'plan'|'sources'|'messages'|'continuationOf'|'continuationMessageIndex'>,
+  outcome:{ticket?:TicketSpec},tracker:Tracker):string|undefined {
+  const explicit=outcome.ticket?.ref;
+  if(explicit||intake.plan)return explicit;
+  return rerunOutcomeRef(intake)??intake.sources?.find(entry=>
+    entry.message>=(intake.continuationMessageIndex??0)&&(!intake.continuationOf||intake.continuationMessageIndex!==undefined)&&
+    entry.status==='read'&&tracker.parseRef(entry.url))?.url;
+}
+
+export function rerunOutcomeRef(intake:Pick<Intake,'messages'|'continuationOf'>):string|undefined {
+  if(!intake.continuationOf)return intake.messages.findLast(item=>item.role==='user')?.content.match(/\(ticket ref (\S+?)\)/)?.[1];
 }
 
 export function projectTracker(project:{repo:string;tracker?:TrackerConfig}):TrackerConfig{

@@ -2,6 +2,7 @@ import type { FactoryStore } from './store.ts';
 import {dirname} from 'node:path';
 import { assertNotFactoryRepository } from './self-target.ts';
 import type { ticketView } from './tickets.ts';
+import type { CaseHold } from './case-dispatch.ts';
 import type { WorkflowClient } from '@temporalio/client';
 
 const factoryRoot = new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url);
@@ -12,14 +13,21 @@ export function assertIntakeTarget(store: FactoryStore, intake: string): void {
   assertNotFactoryRepository(current.temporalProject?.repo ?? store.project(current.project).repo,undefined,false,dirname(store.filename));
 }
 
+interface GoalDispatch {
+  engine:'temporal'; workflowId:string; runId:string; tickets?:ReturnType<typeof ticketView>[]; ticketNotice?:string;
+}
+type OwnerDispatch=GoalDispatch|{engine:'temporal';caseHold:CaseHold};
+
 /** Tickets are bound before dispatch; a tracker problem is reported in `ticketNotice` and never stops delivery. */
-export async function delegateSelectedTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, yolo?:boolean) {
+export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo?:boolean):Promise<GoalDispatch>;
+export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo:boolean|undefined,dispatchAsIs:boolean):Promise<OwnerDispatch>;
+export async function delegateSelectedTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, yolo?:boolean, dispatchAsIs?:boolean) {
   assertIntakeTarget(store, intake);
   const runtime = await import(new URL('src/temporal/delegate-intake.mjs', factoryRoot).href) as {
-    delegateTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, ensureWorker?:undefined, client?:undefined, yolo?:boolean):
-      Promise<{ engine: 'temporal'; workflowId: string; runId: string; tickets?:ReturnType<typeof ticketView>[]; ticketNotice?:string }>;
+    delegateTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, ensureWorker?:undefined, client?:undefined, yolo?:boolean, dispatchAsIs?:boolean):
+      Promise<OwnerDispatch>;
   };
-  return runtime.delegateTemporalIntake(store, state, intake, revision, undefined, undefined, yolo);
+  return runtime.delegateTemporalIntake(store, state, intake, revision, undefined, undefined, yolo, dispatchAsIs);
 }
 
 export async function restoreTemporalWorker(store: FactoryStore, state: string, intake: string): Promise<boolean> {

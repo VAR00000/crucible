@@ -1,4 +1,5 @@
 import {deliveryState} from '../delivery-start.ts';
+import { assertCaseDispatch } from '../case-dispatch.ts';
 import {ticketAdmission} from '../machine-probe.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
@@ -7,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { insidePath, stateLocation } from '../path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
 import { backendAgentCommand } from '../backend-command.ts';
+import { withoutCaseBlocks } from '../closed-cases.ts';
 import type { BoundedFinalReviewRead } from '../final-review.ts';
 import type { GoalReview } from '../goal-review.ts';
 import type { Invocation } from '../herdr.ts';
@@ -43,6 +45,7 @@ import type { GoalManifest, GoalOutcome, invocationProof } from './workflows.ts'
 import { WorkflowNotFoundError, type WorkflowClient } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission } from './goal-admission.ts';
 import type {TicketIntegrationMember} from './ticket-integration.ts';
+import {bootstrapChecks} from './policy.mjs';
 import {verificationPolicyHash} from '../verification-policy.ts';
 import type {LedgerView} from '../findings-ledger.ts';
 // @ts-ignore Only the Temporal compiler configuration includes JavaScript modules.
@@ -70,12 +73,15 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
     throw new Error('Goal manifest needs a selected route and current settled intake');
   }
   const { notes, brief, plan, sources, instructions, project } = intake;
+  const currentProject=store.project(project);
   const delivery=deliveryState(intake);
   if (delivery.kind==='idle'||delivery.kind==='queued'||delivery.kind==='ended'&&!delivery.admission) {
     assertTemporalIssueSources(sources, 'goal admission');
+    assertCaseDispatch(intake.temporalProject??currentProject,intake);
   }
   const approvedIntake:GoalInput['intake']={id,project,revision,notes,brief,plan,sources,instructions,ready:true,pending:false,messages:[]};
-  const path=join(directory,'goal.json'),currentProject=store.project(project);
+  if(intake.caseOverrides?.length)approvedIntake.caseOverrides=intake.caseOverrides;
+  const path=join(directory,'goal.json');
   if(intake.temporalAdmission){
     if(!existsSync(path))throw new Error('Retained goal manifest is unavailable; preserve the existing admission');
     const bytes=readFileSync(path,'utf8'),retained=JSON.parse(bytes) as GoalInput;
@@ -131,7 +137,7 @@ function planFor({ intake }: GoalInput): GoalOutcome[] {
     throw ApplicationFailure.nonRetryable('Retained goal needs a brief and reconciled external dependencies');
   }
   validatePlan(intake.plan, intake.brief.acceptance);
-  return intake.plan?.map(item => ({ key: item.key, dependencies: item.dependencies, effect: 'change' as const }))
+  return intake.plan?.map(item => ({ key: item.key, dependencies: item.dependencies, effect: 'change' as const, ...(item.gateSetup?{gateSetup:true as const}:{}) }))
     ?? [{ key: 'outcome', dependencies: [], effect: 'change' }];
 }
 
@@ -174,7 +180,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   const cwd=project.repo,directory=join(goal.directory,'ticket-need',id);
   const owner={cwd,directory,instructions:intake.instructions,mvpGit:{branch:project.target,base:target,pinnedFiles:true as const}};
   const team={project,backend};
-  const brief={outcome:item.outcome,acceptance};
+  const brief={outcome:withoutCaseBlocks(item.outcome),acceptance};
   const context:TriageContext={stop:'decision',reason:'The ticket may already be satisfied in part',brief,ledger:'',verdicts:[],
     autonomy:project.autonomy??'conservative',rulings:0,bounded:true,autoApply:readTriageAutoApply(process.env.LOCALAPPDATA,project.triage)};
   const prepared={target,acceptance,location,owner,team,context};
@@ -409,7 +415,7 @@ export async function releaseGoalSlot(manifest:GoalManifest,owner:string):Promis
   await releaseSourceSlot(project,route,owner);
 }
 
-export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds,check?:TicketNeedCheck) {
+export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds,check?:TicketNeedCheck,setupCommit?:string) {
   const goal = readGoal(manifest);
   const selected = new RepositoryOwnership(goal.route.state).selectedTemporalRoute(goal.project.repo);
   if (!isDeepStrictEqual(selected, goal.route)) throw ApplicationFailure.nonRetryable('Goal no longer owns the selected Temporal route');
@@ -438,12 +444,22 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
   const base = readFileSync(basePath, 'utf8');
+  const planned=goal.intake.plan?.find(item=>item.key===outcome.key);
+  let project=goal.project;
+  if(project.bootstrap&&!planned?.gateSetup&&goal.intake.plan?.some(item=>item.gateSetup)){
+    const git=new GitDelivery();
+    if(!setupCommit||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(setupCommit)||!await git.hasCommitAncestor(project.repo,setupCommit,base))
+      throw ApplicationFailure.nonRetryable('The delivered setup commit must be in the ticket base.');
+    const configured=await bootstrapChecks(git,project.repo,setupCommit,project);
+    if(typeof configured==='string')throw ApplicationFailure.nonRetryable(configured);
+    project=configured;
+  }
   const applicable=check?.phase==='dispatch'&&check.commit===base?check:undefined;
   // Keep every new Windows checkout independent of the nested artifact paths.
   // The route names the state by its identity, which for a migrated home is the old junction path; build under the real home.
   const workspaceRoot = process.platform === 'win32' ? join(stateLocation(goal.route.state), 'worktrees') : undefined;
   const {outcomes: ticketSources} = await goalTicketSources(goal, new Set([outcome.key]),'dispatch');
-  const [owner, children, review] = await prepareRootAssignment(goal.intake, goal.project, {
+  const [owner, children, review] = await prepareRootAssignment(goal.intake, project, {
     id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
     ...(applicable?.outcome==='partly-done'&&applicable.applied?{remainingAcceptance:applicable.remaining}:{}),
     ticketSource: ticketSources.get(outcome.key),
@@ -659,7 +675,7 @@ export async function prepareAggregateGoalReview(
   });
   const cancellations=intake.plan.flatMap(item=>{
     const receipt=cancelled.get(item.key);
-    return receipt?[{outcome:item.outcome,reason:receipt.reason}]:[];
+    return receipt?[{outcome:withoutCaseBlocks(item.outcome),reason:receipt.reason}]:[];
   });
   const reduced=replacements.size>0||cancelled.size>0;
   const activeCovers=new Set(active.flatMap(item=>item.covers)),allAcceptance=intake.brief!.acceptance;

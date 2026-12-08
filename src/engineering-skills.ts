@@ -228,6 +228,14 @@ const planningSections=(contract:string,names:readonly string[])=>names.map(name
   return section.trimEnd();
 }).join('\n\n');
 
+export function withPlanningCases(contract:string,snapshot?:InstructionSnapshot):string{
+  const resource='roles/planning-cases.md';
+  // Retained instruction bundles predating the case rules keep their original contract.
+  if(snapshot&&!readInstructionManifest(snapshot).files.some(file=>file.path===resource))return contract;
+  const cases=readText(join(snapshot?.directory??fileURLToPath(factoryRoot),snapshot?resource:installationResource(resource)));
+  return `${contract}\n\n${cases.trimEnd()}`;
+}
+
 // `embed` applies only to an Orchestrator profile with its own rules; an older capture keeps its embedded methods.
 export function engineeringGuidance(role:keyof typeof profiles,snapshot?:InstructionSnapshot,options:{referencesOnly?:boolean;embed?:readonly string[]}={}):{directory:string;prompt:string;contractFirst?:true}{
   const captured=engineeringMethods(role,snapshot,{referencesOnly:options.referencesOnly}),root=captured.directory,profile=captured.profile;
@@ -241,8 +249,10 @@ export function engineeringGuidance(role:keyof typeof profiles,snapshot?:Instruc
     // Orchestrator profiles: the role contract comes first (see contractFirst), then the planning sections in the
     // planning turn's own wording, the running-goal rules and, last, the methods and their catalog.
     const operations=resolveResource('roles/engineering-operations.md').replaceAll('\\','/');
+    let planning=options.referencesOnly?roleResource('roles/planning.md'):planningSections(readText(resolveResource('roles/planning.md')),shared);
+    if(role==='native'&&!options.referencesOnly)planning=withPlanningCases(planning,snapshot);
     return {directory:root,contractFirst:true,prompt:[
-      options.referencesOnly?roleResource('roles/planning.md'):planningSections(readText(resolveResource('roles/planning.md')),shared),
+      planning,
       roleResource(`roles/engineering-${profile.adaptations}.md`).trimEnd(),
       ...(role==='native'?[`Requested operations reference: ${operations}`]:[]),
       methods.prompt].join('\n\n')};

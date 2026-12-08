@@ -24,7 +24,7 @@ import {createHash} from 'node:crypto';
 import {validateIntakeReply} from '../planning.ts';
 import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../invocation-input.ts';
 import {hasNativeLaunchEvidence,invocationStartupDecision} from '../invocation-startup.ts';
-import {recoveryInput} from './contribution-context.ts';
+import {recoveryInput,verificationCandidateContext} from './contribution-context.ts';
 import {RoleFormatError,roleResult} from '../role-result.ts';
 import {assignmentWait,evidenceStrings} from '../assignment-result.ts';
 import {validateMvpReview} from '../mvp-verdict.ts';
@@ -152,7 +152,7 @@ export async function changedFailedCheckInputs(spec,receipt,next,checkout){
   const location=receipt.execution??spec;
   if(receipt.invocation!==spec.id||location.directory!==receipt.directory||!matchingCheckExecution(spec,receipt.execution))return false;
   const sameCommand=(a,b)=>a.cwd===b.cwd&&a.executable===b.executable&&isDeepStrictEqual(a.args,b.args)&&
-    a.timeoutMs===b.timeoutMs&&a.affectedCheck===b.affectedCheck&&isDeepStrictEqual(a.checkAdmission,b.checkAdmission);
+    a.timeoutMs===b.timeoutMs&&a.affectedCheck===b.affectedCheck&&isDeepStrictEqual(a.mutation,b.mutation)&&isDeepStrictEqual(a.checkAdmission,b.checkAdmission);
   if(!sameCommand(spec,next))return false;
   try{
     const retrySpec={...inCheckCheckout(next,checkout),id:location.id,directory:location.directory};
@@ -326,7 +326,10 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     const input=retainedVerificationInput(invocation);
     const {verdict:result,notes}=classifyCaseFindings(raw,input);
     const findings=verifierFindings(result);
-    const caseEvidence={followUps:notes,raw};
+    const checkSuggestions=verificationCandidateContext(input)?.deterministicGate&&Array.isArray(raw.checkSuggestions)
+      ?raw.checkSuggestions.filter(value=>typeof value==='string'&&value.trim()).slice(0,8).map(value=>value.trim().slice(0,500))
+      :[];
+    const caseEvidence={followUps:notes,raw,checkSuggestions};
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
     const architecture=await readInvariantsVerdict(invocation,candidate,base,result,input);
@@ -796,7 +799,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       if(!reservation)return {status:'refresh'};
       throw Error('Integrated check ancestry changed while publication remains reserved');
     }
-    const candidateSpecs=reconciled?[]:checksForStage(required,'candidate');
+    const candidateSpecs=review.deterministicGate?required:reconciled?[]:checksForStage(required,'candidate');
     if(outcome.checks?.length!==candidateSpecs.length||outcome.integrationChecks?.length!==required.length)
       throw Error('Required check evidence is incomplete');
     const candidateReceipts=new Map(candidateSpecs.map((spec,index)=>[spec.id,outcome.checks[index]]));
@@ -1218,7 +1221,8 @@ export async function executeInvocation(scheduled,admission){
       // Stop may have recorded the pause and killed the role during observation.
       if(pauseRecorded())return await settlePause();
       // A failed check carries the end of its own output into the repair findings.
-      const output=!invocation.agent&&!invocation.nativeCopilot&&observed.state==='completed'&&observed.exitCode!==0
+      const output=!invocation.agent&&!invocation.nativeCopilot&&observed.exitCode!==0&&
+        (observed.state==='completed'||invocation.checkName&&observed.state!=='running')
         ?failedCheckOutput(observed.directory??invocation.directory):undefined;
       const attempt=controlledWait?readWait()?.attempt:undefined;
       const costWaiting=controlledWait&&invocationCostWait(invocation)?.waiting===true;
@@ -1516,6 +1520,12 @@ export async function retainIntakeReply(directory) {
     if (readFileSync(path, 'utf8') !== bytes) return { finding: 'The retained intake reply changed' };
   }
   return { path, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+export async function recordTicketCheckSuggestions({state,intake,key},suggestions){
+  const store=new FactoryStore(state);
+  try{store.recordTicketCheckSuggestions(intake,key,suggestions);}
+  finally{store.close();}
 }
 
 /** Appends one Verifier rejection, idempotent per run and round, and returns the bounded view. */

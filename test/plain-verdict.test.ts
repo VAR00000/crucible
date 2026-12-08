@@ -10,11 +10,12 @@ import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 import {closedCaseBlock} from '../src/closed-cases.ts';
 import {readInvocationInput} from '../src/invocation-input.ts';
 import {LESSONS_FILE} from '../src/lessons.ts';
+import {sourceVerificationInput} from '../src/temporal/contribution-context.ts';
 import {preparePolicy} from '../src/temporal/policy.mjs';
 import type {ChangeImpact} from '../src/change-impact.ts';
 import type {Invocation} from '../src/herdr.ts';
 
-type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];followUps?:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string;acceptance?:string}[]};
+type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];followUps?:string[];checkSuggestions?:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string;acceptance?:string}[]};
 type ReadVerification=(invocation:{id:string;cwd:string;directory:string;stdin?:string},candidate:string,base:string,
   sourceMvp?:{binding:{candidate:string;base:string;briefRevision:number;policyHash:string};acceptance:string[]},compact?:boolean,contribution?:true)=>Promise<Verdict>;
 const activities:string='../src/temporal/activities.mjs';
@@ -93,6 +94,12 @@ test('a plain bound verdict from a Claude Verifier is accepted without extra rev
   const rejected=await readVerification(verifier('reject'),candidate,base,sourceMvp,true);
   assert.equal(rejected.status,'rejected','A failed verdict returns its findings for repair even without evidence');
   assert.deepEqual(rejected.findings,['README.md lost its title']);
+  const suggestion='Add a test that asserts README.md contains a title.';
+  claudeVerdict(join(root,'suggestion'),{candidate,pass:false,findings:['README.md lost its title'],checkSuggestions:[suggestion],evidence:[]});
+  const withGate={...verifier('suggestion'),stdin:sourceVerificationInput(undefined,[],{candidate,base,deterministicGate:true})};
+  const proposed=await readVerification(withGate,candidate,base);
+  assert.deepEqual(proposed.checkSuggestions,[suggestion]);
+  assert.deepEqual(proposed.findings,rejected.findings);
 
   for(const [name,locations,outside] of [
     ['outside',['lead.ts:1: The publishing boundary must export the field'],true],

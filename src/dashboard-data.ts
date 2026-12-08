@@ -1,4 +1,6 @@
 import {costBanners,normalizedCostState,readCostLedger} from './cost-budget.ts';
+import {caseTickets,matchesCaseIdentity} from './case-dispatch.ts';
+import {withoutCaseBlocks} from './closed-cases.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {CiCheck,CiReceipt,CiRunProgress} from './ci-check.ts';
@@ -808,6 +810,7 @@ export class DashboardData {
     markSuperseded(current);
     checkTrends(current);
     const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.starting||goal.deliveryStartProblem||
+      goal.caseHold||goal.caseOverrides?.length||
       goal.continuedDependants&&goal.ready);
     const goals=selected.map(goal=>goalView(goal,at));
     const expires=selected.reduce((expiry,goal)=>Math.min(expiry,goalViewExpiry(goal,at)),Infinity);
@@ -1111,7 +1114,7 @@ export class DashboardData {
     const firstUser = scopedMessages.find(message=>message.role==='user')?.content;
     const single = bindings.length===1 ? bindings[0] : undefined;
     const title = (admission?.runId ? single?.title : undefined)
-      ?? shortTitle(intake.brief?.outcome?.trim() || firstUser || 'Factory goal',Infinity);
+      ?? shortTitle(withoutCaseBlocks(intake.brief?.outcome??'').trim() || firstUser || 'Factory goal',Infinity);
     const retained = !intake.plan && (report?.receipts.length??0)>1 ? retainedPlan(this.routeState??this.state,intake) : undefined;
     const plan = intake.plan ?? retained?.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
     const children = report?.progress ?? [];
@@ -1250,7 +1253,7 @@ export class DashboardData {
         ?capturedTicketCases(native,admission.revision,binding.ticket.url):undefined;
       const originalCases=briefCases===undefined?capturedCases:briefCases;
       const caseList=originalCases===undefined&&caseReview?verificationCaseList(retainedReviewInput(native,caseReview.directory)):originalCases;
-      return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
+      return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(withoutCaseBlocks(item?.outcome??key))),
         ...(caseList!==undefined?{caseList}:{}),
         ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
         ...(ticket?{ticket}:{}),...(manualLanding?{manualLanding}:{}),dependencies:item?.dependencies??[],events,started:!!child,
@@ -1259,6 +1262,9 @@ export class DashboardData {
         ...(child?.ticketIntegration?{integration:child.ticketIntegration}:{}),
         relatedSteps:ticketRelatedSteps(native,[...events,...contributionEvents],workers,report?.closedAt,project?.repo),
         needChecks:liveChecks??receipt?.needChecks??binding?.needChecks,
+        ...(binding?.checkSuggestions?.length?{checkSuggestions:binding.checkSuggestions}:{}),
+        ...(project&&!project.checks.some(check=>check.mutation)&&!events.some(event=>event.check?.mutation)
+          ?{mutation:'not configured' as const}:{}),
         ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,
           satisfied:binding.settlement.alreadySatisfied===true||binding.settlement.outcome==='Delivered'}}:{}),
         workerActive:workers.length>0,
@@ -1305,6 +1311,10 @@ export class DashboardData {
       ? aggregateReview(native,legacyAggregate?admission?.revision:undefined) : undefined;
     const aggregateUnavailable=report?.aggregateUnavailable??(legacyAggregate?review?.unavailable:undefined);
     const retainedFindings=legacyAggregate&&review?.pass===false ? review.findings??(review.summary?[review.summary]:undefined) : undefined;
+    const caseOutcomes=intake.caseOverrides?.length?caseTickets(project,intake):[];
+    const caseOverrides=intake.caseOverrides?.map(override=>({
+      ...override,key:caseOutcomes.find(ticket=>matchesCaseIdentity(ticket,override.key))?.key??override.key,
+    }));
     return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
       ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
@@ -1315,7 +1325,8 @@ export class DashboardData {
       starting: delivery.kind==='queued'||delivery.kind==='starting',lastSpeaker,lastReply:reply?.trim().slice(0,6000),
       deliveryStartUnissued:delivery.kind==='queued',
       deliveryStartProblem:deliveryStartProblem(delivery),
-      ownerPending:messages.at(-1)?.ownerPending,
+      ownerPending:messages.at(-1)?.ownerPending,caseHold:intake.caseHold,caseOverrides,
+      caseOverrideAllowed:!!intake.caseHold&&!intake.native?.discussionOnly&&!intake.native?.codexGoalPaused&&!!store.temporalRouteForIntake(intake.id),
       planningError:intake.lastError,ready:intake.ready,revision:intake.revision,
       ...(intake.planningReadbackFailureRevision===intake.revision?{planningReadbackFailed:true as const}:{}),
       dismissed:!!intake.dashboardDismissedAt,

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -112,7 +113,7 @@ test('the native Orchestrator can correct a plan twice and the third refusal end
  const factory=openNativeFactory(binding);
  try{
   const tool=factory.tools.find(t=>t.name==='factory-answer')!;
-  const valid={message:'Settled',notes:'Retain scope',ready:true,brief:{outcome:'Export',acceptance:['Works'],dependencies:[]}};
+  const valid={message:'Settled',notes:'Retain scope',ready:true,brief:{outcome:caseOutcome('Export','The CSV contains an invoice row.'),acceptance:['The CSV contains an invoice row.'],dependencies:[]}};
   const invalid=[
    {...valid,brief:{...valid.brief,acceptance:[]}},
    {...valid,brief:{...valid.brief,inputs:[{input:'Upload'}]}},

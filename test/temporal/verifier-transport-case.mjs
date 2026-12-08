@@ -1,4 +1,5 @@
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {caseAssignmentInput,caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync, watch, writeFileSync } from 'node:fs';
@@ -74,8 +75,12 @@ test(`Windows Temporal verifier transport: ${mode}`,
     if (sourceFirst || movedDuringChecks)
       project.qualityPolicy = { mode: 'project-checks', reason: 'No configured language collector' };
     const obsoleteCommandMarker = join(root, 'obsolete-command-ran');
-    if (movedDuringChecks) project.checks.push({ name: 'Obsolete command', kind: 'test', executable: process.execPath,
-      args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(obsoleteCommandMarker)}, '')`] });
+    if (movedDuringChecks) {
+      project.checks[0].runOnIntegration = true;
+      project.checks.push({name:'Obsolete command',kind:'test',runOnIntegration:true,executable:process.execPath,
+        args:['-e',`if(require('node:fs').existsSync(${JSON.stringify(obsoleteCommandMarker+'-armed')}))
+          require('node:fs').writeFileSync(${JSON.stringify(obsoleteCommandMarker)},'');`]});
+    }
     const changedCandidate = mode === 'candidate-changed-after-assessment';
     const changedTarget = mode === 'target-changed-after-assessment';
     const mergeConflict = mode === 'reconciliation-conflict' || movedDuringChecks;
@@ -320,12 +325,14 @@ test(`Windows Temporal verifier transport: ${mode}`,
             if (mergeConflict && invocation.id === `${author.id}-check-0`) {
               assert.equal(observed.exitCode, 0);
               firstCheckCompleted.resolve();
-              if (movedDuringChecks && !movedTarget) {
-                await waitForReconciliation(replacementReviewed.promise, 'the replacement review');
-                writeFileSync(join(repo, 'README.md'), 'Competing target change');
-                await git.command(repo, 'commit', '-am', 'Move target between source-first checks');
-                movedTarget = await git.target(project);
-              }
+
+            }
+            if(movedDuringChecks&&invocation.id===`${author.id}-check-0-integration`&&!movedTarget){
+              await waitForReconciliation(replacementReviewed.promise,'the replacement review');
+              writeFileSync(obsoleteCommandMarker+'-armed','');
+              writeFileSync(join(repo,'README.md'),'Competing target change');
+              await git.command(repo,'commit','-am','Move target between integration checks');
+              movedTarget=await git.target(project);
             }
             return observed;
           }
@@ -347,7 +354,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
               writeFileSync(join(invocation.directory, 'invocation.json'), JSON.stringify(invocation));
             if (mergeConflict && !movedDuringChecks && invocation.directory === verifier.directory + '-transport-retry') {
               assert.equal(observed.exitCode, 0);
-              await waitForReconciliation(firstCheckCompleted.promise, 'the speculative check to complete');
+              await waitForReconciliation(firstCheckCompleted.promise, 'the candidate check to complete');
               writeFileSync(join(repo, 'README.md'), 'Competing target change');
               await git.command(repo, 'commit', '-am', 'Move target before integration');
               movedTarget = await git.target(project);
@@ -403,10 +410,10 @@ test(`Windows Temporal verifier transport: ${mode}`,
           assert.deepEqual(store.fenceDrainedRepository(repo, id), []);
           assert.deepEqual(store.selectTemporalRoute(repo, id), []);
           intake = store.createIntake(project.id, 'Retain Verifier stop evidence after cancellation', {
-            brief: { outcome: 'Review the fixture source', acceptance: ['Report results'], dependencies: [] }, backend: null,
+            brief: { outcome: caseOutcome('Review the fixture source','Report results.'), acceptance: ['Report results'], dependencies: [] }, backend: null,
           });
         }
-        const workflow = intake ? await startRoutedAssignment(client.workflow, store, intake.id, intake.revision, id, proofArgs)
+        const workflow = intake ? await startRoutedAssignment(client.workflow, store, intake.id, intake.revision, id, [{ ...author, stdin: caseAssignmentInput(intake.brief) }, ...proofArgs.slice(1)])
           : await client.workflow.start(pauseGoal ? 'goalWorkflow' : 'invocationProof', {
           workflowId: id, taskQueue: id, args: pauseGoal ? [{ path: root, sha256: 'fixture' }] : proofArgs,
         });
@@ -451,7 +458,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
               assert.equal(unresolved.candidate, await git.command(workspace.path, 'rev-parse', 'HEAD'));
               assert.equal(unresolved.base, base);
               assert.equal(unresolved.authorDirectory, author.directory);
-              assert.ok(!unresolved.checks?.length, 'Cancellation cannot retain speculative checks as delivery evidence');
+              assert.ok(unresolved.checks?.every(check=>check.exitCode===0),'The memo retains only passed candidate checks');
               assert.match(unresolved.resumeCondition, new RegExp(replacement.id));
               assert.equal(readback.status, 'CANCELLED');
               assert.deepEqual(readback.unconfirmedVerifierStop, unresolved);
@@ -524,18 +531,8 @@ test(`Windows Temporal verifier transport: ${mode}`,
         assert.equal(outcome.verification.pass, false);
         assert.equal(outcome.delivery, undefined);
         assert.ok(!outcome.integrationChecks?.length, 'Only a passed review permits integration checks');
-        if (outcome.verification.status === 'unavailable') {
-          assert.deepEqual(outcome.checks ?? [], [], 'An unavailable review retains no speculative receipts');
-        } else {
-          for (const check of outcome.checks ?? []) {
-            assert.ok(check.state !== 'completed' || check.exitCode !== 0 || check.failure || check.failureCode,
-              'Discard passing speculative checks on a rejected revision');
-            const finding = `Also, a check ran beside the review and failed: Required check ${check.execution?.id ?? check.invocation} did not pass`;
-            assert.ok(outcome.verification.findings.some(item => item.startsWith(finding) && (!check.failure || item.includes(check.failure))),
-              `The retained check ${check.invocation} must have its failure in the combined findings`);
-            assert.ok(outcome.verification.evidence.includes(`Observed ${check.state}, exit code ${check.exitCode ?? 'unavailable'}`));
-          }
-        }
+        assert.ok((outcome.checks??[]).every(check=>check.state==='completed'&&check.exitCode===0),
+          'The review only starts after its candidate checks pass');
         assert.equal(outcome.repairs ?? 0, 0, 'An unverified candidate does not spend a repair round');
       };
       if (mode === 'recover') assert.equal(admissionQueries, 1);
@@ -610,12 +607,13 @@ test(`Windows Temporal verifier transport: ${mode}`,
         const check = runs.find(run => run.id.endsWith('-check-0')).id;
         if (movedDuringChecks) {
           assert.deepEqual(retained.checks.map(item => [item.stage, item.invocation, item.base, item.matchesRevision]),
-            [['candidate', check, base, true], ['candidate', `${author.id}-check-1`, base, true]]);
+            [['candidate',check,base,true],['candidate',`${author.id}-check-1`,base,true],
+              ['integration',`${author.id}-check-0-integration`,base,true],['integration',`${author.id}-check-1-integration`,base,true]]);
           assert.equal(retained.checks[0].exitCode, 0);
-          const obsolete = runs.find(run => run.id === retained.checks[1].invocation);
+          const obsolete = runs.find(run => run.id === retained.checks.at(-1).invocation);
           assert.equal(readInvocationResult(obsolete).failureCode, 'OBSOLETE_CHECK_INPUT');
         } else {
-          // The candidate check finished beside the review. Its receipt stays with the superseded attempt.
+          // The candidate check passed before the review. Its receipt stays with the superseded attempt.
           assert.deepEqual(retained.checks.map(item => [item.stage, item.invocation, item.base, item.exitCode, item.matchesRevision]),
             [['candidate', check, base, 0, true]]);
           assert.ok(!outcome.integrationChecks?.length);

@@ -61,7 +61,8 @@ export function processNativeSources(store, state, id, signal, ensureWorker = en
 
 async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = false) {
   let turn = store.intake(id);
-  if (!store.temporalRouteForIntake(id) || Boolean(turn.native) !== sourceOnly || turn.job || turn.jobs?.length || turn.temporalAdmission) {
+  const answeringCase = !sourceOnly && turn.caseHold && turn.native?.input?.completed && !turn.native.owner?.retiring;
+  if (!store.temporalRouteForIntake(id) || (!answeringCase && Boolean(turn.native) !== sourceOnly) || turn.job || turn.jobs?.length || turn.temporalAdmission) {
     throw new Error('Temporal planning needs an unassigned intake on the selected route');
   }
   const input = turn.native?.input?.id;

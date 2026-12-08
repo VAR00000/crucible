@@ -20,9 +20,10 @@ import {nativeGoalPausedMessage} from './codex-goal-input.ts';
 import {modelSelection,type CopilotRole} from './copilot-session.ts';
 import type {BackendBinding,BackendConfiguration} from './backend-config.ts';
 import {nextIssue,temporalIssueSourceViews} from './issues.ts';
+import {applyCasePlanning} from './case-dispatch.ts';
 import {validateIntakeReply,isInformationalReply} from './planning.ts';
 import {MAX_PLAN_REFUSALS,MISSING_PLAN_RESULT,planShapes,planningCorrection,planningFailure} from './planning-correction.ts';
-import {intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
+import {intakeProject,intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
 import {ticketView} from './tickets.ts';
 import {architectureRulesLine} from './architecture.ts';
 import {readInstructionResource,instructionResourceTool} from './engineering-skills.ts';
@@ -80,6 +81,7 @@ export const answerArgumentSchema={type:'object',required:['turn','revision','re
   turn:{type:'string'},revision:{type:'integer'},temporalRevision:{type:'integer',minimum:0},
   result:{type:'object',required:['message','notes','ready'],properties:{
     message:{type:'string'},notes:{type:'string'},ready:{type:'boolean'},discussionOnly:{type:'boolean'},
+    caseQuestion:{type:'string',description:'Key of the draft ticket whose acceptance needs one owner answer, or outcome for a single ticket.'},
     ownerPending:{type:'boolean',description:'False only when nothing is pending for the owner. True for an open question, a decision, or a draft awaiting confirmation.'},
     action:{anyOf:[controlSchema,{type:'null'}]},
     actions:{type:'array',items:{type:'object',properties:{job:{type:'string'},control:controlSchema},required:['job','control']}},
@@ -318,7 +320,7 @@ async function call(name:string,args:any){
         expectedRevision:retainedControl.expectedRevision,outcome:retainedControl.outcome}:undefined;
     const canReadSources=!intake.temporalAdmission&&!intake.job;
     const sourceRoute=(canReadSources||intake.sources?.length)?store.temporalRouteForIntake(intake.id):undefined;
-    const project=store.project(intake.project),input=intake.native?.input;
+    const project=intakeProject(store,intake),input=intake.native?.input;
     const workflow=routeSuggestion(intake,project,input&&!input.recorded&&input.kind!=='bootstrap'?input.prompt:undefined).line;
     return {status:temporal??store.goalStatus(intake.id),...(temporalEvidence?{temporalEvidence}:{}),delegated:!!(intake.job||intake.temporalAdmission),jobs,
       ...(pendingTemporalControl?{pendingTemporalControl}:{}),
@@ -343,7 +345,7 @@ async function call(name:string,args:any){
         reason:intake.coordination?.reason,job:intake.coordination?.job,url:intake.invocation?.issue?.url,
       }:undefined,
       intake:{id:intake.id,project:intake.project,revision:intake.revision,ready:intake.ready,pending:intake.pending,
-        job:intake.job,jobs:intake.jobs,notes:intake.notes,brief:intake.brief,plan:intake.plan,
+        job:intake.job,jobs:intake.jobs,notes:intake.notes,brief:intake.brief,plan:intake.plan,caseHold:intake.caseHold,caseAnswers:intake.caseAnswers,
         sources:sourceRoute?temporalIssueSourceViews(intake.sources):intake.sources,instructions:intake.instructions,
         native:{session:intake.native?.session,backend:intake.native?.backend,input:intake.native?.input,receipt:intake.native?.receipt,delegations:intake.native?.delegations??[],skills:intake.native?.skills??[],suppliedInstructions:intake.native?.suppliedInstructions,loadedInstructions,discussionOnly:intake.native?.discussionOnly??false,codexGoalPaused:intake.native?.codexGoalPaused??false},historyCount:intake.messages.length,
         messages:args.history_limit?intake.messages.slice(offset,offset+Math.min(6,Math.max(1,args.history_limit))):undefined},
@@ -389,6 +391,7 @@ async function call(name:string,args:any){
     const superseded=store.conversationAssignments(intake).some(job=>(input.intentRevisions[job.id]??0)!==(job.controlRevision??0));
     if(superseded&&(input.completed||!isInformationalReply(args.result)))throw Error('A newer control supersedes this answer; preserve the newer control and refresh context');
     if(input.completed){
+      if(intake.caseHold) return {message:intake.caseHold.question,ready:false,delegated:false,revision:intake.revision};
       const result=args.result;
       if(result.ready!==false||result.action!=null||Object.keys(result).some(key=>!['message','notes','ready','action','ownerPending'].includes(key))
         ||typeof result.message!=='string'||!result.message.trim()||typeof result.notes!=='string'||!result.notes.trim())
@@ -449,30 +452,43 @@ async function call(name:string,args:any){
         native:{...latest.native!,input:{...input,recorded:true,completed:true},temporalControl:undefined}});
       return {message:'Answer retained.',revision:completed.revision,...(acknowledgement?{acknowledgement}:{})};
     }
+    const project=intakeProject(store,intake);
     if(intake.invocation&&!intake.job)throw Error('A source retrieval is still running; refresh context before settling the initial brief');
     if(store.temporalRouteForIntake(intake.id)){
       if(pendingIssue(intake))throw Error('Read the retained issue sources before settling the answer');
       if(intake.job||intake.jobs?.length||intake.native?.response)throw Error('Retained legacy work needs reconciliation before Temporal delegation');
       const result=args.result;
       if(result.action!=null||result.actions?.length)throw Error('An unassigned intake cannot apply execution controls');
-      const {message,notes,ready,brief,plan,ownerPending}=validatePlanningAnswer(intake,result);
+      const {message,notes,ready,brief,plan,ownerPending,caseHold,caseAnswers}=applyCasePlanning(project,intake,validatePlanningAnswer(intake,result));
       const discussionOnly=typeof result.discussionOnly==='boolean'?result.discussionOnly:intake.native?.discussionOnly;
-      const settled=store.updateIntake(intake.id,intake.revision,{pending:false,ready,notes,brief,plan,lastError:undefined,retryAfter:undefined,
+      const settled=store.updateIntake(intake.id,intake.revision,{pending:false,ready,notes,brief,plan,caseHold,caseAnswers,lastError:undefined,retryAfter:undefined,
         messages:[...intake.messages,...(!input.recorded?[{role:'user' as const,content:input.prompt}]:[]),{role:'assistant',content:message,
           ...(ownerPending!==undefined?{ownerPending}:{})}],
         native:{...intake.native!,discussionOnly,receipt:undefined,input:{...input,recorded:true,completed:true}}});
       if(!settled.ready||discussionOnly||settled.native?.codexGoalPaused){
-        return {message:'Answer retained.',ready,delegated:false,revision:settled.revision};
+        return {message:caseHold?.question??'Answer retained.',ready,delegated:false,revision:settled.revision};
       }
       const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
       const status=await delegateSelectedTemporalIntake(store,b.state,settled.id,settled.revision);
       return {message:'Answer retained.',ready,delegated:true,status,revision:store.intake(settled.id).revision};
     }
     const result=intake.job?{notes:intake.notes,ready:false,...args.result}:args.result;
+    let caseAnswers=intake.caseAnswers;
     if(intake.job)validateIntakeReply(result,true);
-    else validatePlanningAnswer(intake,result);
+    else {
+      const planned=applyCasePlanning(project,intake,validatePlanningAnswer(intake,result));
+      caseAnswers=planned.caseAnswers;
+      if(planned.caseHold){
+        const held=store.updateIntake(intake.id,intake.revision,{pending:false,ready:false,start:false,
+          notes:planned.notes,brief:planned.brief,plan:planned.plan,caseHold:planned.caseHold,caseAnswers:planned.caseAnswers,
+          messages:[...intake.messages,...(!input.recorded?[{role:'user' as const,content:input.prompt}]:[]),
+            {role:'assistant',content:planned.message,ownerPending:planned.ownerPending}],
+          native:{...intake.native!,input:{...input,recorded:true,completed:true}}});
+        return {message:planned.message,ready:false,delegated:false,revision:held.revision};
+      }
+    }
     if(intake.job)store.jobConversationActions(intake,result);
-    store.updateIntake(intake.id,intake.revision,{pending:true,snapshotAt:new Date().toISOString(),intentRevisions:input.intentRevisions,
+    store.updateIntake(intake.id,intake.revision,{pending:true,caseHold:undefined,caseAnswers,snapshotAt:new Date().toISOString(),intentRevisions:input.intentRevisions,
       ...(!input.recorded?{messages:[...intake.messages,{role:'user' as const,content:input.prompt}]}:{}),
       native:{...intake.native!,input:{...input,recorded:true},response:{input:input.id,result},receipt:undefined}});
     const deadline=Date.now()+1000;
