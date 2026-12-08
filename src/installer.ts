@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 import {backup, DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual, parseArgs} from 'node:util';
 import {projectSteeringNotice} from './architecture.ts';
+import {projectSetupConfiguration,projectSetupFindings,projectSetupFiles} from './project-setup-findings.ts';
 import {formatWhatsNew,readChangelog,releaseNotes} from './changelog.ts';
 import {CLI_BACKENDS, parseBackendLayer, repositoryProjectFile, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
 import {dashboardCredentials, dashboardRecordFile, parseDashboardConfig} from './dashboard-auth.ts';
@@ -23,6 +24,7 @@ import {parseHoldSettings} from './owner-hold.ts';
 import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
+import {stateMigrationListingWarnings} from './state-migration.ts';
 import {FactoryStore} from './store.ts';
 import {ciBranch} from './ci-check.ts';
 import {parseTrackerConfig} from './tracker.ts';
@@ -464,6 +466,8 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   let driftDeclined = false;
   let bindings: Record<string, BackendBinding> = {};
   const rows = baseRows(system, profile, undefined, opts.offline);
+  for(const warning of stateMigrationListingWarnings(system.env.LOCALAPPDATA!))
+    rows.push({...row('State migration',false,warning,false),warning:true});
   const mode=readGuardMode(system.env);
   let releases:ReturnType<typeof guardDenialsByRelease>=[];
   try{
@@ -600,6 +604,18 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
         :'No superagents listening. No active goals were found.',required),check:'superagent-listeners',warning:superagents.length>0&&!listening||undefined});
   }catch{rows.push({...row('Superagent listeners',false,'The superagent queue could not be read.',false),check:'superagent-listeners',warning:true});}
   rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
+  const projectRoot = system.run('git', ['rev-parse', '--show-toplevel']);
+  const projectFile=projectRoot.ok&&projectRoot.text?repositoryProjectFile(projectRoot.text):undefined;
+  if(projectFile){
+    try{
+      const config=readJson(projectFile);
+      const project=projectSetupConfiguration(projectFile,config);
+      const findings=projectSetupFindings(project,await projectSetupFiles(project.repo,system.env));
+      for(const finding of findings)rows.push({...row('Project setup',false,finding.line,false),warning:true});
+      for(const warning of projectCheckWarnings(projectFile,config))
+        rows.push({...row('Project check dependencies',false,warning,false),warning:true});
+    }catch{/* The project configuration command reports malformed files. */}
+  }
   if (opts.offline) {
     rows.push(row('Runtime checks', false,
       'Temporal, agent sign-in and model support, workers, dashboards and command links require a provisioned installation.', false));
@@ -698,18 +714,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     serving?'Offline for this state. No recent detector heartbeat.':'Offline for this state. Watcher events are not being detected.',
     false), warning: true});
   rows.push(row('Both command links', link, link ? profile.prefix : 'Link this installation with setup. For separate installations use the printed full command path.'));
-  const projectRoot = system.run('git', ['rev-parse', '--show-toplevel']);
-  const projectFile=projectRoot.ok&&projectRoot.text?repositoryProjectFile(projectRoot.text):undefined;
-  if (projectFile) {
-    const missing = projectSteeringNotice(projectRoot.text);
+  if(projectFile){
+    const missing=projectSteeringNotice(projectRoot.text);
     rows.push(checks.has('steering-documents') ?
       {...row('Project steering documents',!missing,missing?'Not done. '+missing:'Done. All steering documents are present.',false),
         warning:true,check:'steering-documents'} :
       {...row('Project steering documents',true,missing??'All steering documents are present.'),info:true});
-    try{
-      for(const warning of projectCheckWarnings(projectFile,readJson(projectFile)))
-        rows.push({...row('Project check dependencies',false,warning,false),warning:true});
-    }catch{/* The project configuration command reports malformed files. */}
   }
   if (opts.deep) {
     for (const [role, binding] of Object.entries(bindings)) {
@@ -1184,7 +1194,8 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (!existsSync(answers.Q13)) throw Error('Choose an existing repository directory for the first project.');
     const root = command(system, 'git', ['rev-parse', '--show-toplevel'], 'Run setup again with the path to an existing Git repository.', answers.Q13);
     if (!root || !samePath(root, answers.Q13)) throw Error('Choose the top-level folder of the first Git repository.');
-    await system.initProject(profile, answers.Q13);
+    await system.initProject(profile, answers.Q13,
+      interactive&&process.stdin.isTTY&&process.stdout.isTTY?question=>system.ask(question):undefined);
     system.print('First-start checklist\n• Checks install their own dependencies and need no outside service.\n' +
       '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
       `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);

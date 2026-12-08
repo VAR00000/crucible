@@ -344,6 +344,7 @@ export function desktopDashboard(root, ui) {
         block.details?h('p',null,block.details):null),
         select('Project',blocks.map(item=>[item.id,item.name]),block.id,id=>navigate('projects',id)),
         projectMenu(block,()=>navigate('projects',block.id)),h('div',{class:'desk-project-archive'},archivedLink())),
+      block.warnings.length?h('ul',{'aria-label':'Project setup warnings'},...block.warnings.map(line=>h('li',null,line))):null,
       h('section',{class:'desk-graph-section','aria-label':'Project dependency graph'},
         h('header',{class:'desk-section-heading'},h('h2',null,'Dependency graph'),
           h('label',{class:'desk-graph-toggle'},h('input',{type:'checkbox',checked:hideDelivered,'data-desk-focus':'hide-delivered',

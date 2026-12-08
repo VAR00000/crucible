@@ -122,21 +122,30 @@ export function closeHandledWatchWarning(db:DatabaseSync,id:string,now=Date.now(
     .run(now,id).changes>0;
 }
 
-function unreadEvent(legacy=false,hasPriorityReads=true,replayOnly='e.replay_only'){
+function unreadForRegistration(legacy=false,hasPriorityReads=true,replayOnly='e.replay_only'){
   const recipient=legacy?'NULL':'e.recipient';
-  return `EXISTS (
-  SELECT 1 FROM watch_registrations r
-  WHERE ${replayOnly}=0 AND e.seq>CASE WHEN e.kind='progress' THEN r.progress_cursor ELSE r.cursor END
+  return `${replayOnly}=0 AND e.seq>CASE WHEN e.kind='progress' THEN r.progress_cursor ELSE r.cursor END
     AND (${recipient}=r.name OR ${recipient} IS NULL AND
       ${matchesWatchKind('e.kind',"SELECT value FROM json_each(r.document,'$.events')")}
       AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
       AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal))
     AND NOT EXISTS (SELECT 1 FROM watch_acknowledged a WHERE a.name=r.name AND a.seq=e.seq)
-    ${hasPriorityReads?'AND NOT EXISTS (SELECT 1 FROM watch_priority_reads p WHERE p.name=r.name AND p.seq=e.seq)':''}
-)`;
+    ${hasPriorityReads?'AND NOT EXISTS (SELECT 1 FROM watch_priority_reads p WHERE p.name=r.name AND p.seq=e.seq)':''}`;
 }
 
+function unreadEvent(legacy=false,hasPriorityReads=true,replayOnly='e.replay_only'){
+  return `EXISTS (SELECT 1 FROM watch_registrations r WHERE ${unreadForRegistration(legacy,hasPriorityReads,replayOnly)})`;
+}
+
+export const unreadBanner=`e.replay_only=0 AND (${unreadForRegistration()} OR EXISTS (
+    SELECT 1 FROM watch_superagent_deliveries d JOIN watch_superagent_work w USING(seq)
+    WHERE d.name=r.name AND d.seq=e.seq AND d.replay=1 AND w.claim_name IS NULL
+      AND NOT EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=r.name AND seq=e.seq)
+  )) AND (a.name IS NULL OR (${unresolvedEvent('e')} AND e.seq>a.resume_after
+    AND NOT EXISTS (SELECT 1 FROM watch_superagent_work w WHERE w.seq=e.seq AND w.claim_name IS NOT NULL)))`;
+
 export const unreadWatchEvent=unreadEvent();
+export const confirmedObservation='confirmed-observation';
 
 function wakeLimits(current:WakeLimits,updates:Partial<WakeLimits>){
   const maximum:WakeLimits={minIntervalMs:day,runsPerHour:3600,runsPerDay:86_400,maxRunMs:day};
@@ -202,6 +211,8 @@ export function initializeSuperagentSchema(db:DatabaseSync){
   `);
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_waking') WHERE name='failures'").get())
     db.exec('ALTER TABLE watch_superagent_waking ADD COLUMN failures INTEGER NOT NULL DEFAULT 0');
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_listeners') WHERE name='resumed_at'").get())
+    db.exec('ALTER TABLE watch_listeners ADD COLUMN resumed_at TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='adopted_pause'").get()){
     // Registrations created for an identity use its exact creation time.
     db.exec(`ALTER TABLE watch_superagents ADD COLUMN adopted_pause INTEGER;
@@ -382,9 +393,18 @@ export class SuperagentQueue {
       if(!this.db.prepare('SELECT 1 FROM watch_registrations WHERE name=?').get(name))throw Error('No watcher is registered with that name.');
       const autoPaused=this.wakeConfig(name)?.paused_reason;
       if(this.paused(name)===paused&&(paused||!autoPaused))return;
+      if(!paused){
+        this.db.prepare("UPDATE watch_registrations SET history_through=(SELECT value FROM watch_meta WHERE key='tail') WHERE name=?").run(name);
+        this.db.prepare(`INSERT OR IGNORE INTO watch_priority_reads(name,seq)
+          SELECT r.name,e.seq FROM watch_registrations r JOIN watch_events e ON e.seq>r.cursor
+          WHERE r.name=? AND e.kind='goal-ended' AND e.replay_only=0`).run(name);
+        this.db.prepare(`DELETE FROM watch_superagent_deliveries WHERE name=? AND offered_run IS NULL
+          AND seq IN (SELECT seq FROM watch_events WHERE kind='goal-ended')`).run(name);
+      }
       this.settleRegistration(name,now);
-      this.db.prepare(`INSERT INTO watch_listeners(name,paused) VALUES (?,?)
-        ON CONFLICT(name) DO UPDATE SET paused=excluded.paused`).run(name,Number(paused));
+      this.db.prepare(`INSERT INTO watch_listeners(name,paused,resumed_at) VALUES (?,?,?)
+        ON CONFLICT(name) DO UPDATE SET paused=excluded.paused,resumed_at=coalesce(excluded.resumed_at,resumed_at)`)
+        .run(name,Number(paused),paused?null:iso(now));
       if(this.isSuperagent(name)){
         if(paused)this.recordPauseBoundary(name);
         else this.refreshOffers(name,now+this.credential(name).pickup);
@@ -537,7 +557,7 @@ export class SuperagentQueue {
     if(!this.db.prepare('UPDATE watch_superagent_runs SET finished=? WHERE id=? AND finished IS NULL').run(now,run.id).changes)return;
     for(const {id} of this.db.prepare('SELECT e.id FROM watch_superagent_work w JOIN watch_events e USING(seq) WHERE claim_name=? AND claim_run=?').all(run.name,run.id))
       this.abandonClaim(String(id),now,true);
-    this.db.prepare(`UPDATE watch_superagent_deliveries SET offered_run=NULL,replay=max(replay,?)
+    this.db.prepare(`UPDATE watch_superagent_deliveries SET offered_run=NULL,replay=(replay OR ?)
       WHERE name=? AND offered_run=?`).run(Number(result!=='finished'),run.name,run.id);
     if(!this.wakeCurrent(run))return;
     this.wake(run.name,run.event,run.started,result);
@@ -590,7 +610,9 @@ export class SuperagentQueue {
       WHERE 'needs-owner' IN (SELECT value FROM json_each(r.document,'$.events'))
         AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
         AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal)
-        AND ${openSuperagentEvent}`).all(bindings);
+        AND ${openSuperagentEvent}
+        AND (EXISTS (SELECT 1 FROM watch_pending_holds p WHERE p.name=$name AND p.seq=e.seq)
+          OR e.seq>r.cursor AND NOT EXISTS (SELECT 1 FROM watch_priority_reads p WHERE p.name=$name AND p.seq=e.seq))`).all(bindings);
     for(const {seq} of holds){
       this.enrol(Number(seq),name,pickup);
       this.db.prepare('INSERT OR IGNORE INTO watch_pending_holds(name,seq) VALUES (?,?)').run(name,Number(seq));
@@ -605,11 +627,12 @@ export class SuperagentQueue {
       json_extract(r.document,'$.wake.method')='superagent' AS automatic,
       (coalesce(l.paused,0)=0 AND o.heartbeat<=? AND o.heartbeat+o.listening>?) AS listening
       FROM watch_superagents o JOIN watch_registrations r USING(name) LEFT JOIN watch_listeners l USING(name)
-      WHERE (? IS NULL OR r.name=?) AND (? IS NOT NULL OR (
+      WHERE NOT EXISTS (SELECT 1 FROM watch_priority_reads p WHERE p.name=r.name AND p.seq=$seq)
+        AND (? IS NULL OR r.name=?) AND (? IS NOT NULL OR (
         ${matchesWatchKind('$kind',"SELECT value FROM json_each(r.document,'$.events')")}
         AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=?)
         AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=?)))`)
-      .all({$kind:event.kind},now,now,recipient??null,recipient??null,recipient??null,event.project,event.goal);
+      .all({$kind:event.kind,$seq:seq},now,now,recipient??null,recipient??null,recipient??null,event.project,event.goal);
     let pickupDue=Infinity;
     for(const target of targets){
       const name=String(target.name),pickup=now+Number(target.pickup);
@@ -637,6 +660,26 @@ export class SuperagentQueue {
     };
     if(this.db.isTransaction)reconcile();
     else this.transact(reconcile);
+  }
+
+  markStaleGoalEvent(event:WatchEvent,name:string){
+    const stale=event.kind==='goal-ended' ? this.db.prepare(`SELECT 1 FROM watch_events
+      WHERE id=? AND (json_extract(body,'$.time')<(SELECT value FROM watch_meta WHERE key=?)
+        OR occurred_at<=(SELECT resumed_at FROM watch_listeners WHERE name=?))`).get(event.id,confirmedObservation,name)
+      : event.kind==='progress'&&event.goal!==null&&this.db.prepare(`SELECT 1
+        FROM watch_events progress JOIN watch_events ending ON ending.kind='goal-ended'
+          AND ending.goal=progress.goal AND ending.project IS progress.project AND ending.seq<progress.seq
+        JOIN watch_registrations r ON r.name=? LEFT JOIN watch_listeners l USING(name)
+        WHERE progress.id=? AND ending.replay_only=0
+          AND CASE WHEN ending.observed_through IS NULL THEN
+            json_extract(ending.body,'$.time') IS NOT json_extract(progress.body,'$.time')
+            ELSE ending.observed_through<progress.seq END
+          AND (ending.seq<=r.history_through OR r.history_through IS NULL AND (
+            json_extract(ending.body,'$.time')<coalesce(l.resumed_at,r.created)
+            OR l.last_event=ending.id AND l.result IN ('delivered','finished'))
+            OR EXISTS (SELECT 1 FROM watch_goal_ending_reads d WHERE d.name=r.name AND d.seq=ending.seq))
+        LIMIT 1`).get(name,event.id);
+    if(stale)event.reason='Goal already ended. '+event.reason;
   }
 
   event(id:string,actor?:SuperagentActor,now=Date.now()){

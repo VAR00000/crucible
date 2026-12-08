@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +9,10 @@ import { sourceVerdict } from '../src/source-verdict.ts';
 import { type LedgerView } from '../src/findings-ledger.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import { recordFindingsRejection, recordFindingsRulings } from '../src/temporal/activities.mjs';
+// @ts-expect-error The ledger store is plain JavaScript.
+import { readInitialFindingsRulings } from '../src/temporal/ledger-store.mjs';
+// @ts-expect-error The activities are plain JavaScript.
+import { revokeTicketDecision } from '../src/temporal/triage-activities.mjs';
 
 const boundary = 'I3 availability | refresh restore | old proof admitted';
 
@@ -90,6 +94,61 @@ test('historical evidence as the sole blocker, owner rulings, and a bounded view
   assert.ok(view.entries.length <= 40);
   assert.equal(view.entries[0].status, 'settled-by-owner', 'the ruling survives however long the ledger grows');
   assert.equal(view.entries.at(-1).summary, 'finding 59');
+});
+
+test('the stored ledger view keeps the applicable rulings in a ledger of 25', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-ruling-prompts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const location = { state: join(root, 'factory.sqlite'), intake: 'intake', key: 'ticket' };
+  const rulings = Array.from({ length: 25 }, (_, index) => ({ id: `F${index + 1}`, summary: `Apply export rule ${index + 1}.` }));
+  for (const [index, ruling] of rulings.entries()) {
+    await recordFindingsRulings(location, { instructions: [ruling.summary], briefRevision: index + 2, run: 'earlier-run', decision: `D${index + 1}` });
+  }
+  // The owner withdrew the old rules for these two cases in favor of rules 24 and 25.
+  await revokeTicketDecision(location, 'D2');
+  await revokeTicketDecision(location, 'D3');
+  const view: LedgerView = await recordFindingsRejection(location, {
+    run: 'current-run', round: 1, briefRevision: 1, findings: ['The export drops a column.'], notes: [],
+  });
+  const entries = JSON.parse(view.text).entries as { id: string; summary: string; status: string }[];
+  assert.deepEqual(entries.filter(entry => entry.status === 'settled-by-owner').map(({ id, summary }) => ({ id, summary })),
+    rulings.filter(({ id }) => id !== 'F2' && id !== 'F3'));
+  assert.doesNotMatch(view.text, /Apply export rule [23]\./);
+});
+
+test('a large ruling view names the older ids omitted by its character budget', () => {
+  const rules = Array.from({ length: 60 }, (_, index) => `Rule ${index + 1}.`);
+  const short = JSON.parse(ledgerText(recordRulings(emptyLedger(), rules, 2, 'run')));
+  assert.equal(short.entries.length, rules.length);
+  assert.equal(short.rulingOmissions, undefined);
+
+  const ledger = recordRulings(emptyLedger(), rules.map(rule => `${rule} ${'x'.repeat(470)}`), 2, 'run');
+  const view = JSON.parse(ledgerText(ledger));
+  const shown = (view.entries as { id: string }[]).map(entry => entry.id);
+  const omitted = ledger.entries.slice(0, ledger.entries.length - shown.length).map(entry => entry.id);
+  assert.ok(shown.length > 25 && omitted.length > 0);
+  assert.deepEqual([...omitted, ...shown], ledger.entries.map(entry => entry.id));
+  assert.equal(view.rulingOmissions, `${omitted.length} older rulings omitted: ${omitted.join(', ')}`);
+});
+
+test('rulings sharing a long prefix retain their full text and individual ids across reruns', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-full-rulings-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const location = { state: join(root, 'factory.sqlite'), intake: 'intake', key: 'ticket' };
+  const prefix = 'Retain the original export format. '.repeat(16);
+  const instructions = [`${prefix}\nExcept for dates.`, `${prefix}\nExcept for amounts.`];
+  const batch = { instructions, briefRevision: 2, run: 'earlier-run' };
+  await recordFindingsRulings(location, batch);
+  await recordFindingsRulings(location, batch);
+  const first = JSON.parse(readInitialFindingsRulings(location).text);
+  assert.deepEqual(first.entries.map(({ id, summary }: {id: string; summary: string}) => [id, summary]),
+    [['F1', instructions[0]], ['F2', instructions[1]]]);
+  assert.equal(first.rulingOmissions, undefined);
+
+  await recordFindingsRulings(location, { ...batch, instructions: ['New rule. '.repeat(3180)] });
+  const bounded = JSON.parse(readInitialFindingsRulings(location).text);
+  assert.deepEqual(bounded.entries.map(({ id }: {id: string}) => id), ['F3']);
+  assert.equal(bounded.rulingOmissions, '2 older rulings omitted: F1, F2');
 });
 
 test('ledger notes are read only when well formed and only for a rejection', () => {

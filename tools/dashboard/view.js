@@ -889,7 +889,7 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
       tickets.length?count('delivered')+' of '+plural(tickets.length,'ticket')+' delivered':'',
       !activeGoals&&last?'last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'',
       info?.parallelism].filter(Boolean).join(' · ');
-    return {id,name,canStart:info?.canStart??false,orchestrator:info?.orchestrator,running,attention,history,drafts,line,details,needsCount,
+    return {id,name,canStart:info?.canStart??false,orchestrator:info?.orchestrator,warnings:info?.warnings??[],running,attention,history,drafts,line,details,needsCount,
       nowCount:live+running.filter(goal=>goal.state==='planning').length,
       idle:!activeGoals,archived:!!info?.archived,
       mark:(name??'').replace(/\(.*?\)/g,'').trim().split(/[-_\s.]+/).filter(Boolean).map(part=>part[0].toUpperCase()).join('').slice(0,2)||'?'};

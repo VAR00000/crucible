@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadProject } from '../src/project.ts';
 import { combineFirstPasses } from '../src/temporal/invocation-workflow.ts';
 
 // The signed verdict stays byte-identical to what the Verifier wrote; a missing second opinion is reported beside it.
@@ -20,4 +23,30 @@ test('a passing second opinion adds its case notes beside the unchanged primary 
   const combined=combineFirstPasses(primary,[extra]);
   assert.equal(combined.verification,primary);
   assert.deepEqual(combined.followUps,['first note','second note']);
+});
+
+test('a first review needs its configured Verifiers unless partial reviews are allowed',()=>{
+  const primary={candidate:'c',base:'b',pass:true,status:'passed' as const,findings:[],evidence:[],directory:'first'};
+  const missing={reason:'Exit code 7'};
+  const blocked=combineFirstPasses(primary,[missing],{allowPartial:false});
+  assert.equal(blocked.verification.status,'unavailable');
+  assert.equal(blocked.verification.pass,false);
+  assert.match(blocked.verification.findings[0]!,/1 of 2 Verifiers completed.*Exit code 7/);
+  const allowed=combineFirstPasses(primary,[missing],{allowPartial:true});
+  assert.equal(allowed.verification,primary);
+  assert.equal(allowed.secondOpinion,blocked.secondOpinion);
+  const rejected={...primary,pass:false,status:'rejected' as const,findings:['Acceptance failed']};
+  const mixed=combineFirstPasses(primary,[rejected,missing],{allowPartial:true});
+  assert.equal(mixed.verification,rejected);
+  assert.match(mixed.secondOpinion!,/2 of 3 Verifiers completed/);
+});
+
+test('project config accepts only a boolean partial Verifier setting',()=>{
+  const file=join(tmpdir(),'crucible-review-config-fixture','crucible.json');
+  const load=(review:unknown)=>loadProject(file,JSON.stringify({id:'review-fixture',repo:'.',target:'main',checks:[],bootstrap:true,review}));
+  assert.deepEqual(load({firstPassVerifiers:2}).review,{firstPassVerifiers:2});
+  assert.deepEqual(load({firstPassVerifiers:2,allowPartialVerifiers:false}).review,{firstPassVerifiers:2,allowPartialVerifiers:false});
+  assert.deepEqual(load({allowPartialVerifiers:true}).review,{allowPartialVerifiers:true});
+  for(const allowPartialVerifiers of ['true',1,null,{}])
+    assert.throws(()=>load({firstPassVerifiers:2,allowPartialVerifiers}),/review\.allowPartialVerifiers must be a boolean/);
 });

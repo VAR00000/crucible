@@ -78,7 +78,7 @@ export interface ProjectTicket {key:string;outcome:ProjectGraphOutcome;goal?:Goa
   /** The prerequisites it still waits for, by their latest state. */
   waitsFor?:string[]}
 export function projectTickets(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
-export interface ProjectBlock {id:string;name:string;mark:string;line:string;details:string;canStart:boolean;orchestrator?:DashboardView['projects'][number]['orchestrator'];
+export interface ProjectBlock {id:string;name:string;mark:string;line:string;details:string;canStart:boolean;warnings:string[];orchestrator?:DashboardView['projects'][number]['orchestrator'];
   running:GoalView[];attention:OwnerCase[];drafts:GoalView[];history:(GoalView&{earlier:GoalView[]})[];idle:boolean;archived:boolean;needsCount:number;nowCount:number}
 export function projectBlocks(view:Shown&Pick<DashboardView,'projects'>,now?:number,showArchived?:boolean):ProjectBlock[];
 export function archivedCount(view:Pick<DashboardView,'projects'>):number;

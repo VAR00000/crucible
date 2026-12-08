@@ -89,7 +89,7 @@ interface TerminalCheck {invocation:string;directory:string;state?:string;exitCo
  contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
 interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;kind?:string;verification?:{status:string;directory?:string};checks?:TerminalCheck[];
- ciChecks?:CiReceipt[];ciReview?:{status:'passed';directory:string}}
+ ciChecks?:CiReceipt[];ciReview?:{status:'passed';directory:string};secondOpinion?:string}
 interface TerminalContribution {
  directory:string;contribution?:{key:string};assignment?:{integrated?:true};contributionClosedAt?:string;
 }
@@ -99,10 +99,10 @@ interface TerminalContribution {
  */
 export function terminalEvents(result:{directory?:string;verification?:{status:string;directory?:string;candidate?:string};
  checks?:TerminalCheck[];integrationChecks?:TerminalCheck[];delivery?:{status?:string;commit?:string;base?:string;policyHash?:string};repairHistory?:{attempts?:TerminalAttempt[]};
- contributions?:TerminalContribution[];ciChecks?:CiReceipt[];ciReview?:TerminalAttempt['ciReview'];targetSatisfaction?:true}):TemporalLifecycleEvent[]{
+ contributions?:TerminalContribution[];ciChecks?:CiReceipt[];ciReview?:TerminalAttempt['ciReview'];targetSatisfaction?:true;secondOpinion?:string}):TemporalLifecycleEvent[]{
  const attempts:TerminalAttempt[]=result.repairHistory?.attempts?.length?result.repairHistory.attempts
   :[{directory:result.directory,candidate:result.verification?.candidate,verification:result.verification,checks:result.checks,
-    ciChecks:result.ciChecks,ciReview:result.ciReview}];
+    ciChecks:result.ciChecks,ciReview:result.ciReview,secondOpinion:result.secondOpinion}];
  const events:TemporalLifecycleEvent[]=[];
  const push=(stage:string,directory:string|undefined,extra:Partial<TemporalLifecycleEvent>={})=>{
   if(directory)events.push({sequence:events.length+1,revision:0,stage,invocation:'',directory,...extra});
@@ -118,7 +118,8 @@ export function terminalEvents(result:{directory?:string;verification?:{status:s
   if(attempt.kind==='merge'&&verdict===attempt.verification)push(MERGE_CONFLICT_STAGE,attempt.directory);
   else if(verdict){
    push('Verifying',verdict.directory);
-   push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory);
+   push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory,
+    attempt.secondOpinion?{detail:attempt.secondOpinion}:{});
   }
   // The result's own check list is complete for the final attempt; the attempt record may hold only part of it.
   const listed=number===attempts.length-1&&finalChecks.length?finalChecks:attempt.checks??[];

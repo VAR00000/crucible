@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -17,6 +17,7 @@ import {serializedCheckShell} from '../src/serialized-check.ts';
 import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidence.ts';
 import {blockedByMvpGuard} from '../src/mvp-guard-denial.ts';
 import {isGuardCommand} from '../src/guard-command-corpus.ts';
+import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -113,7 +114,9 @@ function developerWorktree(role:'developer'|'verifier'='developer'){
  const reader=recoveryReaderBinding(join(root,'manifest.json'),'fixture');
  const directory=join(root,role),id=role+'-fixture',agent={role,name:role};
  const prepared=prepareMvpHooks({id,cwd,directory,executable:process.execPath,args:[],
-  agent,nativeCopilot:role==='verifier',instructions:snapshot,mvpMode:'change',mvpGit:{branch,base},
+  agent,nativeCopilot:role==='verifier',instructions:snapshot,mvpMode:'change',
+  mvpGit:roleInvocationPolicy(role,{id,outcome:'Fixture',effect:'change',workspace:{path:cwd,branch,base}},
+    {id:'fixture',repo,target:'main',checks:[]}).mvpGit,
   mvpChecks:[check],mvpEvidenceReader:reader,mvpReadSources:{files:[join(repo,'README.md')]}})!;
  return {root,repo,cwd,branch,base,policy:prepared.policy,git,check,evidence:evidenceReadCommand(reader,{id:'assignment'}),
   id,directory,agent,executable:process.execPath,args:[]};
@@ -609,6 +612,45 @@ test('change-mode tools admit Developer, repair and worker skill commands in the
  ])for(const [provider,tool,payload] of nativeShells){
   const result=evaluateMvpHook({...change,mode:'review',codeOnlyReview:true},provider,payload(cwd,command),policy);
   assert.equal(result.allowed,true,`${tool} ${command}: ${result.reason??''}`);
+ }
+});
+
+test('the guard reconciles only onto the assigned base or the current project target',t=>{
+ const fixture=developerWorktree(),{root,repo,base,git}=fixture;
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ git(repo,'remote','add','origin','../remote-fixture');
+ git(repo,'config','branch.main.remote','origin');
+ git(repo,'config','branch.main.merge','refs/heads/main');
+ git(repo,'commit','--allow-empty','-m','First target advance');
+ const previous=git(repo,'rev-parse','HEAD');
+ git(repo,'commit','--allow-empty','-m','Second target advance');
+ const head=git(repo,'rev-parse','HEAD');
+ git(repo,'update-ref','refs/remotes/origin/main',previous);
+ git(repo,'branch','alias',head);
+ const unrelated=git(repo,'commit-tree','HEAD^{tree}','-m','Unrelated commit');
+ const run=(command:string)=>observeCall(fixture,'exec_command',{command},'codex',true);
+ assert.match(run('git merge origin/main'),/deny/,'the tracking ref is behind the target');
+ git(repo,'branch','origin/main',head);
+ assert.match(run('git merge origin/main'),/deny/,'the short name resolves to a local branch while the tracking ref is stale');
+ assert.match(run('git rebase refs/remotes/origin/main'),/deny/,'the qualified tracking ref is stale');
+ git(repo,'update-ref','refs/remotes/origin/main',head);
+ assert.match(run('git rebase origin/main'),/deny/,'the short name still resolves to a local branch at the same commit');
+ assert.equal(run('git rebase refs/remotes/origin/main'),'','the qualified tracking ref resolves to the current target');
+ git(repo,'symbolic-ref','refs/heads/origin/main','refs/remotes/origin/main');
+ assert.match(run('git merge origin/main'),/deny/,'a symbolic local branch still shadows the tracking ref');
+ git(repo,'symbolic-ref','--delete','refs/heads/origin/main');
+ git(repo,'update-ref','refs/remotes/other/main',head);
+ assert.match(run('git merge remotes/other/main'),/deny/,'another remote does not qualify at the same commit');
+ git(repo,'tag','main',head);
+ assert.match(run('git rebase main'),/deny/,'the short name resolves to a tag ahead of the local target branch');
+ git(repo,'symbolic-ref','refs/tags/main','refs/heads/main');
+ assert.match(run('git rebase main'),/deny/,'a symbolic tag still shadows the local target branch');
+ git(repo,'symbolic-ref','--delete','refs/tags/main');
+ for(const operation of ['merge','rebase']){
+  for(const target of [base,head,'main','refs/heads/main','origin/main','refs/remotes/origin/main'])
+   assert.equal(run(`git ${operation} ${target}`),'',`${operation} ${target}`);
+  for(const target of [previous,unrelated,'alias','main~0',head.slice(0,12)])
+   assert.match(run(`git ${operation} ${target}`),/deny/,`${operation} ${target}`);
  }
 });
 

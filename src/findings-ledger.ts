@@ -54,9 +54,9 @@ export interface LedgerView {
 
 export const emptyLedger=():FindingsLedger=>({version:1,entries:[]});
 
-/** Retain earlier narrowing in the ticket's history while keeping its instructions out of a new run's brief. */
-export function ledgerForRun(ledger:FindingsLedger,run:string|undefined):FindingsLedger{
-  if(!run||!ledger.decisions)return ledger;
+/** Use null before a new run has an ID, and undefined for an unscoped ledger. */
+export function ledgerForRun(ledger:FindingsLedger,run:string|null|undefined):FindingsLedger{
+  if(run===undefined||!ledger.decisions)return ledger;
   const outside=new Set(ledger.decisions.filter(item=>item.kind==='narrow'&&item.approvedFor?.run!==run).map(item=>item.id));
   if(!outside.size)return ledger;
   return {...ledger,decisions:ledger.decisions.filter(item=>!outside.has(item.id)),
@@ -236,10 +236,9 @@ export function recordRulings(ledger:FindingsLedger,instructions:string[],briefR
   ruling:{settles?:string;by?:'owner'|'orchestrator';decision?:string}={}):FindingsLedger{
   const entries=[...ledger.entries];
   const status=ruling.by==='orchestrator'?'settled-by-orchestrator' as const:'settled-by-owner' as const;
-  for(const instruction of instructions){
-    const summary=clip(instruction,500);
+  for(const summary of instructions){
     if(entries.some(entry=>isRuling(entry)&&entry.run===run&&entry.briefRevision===briefRevision&&entry.summary===summary))continue;
-    entries.push({id:`F${entries.length+1}`,class:ruling.settles?clip(ruling.settles,200):RULING_CLASS,summary,status,run,round:0,briefRevision,
+    entries.push({id:`F${entries.length+1}`,class:ruling.settles||RULING_CLASS,summary,status,run,round:0,briefRevision,
       ...(ruling.decision?{decision:ruling.decision}:{})});
   }
   return {...ledger,version:1,entries};
@@ -359,13 +358,25 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
     ...(historicalOnly?{decision:decisionReason(current)}:{}),...(narrowing?{narrowing}:{}),rulings:applicable.some(isRuling)}};
 }
 
-/** The ledger as both roles read it: every owner ruling that still applies, then the latest findings, bounded. */
+// Keep serialized ruling text within the prompt budget even when the ledger spans many runs.
+const rulingCharacterBudget=32_000;
+const promptEntry=({run:_run,...entry}:LedgerEntry)=>entry;
+
+/** Applicable rulings and recent findings for the ticket prompt. */
 export function ledgerText(ledger:FindingsLedger,focus?:string):string{
-  const rulings=ledger.entries.filter(isRuling).slice(-20);
-  const findings=ledger.entries.filter(entry=>!isRuling(entry)).slice(-(40-rulings.length));
-  const focused=focus?ledger.entries.filter(entry=>classKey(entry.class)===classKey(focus)):[];
-  const shown=[...new Set([...rulings,...findings,...focused])].sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
-  return JSON.stringify({omitted:ledger.entries.length-shown.length,entries:shown.map(({run:_run,...entry})=>entry)});
+  const rulings=ledger.entries.filter(isRuling);
+  let first=rulings.length,characters=0;
+  while(first>0){
+    characters+=JSON.stringify(promptEntry(rulings[first-1]!)).length+(first<rulings.length?1:0);
+    if(characters>rulingCharacterBudget)break;
+    first--;
+  }
+  const findings=ledger.entries.filter(entry=>!isRuling(entry)&&entry.status!=='revoked');
+  const recent=findings.slice(-(40-Math.min(20,rulings.length)));
+  const focused=focus?findings.filter(entry=>classKey(entry.class)===classKey(focus)):[];
+  const shown=[...new Set([...rulings.slice(first),...recent,...focused])].sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
+  return JSON.stringify({omitted:rulings.length+findings.length-shown.length,entries:shown.map(promptEntry),
+    ...(first?{rulingOmissions:`${first} older rulings omitted: ${rulings.slice(0,first).map(entry=>entry.id).join(', ')}`}:{})});
 }
 
 /** The bounded view after rulings were recorded. */

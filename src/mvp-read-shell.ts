@@ -128,7 +128,7 @@ function powershellRead(scope:ReadScope,cwd:string,name:string,tokens:Token[]){
  checkPaths(scope,cwd,paths.length?paths:[{value:'.',quoted:false}],recursive?'tree':'literal',literal);
 }
 
-export interface GitReadBinding {branch:string;base?:string;pinnedFiles?:true}
+export interface GitReadBinding {branch:string;base?:string;target?:string;pinnedFiles?:true}
 
 export function ticketEvidencePath(value:unknown):value is string{
  return typeof value==='string'&&value.length<=260&&!/[\\:\p{Cc}]/u.test(value)&&
@@ -175,6 +175,42 @@ function gitSettings(git:ReturnType<typeof gitProbe>,pattern:string){
    value:separator<0?'':entry.slice(separator+1)});
  }
  return settings;
+}
+
+function mergeOrRebaseTarget(git:ReturnType<typeof gitProbe>,binding:GitReadBinding,target:string):boolean{
+ if(target.startsWith('-'))return false;
+ const refCommit=(ref:string)=>{
+  const result=git(['show-ref','--verify','--hash',ref]);
+  return result.status===0?result.stdout.trim():undefined;
+ };
+ const exact=fullObjectId.test(target);
+ const selected=git(['rev-parse','--verify','--end-of-options',target+'^{commit}']);
+ if(selected.status!==0)return false;
+ const commit=selected.stdout.trim();
+ if(exact&&target===commit&&commit===binding.base)return true;
+ if(!binding.target)return false;
+ const branch='refs/heads/'+binding.target;
+ if(commit!==refCommit(branch))return false;
+ if(exact&&target===commit)return true;
+ // With ambiguity warnings disabled, rev-parse reports Git's first matching ref.
+ const symbolic=git(['-c','core.warnAmbiguousRefs=false','rev-parse','--verify','--symbolic-full-name','--end-of-options',target]);
+ if(symbolic.status!==0)return false;
+ const ref=symbolic.stdout.trim();
+ // Git reports the destination of a symbolic ref. Check earlier spellings for a shadowing alias.
+ const spellings=[target,'refs/'+target,'refs/tags/'+target,'refs/heads/'+target,'refs/remotes/'+target];
+ const index=spellings.indexOf(ref);
+ if(index<0)return false;
+ const earlierRefs=spellings.slice(1,index);
+ if(earlierRefs.length){
+  const refs=git(['for-each-ref','--format=%(refname)',...earlierRefs]);
+  if(refs.status!==0||refs.stdout.split(/\r?\n/).some(name=>earlierRefs.includes(name)))return false;
+ }
+ if(ref===branch)return true;
+ const remote=git(['config','--get','branch.'+binding.target+'.remote']);
+ const name=remote.stdout?.trim();
+ if(remote.status!==0||!name||name==='.')return false;
+ const upstream='refs/remotes/'+name+'/'+binding.target;
+ return ref===upstream&&commit===refCommit(upstream);
 }
 
 function checkGitDiffPrograms(git:ReturnType<typeof gitProbe>,flags:string[]){
@@ -329,9 +365,8 @@ function gitChange(scope:ReadScope,cwd:string,operation:string|undefined,tokens:
   if(values.length===1&&['--continue','--abort'].includes(values[0]!))return checkWrite();
   const targets=values.filter(value=>operation==='rebase'||!['--ff-only','--no-edit','--no-ff'].includes(value));
   const target=targets[0];
-  if(!binding?.base||!target||targets.length!==1||!revisionArgument(target,binding,true)
-   ||git(['rev-parse','--verify',target+'^{commit}']).stdout.trim()!==binding.base)
-   return unexpected('a merge or rebase onto the assigned Git base');
+  if(!binding?.base||!target||targets.length!==1||!mergeOrRebaseTarget(git,binding,target))
+   return unexpected('a merge or rebase onto the assigned Git base or current project target');
   return checkWrite();
  }
  if(operation==='stash'){

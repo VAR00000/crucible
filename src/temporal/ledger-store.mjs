@@ -5,6 +5,7 @@ import {dirname,join} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
 import {stateLocation} from '../path-identity.ts';
 import {FactoryStore} from '../store.ts';
+import {isRuling,ledgerForRun,rulingsView} from '../findings-ledger.ts';
 
 /** Where a ticket's findings ledger lives: keyed by its tracker URL, so reruns of the same ticket share it. */
 export function findingsLedgerPath({state,intake,key}){
@@ -53,4 +54,10 @@ const statExists=path=>{try{statSync(path);return true;}catch{return false;}};
 export function readFindingsLedger(location){
   try{const retained=JSON.parse(readFileSync(findingsLedgerPath(location),'utf8'));if(retained?.version===1&&Array.isArray(retained.entries))return retained;}catch{/* None yet. */}
   return {version:1,entries:[]};
+}
+
+/** Capture the prompt view for a new ticket run, before it has a workflow ID. */
+export function readInitialFindingsRulings(location){
+  const ledger=ledgerForRun(readFindingsLedger(location),null);
+  return ledger.entries.some(isRuling)?rulingsView(ledger):undefined;
 }

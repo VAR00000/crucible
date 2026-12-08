@@ -54,7 +54,8 @@ function repairAttempt(attempt, superseded, artifact) {
   });
   return {
     sequence, invocation, superseded, briefRevision, candidate, base, policyHash, author: artifact(directory),
-    ...(verification ? { verification: { status: verification.status, artifact: artifact(verification.directory) } } : {}),
+    ...(verification ? { verification: { status: verification.status, artifact: artifact(verification.directory),
+      ...(attempt.secondOpinion ? { secondOpinion: attempt.secondOpinion } : {}) } } : {}),
     ...(attempt.verifierTransportFailures?.length ? { verifierTransportFailures: attempt.verifierTransportFailures.map(
       failure => transportReference(failure, artifact)) } : {}),
     ...(aggregate ? { aggregate: { pass: aggregate.pass, artifact: artifact(aggregate.directory) } } : {}),
@@ -102,6 +103,7 @@ export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoo
       status: verification.status, candidate: verification.candidate, base: verification.base,
       ...(verification.transportPolicyHash ? { policyHash: verification.transportPolicyHash } : {}),
       artifact: readArtifact(verification.directory),
+      ...(outcome.secondOpinion ? { secondOpinion: outcome.secondOpinion } : {}),
       ...(verification.resumeCondition?{resumeCondition:verification.resumeCondition}:{}),
       ...(verification.status === 'unavailable' && verification.failureCode === TEMPORAL_ISSUE_SOURCE_UNAVAILABLE
         ? { failureCode: verification.failureCode } : {}),

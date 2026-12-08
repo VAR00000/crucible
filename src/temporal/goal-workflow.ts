@@ -509,6 +509,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
             check.state==='completed'&&check.exitCode===0&&!check.failure&&!check.failureCode?[check.name]:[]);
           const followUps=result.followUps??verification.followUps;
           const receipt:GoalOutcomeReceipt={key:item.key,workflowId,status:'Delivered',evidenceDirectory:verification.directory,
+            ...(result.secondOpinion?{secondOpinion:result.secondOpinion}:{}),
             ...(followUps?.length?{followUps}:{}),
             satisfaction:{commit,checks:[...new Set(checkNames)],criteria:verification.ticketCriteria}};
           const covered=verification.ticketCriteria.map(({path,note},index)=>({index,path,reason:note}));
@@ -700,6 +701,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         const followUps=result.followUps??result.verification?.followUps;
         const deliveredCommits=landed?.commits??jointDelivery?.delivery.commits;
         const receipt:GoalOutcomeReceipt={key:item.key,workflowId,evidenceDirectory:aggregateFailure?.directory??result.verification?.directory??result.directory,
+          ...(result.secondOpinion?{secondOpinion:result.secondOpinion}:{}),
           ...(delivered&&followUps?.length?{followUps}:{}),
           ...(delivered&&jointDelivery?{deliveredCommit:jointDelivery.delivery.commit,verifiedCandidate:jointDelivery.candidate}:{}),
           ...(delivered&&deliveredCommits?.length?{deliveredCommit:landed.commit,deliveredCommits}:{}),

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs';
+import {readdirSync,readFileSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import type {Project} from './project.ts';
 import {listInvariants,type Invariant} from './invariant-verdict.ts';
@@ -59,9 +59,14 @@ export function architectureRulesLine(project:Pick<Project,'repo'|'architecture'
   return rules.length?`Architecture house rules (project first, they outrank your defaults): ${rules.join('; ')}.`:'Architecture house rules: none.';
 }
 
-const markdown=(directory:string)=>{
-  try{return statSync(directory).isDirectory()?readdirSync(directory).filter(name=>/\.md$/i.test(name)):[];}catch{return [];}
-};
+function readMarkdown(file:string):string|undefined{
+  try{return statSync(file).isFile()?readFileSync(file,'utf8'):undefined;}catch{return undefined;}
+}
+
+function hasDecisionRecords(directory:string):boolean{
+  try{return readdirSync(directory).some(name=>/\.md$/i.test(name)&&!!readMarkdown(join(directory,name))?.trim());}
+  catch{return false;}
+}
 
 const SECTION=/^#{2,3}\s+(?:\d+\.\s*)?Invariants\s*\n([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/m;
 /** The whole invariants section of ARCHITECTURE.md text. */
@@ -79,7 +84,8 @@ export function documentInvariants(document:string):{invariants:Invariant[];warn
   const section=match?.[1]?.trim();
   if(!match||!section)return {invariants:[]};
   // A `**N. Title.**` paragraph in the section reads as the item `N. **Title.**`.
-  const found:Invariant[]=listInvariants(section.replace(/^\*\*(\d+)\.\s+([^*]+?)\*\*/gm,'$1. **$2**'));
+  const found:Invariant[]=listInvariants(section.replace(/^\*\*(\d+)\.\s+([^*]+?)\*\*/gm,'$1. **$2**'),{numberedOnly:true});
+  if(!found.length)return {invariants:[]};
   const rest=text.slice(match.index+match[0].length),listedMax=Math.max(0,...found.map(item=>item.index));
   let current:Invariant|undefined;
   for(const line of rest.split('\n')){
@@ -127,10 +133,11 @@ export function invariantExcerpt(items:readonly Invariant[]):Invariant[]{
 export function recordedArchitecture(workspace:string|undefined):{document?:string;decisions?:string;invariants?:Invariant[];warnings?:string[]}|undefined{
   if(!workspace)return;
   const document=join(workspace,'ARCHITECTURE.md'),decisions=join(workspace,'docs','adr');
-  const {invariants,warning}=existsSync(document)?documentInvariants(readFileSync(document,'utf8')):{invariants:[],warning:undefined};
+  const text=readMarkdown(document);
+  const {invariants,warning}=text===undefined?{invariants:[],warning:undefined}:documentInvariants(text);
   const rules=invariantExcerpt(invariants);
-  const recorded={...(existsSync(document)?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warning?{warnings:[warning]}:{}),
-    ...(markdown(decisions).length?{decisions}:{})};
+  const recorded={...(text!==undefined?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warning?{warnings:[warning]}:{}),
+    ...(hasDecisionRecords(decisions)?{decisions}:{})};
   return Object.keys(recorded).length?recorded:undefined;
 }
 
@@ -147,7 +154,7 @@ export function projectSteeringNotice(repo:string):string|undefined{
   const missing=[
     ...(!architecture?['ARCHITECTURE.md with invariants']:!invariants?['invariants in ARCHITECTURE.md']:[]),
     ...['CONTEXT.md','GLOSSARY.md'].filter(name=>!file(name)),
-    ...(!markdown(join(repo,'docs','adr')).length?['docs/adr/']:[]),
+    ...(!hasDecisionRecords(join(repo,'docs','adr'))?['docs/adr/']:[]),
     ...(!readLessons(repo)?[LESSONS_FILE]:[]),
   ];
   if(!missing.length)return;

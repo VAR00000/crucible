@@ -161,7 +161,7 @@ Use one `--check "<name>=<command line>"` per explicit check. Without those flag
 
 ## Repair rounds, re-checks and the findings ledger
 
-`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. `maxRepairRounds` sets the Verifier rejection limit (N, default 5).
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the Verifier rejection limit (N, default 5).
 
 | Rung | When it applies |
 |---|---|

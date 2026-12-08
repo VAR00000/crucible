@@ -221,6 +221,7 @@ export interface OutcomeView {
   narrowed?:NarrowedTicket;
   /** What the owner is asked for while the ticket waits in its goal. */
   needsOwner?:'recheck'|'decision'|'replan';
+  canRetry?:true;
   parentHold?:OutcomeFacts['parentHold'];
   finalReviewResumeCondition?:string;
   resumingAfterHold?:true;
@@ -365,7 +366,7 @@ export interface DashboardView {
   updateAvailable?:string;
   whatsNew?:WhatsNew&{releaseId:string};
   running:GoalView[]; needsYou:GoalView[]; drafts:GoalView[]; recent:GoalView[]; history:GoalView[];
-  projects:{id:string;name:string;canStart:boolean;orchestrator?:{state:'show'|'open'|'blocked';reason?:string};
+  projects:{id:string;name:string;canStart:boolean;warnings?:string[];orchestrator?:{state:'show'|'open'|'blocked';reason?:string};
     /** The scheduler's latest line for the project ("Parallelism auto: 3 agents, 1 check running · 2 queued (CPU 88%)"). */
     parallelism?:string;archived?:true}[];
 }
@@ -1198,6 +1199,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   for (const outcome of outcomes) {
     const facts = goal.outcomes.find(item=>item.key===outcome.key)!;
     if (facts.dependencies.length) outcome.dependsOn = [...facts.dependencies];
+    if (outcome.step==='Crucible fault'&&outcome.ticket&&!goal.dismissed&&!goal.superseded) outcome.canRetry=true;
     outcome.phase = outcome.step==='Superseded' ? 'not-started' : outcome.state==='delivered' ? 'delivered' : outcome.state==='blocked' ? 'blocked' : outcome.state==='held' ? 'not-started'
       : outcome.state==='queued' ? (facts.dependencies.length ? 'waits-for-ticket' : 'not-started')
       // A ticket waiting for the owner's Re-check or decision waits inside the Factory, on you, not outside it.
@@ -1548,7 +1550,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   const blocked = (selected?[selected]:goal.outcomes).find(outcome=>outcome.state==='blocked');
   if(blocked?.step==='Crucible fault'&&goal.needsYou)
     return {kind:'crucible-fault',ticket:label(blocked),outcome:blocked.key,summary:blocked.reason??blocked.step,suggestions:ordered([
-      goal.actions.includes('retry')&&{label:'Run again',action:'retry',outcome:blocked.key,primary:true,why:'Use after the guard is fixed.'},
+      blocked.canRetry&&{label:'Run again',action:'retry',outcome:blocked.key,primary:true,why:'Starts a fresh assignment from the current target.'},
       goal.actions.includes('dismiss')&&{label:'Dismiss',action:'dismiss',rare:true},
     ])};
   if (!selected && goal.state==='blocked'&&goal.step==='Final review blocked') {

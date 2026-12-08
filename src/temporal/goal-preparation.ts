@@ -43,6 +43,9 @@ import { WorkflowNotFoundError, type WorkflowClient } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission } from './goal-admission.ts';
 import type {TicketIntegrationMember} from './ticket-integration.ts';
 import {verificationPolicyHash} from '../verification-policy.ts';
+import type {LedgerView} from '../findings-ledger.ts';
+// @ts-ignore Only the Temporal compiler configuration includes JavaScript modules.
+import {readInitialFindingsRulings} from './ledger-store.mjs';
 
 interface GoalInput {
   intake: Intake;
@@ -442,7 +445,10 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
   const store = new FactoryStore(goal.route.state,{readOnly:true});
   try {
     const tracked=store.tickets(goal.intake.id).some(item=>item.outcome===outcome.key&&item.ticket);
-    return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket: { intake: goal.intake.id, key: outcome.key },
+    const ticket={intake:goal.intake.id,key:outcome.key};
+    const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
+    return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket,
+      ...(initialLedgerView?{initialLedgerView}:{}),
       ...(tracked?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,goal.project.triage)}:{}),
       ...(applicable?.outcome==='already-done'?{targetSatisfaction:true as const,repair:false,
       invocation:{...review.invocation,readOnlyTicketCheck:true as const,

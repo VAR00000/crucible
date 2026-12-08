@@ -1,13 +1,13 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import childProcess,{execFileSync,type SpawnSyncOptionsWithStringEncoding} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
-import {syncBuiltinESMExports} from 'node:module';
+import childProcess,{execFileSync,type ExecFileException,type ExecFileOptionsWithStringEncoding,type SpawnSyncOptionsWithStringEncoding} from 'node:child_process';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
-import {githubCreateArgs,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
+import {githubCreateArgs,initCommand,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
 import {loadProject} from '../src/project.ts';
 
 const installation=fileURLToPath(new URL('../',import.meta.url));
@@ -83,7 +83,7 @@ test('init keeps a herdr-factory.json from before the rename and --force rewrite
   assert.equal(git(repo,'status','--porcelain'),'');
 });
 
-test('init infers checks for an existing repository and adds one commit without touching its history',async t=>{
+test('init commits approved checks without touching existing history',async t=>{
   const {root,env,git}=scratch(t);
   const repo=join(root,'service');mkdirSync(repo);
   git(repo,'init','-q','-b','trunk');
@@ -91,7 +91,8 @@ test('init infers checks for an existing repository and adds one commit without 
   writeFileSync(join(repo,'AGENTS.md'),'# Own instructions\n');
   git(repo,'add','-A');git(repo,'commit','-qm','existing work');
   const original=git(repo,'rev-parse','HEAD');
-  const result=await initRepository({directory:repo,env,backend:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'}});
+  const result=await initRepository({directory:repo,env,checks:['npm run build=npm run build','npm run test=npm run test'],
+    backend:{cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'}});
   assert.equal(result.bootstrap,false);
   assert.match(result.messages.join('\n'),/checks do not install dependencies/i);
   const configuration=join(repo,'crucible.json');
@@ -129,41 +130,14 @@ test('explicit checks win and accept quoted command lines',()=>{
   assert.throws(()=>parseCheckOption('tests='),/name=command/);
 });
 
-test('init reports missing steering documents and leaves the owner to start Architecture intake',t=>{
-  const {root,env,git}=scratch(t), repo=join(root,'new-project');
+test('init leaves an empty repository in bootstrap without existing-code findings',t=>{
+  const {root,env,git}=scratch(t),repo=join(root,'new-project');
   const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
-  const run=()=>execFileSync(process.execPath,[cli,'init',repo],{cwd:root,env:{...env,LOCALAPPDATA:root},
-    encoding:'utf8',windowsHide:true});
-  const output=run();
-  assert.match(output,/ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);
-  assert.match(output,/Architecture and invariant checks are inactive/);
-  assert.match(output,/Architecture intake/);
+  const result=JSON.parse(execFileSync(process.execPath,[cli,'init',repo,'--json'],{cwd:root,env:{...env,LOCALAPPDATA:root},
+    encoding:'utf8',windowsHide:true}));
+  assert.deepEqual(result.findings,[]);
   assert.deepEqual(git(repo,'ls-tree','--name-only','HEAD').split('\n').sort(),['AGENTS.md','crucible.json']);
   assert.ok(!existsSync(join(repo,'docs')));
-  assert.ok(!existsSync(join(repo,'.factory')));
-
-  writeFileSync(join(repo,'ARCHITECTURE.md'),'# Architecture\n\n## Invariants\n\n1. Keep reports reproducible.\n');
-  writeFileSync(join(repo,'CONTEXT.md'),'# Context\n');
-  writeFileSync(join(repo,'GLOSSARY.md'),'# Glossary\n');
-  mkdirSync(join(repo,'docs','adr'),{recursive:true});
-  writeFileSync(join(repo,'docs','adr','001.md'),'# Reproducible reports\n');
-  mkdirSync(join(repo,'.factory'));
-  writeFileSync(join(repo,'.factory','lessons.md'),'- Keep fixture inputs stable.\n');
-  assert.doesNotMatch(run(),/Missing steering documents/);
-
-  writeFileSync(join(repo,'ARCHITECTURE.md'),'# Architecture\n\n## Components\n\nReports are generated locally.\n');
-  rmSync(join(repo,'docs','adr','001.md'));
-  const partial=run();
-  assert.match(partial,/invariants in ARCHITECTURE\.md.*docs\/adr\//);
-  assert.match(partial,/Invariant checks are inactive/);
-  assert.doesNotMatch(partial,/CONTEXT\.md|GLOSSARY\.md|\.factory\/lessons\.md|Architecture and invariant checks/);
-});
-
-test('init asks for commands when a non-empty repository has no recognizable checks',async t=>{
-  const {root,env}=scratch(t);
-  const repo=join(root,'data');mkdirSync(repo);writeFileSync(join(repo,'notes.txt'),'hello\n');
-  await assert.rejects(initRepository({directory:repo,env}),/--check/);
-  assert.equal(existsSync(join(repo,'crucible.json')),false);
 });
 
 test('init without a git identity fails with the two git config commands and writes nothing',async t=>{
@@ -226,4 +200,211 @@ test('init arguments: directory, repeated checks, backend and GitHub options',()
   assert.deepEqual(parseInitArguments(['--github','acme/tool']),{directory:'.',github:{repository:'acme/tool'}});
   assert.throws(()=>parseInitArguments(['--private']),/only with --github/);
   assert.throws(()=>parseInitArguments(['--model']),/needs a value/);
+});
+
+test('init shows inferred checks before writing and commits them only with explicit approval',async t=>{
+  const {root,env,git}=scratch(t);
+  const previous=process.env.CRUCIBLE_CONFIG;
+  process.env.CRUCIBLE_CONFIG=join(root,'global.json');
+  t.after(()=>{if(previous===undefined)delete process.env.CRUCIBLE_CONFIG;else process.env.CRUCIBLE_CONFIG=previous;});
+  for(const mode of ['unattended','yes','json','declined','approved']){
+    const repo=join(root,mode),state=join(root,'state-'+mode),config=join(repo,'crucible.json');
+    const command='npm run test';
+    const output:string[]=[];
+    let prompts=0;
+    mkdirSync(repo);
+    writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+    if(mode==='yes')git(repo,'init','-q','-b','main');
+    if(mode!=='unattended'){
+      const spawn=childProcess.spawnSync;
+      t.mock.method(childProcess,'spawnSync',((command:string,args:string[],options:SpawnSyncOptionsWithStringEncoding)=>{
+        return spawn(command,args,{...options,env:{...env,...options.env,HOME:env.HOME,XDG_CONFIG_HOME:env.XDG_CONFIG_HOME}});
+      }) as typeof childProcess.spawnSync);
+      syncBuiltinESMExports();
+      try{
+        await initCommand(mode==='yes'?[repo,'--yes']:[repo],root,undefined,mode==='json',state,{
+          print:line=>output.push(line),
+          ask:async question=>{
+            assert.ok(mode==='declined'||mode==='approved','Unattended init must not prompt');
+            if(!/commit the inferred checks/i.test(question))return 'no';
+            prompts++;
+            assert.match(output.join('\n'),/Tests exist, but no check commands are configured.*npm run test/s);
+            assert.equal(existsSync(config),false);
+            assert.equal(existsSync(join(repo,'AGENTS.md')),false);
+            assert.equal(existsSync(join(repo,'.git')),false);
+            return mode==='approved'?'yes':'no';
+          },
+        });
+      }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+      assert.equal(prompts,mode==='declined'||mode==='approved'?1:0,mode);
+    }else{
+      const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+      output.push(execFileSync(process.execPath,[cli,'init',repo,'--state',state],{
+        cwd:repo,env:{...env,LOCALAPPDATA:root,CRUCIBLE_CONFIG:join(root,'global.json')},encoding:'utf8',windowsHide:true,
+      }));
+    }
+    assert.match(output.join('\n'),/Tests exist, but no check commands are configured.*npm run test/s,mode);
+    const saved=JSON.parse(git(repo,'show','HEAD:crucible.json'));
+    assert.deepEqual(saved.checks,mode==='approved'?[{name:command,executable:'npm',args:['run','test']}]:[],mode);
+    assert.equal(saved.bootstrap,mode==='approved'?undefined:true,mode);
+  }
+});
+
+async function doctorSetupFindings(root:string,repo:string,env:NodeJS.ProcessEnv,git:(cwd:string,...args:string[])=>string){
+  const {installer}=await import('../src/installer.ts');
+  const state=join(root,'state'),config=join(root,'config.json'),output:string[]=[];
+  mkdirSync(state,{recursive:true});
+  writeFileSync(config,'{}');
+  await installer(['doctor','--offline','--json'],{
+    env:{...env,LOCALAPPDATA:root,CRUCIBLE_INSTALL_ROOT:root,CRUCIBLE_INSTALL_STATE:state,
+      CRUCIBLE_INSTALL_CONFIG:config,CRUCIBLE_INSTALL_PREFIX:root},
+    platform:'win32',windowsBuild:26100,nativeHelper:()=> 'Available.',
+    print:line=>output.push(line),
+    run:(command,args)=>{
+      if(command==='reg.exe')return {ok:true,text:'LongPathsEnabled REG_DWORD 0x1'};
+      if(command!=='git')return {ok:false,text:''};
+      return {ok:true,text:args.includes('core.longpaths')?'global true':git(repo,...args)};
+    },
+    testLeftovers:async()=>[],
+    catalog:async()=>assert.fail('Doctor must not start an agent'),
+    temporal:async()=>assert.fail('Doctor must not start Temporal'),
+  });
+  const report=JSON.parse(output.join('\n'));
+  return report.rows.filter((row:{name:string})=>row.name==='Project setup').map((row:{note:string})=>row.note) as string[];
+}
+
+test('init and offline doctor report tests with empty checks and no bootstrap without changing the config',async t=>{
+  const {root,env,git}=scratch(t),repo=join(root,'existing'),config=join(repo,'crucible.json');
+  git(root,'init','-q','-b','main','existing');
+  writeFileSync(config,JSON.stringify({id:'existing',repo:'.',target:'main',checks:[]}));
+  writeFileSync(join(repo,'records.test.js'),'// Tests\n');
+  git(repo,'add','--all');git(repo,'commit','-qm','Initial code');
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const report=JSON.parse(execFileSync(process.execPath,[cli,'init',repo,'--json'],{
+    cwd:repo,env:{...env,LOCALAPPDATA:root,CRUCIBLE_CONFIG:join(root,'global.json')},encoding:'utf8',windowsHide:true,
+  }));
+  assert.equal(report.changed,false);
+  assert.match(report.findings.find((finding:{kind:string})=>finding.kind==='checks')?.line??'',/Tests exist/);
+  assert.deepEqual(await doctorSetupFindings(root,repo,env,git),report.findings.map((finding:{line:string})=>finding.line));
+  assert.equal(git(repo,'rev-list','--count','HEAD'),'1');
+  assert.equal(git(repo,'status','--porcelain'),'');
+  assert.throws(()=>loadProject(config),/Declare at least one command/);
+});
+
+test('init and offline doctor expose Git listing timeouts and output limits',async t=>{
+  const {root,env,git}=scratch(t),repo=join(root,'existing');
+  git(root,'init','-q','-b','main','existing');
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'existing',repo:'.',target:'main',checks:[],bootstrap:true}));
+  writeFileSync(join(repo,'records.test.js'),'// Tests\n');
+  const execute=childProcess.execFile;
+  for(const failure of [
+    {error:Object.assign(Error('Git was killed'),{killed:true,signal:'SIGTERM' as const}),reason:/timed out/},
+    {error:Object.assign(Error('stdout maxBuffer length exceeded'),{code:'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'}),reason:/output limit/},
+  ]){
+    const mock=t.mock.method(childProcess,'execFile',((file:string,args:string[],options:ExecFileOptionsWithStringEncoding,
+      callback:(error:ExecFileException|null,stdout:string,stderr:string)=>void)=>{
+      if(Array.isArray(args)&&args.includes('ls-files')&&options?.cwd===repo){
+        queueMicrotask(()=>callback(Object.assign(failure.error,{cmd:'git ls-files'}),'',''));
+        return;
+      }
+      return execute(file,args,options,callback);
+    }) as typeof childProcess.execFile);
+    syncBuiltinESMExports();
+    try{
+      const result=await initRepository({directory:repo,env});
+      const line=result.findings[0]?.line??'';
+      assert.match(line,/could not list repository files: /i);
+      assert.match(line,failure.reason);
+      assert.deepEqual(await doctorSetupFindings(root,repo,env,git),[line]);
+    }finally{mock.mock.restore();syncBuiltinESMExports();}
+  }
+});
+
+test('init and offline doctor agree on missing inputs in existing Git repositories',async t=>{
+  const {root,env,git}=scratch(t);
+  const architecture='## Invariants\n\n1. Keep records ordered.\n';
+  const cases=[
+    {id:'missing',files:{},expected:['architecture','decisions','tracker']},
+    {id:'nested',files:{'design/ARCHITECTURE.md':architecture},expected:['architecture','decisions','tracker']},
+    {id:'unnumbered',files:{'ARCHITECTURE.md':'## Invariants\n\n- Keep records ordered.\n'},expected:['architecture','decisions','tracker']},
+    {id:'tests',files:{'test/records.test.rb':'# Test records\n'},expected:['architecture','decisions','checks','tracker']},
+    {id:'test-script',files:{'package.json':'{"packageManager":"pnpm@1","scripts":{"test":"run-tests"}}'},
+      expected:['architecture','decisions','checks','tracker']},
+    {id:'unreadable',files:{'ARCHITECTURE.md/notes.md':architecture,'docs/adr/001.md/note.md':'# A directory'},
+      expected:['architecture','decisions','tracker']},
+    {id:'complete',files:{'ARCHITECTURE.md':architecture,'docs/adr/001-order.md':'# Record ordering\n'},expected:[]},
+  ];
+  for(const entry of cases){
+    const repo=join(root,entry.id);
+    git(root,'init','-q','-b','main',entry.id);
+    writeFileSync(join(repo,'records.rb'),'RECORDS = []\n');
+    for(const [name,body] of Object.entries(entry.files)){
+      const path=join(repo,name);
+      mkdirSync(dirname(path),{recursive:true});
+      writeFileSync(path,body!);
+    }
+    git(repo,'add','--all');
+    git(repo,'commit','-qm','Initial code');
+    const result=await initRepository({directory:repo,env,
+      ...(entry.id==='complete'?{checks:['test=ruby records.rb'],defaults:{
+        tracker:{type:'github',repo:'example/records'},parallelism:'auto',review:{firstPassVerifiers:1},codebaseMemory:false,
+      }}:{})});
+    assert.deepEqual(result.findings.map(item=>item.kind),entry.expected,entry.id);
+    if(['nested','unnumbered','unreadable'].includes(entry.id))
+      assert.match(result.findings[0]!.line,/found but not readable as invariants.*## Invariants.*1\./);
+    for(const {line} of result.findings)assert.equal(result.messages.filter(message=>message===line).length,1);
+    const findings=await doctorSetupFindings(root,repo,env,git);
+    assert.deepEqual(findings,result.findings.map(item=>item.line),entry.id);
+  }
+});
+
+test('init offers each finding and saves only the requested Orchestrator draft for owner review',async t=>{
+  const {root,env,git}=scratch(t),repo=join(root,'draft-project'),state=join(root,'state');
+  git(root,'init','-q','-b','main','draft-project');
+  writeFileSync(join(repo,'records.rb'),'RECORDS = []\n');
+  git(repo,'add','--all');
+  git(repo,'commit','-qm','Initial code');
+  await initRepository({directory:repo,env});
+  const head=git(repo,'rev-parse','HEAD');
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const plain=execFileSync(process.execPath,[cli,'init',repo,'--state',state],{
+    cwd:repo,env:{...env,LOCALAPPDATA:root,CRUCIBLE_CONFIG:join(root,'config.json')},encoding:'utf8',windowsHide:true,
+  });
+  assert.match(plain,/No architecture invariants recorded/);
+  assert.doesNotMatch(plain,/Ask the Orchestrator/);
+  const previous=process.env.CRUCIBLE_CONFIG;
+  process.env.CRUCIBLE_CONFIG=join(root,'config.json');
+  t.after(()=>{if(previous===undefined)delete process.env.CRUCIBLE_CONFIG;else process.env.CRUCIBLE_CONFIG=previous;});
+  let turns=0;
+  const draft='## Invariants\n\n1. Keep records ordered.';
+  const hook=registerHooks({resolve(specifier,context,next){
+    if(!specifier.endsWith('/src/temporal/console-turn.mjs'))return next(specifier,context);
+    return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(`
+      export function processConsoleTurn(store,_state,id){
+        const intake=store.intake(id);
+        const request=intake.messages.at(-1).content;
+        if(!request.includes('complete root ARCHITECTURE.md')||!request.includes('"ready":false,"start":false'))
+          throw Error('Unexpected setup request');
+        return store.updateIntake(id,intake.revision,{pending:false,messages:[...intake.messages,
+          {role:'assistant',content:${JSON.stringify(draft)}}]});
+      }`)};
+  }});
+  t.after(()=>hook.deregister());
+  const output:string[]=[];
+  const ask=async()=> ++turns===1?'yes':'no';
+  for(const [args,json] of [[[repo,'--yes'],false],[[repo],true]] as const){
+    await initCommand([...args],root,undefined,json,state,{ask:async()=>assert.fail('Unexpected prompt'),print:line=>output.push(line)});
+    assert.equal(existsSync(join(state,'project-setup-drafts')),false);
+  }
+  assert.deepEqual(JSON.parse(output.at(-1)!).findings.map((item:{kind:string})=>item.kind),['architecture','decisions','tracker']);
+
+  await initCommand([repo],root,undefined,false,state,{ask,print:line=>output.push(line)});
+  assert.equal(turns,3);
+  const dir=join(state,'project-setup-drafts'),saved=readdirSync(dir);
+  assert.equal(saved.length,1,output.join('\n'));
+  assert.equal(readFileSync(join(dir,saved[0]!),'utf8'),draft+'\n');
+  assert.match(output.join('\n'),/Review it, then apply and commit the parts you approve/);
+  assert.equal(git(repo,'rev-parse','HEAD'),head);
+  assert.equal(git(repo,'status','--porcelain'),'');
+  assert.equal(JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).tracker,undefined);
 });

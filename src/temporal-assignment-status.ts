@@ -24,6 +24,7 @@ import type {Decision} from './superagent-queue.ts';
 import type {RecheckRequest,RecheckResult} from './owner-hold.ts';
 import type {OutcomeControlRequest,OutcomeControlResult,OutcomeControlState} from './temporal-outcome-control.ts';
 import type {PauseAcknowledgement} from './temporal/invocation-workflow.ts';
+import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
 
 type AdmissionField = 'temporalAdmission' | 'temporalTurn';
 
@@ -253,6 +254,7 @@ export async function routedAssignmentStatus(client: WorkflowClient, store: Fact
   onGoalRunning?: (running: boolean) => void):
   Promise<Awaited<ReturnType<typeof assignmentStatus>> & {
     workers?: NonNullable<ReturnType<typeof liveWorkerModel>>[];outcome?:string;outcomeDispatch?:'pending';
+    actions?: {action:'retry';label:string;outcome:string}[];
   }> {
   const goal = await recordedTemporalAssignment(client, store, intake);
   onGoalRunning?.(goal.execution.status.name === 'RUNNING');
@@ -276,7 +278,18 @@ export async function routedAssignmentStatus(client: WorkflowClient, store: Fact
     throw error;
   }) : [];
   const workers = views.flatMap(({directory,id})=>liveWorkerModel(directory,id)??[]);
-  return { ...status, ...(outcome?{outcome}:{}), ...(workers.length ? {workers} : {}) };
+  const bindings=goal.execution.type==='goalWorkflow'?store.tickets(intake)
+    .filter(binding=>binding.ticket&&binding.settlement?.outcome!=='Delivered'&&(!outcome||binding.outcome===outcome)):[];
+  let receipts:GoalOutcomeReceipt[]='outcomeReceipts' in status?status.outcomeReceipts:[];
+  if(bindings.length&&goal.execution.status.name==='RUNNING'){
+    receipts=await temporalReadbackRpc('Temporal QueryWorkflow (outcomeReceipts)',()=>goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'));
+  }else if(bindings.length&&outcome){
+    receipts=Array.isArray(completed)?completed:completed?.outcomes??[];
+  }
+  const actions=receipts.flatMap(receipt=>
+    receipt.status==='Blocked'&&!receipt.cancelled&&receipt.failureCode===CRUCIBLE_GUARD_DENIED&&bindings.some(binding=>binding.outcome===receipt.key)?
+      [{action:'retry' as const,label:'Run again',outcome:receipt.key}]:[]);
+  return { ...status, ...(outcome?{outcome}:{}), ...(workers.length ? {workers} : {}), ...(actions.length?{actions}:{}) };
 }
 
 function assignmentSummary(execution:WorkflowExecutionDescription) {

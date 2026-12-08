@@ -3,6 +3,29 @@ import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {acceptance,answerOnce,fixtureTriageCommands,ruling,triageScenario} from './orchestrator-triage-case.mjs';
+import {recordFindingsRulings,revokeTicketDecision} from '../../src/temporal/activities.mjs';
+
+test('Developer and Verifier prompts retain old owner rulings on a rerun and repair',{timeout:120_000},async t=>{
+  const rulings=Array.from({length:25},(_,index)=>`Apply export rule ${index+1}.`);
+  const {result,developer,verifier}=await triageScenario(t,{...fixtureTriageCommands,
+    roundFindings:[{finding:'The export drops a column.',readingPoint:'writeExport'}],
+    seedLedger:async location=>{
+      for(const [index,summary] of rulings.entries())
+        await recordFindingsRulings(location,{instructions:[summary],briefRevision:index+2,run:'earlier-run',decision:`D${index+1}`});
+      // The owner superseded rules 2 and 3 with rules 24 and 25.
+      await revokeTicketDecision(location,'D2');
+      await revokeTicketDecision(location,'D3');
+    }});
+  assert.equal(result.verification.pass,true);
+  assert.equal(developer.length,2);
+  assert.equal(verifier.length,2);
+  for(const prompt of [...developer,...verifier]){
+    const view=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"omitted":')));
+    assert.deepEqual(view.entries.filter(entry=>entry.status==='settled-by-owner').map(entry=>entry.summary),
+      rulings.filter((_,index)=>index!==1&&index!==2));
+    assert.doesNotMatch(prompt,/Apply export rule [23]\./);
+  }
+});
 
 test('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner',{skip:herdrCoreSkip,timeout:300_000},async t=>{
   let revoked=false,answered=false;

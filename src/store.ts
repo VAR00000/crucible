@@ -1330,7 +1330,11 @@ export class FactoryStore {
     for (const id of jobs.keys()) visit(id);
   }
 
-  registerProject(project: Project): void {
+  registerProject(project: Project,{ifAbsent=false}={}): void {
+    if(ifAbsent){
+      this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project.id,JSON.stringify(project));
+      return;
+    }
     const row = this.database.prepare('SELECT document FROM projects WHERE id = ?').get(project.id);
     if (row) {
       const previous = JSON.parse(String(row.document)) as Project;

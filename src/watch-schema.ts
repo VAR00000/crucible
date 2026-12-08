@@ -41,6 +41,11 @@ export function initializeWatchSchema(db:DatabaseSync) {
       progress INTEGER NOT NULL, seq INTEGER NOT NULL REFERENCES watch_events(seq),
       lease TEXT NOT NULL, lease_until INTEGER NOT NULL, priority INTEGER, collapsed INTEGER, PRIMARY KEY(name,progress)
     );
+    CREATE TABLE IF NOT EXISTS watch_goal_ending_reads (
+      name TEXT REFERENCES watch_registrations(name) ON DELETE CASCADE,
+      seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE, PRIMARY KEY(name,seq)
+    );
+    CREATE INDEX IF NOT EXISTS watch_goal_ending_read_seq ON watch_goal_ending_reads(seq);
   `);
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='replay_only'").get())
     db.exec('ALTER TABLE watch_events ADD COLUMN replay_only INTEGER NOT NULL DEFAULT 0');
@@ -72,6 +77,15 @@ export function initializeWatchSchema(db:DatabaseSync) {
   db.exec(`UPDATE watch_registrations SET document=json_insert(document,'$.events[#]','escalation')
     WHERE 'needs-owner' IN (SELECT value FROM json_each(document,'$.events'))
       AND 'escalation' NOT IN (SELECT value FROM json_each(document,'$.events'))`);
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='banner_key'").get())
+    db.exec('ALTER TABLE watch_events ADD COLUMN banner_key TEXT');
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='occurred_at'").get())
+    db.exec('ALTER TABLE watch_events ADD COLUMN occurred_at TEXT');
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='observed_through'").get())
+    db.exec('ALTER TABLE watch_events ADD COLUMN observed_through INTEGER');
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_registrations') WHERE name='history_through'").get())
+    db.exec('ALTER TABLE watch_registrations ADD COLUMN history_through INTEGER');
+  db.exec("CREATE INDEX IF NOT EXISTS watch_banner_key ON watch_events(banner_key) WHERE kind='banner'");
   initializeSuperagentSchema(db);
 }
 

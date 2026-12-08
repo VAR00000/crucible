@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,type ExecException,type ExecFileOptionsWithStringEncoding,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
-import {createHmac} from 'node:crypto';
+import {createHmac,randomUUID} from 'node:crypto';
 import fs,{existsSync,linkSync,mkdirSync,readFileSync,statSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {syncBuiltinESMExports} from 'node:module';
@@ -16,6 +16,7 @@ import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.t
 import {copyLegacyWatchQueue,selectWatchItem,WatchQueue} from '../src/watch-queue.ts';
 import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,prepareHookRegistration} from '../src/watch-security.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 import {administrators,assertProtectedWatcher,database,goal,hold,now,readWatchAcl,sandboxGroup,selectHookFixtureRoot,snapshot,up,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
 
@@ -514,6 +515,131 @@ test('an escalation whose source is a banner is ordinary in watcher feed order',
     }}]});
     assert.equal((await queue.wait('reader',{timeoutMs:0}))?.id,source.id);
     assert.equal((await queue.wait('reader',{timeoutMs:0}))?.reason,'Escalated warning');
+  }finally{queue.close();}
+});
+
+test('listeners skip an older goal ending first observed after they register',async t=>{
+  const queue=new WatchQueue(state(t),{autoOwnerWake:false});
+  try{
+    const start=Date.now();
+    queue.installSuperagent({name:'existing',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('existing'),
+      ...superagentDefaults,events:['goal-ended']},start-3000);
+    const sample=snapshot([]);
+    queue.observe({...sample,time:new Date(start-2000).toISOString()});
+    t.mock.timers.enable({apis:['Date'],now:start});
+    queue.register({name:'owner',events:['goal-ended']});
+    const actor={name:'listener'};
+    queue.installSuperagent({...actor,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+      ...superagentDefaults,events:['goal-ended']},start);
+    const ending=(id:string,offset:number)=>({key:id,stable:true as const,history:true as const,
+      occurredAt:new Date(start+offset).toISOString(),
+      event:{kind:'goal-ended' as const,project:'p',goal:id,ticket:null,reason:'Goal completed.'}});
+    queue.observe({...sample,time:new Date(start+2000).toISOString(),candidates:[ending('old',-1000),ending('new',1000)]});
+    assert.equal((await queue.wait('existing',{timeoutMs:0}))?.goal,'old');
+    assert.equal((await queue.wait('owner',{timeoutMs:0}))?.goal,'new');
+    assert.equal((await queue.wait(actor.name,{timeoutMs:0,actor}))?.goal,'new');
+    for(const name of ['owner',actor.name])queue.superagents.pause(name,true,start+2001);
+    queue.observe({...sample,time:new Date(start+4000).toISOString(),candidates:[ending('during-pause',3000)]});
+    for(const name of ['owner',actor.name])queue.superagents.pause(name,false,start+4001);
+    queue.observe({...sample,time:new Date(start+6000).toISOString(),candidates:[ending('after-resume',5000)]});
+    for(const listener of [undefined,actor]){
+      const event=await queue.wait(listener?.name??'owner',{timeoutMs:0,actor:listener});
+      assert.equal(event?.goal,'after-resume');
+      assert.equal(event.reason,'Goal completed.');
+    }
+    for(const name of ['owner',actor.name])queue.superagents.pause(name,true,start+6100);
+    for(const name of ['owner',actor.name])queue.superagents.pause(name,false,start+6800);
+    queue.observe({...sample,time:new Date(start+6900).toISOString(),candidates:[ending('observed-after-resume',6500)]});
+    for(const listener of [undefined,actor]){
+      const name=listener?.name??'owner';
+      const event=await queue.wait(name,{timeoutMs:0,actor:listener});
+      assert.equal(event?.goal,'observed-after-resume');
+      assert.match(event?.reason??'',/^Goal already ended\./);
+      assert.equal(await queue.wait(name,{timeoutMs:0,actor:listener}),undefined);
+    }
+    queue.observe({...sample,time:new Date(start+6950).toISOString(),candidates:[ending('observed-after-resume',6500)]});
+    for(const listener of [undefined,actor])
+      assert.equal(await queue.wait(listener?.name??'owner',{timeoutMs:0,actor:listener}),undefined);
+    queue.observe({...sample,time:new Date(start+8000).toISOString(),candidates:[ending('backlog',7000)]});
+    queue.observe({...sample,time:new Date(start+9000).toISOString(),candidates:[ending('backlog',7000)]});
+    for(const listener of [undefined,actor]){
+      const event=await queue.wait(listener?.name??'owner',{timeoutMs:0,actor:listener});
+      assert.equal(event?.goal,'backlog');
+      assert.match(event?.reason??'',/^Goal already ended\./);
+      assert.equal(await queue.wait(listener?.name??'owner',{timeoutMs:0,actor:listener}),undefined);
+    }
+  }finally{queue.close();}
+});
+
+test('one unread banner per condition survives interruptions and independent watcher positions',async t=>{
+  const queue=new WatchQueue(state(t),{autoOwnerWake:false});
+  try{
+    const actor={name:'listener'};
+    queue.register({name:'owner',events:['banner','scheduled']});
+    queue.installSuperagent({...actor,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+      ...superagentDefaults,events:['banner','scheduled']});
+    const sample=snapshot([]);
+    const warning={key:'warning',event:{kind:'banner' as const,project:null,goal:null,ticket:null,reason:'Warning'}};
+    queue.observe({...sample,candidates:[warning]});
+    const first=await queue.wait('owner',{timeoutMs:0});
+    assert.equal(first?.kind,'banner');
+    queue.observe({...sample,candidates:[{key:'reminder',event:{
+      kind:'scheduled',project:null,goal:null,ticket:null,reason:'Reminder',
+    }}]});
+    queue.observe({...sample,candidates:[warning]});
+
+    assert.equal((await queue.wait('owner',{timeoutMs:0}))?.kind,'scheduled');
+    assert.equal((await queue.wait('owner',{timeoutMs:0}))?.kind,'banner');
+    assert.equal((await queue.wait(actor.name,{timeoutMs:0,actor}))?.id,first.id);
+    assert.equal((await queue.wait(actor.name,{timeoutMs:0,actor}))?.kind,'scheduled');
+    assert.equal(await queue.wait(actor.name,{timeoutMs:0,actor}),undefined);
+  }finally{queue.close();}
+});
+
+test('a failed automatic wake leaves only one pending copy of a recurring banner',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory,{autoOwnerWake:false});
+  try{
+    const actor={name:'listener'};
+    const start=Date.now();
+    t.mock.timers.enable({apis:['Date'],now:start});
+    queue.installSuperagent({...actor,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+      ...superagentDefaults,events:['banner'],
+      launcher:{executable:process.execPath,args:[],cwd:directory,protocol:false}},start);
+    const sample=snapshot([]);
+    const warning={key:'warning',event:{kind:'banner' as const,project:null,goal:null,ticket:null,reason:'Warning'}};
+    queue.observe({...sample,candidates:[warning]});
+    const owner={pid:process.pid,identity:'fixture'};
+    t.mock.timers.setTime(start+1);
+    const admission=queue.reserveSuperagentWake(actor.name,owner,start+1);
+    assert.ok(admission);
+    assert.ok(queue.startSuperagentWake(admission.run,owner.pid,owner.identity));
+    queue.observe(sample);
+    queue.observe({...sample,candidates:[warning]});
+    t.mock.timers.setTime(start+2);
+    queue.finishSuperagentWake(admission.run,'failed',start+2);
+    assert.equal((await queue.wait(actor.name,{timeoutMs:0,actor}))?.kind,'banner');
+    assert.equal(await queue.wait(actor.name,{timeoutMs:0,actor}),undefined);
+  }finally{queue.close();}
+});
+
+test('releasing a claimed warning with a recurrence leaves one pending banner',async t=>{
+  const queue=new WatchQueue(state(t),{autoOwnerWake:false});
+  try{
+    const actor={name:'listener',run:randomUUID()};
+    queue.installSuperagent({...actor,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+      ...superagentDefaults,events:['banner']});
+    const sample=snapshot([]);
+    const warning={key:'warning',event:{kind:'banner' as const,project:null,goal:null,ticket:null,reason:'Warning'}};
+    queue.observe({...sample,candidates:[warning]});
+    const first=await queue.wait(actor.name,{timeoutMs:0,actor});
+    assert.equal(first?.kind,'banner');
+    queue.superagents.claim(first.id,actor);
+    queue.observe(sample);
+    queue.observe({...sample,candidates:[warning]});
+    queue.superagents.release(first.id,actor);
+    const pending=await queue.wait(actor.name,{timeoutMs:0,actor});
+    assert.equal(pending?.kind,'banner');
+    assert.equal(await queue.wait(actor.name,{timeoutMs:0,actor}),undefined);
   }finally{queue.close();}
 });
 

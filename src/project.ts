@@ -74,7 +74,7 @@ export interface Project extends GitProject {
   /** Worker permissions (yolo, network hosts, approval wait); resolved with the global file by permissions.ts. */
   permissions?:Permissions;
   /** firstPassVerifiers (default 1): independent Verifier passes on the first review, findings unioned. */
-  review?:{firstPassVerifiers?:number};
+  review?:{firstPassVerifiers?:number;allowPartialVerifiers?:boolean};
   /** With triage auto-apply enabled, conservative allows validated decisions and ask still requires the owner. */
   autonomy?:'ask'|'conservative';
   triage?:TriageSettings;
@@ -165,15 +165,16 @@ export const missingChecks='Declare at least one command under `checks` in the p
 
 export const bootstrapWithChecks='Remove `bootstrap` from the project config (crucible.json): it is only for a repository whose `checks` are still empty.';
 
-/** Reads a project config; `text` lets a caller validate a committed revision of the file instead of the checkout. */
-export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string): Project {
+/** Reads a project config or committed revision. Init can inspect empty checks for its setup report. */
+export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string,
+  {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}): Project {
   const value = JSON.parse(text);
   if (!value || typeof value.id !== 'string' || !value.id.trim()
     || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
   if (value.quality !== undefined)
     throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
   if (value.bootstrap !== undefined && value.bootstrap !== true) throw new Error('bootstrap must be true or absent');
-  if (!Array.isArray(value.checks) || !value.checks.length && !value.bootstrap) throw new Error(missingChecks);
+  if (!Array.isArray(value.checks) || !value.checks.length && !value.bootstrap && !allowEmptyChecks) throw new Error(missingChecks);
   if (value.bootstrap && value.checks.length) throw new Error(bootstrapWithChecks);
   const ciChecks:CiCheck[]=[];
   const checks:CheckCommand[]=value.checks.flatMap((declared:CheckDeclaration|CiCheck):CheckCommand[]=>{
@@ -210,9 +211,11 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     value.cleanup.retainDays!==undefined&&(!Number.isSafeInteger(value.cleanup.retainDays)||value.cleanup.retainDays<0)))
     throw new Error('cleanup.retainDays must be a non-negative integer');
   if(value.review!==undefined&&(!value.review||typeof value.review!=='object'||Array.isArray(value.review)||
-    Object.keys(value.review).some((key:string)=>key!=='firstPassVerifiers')||
+    Object.keys(value.review).some((key:string)=>key!=='firstPassVerifiers'&&key!=='allowPartialVerifiers')||
     value.review.firstPassVerifiers!==undefined&&(!Number.isSafeInteger(value.review.firstPassVerifiers)||value.review.firstPassVerifiers<1||value.review.firstPassVerifiers>3)))
     throw new Error('review must be {"firstPassVerifiers":1} with 1 to 3 passes');
+  if(value.review?.allowPartialVerifiers!==undefined&&typeof value.review.allowPartialVerifiers!=='boolean')
+    throw new Error('review.allowPartialVerifiers must be a boolean');
   if(value.autonomy!==undefined&&value.autonomy!=='ask'&&value.autonomy!=='conservative')throw new Error('autonomy must be "ask" or "conservative"');
   const parallelism=value.parallelism===undefined?undefined:parseParallelism(value.parallelism);
   if(value.maxRepairRounds!==undefined&&(!Number.isSafeInteger(value.maxRepairRounds)||value.maxRepairRounds<1))throw new Error('maxRepairRounds must be a positive integer');
@@ -231,7 +234,10 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     ...(stall?{stall}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),
-    ...(value.review?.firstPassVerifiers!==undefined?{review:{firstPassVerifiers:value.review.firstPassVerifiers as number}}:{}),
+    ...(value.review?.firstPassVerifiers!==undefined||value.review?.allowPartialVerifiers!==undefined?{review:{
+      ...(value.review.firstPassVerifiers===undefined?{}:{firstPassVerifiers:value.review.firstPassVerifiers as number}),
+      ...(value.review.allowPartialVerifiers===undefined?{}:{allowPartialVerifiers:value.review.allowPartialVerifiers as boolean}),
+    }}:{}),
     ...(tracker?{tracker}:{}),...(architecture?{architecture}:{}),...(timeBudget?{checkBudget:timeBudget}:{}),...(permissions?{permissions}:{}),...(value.intake?{intake:{workflow:value.intake.workflow as IntakeWorkflow}}:{}),
     ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}) };
   assertNotFactoryRepository(project.repo,undefined,false,state);

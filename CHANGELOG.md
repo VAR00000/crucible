@@ -48,6 +48,30 @@
 - Worker exit logs include recent errors written directly by native code.
 - The dashboard and Doctor show the exit code and say the cause is unknown when there is no evidence of a crash or other cause.
 - Workers that stop before claiming ownership still record their exit code, recent errors, and time since launch when available.
+- Resuming a superagent keeps its place in the watcher queue, including owner requests it already read.
+- Watchers flag goal endings first seen after resume as already ended if the goal ended during the pause.
+- Ticket updates from before a goal ending keep their original wording, even if the ending is read first.
+- Each watcher reads a pending dashboard warning once per condition, even when released warnings are separated by other events.
+
+- Extra Verifiers get one retry after a failure or crash, and status and dashboard data record how many completed and why any failed.
+- A first review needs every configured Verifier to complete unless the project sets `review.allowPartialVerifiers` to `true`.
+- Every candidate sent to review gets all configured Verifiers, including after a repair for leftover Git conflict markers.
+- Developers and Verifiers see older rulings that still apply, with the ruling IDs listed when space runs out.
+- Tickets store the full text of every distinct ruling, including exceptions at the end of long rulings.
+- Tickets load saved rulings during preparation so the Developer can start and triage history can replay.
+- Developers can merge or rebase onto the current project target during an assignment. Crucible rejects stale tracking refs and short names that resolve to an unrelated branch.
+- Tickets stopped by a Crucible fault offer Run again in the dashboard and CLI to start a fresh assignment from the current target.
+- Init and setup flag missing architecture invariants, decision records, check commands and tracker settings in existing repositories.
+- The Verifier reads numbered rules in the root architecture document’s Invariants section.
+- Existing repositories can finish setup when Crucible cannot infer their check commands.
+- Interactive init and setup can ask the Orchestrator for drafts that you can review before applying and committing them.
+- Doctor and the dashboard project page show unresolved setup warnings.
+- Init asks before committing suggested check commands and lists them in unattended runs.
+- Init and Doctor report empty check lists in existing projects that have tests.
+- Setup diagnostics report when Git cannot list a repository’s files.
+- Doctor lists the project’s missing steering documents alongside setup warnings.
+
+- If Crucible cannot list a repository’s worktrees during the state move, the migration and Doctor show the Git error, and the next migration run retries the repair.
 - Tickets can list the cases that block delivery and keep findings about other cases as follow-up notes.
 - Superagents skip stale events on install and resume, wait quietly between wakes, retry automatically after wake limits, and keep one alert per event while clearing worker-down warnings on recovery.
 - Public CI exports release their lock when an attempt ends. Waiting checks and Doctor show who holds the lock.

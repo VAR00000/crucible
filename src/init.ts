@@ -1,7 +1,8 @@
 import {spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
-import {projectSteeringNotice} from './architecture.ts';
+import {createInterface} from 'node:readline';
+import {hasProjectCode,projectSetupConfiguration,projectSetupFindings,projectSetupFiles,type ProjectSetupFinding} from './project-setup-findings.ts';
 import {describeBackendConfiguration,parseBackendLayer} from './backend-config.ts';
 import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project.ts';
 import type {CheckCommand} from './project.ts';
@@ -11,7 +12,7 @@ import {projectGitEnvironment} from './project-git-environment.ts';
 import {inferChecks} from './startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
 import {resolvePermissions} from './permissions.ts';
-import {globalConfigFile} from './state-home.ts';
+import {factoryHome,globalConfigFile} from './state-home.ts';
 import type {ProjectDefaults} from './installation-profile.ts';
 
 export interface InitOptions {
@@ -23,20 +24,19 @@ export interface InitOptions {
   backend?: {cli?: string; model?: string; reasoning?: string};
   github?: {repository?: string; visibility?: 'private' | 'public'};
   force?: boolean;
+  yes?: boolean;
   env?: NodeJS.ProcessEnv;
   /** Written as permissions.yolo; workers run with full access and no approval prompts when true. */
   yolo?: boolean;
   defaults?: ProjectDefaults;
+  approveChecks?: (finding:ProjectSetupFinding)=>Promise<boolean>;
 }
 
-export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]}
+export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]; findings:ProjectSetupFinding[]}
 
 export const missingIdentity = 'Git has no identity to commit with; set one with git config --global user.name "Your Name" and git config --global user.email "you@example.com", then run init again.';
 
 const configFile = PROJECT_FILE;
-/** Files that do not make a repository a project yet: a repository holding only these starts in bootstrap. */
-const placeholder = /^(?:readme|license|licence|copying|notice)(?:\.[^/]*)?$|^\.git(?:ignore|attributes)$|^agents\.md$|^(?:crucible|herdr-factory)\.json$/i;
-
 type CheckEntry = Omit<CheckCommand, 'kind'>;
 
 /** Splits a command line the way a user types it: whitespace separates, double quotes group (`""` inside quotes is a quote). */
@@ -76,10 +76,15 @@ function portable(check: CheckCommand): CheckEntry {
   return /npm-cli\.js$/i.test(entry.args[0] ?? '') ? {...entry, executable: 'npm', args: entry.args.slice(1)} : entry;
 }
 
-function agentsGuide(checks: CheckEntry[]): string {
+function formatCheck(check:CheckEntry):string {
+  return [check.executable,...check.args].map(arg=>/\s/.test(arg)||!arg?`"${arg}"`:arg).join(' ');
+}
+
+function agentsGuide(checks: CheckEntry[],existingCode:boolean): string {
   const commands = checks.length
-    ? checks.map(check => `- ${check.name}: \`${[check.executable, ...check.args].map(arg => /\s/.test(arg) || !arg ? `"${arg}"` : arg).join(' ')}\``)
-    : ['- Declared under `checks` in crucible.json once the project has its first code.'];
+    ? checks.map(check => `- ${check.name}: \`${formatCheck(check)}\``)
+    : [existingCode?'- Declare this project’s commands under `checks` in crucible.json.':
+      '- Declared under `checks` in crucible.json once the project has its first code.'];
   return ['# Agent instructions', '', 'Run these checks from the repository root; all must pass before a change is done:', ...commands, '',
     'Add or update tests for every behaviour change, and observe a failing test before the fix.',
     'Keep the check commands in crucible.json in step with how the project is really built and tested.', ''].join('\n');
@@ -112,30 +117,43 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   const file = join(repo, configFile), legacy = join(repo, LEGACY_PROJECT_FILE), messages: string[] = [];
   const existing = [file, legacy].find(path => existsSync(path));
   if (existing && !options.force) {
-    return {repo, file: existing, changed: false, bootstrap: false,
-      messages: [`Already initialized: ${existing} exists; nothing changed (use --force to rewrite it${existing === legacy ? ` as ${configFile}` : ''}).`]};
+    const config=JSON.parse(readFileSync(existing,'utf8'));
+    const project=projectSetupConfiguration(existing,config);
+    assertNotFactoryRepository(project.repo,undefined,false,options.state);
+    const findings=projectSetupFindings(project,await projectSetupFiles(project.repo,env));
+    return {repo, file: existing, changed: false, bootstrap: !!config.bootstrap, findings,
+      messages: [`Already initialized: ${existing} exists; nothing changed (use --force to rewrite it${existing === legacy ? ` as ${configFile}` : ''}).`,
+        ...findings.map(finding=>finding.line)]};
   }
   let probe = repo;
   while (!existsSync(probe)) probe = dirname(probe);
   for (const role of ['AUTHOR', 'COMMITTER']) if (!git(probe, 'var', `GIT_${role}_IDENT`).ok) throw Error(missingIdentity);
-  mkdirSync(repo, {recursive: true});
-  if (!top?.ok) { must(repo, 'init', '-q', '-b', 'main'); messages.push(`Created a Git repository in ${repo} on branch main.`); }
-  const target = git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD');
+  const target = top?.ok ? git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD') : {ok:true,out:'main'};
   if (!target.ok) throw Error('HEAD is detached; check out the branch the Factory should deliver to, then run init again.');
-
+  const tracker = options.github ? {type: 'github' as const} : options.defaults?.tracker ??
+    trackerFromRemote(top?.ok ? git(repo, 'remote', 'get-url', 'origin').out : undefined);
+  const listing=existsSync(repo)?await projectSetupFiles(repo,env,!!top?.ok):{files:[]};
+  const existingCode=listing.files===undefined||hasProjectCode(listing.files);
   let checks: CheckEntry[] = explicit ?? [];
-  if (!explicit) {
-    const files = must(repo, 'ls-files', '--cached', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean);
-    if (files.some(name => !placeholder.test(name))) {
-      try { checks = inferChecks(repo, files).checks.map(portable); }
-      catch (error) { throw Error(`${(error as Error).message} Or pass them to init: --check "<name>=<command line>" (repeatable).`); }
+  const findings=projectSetupFindings({repo,checks,tracker},listing);
+  if (!explicit && listing.files && existingCode) {
+    let suggested:CheckEntry[]=[];
+    try { suggested = inferChecks(repo, listing.files).checks.map(portable); }
+    catch {/* Unknown check commands remain unset for the owner to supply. */}
+    if(suggested.length){
+      let finding=findings.find(item=>item.kind==='checks');
+      if(!finding){
+        finding={kind:'checks',line:'No check commands are configured in crucible.json.'};
+        findings.push(finding);
+      }
+      finding.line+=' Suggested checks: '+suggested.map(formatCheck).join(', ')+'.';
+      if(!options.yes&&await options.approveChecks?.(finding))checks=suggested;
     }
   }
+  mkdirSync(repo, {recursive: true});
+  if (!top?.ok) { must(repo, 'init', '-q', '-b', 'main'); messages.push(`Created a Git repository in ${repo} on branch main.`); }
   const bootstrap = !checks.length;
   const id = options.id ?? (basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
-  // A repository created on GitHub below gets the GitHub tracker; otherwise the origin remote decides, and none stays local.
-  const tracker = options.github ? {type: 'github' as const} : options.defaults?.tracker ??
-    trackerFromRemote(git(repo, 'remote', 'get-url', 'origin').out || undefined);
   const config = {id, repo: '.', target: target.out, checks, ...(bootstrap ? {bootstrap: true} : {}),
     ...(tracker.type !== 'none' || options.defaults ? {tracker} : {}), intake: {workflow: 'suggest'},
     ...(options.defaults ? {parallelism: options.defaults.parallelism, review: options.defaults.review,
@@ -150,7 +168,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     rmSync(legacy);
     if (tracked) written.push(LEGACY_PROJECT_FILE);
   }
-  if (!existsSync(join(repo, 'AGENTS.md'))) { writeFileSync(join(repo, 'AGENTS.md'), agentsGuide(checks)); written.push('AGENTS.md'); }
+  if (!existsSync(join(repo, 'AGENTS.md'))) { writeFileSync(join(repo, 'AGENTS.md'), agentsGuide(checks,existingCode)); written.push('AGENTS.md'); }
 
   must(repo, 'add', '--', ...written);
   if (git(repo, 'diff', '--cached', '--quiet', '--', ...written).ok) messages.push('Configuration unchanged; no commit made.');
@@ -158,7 +176,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     must(repo, 'commit', '-q', '-m', 'Configure Crucible', '--only', '--', ...written);
     messages.push(`Committed ${written.join(' and ')} on ${target.out}.`);
   }
-  if (bootstrap) messages.push('Bootstrap: no checks yet. The first goal scaffolds the project and declares its real checks in crucible.json.');
+  if (bootstrap&&!existingCode) messages.push('Bootstrap: no checks yet. The first goal scaffolds the project and declares its real checks in crucible.json.');
   messages.push(...projectCheckWarnings(file,config));
 
   if (options.github) {
@@ -167,10 +185,11 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     if (gh.error || gh.status !== 0) throw Error(`gh repo create failed: ${gh.error?.message ?? (gh.stderr || gh.stdout).trim()}`);
     messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
   }
-  return {repo, file, changed: true, bootstrap, messages};
+  messages.push(...findings.map(finding=>finding.line));
+  return {repo, file, changed: true, bootstrap, messages, findings};
 }
 
-const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force]';
+const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--yes]';
 
 export function parseInitArguments(args: string[]): InitOptions {
   const options: InitOptions = {directory: '.'};
@@ -187,6 +206,7 @@ export function parseInitArguments(args: string[]): InitOptions {
     else if (arg === '--backend-cli') backend.cli = value();
     else if (arg === '--model') backend.model = value();
     else if (arg === '--reasoning') backend.reasoning = value();
+    else if (arg === '--yes') options.yes = true;
     else if (arg === '--force') options.force = true;
     else if (arg === '--private' || arg === '--public') visibility = arg.slice(2) as 'private' | 'public';
     else if (arg === '--github') {
@@ -202,7 +222,8 @@ export function parseInitArguments(args: string[]): InitOptions {
 }
 
 /** `yolo` is the --yolo/--no-yolo flag; without one the project records the configured default (built-in on). */
-export async function initCommand(args: string[], localAppData: string, yolo?: boolean, json=false, state?:string): Promise<void> {
+export async function initCommand(args: string[], localAppData: string, yolo?: boolean, json=false, state?:string,
+  interaction?:{ask?:(question:string)=>Promise<string>;print:(line:string)=>void}): Promise<void> {
   const file = globalConfigFile(localAppData);
   let defaults: ProjectDefaults | undefined;
   if (existsSync(file)) {
@@ -216,23 +237,57 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       }
     } catch { throw Error(`Invalid global project defaults in ${file}. Repair the configuration or run crucible setup.`); }
   }
-  const result = await initRepository({...parseInitArguments(args), state, defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo});
-  const project = loadProject(result.file,undefined,state);
-  const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
-  const summary={project: {file: result.file, id: project.id, target: project.target,
-    checks: project.bootstrap ? 'bootstrap: declared by the first goal' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
-      ...(project.ciChecks??[]).map(check=>`${check.name} (GitHub Actions ${check.workflow} on ${check.export?.repository??check.remote})`)]},
-    backend};
-  const steering = projectSteeringNotice(project.repo);
-  const next=`cd "${result.repo}" and run crucible to describe a goal to the Orchestrator `+
-    `(or: crucible intake "${result.file}" <message.txt>).`;
-  if(json){
-    console.log(JSON.stringify({...summary,changed:result.changed,messages:result.messages.filter(message=>!warnings.includes(message)),warnings,steering,next},null,2));
-    return;
-  }
-  for(const message of result.messages)console.log(message);
-  for(const warning of warnings)if(!result.messages.includes(warning))console.log(warning);
-  console.log(JSON.stringify(summary,null,2));
-  if (steering) console.log(steering);
-  console.log('Next: '+next);
+  const options=parseInitArguments(args),print=interaction?.print??console.log;
+  state??=factoryHome(localAppData);
+  const interactive=!json&&!options.yes&&(interaction?!!interaction.ask:!!(process.stdin.isTTY&&process.stdout.isTTY));
+  const input=interactive&&!interaction?createInterface({input:process.stdin,crlfDelay:Infinity}):undefined;
+  const replies=input?.[Symbol.asyncIterator]();
+  const ask=interactive?(interaction?.ask??(replies?async (question:string)=>{
+    print(question);
+    return (await replies.next()).value??'';
+  }:undefined)):undefined;
+  const approve=async (question:string)=>!!ask&&/^y(?:es)?$/i.test((await ask(question)).trim());
+  let shown:ProjectSetupFinding|undefined;
+  try{
+    const result = await initRepository({...options, state, defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo,
+      approveChecks:ask?async finding=>{
+        shown=finding;
+        print(finding.line);
+        return approve('Commit the inferred checks? [y/N]');
+      }:undefined});
+    const project = loadProject(result.file,undefined,state,{allowEmptyChecks:true});
+    const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
+    const summary={project: {file: result.file, id: project.id, target: project.target,
+      checks: !project.checks.length ? 'no configured check commands' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
+        ...(project.ciChecks??[]).map(check=>`${check.name} (GitHub Actions ${check.workflow} on ${check.export?.repository??check.remote})`)]},
+      backend};
+    const next=`cd "${result.repo}" and run crucible to describe a goal to the Orchestrator `+
+      `(or: crucible intake "${result.file}" <message.txt>).`;
+    const findings=result.findings;
+    const lines=new Set(findings.map(finding=>finding.line));
+    const messages=result.messages.filter(message=>!lines.has(message));
+    const draftable=!!project.bootstrap||project.checks.length>0;
+    if(draftable&&findings.some(finding=>finding!==shown&&finding.kind!=='files')){
+      const {registerSetupProject}=await import('./project-setup-drafts.ts');
+      registerSetupProject(state,project);
+    }
+    if(json){
+      print(JSON.stringify({...summary,changed:result.changed,messages:messages.filter(message=>!warnings.includes(message)),warnings,findings,next},null,2));
+      return;
+    }
+    for(const message of messages)print(message);
+    for(const warning of warnings)if(!messages.includes(warning))print(warning);
+    print(JSON.stringify(summary,null,2));
+    for(const finding of findings){
+      if(finding===shown)continue;
+      print(finding.line);
+      if(finding.kind==='files'||!draftable||!await approve('Ask the Orchestrator to draft this for your review? [y/N]'))continue;
+      try{
+        const {draftProjectSetup}=await import('./project-setup-drafts.ts');
+        const draft=await draftProjectSetup(state,project,finding);
+        print(`Draft saved to ${draft}. Review it, then apply and commit the parts you approve.`);
+      }catch(error){print(`Could not draft ${finding.kind}. ${(error as Error).message}`);}
+    }
+    print('Next: '+next);
+  }finally{input?.close();}
 }

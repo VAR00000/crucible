@@ -35,6 +35,8 @@ import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts'
 import {liveWorkerModel} from './native-worker-model.ts';
 import {archivedProjects} from './dashboard-archive.ts';
 import {documentInvariants,invariantExcerpt} from './architecture.ts';
+import {loadProject} from './project.ts';
+import {projectSetupFindings,projectSetupFiles} from './project-setup-findings.ts';
 import type {Invocation} from './herdr.ts';
 import {readInvocationInput} from './invocation-input.ts';
 import {suffixedArtifactDirectory} from './temporal-planning-artifact.ts';
@@ -1019,12 +1021,16 @@ export class DashboardData {
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
           // The Open Orchestrator button: shown when one runs, blocked with the first missing prerequisite, otherwise open.
           const file = projectFile(this.state,project);
-          if(options.readOnly)return {id:project.id,name:names.get(project.id)!,canStart:!!file};
+          let configured=project;
+          if(file)try{configured=loadProject(file,undefined,this.state);}catch{/* Keep the registered project visible. */}
+          const warnings=projectSetupFindings(configured,await projectSetupFiles(configured.repo)).map(finding=>finding.line);
+          const summary={id:project.id,name:names.get(project.id)!,canStart:!!file,...(warnings.length?{warnings}:{})};
+          if(options.readOnly)return summary;
           const capacity = capacityProblem(fileProject(file) ?? project);
           const button = orchestratorButton(await liveOrchestrator(store,project.id,undefined,intakes).catch(()=>undefined),capacity?[capacity]:await missingFor(file));
           // The scheduler's last decision for this project, while it is recent.
           const scheduled = readParallelism(this.state,project.id), fresh = scheduled && Date.now()-Date.parse(scheduled.at)<10*60_000;
-          return {id:project.id,name:names.get(project.id)!,canStart:!!file,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
+          return {...summary,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
             ...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
         }))};
       const guardInfo=release?this.guardSummary?.line:undefined;

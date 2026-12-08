@@ -74,7 +74,7 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
       return supplyTemporalEvidenceReader({...command,id,directory:join(directory,role),cwd:workspace.path,timeoutMs:deadlines[role],
         ...(command.backend?{modelObservation:1}:{}),
       ...(team.rolePolicy===1?roleInvocationPolicy(role,job,team.project,owner.agent?.parent):{
-        mvpGit:{branch:workspace.branch,base:workspace.base},
+        mvpGit:{branch:workspace.branch,base:workspace.base,target:team.project.target},
         agent:{role,name:`${role} · ${shortTask} · ${job.id.slice(0,8)}`,task:assignment.outcome,...(owner.agent?.parent?{parent:owner.agent.parent}:{})}})},team.evidenceReader);
     };
     const brief={id:job.id,outcome:job.outcome,acceptance:job.acceptance,briefRevision:1};

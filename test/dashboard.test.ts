@@ -686,6 +686,9 @@ test('install and resume offer open holds and new events after a day of handled 
   };
   assert.deepEqual(await offered('lookout'),['open','new warning']);
   assert.deepEqual(await offered('new-lookout'),['open']);
+  queue.superagents.pause('lookout',true,start+86_400_001);
+  queue.superagents.pause('lookout',false,start+86_400_002);
+  assert.deepEqual(await offered('lookout'),[],'resuming must not requeue a hold the listener already read');
 });
 
 test('the dashboard records an owner override and clears the superseded superagent answer',async t=>{
@@ -1403,6 +1406,33 @@ test('the watcher reads dashboard attention, ticket and terminal states without 
   assert.equal(observed.candidates.find(item=>item.hold==='H1')?.event.goal,'g1');
   assert.ok(observed.candidates.some(item=>item.key==='banner:worker-down'));
   assert.ok(!JSON.stringify(observed).includes(secret));
+});
+
+test('queued ticket progress keeps its original wording when the dashboard later reports the goal ending',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-progress-'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const start=Date.now();
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const delivered=outcome({key:'done',ticket:ticket('10'),receipt:{status:'Delivered'},deliveryMatch:'exact',events:[
+    event('Delivered',1,'fixture',{at:new Date(start+1000).toISOString()}),
+  ]});
+  const running=goal({outcomes:[delivered]});
+  const observe=(facts:GoalFacts,offset:number)=>{
+    const time=start+offset;
+    queue.observe(watchObservation(dashboardView([goalView(facts,time)],{...context,at:new Date(time).toISOString()})));
+  };
+  queue.register({name:'early-reader',events:['progress']});
+  queue.register({name:'late-reader',events:['progress','goal-ended']});
+  observe(running,1000);
+  assert.equal(queue.progress('early-reader',event=>assert.equal(event.reason,'Ticket delivered.')),true);
+  observe({...running,status:'COMPLETED',closedAt:new Date(start+2000).toISOString()},2000);
+  assert.equal((await queue.wait('late-reader',{timeoutMs:0}))?.kind,'goal-ended');
+  assert.equal(queue.progress('late-reader',event=>{
+    assert.equal(event.ticket,'#10');
+    assert.equal(event.reason,'Ticket delivered.');
+  }),true);
+  assert.equal(queue.progress('late-reader',()=>assert.fail('Ticket progress was delivered twice.')),false);
 });
 
 test('every dashboard owner card kind has one matching watcher event across repeated refreshes',async t=>{
@@ -2535,10 +2565,11 @@ test('a missing project check step shows its build command or artefact and the c
   }
 });
 
-test('a Crucible guard fault shows the denied command instead of an owner decision',()=>{
+for(const status of ['RUNNING','COMPLETED'] as const)test(`a Crucible guard fault offers Run again in a ${status} goal`,()=>{
   const command='git commit -q -m "Commit the fixture"';
   const reason=`Crucible fault. The worker guard denied ${command}. Read scope requires a supported Git operation and literal path arguments`;
-  const view=goalView(goal({status:'COMPLETED',closedAt:at(60),outcomes:[outcome({
+  const view=goalView(goal({status,...(status==='COMPLETED'?{closedAt:at(60)}:{}),outcomes:[outcome({
+    ticket:ticket('8'),
     events:[event('Working',90),event('Unavailable',61,'a/developer',{detail:reason})],
     receipt:{status:'Blocked',reason,failureCode:'CRUCIBLE_GUARD_DENIED'},
     stop:{status:'unavailable',findings:[reason]},
@@ -2553,6 +2584,8 @@ test('a Crucible guard fault shows the denied command instead of an owner decisi
   const [card]=ownerCases({...view,needs:[need!]});
   assert.equal(card?.chipStatus,'Crucible fault');
   assert.ok(card?.content.summary.includes(command));
+  assert.deepEqual(card?.controls.filter(item=>item.action==='retry').map(({label,outcome,primary})=>({label,outcome,primary})),
+    [{label:'Run again',outcome:'outcome',primary:true}]);
   assert.ok(card?.controls.every(item=>!/amend|cancel/i.test(item.label)));
 });
 
@@ -2856,6 +2889,7 @@ test('configured CI is planned once and delivery requires its results and an obs
 });
 
 test('a completed goal updates its existing wake when CI delivery evidence arrives',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(at(4))});
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-goal-wake-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const queue=new WatchQueue(state);
@@ -4485,6 +4519,35 @@ test('live walkthrough rules: a plan being started, a repair that never submitte
     lastReply:'Q1 - Format: CSV? ➡️ Yes.\nQ2 - Months: scale? ➡️ Yes.'}),NOW).replies,['as recommended']);
 });
 
+test('dashboard events retain incomplete Verifier results for blocked and opted-in reviews', t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-dashboard-verifiers-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const directory=join(root,'verifier');
+  const secondOpinion='1 of 2 Verifiers completed. Verifier 2 failed twice: Exit code 7';
+  for(const [status,stage] of [['unavailable','Unavailable'],['passed','Verified']] as const){
+    const verification={status,directory};
+    const result={verification,secondOpinion};
+    const attempts=[{verification,secondOpinion}];
+    const developer=join(root,'developer');
+    const repaired=[{directory:developer,verification:{status:'rejected',directory:developer}},
+      {directory:join(root,'developer-repair-1'),...result}];
+    for(const outcome of [result,{...result,repairHistory:{attempts}},{...result,repairHistory:{attempts:repaired}}]){
+      const event=timedEvents(root,terminalEvents(outcome)).find(event=>event.stage===stage);
+      assert.equal(event?.detail,secondOpinion);
+    }
+    const liveStages=[['Working',join(root,'developer')],['Submitted',join(root,'developer')],
+      ['Verifying',directory],['Verifying',join(root,'verifier-pass-2-retry')],
+      ['Unavailable',join(root,'verifier-pass-2-retry')],[stage,directory]] as const;
+    const events=timedEvents(root,liveStages.map(([stage,directory],sequence)=>({
+      stage,directory,sequence,revision:0,invocation:'',
+      ...(sequence===liveStages.length-1?{detail:secondOpinion}:{}),
+    })));
+    const live=outcomeView(outcome({events}),{status:'RUNNING',target:'main'},new Map(),new Set());
+    assert.equal(live.pipeline.find(step=>step.name==='Verifier')?.state,status==='passed'?'done':'failed');
+    assert.equal(events.at(-1)?.detail,secondOpinion);
+  }
+});
+
 test('verdicts read summary first, then criteria and follow-ups, with method details last; per-criterion results tick acceptance',()=>{
   const structured = verdictView({pass:false,summary:'Rejected: README sample duplicates a row.',criteria:[{met:true,note:'row placed'},{met:false,note:'README out of sync'}],
     followUps:['-0.00 for tiny negatives'],findings:['README sample duplicates the Mean transaction row.'],evidence:['Method applied: code-review.']})!;
@@ -5453,7 +5516,12 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
   const state = mkdtempSync(join(tmpdir(),'hf-dashboard-retry-'));
   const store = new FactoryStore(join(state,'factory.sqlite'));
   try {
-    store.registerProject({id:'p',repo:state,target:'main',checks:[]});
+    const repo = join(state,'repo');
+    mkdirSync(repo);
+    await new GitDelivery().command(repo,'init','-b','main');
+    store.registerProject({id:'p',repo,target:'main',checks:[]});
+    assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+    assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
     const initial = store.createIntake('p','Deliver eleven tickets');
     const project = join(state,'project.json');
     const intake = store.updateIntake(initial.id,initial.revision,{projectConfigFile:project,
@@ -5468,6 +5536,20 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
         ...(number===1?{settlement:{outcome:'Blocked',closed:false,at:at(50)}}:{})});
     }
     const action = {kind:'retry',intake:intake.id,outcome:'issue-1'};
+    const receipts=[
+      {key:'issue-1',status:'Blocked' as const,failureCode:'CRUCIBLE_GUARD_DENIED' as const},
+      {key:'issue-2',status:'Blocked' as const},
+    ];
+    for(const name of ['RUNNING','COMPLETED']){
+      const client={options:{namespace:'default'},getHandle:()=>({
+        describe:async()=>({workflowId:'goal',runId:'run',type:'goalWorkflow',taskQueue:'factory',
+          memo:{assignmentFingerprint:'fixture'},status:{name}}),
+        query:async(query:string)=>query==='outcomeReceipts'?receipts:{children:[]},
+        result:async()=>receipts,
+      })} as unknown as Parameters<typeof routedAssignmentStatus>[0];
+      assert.deepEqual((await routedAssignmentStatus(client,store,intake.id)).actions,
+        [{action:'retry',label:'Run again',outcome:'issue-1'}]);
+    }
     const failure = new Error('The retry CLI could not start');
     const errors:unknown[] = [];
     const failed = await performAction(state,action,{launch:async()=>{throw failure;},onError:error=>errors.push(error)});
@@ -5476,15 +5558,19 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
     assert.equal(store.intake(intake.id).dashboardDismissedAt,undefined);
 
     const launches:string[][] = [];
-    const retried = await performAction(state,action,{launch:async args=>launches.push(args)});
+    const running={runId:'run',status:'RUNNING',receipts};
+    const retried = await performAction(state,action,{report:()=>running,launch:async args=>launches.push(args)});
     assert.equal(retried.ok,true);
     assert.equal(launches.length,1);
     const [command,file,message] = launches[0]!;
     assert.deepEqual([command,file,...launches[0]!.slice(3)],['intake',project,'--retry-from',`${intake.id}/issue-1`]);
     assert.match(readFileSync(message!,'utf8'),/^Deliver the existing ticket https:\/\/github\.com\/o\/r\/issues\/1 again \(ticket ref https:\/\/github\.com\/o\/r\/issues\/1\)\.$/);
-    assert.ok(store.intake(intake.id).dashboardDismissedAt);
+    assert.equal(store.intake(intake.id).dashboardDismissedAt,undefined,'sibling work is still running');
     assert.equal(store.tickets(intake.id).length,11);
     assert.equal(retried.message,'Sent to the Orchestrator to run https://github.com/o/r/issues/1 again.');
+    const completed = await performAction(state,action,{launch:async()=>{}});
+    assert.equal(completed.ok,true);
+    assert.ok(store.intake(intake.id).dashboardDismissedAt);
   } finally {store.close();rmSync(state,{recursive:true,force:true});}
 });
 
@@ -6364,4 +6450,29 @@ test('the owner hold exposes the dry-run outcome without changing the card summa
   assert.deepEqual(need?.autoApply,autoApply);
   assert.equal(need?.summary,ask.ruleCard.summary.join('\n'));
   assert.equal(need?.suggestions.find(item=>item.primary)?.answer,'A1');
+});
+
+test('the project page keeps setup warnings visible until the owner records the missing inputs',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-project-setup-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const repo=join(state,'repo'),git=new GitDelivery();
+  mkdirSync(repo);
+  await git.command(repo,'init','-b','main');
+  writeFileSync(join(repo,'records.rb'),'RECORDS = []\n');
+  const file=join(repo,'crucible.json');
+  const config={id:'records',repo:'.',target:'main',checks:[],bootstrap:true};
+  writeFileSync(file,JSON.stringify(config));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{store.registerProject(loadProject(file));}finally{store.close();}
+  const data=new DashboardData(state,context.temporalUi,'fixture',()=>undefined);
+  data.observeTemporal=async()=>{};
+  const projectWarnings=async()=>projectBlocks(await data.refresh(undefined,undefined,{readOnly:true}),NOW)[0]!.warnings;
+
+  assert.deepEqual((await projectWarnings()).map(line=>line.split(/[.:]/)[0]),
+    ['No architecture invariants recorded','No readable decision records in docs/adr','No issue tracker is configured']);
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'## Invariants\n\n1. Keep records ordered.\n');
+  mkdirSync(join(repo,'docs','adr'),{recursive:true});
+  writeFileSync(join(repo,'docs','adr','001.md'),'# Keep records ordered\n');
+  writeFileSync(file,JSON.stringify({...config,tracker:{type:'github'}}));
+  assert.deepEqual(await projectWarnings(),[]);
 });

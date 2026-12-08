@@ -190,6 +190,9 @@ export async function performAction(state:string,request:ActionRequest,options:{
         if (!file) return {ok:false,message:`No project file is known for ${project.id}.`};
         const reason = text ? ` Its previous run stopped: ${text}` : '';
         const runId=intake.temporalAdmission!.runId!,report=options.report?.(runId);
+        const running=report?.runId===runId&&report.status==='RUNNING';
+        if(running&&!report.receipts.some(receipt=>receipt.key===key&&receipt.status==='Blocked'&&!receipt.cancelled))
+          return {ok:false,message:'Only stopped work with a ticket can be run again.'};
         let evidence:string|undefined;
         if(report?.runId===runId&&report.status==='COMPLETED'){
           try{evidence=message(state,JSON.stringify(report),'json');}
@@ -198,7 +201,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
         await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`),
           '--retry-from',`${intake.id}/${key}`,...(evidence?['--retry-report',evidence]:[])]);
         // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
-        try {if(!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
+        try {if(!running&&!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
         catch (error) {options.onError?.(error);}
         return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.`};
       }

@@ -19,6 +19,7 @@ import {applyBackendRebind,recordBackendRebind} from '../../src/backend-rebind.t
 import {resolveNarrowingRounds} from '../../src/backend-config.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../../src/invariant-verdict.ts';
 import * as activities from '../../src/temporal/activities.mjs';
+import {readInitialFindingsRulings} from '../../src/temporal/ledger-store.mjs';
 import {fakeTrackerTools} from '../fake-tracker.ts';
 import {acquireFixtureDispatchSlot,executeFixtureCommand,factoryWorkflows,privateCheckRuntime,sharedTemporalService} from './service.mjs';
 
@@ -55,7 +56,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
   autoApply=true,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
   recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation,
-  seedTicket,passingCriteria,contributionFinding,unchangedDuringRepair=false,
+  seedTicket,seedLedger,passingCriteria,contributionFinding,unchangedDuringRepair=false,
   environmentalCheck=false,recordRejection=activities.recordFindingsRejection,maxRepairRounds=5,
   checkTimeoutMs,sharedChecksRunning=activities.sharedChecksRunning,changedFailedCheckInputs=activities.changedFailedCheckInputs}={}){
   const root=mkdtempSync(join(tmpdir(),'hf-triage-')),repo=join(root,'repo'),git=new GitDelivery();
@@ -277,7 +278,11 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       route=store.temporalRouteForIntake(intake);
     }finally{store.close();}
   }
+  const location={state:route.state,intake,key:'feed'};
+  await seedLedger?.(location);
+  const initialLedgerView=seedLedger&&readInitialFindingsRulings(location);
   const reviewSpec={invocation:verifier,base,project,repair:true,team,temporalRoute:route,ticket:{intake,key:'feed'},
+    ...(initialLedgerView?{initialLedgerView}:{}),
     ...(trackedGoal?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,project.triage)}:{}),
     ...(exclusiveFull||trackedGoal?{deliver:true}:{})};
   const seen=[];

@@ -61,8 +61,8 @@ const jsonUsage=' [--json]';
 const commands: Record<string, CommandSyntax> = {
   chat: {usage: ' [project.json] [intake-id] [--plain | --native]'+permissionUsage,
     operands: [0,2], options: ['plain','native','internal-foreground',...permissions]},
-  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--json]'+permissionUsage,
-    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','json',...permissions]},
+  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--json]'+permissionUsage,
+    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','json',...permissions]},
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report',...permissions]},
   send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
@@ -89,6 +89,7 @@ const commands: Record<string, CommandSyntax> = {
   cancel: {usage: ' --intake <intake-id> [outcome]', operands: [0,1], options: ['intake'], requires: 'intake'},
   amend: {usage: ' --intake <intake-id> <revision> <request-id> <message.txt> [outcome]', operands: [3,4], options: ['intake'], requires: 'intake'},
   recheck: {usage: ' --intake <intake-id> [<outcome>] [--event <id> --reason <text>]'+superagentUsage, operands: [0,1], options: ['intake','event','reason'], requires: 'intake'},
+  retry: {usage: ' --intake <intake-id> <outcome>', operands: [1,1], options: ['intake'], requires: 'intake'},
   narrow: {usage: ' --intake <intake-id> <outcome>', operands: [1,1], options: ['intake'], requires: 'intake'},
   watch: {usage: ' <job-id> [--once]', operands: [1,1], options: ['once']},
   'watch register': {usage: ' --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--wake <method>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>] [--yes]',
@@ -827,6 +828,18 @@ try {
       if (!unreachable) console.log(report);
     } else if (command === 'cancel') {
       console.log(output().json(await requestTemporalControl(store,intake,address,{kind:'cancel',outcome:args[3]}),2));
+    } else if (command === 'retry') {
+      const {inspectTemporalGoalReceipts}=await import('./temporal-assignment-status.ts');
+      const {CRUCIBLE_GUARD_DENIED}=await import('./temporal-evidence-signatures.ts');
+      const {performAction}=await import('./dashboard-actions.ts');
+      const outcome=args[3]!;
+      const report=await inspectTemporalGoalReceipts(store,intake,address);
+      const fault=report.receipts.find(receipt=>receipt.key===outcome&&receipt.status==='Blocked'&&
+        !receipt.cancelled&&receipt.failureCode===CRUCIBLE_GUARD_DENIED);
+      if(!fault)throw Error('Choose a ticket stopped by a Crucible fault.');
+      const result=await performAction(state,{kind:'retry',intake,outcome,text:fault.reason},{report:()=>report});
+      if(!result.ok)throw Error(result.message);
+      console.log(output().text(result.message));
     } else if (command === 'narrow') {
       console.log(output().json(await requestTemporalNarrowing(store,intake,address,args[3]!),2));
     } else if(command==='recheck'){

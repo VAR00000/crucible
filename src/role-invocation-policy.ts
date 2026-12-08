@@ -20,7 +20,7 @@ export function roleInvocationPolicy(
         .filter((id):id is string=>typeof id==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)))]}:undefined;
   return {
     ...(routineApproval?{routineApproval}:{}),
-    ...(job.workspace?{mvpGit:{branch:job.workspace.branch,base:job.workspace.base}}:{}),
+    ...(job.workspace?{mvpGit:{branch:job.workspace.branch,base:job.workspace.base,target:project.target}}:{}),
     ...(hasMvpReviewPolicy(job.instructions) ? {
       mvpMode: role === 'verifier' ? 'review' : 'change',
       mvpChecks: role==='verifier'?[]:requiredProjectChecks(project,!!job.assignment)

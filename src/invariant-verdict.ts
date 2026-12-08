@@ -11,14 +11,15 @@ export const ROLE_ASSIGNMENT='\n\nAssignment:\n';
 export const ROLE_EVIDENCE='\n\nBefore returning the role\'s JSON result';
 
 /** The numbered (or bulleted) items of an ARCHITECTURE.md invariants section; continuation lines stay with their item. */
-export function listInvariants(section:string):Invariant[]{
+export function listInvariants(section:string,{numberedOnly=false}={}):Invariant[]{
   const items:Invariant[]=[];
   for(const line of section.replaceAll('\r\n','\n').split('\n')){
     const numbered=/^\s{0,3}(\d+)[.)]\s+(.*)$/.exec(line),bullet=numbered?undefined:/^\s{0,3}[-*+]\s+(.*)$/.exec(line);
     if(numbered)items.push({index:Number(numbered[1]),rule:numbered[2]!.trim()});
-    else if(bullet)items.push({index:items.length+1,rule:bullet[1]!.trim()});
+    else if(bullet&&!numberedOnly)items.push({index:items.length+1,rule:bullet[1]!.trim()});
     else if(line.trim()&&items.length)items.at(-1)!.rule+=' '+line.trim();
   }
+  if(numberedOnly)return items;
   const distinct=new Set(items.map(item=>item.index)).size===items.length;
   if(items.length&&!distinct)items.forEach((item,position)=>{item.index=position+1;});
   return items.length?items:section.trim()?[{index:1,rule:section.trim()}]:[];

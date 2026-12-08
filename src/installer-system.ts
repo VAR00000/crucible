@@ -90,7 +90,7 @@ export interface InstallerSystem {
   activate(profile: Installation, release: string, states: string[], beforeStop: () => Promise<ReleaseBackup>,
     selection: ReleaseSelection): Promise<boolean | void>;
   restartWorker(root: string, process: InstallationProcess): Promise<void>;
-  initProject(profile: Installation, directory: string): Promise<void>;
+  initProject(profile: Installation, directory: string, ask?:(question:string)=>Promise<string>): Promise<void>;
 }
 
 function npmPath(env: NodeJS.ProcessEnv): string {
@@ -725,9 +725,10 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       });
       return runtime.supportsReleaseSelection === true;
     },
-    async initProject(profile, directory) {
+    async initProject(profile, directory, ask) {
       const {initCommand} = await import(fileModule(profile.root, 'dist/src/init.js'));
-      await inEnvironment(profile, env, () => initCommand([directory], env.LOCALAPPDATA ?? ''));
+      await inEnvironment(profile, env, () => initCommand(ask?[directory]:[directory,'--yes'], env.LOCALAPPDATA ?? '',
+        undefined,false,profile.state,{ask,print:overrides.print??console.log}));
     },
     ...overrides,
   };
