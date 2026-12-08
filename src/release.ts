@@ -8,7 +8,7 @@ import {factoryHome} from './state-home.ts';
 import {installedGit} from './windows-long-paths.ts';
 import {activationInProgress} from './worker-ownership.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
-import type {ReleaseChannel} from './release-version.ts';
+import {releaseVersion,type ReleaseChannel} from './release-version.ts';
 
 export interface Release {
   id:string;
@@ -178,7 +178,8 @@ export function formatVersion(version:string|undefined,commit?:string,activatedA
     const utc=new Date(timestamp).toISOString().slice(0,16).replace('T',' ');
     details.push('activated '+utc+' UTC');
   }
-  return 'Crucible'+(version?' '+version:'')+(details.length?' ('+details.join(', ')+')':'');
+  const label=version && (releaseVersion(version)?.version ?? version);
+  return 'Crucible'+(label?' '+label:'')+(details.length?' ('+details.join(', ')+')':'');
 }
 
 export const releaseFile=(state:string)=>join(state,'releases.json');

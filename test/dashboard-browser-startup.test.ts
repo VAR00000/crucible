@@ -178,9 +178,12 @@ test('the pinned web app starts on the Crucible launch image and its colours mat
     const manifest = await page.evaluate(()=>fetch('/manifest.webmanifest').then(response=>response.json()));
     const theme = await page.locator('meta[name=theme-color]').getAttribute('content');
     assert.deepEqual([manifest.background_color,manifest.theme_color],[theme,theme]);
-    // The inline first-paint style is allowed by its hash only.
+    // The first-paint stylesheets load from the dashboard origin under its CSP.
     const policy = await page.evaluate(()=>fetch('/').then(response=>response.headers.get('content-security-policy')!));
-    assert.match(policy,/style-src 'self' 'sha256-[A-Za-z0-9+/]+=*'/);
+    assert.match(policy,/style-src 'self';/);
+    assert.deepEqual(await page.locator('head link[rel=stylesheet]').evaluateAll(links=>
+      links.map(link=>[(link as HTMLLinkElement).getAttribute('href'),!!(link as HTMLLinkElement).sheet])),
+      [['/dashboard.css',true],['/desktop.css',true]]);
     if (shots) {
       const splash = await browser!.newPage({viewport:{width:390,height:844}});
       await splash.goto(base+'/splash/splash-1170x2532-dark.png');
@@ -196,8 +199,8 @@ test('between checks and merge a ticket says what happens: the final review of t
   try {
     await tab(page,'Now');
     const row = page.locator('[data-desk-row="fr1/activities"]');
-    assert.match(await row.locator('.desk-cell-role .desk-cell-value').innerText(),/^Verifier · final review of the whole goal · \d+ min \d\d s$/);
-    assert.equal(await row.locator('.desk-activity-cell').innerText(),'Verifier reviewing');
+    assert.match(await row.locator('.now-step-chip').innerText(),/^Final review of the whole goal/i);
+    assert.match(await row.locator('time').innerText(),/\d+ min/);
     assert.doesNotMatch(await row.innerText(),/src\/report\/activities\.py/);
     await row.locator('.desk-ticket').click();
     const card = page.locator('#desk-detail');
@@ -214,28 +217,19 @@ test('between checks and merge a ticket says what happens: the final review of t
   } finally {await page.close();}
 });
 
-test('on the Now tab a split request has its own line with its phase, above its live tickets',async t=>{
+test('a live ticket keeps the split request reachable from Now',async t=>{
   if (skip()) return t.skip(skip() as string);
-  const page = await open('final-review',{width:390,height:844});
+  const page = await open('multi',{width:390,height:844});
   try {
-    await tab(page,'Now');
-    const request = page.locator('[data-desk-row]',{has:page.locator('.desk-ticket strong',{hasText:'Budgets and activities'})});
-    assert.equal(await request.locator('.desk-activity-cell').innerText(),'1 of 2 delivered · 2 of 2 checked · final review running');
-    await request.locator('.desk-ticket').click();
-    await page.locator('#sheet-body article',{hasText:'Budgets and activities'}).waitFor();
-    await page.keyboard.press('Escape');
+    await page.locator('#now-running .desk-ticket',{hasText:'Budgets file parser'}).click();
+    await page.getByRole('button',{name:'Open the whole request'}).click();
+    assert.match(await page.locator('.desk-request-progress').innerText(),/1 of 3 delivered/);
   } finally {await page.close();}
-  const multi = await open('multi',{width:390,height:844});
-  try {
-    await tab(multi,'Now');
-    await multi.locator('.desk-ticket',{hasText:'Monthly budgets per category'}).click();
-    assert.match(await multi.locator('.desk-request-progress').innerText(),/1 of 3 delivered/);
-  } finally {await multi.close();}
 });
 
-test('the worker\'s live line summarizes speech and commands, with full text and recent activity in the detail',async t=>{
+test('the desktop running row summarizes speech and commands, with full text and recent activity in the detail',async t=>{
   if (skip()) return t.skip(skip() as string);
-  const page = await open('running',{width:390,height:844});
+  const page = await open('running',{width:1440,height:900});
   try {
     const said = 'Said: The candidate keeps the report output stable and adds the --version option; I am now checking the README example against the real output before I submit, because the earlier review asked for it.';
     const changed = JSON.parse(JSON.stringify(states.running));
@@ -244,24 +238,24 @@ test('the worker\'s live line summarizes speech and commands, with full text and
     changed.running[0].outcomes[0].activity = [{role:'Developer',text:'Running npm test',at:new Date(now-400_000).toISOString()},
       {role:'Developer',text:'Editing src/report.js',at:new Date(now-300_000).toISOString()},{role:'Developer',text:said,at}];
     writeFileSync(fixture,JSON.stringify(changed));
-    const tail = page.locator('[data-desk-row] .desk-activity-cell').first();
-    await page.waitForFunction(()=>/shared an update/.test(document.querySelector('[data-desk-row] .desk-activity-cell')?.textContent??''),undefined,{timeout:6000});
+    const tail = page.locator('#now-running [data-desk-row] .desk-activity-cell').first();
+    await page.waitForFunction(()=>/shared an update/.test(document.querySelector('#now-running [data-desk-row] .desk-activity-cell')?.textContent??''),undefined,{timeout:6000});
     assert.equal(await tail.innerText(),'Developer shared an update');
     assert.doesNotMatch(await tail.innerText(),/candidate keeps/);
     const box = await tail.evaluate(node=>{const style = getComputedStyle(node);return {height:node.getBoundingClientRect().height,line:parseFloat(style.lineHeight),size:parseFloat(style.fontSize)};});
     assert.ok(box.size>=12 && box.height<box.line*2,'one line at reading size: '+JSON.stringify(box));
-    assert.match(await page.locator('.desk-cell-updated time').first().innerText(),/2 min ago/);
-    const before = await page.locator('.desk-ticket').first().boundingBox();
+    assert.match(await page.locator('#now-running .desk-cell-updated time').first().innerText(),/5 min/);
+    const before = await page.locator('#now-running .desk-ticket').first().boundingBox();
     // The line keeps its height when the event changes to a command.
     changed.running[0].outcomes[0].tail = changed.running[0].tail = {role:'Developer',text:'Running git diff --stat src/report.js',at:new Date(now).toISOString()};
     writeFileSync(fixture,JSON.stringify(changed));
-    await page.waitForFunction(()=>/working on the ticket/.test(document.querySelector('[data-desk-row] .desk-activity-cell')?.textContent??''),undefined,{timeout:6000});
+    await page.waitForFunction(()=>/working on the ticket/.test(document.querySelector('#now-running [data-desk-row] .desk-activity-cell')?.textContent??''),undefined,{timeout:6000});
     assert.doesNotMatch(await tail.innerText(),/git diff/);
-    assert.deepEqual(await page.locator('.desk-ticket').first().boundingBox(),before,'no layout shift');
+    assert.deepEqual(await page.locator('#now-running .desk-ticket').first().boundingBox(),before,'no layout shift');
     // The detail starts with the full latest activity and the recent ones.
     writeFileSync(fixture,JSON.stringify({...changed,running:[{...changed.running[0],tail:{role:'Developer',text:said,at},outcomes:[{...changed.running[0].outcomes[0],tail:{role:'Developer',text:said,at}}]}]}));
-    await page.waitForFunction(()=>/shared an update/.test(document.querySelector('[data-desk-row] .desk-activity-cell')?.textContent??''),undefined,{timeout:6000});
-    await page.locator('.desk-ticket').first().click();
+    await page.waitForFunction(()=>/shared an update/.test(document.querySelector('#now-running [data-desk-row] .desk-activity-cell')?.textContent??''),undefined,{timeout:6000});
+    await page.locator('#now-running .desk-ticket').first().click();
     const recent = page.locator('#sheet-body .activity').first();
     await recent.waitFor();
     assert.ok((await recent.locator('.activity-latest').innerText()).includes('because the earlier review asked for it.'),'the whole text');
@@ -341,9 +335,8 @@ test('at 390 px worker activity, update age and project summary fit',async t=>{
   try {
     await tab(page,'Now');
     const row = page.locator('[data-desk-row^="t2/"]:not(.desk-contributor)').first();
-    const block = row.locator('.desk-activity-cell');
-    assert.match(await block.innerText(),/Developer running checks/);
-    assert.doesNotMatch(await block.innerText(),/pytest/);
+    assert.ok(await row.locator('.now-step-chip').isVisible());
+    assert.doesNotMatch(await row.innerText(),/pytest/);
     assert.ok(await row.locator('time').isVisible());
     await tab(page,'Projects');
     const header = page.locator('.desk-project-summary');
@@ -364,18 +357,8 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     const decided = page.locator('#desk-detail .decided-line');
     const team = page.locator('[data-desk-row^="t2/"]');
     const waitingTicket = page.locator('[data-desk-row="t1/capture"]');
-    const contributors = team.and(page.locator('.desk-contributor')).locator('.desk-ticket strong');
-    const contributorOrder = ['↳ developer-adr','↳ developer-generated-tests'];
-    assert.deepEqual(await contributors.allInnerTexts(),contributorOrder);
-    assert.equal(await team.count(),3,'the team has a lead and two contributors');
+    assert.equal(await team.count(),1,'one row represents the team ticket');
     assert.equal(await waitingTicket.isVisible(),true,'Now also shows the ticket waiting for the owner');
-    const tails = await team.or(waitingTicket).locator('.desk-activity-cell').evaluateAll(nodes=>nodes.map(node=>({
-      height:node.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(node).lineHeight)})));
-    assert.ok(tails.every(({height,lineHeight})=>height<2*lineHeight),
-      'each activity fits on one line');
-    for (const row of await team.all()) {
-      assert.match(await row.locator('.desk-activity-cell').innerText(),/^Developer (running checks|editing files)$/);
-    }
     assert.equal(await overflow(page),0);
     await shot(page,'now-decided-team');
     await lead.locator('.desk-ticket').click();
@@ -390,13 +373,10 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     contributorTail.text = 'Running pytest '+'tests/test_reader_shapes.py '.repeat(15);
     contributorTail.at = new Date(now).toISOString();
     writeFileSync(fixture,JSON.stringify(changed));
-    const contributor = team.filter({has:page.getByText('↳ developer-generated-tests',{exact:true})});
-    await contributor.getByText('Developer running checks',{exact:true}).waitFor();
-    await contributor.locator(`time[datetime="${contributorTail.at}"]`).waitFor();
-    assert.deepEqual(await contributors.allInnerTexts(),contributorOrder);
+    const contributors=page.locator('#desk-detail .desk-team-line');
+    await contributors.filter({hasText:/developer-generated-tests.*Running pytest/}).waitFor();
+    assert.equal(await contributors.count(),2);
     assert.equal(await decided.locator('details').evaluate(node=>(node as HTMLDetailsElement).open),true,'live activity keeps decision history open');
-    assert.deepEqual(await team.locator('.desk-activity-cell').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height)),
-      Array(3).fill(tails[0]!.height),'new contributor activity keeps the row height');
     await shot(page,'now-decision-detail');
     await decided.getByRole('button',{name:'Override'}).click();
     await recordedAction('revoke');

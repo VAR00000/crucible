@@ -1,5 +1,5 @@
 * { box-sizing:border-box; }
-html { font:15.5px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif; color:var(--text); background:var(--bg); }
+html { font:15.5px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif; color:#eef0f8; background:#101117; color-scheme:dark; }
 body { margin:0; }
 .desk-help { display:none; }
 @media (min-width:1024px) { .desk-help { display:block; } }
@@ -13,7 +13,7 @@ a { color:var(--live); text-underline-offset:2px; }
 
 /* Header */
 .sticky-top { position:sticky; top:0; z-index:5; }
-.top { position:relative; z-index:1; background:color-mix(in srgb,var(--surface) 92%,transparent); backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+.top { position:relative; z-index:1; background:var(--rail); border-bottom:1px solid var(--line); }
 .top-inner { max-width:1180px; margin:0 auto; padding:10px 24px; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
 .brand { margin:0; font-size:1.08rem; font-weight:650; }
 .brand a { display:flex; align-items:center; gap:10px; color:var(--text); text-decoration:none; }
@@ -41,6 +41,7 @@ textarea { width:100%; resize:vertical; min-height:2.8em; line-height:1.45; }
 
 .banners:empty { display:none; }
 .banner { margin:0; padding:10px 24px; background:var(--blocked-bg); color:var(--blocked); border-bottom:1px solid var(--line); font-weight:550; text-align:center; overflow-wrap:anywhere; }
+.banner-fold > summary { cursor:pointer; padding:10px max(16px,env(safe-area-inset-left)); background:var(--blocked-bg); color:var(--blocked); font-weight:650; }
 #machine-leases { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin:0 0 16px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); font-size:.86rem; }
 #machine-leases[hidden] { display:none; }
 #machine-leases h2 { margin:0; font-size:inherit; }
@@ -208,6 +209,7 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .help { position:relative; }
 .help > summary { cursor:pointer; color:var(--live); font-size:.9rem; font-weight:600; list-style:none; }
 .help > summary::-webkit-details-marker { display:none; }
+.help-symbol { display:none; }
 .help-panel { position:absolute; right:0; top:28px; width:min(92vw,460px); z-index:6; background:var(--surface); border:1px solid var(--line-strong); border-radius:12px; padding:14px 16px; box-shadow:0 8px 24px rgba(0,0,0,.18); }
 .help-panel dt { font-weight:650; margin-top:8px; }
 .help-panel dd { margin:2px 0 0; color:var(--muted); }

@@ -22,5 +22,6 @@ export function withStallNotices(view:DashboardView,open:readonly {event:WatchEv
     const goal=goals.get(id);
     if(goal&&!listed.has(id))needsYou.push(project(goal));
   }
-  return {...view,banners:[...view.banners,...open.map(({event})=>event.reason)],needsYou};
+  return {...view,banners:[...view.banners,...open.map(({event})=>event.reason)],needsYou,
+    stalls:open.flatMap(({event,outcome})=>event.goal?[{goal:event.goal,outcome,id:event.id}]:[])};
 }

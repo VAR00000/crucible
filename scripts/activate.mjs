@@ -2,10 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
-import { dashboardListeners as readDashboardListeners, DEFAULT_PORT, ensureDashboard } from '../src/dashboard-launch.ts';
+import { dashboardListeners as readDashboardListeners, DEFAULT_PORT } from '../src/dashboard-launch.ts';
 import { processIdentity } from '../src/process-identity.ts';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../src/store.ts';
 import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/installation-processes.ts';
@@ -18,7 +18,7 @@ import { refreshInstalledSuperagentSkills } from '../src/superagent-install.ts';
 import { recordMissingWorkerExit, workerLogger } from '../src/worker-log.ts';
 import { workerStartCommand } from '../src/worker-supervision.ts';
 import { activationMarker, lockInstallationStartup } from '../src/worker-ownership.ts';
-import { activatedReleaseDatabaseManifest, checkReleaseLocations, formatVersion, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
+import { activatedReleaseDatabaseManifest, checkReleaseLocations, formatVersion, installedCommit, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
   readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/release.ts';
 import { compareReleaseVersions, releaseVersion } from '../src/release-version.ts';
 import { hasSmokeDelivery } from '../src/release-smoke.ts';
@@ -132,17 +132,27 @@ export function smokeTest(root) {
   } finally { rmSync(project, { recursive: true, force: true }); }
 }
 
-async function startDashboard(state, expectedPort) {
-  const file = join(state, 'factory.sqlite');
-  if (!existsSync(file)) {
-    mkdirSync(state, { recursive: true });
-    new FactoryStore(file).close();
-  }
-  // An explicit start returns only once this checkout's own dashboard, running the current code, owns the
-  // listener; a dashboard recorded by another checkout is never stopped.
-  const result = await ensureDashboard(state, { force: true, expectedPort });
-  if (!result) throw Error(expectedPort === undefined ? 'No dashboard port is available' : `Dashboard port ${expectedPort} is unavailable`);
-  return result.url;
+function startDashboard(root, state, expectedPort) {
+  const env = {...process.env};
+  for (const name of Object.keys(env)) if (name.toUpperCase() === 'NODE_OPTIONS') delete env[name];
+  // Load the installed launcher and schema together, including when restoring a previous release.
+  return checked(run(process.execPath, ['--input-type=module', '--eval', `
+    import {existsSync, mkdirSync} from 'node:fs';
+    import {join} from 'node:path';
+    const [source, state, port] = process.argv.slice(1);
+    const {FactoryStore} = await import(new URL('store.ts', source));
+    const {ensureDashboard} = await import(new URL('dashboard-launch.ts', source));
+    const file = join(state, 'factory.sqlite');
+    if (!existsSync(file)) {
+      mkdirSync(state, {recursive: true});
+      new FactoryStore(file).close();
+    }
+    const expectedPort = port === undefined ? undefined : Number(port);
+    const result = await ensureDashboard(state, {force: true, expectedPort});
+    if (!result) throw Error(port === undefined ? 'No dashboard port is available' : 'Dashboard port ' + port + ' is unavailable');
+    console.log(result.url);
+  `, '--', pathToFileURL(join(root, 'src') + '/').href, state, ...(expectedPort === undefined ? [] : [String(expectedPort)])],
+  {cwd: root, env, timeout: 60_000}), 'Dashboard startup');
 }
 
 function cleanRelease(git) {
@@ -158,22 +168,31 @@ export const supportsReleaseSelection = true;
 
 const emptySchema = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const stable130WatcherSchema = '15bf0200ec86c7c84c479c4cf58e6c2169b3c28b58d8b45896d1470172599b5c';
+const diagnosticCommit = commit => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ? commit : 'unavailable';
 
-function checkStateCompatibility(defaultState, previous, next, states, channel) {
+function checkStateCompatibility(defaultState, previous, next, states, channel, print) {
   const history = readReleaseHistory(defaultState);
   const target = history.findLast(release=>release.commit===next);
   const current = new Map(releaseDatabaseManifest(states).map(({path,schema})=>[path,schema]));
-  const paths = states.flatMap(releaseDatabasePaths);
+  const files = states.flatMap((state,index)=>releaseDatabasePaths(state).map(path=>({
+    path, label:`<state ${index+1}>/${basename(path) === 'queue.sqlite' ? 'watcher/queue.sqlite' : 'factory.sqlite'}`,
+  })));
   const expected = new Map(target?.databases?.map(({path,schema})=>[path,schema]));
-  const mismatch = paths.map(pathKey).find(path=>expected.get(path)!==current.get(path));
+  const mismatch = files.find(({path})=>{
+    const id = pathKey(path);
+    return expected.get(id)!==current.get(id);
+  });
   if ((target?.databases || channel !== 'stable') && !mismatch) return [];
-  const incompatible = () => Error('A state migration or missing schema record prevents this downgrade for '+mismatch+'.');
+  const incompatible = () => Error('A state migration or missing schema record prevents this downgrade' +
+    (mismatch ? ' for '+mismatch.label : '') + '.');
   if (channel !== 'stable') throw incompatible();
 
   const index = history.findLastIndex((release,index)=>release.commit!==next &&
     (release.databaseBackup?.from===next || history[index-1]?.commit===next));
   const departure = history[index], prior = history[index-1];
   const snapshot = departure?.databaseBackup ?? (departure && prior?.commit===next ? legacyReleaseBackup(prior,departure,states) : undefined);
+  const record = departure ? `#${index+1} at ${diagnosticCommit(departure.commit)}` : 'unavailable';
+  print(`Rollback history record ${record}, snapshot from ${diagnosticCommit(snapshot?.from)}`);
   if (snapshot?.from !== next || !snapshot.files.some(file=>file.present)) {
     if (target?.databases) throw incompatible();
     throw Error('Cannot downgrade to this stable release. It has no recorded schemas and no verified upgrade backup.');
@@ -184,33 +203,39 @@ function checkStateCompatibility(defaultState, previous, next, states, channel) 
   const backedUp = new Map(snapshot.files.map(file=>[file.path,file]));
   const restore = [];
   let changed = false;
-  for (const path of paths) {
+  for (const {path,label} of files) {
     const id = pathKey(path), schema = current.get(id);
     const recorded = backedUp.get(id);
     const present = recorded?.present;
     if (present === undefined && schema === undefined && !expected.has(id)) continue;
     const saved = releaseBackupPath(path,snapshot.stamp);
     const backup = present ? saved : undefined;
-    if (present === undefined || (backup && !lstatSync(backup,{throwIfNoEntry:false})?.isFile()))
-      throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
+    const unverified = 'Cannot downgrade. There is no verified upgrade backup for '+label+'.';
     let savedSchema;
     if (backup) {
-      try { savedSchema = releaseDatabaseSchema(backup,{checkIntegrity:true,copied:true}); }
-      catch (error) {
-        throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'. The SQLite integrity check failed.',{cause:error});
+      try {
+        if (lstatSync(backup,{throwIfNoEntry:false})?.isFile())
+          savedSchema = releaseDatabaseSchema(backup,{checkIntegrity:true,copied:true});
       }
+      catch (error) {
+        throw Error(unverified+' The SQLite integrity check failed.',{cause:error});
+      } finally {
+        print(`Rollback backup ${label}, declared schema hash ${recorded.schema ?? 'absent (legacy backup)'}, computed schema hash ${savedSchema ?? 'unavailable'}`);
+      }
+      if (savedSchema === undefined) throw Error(unverified);
       if (recorded.schema !== undefined && savedSchema !== recorded.schema)
-        throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
+        throw Error(unverified+' The backup schema hash does not match the declared hash.');
     }
+    if (present === undefined) throw Error(unverified);
     // The 1.3.0 updater recorded backup presence only. Recognize its finished watcher schema
     // when the stable record captured the empty queue. The backup has already passed integrity_check.
     const verifiedLegacyWatcher = upgradedFrom130 && basename(path) === 'queue.sqlite' &&
       expected.get(id) === emptySchema && recorded?.schema === undefined && savedSchema === stable130WatcherSchema;
     if (expected.has(id) && savedSchema !== expected.get(id) && !verifiedLegacyWatcher &&
         !(backup && recordedDeparture && savedSchema === recorded.schema))
-      throw Error('Cannot downgrade. There is no upgrade backup matching the recorded schema for '+path+'.');
+      throw Error('Cannot downgrade. There is no upgrade backup matching the recorded schema for '+label+'.');
     changed ||= savedSchema !== schema;
-    if (backup || schema !== undefined) restore.push({path,backup,savedSchema,backupDirectory:dirname(saved)});
+    if (backup || schema !== undefined) restore.push({path,label,backup,savedSchema,backupDirectory:dirname(saved)});
   }
   return changed ? restore : [];
 }
@@ -230,7 +255,8 @@ export async function activate(root, target, {
     const executable = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     checked(run(process.execPath, [executable, '--prefix', cwd, ...args], { cwd, stdio: 'inherit' }), 'npm ' + args.join(' '));
   },
-  smoke = () => smokeTest(root), dashboard = startDashboard, print = console.log, now = () => new Date(), skillEnvironment = process.env,
+  smoke = () => smokeTest(root), dashboard = (state, port) => startDashboard(root, state, port),
+  print = console.log, now = () => new Date(), skillEnvironment = process.env,
 } = {}) {
   const selectedStates = [defaultState,...states];
   checkReleaseLocations(root,[...selectedStates,...legacyCheckoutStates(root)]);
@@ -240,6 +266,13 @@ export async function activate(root, target, {
   const switching = selection && selection.previousChannel !== selection.channel;
   const goingBack = selection?.previousVersion && releaseVersion(selection.previousVersion) &&
     compareReleaseVersions(selection.version, selection.previousVersion) < 0;
+  const rollbackDiagnostics = new Set();
+  const printRollback = line => {
+    if (!rollbackDiagnostics.has(line)) {
+      rollbackDiagnostics.add(line);
+      print(line);
+    }
+  };
   if ((switching || goingBack) && force) throw Error('Drain running goals and close Orchestrators before switching or downgrading.');
   const ancestry = git(['merge-base', '--is-ancestor', previous, next]);
   const changingHistory = ancestry.status === 1 && switching;
@@ -314,7 +347,11 @@ export async function activate(root, target, {
     if (cleanRelease(git) !== previous) throw Error('The checkout changed during activation preflight.');
     checkReleaseLocations(root,knownStates);
     for (const state of knownStates) moveLegacyReleaseBackups(state);
-    const restoreApproved = goingBack && checkStateCompatibility(defaultState,previous,next,knownStates,selection.channel).length > 0;
+    if (goingBack) {
+      printRollback(`Rollback activator scripts/activate.mjs at ${diagnosticCommit(installedCommit(installation))}, ` +
+        `installed departure ${diagnosticCommit(previous)}, target ${diagnosticCommit(next)}`);
+    }
+    const restoreApproved = goingBack && checkStateCompatibility(defaultState,previous,next,knownStates,selection.channel,printRollback).length > 0;
     if (restoreApproved) {
       const notice = 'Returning to stable requires restoring the upgrade backup. Work done since the upgrade will be lost.';
       if (!await selection.confirmRestore?.(notice+' Restore the backup and continue? [no]'))
@@ -347,10 +384,10 @@ export async function activate(root, target, {
     }
     if (goingBack) {
       step = 'state compatibility check';
-      const restore = checkStateCompatibility(defaultState,previous,next,knownStates,selection.channel);
+      const restore = checkStateCompatibility(defaultState,previous,next,knownStates,selection.channel,printRollback);
       if (restore.length && !restoreApproved) throw Error('The state changed during activation. Retry downgrade to review the backup.');
       step = 'database restore';
-      for (const {path,backup,savedSchema,backupDirectory} of restore) {
+      for (const {path,label,backup,savedSchema,backupDirectory} of restore) {
         mkdirSync(backupDirectory,{recursive:true});
         const directory = mkdtempSync(join(backupDirectory,'restore-'));
         databaseScratch.push(directory);
@@ -358,7 +395,7 @@ export async function activate(root, target, {
         if (backup) {
           copyFileSync(backup, restored);
           if (releaseDatabaseSchema(restored,{checkIntegrity:true,copied:true}) !== savedSchema)
-            throw Error('The saved database schema for '+path+' changed during the restore.');
+            throw Error('The saved database schema for '+label+' changed during the restore.');
         }
         for (const suffix of ['', '-wal', '-shm', '-journal']) save(path+suffix,join(directory,'previous.sqlite'+suffix));
         if (backup) renameSync(restored,path);

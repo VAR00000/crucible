@@ -1,8 +1,9 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {superagentDashboardSnapshot} from './superagent-dashboard-fixture.ts';
-import {now,open,overflow,recorded,recordedAction,shot,skip,states} from './dashboard-browser-fixture.ts';
+import {fixture,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,skip,states} from './dashboard-browser-fixture.ts';
 
 for(const width of [390,1440])test(`Superagent page and hold decision at ${width}px`,async t=>{
   if(skip())return t.skip(skip() as string);
@@ -12,9 +13,12 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
   identity.startGrants=[{project:'approved-project',repo:'repo',target:'main',checksHash:'a'.repeat(64),permissionsHash:'b'.repeat(64)}];
   const page=await open('phone-hold-after-replan',{width,snapshot});
   try{
+    await page.locator('#banners .banner-fold > summary').click();
     await page.getByText('Superagent event unhandled: A ticket needs an owner decision.',{exact:false}).first().waitFor({timeout:5000});
     await page.getByText('Superagent escalation for lookout', {exact:false}).first().waitFor({timeout:5000});
-    await page.getByRole('link',{name:'Superagent decision'}).first().click();
+    const ticket=page.locator('#now-needs .desk-ticket').first();
+    await ticket.click();
+    await page.locator('#desk-detail').getByRole('link',{name:'Superagent decision'}).first().click();
     const section=page.getByRole('region',{name:'Superagent',exact:true});
     await section.getByRole('region',{name:'Superagent decision',exact:true})
       .getByText('Use JSON for the response.',{exact:true}).waitFor({timeout:5000});
@@ -56,6 +60,11 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
     await section.getByRole('button',{name:'Pause schedule Daily check',exact:true}).click();
     await recordedAction('superagent-schedule-pause');
     assert.deepEqual(recorded().at(-1),{kind:'superagent-schedule-pause',name:'Daily check',paused:true});
+    for (const row of snapshot.superagent!.events) row.status='handled';
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    assert.equal(await page.locator('#banners .superagent-warning').count(),0);
+    assert.match(await section.locator('#superagent-event-event-escalation').innerText(),/Escalation[\s\S]*Handled/);
     await page.getByRole('button',{name:'Sign out',exact:true}).click();
     await page.getByRole('button',{name:'Resume lookout',exact:true}).waitFor({state:'hidden',timeout:5000});
     await page.getByRole('heading',{name:'Superagent',exact:true}).waitFor();

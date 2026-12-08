@@ -53,6 +53,16 @@ export interface WatchObservation {
 
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export const planningWatchHold=(goal:string,index:number,question:string)=>identity(goal,'planning',index,question.trim().slice(0,6000));
+export function failedPlanningNotice(goal:string,project:string,revision:number|undefined):WatchCandidate {
+  return {key:identity(goal,'planning-failed',revision),stable:true,
+    event:{kind:'needs-owner',goal,project,ticket:null,reason:'Planning failed. Review or discard the draft.'}};
+}
+export function planningQuestionNotice(goal:string,project:string,ticket:string|null,question:string|undefined,
+  index:number|undefined,fallbackTurn?:string):WatchCandidate {
+  return {key:identity(goal,'question',index??fallbackTurn,question),stable:true,holdType:'planning',
+    hold:index!==undefined&&question?planningWatchHold(goal,index,question):undefined,
+    event:{kind:'needs-owner',goal,project,ticket,reason:'An Orchestrator planning reply is needed.'}};
+}
 const ticketLabel=(label?:string)=>label&&/^(?:AB)?#\d+$/.test(label)?label:null;
 const goalTicket=(goal:GoalView)=>goal.tickets.length===1&&!goal.outcomes.some(outcome=>outcome.step==='Cancelled')?goal.tickets[0]?.label:undefined;
 
@@ -119,7 +129,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,holdType:WatchCandidate['holdType'],hold?:string,outcome?:string,legacyKeys?:string[])=>candidates.push({key,
       event:goalEvent('needs-owner',reason,ticket),...(stable?{stable:true}:{}),...(hold?{hold}:{}),holdType,outcome,...(legacyKeys?{legacyKeys}:{})});
     const run=goal.temporal??goal.id;
-    const planning=needs.has(goal.id)&&(goal.openPlanningQuestion||goal.state==='question'&&goal.need?.kind!=='dependent-continuation');
+    const planning=(needs.has(goal.id)||goal.draft)&&(goal.openPlanningQuestion||goal.state==='question'&&goal.need?.kind!=='dependent-continuation');
     observation.goals[goal.id]={project:goal.project,ticket:ticketLabel(goalTicket(goal))};
     if(goal.historyMissing&&!goal.result)observation.missing.push(goal.id);
     else if(goal.active)active.push(goal.id);
@@ -130,15 +140,21 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     const stallGoal=stalls?.get(goal.id);
     if(stallGoal&&goal.active&&!goal.historyMissing&&goal.state!=='unknown'&&!goal.result)
       observeStalls(goal,stallGoal,observation.time,observation);
-    if(planning) {
+    if(planning&&goal.planningReadbackFailed)candidates.push(failedPlanningNotice(goal.id,goal.project,goal.revision));
+    else if(planning) {
       const question=goal.openPlanningQuestion??goal.question;
       const index=goal.conversation?.findLastIndex(message=>message.role==='assistant'&&!!question&&message.text.startsWith(question));
-      const turn=index!==undefined&&index>=0?index:goal.openPlanningQuestion?undefined:goal.since;
-      notice(identity(goal.id,'question',turn,question),'An Orchestrator planning reply is needed.',undefined,true,'planning',
-        index!==undefined&&index>=0&&question?planningWatchHold(goal.id,index,question):undefined);
+      candidates.push(planningQuestionNotice(goal.id,goal.project,ticketLabel(goalTicket(goal)),question,
+        index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since));
     }
     if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
       notice(identity(run,'final-review',goal.aggregateHold.id),'The final review needs a re-check decision.',undefined,true,'final-review',goal.aggregateHold.id);
+    if(!goal.stale)for(const outcome of goal.outcomes) {
+      if(outcome.stale||!outcome.cancelledPrerequisites?.length)continue;
+      candidates.push({key:identity(run,outcome.key,'cancelled-prerequisite'),outcome:outcome.key,stable:true,
+        ...(!goal.active?{history:true,occurredAt:goal.endedAt}:{}),event:goalEvent('needs-owner',
+          'A cancelled prerequisite prevented this ticket from starting.',outcome.ticket?.label)});
+    }
     if(goal.active)for(const outcome of goal.outcomes) {
       const ticket=outcome.ticket?.label;
       const attention=needs.has(goal.id);

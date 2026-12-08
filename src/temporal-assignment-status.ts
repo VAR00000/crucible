@@ -22,6 +22,8 @@ import { workerLogger } from './worker-log.ts';
 import {SuperagentDecisionRefused} from './superagent-actions.ts';
 import type {Decision} from './superagent-queue.ts';
 import type {RecheckRequest,RecheckResult} from './owner-hold.ts';
+import type {OutcomeControlRequest,OutcomeControlResult,OutcomeControlState} from './temporal-outcome-control.ts';
+import type {PauseAcknowledgement} from './temporal/invocation-workflow.ts';
 
 type AdmissionField = 'temporalAdmission' | 'temporalTurn';
 
@@ -133,6 +135,14 @@ interface DrainActivity {
 
 type CompletedGoal = GoalOutcomeReceipt[] | {outcomes:GoalOutcomeReceipt[];aggregate:FinalReviewResult};
 
+function completedOutcomeReceipts(result:CompletedGoal) {
+  return Array.isArray(result)?result:result.outcomes;
+}
+
+function cancelledPendingOutcome(result:CompletedGoal|undefined,key:string) {
+  return result&&completedOutcomeReceipts(result).some(receipt=>receipt.key===key&&receipt.status==='Cancelled'&&!receipt.workflowId);
+}
+
 async function completedGoalResult(node:Awaited<ReturnType<typeof recordedTemporalAssignment>>):Promise<CompletedGoal|undefined>{
   if(node.execution.type==='goalWorkflow'&&node.execution.status.name==='COMPLETED'){
     const result:GoalOutcomeReceipt[]|{outcomes:GoalOutcomeReceipt[];aggregate:GoalAggregate}=await node.handle.result();
@@ -161,13 +171,13 @@ async function temporalEvidenceRuntime(){
 }
 
 async function recordedGoalOutcome(client: WorkflowClient, goal: Awaited<ReturnType<typeof recordedTemporalAssignment>>,
-  key: string, events?: DrainHistoryEvent[]) {
+  key: string, events?: DrainHistoryEvent[], completed?:CompletedGoal) {
   if (goal.execution.type !== 'goalWorkflow') throw new Error('Outcome keys require a Temporal goal workflow');
   if (events && goal.execution.status.name === 'CANCELLED') {
     return recordedGoalChild(client, goal.execution, `${goal.execution.workflowId}/outcome/${key}`, events);
   }
-  const completed=await completedGoalResult(goal);
-  const outcomes=completed?(Array.isArray(completed)?completed:completed.outcomes)
+  completed??=await completedGoalResult(goal);
+  const outcomes=completed?completedOutcomeReceipts(completed)
     :await temporalReadbackRpc('Temporal QueryWorkflow (outcomeExecutions)',
       () => goal.handle.query<{key:string;workflowId?:string}[]>('outcomeExecutions'));
   const child = outcomes.find(outcome => outcome.key === key);
@@ -175,7 +185,7 @@ async function recordedGoalOutcome(client: WorkflowClient, goal: Awaited<ReturnT
   return recordedGoalChild(client, goal.execution, child.workflowId, events);
 }
 
-async function recordedGoalChild(client: WorkflowClient, parent: WorkflowExecutionDescription, workflowId: string,
+export async function recordedGoalChild(client: WorkflowClient, parent: WorkflowExecutionDescription, workflowId: string,
   events?: DrainHistoryEvent[]) {
   if (!events) return recordedChild(client, parent, workflowId);
   const child = rollbackChildEvidence(events, parent, client.options.namespace)?.children.get(workflowId);
@@ -241,22 +251,32 @@ function historyCounters({ historyLength, historySize }: Pick<WorkflowExecutionD
 
 export async function routedAssignmentStatus(client: WorkflowClient, store: FactoryStore, intake: string, outcome?: string,
   onGoalRunning?: (running: boolean) => void):
-  Promise<Awaited<ReturnType<typeof assignmentStatus>> & {workers?: NonNullable<ReturnType<typeof liveWorkerModel>>[]}> {
+  Promise<Awaited<ReturnType<typeof assignmentStatus>> & {
+    workers?: NonNullable<ReturnType<typeof liveWorkerModel>>[];outcome?:string;outcomeDispatch?:'pending';
+  }> {
   const goal = await recordedTemporalAssignment(client, store, intake);
   onGoalRunning?.(goal.execution.status.name === 'RUNNING');
-  const node = outcome ? await recordedGoalOutcome(client, goal, outcome) : goal;
+  const completed=outcome?await completedGoalResult(goal):undefined;
+  const selected=outcome&&goal.execution.type==='goalWorkflow'&&goal.execution.status.name==='RUNNING'
+    ?await temporalReadbackRpc('Temporal QueryWorkflow (outcomeControl)',()=>goal.handle.query<OutcomeControlState,[string]>('outcomeControl',outcome))
+    :undefined;
+  if(selected?.state==='pending')return {...assignmentSummary(goal.execution),outcome,outcomeDispatch:'pending',control:selected.control};
+  if(outcome&&(selected?.state==='closed'&&selected.cancelled||cancelledPendingOutcome(completed,outcome)))
+    return {...assignmentSummary(goal.execution),outcome,status:'CANCELLED'};
+  const node = selected?.state==='dispatched' ? await recordedChild(client,goal.execution,selected.workflowId,selected.runId)
+    :outcome ? await recordedGoalOutcome(client, goal, outcome, undefined, completed) : goal;
   let status: Awaited<ReturnType<typeof assignmentStatus>>;
   try { status = await assignmentStatus(node, !!outcome); }
   catch(error) {
     if(node.execution.status.name!=='RUNNING'||!statusReadbackUnavailable(error)||store.runnerIsAlive())throw error;
-    return assignmentSummary(node.execution);
+    return {...assignmentSummary(node.execution),...(outcome?{outcome}:{})};
   }
   const views = status.status === 'RUNNING' ? await temporalWorkerViews(client,node).catch(error=>{
     if(error instanceof WorkflowNotFoundError||readbackUnavailable(error))return [];
     throw error;
   }) : [];
   const workers = views.flatMap(({directory,id})=>liveWorkerModel(directory,id)??[]);
-  return { ...status, ...(workers.length ? {workers} : {}) };
+  return { ...status, ...(outcome?{outcome}:{}), ...(workers.length ? {workers} : {}) };
 }
 
 function assignmentSummary(execution:WorkflowExecutionDescription) {
@@ -275,7 +295,7 @@ async function assignmentStatus({handle,execution}:Awaited<ReturnType<typeof rec
     ...(status.name==='CANCELLED'&&execution.memo?.unconfirmedVerifierStop
       ?{unconfirmedVerifierStop:execution.memo.unconfirmedVerifierStop}:{}),
     ...(status.name === 'RUNNING' ? { control: await temporalReadbackRpc('Temporal QueryWorkflow (controlState)',
-      () => handle.query('controlState')) } : {}),
+      () => handle.query<PauseAcknowledgement&{revision?:number}>('controlState')) } : {}),
     ...(execution.type === 'goalWorkflow' && status.name === 'RUNNING'
       ? { outcomes: await temporalReadbackRpc('Temporal QueryWorkflow (outcomeExecutions)',
         () => handle.query('outcomeExecutions')) } : {}),
@@ -417,7 +437,10 @@ async function inspectRetiredTemporalAssignment(retained: TemporalAdmission, add
     return await connection.withDeadline(Date.now() + 5_000, async () => {
       const root = await describeRetiredTemporalAssignment(client, retained, runId);
       if (outcome) {
-        const child = await recordedGoalOutcome(client, root, outcome.key, root.events);
+        const completed=await completedGoalResult(root);
+        if(cancelledPendingOutcome(completed,outcome.key))
+          return {...assignmentSummary(root.execution),outcome:outcome.key,status:'CANCELLED' as const,retired:true as const};
+        const child = await recordedGoalOutcome(client, root, outcome.key, root.events, completed);
         return { ...await assignmentStatus(child, true, outcome.artifactRoot), retired: true as const };
       }
       const { execution } = root;
@@ -776,29 +799,45 @@ async function openGoalOutcome(client:WorkflowClient,goal:Awaited<ReturnType<typ
 
 export async function controlRoutedAssignment(client: WorkflowClient, store: FactoryStore, intake: string, command: AssignmentControl, assertCurrent?: () => void) {
   const goal = await recordedTemporalAssignment(client, store, intake);
-  if (goal.execution.type === 'goalWorkflow' && command.kind === 'amend' && !command.outcome) {
-    throw new Error('A goal amendment needs the affected outcome key');
-  }
-  const { handle, execution } = command.outcome ? await openGoalOutcome(client, goal, intake, command.outcome) : goal;
+  if(command.kind!=='cancel'&&!command.updateId.trim())throw new Error('Assignment control needs a stable update identity');
   assertCurrent?.();
-  if (command.kind === 'cancel') {
-    try{await handle.cancel();}
-    catch(error){if(command.outcome&&missingHistory(error))throw closedOutcome(intake,command.outcome);throw error;}
-    return { status: 'cancellation-requested' as const, runId: execution.runId };
-  }
-  if (!command.updateId.trim()) throw new Error('Assignment control needs a stable update identity');
-  const { updateId, expectedRevision } = command;
-  const amendment = command.kind === 'amend';
-  const name = amendment ? 'amendAssignment' : 'setAssignmentPaused';
-  const request = amendment ? { expectedRevision, instruction: command.instruction } : { expectedRevision, paused: command.kind === 'pause' };
   try{
-    const update = await temporalReadbackRpc(`Temporal UpdateWorkflowExecution (${name})`,
-      () => handle.startUpdate(name, { updateId, args: [request], waitForStage: WorkflowUpdateStage.ACCEPTED }));
-    return await temporalReadbackRpc(`Temporal PollWorkflowExecutionUpdate (${name})`, () => update.result());
+    let node=goal;
+    if(command.outcome){
+      if(goal.execution.type!=='goalWorkflow')throw new Error('Outcome keys require a Temporal goal workflow');
+      if(goal.execution.status.name!=='RUNNING')throw closedOutcome(intake,command.outcome);
+      const {outcome:key,kind}=command;
+      const request:OutcomeControlRequest=command.kind==='cancel'?{key,kind:'cancel'}:command.kind==='amend'
+        ?{key,kind:'amend',expectedRevision:command.expectedRevision,instruction:command.instruction}
+        :{key,kind:command.kind,expectedRevision:command.expectedRevision};
+      const id=JSON.stringify([key,kind==='cancel'?null:command.updateId]);
+      const route=await executeControlUpdate<OutcomeControlResult>(goal.handle,'controlOutcome',id,request);
+      if(!('state' in route))return route;
+      if(route.state==='unknown')throw new Error('The selected goal has no outcome '+key);
+      if(route.state!=='dispatched')throw closedOutcome(intake,key);
+      node=await recordedChild(client,goal.execution,route.workflowId,route.runId);
+      if(node.execution.status.name!=='RUNNING')throw closedOutcome(intake,key);
+      assertCurrent?.();
+    }
+    if(command.kind==='cancel'){
+      await node.handle.cancel();
+      return {status:'cancellation-requested' as const,runId:node.execution.runId};
+    }
+    const {updateId,expectedRevision}=command;
+    return await (command.kind==='amend'
+      ?executeControlUpdate(node.handle,'amendAssignment',updateId,{expectedRevision,instruction:command.instruction})
+      :executeControlUpdate(node.handle,'setAssignmentPaused',updateId,{expectedRevision,paused:command.kind==='pause'}));
   }catch(error){
     if(command.outcome&&missingHistory(error))throw closedOutcome(intake,command.outcome);
+    if(error instanceof WorkflowUpdateFailedError)throw error.cause??error;
     throw error;
   }
+}
+
+async function executeControlUpdate<T>(handle:Awaited<ReturnType<typeof recordedTemporalAssignment>>['handle'],name:string,updateId:string,request:unknown){
+  const update=await temporalReadbackRpc(`Temporal UpdateWorkflowExecution (${name})`,
+    ()=>handle.startUpdate<T,[unknown]>(name,{updateId,args:[request],waitForStage:WorkflowUpdateStage.ACCEPTED}));
+  return temporalReadbackRpc(`Temporal PollWorkflowExecutionUpdate (${name})`,()=>update.result());
 }
 
 export async function requestTemporalControl(store: FactoryStore, intake: string, address: string, command: AssignmentControl, assertCurrent?: () => void) {

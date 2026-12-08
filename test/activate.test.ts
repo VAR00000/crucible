@@ -21,7 +21,7 @@ import {createInstallerSystem,restartInstallationWorkerInChild,type InstallerSys
 import {checkoutProcesses,inspectWindowsProcesses,workerRestartCommand,type InstallationProcess} from '../src/installation-processes.ts';
 import {installationFile,samePath} from '../src/installation-profile.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {readReleaseHistory,recordStartedRelease,releaseBackupPath,releaseDatabaseManifest,releaseDatabaseSchema} from '../src/release.ts';
+import {installedCommit,readReleaseHistory,recordStartedRelease,releaseBackupPath,releaseDatabaseManifest,releaseDatabaseSchema} from '../src/release.ts';
 import {initializedReleaseDatabaseManifest} from '../src/release-database-recording.ts';
 import {dashboardCredentials} from '../src/dashboard-auth.ts';
 import {readDashboardRecord} from '../src/dashboard-launch.ts';
@@ -501,6 +501,7 @@ for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplet
     const cleanup = restartFixtureCleanup(t);
     const {activate} = await script();
     const rollback = scenario === 'rollback', legacy = scenario === 'legacy startup', productionStartup = scenario === 'state worker';
+    const freshDashboard = scenario === 'preloaded' || scenario === 'child failure';
     const f = releaseFixture(t, (root, phase) => {
       if (phase === 'next' && legacy) rmSync(join(root, 'src', 'temporal'), {recursive: true});
       writeRestartRelease(root, phase === 'previous' && !rollback ? 'original' : phase, {
@@ -508,6 +509,18 @@ for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplet
         failure: scenario === 'child failure', stall: scenario === 'child timeout', legacy: phase === 'next' && legacy,
         productionStartup: phase === 'next' && productionStartup,
       });
+      if (freshDashboard && phase === 'next') writeFileSync(join(root, 'src', 'dashboard-launch.ts'), [
+        "import {writeFileSync} from 'node:fs';",
+        "import {join} from 'node:path';",
+        "import {selected} from './restart-dependency.mjs';",
+        "export const codeIdentity = () => 'fixture';",
+        "export const announceDashboard = state => writeFileSync(join(state, 'dashboard-requested'), 'yes');",
+        "export async function ensureDashboard(state, {force, expectedPort}) {",
+        "  if (!force || expectedPort !== 8240) throw Error('Fixture received incorrect dashboard options');",
+        "  writeFileSync(join(state, 'dashboard-start.json'), JSON.stringify({pid: process.pid, release: selected}));",
+        "  return {url: 'http://127.0.0.1:8240/'};",
+        "}",
+      ].join('\n'));
     });
     cleanup.push(() => stopRestartFixture(f.active));
     if (scenario === 'preloaded') assert.equal((await import(pathToFileURL(join(f.root, restartDependency)).href)).old, true);
@@ -538,6 +551,7 @@ for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplet
     const writeErr = capture(process.stderr, stderr), writeOut = capture(process.stdout, stdout);
     try {
       const activation = activate(f.root, f.next, {...f.options, inspect: undefined, restartWorker: undefined,
+        ...(freshDashboard ? {dashboard: undefined} : {}),
         ...(productionStartup ? {npm(args: string[], cwd: string) {
           f.options.npm(args, cwd);
           if (args[0] === 'run') {
@@ -575,7 +589,7 @@ for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplet
         assertRestarted(f.root, f.active, 'previous', original);
       } else {
         await activation;
-        assert.equal(f.calls.filter(call => call === 'dashboard').length, 1);
+        if (!freshDashboard) assert.equal(f.calls.filter(call => call === 'dashboard').length, 1);
         assert.ok(f.calls.includes('Dashboard http://127.0.0.1:8240/'));
         assert.ok(f.calls.some(line => line.startsWith('Activated Crucible 2.0.0')));
         assert.ok(f.calls.some(line => line.startsWith('Release smoke for ' + f.next)));
@@ -601,6 +615,11 @@ for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplet
     }
     await original.closed;
     assert.equal(f.must('rev-parse', 'HEAD'), rollback ? f.previous : f.next);
+    if (freshDashboard) {
+      const {pid, release} = JSON.parse(readFileSync(join(f.active, 'dashboard-start.json'), 'utf8'));
+      assert.notEqual(pid, process.pid);
+      assert.equal(release, 'next');
+    }
     if (scenario === 'preloaded') {
       await assert.rejects(import(pathToFileURL(join(f.root, currentStartupFile)).href),
         /does not provide an export named 'selected'/);
@@ -865,6 +884,10 @@ test('candidate restores the 1.3.0 queue after an upgrade that recorded only bac
     db.exec(sql);
   };
   const stable = '1.3.0', canary = '2.0.0-canary.20261205';
+  const activatorCommit = installedCommit(fileURLToPath(sourceRoot));
+  assert.match(activatorCommit ?? '', /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+  assert.notEqual(activatorCommit, f.previous);
+  assert.notEqual(activatorCommit, f.next);
   const options = {...f.options, inspect:()=>[], smoke:()=>{},
     npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
   change(queue, 'PRAGMA user_version=1');
@@ -874,7 +897,7 @@ test('candidate restores the 1.3.0 queue after an upgrade that recorded only bac
   assert.equal(readReleaseHistory(f.active).at(-1)?.databases?.[0]?.schema,
     '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945');
   const ddl = readFileSync(new URL('watch-schema.sql', predecessorRoot('predecessor-1.3.0')), 'utf8').replaceAll('\r\n', '\n');
-  change(queue, ddl + '\nINSERT INTO watch_meta VALUES (\'tail\', \'1\');');
+  change(queue, ddl + "\nINSERT INTO watch_meta VALUES ('tail', '1'), ('sample', 'private fixture row');");
   const stamp = '2026-12-05T00-00-00.000Z-12345678';
   const saved = releaseBackupPath(queue, stamp);
   const originalSchema = releaseDatabaseSchema(queue, {checkIntegrity:true});
@@ -891,12 +914,24 @@ test('candidate restores the 1.3.0 queue after an upgrade that recorded only bac
     return 'http://fixture.invalid';
   }});
   const candidateSchema = releaseDatabaseSchema(queue);
+  assert.notEqual(candidateSchema, originalSchema);
   const original = readFileSync(saved);
   let confirmations = 0;
+  let approveRestore = false;
+  const output: string[] = [];
   const downgrade = () => activate(f.root, f.previous, {...options, selection:{
     expectedHead:f.next, previousChannel:'canary', previousVersion:canary, channel:'stable', version:stable,
-    confirmRestore:async()=>{confirmations++; return true;},
-  }});
+    confirmRestore:async()=>{confirmations++; return approveRestore;},
+  }, print:(line:string)=>output.push(line)});
+  const assertDiagnostics = (declared:string) => {
+    assert.deepEqual(output.filter(line=>line.startsWith('Rollback ')), [
+      `Rollback activator scripts/activate.mjs at ${activatorCommit}, installed departure ${f.next}, target ${f.previous}`,
+      `Rollback history record #2 at ${f.next}, snapshot from ${f.previous}`,
+      `Rollback backup <state 1>/watcher/queue.sqlite, declared schema hash ${declared}, computed schema hash ${originalSchema}`,
+    ]);
+    for (const privateValue of [f.root, f.active, 'private fixture row', 'private fixture credential'])
+      assert.ok(!output.some(line=>line.includes(privateValue)));
+  };
   rmSync(saved);
   await assert.rejects(downgrade(), /no verified upgrade backup.*queue\.sqlite/i);
   writeFileSync(saved, 'damaged');
@@ -908,19 +943,37 @@ test('candidate restores the 1.3.0 queue after an upgrade that recorded only bac
   const historyPath = join(f.active, 'releases.json');
   const originalHistory = readFileSync(historyPath);
   const history = readReleaseHistory(f.active);
-  const recorded = history.at(-1)?.databaseBackup?.files[0];
+  const departure = history.at(-1);
+  const recorded = departure?.databaseBackup?.files[0];
   assert.ok(recorded);
+  assert.ok(departure);
   assert.deepEqual(recorded, {path:canonicalPath(queue), present:true});
+  departure.changes.push('private fixture credential');
   recorded.schema = candidateSchema;
   writeFileSync(historyPath, JSON.stringify(history));
-  await assert.rejects(downgrade(), /no verified upgrade backup.*queue\.sqlite/i);
+  output.length = 0;
+  await assert.rejects(downgrade(), {
+    message:'Cannot downgrade. There is no verified upgrade backup for <state 1>/watcher/queue.sqlite. The backup schema hash does not match the declared hash.',
+  });
+  assertDiagnostics(candidateSchema);
   assert.equal(confirmations, 0);
   assert.equal(f.must('rev-parse', 'HEAD'), f.next);
   assert.equal(releaseDatabaseSchema(queue), candidateSchema);
 
-  writeFileSync(historyPath, originalHistory);
-  await downgrade();
+  recorded.schema = originalSchema;
+  writeFileSync(historyPath, JSON.stringify(history));
+  output.length = 0;
+  await assert.rejects(downgrade(), /Downgrade cancelled/);
+  assertDiagnostics(originalSchema);
   assert.equal(confirmations, 1);
+  assert.equal(f.must('rev-parse', 'HEAD'), f.next);
+
+  writeFileSync(historyPath, originalHistory);
+  output.length = 0;
+  approveRestore = true;
+  await downgrade();
+  assertDiagnostics('absent (legacy backup)');
+  assert.equal(confirmations, 2);
   assert.equal(f.must('rev-parse', 'HEAD'), f.previous);
   assert.equal(releaseDatabaseSchema(queue), originalSchema);
   using db = new DatabaseSync(queue, {readOnly:true});
@@ -1739,14 +1792,14 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
       const port=await dashboardFixturePort(old);
       assert.notEqual(port,8240);
       process.env.CRUCIBLE_DASHBOARD_PORT=String(port); // Also constrain the old activator's rollback start.
-      const serving=async()=>{
-        const record=readDashboardRecord(credentials),launch=launched.at(-1)!;
+      const serving=async(launch:(typeof launched)[number]|null|undefined=launched.at(-1))=>{
+        const record=readDashboardRecord(credentials);
         assert.ok(record,readFileSync(join(active,'dashboard','dashboard.log'),'utf8'));
         assert.equal(record.port,port);
-        assert.equal(record.pid,launch.child.pid);
+        if(launch)assert.equal(record.pid,launch.child.pid);
         assert.equal(record.processIdentity,processIdentity(record.pid));
         assert.ok(samePath(record.root,root));
-        if(launch.instance)assert.equal(record.instance,launch.instance);
+        if(launch?.instance)assert.equal(record.instance,launch.instance);
         const response=await fetch(`http://127.0.0.1:${port}/api/health`,{signal:AbortSignal.timeout(5000)});
         assert.ok(response.ok);
         const health=await response.json() as {state:string;pid:number;identity:string;instance:string};
@@ -1788,11 +1841,17 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
       }
       assert.equal(must('rev-parse','HEAD'),next);
       assert.deepEqual(readdirSync(join(root,'dist')),['new']);
-      assert.notEqual((await serving()).instance,dashboard.instance);
+      const replacement=version==='1.4.0'?await serving(null):await serving();
+      assert.notEqual(replacement.instance,dashboard.instance);
       assert.ok(calls.includes(`Dashboard http://127.0.0.1:${port}/`));
     } finally {
       capture.mock.restore();
       syncBuiltinESMExports();
+      // The current activator launches the replacement from a child, beyond this test's spawn mock.
+      const record=readDashboardRecord(credentials);
+      if(version==='1.4.0' && record && samePath(record.root,root) && record.state && samePath(record.state,active) &&
+          !launched.some(({child})=>child.pid===record.pid) && processIdentity(record.pid)===record.processIdentity)
+        stopOwnedProcess(record.pid,record.processIdentity);
       for (const [name,value] of original) {
         if(value===undefined)delete process.env[name];
         else process.env[name]=value;
@@ -2106,7 +2165,8 @@ test('update stages the actual previous release and restores its legacy worker a
     assert.equal(git(root, 'rev-parse', 'HEAD'), base);
     assert.equal(readFileSync(join(root, 'dist', 'previous'), 'utf8'), 'old build');
     assert.equal(owners()?.pid, child?.pid);
-    assert.ok(!readdirSync(join(workerState,'backups')).some(name => name.startsWith('factory-before-')));
+    assert.deepEqual(readdirSync(join(workerState,'backups')).filter(name => name.startsWith('factory-before-')), [],
+      'rollback removes the backup and leaves no SQLite sidecars');
   }
   failBuild = false;
   assert.equal(await run(), 0, lines.join('\n'));

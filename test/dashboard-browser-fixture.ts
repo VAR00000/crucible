@@ -14,6 +14,7 @@ import type {Browser,Page} from 'playwright-core';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 import {dashboardCredentials,ownerCookie,ownerLink,ownerOrigin} from '../src/dashboard-auth.ts';
 import {type DashboardView} from '../src/dashboard-model.ts';
+import type {ProjectTrackerQueue} from '../src/dashboard-tracker.ts';
 
 export const root = fileURLToPath(new URL('../',import.meta.url));
 export const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-browser-'));
@@ -27,14 +28,21 @@ const instance=randomUUID();
 export let browser:Browser|undefined, base = '';
 let server:ChildProcess|undefined, key = '', cookieName = '', unavailable = '';
 let serverClosed:Promise<unknown[]>|undefined;
+let engine:'chromium'|'webkit'='chromium';
+export function useWebKit() {engine='webkit';}
 
 before(async()=>{
-  let chromium;
-  try {({chromium} = await import('playwright-core'));} catch {unavailable = 'playwright-core is not installed';return;}
-  for (const channel of [undefined,'msedge','chrome']) {
-    try {browser = await chromium.launch({channel});break;} catch {/* Try the next installed browser. */}
+  let playwright;
+  try {playwright = await import('playwright-core');} catch {unavailable = 'playwright-core is not installed';return;}
+  for (const channel of engine==='webkit'?[undefined]:[undefined,'msedge','chrome']) {
+    try {browser = await playwright[engine].launch({channel});break;} catch (error) {
+      if(engine==='webkit'){
+        if(existsSync(playwright.webkit.executablePath()))throw error;
+        unavailable='Playwright WebKit is not installed';
+      }
+    }
   }
-  if (!browser) {unavailable = 'Playwright could not launch Chromium, Microsoft Edge or Google Chrome';return;}
+  if (!browser) {unavailable ||= 'Playwright could not launch Chromium, Microsoft Edge or Google Chrome';return;}
   use('idle');
   server = spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--fixture',fixture,'--port','0','--launch-id',instance],
     {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:directory}});
@@ -59,20 +67,39 @@ export async function recordedAction(kind:string) {
   for (let attempt=0; attempt<100 && recorded().at(-1)?.kind!==kind; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
 }
 export const recorded = () => existsSync(actions) ? readFileSync(actions,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)) : [];
-export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;errors?:string[];snapshot?:DashboardView;fixedTime?:boolean}={}):Promise<Page> {
+export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;
+  errors?:string[];snapshot?:DashboardView;fixedTime?:boolean;deviceScaleFactor?:number;
+  trackerQueue?:ProjectTrackerQueue|((project:string)=>Promise<ProjectTrackerQueue>)}={}):Promise<Page> {
   use(state);
   if (options.snapshot) writeFileSync(fixture,JSON.stringify(options.snapshot));
   const width = options.width??1016;
   const page = await browser!.newPage({viewport:{width,height:options.height??900},colorScheme:options.dark?'dark':'light',
-    ...(options.mobile?{isMobile:true,hasTouch:true}:{})});
+    deviceScaleFactor:options.deviceScaleFactor,...(options.mobile?{isMobile:true,hasTouch:true}:{})});
   page.setDefaultTimeout(8_000);
+  const trackerQueue=options.trackerQueue;
+  if(trackerQueue)await page.route('**/api/project-tracker?*',async route=>{
+    const project=new URL(route.request().url()).searchParams.get('project')!;
+    const queue=typeof trackerQueue==='function'?await trackerQueue(project):trackerQueue;
+    await route.fulfill({json:queue});
+  });
   if (options.errors) {
     page.on('pageerror',error=>options.errors!.push(error.message));
     page.on('console',message=>{if (message.type()==='error') options.errors!.push(message.text());});
+    if(engine==='webkit'){
+      await page.exposeFunction('recordCspViolation',(message:string)=>options.errors!.push(message));
+      await page.addInitScript(()=>document.addEventListener('securitypolicyviolation',event=>{
+        (window as unknown as {recordCspViolation(message:string):void})
+          .recordCspViolation(event.effectiveDirective+' blocked '+event.blockedURI+' at '+event.lineNumber);
+      }));
+    }
   }
   await page.clock.install({time:now});
   if (options.fixedTime) await page.clock.setFixedTime(now);
-  await signIn(page);
+  try {await signIn(page);}
+  catch(error) {
+    if(options.errors?.length) throw Error(options.errors.join('\n'),{cause:error});
+    throw error;
+  }
   if (options.path) await page.goto(base+options.path);
   // The shell is there at once; the page is ready when the first snapshot replaced it.
   await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));

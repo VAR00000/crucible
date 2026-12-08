@@ -31,6 +31,7 @@ export interface TicketBinding {
 }
 export interface TicketSettlement {
   outcome:'Delivered'|'Blocked'|'Cancelled'|'Superseded'|'CloseFailed';commit?:string;verifiedCandidate?:string;evidenceDirectory?:string;closed:boolean;at:string;reason?:string;
+  deliveredCommits?:string[];
   error?:string;pending?:true;alreadySatisfied?:true;checks?:string[];replacement?:string;closeRetry?:{comment?:string};
   owner?:TicketOwner;commentMarker?:string;
 }
@@ -38,7 +39,7 @@ export function ticketCloseFailure(binding:TicketBinding|undefined):string|undef
   const settlement=binding?.settlement;
   if(settlement&&!settlement.pending&&!settlement.closed&&['Delivered','Superseded','CloseFailed'].includes(settlement.outcome))return settlement.error;
 }
-type DeliveredTicket={outcome:'Delivered';commit?:string;verifiedCandidate?:string;evidenceDirectory?:string;met?:boolean[];notes?:string[];acceptance?:string[];decisions?:DecisionRecord[];
+type DeliveredTicket={outcome:'Delivered';commit?:string;deliveredCommits?:string[];verifiedCandidate?:string;evidenceDirectory?:string;met?:boolean[];notes?:string[];acceptance?:string[];decisions?:DecisionRecord[];
   alreadySatisfied?:true;checks?:string[];criteria?:TicketCriterionEvidence[]};
 /** `met` is the Verifier's per-criterion result in acceptance order. */
 export type TicketResult=DeliveredTicket|{outcome:'Superseded';replacement:string;reason:string;met?:never}|{outcome:'Blocked'|'Cancelled';reason:string;met?:boolean[];
@@ -249,7 +250,7 @@ export async function settleTicket(store:FactoryStore,id:string,key:string,resul
     if(options.failedClose==='retry'&&!retry)return binding;
     const at=new Date().toISOString();
     const reason=result.outcome==='Delivered'?undefined:result.reason;
-    const {commit,verifiedCandidate,evidenceDirectory,alreadySatisfied,checks}=result.outcome==='Delivered'?result:{};
+    const {commit,deliveredCommits,verifiedCandidate,evidenceDirectory,alreadySatisfied,checks}=result.outcome==='Delivered'?result:{};
     const externalSatisfaction=alreadySatisfied&&binding.created!==true;
     if(externalSatisfaction&&!options.satisfactionAction&&!retry&&!previous?.pending)return;
     const intake=store.intake(id),selected=options.capturedProject??project(store,intake),tracker=binding.ticket&&trackerFor(store,intake,options);
@@ -273,6 +274,7 @@ export async function settleTicket(store:FactoryStore,id:string,key:string,resul
     const commentMarker=(previous?.pending||options.failedClose==='retry')&&previous?.commentMarker||`Crucible settlement ${randomUUID()}`;
     const settlement:TicketSettlement={outcome:result.outcome,closed:false,at,commentMarker,
       ...(commit?{commit}:{}),...(verifiedCandidate?{verifiedCandidate}:{}),...(evidenceDirectory?{evidenceDirectory}:{}),...(reason?{reason}:{}),
+      ...(deliveredCommits?.length?{deliveredCommits}:{}),
       ...(alreadySatisfied?{alreadySatisfied}:{}),...(checks?.length?{checks}:{}),
       ...(result.outcome==='Superseded'?{replacement:result.replacement}:{})};
     const {reviewed,items,verified,changed}=acceptanceItems(intake,key,result,selected);
@@ -330,7 +332,7 @@ function decisionsForDelivery(state:string,identity:string,at:string,narrowed:Na
   return decisionsAt(state,identity,at).filter(decision=>decision.kind!=='narrow'||narrowed&&decision.remainder?.url===narrowed.followUp.url);
 }
 
-export async function settleObservedDelivery(store:FactoryStore,id:string,receipt:Pick<GoalOutcomeReceipt,'key'|'evidenceDirectory'|'satisfaction'|'narrowed'|'deliveredCommit'|'verifiedCandidate'|'followUps'>,
+export async function settleObservedDelivery(store:FactoryStore,id:string,receipt:Pick<GoalOutcomeReceipt,'key'|'evidenceDirectory'|'satisfaction'|'narrowed'|'deliveredCommit'|'deliveredCommits'|'verifiedCandidate'|'followUps'>,
   options:SettlementOptions & {goalDirectory?:string}={}):Promise<TicketBinding|undefined>{
   const binding=store.tickets(id).find(item=>item.outcome===receipt.key);
   if(!binding||binding.settlement&&!binding.settlement.pending&&(!options.failedClose||!ticketCloseFailure(binding)))return binding;
@@ -349,6 +351,7 @@ export async function settleObservedDelivery(store:FactoryStore,id:string,receip
       evidenceDirectory:receipt.evidenceDirectory,decisions,alreadySatisfied:true},options);
   }
   return settleTicket(store,id,receipt.key,{outcome:'Delivered',...verdict,...(receipt.deliveredCommit?{commit:receipt.deliveredCommit,verifiedCandidate:receipt.verifiedCandidate}:{}),
+    deliveredCommits:receipt.deliveredCommits??binding.settlement?.deliveredCommits,
     ...(receipt.followUps?.length?{notes:receipt.followUps}:{}),criteria:undefined,evidenceDirectory:receipt.evidenceDirectory,decisions},options);
 }
 
@@ -364,14 +367,14 @@ export async function settleObservedTickets(store:FactoryStore,id:string,goal:Ob
       const previous=item.settlement;
       if(previous?.pending&&previous.outcome==='Delivered'&&!previous.alreadySatisfied){
         await settleObservedDelivery(store,id,receipt?.status==='Delivered'?receipt:{key:item.outcome,deliveredCommit:previous.commit,
-          verifiedCandidate:previous.verifiedCandidate,evidenceDirectory:previous.evidenceDirectory},options);
+          deliveredCommits:previous.deliveredCommits,verifiedCandidate:previous.verifiedCandidate,evidenceDirectory:previous.evidenceDirectory},options);
         continue;
       }
       if(previous&&(previous.pending&&(previous.outcome==='Delivered'||previous.outcome==='Superseded')||
         !previous.pending&&goal.status!=='CANCELLED'&&(previous.closeRetry||previous.outcome==='Superseded'))){
         const result:TicketResult=previous.replacement
           ?{outcome:'Superseded',replacement:previous.replacement,reason:previous.reason!}
-          :{outcome:'Delivered',commit:previous.commit,verifiedCandidate:previous.verifiedCandidate,
+          :{outcome:'Delivered',commit:previous.commit,deliveredCommits:previous.deliveredCommits,verifiedCandidate:previous.verifiedCandidate,
             evidenceDirectory:previous.evidenceDirectory,alreadySatisfied:previous.alreadySatisfied,checks:previous.checks};
         if(await settleTicket(store,id,item.outcome,result,{...options,failedClose:previous.pending?undefined:previous.closeRetry?'retry':'replace'}))continue;
       }
@@ -382,7 +385,8 @@ export async function settleObservedTickets(store:FactoryStore,id:string,goal:Ob
         continue;
       }
       if(!previous?.pending&&(receipt?.status==='Superseded'||previous&&goal.status!=='CANCELLED'))continue;
-      const result:TicketResult=roots.length?{outcome:'Blocked',waitsFor:roots.map(label),reason:shortReason(roots.map(key=>{const root=receipts.find(entry=>entry.key===key)!;return root.waiting?.reason??root.reason??'';}).join('; '))}
+      const result:TicketResult=receipt?.status==='Cancelled'?{outcome:'Cancelled',reason:receipt.reason??'the human cancelled it'}
+        :roots.length?{outcome:'Blocked',waitsFor:roots.map(label),reason:shortReason(roots.map(key=>{const root=receipts.find(entry=>entry.key===key)!;return root.waiting?.reason??root.reason??'';}).join('; '))}
         :receipt?.status==='Blocked'?{outcome:'Blocked',reason:receipt.waiting?.reason??receipt.reason??goalReason??`it did not pass verification or delivery; details: crucible status --intake ${id} ${item.outcome}`,
           ...(receipt.waiting?.resumeCondition===expiredOwnerResponse?{ownerHoldExpired:true}:{})}
         :goal.status==='COMPLETED'?{outcome:'Blocked',reason:goalReason??`the goal ended without delivering it; details: crucible status --intake ${id}`}

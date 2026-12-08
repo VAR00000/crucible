@@ -10,6 +10,7 @@ import {readBackendConfiguration} from '../src/backend-config.ts';
 import {resolveAdmissionBackend} from '../src/backend-startup.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {loadProject} from '../src/project.ts';
+import {shellSegments} from '../src/mvp-hook.ts';
 import {recordReleaseSmoke} from '../src/release-smoke.ts';
 import {redactCredentials} from '../src/report-output.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
@@ -132,7 +133,7 @@ function hasGuardedCommit(directory) {
     if (entry.isFile() && entry.name==='admitted-commands.jsonl' &&
       readFileSync(join(directory,entry.name),'utf8').split('\n').filter(Boolean).some(line=>{
         const row=JSON.parse(line);
-        return row.mode==='change' && /(?:^|; |&& )git (?:--no-pager )?commit /.test(row.command);
+        return row.mode==='change' && shellSegments(row.command)?.some(command=>/^git\s+(?:--no-pager\s+)?commit\s/.test(command));
       })) return true;
   }
   return false;

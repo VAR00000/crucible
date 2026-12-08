@@ -136,7 +136,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
   }
 
   async function inspectExportScope(store:FactoryStore,scope:CiExportScope,fix:boolean,signal:AbortSignal,
-    env:NodeJS.ProcessEnv,wait:boolean,observeWait?:ObserveExportWait):Promise<string[]> {
+    env:NodeJS.ProcessEnv,wait:boolean,observeWait?:ObserveExportWait,preserveEnded=false):Promise<string[]> {
     const {repository}=scope,repo=dirname(store.filename);
     try{
       let held:string|undefined;
@@ -152,7 +152,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
         const age=Math.max(0,Math.floor((Date.now()-holder.started)/1000));
         held=`Public CI export lock on ${repository} held by ${holder.ticket} (attempt ${holder.attempt}, pid ${holder.pid}, since ${since}, age ${age}s).`;
         observeWait?.(ciExportLockWait(holder));
-      });
+      },undefined,{preserveEnded});
       if(!branches)return [held??`A public CI export is active on ${repository}.`];
       return branches.map(branch=>`Temporary branch ${branch} on ${repository} is awaiting removal.`);
     }catch{
@@ -161,7 +161,8 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
     }
   }
 
-  async function inspectExports(store:FactoryStore,fix:boolean,signal:AbortSignal,env=process.env,wait=false):Promise<string[]> {
+  async function inspectExports(store:FactoryStore,fix:boolean,signal:AbortSignal,env=process.env,wait=false,
+    {preserveEnded=false}={}):Promise<string[]> {
     const notes:string[]=[];
     const scopes=store.ciExportScopes();
     for(const project of store.projects())for(const configured of project.ciChecks??[]){
@@ -177,7 +178,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       const key=repository.toLowerCase()+' '+branchPrefix;
       if(seen.has(key))continue;
       seen.add(key);
-      notes.push(...await inspectExportScope(store,scope,fix,signal,env,wait));
+      notes.push(...await inspectExportScope(store,scope,fix,signal,env,wait,undefined,preserveEnded));
     }
     return notes;
   }

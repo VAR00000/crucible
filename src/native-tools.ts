@@ -529,9 +529,11 @@ async function call(name:string,args:any){
     let finished=jobs.length>0&&jobs.every(job=>['Delivered','Completed','Cancelled'].includes(job.phase));
     if(!separate&&intake.temporalAdmission){
       const status=await temporalStatus(intake.id);
-      finished=status?.status==='CANCELLED'||(status?.status==='COMPLETED'&&'outcomeReceipts' in status&&
-        !!status.outcomeReceipts?.length&&status.outcomeReceipts.every(outcome=>outcome.status!=='Blocked')&&
-        (status.outcomeReceipts.length===1||status.outcomeReceipts.every(outcome=>outcome.status==='Superseded')||
+      const receipts=status&&'outcomeReceipts' in status?status.outcomeReceipts:undefined;
+      const remaining=receipts?.filter(outcome=>outcome.status!=='Cancelled'||outcome.workflowId)??[];
+      finished=status?.status==='CANCELLED'||(status?.status==='COMPLETED'&&
+        !!receipts?.length&&remaining.every(outcome=>outcome.status!=='Blocked')&&
+        (remaining.length<=1||remaining.every(outcome=>outcome.status==='Superseded')||
           ('aggregate' in status&&!!status.aggregate&&finalReviewReport(status.aggregate).aggregate!==false)));
     }
     if(!separate&&!finished)

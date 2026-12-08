@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter,once} from 'node:events';
-import {existsSync,mkdirSync,mkdtempSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {hostname,tmpdir,userInfo} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -17,8 +17,222 @@ import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {GitDelivery} from '../../src/git.ts';
 import {performAction} from '../../src/dashboard-actions.ts';
+import {DashboardData} from '../../src/dashboard-data.ts';
+import {watchObservation} from '../../src/watch-events.ts';
 import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
 import {finalReviewTestOptions,withWorkflowProgress,workflowTimeoutMs} from './goal-history-progress.mjs';
+
+const legacyHistory=new URL('./fixtures/goal-before-outcome-control.json',import.meta.url);
+test('the current goal workflow replays a recorded child cancellation from main', {timeout:60_000}, async()=>{
+  // Recorded with this file's isolated service and the workflow bundle from main at 3fca1172.
+  const contents=readFileSync(legacyHistory,'utf8');
+  const localNames=[hostname(),userInfo().username].filter(Boolean).map(name=>name.toLowerCase());
+  const checkForLocalNames=text=>assert.ok(
+    localNames.every(name=>!text.toLowerCase().includes(name)),
+    'Recorded history contains the local hostname or username. Scrub it before committing.',
+  );
+  checkForLocalNames(contents);
+  const history=JSON.parse(contents,(key,value)=>{
+    if(key==='data'&&typeof value==='string')checkForLocalNames(Buffer.from(value,'base64').toString('utf8'));
+    return value;
+  });
+  const [{Worker},{factoryWorkflows}]=await Promise.all([import('@temporalio/worker'),import('./service.mjs')]);
+  assert.ok(history.events.some(event=>event.childWorkflowExecutionCanceledEventAttributes));
+  assert.ok(!history.events.some(event=>event.markerRecordedEventAttributes?.markerName==='core_patch'));
+  await Worker.runReplayHistory(await factoryWorkflows(),history,'goal-before-outcome-control');
+});
+
+test('real CLI controls pending and dispatched outcomes while a cancelled planning check is still running', {timeout:60_000}, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
+    import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
+  ]);
+  const root=mkdtempSync(join(tmpdir(),'hf-pending-controls-')),repo=join(root,'repo'),state=join(root,'state');
+  mkdirSync(repo);mkdirSync(state);
+  await new GitDelivery().command(repo,'init','-b','main');
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>store.close());
+  const project={id:'fixture',repo,target:'main',checks:[]};
+  store.registerProject(project);
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const brief={outcome:'Control pending outcomes',acceptance:['Controls take effect'],dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  const server=await service(root,{persistent:false});
+  t.after(()=>server.close());
+  const connection=await NativeConnection.connect({address:server.address});
+  t.after(()=>connection.close());
+  const taskQueue=randomUUID(),client=new Client({connection:server.connection,namespace:server.namespace});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const prepared=[],executed=[];
+  const worker=await createFactoryWorker({connection,namespace:server.namespace,taskQueue,...await factoryWorkflows(),activities:{
+    readGoalPlan:()=>[
+      {key:'cancelled',effect:'change',dependencies:[],trackerTicket:true},
+      {key:'dependent',effect:'change',dependencies:['cancelled']},
+      {key:'paused',effect:'change',dependencies:[]},
+      {key:'resumed',effect:'change',dependencies:[]},
+    ],
+    readGoalConcurrency:()=>2,acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},
+    prepareGoalTicketCheck:async(_manifest,key,phase)=>{
+      assert.deepEqual([key,phase],['cancelled','planning']);
+      entered.resolve();
+      await release.promise;
+      return {acceptance:[]};
+    },
+    recordGoalTicketChecks:()=>true,
+    prepareGoalOutcome:(_manifest,{key})=>{
+      prepared.push(key);
+      return [{id:key,directory:key,cwd:repo,executable:'node',args:[]},[],undefined,undefined,key==='resumed'];
+    },
+    acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
+    executeInvocation:invocation=>{
+      executed.push(invocation);
+      return {state:'completed',directory:invocation.directory,exitCode:0};
+    },
+  }});
+  const cli=fileURLToPath(new URL('../../src/cli.ts',import.meta.url)),instruction=join(root,'amend.txt'),additional=join(root,'additional.txt');
+  const goalInstruction=join(root,'goal-amend.txt');
+  writeFileSync(instruction,'Apply the corrected acceptance.');
+  writeFileSync(additional,'Keep the result available.');
+  writeFileSync(goalInstruction,'Retain the goal-wide correction.');
+  const run=async(command,...args)=>{
+    const {stdout}=await promisify(execFile)(process.execPath,[cli,command,'--intake',intake.id,'--state',state,...args],
+      {windowsHide:true,signal:t.signal,env:{...process.env,LOCALAPPDATA:root,HERDR_TEMPORAL_ADDRESS:server.address,
+        HERDR_FACTORY_DASHBOARD:'off'}});
+    if(command==='status')assert.equal([...stdout.matchAll(/"\w*revision"\s*:/gi)].length,1,stdout);
+    return JSON.parse(stdout);
+  };
+  await worker.runUntil(async()=>{
+    const args=[{path:'fixture',sha256:'fixture'}],fingerprint=assignmentFingerprint(args);
+    const admission={revision:intake.revision,address:server.address,namespace:server.namespace,taskQueue,workflowType:'goalWorkflow',fingerprint};
+    const retained=store.recordTemporalAdmission(intake.id,admission);
+    assert.ok(store.claimTemporalStart(intake.id,retained.workflowId));
+    const handle=await client.workflow.start('goalWorkflow',{workflowId:retained.workflowId,taskQueue,args,memo:{assignmentFingerprint:fingerprint}});
+    store.recordTemporalAdmission(intake.id,admission,handle.firstExecutionRunId);
+    try{
+      await entered.promise;
+      const goal=await run('status');
+      assert.equal(goal.controlRevision,0);
+      assert.equal((await run('pause','0','goal-pause')).controlRevision,1);
+      await assert.rejects(run('resume','0','stale-goal-resume'),/stale revision: current is 1/);
+      assert.equal((await run('status')).control.pausedByUser,true);
+      assert.equal((await run('resume','1','goal-resume')).controlRevision,2);
+      const pending=await run('status','paused');
+      assert.equal(pending.controlRevision,0);
+      assert.equal(pending.outcomeDispatch,'pending');
+      assert.equal((await run('amend','0','pending-amend',instruction,'paused')).controlRevision,1);
+      await assert.rejects(run('pause','0','stale-pause','paused'),/stale revision: current is 1/);
+      const afterStale=await run('status','paused');
+      assert.equal(afterStale.controlRevision,1);
+      assert.equal(afterStale.control.pendingAmendments,1);
+      assert.equal(afterStale.control.pausedByUser,false);
+      assert.equal((await run('pause','1','pending-pause','paused')).controlRevision,2);
+      assert.equal((await run('pause','0','pause-before-resume','resumed')).controlRevision,1);
+      assert.equal((await run('resume','1','pending-resume','resumed')).controlRevision,2);
+      assert.equal((await run('cancel','cancelled')).status,'cancellation-requested');
+      const siblingDeadline=AbortSignal.any([t.signal,AbortSignal.timeout(8_000)]);
+      await server.connection.withAbortSignal(siblingDeadline,async()=>{
+        while(!executed.some(invocation=>invocation.id==='resumed'))await delay(50,undefined,{signal:siblingDeadline});
+      });
+      assert.ok(!executed.some(invocation=>invocation.id==='paused'));
+      const dispatched=await run('status','paused');
+      assert.equal(dispatched.controlRevision,2);
+      assert.equal(dispatched.control.pausedByUser,true);
+      await assert.rejects(run('amend','1','stale-child-amend',instruction,'paused'),/stale revision: current is 2/);
+      assert.deepEqual(await run('status','paused'),dispatched);
+      assert.equal((await run('amend','2','child-amend',additional,'paused')).controlRevision,3);
+      assert.equal((await run('pause','3','child-pause','paused')).controlRevision,4);
+      await assert.rejects(run('resume','3','stale-child-resume','paused'),/stale revision: current is 4/);
+      assert.equal((await run('status','paused')).control.pausedByUser,true);
+      const currentGoal=await run('status');
+      assert.equal((await run('amend',String(currentGoal.controlRevision),'goal-amend',goalInstruction)).controlRevision,
+        currentGoal.controlRevision+1);
+      const amendedGoal=await run('status');
+      assert.equal(amendedGoal.controlRevision,currentGoal.controlRevision+1);
+      const amendedChild=await run('status','paused');
+      assert.equal(amendedChild.controlRevision,5);
+      assert.equal(amendedChild.control.pausedByUser,true);
+      await assert.rejects(run('amend',String(currentGoal.controlRevision),'stale-goal-amend',instruction),
+        new RegExp('stale revision: current is '+amendedGoal.controlRevision));
+      assert.deepEqual(await run('status'),amendedGoal);
+      assert.deepEqual(await run('status','paused'),amendedChild);
+      assert.equal((await run('resume','5','child-resume','paused')).controlRevision,6);
+    }finally{release.resolve();}
+    const result=await handle.result(),receipts=Array.isArray(result)?result:result.outcomes;
+    assert.equal(receipts.find(receipt=>receipt.key==='cancelled')?.status,'Cancelled');
+    assert.deepEqual(receipts.find(receipt=>receipt.key==='dependent')?.blockedBy,['cancelled']);
+    const data=new DashboardData(state,'http://127.0.0.1','fixture',()=>undefined);
+    t.after(()=>data.close());
+    const view=await data.refresh(undefined,undefined,{readOnly:true,mode:'observe'});
+    const goal=[...view.history,...view.needsYou].find(goal=>goal.id===intake.id);
+    assert.equal(goal?.outcomes.find(outcome=>outcome.key==='dependent')?.state,'held');
+    assert.deepEqual(watchObservation(view).candidates.filter(candidate=>candidate.event.kind==='needs-owner').map(candidate=>candidate.outcome),
+      ['dependent']);
+    assert.deepEqual(prepared.sort(),['paused','resumed']);
+    const input=executed.find(invocation=>invocation.id==='paused')?.stdin??'';
+    assert.match(input,/Apply the corrected acceptance/);
+    assert.match(input,/Keep the result available/);
+    assert.match(input,/Retain the goal-wide correction/);
+  });
+});
+
+test('cancelling a ticket during its dispatch observation lets an independent sibling take the slot', {timeout:60_000}, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const [{Client},{NativeConnection,Worker},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
+    import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
+  ]);
+  const root=mkdtempSync(join(tmpdir(),'hf-dispatch-cancel-'));
+  const server=await service(root,{persistent:false});
+  t.after(()=>server.close());
+  const connection=await NativeConnection.connect({address:server.address});
+  t.after(()=>connection.close());
+  const taskQueue=randomUUID(),client=new Client({connection:server.connection,namespace:server.namespace});
+  const recording=Promise.withResolvers(),release=Promise.withResolvers(),siblingSlot=Promise.withResolvers();
+  const workflows=await factoryWorkflows();
+  const worker=await createFactoryWorker({connection,namespace:server.namespace,taskQueue,...workflows,activities:{
+    readGoalPlan:()=>[
+      {key:'cancelled',effect:'change',dependencies:[],trackerTicket:true},
+      {key:'sibling',effect:'change',dependencies:[]},
+    ],
+    readGoalConcurrency:()=>1,
+    prepareGoalTicketCheck:()=>({acceptance:[]}),
+    recordGoalTicketChecks:async(_manifest,key,checks)=>{
+      assert.equal(key,'cancelled');
+      if(checks.at(-1).phase==='dispatch'){
+        recording.resolve();
+        await release.promise;
+      }
+      return true;
+    },
+    acquireGoalSlot:(_manifest,owner)=>{
+      assert.ok(owner.endsWith('/sibling'),owner);
+      siblingSlot.resolve(true);
+      return true;
+    },
+    releaseGoalSlot:()=>{},
+    prepareGoalOutcome:(_manifest,{key})=>[{id:key,directory:key,cwd:root,executable:'node',args:[]},[],
+      undefined,{state:'completed',exitCode:0,directory:key}],
+  }});
+  const history=await worker.runUntil(async()=>{
+    const handle=await client.workflow.start('goalWorkflow',{
+      workflowId:taskQueue,taskQueue,args:[{path:'fixture',sha256:'fixture'}],
+    });
+    try{
+      await recording.promise;
+      assert.equal((await handle.executeUpdate('controlOutcome',{args:[{kind:'cancel',key:'cancelled'}]})).status,'cancellation-requested');
+      const deadline=new AbortController();
+      try{
+        assert.equal(await Promise.race([siblingSlot.promise,delay(8_000,false,{signal:deadline.signal})]),true,
+          'An independent sibling must acquire the slot before the cancelled dispatch observation returns');
+      }finally{deadline.abort();}
+    }finally{release.resolve();}
+    const result=await handle.result(),receipts=Array.isArray(result)?result:result.outcomes;
+    assert.equal(receipts.find(receipt=>receipt.key==='cancelled')?.status,'Cancelled');
+    assert.ok(receipts.find(receipt=>receipt.key==='sibling')?.workflowId);
+    return handle.fetchHistory();
+  });
+  await Worker.runReplayHistory(workflows,history,taskQueue);
+});
 
 test('Temporal replays current goals while waiting for admission and after completion', {timeout:60_000}, async t=>{
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');

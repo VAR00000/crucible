@@ -16,7 +16,7 @@ import { factoryTaskQueue } from './worker-queue.mjs';
 import { stateTaskQueue } from '../worker-queue.ts';
 import { factoryHome } from '../state-home.ts';
 import { activationInProgress, assertWorkerOwner, assertWorkerState, lockWorkerStartup } from '../worker-ownership.ts';
-import { recordMissingWorkerExit, workerEvents, workerLogger } from '../worker-log.ts';
+import { recordMissingWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../worker-log.ts';
 import { samePath } from '../path-identity.ts';
 
 function compatibleWorkerBinding(owner) {
@@ -137,9 +137,15 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
       while (!store.runnerIsAlive()) {
         const detail = await inspectFactoryTerminal(state, terminal, environment);
         if (detail.state !== 'live') {
-          const message='Temporal worker exited before claiming Factory ownership'+(detail.exit_code==null?'':` (code ${detail.exit_code})`);
-          if(!workerEvents(state).some(event=>event.event==='exit'&&event.terminal===terminal))
-            workerLogger(state)('exit',{terminal,pid:detail.pid,code:detail.exit_code??null,signal:detail.signal??null,reason:message});
+          const exit=workerTerminalExit(detail);
+          const owner=store.runnerOwner();
+          if(owner?.terminal===terminal)await recordMissingWorkerExit(state,owner);
+          const recorded=workerEvents(state).findLast(event=>event.event==='exit'&&event.terminal===terminal);
+          const code=recorded?.code??exit.code;
+          const message='Temporal worker exited before claiming Factory ownership'+(code==null?'':` (code ${code})`);
+          if(!recorded)
+            workerLogger(state)('exit',{terminal,pid:detail.pid,...exit,detail:message,stopRequested:false,
+              stderr:'not available',peakWorkingSetBytes:'not available',uptimeMs:'not available'});
           throw Error(message);
         }
         if (Date.now() >= deadline) throw new Error('Temporal worker ownership is not yet observed');

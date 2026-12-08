@@ -201,6 +201,24 @@ export function checkWindowsJobHelper():string {
   });
 }
 
+/** Keep the exact process handle alive until Windows has reported its exit. */
+export async function observeWorkerExit(pid:number,identity:string,receipt:string):Promise<void> {
+  const child=withWindowsJobExecutable(path=>spawn(path,['observe-worker-exit',String(pid),identity,receipt],
+    {detached:true,windowsHide:true,stdio:['ignore','pipe','ignore']}));
+  try {
+    await new Promise<void>((ready,fail)=>{
+      const timer=setTimeout(()=>{child.kill();fail(Error('Worker exit observer did not become ready'));},5_000);
+      const finish=(error?:Error)=>{clearTimeout(timer);if(error)fail(error);else ready();};
+      child.once('error',finish);
+      child.stdout.once('end',()=>finish(Error('Worker exit observer closed before it was ready')));
+      child.stdout.once('data',()=>finish());
+    });
+  } finally {
+    child.stdout.destroy();
+    child.unref();
+  }
+}
+
 const jobName=(id:string)=>{
   if(!/^[a-zA-Z0-9-]+$/.test(id))throw new Error('Invalid invocation job identity');
   return `Local\\herdr-factory-${id}`;

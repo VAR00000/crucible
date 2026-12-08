@@ -28,7 +28,7 @@ export function compareReleaseVersions(left: string, right: string): number {
     if (order) return order;
   }
   // A promoted release sorts after the canaries for the same version.
-  return (a.day ?? 'stable').localeCompare(b.day ?? 'stable') || compareDigits(a.sequence ?? '0',b.sequence ?? '0');
+  return (a.day ?? 'stable').localeCompare(b.day ?? 'stable') || compareDigits(a.sequence ?? '1',b.sequence ?? '1');
 }
 
 export interface ReleaseSelection {

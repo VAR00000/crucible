@@ -120,9 +120,10 @@ test('a split request says what it is, runs its tickets in order with their own 
 test('every pipeline step and the repair badge explain themselves, and the page has a legend',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('busy');
-  // The request's own line opens the whole request, every ticket's pipeline in it.
+  // A ticket links to the whole request and its dependency order.
   await tab(page,'Now');
-  await page.locator('.desk-ticket',{hasText:'Monthly budgets per category'}).first().click();
+  await page.locator('#now-running .desk-ticket',{hasText:'Budgets file parser'}).click();
+  await page.getByRole('button',{name:'Open the whole request'}).click();
   const body = page.locator('#sheet-body');
   await body.locator('article').first().waitFor();
   const titles = await body.locator('.desk-step').evaluateAll(items=>items.map(item=>item.getAttribute('title')??''));
@@ -131,7 +132,8 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   if (await queued.count()) assert.match(await queued.innerText(),/Waiting for/);
   await page.keyboard.press('Escape');
   await page.locator('#help > summary').click();
-  assert.match(await page.locator('#help .help-panel').innerText(),/Now[\s\S]*Needs you[\s\S]*Repair[\s\S]*Final review[\s\S]*Acceptance[\s\S]*Temporal run/);
+  assert.match(await page.locator('#help .help-panel').innerText(),
+    /Now shows what needs you, what's running, what's next and what was delivered in the last 24 hours\.[\s\S]*Repair[\s\S]*Final review[\s\S]*Acceptance[\s\S]*Temporal run/);
   await page.close();
 });
 
@@ -202,7 +204,7 @@ test('an invariant rejection reads plainly, and a slow or flaky delivery shows i
 test('on a phone, invariants read by number and title, broken first, all-held folds to one line, and a row opens to its evidence and rule',async t=>{
   if (skip()) return t.skip(skip() as string);
   let page = await open('invariants-held',{width:390});
-  let body = await detail(page,/./);
+  let body = await detail(page,'Owner capture command');
   await body.getByRole('tab',{name:'Evidence'}).click();
   const section = body.locator('.invariants');
   const all = section.locator('.invariant-all > summary');
@@ -219,7 +221,7 @@ test('on a phone, invariants read by number and title, broken first, all-held fo
   assert.doesNotMatch(await section.innerText(),/\*\*/);
   await page.close();
   page = await open('invariants-broken',{width:390});
-  body = await detail(page,/./);
+  body = await detail(page,'Owner capture command');
   await body.getByRole('tab',{name:'Evidence'}).click();
   const broken = body.locator('.invariants');
   assert.equal(await broken.locator('.invariant-all').count(),0,'a broken invariant never folds');
@@ -317,7 +319,7 @@ test('waiting on a running prerequisite, on something outside the Factory and on
   await page.keyboard.press('Escape');
   const external = page.locator('[data-desk-row]',{hasText:'Validated dataset from the owner capture'});
   assert.match(await external.locator('.desk-chip').innerText(),/Needs you/);
-  assert.match(await external.locator('.desk-cell-role .desk-cell-value').innerText(),/^waits for the owner's capture/i);
+  assert.match(await external.locator('.desk-cell-role .desk-cell-value').innerText(),/waiting for the owner's capture/i);
   assert.doesNotMatch(await external.locator('.desk-chip').innerText(),/Queued|Not started|Blocked/);
   await shot(page,'split-partly');
   await page.close();

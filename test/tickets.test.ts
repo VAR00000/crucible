@@ -16,6 +16,7 @@ import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 import {setArchived} from '../src/dashboard-archive.ts';
 import {bootstrapAcceptance} from '../src/temporal/root-assignment.ts';
 import {acceptanceSection} from '../src/acceptance-checklist.ts';
+import {exemptFixtureConsistency} from './suite-consistency.ts';
 
 function fixture(tracker?:Project['tracker'],remote?:string){
   const root=mkdtempSync(join(tmpdir(),'hf-tickets-')),repo=join(root,'repo');mkdirSync(repo);
@@ -617,6 +618,7 @@ function runBackfill(root:string,env:NodeJS.ProcessEnv,...options:string[]){
 for(const integrated of [false,true])test(integrated?'a joint delivery settles at the merge commit and retains the ticket’s own acceptance':
   'a delivered goal receipt supplies per-criterion evidence when it settles the ticket',async()=>{
   const {store,env,root}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'The synthetic goal receipt supplies delivery hashes without publishing Git commits.');
   try{
     const acceptance=['CSV includes a header','The report records when it ran'];
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
@@ -678,6 +680,7 @@ for(const scenario of ['no criteria','file existence only','target moved','exter
 
 test('settling a delivered rerun uses its receipt instead of an earlier narrowing in the ticket ledger',async()=>{
   const {store,env,root,calls}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'The synthetic rerun receipt records a delivery without publishing a Git commit.');
   try{
     const acceptance=['Export CSV','Export JSON','Report failed exports'];
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
@@ -713,6 +716,7 @@ test('delivery refuses a saved binding in a different GitHub repository',async()
 
 test('backfill refuses a saved binding in a different GitHub repository',async()=>{
   const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'The foreign binding is seeded with an unpublished delivery.');
   try{
     const acceptance=['Export CSV'],commit='a'.repeat(40);
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
@@ -730,6 +734,7 @@ test('backfill refuses a saved binding in a different GitHub repository',async()
 for(const {moveOn,conflict} of [{moveOn:1,conflict:false},{moveOn:2,conflict:false},{moveOn:2,conflict:true}])
   test(`Azure backfill skips an item moved before ${conflict?'the conflict comment':`acceptance read ${moveOn}`}`,async()=>{
     const {store,env,calls,root}=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Widgets'});
+    exemptFixtureConsistency(root,'The moved-item backfill fixture seeds a delivery without publishing a Git commit.');
     try{
       const acceptance=['Export CSV'],commit='a'.repeat(40);
       const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
@@ -750,6 +755,7 @@ for(const {moveOn,conflict} of [{moveOn:1,conflict:false},{moveOn:2,conflict:fal
 
 test('backfill cannot borrow an earlier review of the same commit when the final pass has no criteria',async()=>{
   const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'The competing verifier reports refer to a synthetic delivery commit.');
   try{
     const acceptance=['Export CSV'],commit='a'.repeat(40);
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
@@ -766,6 +772,7 @@ test('backfill cannot borrow an earlier review of the same commit when the final
 
 test('backfill previews verified checkboxes on delivered tickets in open projects and applies them idempotently',async()=>{
   const {store,env,calls,root,project}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'The saved ticket deliveries and mismatched verifier report use unpublished commit hashes.');
   const candidate='a'.repeat(40),at='2026-12-01T19:40:00.000Z';
   const file=join(root,'calls.jsonl.body');
   try{
@@ -810,6 +817,7 @@ test('backfill previews verified checkboxes on delivered tickets in open project
 
 test('backfill uses the retained delivery receipt and the decisions in effect at delivery',async()=>{
   const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'The retained goal receipt supplies a synthetic delivery commit.');
   try{
     const acceptance=['CSV works','JSON works'];
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
@@ -840,6 +848,7 @@ test('backfill uses the retained delivery receipt and the decisions in effect at
 
 for(const ownerEdit of [undefined,'Owner saved another requirement.'])test('backfill stops an archived project before '+(ownerEdit?'posting a conflict comment':'editing a ticket'),async()=>{
   const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'The archived-project backfill fixture seeds an unpublished delivery.');
   try{
     const acceptance=['Export CSV'],commit='a'.repeat(40);
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
@@ -856,6 +865,7 @@ for(const ownerEdit of [undefined,'Owner saved another requirement.'])test('back
 
 test('backfill records at most one conflict comment across runs and bindings of the same issue',async()=>{
   const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
+  exemptFixtureConsistency(root,'Both bindings record a synthetic delivery commit for the conflict test.');
   try{
     const acceptance=['Export CSV'],commit='a'.repeat(40);
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});

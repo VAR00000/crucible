@@ -153,7 +153,7 @@ test('a paused native source assignment reopens its stopped session after Tempor
       const { phase, pausedByUser, controlRevision } = await workflow.query('controlState');
       assert.deepEqual({ phase, pausedByUser, controlRevision }, { phase: 'Paused', pausedByUser: true, controlRevision: 1 });
       assert.equal((await workflow.query('resumeCheckpoint')).invocation.id, id);
-      await assert.rejects(setPaused(false, 0), error => error.cause?.message === 'Stale assignment control revision');
+      await assert.rejects(setPaused(false, 0), error => error.cause?.message === 'stale revision: current is 1');
       assert.deepEqual(observedLaunches(), [initialLaunch]);
       assert.equal(readFileSync(source, 'utf8'), draft);
       assert.equal(await git.target(project), base);

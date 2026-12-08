@@ -2,11 +2,58 @@
 
 ## Unreleased
 
+- Now keeps tickets waiting for overlapping work in Running and marks them as waiting.
+- Running rows keep their elapsed time visible as it updates.
+- The phone header fits at 360 pixels with release notes and notification controls visible.
+- Unanswered planning questions and drafts stay in Needs you on Now until answered or discarded.
+- Acknowledged stalls disappear from the dashboard warnings.
+- Recovered planning questions alert the owner once, even when the dashboard is off.
+- The dashboard recognizes equivalent delivery patches from commits with no parent.
+- A completed issue read with mismatched execution details becomes a failed draft you can discard.
+
+- Handled or acknowledged superagent escalations disappear from dashboard banners and stay in the event history.
+- The dashboard confirms delivery only after finding every delivered commit or an equivalent patch and labels cherry-picked deliveries as landed by hand.
+- Now leads with what needs you, then shows running work with its current step and time, queued tickets in priority order, and deliveries from the last 24 hours.
+- The four Now cards count their own rows and jump to their sections.
+- Running tickets are marked Stuck when progress exceeds their stall threshold.
+- Open warnings fold into one expandable line when there is more than one.
+- On phones, Now uses compact rows that open ticket details.
+- The phone header stays opaque on one line as you scroll.
+- Safari loads the dashboard styles under the existing security policy.
+- The worker recovers completed planning turns in the background and sends one owner event when a draft needs review or discard.
+- The dashboard recovers completed planning replies or shows a failed draft you can discard if the reply is unavailable.
+- Delivery can be confirmed from the installation’s own main branch when it lives in a separate clone.
+- Older delivery receipts without a commit show “Delivered (not verified)” and count only after the workflow completes with delivery.
+- The dashboard applies completed issue reads even when the worker is stopped and lets you discard drafts whose result is missing.
+- Watchers keep receiving escalation events in order, with acknowledgement tracked separately for each watcher.
+- The test audit lets fixture cleanup finish and reports locked databases promptly.
+- The test audit leaves upgrade backups untouched, so rollback can remove them cleanly.
+- The dashboard clears an escalation when its underlying hold closes.
+- Crucible recovers completed work after a worker restart. Doctor checks delivery evidence before reporting a missing change and says when a delivery cannot be verified.
+- A watcher’s acknowledgement leaves another watcher’s escalation order intact.
+- Doctor loads after a fresh install, an upgrade, or a return to stable.
+- Canary installs recognize same-day release tags such as `v1.4.0-canary.20261204.2` and update to them in order.
+- Release publishers can ship a second canary on the same UTC day to fix a defect that stops deliveries, installs or upgrades once stable installs recognize the new tags.
+- When a failing npm script needs another script, Crucible tells the owner which prerequisite the configured checks skipped.
+- Missing build artefacts such as `bundle.js` get an owner hold even when the error gives only a file name.
+- Build commands with flags show the project check to add when the worker guard refuses them.
+- When a clean project check needs a build step that the configured checks skipped, Crucible tells the owner which step to add after Install.
+- When the worker guard refuses a project build script, Crucible tells the Developer and owner how to add it as a project check.
+- The guard records admitted change-mode shell commands verbatim, including Git chains with multiline commit messages.
+- Rollback diagnostics show which activator and backup were checked and distinguish legacy backups without a schema hash from backups with a mismatched hash.
+- Activation uses the selected release to start the dashboard and workers, and reports the startup error if a worker fails.
+- Worker exit logs show native crashes even when a stop was requested and record the request separately.
+- Activation can restart a supervised worker from the selected checkout while keeping its recent error output.
+- Unexpected worker exits save the Windows exit code, recent errors, peak memory, uptime, and whether a stop was requested when available. The dashboard and Doctor show the recorded cause or say what evidence is missing.
+- Worker exit logs include recent errors written directly by native code.
+- The dashboard and Doctor show the exit code and say the cause is unknown when there is no evidence of a crash or other cause.
+- Workers that stop before claiming ownership still record their exit code, recent errors, and time since launch when available.
 - Tickets can list the cases that block delivery and keep findings about other cases as follow-up notes.
 - Superagents skip stale events on install and resume, wait quietly between wakes, retry automatically after wake limits, and keep one alert per event while clearing worker-down warnings on recovery.
 - Public CI exports release their lock when an attempt ends. Waiting checks and Doctor show who holds the lock.
 - Blocked tickets now wake the watcher while the rest of the goal runs, and cancelled tickets stay out of Needs you.
 - Ticket checks can find relevant code from a plain-language description even when the ticket names no files.
+- Status shows the revision to use for controls and reports the current one if yours is stale. You can amend, pause, resume, or cancel outcomes before they start. Cancelling one lets independent work continue and alerts you about any dependents it holds.
 
 ## 1.4.0
 

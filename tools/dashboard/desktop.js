@@ -1,10 +1,8 @@
-import {activitySummary,ago,checkSeconds,clock,dashboardTickets,figure,goalStatus,liveRows,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,splitProgress,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,working} from './view.js';
+import {ago,checkSeconds,clock,goalStatus,nowBoard,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,queueRow,splitProgress,stepDuration,ticketLabel,ticketStatusItem,trackerLinks} from './view.js';
 import {superagentDecisionLink} from './superagent-view.js';
 
 const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
 const columns = [['ticket','Ticket'],['status','Status'],['role','Current role'],['activity','Latest activity'],['updated','Updated']];
-const ticketTiles = [['running','Running','pulse','live'],['needs','Needs you','inbox','attention'],
-  ['queued','Queued','wait','quiet'],['delivered','Delivered','check','done']];
 const permissions = {
   yolo:['full access','Workers run with full access and no approval prompts.'],
   mixed:['mixed','Some live workers have full access and others run in the Codex sandbox.'],
@@ -26,33 +24,14 @@ function icon(name) {
   return svg;
 }
 
-function rowOf(goal, outcome, live) {
-  const item = outcome ?? goal;
-  const card = goal.draft ? undefined : outcome ? outcomeCase(goal,outcome) : primaryOwnerCase(ownerCases(goal));
-  const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
-  const ticketIdentity = trackerLabelOf(outcome) ?? outcome?.key;
-  const ticket = live?.ticket ?? ticketLabel(outcome);
-  const startedAt = outcome?.pipeline?.find(step=>step.name==='Developer')?.at ?? goal.startedAt;
-  const tail = live?.tail ?? item.tail;
-  const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
-    : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
-  return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
-    project:goal.project,projectName:goal.projectName,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
-    role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
-    running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
-    active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
-    ...(live?.sub?{sub:true}:{})};
-}
-
 export function desktopDashboard(root, ui) {
   const {h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,replaceKeepingScroll,disposeGraphs} = ui;
   const rail = root.querySelector('.desk-rail'), content = root.querySelector('.desk-content');
-  const guardSummary = h('p',{class:'desk-guard-summary',role:'status',hidden:true});
   const trackerQueues = new Map();
   const filters = {search:'',project:'',status:'',sort:undefined,descending:true};
-  let page, blocks, snapshot, selected, signature, railSignature, rows = [], projectId = '', hideDelivered, sending = [];
-  const sortColumn = () => filters.sort ?? (page==='now'?'running':'updated');
-  const sortValue = () => sortColumn()==='running' ? 'running' : sortColumn()+':'+filters.descending;
+  let page, blocks, snapshot, selected, signature, railSignature, rows = [], board, projectId = '', hideDelivered, sending = [];
+  const sortColumn = () => filters.sort ?? 'updated';
+  const sortValue = () => sortColumn()+':'+filters.descending;
   let detailKey, detailTab = 'pipeline';
   const button = (text,click,{className='secondary',glyph,focus,...attrs}={}) => h('button',
     {type:'button',class:className,onclick:click,'data-desk-focus':focus,...attrs},glyph?icon(glyph):null,text);
@@ -60,7 +39,7 @@ export function desktopDashboard(root, ui) {
   const mark = block => h('span',{class:'desk-mark',style:'--project:'+accentOf(block.id),'aria-hidden':'true'},block.mark);
   const chip = value => h('span',{class:'desk-chip '+value.tone},h('i',{'aria-hidden':'true'}),value.label);
   const target = row => ({detail:row.goal.id,ticket:row.outcome?.key});
-  const openRow = row => {selected=row.id;openSheet(target(row));};
+  const openRow = row => {selected=row.id;openSheet(row.url?{tracker:row.id}:target(row));};
   const title = (name, description, ...actions) => h('header',{class:'desk-heading'},h('div',null,h('h1',null,name),description?h('p',null,description):null),
     h('div',{class:'desk-heading-actions'},actions));
   const select = (name, options, value, change) => h('select',{'aria-label':name,onchange:event=>change(event.currentTarget.value),
@@ -83,7 +62,7 @@ export function desktopDashboard(root, ui) {
     const focused = rail.contains(document.activeElement) && document.activeElement.dataset.deskFocus;
     rail.replaceChildren(
       h('nav',{'aria-label':'Dashboard'},views.map(([name,label,glyph])=>button(
-        [h('span',null,label),name==='needs'?count(needs):null],()=>navigate(name),
+        [h('span',null,label),name==='needs'&&page!=='now'?count(needs):null],()=>navigate(name),
         {className:'desk-nav',glyph,focus:name,'aria-current':page===name?'page':undefined}))),
       h('nav',{class:'desk-project-nav','aria-label':'Project list'},h('h2',null,'Project list'),
         blocks.map(block=>button([mark(block),h('span',null,block.name),block.archived?h('small',null,'Archived'):null],
@@ -97,59 +76,92 @@ export function desktopDashboard(root, ui) {
     next?.focus({preventScroll:true});
     if (selection?.[0]!=null) next?.setSelectionRange(...selection);
   }
-  function metrics() {
-    const tiles = ticketTiles.map(([bucket,label,glyph,tone])=>button(
+  function nowPage(board) {
+    const cards=board.map(({id,label,glyph,tone})=>button(
       [icon(glyph),h('span',null,label,h('strong')),icon('next')],()=>{
-        filters.status = '@'+bucket;
-        content.querySelector('[data-desk-focus="Filter by status"]').value = filters.status;
-        refreshQueue();
-      },{className:'desk-metric '+tone,focus:'metric:'+label}));
-    return h('section',{class:'desk-metrics','aria-label':'Dashboard statistics'},tiles,guardSummary);
+        const section=content.querySelector('#now-'+id);
+        section.focus({preventScroll:true});
+        section.scrollIntoView({block:'start'});
+      },{className:'desk-metric '+tone,focus:'metric:'+label,'aria-controls':'now-'+id}));
+    return [title('Now','',start()),h('nav',{class:'desk-metrics','aria-label':'Now sections'},cards),
+      h('div',{class:'desk-sending',role:'status'}),
+      h('div',{class:'now-board'},board.map(({id,label})=>h('section',{id:'now-'+id,'data-now-section':id,
+        'aria-labelledby':'now-heading-'+id,tabIndex:-1},h('h2',{id:'now-heading-'+id},label),
+        h('div',{class:'now-table-wrap'},queueTable(false),h('p',{class:'now-empty muted'})))))];
   }
-  function queueTable() {
-    return h('table',{class:'desk-table',role:'table','aria-label':'Tickets'},h('colgroup',null,columns.map(([key])=>h('col',{class:'desk-col-'+key}))),
-      h('thead',{role:'rowgroup'},h('tr',{role:'row'},columns.map(([key,label])=>h('th',{scope:'col',role:'columnheader','aria-label':label,'data-sort':key},
-        button([label,h('span',{'aria-hidden':'true'})],()=>{
-          filters.descending = key===sortColumn() ? !filters.descending : key==='updated';
-          filters.sort = key;refreshQueue('sort:'+key);
-        },{className:'desk-sort',focus:'sort:'+key}))))));
+  function refreshNow(board) {
+    for (const {id,label,rows:items,count} of board) {
+      setText(content.querySelector(`[data-desk-focus="metric:${label}"] strong`),String(count));
+      const section=content.querySelector('#now-'+id);
+      const table=section.querySelector('table'), body=table.tBodies[0];
+      table.hidden=!items.length;
+      const message=section.querySelector('.now-empty');
+      message.hidden=!!items.length;
+      setText(message,{needs:'Nothing needs your attention.',running:'Nothing is running.',queued:'No tickets are queued.',
+        delivered:'No deliveries in the last 24 hours.'}[id]);
+      const current=new Map([...body.rows].map(node=>[node.dataset.deskRow,node]));
+      const nodes=items.map(row=>{
+        const node=current.get(row.id)??createRow(row,true);
+        updateRow(node,row,true);
+        return node;
+      });
+      orderChildren(body,nodes,body.firstElementChild);
+    }
+  }
+  function queueTable(sortable=true) {
+    const headings=columns.map(([key,label])=>{
+      const name=sortable?label:({role:'Current step',updated:'Time'}[key]??label);
+      const control=sortable?button([name,h('span',{'aria-hidden':'true'})],()=>{
+        filters.descending = key===sortColumn() ? !filters.descending : key==='updated';
+        filters.sort = key;refreshQueue('sort:'+key);
+      },{className:'desk-sort',focus:'sort:'+key}):name;
+      return h('th',{scope:'col',role:'columnheader','aria-label':name,'data-sort':key},control);
+    });
+    return h('table',{class:'desk-table',role:'table','aria-label':'Tickets'},
+      h('colgroup',null,columns.map(([key])=>h('col',{class:'desk-col-'+key}))),
+      h('thead',{role:'rowgroup'},h('tr',{role:'row'},headings)),
+      sortable?null:h('tbody',{role:'rowgroup'}));
   }
   function createGroup(block) {
     return h('tbody',{role:'rowgroup','data-project':block.id},h('tr',{class:'desk-group',role:'row'},h('th',{scope:'rowgroup',role:'rowheader',colSpan:5},
       h('div',null,mark(block),h('strong'),h('span',{class:'muted'}),
         button('Project graph',()=>navigate('projects',block.id),{className:'desk-link',glyph:'graph',focus:'group:'+block.id})))));
   }
-  function createRow(row) {
+  function createRow(row,now=false) {
     const ticket = button([h('span',{class:'desk-ticket-number'}),h('strong')],()=>openRow(row),
       {className:'desk-ticket',focus:'row:'+row.id});
     return h('tr',{role:'row','data-desk-row':row.id,class:row.sub?'desk-contributor':undefined,
-      onclick:event=>{if (!event.target.closest('button,a')) {event.currentTarget.querySelector('button').focus();openRow(row);}}},
+      onclick:event=>{if (!event.target.closest('button,a')) {ticket.focus();ticket.click();}}},
       columns.map(([key,label])=>h('td',{role:'cell',class:'desk-cell-'+key},
-        h('span',{class:'desk-field-label','aria-hidden':'true'},label),
+        now?null:h('span',{class:'desk-field-label','aria-hidden':'true'},label),
         h('div',{class:key==='activity'?'desk-cell-value desk-activity-cell':'desk-cell-value'},key==='ticket'?ticket:null))));
   }
-  function updateRow(node, row) {
+  function updateRow(node, row, now=false) {
     const [ticket,status,role,activity,updated] = [...node.cells].map(cell=>cell.lastElementChild);
     const link = ticket.firstElementChild;
-    setText(link.firstElementChild,row.ticket||(row.goal.state==='planning'?'':'—'));
+    setText(link.firstElementChild,row.ticket||(now||row.goal?.state==='planning'?'':'—'));
     setText(link.lastElementChild,row.title);
     if (link.title!==row.title) link.title = row.title;
-    const answer=row.sub?undefined:(row.outcome??row.goal).superagentAnswer;
+    const answer=row.sub?undefined:(row.outcome??row.goal)?.superagentAnswer;
     if(ticket.dataset.superagentAnswer!==String(answer?.id??'')){
       ticket.querySelector('.superagent-attribution')?.remove();
       ticket.dataset.superagentAnswer=String(answer?.id??'');
       if(answer)ticket.append(superagentDecisionLink(h,answer));
     }
-    const statusKey = row.chip.tone+'|'+row.chip.label;
+    const runningStep=row.bucket==='running'?row.currentStep:undefined;
+    const statusKey = JSON.stringify([row.chip.tone,row.chip.label,runningStep]);
     if (status.dataset.chip!==statusKey) {
       status.dataset.chip = statusKey;
-      status.replaceChildren(chip(row.chip));
+      const mobileLabel=runningStep&&(row.chip.label==='Stuck'?'Stuck · '+runningStep:runningStep);
+      status.replaceChildren(mobileLabel?h('span',{class:'desk-chip '+row.chip.tone,title:mobileLabel},
+        h('i',{'aria-hidden':'true'}),h('span',{class:'now-status-chip'},row.chip.label),h('span',{class:'now-step-chip'},mobileLabel)):chip(row.chip));
     }
-    const roleKey = JSON.stringify([row.role,row.doing,row.since]);
+    const step=now?row.currentStep:undefined;
+    const roleKey = JSON.stringify([row.role,row.doing,row.since,step]);
     if (role.dataset.role!==roleKey) {
       role.dataset.role = roleKey;
-      role.title = [row.role,row.doing].filter(Boolean).join(' · ');
-      role.replaceChildren(role.title||'—',row.since?ui.live(row.since,' · '):'');
+      role.title = step??[row.role,row.doing].filter(Boolean).join(' · ');
+      role.replaceChildren(role.title||'—',!now&&row.since?ui.live(row.since,' · '):'');
     }
     const activityKey = JSON.stringify([row.active,row.activity]);
     if (activity.dataset.activity!==activityKey) {
@@ -157,14 +169,23 @@ export function desktopDashboard(root, ui) {
       activity.title = row.activity||'';
       activity.replaceChildren(...(row.active&&row.activity?[h('i',{'aria-hidden':'true'})]:[]),row.activity||'—');
     }
-    if (row.updated) {
-      const time = updated.firstElementChild??h('time');
-      if (!time.isConnected) updated.replaceChildren(time);
-      if (time.dateTime!==row.updated) {
-        time.dateTime = row.updated;time.title = clock(row.updated)+' · '+row.updated;
+    if (now&&row.since) {
+      if(updated.dataset.stepStartedAt!==row.since){
+        updated.dataset.stepStartedAt=row.since;
+        const time=h('time',{dateTime:row.since,title:'Time in this step'});
+        time.append(ui.live(row.since,'','',true));
+        updated.replaceChildren(time);
       }
-      setText(time,ago(row.updated));
-    } else setText(updated,'—');
+    } else {
+      delete updated.dataset.stepStartedAt;
+      if (row.updated) {
+        const time = updated.firstElementChild??h('time');
+        if (!time.isConnected) updated.replaceChildren(time);
+        time.dateTime = row.updated;
+        time.title = clock(row.updated)+' · '+row.updated;
+        setText(time,ago(row.updated));
+      } else setText(updated,'—');
+    }
   }
   function setText(node, value) {
     if (node.textContent!==value) node.textContent = value;
@@ -184,19 +205,10 @@ export function desktopDashboard(root, ui) {
     const mount = content.querySelector('.desk-table-wrap');
     const table = mount.querySelector('table');
     const focused = table.contains(document.activeElement)?document.activeElement:null;
-    const bucket = filters.status.startsWith('@') ? filters.status.slice(1) : '';
     const sort = sortColumn();
-    const groups = queueGroups(rows,blocks.map(block=>block.id),{...filters,sort,status:''});
-    if (page==='now') {
-      const counts = {running:0,needs:0,queued:0,delivered:0};
-      for (const group of groups) for (const row of group.rows) if (row.bucket) counts[row.bucket]++;
-      for (const [id,label] of ticketTiles)
-        setText(content.querySelector(`[data-desk-focus="metric:${label}"] strong`),String(counts[id]));
-    }
-    const visible = filters.status
-      ? groups.map(group=>({...group,rows:group.rows.filter(row=>bucket?row.bucket===bucket:row.status===filters.status)}))
-        .filter(group=>group.rows.length)
-      : groups;
+    const projects = blocks.map(block=>block.id), options = {...filters,sort};
+    const groups = queueGroups(rows,projects,{...options,status:''});
+    const visible = filters.status ? queueGroups(rows,projects,options) : groups;
     const keys = new Map(blocks.map(block=>[block.id,block]));
     const bodies = new Map([...table.tBodies].map(body=>[body.dataset.project,body]));
     const currentRows = new Map([...table.querySelectorAll('[data-desk-row]')].map(node=>[node.dataset.deskRow,node]));
@@ -230,8 +242,7 @@ export function desktopDashboard(root, ui) {
       if (message) setText(message.firstElementChild,text);
       else mount.append(empty(text));
     }
-    const listed = page==='now' ? visible.reduce((sum,group)=>sum+group.rows.filter(row=>row.bucket).length,0) : total;
-    setText(content.querySelector('.desk-queue-total'),listed+(page==='now'?(listed===1?' ticket':' tickets'):(listed===1?' entry':' entries')));
+    setText(content.querySelector('.desk-queue-total'),total+(total===1?' entry':' entries'));
     const activeFilters = [
       ['Search',filters.search.trim()],
       ['Project',filters.project && content.querySelector('[data-desk-focus="Filter by project"]').selectedOptions[0]?.text],
@@ -245,7 +256,6 @@ export function desktopDashboard(root, ui) {
   }
   function queueStatuses() {
     const statuses = [...new Set(rows.map(row=>row.status))].sort().map(word=>[word,word]);
-    if (page==='now') statuses.unshift(...ticketTiles.map(([bucket,label])=>['@'+bucket,label+' tickets']));
     if (filters.status&&!statuses.some(([id])=>id===filters.status)) statuses.push([filters.status,filters.status]);
     return [['','All statuses'],...statuses];
   }
@@ -257,16 +267,15 @@ export function desktopDashboard(root, ui) {
     field.value = value;
   }
   function tablePage() {
-    const [label,description] = {now:['Now','Ticket status across your projects.'],
-      history:['History','Finished runs and earlier attempts across your projects.'],drafts:['Drafts','Planning conversations saved for later.']}[page];
+    const [label,description] = {history:['History','Finished runs and earlier attempts across your projects.'],
+      drafts:['Drafts','Planning conversations saved for later.']}[page];
     const search = h('input',{type:'search',placeholder:'Search tickets…','aria-label':'Search tickets',value:filters.search,
       'data-desk-focus':'search',oninput:event=>{filters.search=event.currentTarget.value;refreshQueue();}});
     const sortOptions = columns.flatMap(([key,name])=>[[key+':false',name+' ↑'],[key+':true',name+' ↓']]);
-    if (page==='now') sortOptions.unshift(['running','Running first']);
     const sort = select('Sort tickets',sortOptions,sortValue(),value=>{
       const [key,descending] = value.split(':');
-      filters.sort = key==='running'?undefined:key;
-      filters.descending = key==='running'||descending==='true';refreshQueue();
+      filters.sort = key;
+      filters.descending = descending==='true';refreshQueue();
     });
     sort.className = 'desk-sort-select';
     const toggle = button('',event=>{
@@ -274,8 +283,7 @@ export function desktopDashboard(root, ui) {
       control.setAttribute('aria-expanded',String(control.getAttribute('aria-expanded')==='false'));
     },{className:'desk-filter-toggle secondary',glyph:'search',focus:'filter-toggle',
       'aria-label':'Search and filter tickets','aria-expanded':'false','aria-controls':'desk-filter-fields'});
-    return [title(label,description,start()),page==='now'?metrics():null,
-      page==='now'?h('div',{class:'desk-sending',role:'status'}):null,
+    return [title(label,description,start()),
       h('section',{class:'desk-queue','aria-label':'Ticket queue'},h('div',{class:'desk-filters'},
         toggle,h('div',{class:'desk-filter-chips'}),
         h('div',{id:'desk-filter-fields',class:'desk-filter-fields'},
@@ -321,7 +329,7 @@ export function desktopDashboard(root, ui) {
     void ui.loadTrackerQueue(project).then(value=>{entry.value=value;}).finally(()=>{
       entry.pending = false;
       entry.expires = Date.now()+30_000;
-      if (page==='projects'&&projectId===project) ui.render();
+      if (page==='now'||page==='projects'&&projectId===project) ui.render();
     });
     return entry.value;
   }
@@ -344,34 +352,18 @@ export function desktopDashboard(root, ui) {
           : [queue?.note?h('p',{class:'muted',role:'status'},queue.note):null,
             empty(tickets.length?'Every ticket of this project is delivered.':'This project has no tickets yet.')])];
   }
-  function nowRows() {
-    const liveByGoal = new Map(), result = [];
-    for (const block of blocks) for (const goal of block.running) {
-      const live = liveRows(goal);
-      liveByGoal.set(goal.id,live);
-      if (goal.outcomes.length>1) result.push(rowOf(goal));
-      else if (!goal.outcomes.length) result.push(...live.map(row=>rowOf(goal,undefined,row)));
-    }
-    const visible = new Set(blocks.map(block=>block.id));
-    for (const {goal,outcome,bucket} of dashboardTickets(snapshot)) {
-      if (!visible.has(goal.project)) continue;
-      const live = liveByGoal.get(goal.id)?.filter(row=>row.outcome?.key===outcome.key) ?? [];
-      const lead = live.find(row=>!row.sub);
-      result.push({...rowOf(goal,outcome,lead),bucket});
-      for (const row of live) if (row.sub) result.push(rowOf(goal,outcome,row));
-    }
-    return result;
-  }
   function render(view, next, nextBlocks, outgoing) {
     const samePage = root.dataset.view===next;
     document.addEventListener('keydown',queueKeys);
     snapshot = view;page = next;blocks = nextBlocks;sending = outgoing;
-    setText(guardSummary,view.guardInfo??'');
-    guardSummary.hidden = !view.guardInfo;
     if (!blocks.some(block=>block.id===filters.project)) filters.project = '';
-    const block = blocks.find(block=>block.id===ui.query().get('project')) ?? blocks.find(block=>block.id===filters.project) ?? blocks[0];
+    const projectParam=ui.query().get('project');
+    const scopedProject=blocks.find(({id})=>id===projectParam);
+    const block = scopedProject ?? blocks.find(block=>block.id===filters.project) ?? blocks[0];
     projectId = block?.id??'';
     const queue = page==='projects'&&block ? trackerQueue(block.id) : undefined;
+    const nowProjects=scopedProject?[scopedProject]:blocks;
+    board=page==='now'?nowBoard(snapshot,nowProjects,new Map(nowProjects.map(({id})=>[id,trackerQueue(id)])),Date.now()):undefined;
     const needs = blocks.reduce((sum,block)=>sum+block.needsCount,0);
     hideDelivered = ui.query().get('delivered')==='hide';
     const full = hashParams().get('full')==='1'&&page==='projects';
@@ -384,7 +376,7 @@ export function desktopDashboard(root, ui) {
         attention.cases.map(({goal,outcome,block,...card})=>[card.key,card,goal.id,goal.title,goal.project,goal.revision,goal.reason,goal.recheck,
           goal.actions,outcome?.key]),
         attention.decisions.map(({goal,outcome})=>[goal.id,goal.revision,outcome.key,outcome.title,ticketLabel(outcome),outcome.decisions,outcome.decided])]
-        : [page,blocks,filters,sending]);
+        : board?[page,board,sending]:[page,blocks,filters,sending]);
     if (key===signature) {
       const params = hashParams();
       content.querySelector('.desk-graph')?.selectDetail(params.get('detail')+'~'+(params.get('ticket')??''));
@@ -395,9 +387,8 @@ export function desktopDashboard(root, ui) {
     const focused = content.contains(document.activeElement) ? document.activeElement : null;
     const focus = focused?.dataset.deskFocus;
     const selection = focused?.selectionStart!=null ? [focused.selectionStart,focused.selectionEnd,focused.selectionDirection] : undefined;
-    if (page==='now') rows = nowRows();
-    else if (page==='history') rows = blocks.flatMap(block=>block.history.flatMap(goal=>[rowOf(goal),...(goal.earlier??[]).map(item=>rowOf(item))]));
-    else if (page==='drafts') rows = blocks.flatMap(block=>block.drafts.map(goal=>rowOf(goal)));
+    if (page==='history') rows = blocks.flatMap(block=>block.history.flatMap(goal=>[queueRow(goal),...(goal.earlier??[]).map(item=>queueRow(item))]));
+    else if (page==='drafts') rows = blocks.flatMap(block=>block.drafts.map(goal=>queueRow(goal)));
     if (samePage && content.querySelector('.desk-table-wrap')) {
       const search = content.querySelector('.desk-search input');
       if (search.value!==filters.search) search.value = filters.search;
@@ -408,10 +399,13 @@ export function desktopDashboard(root, ui) {
       refreshQueue();
       return;
     }
-    const section = page==='projects'?projectsPage(block,queue):attention?needsPage(attention):tablePage();
-    disposeGraphs(content);
-    replaceKeepingScroll(content,section.filter(Boolean));
+    if(!board||!samePage){
+      const section = board?nowPage(board):page==='projects'?projectsPage(block,queue):attention?needsPage(attention):tablePage();
+      disposeGraphs(content);
+      replaceKeepingScroll(content,section.filter(Boolean));
+    }
     updateSending();
+    if(board)refreshNow(board);
     if (content.querySelector('.desk-table-wrap')) refreshQueue();
     if (focus) restoreFocus(content,focus,selection);
   }
@@ -424,6 +418,7 @@ export function desktopDashboard(root, ui) {
         event.target.closest?.('input,textarea,select,[contenteditable]')||!content.querySelector('.desk-table')) return;
     const key = event.key.toLowerCase();
     if (key==='/') {
+      if(page==='now')return;
       event.preventDefault();
       const toggle = content.querySelector('.desk-filter-toggle');
       if (toggle.getClientRects().length && toggle.getAttribute('aria-expanded')==='false') toggle.click();
@@ -453,7 +448,7 @@ export function desktopDashboard(root, ui) {
       rail.replaceChildren();content.replaceChildren();
       signature = railSignature = undefined;
       delete root.dataset.view;
-      page = blocks = snapshot = undefined;rows = [];
+      page = blocks = snapshot = board = undefined;rows = [];
       if (signedOut) {
         filters.search = filters.project = filters.status = '';
         filters.sort = undefined;filters.descending = true;
@@ -469,6 +464,12 @@ export function desktopDashboard(root, ui) {
     },
     detail(goal,outcome,presentation) {
       return ticketDetail(ui,{goal,outcome,...presentation,tab:detailTab,setTab(value) {detailTab=value;ui.render();}});
+    },
+    queuedTicket(id) {return board?.find(section=>section.id==='queued')?.rows.find(row=>row.id===id&&row.url);},
+    queuedDetail(row) {
+      return h('article',{id:'desk-detail',class:'desk-detail'},h('header',{class:'desk-detail-heading'},h('div',null,
+        h('div',{class:'desk-detail-meta'},h('span',{class:'desk-ticket-number'},row.ticket),chip(row.chip)),
+        h('h2',null,row.title),external('Open '+row.ticket+' in tracker',row.url,'link desk-tracker-link'))));
     },
     focusedRow() {return [...content.querySelectorAll('.desk-ticket')].find(button=>button.closest('tr').dataset.deskRow===selected);},
   };

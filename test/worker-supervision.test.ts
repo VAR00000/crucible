@@ -9,17 +9,43 @@ import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
-import {lastWorkerExit,recordMissingWorkerExit,workerEvents,workerLogger} from '../src/worker-log.ts';
+import {lastWorkerExit,recordMissingWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/worker-log.ts';
 import {recoverMissingWorker,restartStatus,WorkerSupervisor} from '../src/worker-supervision.ts';
 import {activationInProgress,lockInstallationStartup,lockWorkerStartup,ownsWorker,workerInstallation} from '../src/worker-ownership.ts';
 import {canonicalPath} from '../src/path-identity.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {workerPaneName} from '../src/chat.ts';
 import {factoryTaskQueue} from '../src/worker-queue.ts';
+import {writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {stopOwnedProcess} from '../src/windows-job.ts';
 
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const workerStartup = new URL('../src/temporal/worker-startup.mjs',import.meta.url);
+
+test('Core receives one executable and one launcher for a supervised worker',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-worker-core-launch-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const entry=join(state,'worker.mjs');
+  writeFileSync(entry,"import {writeSync} from 'node:fs'; writeSync(2,'fixture native stderr\\n');");
+  writeFileSync(join(state,'run'),`
+    const {spawnSync} = require('node:child_process');
+    const [node, launcher] = process.argv.slice(-2);
+    if (node !== process.execPath || !launcher.endsWith('.mjs')) throw Error('Expected Node and its launcher');
+    const child = spawnSync(node,[launcher],{stdio:'ignore',timeout:10000});
+    if (child.status !== 0) throw child.error ?? Error('Launcher failed');
+    console.log(JSON.stringify({address:'fixture'}));
+  `);
+  const {stdout}=await execute(process.execPath,['--input-type=module','-e',`
+    import {launchFactoryProcess} from ${JSON.stringify(new URL('../src/chat.ts',import.meta.url).href)};
+    const [state, entry] = process.argv.slice(1);
+    console.log(await launchFactoryProcess(state,entry,[state],undefined,{...process.env,HERDR_CORE_PATH:process.execPath}));
+  `,state,entry],{cwd:state,windowsHide:true});
+  assert.equal(stdout.trim(),'fixture');
+  const exit=workerEvents(state).find(event=>event.event==='exit');
+  assert.equal(exit?.code,0);
+  assert.equal(exit.stderr,'fixture native stderr');
+});
 
 test('every generated worker pane name fits the Herdr name rules',()=>{
   const states=['state','has spaces / Unicode-é',...Array.from({length:256},(_,index)=>join(tmpdir(),String(index)))];
@@ -320,7 +346,7 @@ for(const retained of [true,false])test(`an externally killed worker has one exi
     const owner={pid,identity,installation:canonicalPath(workerInstallation),state:canonicalPath(root),
       temporal:{address:'fixture',namespace:'default',taskQueue:'fixture',identity:'test'}};
     workerLogger(root)('start',{pid,identity});
-    workerLogger(root)('stop-request',{pid,identity,reason:'activation'});
+    if(retained)workerLogger(root)('stop-request',{pid,identity,reason:'activation'});
     await recordMissingWorkerExit(root,retained?owner:undefined);
     assert.equal(lastWorkerExit(workerEvents(root)),undefined);
     child.kill();
@@ -328,11 +354,115 @@ for(const retained of [true,false])test(`an externally killed worker has one exi
     await recordMissingWorkerExit(root,retained?owner:undefined);
     await recordMissingWorkerExit(root,retained?owner:undefined);
     const events=workerEvents(root);
-    assert.equal(events.filter(item=>item.event==='exit').length,1);
-    assert.match(lastWorkerExit(events)!,/exit code unavailable\): activation$/);
+    const [exit,...duplicates]=events.filter(item=>item.event==='exit');
+    assert.equal(duplicates.length,0);
+    assert.equal(exit?.stopRequested,retained);
+    assert.match(lastWorkerExit(events)!,/cause unknown: OS exit code and termination evidence unavailable/);
   }finally{
     if(child.exitCode===null&&child.signalCode===null)child.kill();
     await exited;
     rmSync(root,{recursive:true,force:true});
+  }
+});
+
+test('only explicit kill evidence identifies external termination when the terminal lost the exit code',()=>{
+  assert.match(workerTerminalExit({exit_code:-1}).reason,/^cause unknown:/);
+  assert.equal(workerTerminalExit({exit_code:-1,signal:'SIGKILL'}).reason,'killed externally');
+});
+
+for(const mode of ['exit','kill','requested stop','exception','native status','early'])test(`worker supervision records a real worker after ${mode}`,{timeout:20_000},async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-worker-evidence-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const entry=fileURLToPath(new URL('../src/temporal/run-worker.mjs',import.meta.url));
+  const supervisor=fileURLToPath(new URL('../src/temporal/worker-process.mjs',import.meta.url));
+  const module=join(state,'host.mjs'),preload=join(state,'preload.mjs'),launcher=join(state,'launcher.mjs');
+  writeFileSync(module,`
+    import {writeSync} from 'node:fs';
+    export async function runTemporalWorker({onReady,signal}){
+      onReady({});
+      const mode=process.env.FIXTURE_EXIT_MODE;
+      if(mode==='exception')setImmediate(()=>{throw Error('uncaught fixture exception');});
+      else if(mode==='native status')process.exit(0xc0000005|0);
+      else {
+        writeSync(2,'older line\\n'.repeat(13)+'diagnostic first\\ndiagnostic last\\n');
+        if(mode==='exit')process.exit(37);
+        if(mode==='requested stop'){
+          process.emit('SIGTERM');
+          return;
+        }
+        console.log('ready');
+      }
+      await new Promise(resolve=>{
+        const keepAlive=setInterval(()=>{},1000);
+        signal.addEventListener('abort',()=>{clearInterval(keepAlive);resolve();},{once:true});
+      });
+    }
+  `);
+  writeFileSync(preload,`
+    import {writeSync} from 'node:fs';
+    import {registerHooks} from 'node:module';
+    if(process.argv[1]===${JSON.stringify(launcher)}&&process.env.FIXTURE_EXIT_MODE==='early'){
+      writeSync(2,'diagnostic before ownership\\n');
+      process.exit(17);
+    }
+    registerHooks({resolve(specifier,context,nextResolve){
+      if(context.parentURL===${JSON.stringify(pathToFileURL(entry).href)}&&specifier==='./worker-host.mjs')
+        return {url:${JSON.stringify(pathToFileURL(module).href)},shortCircuit:true};
+      return nextResolve(specifier,context);
+    }});
+  `);
+  const environment={...process.env,LOCALAPPDATA:state,HC_TERMINAL_ID:'fixture-terminal',FIXTURE_EXIT_MODE:mode,
+    NODE_OPTIONS:[process.env.NODE_OPTIONS,`--import="${pathToFileURL(preload).href}"`].filter(Boolean).join(' ')};
+  writeNativeLaunch(launcher,entry,[state,'','127.0.0.1:1','fixture','--diagnostic-start'],environment,true);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const parent=spawn(process.execPath,[supervisor,launcher],
+    {env:environment,stdio:['ignore','pipe','pipe'],windowsHide:true});
+  const closed=once(parent,'close');
+  let errors='';
+  parent.stderr.setEncoding('utf8').on('data',chunk=>{errors=(errors+chunk).slice(-4096);});
+  try{
+    if(mode==='kill'){
+      const ready=new Promise<void>(resolve=>{
+        let output='';
+        parent.stdout.setEncoding('utf8').on('data',chunk=>{output+=chunk;if(output.includes('ready'))resolve();});
+      });
+      await Promise.race([ready,closed.then(([code])=>{throw Error(`Fixture worker exited early (${code}): ${errors}`);})]);
+      const owner=store.runnerOwner()!;
+      assert.equal(stopOwnedProcess(owner.pid,owner.identity),'stopped');
+    }
+    await closed;
+    await recoverMissingWorker(store,state,undefined);
+    const events=workerEvents(state);
+    const exits=events.filter(event=>event.event==='exit');
+    assert.equal(exits.length,1);
+    const exit=exits[0]!;
+    assert.ok(exit.pid&&exit.pid!==parent.pid);
+    assert.equal(exit.terminal,'fixture-terminal');
+    assert.equal(exit.stopRequested,mode==='requested stop');
+    assert.ok(typeof exit.uptimeMs==='number'&&exit.uptimeMs>0);
+    if(mode==='early'){
+      assert.ok(!events.some(event=>event.event==='start'||event.event==='exit-report'));
+      assert.equal(exit.code,17);
+      assert.equal(exit.reason,'exited with code 17, cause unknown');
+      assert.equal(exit.stderr,'diagnostic before ownership');
+      const peak=exit.peakWorkingSetBytes;
+      assert.ok(peak==='not available'||typeof peak==='number'&&peak>0);
+      return;
+    }
+    assert.ok(typeof exit.peakWorkingSetBytes==='number'&&exit.peakWorkingSetBytes>0);
+    if(mode==='exception'||mode==='native status'){
+      assert.equal(exit.reason,'crash');
+      if(mode==='exception')assert.match(exit.stderr!,/uncaught fixture exception/);
+      else assert.equal(exit.code,0xc0000005);
+    }else{
+      if(mode==='exit')assert.equal(exit.code,37);
+      assert.equal(exit.reason,mode==='requested stop'?'requested stop':`exited with code ${exit.code}, cause unknown`);
+      assert.equal(exit.stderr?.split('\n').length,12);
+      assert.match(exit.stderr!,/diagnostic first\ndiagnostic last$/);
+    }
+  }finally{
+    if(parent.exitCode===null&&parent.signalCode===null)parent.kill();
+    await closed;
+    store.close();
   }
 });

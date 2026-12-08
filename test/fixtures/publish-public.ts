@@ -49,7 +49,11 @@ elif [ "$1" = run ] && [ "$2" = list ]; then
 elif [ "$1" = run ] && [ "$2" = watch ]; then
   for file in "$FAKE_GH_LOG".ci.*.watched; do mv "$file" "\${file%.watched}" || exit; done
 elif [ "$1" = release ] && [ "$2" = view ]; then
-  printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "$3"
+  if [ "$3" = --json ]; then
+    cat "$FAKE_GH_LOG.latest"
+  else
+    printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "$3"
+  fi
 elif [ "$1" = release ] && [ "$2" = create ]; then
   git --git-dir "$FAKE_GH_REMOTE" rev-parse --verify "refs/tags/$3^{tag}"
 elif [ "$2" = checks ]; then
@@ -132,6 +136,11 @@ class FakeGh {
       return 0;
     }
     if (args[0] == "release" && args[1] == "view") {
+      if (args[2] == "--json") {
+        if (!File.Exists(log + ".latest")) return 1;
+        Console.WriteLine(File.ReadAllText(log + ".latest"));
+        return 0;
+      }
       Console.WriteLine("{\\"tagName\\":\\"" + args[2] + "\\",\\"isDraft\\":false,\\"isPrerelease\\":true,\\"publishedAt\\":\\"2024-01-01T00:00:00Z\\"}");
       return 0;
     }

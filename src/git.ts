@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { basename, dirname, join, resolve, relative, isAbsolute, toNamespacedPath } from 'node:path';
@@ -53,6 +54,14 @@ export class UncommittedChangesError extends Error {
 }
 export class KeepWorktreeError extends Error {}
 export class GitDelivery {
+  private readonly alternateObjects?:string;
+  constructor(alternateObjects?:string) {this.alternateObjects=alternateObjects;}
+
+  private environment(settings:NodeJS.ProcessEnv={}) {
+    return projectGitEnvironment(process.env,this.alternateObjects
+      ?{...settings,GIT_ALTERNATE_OBJECT_DIRECTORIES:JSON.stringify(this.alternateObjects)}:settings);
+  }
+
   async command(cwd: string, ...args: string[]): Promise<string> {
     const stdout=await this.commandRaw(cwd,...args);
     return args.includes('-z')?stdout:stdout.trim();
@@ -60,7 +69,7 @@ export class GitDelivery {
 
   async commandRaw(cwd: string, ...args: string[]): Promise<string> {
     const command=process.platform==='win32'?['-c','core.longpaths=true',...args]:args;
-    const {stdout}=await execute(installedGit(cwd), command, { cwd, env:projectGitEnvironment(), windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    const {stdout}=await execute(installedGit(cwd), command, { cwd, env:this.environment(), windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
     return stdout;
   }
 
@@ -432,13 +441,56 @@ export class GitDelivery {
       // Prove ancestry from commit objects without replacement refs, grafts or the commit-graph cache.
       await execute(installedGit(cwd), ['--no-lazy-fetch', '--no-replace-objects', '-c', 'core.commitGraph=false',
         'merge-base', '--is-ancestor', ancestor, descendant], {
-        cwd, windowsHide: true, timeout: 60000, env: projectGitEnvironment(process.env,{GIT_GRAFT_FILE:devNull}),
+        cwd, windowsHide: true, timeout: 60000, env: this.environment({GIT_GRAFT_FILE:devNull}),
       });
       return true;
     } catch (error) {
       if (strict && (error as {code?:number}).code !== 1) throw error;
       return false;
     }
+  }
+
+  /** Search local branch history for the commit itself or the same stable patch. */
+  async containsDelivery(project:GitProject,commit:string):Promise<boolean>{
+    if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))return false;
+    const {repo,target}=project;
+    const flags=['--no-lazy-fetch','--no-replace-objects'];
+    const refs=[...new Set([target,'main'])].map(branch=>'refs/heads/'+branch);
+    for(const ref of refs)await this.command(repo,...flags,'check-ref-format',ref);
+    const heads=(await this.command(repo,...flags,'for-each-ref','--format=%(objectname) %(refname)',...refs))
+      .split('\n').flatMap(line=>{
+        const [sha,ref]=line.split(' ');
+        return sha&&ref&&refs.includes(ref)?[sha]:[];
+      });
+    if(!heads.length)return false;
+    let type:string;
+    try {type=await this.command(repo,...flags,'cat-file','-t',commit);}
+    catch(error){if((error as {code?:number}).code===128)return false;throw error;}
+    if(type!=='commit')return false;
+    for(const head of heads)if(await this.hasCommitAncestor(repo,commit,head,{strict:true}))return true;
+    const format=['--format=commit %H','--no-color','--no-notes','--no-decorate','--no-ext-diff','--no-textconv',
+      '--no-renames','--binary','--full-index','--diff-merges=first-parent','-p'];
+    const options={cwd:repo,windowsHide:true,env:projectGitEnvironment(process.env,{GIT_GRAFT_FILE:devNull}),
+      signal:AbortSignal.timeout(60_000)};
+    const executable=installedGit(repo);
+    const read=async (range:string[],match:(patch:string)=>void)=>{
+      const log=spawn(executable,[...flags,'log',...format,...range,'--'],{...options,stdio:['ignore','pipe','ignore']});
+      const ids=spawn(executable,[...flags,'patch-id','--stable'],{...options,stdio:['pipe','pipe','ignore']});
+      ids.stdin.on('error',()=>{}); // The process exit below carries the failure.
+      log.stdout.pipe(ids.stdin);
+      const exits=Promise.all([once(log,'close'),once(ids,'close')]);
+      const lines=createInterface({input:ids.stdout});
+      const complete=exits.then(results=>{
+        if(results.some(([code])=>code!==0))throw Error('Could not compare local Git patches');
+      });
+      void complete.catch(()=>{});
+      for await(const line of lines)match(line.split(' ',1)[0]!);
+      await complete;
+    };
+    let expected:string|undefined,found=false;
+    await read(['-1',commit],patch=>{expected=patch;});
+    if(expected)await read(heads,patch=>{if(patch===expected)found=true;});
+    return found;
   }
 
   async isPristinePublicationTarget(project: GitProject, base: string): Promise<boolean> {

@@ -20,30 +20,22 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
     const nav = page.getByRole('navigation',{name:'Dashboard',exact:true});
     const sections = nav.getByRole('button');
     assert.deepEqual((await sections.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Now','Needs you','Projects','History','Drafts']);
-    assert.match(await sections.nth(1).innerText(),/Needs you\s+\d+/);
-    assert.equal(await sections.nth(1).getAttribute('aria-current'),'page');
-    await tab(page,'Now');
+    assert.equal(await sections.nth(1).innerText(),'Needs you');
+    assert.equal(await sections.nth(0).getAttribute('aria-current'),'page');
     const tiles = page.locator('.desk-metric');
-    assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Running','Needs you','Queued','Delivered']);
+    assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Needs you','Running','Up next','Delivered in the last 24 hours']);
     const start = page.getByRole('button',{name:'Start work',exact:true});
     const row = page.locator('[data-desk-row]',{has:page.getByRole('button',{name:/#8 Add --version/})});
     assert.equal(await row.locator('td').count(),5);
     const ticket = row.locator('.desk-ticket');
     if (phone) {
-      assert.deepEqual(await row.locator('.desk-field-label').allInnerTexts(),['Ticket','Status','Current role','Latest activity','Updated']);
+      assert.equal(await row.locator('.desk-field-label').count(),0);
       assert.equal((await tiles.nth(0).boundingBox())!.y,(await tiles.nth(1).boundingBox())!.y);
       assert.ok((await tiles.nth(2).boundingBox())!.y>(await tiles.nth(0).boundingBox())!.y);
-      const filters = page.getByRole('button',{name:'Search and filter tickets'});
-      await filters.tap();
-      for (const control of [...await sections.all(),start,ticket,filters,page.getByRole('searchbox'),...await page.getByRole('combobox').all()]) {
+      for (const control of [...await sections.all(),start,ticket,...await tiles.all()]) {
         const bounds = (await control.boundingBox())!;
         assert.ok(bounds.width>=44&&bounds.height>=44);
       }
-      const search = page.getByRole('searchbox');
-      await search.fill('--version');
-      assert.equal(await page.locator('[data-desk-row]').count(),1);
-      await search.clear();
-      await filters.tap();
     }
     assert.equal(await overflow(page),0);
     if (width!==360) await shot(page,`dashboard-${width}-start`);
@@ -80,20 +72,11 @@ test('a phone shows current work and keeps project and worker details reachable'
   if (skip()) return t.skip(skip() as string);
   const page = await open('phone-run',{width:390,height:844,mobile:true,dark:true,fixedTime:true});
   try {
-    const block = page.locator('.desk-table tbody').first();
-    const goal = block.locator('[data-desk-row="phone-run/"]');
-    assert.match(await goal.locator('.desk-chip').innerText(),/Running$/);
-    assert.equal(await goal.locator('.desk-ticket-number').innerText(),'—');
-    await goal.locator('button').click();
-    assert.match(await page.locator('.desk-request-progress').innerText(),/0 of 5 delivered · 2 running · 3 queued/);
-    await page.keyboard.press('Escape');
-    const tickets = block.locator('[data-desk-row^="phone-run/"]:not([data-desk-row="phone-run/"])');
-    assert.equal(await tickets.count(),5);
-    const activity = await tickets.locator('.desk-activity-cell').allInnerTexts();
-    for (const text of ['Verifier reviewing','Developer submitted candidate d26c6c4']) assert.ok(activity.includes(text));
-    const checking = tickets.filter({hasText:'Verifier reviewing'});
-    assert.match(await checking.locator('.desk-cell-role').innerText(),/Checks · .* running/);
-    assert.equal((await tickets.locator('.desk-chip').allInnerTexts()).filter(state=>state==='Queued').length,3);
+    const block = page.locator('#now-running');
+    assert.equal(await block.locator('[data-desk-row]').count(),2);
+    assert.equal(await page.locator('#now-queued [data-desk-row]').count(),3);
+    const checking = block.locator('[data-desk-row="phone-run/#101"]');
+    assert.match(await checking.locator('.now-step-chip').innerText(),/Check/i);
     assert.doesNotMatch(await block.innerText(),/Get-ChildItem|CPU 95%|11 of 16/);
     assert.equal(await overflow(page),0);
     await shot(page,'crucible-phone-current-work');
@@ -101,8 +84,10 @@ test('a phone shows current work and keeps project and worker details reachable'
     const sheet = page.locator('#sheet-body .activity');
     await sheet.waitFor();
     assert.match(await sheet.innerText(),/Get-ChildItem.*C:\\fixture/);
+    await page.getByRole('button',{name:'Open the whole request'}).click();
+    assert.match(await page.locator('.desk-request-progress').innerText(),/0 of 5 delivered · 2 running · 3 queued/);
     await page.keyboard.press('Escape');
-    await block.getByRole('button',{name:'Project graph'}).click();
+    await tab(page,'Projects');
     const project = page.locator('.desk-project-summary');
     await project.waitFor();
     assert.match(await project.innerText(),/11 of 16 tickets delivered.*1 queued \(CPU 95%\)/);
@@ -120,7 +105,7 @@ for (const width of [390,1440]) test(`running queue rows stay put across refresh
   first!.tail!.at = new Date(now-1_000).toISOString();
   second!.tail!.at = new Date(now-2_000).toISOString();
   const page = await open('phone-run',{width,height:phone?844:900,mobile:phone,snapshot});
-  const rows = page.locator('[data-desk-row]').filter({has:page.locator('.desk-ticket-number',{hasText:/^#10[12]$/})});
+  const rows = page.locator('#now-running [data-desk-row]').filter({has:page.locator('.desk-ticket-number',{hasText:/^#10[12]$/})});
   const order = () => rows.evaluateAll(items=>items.map(row=>row.getAttribute('data-desk-row')));
   const ticket = page.locator('[data-desk-row]').filter({has:page.locator('.desk-ticket-number',{hasText:/^#101$/})}).locator('.desk-ticket');
   const refresh = async () => {
@@ -136,12 +121,12 @@ for (const width of [390,1440]) test(`running queue rows stay put across refresh
 
     second!.tail!.text = 'Said: Prepared the report pages';
     await refresh();
-    await rows.getByText('Developer shared an update',{exact:true}).waitFor();
+    assert.equal(await rows.getByText('Developer shared an update',{exact:true}).count(),1);
     assert.deepEqual(await order(),[firstId,secondId]);
 
-    second!.tail!.at = new Date(now).toISOString();
+    second!.since = new Date(now).toISOString();
     await refresh();
-    const updated = rows.locator(`time[datetime="${second!.tail!.at}"]`);
+    const updated = rows.locator(`time[datetime="${second!.since}"]`);
     await updated.waitFor();
     assert.deepEqual(await order(),[firstId,secondId]);
     assert.deepEqual(await ticket.boundingBox(),target);
@@ -156,66 +141,55 @@ for (const width of [390,1440]) test(`running queue rows stay put across refresh
     first!.phase = 'needs-owner';
     first!.step = 'Waiting for your decision';
     await refresh();
-    assert.deepEqual(await order(),[secondId,firstId]);
-
-    if (phone) {
-      await page.getByRole('button',{name:'Search and filter tickets'}).tap();
-      await page.getByLabel('Sort tickets').selectOption('updated:false');
-    }
-    else {
-      const sort = page.getByRole('columnheader',{name:'Updated',exact:true}).getByRole('button');
-      await sort.click();
-      await sort.click();
-    }
-    assert.deepEqual(await order(),[firstId,secondId]);
+    assert.deepEqual(await order(),[secondId]);
     first!.state = 'running';
     first!.phase = 'running';
     first!.step = 'Developer working';
     first!.tail!.at = new Date(now+1_000).toISOString();
     await refresh();
-    assert.deepEqual(await order(),[secondId,firstId]);
+    assert.deepEqual(await order(),[firstId,secondId]);
   } finally {await page.close();}
 });
 
-for (const width of [390,1440]) test(`running goal summaries stay put across refreshes at ${width}px`,async t=>{
+for (const width of [390,1440]) test(`a changed step keeps the running ticket and its request reachable at ${width}px`,async t=>{
   if (skip()) return t.skip(skip() as string);
   const phone = width===390;
   const snapshot = structuredClone(states['phone-run']!);
   const goal = snapshot.running[0]!;
   const [first,waiting] = goal.outcomes;
-  const summaryId = goal.id+'/', waitingId = summaryId+waiting!.key;
+  const firstId = goal.id+'/'+first!.key, waitingId = goal.id+'/'+waiting!.key;
   waiting!.state = 'waiting';
   waiting!.phase = 'external-wait';
   waiting!.step = 'Waiting for CI';
   waiting!.tail!.at = new Date(now-2_000).toISOString();
   goal.since = new Date(now-1_000).toISOString();
   const page = await open('phone-run',{width,height:phone?844:900,mobile:phone,snapshot});
-  const summary = page.locator(`[data-desk-row="${summaryId}"]`);
+  const firstRow = page.locator(`[data-desk-row="${firstId}"]`);
   const waitingRow = page.locator(`[data-desk-row="${waitingId}"]`);
-  const order = () => summary.or(waitingRow).evaluateAll(rows=>rows.map(row=>row.getAttribute('data-desk-row')));
-  const targetButton = summary.locator('.desk-ticket');
+  const order = () => firstRow.or(waitingRow).evaluateAll(rows=>rows.map(row=>row.getAttribute('data-desk-row')));
+  const targetButton = firstRow.locator('.desk-ticket');
   const refresh = async () => {
     writeFileSync(fixture,JSON.stringify(snapshot));
     await nextDashboardPoll(page);
   };
   try {
     await tab(page,'Now');
-    assert.equal(await summary.locator('.desk-chip').innerText(),'Running');
-    assert.deepEqual(await order(),[summaryId,waitingId]);
+    assert.deepEqual(await order(),[firstId,waitingId]);
     await targetButton.scrollIntoViewIfNeeded();
     const target = await targetButton.boundingBox();
     assert.ok(target);
 
-    waiting!.tail!.at = new Date(now).toISOString();
+    waiting!.since = new Date(now).toISOString();
     waiting!.tail!.text = 'Said: The check is still queued';
     await refresh();
-    await waitingRow.locator(`time[datetime="${waiting!.tail!.at}"]`).waitFor();
-    assert.deepEqual(await order(),[summaryId,waitingId]);
+    await waitingRow.locator(`time[datetime="${waiting!.since}"]`).waitFor();
+    assert.deepEqual(await order(),[firstId,waitingId]);
     assert.deepEqual(await targetButton.boundingBox(),target);
     await shot(page,`running-goal-summary-${width}`);
     const click = phone ? page.touchscreen.tap.bind(page.touchscreen) : page.mouse.click.bind(page.mouse);
     await click(target.x+target.width/2,target.y+target.height/2);
     await page.locator('#desk-detail').waitFor();
+    await page.getByRole('button',{name:'Open the whole request'}).click();
     assert.equal(await page.locator('#desk-detail').getAttribute('aria-label'),goal.title);
     await page.keyboard.press('Escape');
 
@@ -223,8 +197,8 @@ for (const width of [390,1440]) test(`running goal summaries stay put across ref
     first!.phase = 'external-wait';
     first!.step = goal.step = 'Waiting for CI';
     await refresh();
-    assert.equal(await summary.locator('.desk-chip').innerText(),'Waiting');
-    assert.deepEqual(await order(),[waitingId,summaryId]);
+    assert.equal(await firstRow.locator('.now-step-chip').textContent(),'Waiting for CI');
+    assert.deepEqual(await order(),[firstId,waitingId]);
   } finally {await page.close();}
 });
 
@@ -238,14 +212,14 @@ test('a phone shows the raw contributor command in a single ticket detail withou
   outcome.team = [{name:'developer-report',tail:{role:'Developer',text:command}}];
   const page = await open('running',{width:390,mobile:true,snapshot});
   try {
-    assert.doesNotMatch(await page.locator('.desk-queue').innerText(),/node --test/);
+    assert.doesNotMatch(await page.locator('.now-board').innerText(),/node --test/);
     const body = await detail(page,outcome.title);
     assert.deepEqual(await body.locator('.activity-list li').allInnerTexts(),['developer-report · '+command]);
   } finally {await page.close();}
 });
 
 for (const width of [390,1440]) {
-  test(`worker guard statistics and actionable warnings at ${width}px`,async t=>{
+  test(`Now shows open warnings without worker guard statistics at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const guardInfo = 'Worker guard, 1.4.0 (2026.12.06.4): 2 refused · 41 observed';
     const warning = 'Machine leases unavailable. Run crucible doctor on the Factory machine.';
@@ -256,27 +230,14 @@ for (const width of [390,1440]) {
       const banners = page.locator('#banners');
       const alert = banners.getByText(warning,{exact:false});
       assert.ok(await alert.isVisible());
-      assert.deepEqual(await banners.locator('.banner').allInnerTexts(),['⚠ '+warning]);
+      assert.deepEqual(await banners.locator('.banner').allInnerTexts(),[warning]);
       assert.equal(await banners.getAttribute('role'),'alert');
-      const guard = page.getByText(guardInfo,{exact:true});
-      assert.ok(await guard.isVisible());
-      assert.equal(await guard.getAttribute('role'),'status');
-      const statistics = page.getByRole('region',{name:'Dashboard statistics'});
-      assert.equal(await statistics.getByText(guardInfo,{exact:true}).count(),1,
-        'the worker guard summary belongs with the Now statistics');
-      assert.equal(await statistics.getByRole('button',{name:/^Running/}).count(),1);
-      const warningBounds = await alert.boundingBox(), guardBounds = await guard.boundingBox();
-      assert.ok(warningBounds&&guardBounds&&warningBounds.y+warningBounds.height<=guardBounds.y,
-        'the actionable warning appears above the routine statistics');
+      assert.equal(await page.getByText(guardInfo,{exact:true}).count(),0);
       assert.equal(await overflow(page),0);
       await shot(page,`worker-guard-statistics-${width}`);
-      const refreshed = 'Worker guard, 1.4.0 (2026.12.06.4): 3 refused · 42 observed';
-      writeFileSync(fixture,JSON.stringify({...snapshot,guardInfo:refreshed}));
-      await nextDashboardPoll(page);
-      assert.ok(await statistics.getByText(refreshed,{exact:true}).isVisible());
       use('idle');
       await nextDashboardPoll(page);
-      assert.equal(await statistics.getByRole('status').count(),0);
+      assert.equal(await banners.locator('.banner').count(),0);
     } finally {await page.close();}
   });
 }
@@ -410,22 +371,22 @@ test('dashboard connection stays steady across successful polls and recovers aft
   } finally {await page.close();}
 });
 
-test('Now groups live work by project and Needs you shows its empty state',async t=>{
+test('Now shows live work in Running and Needs you shows its empty state',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('running');
   try {
     assert.equal(await page.locator('h1').innerText(),'Now');
     const nav = page.getByRole('navigation',{name:'Dashboard',exact:true});
     const needs = nav.getByRole('button',{name:/^Needs you/});
-    assert.match(await needs.innerText(),/Needs you\s+0/);
+    assert.equal(await needs.innerText(),'Needs you');
     assert.equal(await nav.getByRole('button',{name:'Now',exact:true}).getAttribute('aria-current'),'page');
-    const group = page.getByRole('rowgroup',{name:'fixture-toolkit'});
-    assert.equal(await group.locator('.desk-mark').innerText(),'FT');
+    const group = page.locator('#now-running');
     const row = group.locator('[data-desk-row]').first();
-    assert.equal(await row.locator('.desk-chip').innerText(),'Running');
+    assert.equal(await row.locator('.now-step-chip').innerText(),'Developer working');
     assert.equal(await row.locator('.desk-ticket-number').innerText(),'#8');
-    assert.match(await row.locator('.desk-cell-role').innerText(),/Developer · implementing · \d+ min \d\d s/);
-    assert.equal(await row.locator('.desk-activity-cell').innerText(),'Developer editing files');
+    assert.equal(await row.locator('.desk-cell-role').isVisible(),false);
+    assert.match(await row.locator('time').innerText(),/\d+ min/);
+    assert.equal(await row.locator('.desk-activity-cell').isVisible(),false);
     assert.doesNotMatch(await row.innerText(),/src\/report\.js|Add --quiet option/);
     await nav.getByRole('button',{name:'Now',exact:true}).focus();
     await page.keyboard.press('Tab');
@@ -434,7 +395,7 @@ test('Now groups live work by project and Needs you shows its empty state',async
     assert.equal(await needs.getAttribute('aria-current'),'page');
     assert.equal(await needs.evaluate(node=>document.activeElement===node),true);
     assert.equal(await page.getByText('Nothing needs you right now.',{exact:true}).isVisible(),true);
-    assert.equal(await page.getByRole('table',{name:'Tickets'}).isVisible(),false);
+    assert.equal(await page.getByRole('table',{name:'Tickets'}).count(),0);
     await shot(page,'main-calm');
   } finally {await page.close();}
 });
@@ -443,18 +404,20 @@ test('a running line keeps its height while its time ticks and its worker activi
   if (skip()) return t.skip(skip() as string);
   const page = await open('running',{width:390});
   try {
-    const row = page.locator('[data-desk-row]').first();
+    const row = page.locator('#now-running [data-desk-row]').first();
     const measure = () => row.evaluate(node=>({row:node.getBoundingClientRect().height,tail:node.querySelector('.desk-activity-cell')!.getBoundingClientRect().height,
       top:node.getBoundingClientRect().top}));
     const before = await measure();
-    const elapsed = await row.locator('.desk-cell-role .elapsed').innerText();
-    await page.waitForFunction(previous=>document.querySelector('[data-desk-row] .desk-cell-role .elapsed')?.textContent!==previous,elapsed,{timeout:5000});
+    const elapsed = await row.locator('time').innerText();
+    await page.clock.fastForward(60_000);
+    assert.notEqual(await row.locator('time').innerText(),elapsed);
     assert.deepEqual(await measure(),before,'a tick moves nothing');
     // A long command has the same compact layout as the previous activity.
     const changed = JSON.parse(JSON.stringify(states.running));
     changed.running[0].outcomes[0].tail = changed.running[0].tail = {role:'Developer',text:'Running rg -n -i "quota|reset|usage|threshold|window|limit" src/ledger_lab tests/integration --glob "!*.snap" '.repeat(3),at:new Date(now).toISOString()};
     writeFileSync(fixture,JSON.stringify(changed));
-    await page.waitForFunction(()=>/working on the ticket/.test(document.querySelector('[data-desk-row] .desk-activity-cell')?.textContent??''),undefined,{timeout:6000});
+    await nextDashboardPoll(page);
+    assert.match(await row.locator('.desk-activity-cell').textContent()??'',/working on the ticket/);
     assert.deepEqual(await measure(),before,'new activity moves nothing');
     assert.doesNotMatch(await row.innerText(),/rg -n/);
     assert.equal(await overflow(page),0);
@@ -542,23 +505,20 @@ test('History and Drafts show recent work with its pipeline, review evidence and
   } finally {await page.close();}
 });
 
-test('Needs you navigation shows every counted owner case from a filtered queue',async t=>{
+test('Needs you navigation reaches the owner cases from Now',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('busy',{path:'/#running'});
   try {
     const nav = page.getByRole('navigation',{name:'Dashboard',exact:true});
     const needs = nav.getByRole('button',{name:/^Needs you/});
     assert.equal(await nav.getByRole('button',{name:'Now',exact:true}).getAttribute('aria-current'),'page');
+    assert.equal(await needs.locator('.desk-count').count(),0);
+    await needs.click();
     const count = Number(await needs.locator('.desk-count').innerText());
     assert.ok(count>0);
-    await page.getByRole('button',{name:'Search and filter tickets'}).click();
-    await page.getByLabel('Filter by project').selectOption('rust-workbench');
-    await page.getByLabel('Filter by status').selectOption('@running');
-    await needs.click();
     assert.equal(await page.getByRole('region',{name:'Action required'}).locator('.desk-case').count(),count);
     await tab(page,'Now');
-    assert.equal(await page.getByLabel('Filter by project').inputValue(),'');
-    assert.equal(await page.getByLabel('Filter by status').inputValue(),'');
+    assert.equal(await page.locator('#now-needs').isVisible(),true);
   } finally {await page.close();}
 });
 
@@ -653,7 +613,7 @@ test('a multi-ticket goal shows a line per live ticket and, opened, each ticket 
   if (skip()) return t.skip(skip() as string);
   const page = await open('multi');
   const liveTicket = page.locator('[data-desk-row]',{has:page.locator('.desk-ticket-number',{hasText:'#21'})});
-  assert.match(await liveTicket.innerText(),/#21[\s\S]*Checks · check 2 of 3 running/i);
+  assert.match(await liveTicket.innerText(),/#21[\s\S]*check 2 of 3 running/i);
   await page.locator('.desk-ticket',{hasText:'#21'}).click();
   assert.match(await page.locator('#sheet-body .in-request').innerText(),/In request:/);
   await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
@@ -692,9 +652,9 @@ test('repair, blocked and provider-limit states say what happened and what comes
   await shot(page,'blocked-wide');
   await page.close();
   page = await open('limit',{dark:true});
-  const row = page.locator('[data-desk-row]').first();
-  assert.equal(await row.locator('.desk-chip').innerText(),'Provider limit');
-  body = await detail(page,/./);
+  const row = page.locator('#now-running [data-desk-row]').first();
+  assert.match(await row.locator('.now-step-chip').innerText(),/^Waiting for provider limit, resumes ~\d\d:\d\d/);
+  body = await detail(page,'Rates file accepts comments');
   assert.match(await body.innerText(),/Waiting for provider limit, resumes ~\d\d:\d\d[\s\S]*Nothing to do: it resumes by itself\.[\s\S]*Provider usage limit/);
   const pipeline = body.getByLabel('Pipeline',{exact:true});
   const current = pipeline.locator('[aria-current=step]');
@@ -753,7 +713,7 @@ test('the browser drops the bootstrap and keeps the owner cookie off ordinary lo
 test('a worker waiting for approval says what it asks under Needs you and answers through the dashboard',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('approval');
-  assert.equal(await page.getByRole('heading',{name:'Needs you',level:1,exact:true}).isVisible(),true);
+  await tab(page,'Needs you');
   const item = page.locator('.desk-case').first();
   assert.equal(await item.locator('.need-summary').innerText(),'Developer on #24 asks to run a command.');
   assert.equal(await item.getByRole('button',{name:'Approve'}).count(),0,'the line never approves blind');
@@ -771,8 +731,9 @@ test('a worker waiting for approval says what it asks under Needs you and answer
   assert.match(text,/Declined automatically at \d\d:\d\d if nobody answers/);
   await page.keyboard.press('Escape');
   await tab(page,'Now');
-  assert.match(await page.locator('[data-desk-row]').first().innerText(),/Developer · waits for your approval/,'the goal no longer reads as busy');
-  await page.locator('.desk-ticket').first().click();
+  const approvalRow=page.locator('#now-needs [data-desk-row="a1/outcome"]');
+  assert.equal(await approvalRow.locator('.desk-chip').innerText(),'Needs you');
+  await approvalRow.locator('.desk-ticket').click();
   assert.equal(await body.locator('.mode.sandboxed').innerText(),'sandboxed');
   await approve.click();
   await recordedAction('approve');
@@ -784,27 +745,27 @@ test('a worker waiting for approval says what it asks under Needs you and answer
   await shot(page,'approval');
   await page.close();
   const running = await open('running');
-  assert.equal(await (await detail(running,/./)).locator('.mode.yolo').innerText(),'full access');
+  assert.equal(await (await detail(running,'Add --version')).locator('.mode.yolo').innerText(),'full access');
   await running.close();
 });
 
 test('unavailable sources show a banner, and a project in the address shows only that project',async t=>{
   if (skip()) return t.skip(skip() as string);
   let page = await open('down');
+  await page.locator('#banners summary').click();
   assert.match(await page.locator('#banners').innerText(),/Temporal is not reachable/);
   await page.route('**/api/dashboard',route=>route.abort());
   await page.waitForFunction(()=>/not answering/.test(document.getElementById('banners')!.textContent!),undefined,{timeout:6000});
   await page.close();
   page = await open('busy',{width:800,path:'/?project=rust-workbench'});
   await tab(page,'Now');
-  await page.getByRole('button',{name:'Search and filter tickets'}).click();
-  assert.equal(await page.getByRole('combobox',{name:'Filter by project'}).inputValue(),'rust-workbench');
+  assert.equal(await page.locator('#now-running [data-desk-row]').count(),0);
   await tab(page,'Projects');
   assert.equal(await page.getByRole('combobox',{name:'Project',exact:true}).inputValue(),'rust-workbench');
   assert.match(await page.locator('.desk-project-summary').innerText(),/rust-workbench[\s\S]*idle/);
   await page.goto(base+'/#running');
   await page.locator('.desk-metric.live').waitFor();
-  assert.equal(await page.locator('.desk-metric.live strong').innerText(),'4');
+  assert.equal(Number(await page.locator('.desk-metric.live strong').innerText()),await page.locator('#now-running [data-desk-row]').count());
   await shot(page,'busy-narrow');
   await page.close();
 });

@@ -371,6 +371,56 @@ test('publishes a canary without changing main and refuses another canary on the
   assert.ok(duplicate.stderr.includes(daily),duplicate.stderr);
 });
 
+test('sequenced canary dry-run plans the next suffix across cores and includes the reason', t => {
+  const f = fixture(t);
+  f.setClock('2026-12-31T23:30:00Z');
+  git(f.bare,'tag','v5.4.2-canary.20261231','main');
+  git(f.bare,'tag','v5.4.2-canary.20261231.9','main');
+  git(f.bare,'tag','v5.4.2-canary.20270101.20','main');
+  writeFileSync(f.log+'.latest',JSON.stringify({tagName:'v5.4.2',isDraft:false,isPrerelease:false,
+    body:'Crucible 5.4.2\n<!-- crucible-capabilities: canary-sequence -->\n\n## Changelog'}));
+  f.put('feature.txt','restore upgrades\n');
+  const next = f.commit('Restore canary upgrades');
+  const before = git(f.bare,'show-ref');
+  const reason = 'Fix a defect that stops canary upgrades';
+  const options = ['--channel','canary','--merge','--dry-run','--first-publication'];
+  const missing = f.publish(next,...options,'--canary-sequence');
+  assert.equal(missing.status,1,missing.stderr);
+  assert.match(missing.stderr,/--canary-sequence.*one nonempty line/);
+  const ordinary = f.publish(next,...options);
+  assert.equal(ordinary.status,1,ordinary.stderr);
+  assert.match(ordinary.stderr,/already exists.*--canary-sequence/);
+  const planned = f.publish(next,...options,'--canary-sequence',reason);
+  assert.equal(planned.status,0,planned.stderr);
+  assert.match(planned.stdout,/gh release create v5\.4\.3-canary\.20261231\.10 /);
+  assert.ok(planned.stdout.includes(reason));
+  assert.equal(git(f.bare,'show-ref'),before);
+  assert.deepEqual(readdirSync(f.temporary),[]);
+});
+
+test('sequenced canary dry-run refuses until the latest published stable advertises parser support', t => {
+  const f = fixture(t);
+  f.setClock('2026-12-31T23:30:00Z');
+  git(f.bare,'tag','v5.4.2-canary.20261231','main');
+  writeFileSync(f.log+'.latest',JSON.stringify({tagName:'v5.4.2',isDraft:false,isPrerelease:false,body:'Crucible 5.4.2'}));
+  f.put('feature.txt','restore installs\n');
+  const rejected = f.publish(f.commit('Restore canary installs'),'--channel','canary','--merge','--dry-run',
+    '--first-publication','--canary-sequence','Fix a defect that stops canary installs');
+  assert.equal(rejected.status,1,rejected.stderr);
+  assert.match(rejected.stderr,/latest published stable.*v5\.4\.2.*does not support sequenced canary tags/i);
+  assert.doesNotMatch(rejected.stdout,/gh release create/);
+});
+
+test('stable release notes advertise sequence support from the selected snapshot', t => {
+  const f = fixture(t);
+  f.prepareHotfix();
+  f.put('package.json',JSON.stringify({name:'crucible',version,repository:{url:'../remote'},
+    crucibleReleaseCapabilities:['canary-sequence']}));
+  const plan = f.publish(f.commit('Recognize sequenced canaries'),'--hotfix','install','--merge','--dry-run');
+  assert.equal(plan.status,0,plan.stderr);
+  assert.ok(plan.stdout.includes('Crucible '+version+'\\n<!-- crucible-capabilities: canary-sequence -->\\n\\n'));
+});
+
 test('urgent canary requires a one-line reason, the canary channel and a tag for today on origin', t => {
   const f = fixture(t);
   f.setClock('2026-12-31T23:30:00Z');

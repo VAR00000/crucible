@@ -26,10 +26,6 @@
   <link rel="apple-touch-startup-image" href="/splash/splash-1290x2796-dark.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
   <link rel="apple-touch-startup-image" href="/splash/splash-1320x2868-dark.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
   <script src="/boot.js"></script>
-  <style>
-    html { background:#101117; color:#eef0f8; color-scheme:dark; }
-    body { margin:0; }
-  </style>
   <link rel="stylesheet" href="/dashboard.css">
   <link rel="stylesheet" href="/desktop.css">
   <script type="module" src="/dashboard.js"></script>
@@ -39,18 +35,18 @@
   <div class="sticky-top">
   <header class="top">
     <div class="top-inner">
-      <div class="brand"><a href="/"><img src="/logo-64.png" srcset="/logo-64.png 1x, /logo-128.png 2x" width="32" height="32" alt=""><span>Crucible</span></a></div>
+      <div class="brand"><a href="/" aria-label="Crucible"><img src="/logo-64.png" srcset="/logo-64.png 1x, /logo-128.png 2x" width="32" height="32" alt=""><span>Crucible</span></a></div>
       <nav class="top-nav" aria-label="Pages">
-        <a id="nav-page" class="nav-link" href="/" aria-label="Back to the main page" hidden>‹ Main</a>
+        <a id="nav-page" class="nav-link" href="/" aria-label="Back to the main page" hidden>‹ <span>Main</span></a>
         <a id="superagent-link" class="nav-link" href="/superagent">Superagent</a>
-        <a id="whats-new-link" class="nav-link" href="/whats-new" hidden>What's new</a>
+        <a id="whats-new-link" class="nav-link" href="/whats-new" aria-label="What's new" hidden><span>What's&nbsp;</span>new</a>
       </nav>
       <div class="top-tools">
         <span id="updated" class="updated" role="status" aria-live="polite" data-state="connecting">Connecting…</span>
         <button type="button" id="notification-settings" class="ghost" aria-haspopup="dialog" hidden>Notifications</button>
-        <details class="help" id="help"><summary>How to read this</summary>
+        <details class="help" id="help"><summary aria-label="How to read this"><span>How to read this</span><span class="help-symbol" aria-hidden="true">?</span></summary>
           <div class="help-panel" role="note">
-            <p><strong>Now</strong> shows what runs, per project; <strong>Needs you</strong> what waits for you, with the suggested way out first. Tap a line for its detail.</p>
+            <p><strong>Now</strong> shows what needs you, what's running, what's next and what was delivered in the last 24 hours. Tap a row for its details.</p>
             <p>A green tick marks a passed step, a red cross marks a rejection or failure, and a pulsing blue dot marks a running step. Amber means waiting for you. A grey dot marks a proposal or a step with no recorded result. A hollow circle marks a step still ahead.</p>
             <p>Grey connectors join reached steps within a round. A label starts each round and marks checks resumed after your decision. The current step carries the ticket's status. Open a rejection to read its evidence.</p>
             <dl>

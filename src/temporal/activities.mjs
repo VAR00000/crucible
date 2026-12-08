@@ -41,6 +41,7 @@ import {fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retain
 import {checkInputFiles} from '../check-environment.ts';
 import {readAffectedPaths} from '../affected-checks.ts';
 import {failedCheckOutput} from '../check-output.ts';
+import {checkBuildStepEvidence} from '../npm-check-steps.ts';
 import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED} from '../temporal-evidence-signatures.ts';
 import {FactoryStore} from '../store.ts';
 import {announceBlockedTicket as announceTicket,settleTicket} from '../tickets.ts';
@@ -549,7 +550,7 @@ export async function reconcileAmendedPublication(owner,review){
 }
 
 /** Comments the delivering commit on the outcome's ticket and closes it, detached so a tracker can never delay or fail delivery. */
-function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit,extraNotes=[]){
+function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit,extraNotes=[],deliveredCommits){
   if(!review.ticket||!review.temporalRoute?.state)return;
   let store;try{store=new FactoryStore(review.temporalRoute.state);}catch{return;}
   // The exact verdict and retained scope decisions determine which original requirements were met.
@@ -572,17 +573,17 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
     notes=deliveryCheckNotes(join(owner.directory,'..'),review.project,commit);
   }catch{/* Timing is advisory. */}
   notes.push(...new Set([...followUps,...extraNotes]));
-  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,evidenceDirectory:verdictDirectory,met,decisions,
+  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,deliveredCommits,evidenceDirectory:verdictDirectory,met,decisions,
     ...(verifiedCandidate!==commit?{verifiedCandidate}:{}),
     acceptance:review.team?.acceptance,...(notes.length?{notes}:{})})
     .catch(()=>{}).finally(()=>store.close());
 }
 
-function closePublishedTickets(review,commit,verifier,owner,extraNotes){
-  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes);return;}
+function closePublishedTickets(review,commit,verifier,owner,extraNotes,commits){
+  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes,commits);return;}
   for(const member of review.integrationMembers){
     closeDeliveredTicket({...review,ticket:{intake:review.ticket.intake,key:member.key},team:{acceptance:member.acceptance}},
-      commit,member.evidenceDirectory,owner,member.candidate);
+      commit,member.evidenceDirectory,owner,member.candidate,undefined,commits);
   }
 }
 
@@ -615,7 +616,11 @@ async function sealIntegrationPublication(lock,git,project,directory,workflowId,
     const policyHash=reservation?.integration?.policyHash??members?.[0]?.policyHash;
     const base=effect?.base??members?.[0]?.base;
     const commit=policyHash&&await landedPublication(git,project,effect?.candidate,members??[]);
-    if(commit)delivery={status:'delivered',commit,base,policyHash};
+    if(commit){
+      const commits=base&&await git.hasCommitAncestor(project.repo,base,commit)
+        ?await publicationCommits(git,project,base,commit):undefined;
+      delivery={status:'delivered',commit,base,policyHash,...(commits?{commits}:{})};
+    }
   }
   if(!previous||delivery&&!previous.delivery){
     const path=integrationPublicationPath(directory),record=JSON.stringify({workflowId,...(delivery?{delivery}:{})});
@@ -642,7 +647,7 @@ export async function settleIntegrationPublication({manifest,identity,group,memb
   const delivery=await sealIntegrationPublication(lock,git,project,directory,group.workflowId,own?reservation:undefined,members);
   lock.exec('COMMIT');
   if(delivery)closePublishedTickets({project,temporalRoute:route,ticket:{intake:intake.id},integrationMembers:members},
-    delivery.commit,undefined,{directory});
+    delivery.commit,undefined,{directory},undefined,delivery.commits);
   return delivery;
 }
 
@@ -662,7 +667,7 @@ async function integrationMembersReady(context,members){
  * stopped, the effect either reached the target (delivered under the policy it was verified with) or it did not
  * (the reservation is released and the delivery refreshes under the current policy).
  */
-async function reconcileReservedPublication({lock,selected,reservation,owner,project,candidate,base,database,policyHash,directory,review,verifier}){
+async function reconcileReservedPublication({lock,selected,reservation,owner,project,candidate,base,commits,database,policyHash,directory,review,verifier}){
   const reserved=publicationInvocation(owner,project,candidate,base,database);
   if(!isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:owner.id,candidate,base,publication:reserved}))
     throw Error('Delivery policy or impact changed while another publication effect remains reserved');
@@ -682,8 +687,13 @@ async function reconcileReservedPublication({lock,selected,reservation,owner,pro
   const reconciliation=join(directory,'publication-reconciliation.json');
   mkdirSync(directory,{recursive:true});
   writeFileSync(reconciliation,JSON.stringify({purpose:'reserved-effect-before-policy-change',candidate,base,policyHash,publication:reserved},null,2));
-  closePublishedTickets(review,candidate,verifier,owner);
-  return {status:'delivered',commit:candidate,base,policyHash,reconciliation};
+  closePublishedTickets(review,candidate,verifier,owner,undefined,commits);
+  return {status:'delivered',commit:candidate,base,commits,policyHash,reconciliation};
+}
+
+async function publicationCommits(git,project,base,candidate){
+  const commits=await git.command(project.repo,'rev-list',`${base}..${candidate}`);
+  return commits?commits.split(/\s+/):[];
 }
 
 export async function deliverCandidate(owner,review,outcome,policy,verifier,sourceMvp,checkout){
@@ -721,7 +731,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       if(group.workflowId!==context.info.workflowExecution?.workflowId)throw Error('Joint publication belongs to another workflow');
       const sealed=readIntegrationPublication(group.settlementDirectory??owner.directory,group.workflowId);
       if(sealed?.delivery){
-        closePublishedTickets(review,sealed.delivery.commit,verifier,owner,outcome.followUps);
+        closePublishedTickets(review,sealed.delivery.commit,verifier,owner,outcome.followUps,sealed.delivery.commits);
         return sealed.delivery;
       }
       if(sealed||Date.now()>=group.expiresAt)return {status:'unavailable',finding:'The joint publication was withdrawn or expired.'};
@@ -741,11 +751,12 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     const current=await preparePolicy(owner,candidate,base,project,policy.verificationSlot,bound?(bound.target?'target':'workspace'):undefined,
       policy.policyHash,policy.checks?.[0]?.checkWorkspace!==undefined);
     if(current.finding)throw Error(current.finding);
+    const commits=await publicationCommits(git,project,base,candidate);
     if(current.policyHash!==policy.policyHash||!isDeepStrictEqual(current.impact,policy.impact)){
       if(!reservation||group)return {status:'refresh'};
       // A worker replacement changed the policy while this exact Git effect is reserved. Reconcile the effect first,
       // so sibling publishers are not left busy behind a reservation nobody will clear.
-      return await reconcileReservedPublication({lock,selected,reservation,owner:prior??owner,project,candidate,base,database,
+      return await reconcileReservedPublication({lock,selected,reservation,owner:prior??owner,project,candidate,base,commits,database,
         policyHash:policy.policyHash,directory:owner.directory,review,verifier});
     }
     const adapter=new HerdrAdapter();
@@ -856,8 +867,8 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       writeFileSync(reconciliation,JSON.stringify({candidate,base,policyHash:current.policyHash,
         publication:previous,observation:observed,checks:outcome.checks,integrationChecks:outcome.integrationChecks,verification:verdict},null,2));
       clearPublication(lock,reservation);lock.exec('COMMIT');
-      closePublishedTickets(review,candidate,verifier,owner,outcome.followUps);
-      return {status:'delivered',commit:candidate,base,policyHash:current.policyHash,reconciliation};
+      closePublishedTickets(review,candidate,verifier,owner,outcome.followUps,commits);
+      return {status:'delivered',commit:candidate,base,commits,policyHash:current.policyHash,reconciliation};
     }
     // Commit uncertainty before spawning Git. A worker death must not release
     // publication authority while a native Git child could still be running.
@@ -894,8 +905,8 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(group&&reservation)await sealIntegrationPublication(lock,git,project,group.settlementDirectory??owner.directory,group.workflowId,reservation);
     else clearPublication(lock,reservation);
     lock.exec('COMMIT');
-    closePublishedTickets(review,candidate,verifier,owner,outcome.followUps);
-    return {status:'delivered',commit:candidate,base,policyHash:current.policyHash};
+    closePublishedTickets(review,candidate,verifier,owner,outcome.followUps,commits);
+    return {status:'delivered',commit:candidate,base,commits,policyHash:current.policyHash};
   }catch(error){
     Context.current().cancellationSignal.throwIfAborted();
     if(error instanceof ApplicationFailure&&error.type==='TemporalPublicationEvidencePending')throw error;
@@ -1201,7 +1212,9 @@ export async function executeInvocation(scheduled,beforeStart){
           if(ready&&state?.phase==='Running')writeWaitControl({attempt,decision:'resume',expiresAt:Date.now()+2000});
         }
       }
+      const buildSteps=checkBuildStepEvidence(invocation,observed,output);
       if(observed.state!=='running')return {...observed,directory:invocation.directory,...execution,...(output?{output}:{}),
+        ...(buildSteps?{buildSteps}:{}),
         ...((invocation.agent||invocation.decisionRole||invocation.nativeCopilot)&&
           (observed.state!=='completed'||observed.exitCode!==0||observed.failure)&&verifierStopRecorded(invocation)?{stopRequested:true}:{}),
         ...(invocation.nativeCopilot?{model:observedCopilotModel(invocation)}:{})};

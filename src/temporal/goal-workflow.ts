@@ -1,19 +1,21 @@
-import {ActivityFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,proxyActivities,setHandler,TimeoutFailure,
+import {ActivityFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,TimeoutFailure,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import {CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
 import type {GoalRoleInvocationIds} from '../native-model.ts';
 import type {GoalOutcomeReceipt} from '../assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
+import {staleControlRevision,type OutcomeControlRequest,type OutcomeControlResult,
+  type OutcomeControlState,type PendingOutcomeAcknowledgement} from '../temporal-outcome-control.ts';
 import {expiredOwnerResponse,type RecheckRequest,type RecheckResult} from '../owner-hold.ts';
 import type {FinalReviewHold,FinalReviewResult} from '../final-review.ts';
-import type {AggregateOutcomeEvidence,prepareGoalIntegration} from './goal-preparation.ts';
+import type {AggregateOutcomeEvidence,AggregateReviewOutcome,prepareGoalIntegration} from './goal-preparation.ts';
 import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
   overlappingTickets,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationUpdate,
   type TicketIntegrationGroup,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
-import {acknowledgeGoalPause,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
+import {acknowledgeGoalPause,amendInstruction,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
   invocationProof,runFinalGoalReview,setAssignmentPaused,
   type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-workflow.ts';
 
@@ -46,15 +48,37 @@ function dependsOnWholeGoal(item:GoalOutcome,plan:GoalOutcome[]):boolean{
   return plan.every(other=>other===item||seen.has(other.key));
 }
 
+interface PendingControl {
+  revision:number;
+  paused?:boolean;
+  instructions:string[];
+}
+
+function pendingControl({revision,paused,instructions}:PendingControl):PendingOutcomeAcknowledgement{
+  return {controlRevision:revision,pausedByUser:paused??false,phase:paused?'Paused':'Running',pendingAmendments:instructions.length};
+}
+
 export async function goalWorkflow(manifest:GoalManifest) {
+  // Early versions recorded the patch at startup. Consume that marker in place
+  // on replay and record a new marker only when a goal reaches affected work.
+  const startedWithPendingWorkPatch=workflowInfo().unsafe.isReplaying&&patched('interruptible-pending-outcome-work');
+  const interruptiblePendingWork=()=>startedWithPendingWorkPatch||patched('interruptible-pending-outcome-work-at-use');
   let pausedByUser=false,controlRevision=0,activeStages=0,unconfirmedVerifierStop=false;
   let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false;
-  let admissionScope:CancellationScope|undefined;
+  let admission:{key:string;scope:CancellationScope}|undefined;
   let integrationRun:{members:TicketIntegrationMember[];scope:CancellationScope;reason?:string}|undefined;
   const children=new Map<string,Promise<ChildWorkflowHandle<typeof invocationProof>>>();
   const held=new Set<string>();
   const outcomeExecutions=new Map<string,string>();
+  const outcomeRuns=new Map<string,string>();
+  const pendingControls=new Map<string,PendingControl>();
+  const earlyGoalAmendments:string[]=[];
+  const satisfactionChecks=new Map<string,CancellationScope>();
+  const ticketProbes=new Map<string,CancellationScope>();
+  const probeCleanup=new Set<Promise<void>>();
+  let planLoaded=false;
   const receipts=new Map<string,GoalOutcomeReceipt>();
+  const settlingTickets=new Set<string>();
   const ticketChecks=new Map<string,TicketNeedCheck[]>();
   const ticketHolds=new Map<string,TicketSupersessionHold>();
   const ticketAnswers=new Map<string,TicketSupersessionAnswer>();
@@ -63,7 +87,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const queuedForSlot=new Set<string>();
   setHandler(defineQuery('activeWorkerViews'),()=>({children:[...children.keys()]}));
   const control=():PauseAcknowledgement=>({controlRevision,pausedByUser,
-    phase:pausedByUser?(unconfirmedVerifierStop||activeStages>held.size?'Pausing':'Paused'):'Running'});
+    phase:pausedByUser?(unconfirmedVerifierStop||probeCleanup.size>0||activeStages>held.size?'Pausing':'Paused'):'Running'});
   setHandler(defineQuery('controlState'),()=>{
     const waitingFor=[...prerequisitesByOutcome].flatMap(([outcome,{kind,keys}])=>{
       const prerequisites=keys.filter(key=>!receipts.has(key)).map(key=>({key,workflowId:outcomeExecutions.get(key)}));
@@ -94,7 +118,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
   setHandler(setAssignmentPaused,async request=>{
     pausedByUser=request.paused;
     if(pausedByUser){
-      admissionScope?.cancel();
+      admission?.scope.cancel();
       if(integrationRun){
         integrationRun.reason='The goal paused before joint publication.';
         integrationRun.scope.cancel();
@@ -110,7 +134,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
     if(typeof request?.paused!=='boolean'||!Number.isSafeInteger(request.expectedRevision)){
       throw new Error('Goal pause control needs a desired state and revision');
     }
-    if(request.expectedRevision!==controlRevision)throw new Error('Stale assignment control revision');
+    if(request.expectedRevision!==controlRevision)throw staleControlRevision(controlRevision);
   }});
   setHandler(defineQuery('outcomeExecutions'),()=>Array.from(outcomeExecutions,([key,workflowId])=>{
     const failureCode=receipts.get(key)?.failureCode;
@@ -123,6 +147,91 @@ export async function goalWorkflow(manifest:GoalManifest) {
     receipts.set(receipt.key,receipt);
     return receipt;
   };
+  const cancelled=(key:string)=>{
+    const receipt=receipts.get(key);
+    return receipt?.status==='Cancelled'?receipt:undefined;
+  };
+  const probePendingTicket=<T>(key:string,run:()=>Promise<T>):Promise<T|undefined>=>{
+    if(!interruptiblePendingWork())return run();
+    const scope=new CancellationScope();
+    ticketProbes.set(key,scope);
+    const work=scope.run(run);
+    const cleanup=work.then(()=>{},()=>{});
+    probeCleanup.add(cleanup);
+    void cleanup.then(()=>probeCleanup.delete(cleanup));
+    // Let siblings proceed while the cancelled probe stops and cleans up its own effects.
+    return Promise.race([work,scope.cancelRequested.catch(()=>cancelled(key)?undefined:work)])
+      .finally(()=>ticketProbes.delete(key));
+  };
+  const closed=(key:string)=>receipts.has(key)||settlingTickets.has(key);
+  setHandler(defineUpdate<PauseAcknowledgement,[{instruction:string;expectedRevision:number}]>('amendAssignment'),async ({instruction})=>{
+    controlRevision++;
+    if(!planLoaded)earlyGoalAmendments.push(instruction);
+    const active:Promise<ChildWorkflowHandle<typeof invocationProof>>[]=[];
+    for(const [key,pending] of pendingControls){
+      if(closed(key))continue;
+      const workflowId=outcomeExecutions.get(key);
+      const child=workflowId&&children.get(workflowId);
+      if(child)active.push(child);
+      else{
+        pending.revision++;
+        pending.instructions.push(instruction);
+        satisfactionChecks.get(key)?.cancel();
+      }
+    }
+    const receipt=control();
+    await Promise.allSettled(active.map(async child=>(await child).signal(amendInstruction,instruction)));
+    return receipt;
+  },{validator:request=>{
+    if(typeof request?.instruction!=='string'||!request.instruction.trim()||!Number.isSafeInteger(request.expectedRevision))
+      throw new Error('Assignment amendment needs a nonempty instruction and revision');
+    if(request.expectedRevision!==controlRevision)throw staleControlRevision(controlRevision);
+  }});
+  setHandler(defineQuery<OutcomeControlState,[string]>('outcomeControl'),key=>{
+    if(closed(key))return {state:'closed',cancelled:!!cancelled(key)};
+    const workflowId=outcomeExecutions.get(key),runId=outcomeRuns.get(key);
+    if(workflowId&&runId)return {state:'dispatched',workflowId,runId};
+    const pending=pendingControls.get(key);
+    return pending?{state:'pending',control:pendingControl(pending)}:{state:'unknown'};
+  });
+  setHandler(defineUpdate<OutcomeControlResult,[OutcomeControlRequest]>('controlOutcome'),request=>{
+    const {key,kind}=request;
+    if(closed(key))return {state:'closed'};
+    const workflowId=outcomeExecutions.get(key);
+    const child=workflowId&&children.get(workflowId);
+    // Issuing the child start and taking its initial controls share one workflow turn.
+    // A control received after that point waits for the exact run to be known.
+    if(child)return child.then(handle=>({state:'dispatched' as const,workflowId,runId:handle.firstExecutionRunId}),
+      ()=>({state:'closed' as const}));
+    const pending=pendingControls.get(key);
+    if(!pending)return {state:'unknown'};
+    if(kind==='cancel'){
+      settle({key,status:'Cancelled',reason:'the human cancelled it'});
+      queuedForSlot.delete(key);
+      ticketHolds.delete(key);
+      if(admission?.key===key)admission.scope.cancel();
+      ticketProbes.get(key)?.cancel();
+      satisfactionChecks.get(key)?.cancel();
+      return {status:'cancellation-requested',runId:workflowInfo().runId};
+    }
+    pending.revision++;
+    if(kind==='amend')pending.instructions.push(request.instruction);
+    else pending.paused=kind==='pause';
+    satisfactionChecks.get(key)?.cancel();
+    return pendingControl(pending);
+  },{validator:request=>{
+    if(!request||typeof request.key!=='string')throw new Error('Outcome control needs an outcome key');
+    if(!planLoaded)throw new Error('The goal plan is still loading. Retry when the outcome appears.');
+    if(settlingTickets.has(request.key))throw new Error('The ticket is settling. Retry after settlement or fallback.');
+    if(request.kind==='cancel')return;
+    if((request.kind!=='amend'&&request.kind!=='pause'&&request.kind!=='resume')||
+      !Number.isSafeInteger(request.expectedRevision)||
+      (request.kind==='amend'&&(typeof request.instruction!=='string'||!request.instruction.trim())))
+      throw new Error('Outcome control needs a revision and a valid command');
+    const pending=pendingControls.get(request.key);
+    if(pending&&!closed(request.key)&&!outcomeExecutions.has(request.key)&&request.expectedRevision!==pending.revision)
+      throw staleControlRevision(pending.revision);
+  }});
   setHandler(defineUpdate<void,[{key:string;hold:string;answer:TicketSupersessionAnswer}]>('answerTicketSupersession'),request=>{
     ticketAnswers.set(request.key,request.answer);
   },{validator:request=>{
@@ -131,6 +240,9 @@ export async function goalWorkflow(manifest:GoalManifest) {
     if(request.answer!=='close'&&request.answer!=='dispatch')throw Error('Choose whether to close or dispatch the ticket');
   }});
   const plan=await goalPreparation.readGoalPlan(manifest,true);
+  for(const {key} of plan)pendingControls.set(key,{revision:earlyGoalAmendments.length,instructions:[...earlyGoalAmendments]});
+  earlyGoalAmendments.length=0;
+  planLoaded=true;
   const concurrency=await goalPreparation.readGoalConcurrency(manifest);
   const readyForSlot=new Set<string>();
   const resumingOutcomes=new Set<string>();
@@ -184,11 +296,16 @@ export async function goalWorkflow(manifest:GoalManifest) {
   };
   for(const item of plan){
     if(!item.trackerTicket)continue;
-    if(pausedByUser)await condition(()=>!pausedByUser);
+    if(pausedByUser)await condition(()=>!pausedByUser||!!cancelled(item.key));
+    if(cancelled(item.key))continue;
     activeStages++;
     try{
-      const {check,acceptance}=await checkGoalTicket(manifest,item.key,'planning',[]);
-      if(!await recordNeed(item.key,check,acceptance))unsavedPlanning.add(item.key);
+      const proposal=await probePendingTicket(item.key,()=>checkGoalTicket(manifest,item.key,'planning',[]));
+      if(!proposal||cancelled(item.key))continue;
+      const {check,acceptance}=proposal;
+      const saved=await probePendingTicket(item.key,()=>recordNeed(item.key,check,acceptance));
+      if(cancelled(item.key))continue;
+      if(!saved)unsavedPlanning.add(item.key);
       planningChecks.set(item.key,ticketChecks.get(item.key)?.at(-1)??check);
     }finally{activeStages--;}
   }
@@ -324,18 +441,26 @@ export async function goalWorkflow(manifest:GoalManifest) {
     const work=(async():Promise<GoalOutcomeReceipt>=>{
       // Register the plan in order before following dependencies, including forward references.
       await Promise.resolve();
+      const stopped=()=>cancelled(item.key);
+      if(stopped())return stopped()!;
       const prerequisites=item===finalChange&&concurrency===1?plan.filter(other=>other!==item).map(other=>other.key):item.dependencies;
       const wait=item===finalChange?{kind:'aggregate' as const,keys:plan.filter(other=>other!==item).map(other=>other.key)}
         :{kind:'dependency' as const,keys:prerequisites};
       if(wait.keys.length)prerequisitesByOutcome.set(item.key,wait);
-      const dependencies=await Promise.all(prerequisites.map(key=>{
+      const dependencyWork=Promise.all(prerequisites.map(key=>{
         const dependency=plan.find(candidate=>candidate.key===key);
         if(!dependency)throw new Error('Goal plan references an unknown outcome');
-        return dispatch(dependency);
+        return cancelled(key)??dispatch(dependency);
       }));
-      const blockedBy=dependencies.filter(receipt=>receipt.status==='Blocked').map(receipt=>receipt.key);
-      if(blockedBy.length)return settle({key:item.key,status:'Blocked',blockedBy,reason:dependencies.filter(receipt=>receipt.status==='Blocked')
-        .map(receipt=>`Waits for ${receipt.key}, which is blocked: ${receipt.waiting?.reason??receipt.reason??'no reason was recorded'}`).join('; ').slice(0,2000)});
+      const dependencies=prerequisites.length&&interruptiblePendingWork()
+        ?await Promise.race([dependencyWork,condition(()=>!!stopped()).then(()=>undefined)]):await dependencyWork;
+      if(stopped())return stopped()!;
+      const blockers=dependencies!.filter(receipt=>receipt.status==='Blocked'||receipt.status==='Cancelled');
+      if(blockers.length)return settle({key:item.key,status:'Blocked',blockedBy:blockers.map(receipt=>receipt.key),reason:blockers
+        .map(receipt=>`Waits for ${receipt.key}, which is ${receipt.status.toLowerCase()}: ${receipt.waiting?.reason??receipt.reason??'no reason was recorded'}`).join('; ').slice(0,2000)});
+      // Ticket satisfaction and supersession test the original brief. A pending
+      // control opts into dispatch, where the outcome will inherit that control.
+      const preflightChanged=()=>!!stopped()||pendingControls.get(item.key)!.revision>0;
       let scope:TicketCheckResult|undefined,prepared:Parameters<typeof invocationProof>|undefined,dispatchChecked=false;
       const unchecked=async(proposal:TicketCheckResult,detail:string)=>{
         await recordNeed(item.key,inconclusive(proposal.check,detail,proposal.acceptance));
@@ -352,21 +477,27 @@ export async function goalWorkflow(manifest:GoalManifest) {
         };
       };
       const verifyTarget=async(proposal:TicketCheckResult):Promise<GoalOutcomeReceipt|undefined>=>{
+        if(preflightChanged())return stopped();
         const {check}=proposal;
         const workflowId=`${workflowInfo().workflowId}/ticket-satisfaction/${item.key}`;
         try{
           const args=await ticketCheckActivities.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()},check);
+          if(preflightChanged())return stopped();
           const review=args[2];
           if(!review?.targetSatisfaction){
             prepared=args;
             await unchecked(proposal,'The target moved after the ticket check.');
             return;
           }
-          const child=startChild(invocationProof,{workflowId,args:[args[0],args[1],{...review,concurrentDelivery:true},
+          const start=()=>startChild(invocationProof,{workflowId,args:[args[0],args[1],{...review,concurrentDelivery:true},
             args[3],args[4],args[5],args[6],true],cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+          const verificationScope=interruptiblePendingWork()?new CancellationScope():undefined;
+          if(verificationScope)satisfactionChecks.set(item.key,verificationScope);
+          const child=verificationScope?verificationScope.run(start):start();
           children.set(workflowId,child);
           const result=await (await child).result(),verification=result.verification;
           unconfirmedVerifierStop||=result.unconfirmedVerifierStop===true;
+          if(preflightChanged())return stopped();
           const commit=check.commit!;
           if(result.state!=='completed'||result.exitCode!==0||result.failure||result.failureCode||
             verification?.status!=='passed'||!verification.pass||verification.candidate!==commit||!verification.ticketCriteria||
@@ -383,11 +514,13 @@ export async function goalWorkflow(manifest:GoalManifest) {
           const covered=verification.ticketCriteria.map(({path,note},index)=>({index,path,reason:note}));
           const verified={...check,covered};
           if(!await recordNeed(item.key,verified,proposal.acceptance))return;
-          if(pausedByUser)await condition(()=>!pausedByUser);
+          if(pausedByUser)await condition(()=>!pausedByUser||preflightChanged());
+          if(preflightChanged())return stopped();
           if(!await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt,'observe')){
             await unchecked(proposal,'The target or settlement evidence could not be confirmed.');
             return;
           }
+          if(preflightChanged())return stopped();
           const question='This ticket is already satisfied. Close it or run it anyway?';
           const clearHold=openTicketHold({kind:'decision',id:`satisfaction-${uuid4()}`,reason:question,ask:{question,
             why:`The independent Verifier confirmed the acceptance and required checks at ${commit.slice(0,12)}.`,suggestions:[
@@ -396,15 +529,20 @@ export async function goalWorkflow(manifest:GoalManifest) {
             ]}});
           let answer:TicketSupersessionAnswer|undefined;
           try{
-            if(await condition(()=>ticketAnswers.has(item.key),proposal.ownerTimeoutMs??0))answer=ticketAnswers.get(item.key);
+            if(await condition(()=>preflightChanged()||ticketAnswers.has(item.key),proposal.ownerTimeoutMs??0))answer=ticketAnswers.get(item.key);
           }finally{clearHold();}
+          if(preflightChanged())return stopped();
           if(answer!=='close'){
             await recordNeed(item.key,{...verified,detail:answer?'The owner chose to run the original ticket.':'The question expired. The original ticket proceeds.'},proposal.acceptance);
             return;
           }
           if(!await recordNeed(item.key,{...verified,applied:true},proposal.acceptance))return;
-          if(pausedByUser)await condition(()=>!pausedByUser);
-          const closed=await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt,'close');
+          if(pausedByUser)await condition(()=>!pausedByUser||preflightChanged());
+          if(preflightChanged())return stopped();
+          settlingTickets.add(item.key);
+          let closed;
+          try{closed=await ticketCheckActivities.settleSatisfiedGoalTicket(manifest,receipt,'close');}
+          finally{settlingTickets.delete(item.key);}
           if(closed==='close-failed'){
             await recordNeed(item.key,verified,proposal.acceptance);
             return;
@@ -417,14 +555,17 @@ export async function goalWorkflow(manifest:GoalManifest) {
           evidence.set(item.key,{...receipt,candidate:commit,briefRevision:1});
           return settle(receipt);
         }catch(error){
-          if(CancellationScope.current().consideredCancelled||isCancellation(error)&&!(error instanceof ChildWorkflowFailure))throw error;
+          if(CancellationScope.current().consideredCancelled)throw error;
+          if(preflightChanged())return stopped();
+          if(isCancellation(error)&&!(error instanceof ChildWorkflowFailure))throw error;
           const detail=error instanceof ChildWorkflowFailure
             ?`Independent verification ${isCancellation(error)?'was cancelled':error.cause instanceof TimeoutFailure?'timed out':'failed'}.`
             :'Independent verification or settlement could not be completed.';
           await unchecked(proposal,detail);
-        }finally{children.delete(workflowId);held.delete(workflowId);}
+        }finally{satisfactionChecks.delete(item.key);children.delete(workflowId);held.delete(workflowId);}
       };
       const confirmSupersession=async(proposal:TicketCheckResult):Promise<GoalOutcomeReceipt|undefined>=>{
+        if(preflightChanged())return stopped();
         const {check,ownerTimeoutMs}=proposal,replacement=check.replacement!;
         const question=`Close this ticket as superseded by ${replacement.url}?`;
         const clearHold=openTicketHold({kind:'decision',id:`supersession-${uuid4()}`,reason:question,ask:{question,why:replacement.quote,suggestions:[
@@ -433,24 +574,29 @@ export async function goalWorkflow(manifest:GoalManifest) {
         ]}});
         let answer:TicketSupersessionAnswer|undefined;
         try{
-          if(await condition(()=>ticketAnswers.has(item.key),ownerTimeoutMs??0))answer=ticketAnswers.get(item.key);
+            if(await condition(()=>preflightChanged()||ticketAnswers.has(item.key),ownerTimeoutMs??0))answer=ticketAnswers.get(item.key);
         }finally{clearHold();}
+        if(preflightChanged())return stopped();
         if(answer!=='close'){
           await recordNeed(item.key,{...check,outcome:'still-needed',detail:answer?'The owner chose to run the original ticket.':'The supersession question expired. The original ticket proceeds.'});
           return;
         }
         try{
-          if(pausedByUser)await condition(()=>!pausedByUser);
+          if(pausedByUser)await condition(()=>!pausedByUser||preflightChanged());
+          if(preflightChanged())return stopped();
+          settlingTickets.add(item.key);
           if(await ticketCheckActivities.settleSupersededGoalTicket(manifest,item.key,replacement)){
             const receipt=settle({key:item.key,status:'Superseded',replacement:replacement.url});
             evidence.set(item.key,{...receipt,candidate:check.commit!,briefRevision:1});
             return receipt;
           }
         }catch(error){if(isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;}
+        finally{settlingTickets.delete(item.key);}
         await unchecked(proposal,'The confirmed supersession could not be recorded.');
       };
       const invoke=async():Promise<GoalOutcomeReceipt>=>{
-        if(pausedByUser)await condition(()=>!pausedByUser);
+        if(pausedByUser)await condition(()=>!pausedByUser||!!stopped());
+        if(stopped())return stopped()!;
         activeStages++;
         try{
           if(!prepared){
@@ -459,6 +605,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
               ?await goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,{...scope.check,applied:true})
               :await goalPreparation.prepareGoalOutcome(manifest,item,identity,roles);
           }
+          if(stopped())return stopped()!;
           if(scope?.decision&&prepared[2]?.base!==scope.check.commit){
             await recordNeed(item.key,{...scope.check,outcome:'unchecked',covered:[],remaining:prepared[2]?.team?.acceptance??[],
               detail:'The target moved after the ticket check. The original implementation scope remains.'});
@@ -483,7 +630,8 @@ export async function goalWorkflow(manifest:GoalManifest) {
         if(args[2])args[2]={...args[2],concurrentDelivery:true};
         reviewOwnerTimeoutMs??=args[2]?.ownerResponseTimeoutMs;
         if(item===finalChange&&args[2])args[2]={...args[2],goalPublication:true};
-        if(pausedByUser)await condition(()=>!pausedByUser);
+        if(pausedByUser)await condition(()=>!pausedByUser||!!stopped());
+        if(stopped())return stopped()!;
         const workflowId=`${workflowInfo().workflowId}/outcome/${item.key}`;
         outcomeExecutions.set(item.key,workflowId);
         if(item!==finalChange&&args[2]?.ticket&&args[2].team&&args[2].deliver&&
@@ -495,11 +643,21 @@ export async function goalWorkflow(manifest:GoalManifest) {
         activeStages++;
         try{
           const inheritedArgs:Parameters<typeof invocationProof>=[args[0],args[1],args[2],args[3],args[4],args[5],args[6],true];
+          const pending=pendingControls.get(item.key)!;
+          if(pending.revision){
+            inheritedArgs[4]=pending.paused??args[4];
+            if(pending.instructions.length)inheritedArgs[5]={
+              instructions:[...(args[5]?.instructions??[]),...pending.instructions],applied:args[5]?.applied??0,
+            };
+            inheritedArgs[8]=pending.revision;
+          }
           const childScope=item===finalChange?new CancellationScope():undefined;
           const start=()=>startChild(invocationProof,{workflowId,args:inheritedArgs,cancellationType:'WAIT_CANCELLATION_COMPLETED'});
           const child=childScope?childScope.run(start):start();
           children.set(workflowId,child);
-          const completion=(await child).result();
+          const handle=await child;
+          outcomeRuns.set(item.key,handle.firstExecutionRunId);
+          const completion=handle.result();
           if(childScope){
             const prerequisites=Promise.all(plan.filter(other=>other!==item).map(dispatch));
             let ready:boolean;
@@ -521,6 +679,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         }
         catch(error){
           if(CancellationScope.current().consideredCancelled||!(error instanceof ChildWorkflowFailure))throw error;
+          // A recorded child cancellation still blocks its hard dependents and preserves its receipt on replay.
           if(isCancellation(error))return settle({key:item.key,workflowId,status:'Blocked',cancelled:true});
           const cause=error.cause instanceof Error&&error.cause.message?error.cause.message:error.message;
           return settle({key:item.key,workflowId,status:'Blocked',reason:`The outcome's workflow failed: ${cause}`.slice(0,2000)});
@@ -539,9 +698,11 @@ export async function goalWorkflow(manifest:GoalManifest) {
           (landed.commit===result.verification.candidate&&landed.base===result.verification.base||!!jointDelivery)&&!!landed.policyHash;
         const aggregateFailure=result.aggregate?.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE?result.aggregate:undefined;
         const followUps=result.followUps??result.verification?.followUps;
+        const deliveredCommits=landed?.commits??jointDelivery?.delivery.commits;
         const receipt:GoalOutcomeReceipt={key:item.key,workflowId,evidenceDirectory:aggregateFailure?.directory??result.verification?.directory??result.directory,
           ...(delivered&&followUps?.length?{followUps}:{}),
           ...(delivered&&jointDelivery?{deliveredCommit:jointDelivery.delivery.commit,verifiedCandidate:jointDelivery.candidate}:{}),
+          ...(delivered&&deliveredCommits?.length?{deliveredCommit:landed.commit,deliveredCommits}:{}),
           status:delivered?'Delivered':'Blocked',...(delivered&&result.narrowed?{narrowed:result.narrowed}:{}),...(result.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
         const failureCode=result.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE||result.failureCode===CRUCIBLE_GUARD_DENIED?
           result.failureCode:result.verification?.failureCode??aggregateFailure?.failureCode;
@@ -575,33 +736,38 @@ export async function goalWorkflow(manifest:GoalManifest) {
       // A final author waits for its siblings' receipts while holding capacity.
       // Keep it out of the queue until every unfinished sibling has a slot.
       if(item===finalChange){
-        await condition(()=>dispatchFailure!==undefined||plan.every(other=>other===item||receipts.has(other.key)||admitted.has(other.key)));
+        await condition(()=>!!stopped()||dispatchFailure!==undefined||plan.every(other=>other===item||receipts.has(other.key)||admitted.has(other.key)));
+        if(stopped())return stopped()!;
         if(dispatchFailure)throw dispatchFailure.error;
       }
       readyForSlot.add(item.key);
       let active=false,requested=false;
-      const canAcquire=()=>!pausedByUser&&hasCapacity()&&!resumingOutcomes.size&&readyForSlot.values().next().value===item.key;
+      const canAcquire=()=>!stopped()&&!pausedByUser&&hasCapacity()&&!resumingOutcomes.size&&readyForSlot.values().next().value===item.key;
       const slot=`${workflowInfo().workflowId}/${workflowInfo().runId}/${item.key}`;
       try{
         try{
           for(;;){
+            if(stopped())return stopped()!;
             if(pausedByUser){
               if(requested){
                 await goalPreparation.releaseGoalSlot(manifest,slot);
                 requested=false;
               }
-              await condition(()=>!pausedByUser);
+              await condition(()=>!pausedByUser||!!stopped());
             }
-            await condition(()=>pausedByUser||canAcquire());
+            await condition(()=>!!stopped()||pausedByUser||canAcquire());
             if(!canAcquire())continue;
             if(item.trackerTicket&&!dispatchChecked){
               dispatchChecked=true;
               activeStages++;
               try{
-                const proposal=await checkGoalTicket(manifest,item.key,'dispatch',[...evidence.values()]);
-                if(unsavedPlanning.has(item.key))await unchecked(proposal,'The planning observation could not be saved.');
-                else if(await recordNeed(item.key,proposal.check,proposal.acceptance)){
-                  if(pausedByUser)await condition(()=>!pausedByUser);
+                const proposal=await probePendingTicket(item.key,()=>checkGoalTicket(manifest,item.key,'dispatch',[...evidence.values()]));
+                if(!proposal||stopped())return stopped()!;
+                if(unsavedPlanning.has(item.key)){
+                  await probePendingTicket(item.key,()=>unchecked(proposal,'The planning observation could not be saved.'));
+                }else if(await probePendingTicket(item.key,()=>recordNeed(item.key,proposal.check,proposal.acceptance))){
+                  if(pausedByUser)await condition(()=>!pausedByUser||!!stopped());
+                  if(stopped())return stopped()!;
                   const settled=proposal.check.outcome==='already-done'?await verifyTarget(proposal)
                     :proposal.check.replacement?await confirmSupersession(proposal):undefined;
                   if(settled)return settled;
@@ -612,19 +778,21 @@ export async function goalWorkflow(manifest:GoalManifest) {
             }
             queuedForSlot.add(item.key);
             requested=true;
-            const admission=admissionScope=new CancellationScope();
+            const admissionScope=new CancellationScope();
+            admission={key:item.key,scope:admissionScope};
             let granted=false;
-            try{granted=await admission.run(()=>waitForAdmission().acquireGoalSlot(manifest,slot,true));}
+            try{granted=await admissionScope.run(()=>waitForAdmission().acquireGoalSlot(manifest,slot,true));}
             catch(error){
               if(!isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
-            }finally{admissionScope=undefined;}
-            if(admission.consideredCancelled){
+            }finally{admission=undefined;}
+            if(admissionScope.consideredCancelled){
               await goalPreparation.releaseGoalSlot(manifest,slot);
               requested=false;
               continue;
             }
-            if(!granted){await condition(()=>pausedByUser,'5 seconds');continue;}
-            await condition(()=>pausedByUser||canAcquire());
+            if(!granted){await condition(()=>!!stopped()||pausedByUser,'5 seconds');continue;}
+            await condition(()=>!!stopped()||pausedByUser||canAcquire());
+            if(stopped())return stopped()!;
             if(pausedByUser)continue;
             activeOutcomes++;
             active=true;
@@ -654,19 +822,21 @@ export async function goalWorkflow(manifest:GoalManifest) {
   const order=finalChange?[...plan.filter(item=>item!==finalChange),finalChange]:plan;
   const work=order.map(dispatch);
   const settled=await Promise.allSettled(work);
+  if(probeCleanup.size)await Promise.all(probeCleanup);
   if(collecting)await condition(()=>!collecting,integrationCollectionMs+integrationRunMs+integrationSettlementMs);
   const failure=settled.find(result=>result.status==='rejected');
   if(failure?.status==='rejected')throw failure.reason;
   const outcomes=plan.map(item=>receipts.get(item.key)!);
+  const remaining=outcomes.filter(outcome=>outcome.status!=='Cancelled');
   if(pausedByUser)await condition(()=>!pausedByUser);
-  if(outcomes.every(outcome=>outcome.status==='Superseded'))return outcomes;
-  const blocked=outcomes.filter(outcome=>outcome.status==='Blocked').map(outcome=>
+  if(remaining.every(outcome=>outcome.status==='Superseded'))return outcomes;
+  const blocked=remaining.filter(outcome=>outcome.status==='Blocked').map(outcome=>
     `${outcome.key}: ${outcome.waiting?.reason??outcome.reason??(outcome.blockedBy?.length?'waits for blocked '+outcome.blockedBy.join(', '):'blocked without a recorded reason')}`);
   const blockedFinding=`Aggregate review needs every outcome delivered; blocked: ${blocked.join('; ')}`;
   if(finalChange&&(blocked.length||publicationAggregate&&'pass' in publicationAggregate))
     return {outcomes,aggregate:publicationAggregate??{pass:false,finding:blockedFinding}};
   if(terminalChange&&blocked.length)return {outcomes,aggregate:{pass:false,finding:blockedFinding}};
-  if(outcomes.length>1&&outcomes.every(outcome=>outcome.status!=='Blocked')){
+  if(remaining.length>1&&blocked.length===0){
     const awaitEvidence:AwaitFinalReviewEvidence=async (waiting,deadline)=>{
       activeStages--;
       aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition};
@@ -691,7 +861,9 @@ export async function goalWorkflow(manifest:GoalManifest) {
     };
     let aggregate:FinalReviewResult;
     activeStages++;
-    try{aggregate=await runFinalGoalReview(manifest,outcomes.flatMap(outcome=>evidence.get(outcome.key)??[]),executeVerifier,awaitEvidence,boundary,
+    const reviewOutcomes=outcomes.flatMap<AggregateReviewOutcome>(({key,status,reason})=>
+      status==='Cancelled'?[{key,status,reason}]:evidence.get(key)??[]);
+    try{aggregate=await runFinalGoalReview(manifest,reviewOutcomes,executeVerifier,awaitEvidence,boundary,
       undefined,reviewOwnerTimeoutMs);}
     finally{activeStages--;}
     if(pausedByUser)await condition(()=>!pausedByUser);

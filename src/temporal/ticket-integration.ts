@@ -44,6 +44,7 @@ export interface IntegratedDelivery {
   status:'delivered';
   base:string;
   commit:string;
+  commits?:string[];
   policyHash:string;
 }
 

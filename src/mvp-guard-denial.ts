@@ -2,8 +2,9 @@ import {closeSync,fstatSync,lstatSync,openSync,readdirSync,readFileSync,readSync
 import {join} from 'node:path';
 import type {Invocation} from './herdr.ts';
 import type {Release} from './release.ts';
+import {projectCheckStepHold} from './project-check-step.ts';
 
-type Denial={type:string;invocation:string;command?:string;at?:string;reason:string;rule?:string;observed?:boolean};
+type Denial={type:string;invocation:string;command?:string;at?:string;reason:string;rule?:string;observed?:boolean;buildStep?:string};
 
 export function guardDenials(invocationDirectory:string,id?:string,recent=false):Denial[]{
  const directory=join(invocationDirectory,'mvp-guard'),file=join(directory,'events.jsonl');
@@ -59,12 +60,14 @@ export function guardDenialsByRelease(states:readonly string[],history:readonly 
 }
 
 /** Match the reported delivery blocker to this invocation's native guard evidence. */
-export function blockedByMvpGuard(invocation:Invocation,reported:unknown):string|undefined{
+export function blockedByMvpGuard(invocation:Invocation,reported:unknown){
  const reference=reported as {command?:unknown;at?:unknown}|undefined;
  if(invocation.agent?.role!=='developer'||typeof reference?.command!=='string'||!reference.command||
   typeof reference.at!=='string'||!reference.at)return;
  const denial=guardDenials(invocation.directory,invocation.id,true).findLast(row=>row.observed!==true&&row.command===reference.command&&row.at===reference.at);
  if(!denial)return;
+ if(typeof denial.buildStep==='string'&&/^[\w.:-]+$/.test(denial.buildStep))
+  return {hold:projectCheckStepHold('npm run '+denial.buildStep)};
  const rule=typeof denial.rule==='string'&&denial.rule?' (rule '+denial.rule+')':'';
- return 'Crucible fault. The worker guard denied '+reference.command+rule+'. '+denial.reason;
+ return {failure:'Crucible fault. The worker guard denied '+reference.command+rule+'. '+denial.reason};
 }

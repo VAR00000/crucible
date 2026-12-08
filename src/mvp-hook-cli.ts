@@ -57,21 +57,25 @@ try{
     role:policy.role??({change:'developer',review:'verifier',answer:'orchestrator'} as const)[policy.mode],
     tool,toolUseId:payload.tool_use_id??payload.toolCallId,observed:decision.allowed,
     rule:decision.readDenial?.rule??decision.classification??'INVOCATION_SCOPE',path:decision.readDenial?.path,
-    reason:decision.reason,command:command??called?.slice(0,4096)??tool,
+    reason:decision.reason,buildStep:decision.buildStep,command:command??called?.slice(0,4096)??tool,
    })+'\n');
    if(!decision.allowed&&policy.mode==='change'&&decision.reason&&command)
     decision={...decision,reason:decision.reason+'\nGuard denial record '+JSON.stringify({command,at})};
   }catch(error){process.stderr.write('Could not record the guard event: '+String(error)+'\n');}
   response=mvpHookResponse(provider,decision);
   if(decision.allowed){
+   if(memory&&provider!=='copilot')response=await upstreamCodebaseMemoryContext(memory,provider,'PreToolUse',payload);
    const call=nativeHookToolCall(payload);
-   if(call?.command&&(payload.cwd===undefined||typeof payload.cwd==='string'&&samePath(payload.cwd,policy.cwd))&&
+   if(call?.command&&policy.mode==='change'){
+    // Persist the admitted call before the hook lets the shell run it.
+    const row={mode:policy.mode,tool:call.name,cwd:'.',command:call.command};
+    appendFileSync(join(directory,'admitted-commands.jsonl'),JSON.stringify(row)+'\n');
+   }else if(call?.command&&(payload.cwd===undefined||typeof payload.cwd==='string'&&samePath(payload.cwd,policy.cwd))&&
     (call.args.workdir===undefined||typeof call.args.workdir==='string'&&samePath(call.args.workdir,policy.cwd)))try{
     const shape=guardCommandShape(policy.mode,call.name,call.command);
     if(shape)appendFileSync(join(directory,'admitted-commands.jsonl'),JSON.stringify(shape)+'\n');
    }catch(error){process.stderr.write('Could not retain the guard command shape: '+String(error)+'\n');}
    try{recordCodebaseMemoryUsage(directory,payload);}catch(error){process.stderr.write(String(error)+'\n');}
-   if(memory&&provider!=='copilot')response=await upstreamCodebaseMemoryContext(memory,provider,'PreToolUse',payload);
   }
  }
  if(response)process.stdout.write(JSON.stringify(response)+'\n');

@@ -4,7 +4,7 @@ import {launchFixtureSync} from './fixture-process.ts';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {CancellationScope,RootCancellationScope} from '@temporalio/workflow/lib/cancellation-scope';
@@ -22,21 +22,31 @@ const wrapper=fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.ur
 const brief={outcome:'Deliver the fixture change',acceptance:['The revised README is committed']};
 const commit='git commit -q -m "Fix canary #27" -m "Keep author evidence"';
 
-async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequisite'){
+async function scriptedDeveloper(mode:'commit'|'guard denial'|'build denial'|'dependency denial'|'signing prerequisite',buildCommand?:string){
  const root=mkdtempSync(join(tmpdir(),'hf-developer-hook-')),repo=join(root,'repo'),directory=join(root,'developer');
  const git=new GitDelivery(),id=randomUUID();
  mkdirSync(repo);mkdirSync(directory);
  await git.command(repo,'init','-b','main');
  await git.command(repo,'config','user.name','Fixture');await git.command(repo,'config','user.email','fixture@example.invalid');
  writeFileSync(join(repo,'README.md'),'base\n');
+ const buildStep=mode==='build denial'?'build':mode==='dependency denial'?'generate:tests':undefined;
+ if(buildStep){
+  writeFileSync(join(repo,'package.json'),JSON.stringify({
+   scripts:{[buildStep]:'node build.cjs',test:mode==='dependency denial'?'npm run generate:tests && node dist/test.cjs':'node dist/test.cjs'},
+  }));
+  writeFileSync(join(repo,'build.cjs'),"require('node:fs').mkdirSync('dist',{recursive:true}); require('node:fs').writeFileSync('dist/test.cjs','');");
+  await git.command(repo,'add','package.json','build.cjs');
+ }
  await git.command(repo,'add','README.md');await git.command(repo,'commit','-m','base');
  if(mode==='signing prerequisite'){
   await git.command(repo,'config','--local','commit.gpgSign','true');
   await git.command(repo,'config','--local','gpg.program',join(root,'unavailable-gpg.exe'));
  }
- const project={id:'fixture',repo,target:'main',checks:[]},workspace=await git.create(project,id,join(root,'worktree'));
+ const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+ const project={id:'fixture',repo,target:'main',checks:buildStep?[{name:'Tests',kind:'test' as const,executable:process.execPath,args:[npm,'test']}]:[]};
+ const workspace=await git.create(project,id,join(root,'worktree'));
  const instructions=captureInstructions(root),script=join(root,'developer.cjs');
- const blockedCommit='git commit -q -F ../repo/README.md';
+ const blockedCommit=buildCommand??(buildStep?`npm run ${buildStep}`:'git commit -q -F ../repo/README.md');
  writeFileSync(script,String.raw`
   const {spawnSync}=require('node:child_process');
   const {executeFixtureSync}=require(${JSON.stringify(fileURLToPath(new URL('./fixture-process.ts',import.meta.url)))});
@@ -68,12 +78,12 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequis
   if(mode==='commit'){
    const candidate=shell(${JSON.stringify(commit+'; git rev-parse HEAD')});
    result={candidate,summary:'Committed the fixture'};
-  }else if(mode==='guard denial'){
+  }else if(mode.endsWith('denial')){
    const reason=allow(blocked);
    if(!reason)throw Error('The guard admitted the protected command');
    const {command,at}=JSON.parse(readFileSync(${JSON.stringify(join(directory,'mvp-guard','events.jsonl'))},'utf8'));
-   result={waiting:{kind:'external',reason:'git commit is denied by a PreToolUse hook',
-    resumeCondition:'The Developer can commit',evidence:[reason],guardDenial:{command,at}}};
+   result={waiting:{kind:'external',reason:'The command is denied by a PreToolUse hook',
+    resumeCondition:'The Developer can run it',evidence:[reason],guardDenial:{command,at}}};
   }else{
    const hookFile=${JSON.stringify(join(repo,'.git','hooks','pre-commit'))},command=${JSON.stringify(commit)};
    writeFileSync(hookFile,'#!/bin/sh\nexit 0\n');
@@ -96,7 +106,7 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'signing prerequis
   ...roleInvocationPolicy('developer',{id,outcome:brief.outcome,effect:'change',instructions,workspace},project)};
  const manifest=join(directory,'invocation.json');writeFileSync(manifest,JSON.stringify(invocation));
  const child=launchFixtureSync(process.execPath,[wrapper,manifest],{cwd:workspace.path,timeout:90_000,
-  env:{...process.env,COPILOT_HOME:join(root,'copilot')}});
+  env:{...process.env,COPILOT_HOME:join(root,'copilot'),...(mode==='build denial'?{CRUCIBLE_READ_GUARD:'observe'}:{})}});
  const completion=readInvocationResult(invocation);
  const log=join(directory,'stderr.log');
  const stderr=(child.status!==0||completion.exitCode!==0)&&existsSync(log)?readFileSync(log,'utf8').trim():'';
@@ -138,6 +148,23 @@ test('a later signing failure on the same commit command remains an owner decisi
  assert.equal(external.waiting?.kind,'external');
  assert.equal(external.failureCode,undefined);
 });
+
+for(const [mode,script,command] of [
+ ['build denial','build','npm run build -- --production'],
+ ['build denial','build','npm run build --if-present'],
+ ['build denial','build','npm run-script build'],
+ ['dependency denial','generate:tests','npm run generate:tests'],
+] as const){
+ test(`a denied ${command} points to the missing configured check`,async()=>{
+  const {invocation,workspace}=await scriptedDeveloper(mode,command);
+  const {readAssignments}=await import(new URL('../src/temporal/assignments.mjs',import.meta.url).href);
+  const decision=await readAssignments(invocation,workspace.base,'change',[],brief);
+  const guidance=`Add npm run ${script} as a project check after Install`;
+  assert.ok((roleResult(invocation.directory).waiting as {evidence:string[]}).evidence[0]!.includes(guidance));
+  assert.ok(decision.ownerHold?.reason.startsWith(`Project checks are missing a step. ${guidance}`));
+  assert.equal(decision.failureCode,undefined);
+ });
+}
 
 test('a guard denial reference must match both the exact command and its timestamp',async()=>{
  const {invocation,workspace}=await scriptedDeveloper('guard denial');

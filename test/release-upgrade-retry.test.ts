@@ -30,6 +30,22 @@ test('stable setup stops after a second database lock', async () => {
   assert.equal(attempts, 2);
 });
 
+test('stable setup retries listener readiness once and surfaces a repeated failure', async () => {
+  const readiness = 'The dashboard could not verify ownership of its listener.';
+  let attempts = 0;
+  await runStableSetup(() => {
+    if (++attempts === 1) child('log', readiness, 1);
+  });
+  assert.equal(attempts, 2);
+
+  attempts = 0;
+  await assert.rejects(runStableSetup(() => {
+    attempts++;
+    child('log', readiness, 1);
+  }), /Command failed \(1\)/);
+  assert.equal(attempts, 2);
+});
+
 test('stable setup does not retry another error or a successful command', async () => {
   let attempts = 0;
   await assert.rejects(runStableSetup(() => {

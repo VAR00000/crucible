@@ -1,8 +1,10 @@
 import { ensureTemporalRoute } from './temporal-route.ts';
 import {delegateSelectedTemporalIntake,processTemporalConsoleTurn} from './temporal-delegation.ts';
 import { execFile, spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {randomUUID} from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout } from 'node:timers/promises';
@@ -37,15 +39,25 @@ export async function launchFactoryProcess(state:string,entry:string,args:string
   foreground?:{name:string;context:string;cwd:string;environment:NodeJS.ProcessEnv},environment=process.env):Promise<string> {
   const core=factoryCore(environment);
   const prefix=foreground?'foreground':'runner';
-  const launcher=writeNativeLaunch(join(state,prefix+'-'+randomUUID()+'.mjs'),entry,args,foreground?.environment??environment,!foreground);
+  const launchId=randomUUID();
+  const launcher=writeNativeLaunch(join(state,prefix+'-'+launchId+'.mjs'),entry,args,foreground?.environment??environment,!foreground);
   const name=foreground?.name??workerPaneName(state);
   const workerEntry=canonicalPath(entry);
   const labels=foreground?['--label','factory-foreground='+foreground.name,'--label','factory-foreground-context='+foreground.context]
     :['--label','factory-worker-entry='+workerEntry];
+  let command=launcher;
+  if(!foreground){
+    // Keep Core's launch to one script and the worker's own launcher available for activation inventory.
+    command=join(state,'worker-supervisor-'+launchId+'.mjs');
+    const supervisor=new URL('./temporal/worker-process.mjs',import.meta.url);
+    writeFileSync(command,`process.argv[2] = ${JSON.stringify(launcher)};
+await import(${JSON.stringify(supervisor.href)});
+`,{flag:'wx'});
+  }
   let stdout:string;
   try{
     ({stdout}=await execute(core,['run','--json','--bg','--no-parent','--cwd',foreground?.cwd??state,
-      '--name',name,'--label',`factory-state=${state}`,...labels,process.execPath,launcher],{env:environment,windowsHide:true,timeout:15000}));
+      '--name',name,'--label',`factory-state=${state}`,...labels,process.execPath,command],{env:environment,windowsHide:true,timeout:15000}));
   }catch(error){
     // Core admits only one live terminal under this name. Join the winner after binding its labels.
     const detail=await readCoreTerminal(name,environment).catch(()=>undefined);

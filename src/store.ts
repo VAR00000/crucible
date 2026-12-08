@@ -174,6 +174,8 @@ export interface Intake {
     intentRevisions?: Record<string,number>; notes?: string; input?: string };
   retryAfter?: number;
   lastError?: string;
+  /** Binds a readback failure to one owner event across worker and dashboard refreshes. */
+  planningReadbackFailureRevision?: number;
   job?: string;
   delegatedRevision?: number;
   intentRevision?: number;
@@ -316,11 +318,11 @@ export class FactoryStore {
   readonly filename: string;
   private readonly state: string;
 
-  constructor(filename: string, {readOnly=false,copiedState=false} = {}) {
+  constructor(filename: string, {readOnly=false,copiedState=false,readTimeout=0} = {}) {
     this.filename = filename;
     this.state = dirname(filename);
     readOnly ||= copiedState;
-    this.database = readOnly?openReadOnlyDatabase(filename,copiedState):new DatabaseSync(filename);
+    this.database = readOnly?openReadOnlyDatabase(filename,copiedState,readTimeout):new DatabaseSync(filename);
     this.repositories = new RepositoryOwnership(filename);
     if(readOnly)return;
     initializeFactorySchema(this.database);

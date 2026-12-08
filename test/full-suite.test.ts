@@ -34,6 +34,7 @@ test('the CI shards cover the full inventory exactly once, including every fast 
   const pools=suite.suitePools(files.filter(file=>!file.endsWith('.py')));
   assert.ok(pools.unit.includes('test/full-suite.test.ts'));
   assert.ok(pools.temporal.includes('test/temporal/goal-history-replay.test.mjs'));
+  assert.ok(pools.temporal.includes('test/temporal/store-recovery.test.mjs'));
   assert.ok(pools.serial.includes('test/temporal/deploy/persistence.test.mjs'));
   assert.ok(pools.serial.includes('test/machine-leases.test.ts'),'lease tests launch nested Windows harnesses');
   assert.ok(pools.serial.includes('test/superagent-waking.test.ts'));
@@ -86,6 +87,64 @@ test('shard indexes are one-based and bounded by the shard count', () => {
   for (const invalid of ['0/6', '1/0', '7/6', '1.5/6', '1', '1/9007199254740992']) {
     assert.throws(() => suite.parseSuiteShard(invalid), /--shard/);
   }
+});
+
+test('a consistency finding fails the CI shard without retrying against a new state',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-audit-suite-')),previous=process.env;
+  t.after(()=>{process.env=previous;rmSync(directory,{recursive:true,force:true});});
+  mkdirSync(join(directory,'test','temporal','deploy'),{recursive:true});
+  writeFileSync(join(directory,'test','ci-test-durations.json'),'{}');
+  writeFileSync(join(directory,'test','audit.test.ts'),'');
+  writeFileSync(join(directory,'test','run-tests.ts'),`
+    import {existsSync,writeFileSync} from 'node:fs';
+    if(existsSync('attempt'))console.log('ok 1 - fresh fixture');
+    else {
+      writeFileSync('attempt','original fixture');
+      console.log("not ok 1 - consistency audit\\n  error: 'ERR_FIXTURE_CONSISTENCY'");
+      process.exitCode=1;
+    }
+  `);
+  process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'true',CRUCIBLE_MACHINE_LEASES:'off'};
+  delete process.env.HERDR_FACTORY_TEST_FILES;
+  delete process.env.CRUCIBLE_TEST_FLAKE_REPORT;
+  t.mock.method(console,'log',()=>{});
+  assert.equal(await suite.runFullSuite(directory,{focusedFiles:['test/audit.test.ts']}),1);
+  const logs=join(directory,'herdr-factory-tests','reports','focused-suite-latest');
+  assert.deepEqual(readdirSync(logs).sort(),['flakes.json','test_audit.test.ts.log']);
+});
+
+test('the suite audits scratch state before teardown without a fixture audit call',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-suite-audit-hook-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const preload=new URL('./suite-consistency-hook.ts',import.meta.url).href;
+  const store=new URL('../src/store.ts',import.meta.url).href;
+  const queue=new URL('../src/watch-queue.ts',import.meta.url).href;
+  const fixture=join(directory,'drift.test.mjs');
+  writeFileSync(fixture,`
+    import {mkdirSync,rmSync} from 'node:fs';
+    import {join} from 'node:path';
+    import {DatabaseSync} from 'node:sqlite';
+    import {test} from 'node:test';
+    import {FactoryStore} from ${JSON.stringify(store)};
+    import {WatchQueue} from ${JSON.stringify(queue)};
+    test('fixture teardown',()=>{
+      const state=join(process.env.TEMP,'state');
+      mkdirSync(state);
+      new FactoryStore(join(state,'factory.sqlite')).close();
+      new WatchQueue(state,{autoOwnerWake:false}).close();
+      using db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+      db.exec(\`INSERT INTO watch_events(seq,id,kind,body,replay_only,acknowledged)
+        VALUES(1,'fixture-warning','escalation','{}',0,1)\`);
+    });
+    test('fixture removes its own state',()=>{
+      rmSync(join(process.env.TEMP,'state'),{recursive:true});
+    });
+  `);
+  assert.throws(()=>execFileSync(process.execPath,['--import',preload,'--test',fixture],{
+    env:{...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,NODE_TEST_CONTEXT:undefined},
+    encoding:'utf8',stdio:'pipe',
+  }),error=>typeof error==='object'&&error!==null&&'stdout' in error&&
+    /ERR_FIXTURE_CONSISTENCY[\s\S]*fixture-warning|fixture-warning[\s\S]*ERR_FIXTURE_CONSISTENCY/.test(String(error.stdout)));
 });
 
 for(const {fast,shard,stem,timings} of [

@@ -1,4 +1,4 @@
-import {clock} from '/view.js';
+import {clock,staleness} from './view.js';
 
 const labels={'needs-owner':'Owner hold',banner:'Warning','goal-ended':'Goal finished',idle:'Factory idle',progress:'Progress',
   scheduled:'Scheduled reminder',escalation:'Escalation'};
@@ -12,14 +12,35 @@ export function superagentDecisionLink(h,answer){
     h('a',{href:'/superagent?decision='+encodeURIComponent(answer.id)},'Superagent decision')):null;
 }
 
+export function superagentWarningEvents(snapshot){
+  const rows=snapshot?.events??[],escalations=rows.filter(row=>row.event.kind==='escalation');
+  const reported=new Set(escalations.map(row=>row.event.relatedEvent));
+  return [...escalations.filter(row=>row.status!=='handled'&&row.escalationOpen!==false),
+    ...rows.filter(row=>row.event.kind!=='escalation'&&row.status==='unhandled'&&!reported.has(row.event.id))]
+    .map(row=>row.event);
+}
+
 export function superagentWarnings(h,snapshot){
-  const rows=snapshot?.events??[],notices=rows.filter(row=>row.event.kind==='escalation');
-  const reported=new Set(notices.map(row=>row.event.relatedEvent));
-  return [...notices,...rows.filter(row=>row.status==='unhandled'&&!reported.has(row.event.id))].map(({event})=>
+  return superagentWarningEvents(snapshot).map(event=>
     h('p',{class:'banner superagent-warning'},event.kind==='escalation'
       ? 'Superagent escalation for '+event.superagent+' · '+event.reason
       : 'Superagent event unhandled: '+event.reason,' ',
     h('a',{href:'/superagent?event='+encodeURIComponent(event.id)},'View event'+(event.ticket?' '+event.ticket:''))));
+}
+
+export function dashboardWarnings(mount,h,view,{problem,offline,refreshedAt}){
+  const snapshot=view?.superagent;
+  const events=superagentWarningEvents(snapshot);
+  const lines=[...(view?.banners??[]),problem,offline,view?staleness(refreshedAt??view.at):''];
+  const messages=[...new Set(lines.filter(Boolean))];
+  const key=JSON.stringify([messages,events]);
+  if(mount.dataset.key===key)return;
+  mount.dataset.key=key;
+  const expanded=mount.querySelector('details')?.open??false;
+  const warnings=[...superagentWarnings(h,snapshot),...messages.map(text=>h('p',{class:'banner'},text))];
+  mount.replaceChildren(...(warnings.length>1
+    ?[h('details',{class:'banner-fold',open:expanded},h('summary',null,warnings.length+' warnings'),warnings)]
+    :warnings));
 }
 
 export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,actionAttrs,actionKey}){

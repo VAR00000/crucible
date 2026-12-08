@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
-import { defaultPayloadConverter, type WorkflowClient, type WorkflowHandle } from '@temporalio/client';
+import { defaultPayloadConverter, WorkflowNotFoundError, type WorkflowClient, type WorkflowHandle } from '@temporalio/client';
 import type { Invocation } from '../herdr.ts';
 import { validateSourceArtifact, type IssueSource } from '../issues.ts';
 import { readScopedInvocationArtifact } from '../invocation-input.ts';
@@ -8,7 +8,8 @@ import { isGoAhead, validateIntakeReply } from '../planning.ts';
 import type { FactoryStore, TemporalAdmission } from '../store.ts';
 import { matchesTemporalAssignment } from '../temporal-assignment-status.ts';
 import { boundedPlanningResumeDirectory } from '../temporal-planning-artifact.ts';
-import { assignmentFingerprint } from './assignment-client.ts';
+import { readbackUnavailable } from '../temporal-rpc.ts';
+import { assignmentFingerprint } from '../assignment-fingerprint.ts';
 import type { intakeTurnWorkflow } from './workflows.ts';
 
 export async function recordedPlanningDirectory(handle: WorkflowHandle<typeof intakeTurnWorkflow>, turn: TemporalAdmission) {
@@ -55,17 +56,31 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     throw new Error('Intake has no acknowledged Temporal planning run on the selected route');
   }
   if (!current.pending) return current;
+  const nativeIssue = current.native && current.temporalTurnIssue;
   const handle = client.getHandle<typeof intakeTurnWorkflow>(turn.workflowId, turn.runId, { followRuns: false });
-  const execution = await handle.describe();
-  if (execution.workflowId !== turn.workflowId || execution.runId !== turn.runId ||
-      !matchesTemporalAssignment(execution, turn.taskQueue, turn.fingerprint, 'intakeTurnWorkflow')) {
+  const execution = await handle.describe().catch(error => {
+    if (!nativeIssue && error instanceof WorkflowNotFoundError) return undefined;
+    throw error;
+  });
+  const mismatched = execution && (execution.workflowId !== turn.workflowId || execution.runId !== turn.runId ||
+      !matchesTemporalAssignment(execution, turn.taskQueue, turn.fingerprint, 'intakeTurnWorkflow'));
+  if (mismatched && (execution.status.name === 'RUNNING' || nativeIssue)) {
     throw new Error('Temporal planning run does not match its retained intake');
   }
-  if (execution.status.name === 'RUNNING') return current;
-  const result = execution.status.name === 'COMPLETED'
-    ? await handle.result()
-    : { finding: 'Temporal planning run ended with status ' + execution.status.name };
-  const directory = 'path' in result ? await recordedPlanningDirectory(handle, turn) : undefined;
+  if (execution?.status.name === 'RUNNING') return current;
+  const unavailable = 'The planning reply could not be recovered';
+  const rawResult = !execution ? { finding: unavailable + ' because Temporal no longer has the recorded run.' }
+    : mismatched ? { finding: unavailable + ' because the recorded run does not match this intake.' }
+    : execution.status.name === 'COMPLETED' ? await handle.result().catch(error => {
+      if (nativeIssue || readbackUnavailable(error)) throw error;
+      return { finding: unavailable + ' from the completed Temporal run.' };
+    }) : { finding: 'Temporal planning run ended with status ' + execution.status.name };
+  const result = rawResult && typeof rawResult === 'object' ? rawResult :
+    { finding: unavailable + ' because Temporal did not return a reply.' };
+  const directory = 'path' in result ? await recordedPlanningDirectory(handle, turn).catch(error => {
+    if (readbackUnavailable(error)) throw error;
+    return undefined;
+  }) : undefined;
   const latest = store.intake(id);
   if (latest.temporalTurn?.runId !== turn.runId || store.temporalRouteForIntake(id)?.attempt !== route.attempt) {
     throw new Error('A newer intake turn or repository route superseded the planning run');
@@ -80,36 +95,45 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     if (!invocation || !isAbsolute(invocation.directory) || assignmentFingerprint([invocation, issue]) !== turn.fingerprint) {
       throw new Error('Temporal source read has no matching retained invocation');
     }
-    const source: IssueSource = 'source' in result && result.source ? result.source : {
+    const recorded = 'source' in result ? result.source : undefined;
+    const turnFinished = {temporalTurn:undefined,temporalTurnInvocation:undefined,temporalTurnIssue:undefined};
+    const failIssue = (lastError:string) => store.updateIntake(id,latest.revision,{...turnFinished,
+      pending:false,ready:false,start:false,lastError,planningReadbackFailureRevision:latest.revision+1});
+    if (!recorded && !latest.native) return failIssue('finding' in result && result.finding || unavailable + ' from the completed issue read.');
+    const source: IssueSource = recorded ?? {
       ...issue, invocation: invocation.id, directory: invocation.directory, status: 'unavailable' as const,
       observedAt: new Date().toISOString(), error: 'finding' in result ? result.finding : undefined,
     };
     if (source.url !== issue.url || source.message !== issue.message || source.invocation !== invocation.id || source.directory !== invocation.directory) {
       throw new Error('Temporal source does not match its retained request');
     }
-    validateSourceArtifact(source, invocation.directory);
-    return store.updateIntake(id, latest.revision, { sources: [...(latest.sources ?? []), source],
-      temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined });
+    try {validateSourceArtifact(source, invocation.directory);}
+    catch(error){
+      if(latest.native)throw error;
+      return failIssue(unavailable + ' because the saved issue result is missing or invalid.');
+    }
+    return store.updateIntake(id, latest.revision, { ...turnFinished, sources: [...(latest.sources ?? []), source] });
   }
-  if ('source' in result && result.source) throw new Error('Planning reply unexpectedly contains a source');
-  if ('finding' in result) {
-    return store.updateIntake(id, latest.revision, { pending: false, ready: false, lastError: result.finding });
-  }
-  if (!('path' in result)) throw new Error('Temporal planning run has no reply reference');
-  if (!directory || !isAbsolute(directory)) {
-    throw new Error('Temporal planning reply has no matching invocation');
-  }
-  const bytes = readScopedInvocationArtifact(directory, result.path, 'intake-reply.json', 'Temporal planning reply');
-  if (createHash('sha256').update(bytes).digest('hex') !== result.sha256) throw new Error('Retained planning reply was changed');
-  const reply = JSON.parse(bytes.toString('utf8'));
-  const context = reply.notes === undefined && reply.ready === false
-    ? { ...reply, notes: [latest.notes, reply.message].filter(Boolean).join('\n\n') } : reply;
-  // A reply retained before the current planning rules is read back by the rules it was retained under.
-  const { message, notes, ready, start, brief, plan, ownerPending } = validateIntakeReply(context, false, {
-    version: reply.validation === 3 ? 3 : reply.validation === 2 ? 2 : 1,
+  const fail = (lastError: string) => store.updateIntake(id, latest.revision, {
+    pending: false, ready: false, start: false, lastError, planningReadbackFailureRevision:latest.revision+1,
   });
+  if ('finding' in result && result.finding) return fail(result.finding);
+  if (!('path' in result) || !directory || !isAbsolute(directory)) return fail(unavailable + ' from the recorded invocation.');
+  let validated: ReturnType<typeof validateIntakeReply>;
+  try {
+    const bytes = readScopedInvocationArtifact(directory, result.path, 'intake-reply.json', 'Temporal planning reply');
+    if (createHash('sha256').update(bytes).digest('hex') !== result.sha256) throw new Error('Retained planning reply was changed');
+    const reply = JSON.parse(bytes.toString('utf8'));
+    const context = reply.notes === undefined && reply.ready === false
+      ? { ...reply, notes: [latest.notes, reply.message].filter(Boolean).join('\n\n') } : reply;
+    // Apply the same rules that were in force when the reply was retained.
+    validated = validateIntakeReply(context, false, { version: reply.validation === 3 ? 3 : reply.validation === 2 ? 2 : 1 });
+  } catch {
+    return fail(unavailable + ' because the saved reply is missing or invalid.');
+  }
+  const { message, notes, ready, start, brief, plan, ownerPending } = validated;
   if(ready&&latest.continuationOf)try{store.assertContinuationScope({...latest,brief,plan});}
-  catch(error){return store.updateIntake(id,latest.revision,{pending:false,ready:false,lastError:(error as Error).message});}
+  catch(error){return fail((error as Error).message);}
   // "proceed" or "skip" on a suggested route or scope line asks for the work to be done; some models settle it without start.
   const prompt = latest.messages.findLast(item => item.role === 'user');
   const goAhead = ready && isGoAhead(prompt?.content);

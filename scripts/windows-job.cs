@@ -40,6 +40,7 @@ public static class FactoryProcessJob {
                 args.Length == 8 && args[0] == "guarded-worktree-remove") return RunDirectoryOperation(args);
             if (args.Length == 5 && args[0] == "exclusive-check") { HoldExclusiveCheck(int.Parse(args[1]), long.Parse(args[2]), args[3], args[4]); return 0; }
             if (args.Length >= 7 && args[0] == "launch-contained") { LaunchContained(args); return 0; }
+            if (args.Length == 4 && args[0] == "observe-worker-exit") { ObserveWorkerExit(int.Parse(args[1]), long.Parse(args[2]), args[3]); return 0; }
             if (args.Length == 7 && args[0] == "watch-check") { WatchCheck(args[1], int.Parse(args[2]), long.Parse(args[3]), args[4], int.Parse(args[5]), long.Parse(args[6])); return 0; }
             if (args.Length == 3 && args[0] == "stop-owned") { Console.WriteLine(StopOwnedProcess(int.Parse(args[1]), long.Parse(args[2]))); return 0; }
             if (args.Length == 4 && args[0] == "test-services") { ReadTestServices(args[1], args[2], long.Parse(args[3])); return 0; }
@@ -1051,6 +1052,8 @@ public static class FactoryProcessJob {
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process, uint code);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool K32GetProcessMemoryInfo(IntPtr process, out ProcessMemoryCounters memory, uint size);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool DuplicateHandle(IntPtr sourceProcess, IntPtr source, IntPtr targetProcess, out IntPtr target, uint access, bool inherit, uint options);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
@@ -1070,6 +1073,31 @@ public static class FactoryProcessJob {
     }
     [StructLayout(LayoutKind.Sequential)] struct StartupInfoEx { public StartupInfo startup; public IntPtr attributes; }
     [StructLayout(LayoutKind.Sequential)] struct ProcessInformation { public IntPtr process, thread; public int pid, tid; }
+    [StructLayout(LayoutKind.Sequential)] struct ProcessMemoryCounters {
+        public uint size, faults;
+        public UIntPtr peakWorkingSet, workingSet, peakPagedPool, pagedPool, peakNonPagedPool, nonPagedPool, pageFile, peakPageFile;
+    }
+
+    static void ObserveWorkerExit(int pid, long identity, string receipt) {
+        using (var exit = new ProcessExit(pid, identity))
+        using (var writer = new StreamWriter(new FileStream(receipt, FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete))) {
+            var handle = exit.SafeWaitHandle.DangerousGetHandle();
+            writer.WriteLine(pid + "|" + identity);
+            writer.Flush();
+            Console.WriteLine("ready");
+            Console.Out.Flush();
+            exit.WaitOne();
+            uint code;
+            long created, ended, kernel, user;
+            ProcessMemoryCounters memory;
+            string exitCode = GetExitCodeProcess(handle, out code) ? code.ToString() : "";
+            string peak = K32GetProcessMemoryInfo(handle, out memory, (uint)Marshal.SizeOf(typeof(ProcessMemoryCounters)))
+                ? memory.peakWorkingSet.ToUInt64().ToString() : "";
+            string uptime = GetProcessTimes(handle, out created, out ended, out kernel, out user) && ended >= created
+                ? ((ended - created) / TimeSpan.TicksPerMillisecond).ToString() : "";
+            writer.WriteLine(exitCode + "|" + peak + "|" + uptime);
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)] struct BasicLimits {
         public long processTime, jobTime;

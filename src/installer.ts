@@ -459,7 +459,9 @@ function superagentSkillRow(system: InstallerSystem, profile: Installation, fix:
 }
 
 async function doctor(system: InstallerSystem, profile: Installation, opts: Pick<Options,'fix'|'deep'|'json'|'offline'> = {}): Promise<number> {
+  const {auditConsistency}=await import('./consistency-audit.ts');
   let configValid = false;
+  let driftDeclined = false;
   let bindings: Record<string, BackendBinding> = {};
   const rows = baseRows(system, profile, undefined, opts.offline);
   const mode=readGuardMode(system.env);
@@ -518,6 +520,29 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   for(const state of knownStates){
     const database=join(state,'factory.sqlite');
     if(!existsSync(database))continue;
+    const env={...process.env,...system.env};
+    try{
+      const store=new FactoryStore(database,{readOnly:true});
+      try{
+        const {findings,unavailable}=await auditConsistency(store,{address:profile.answers.Q3.address,env,offline:opts.offline});
+        for(const note of unavailable)rows.push({...row('Consistency audit',false,note,false),warning:true});
+        const repairs=findings.filter(finding=>finding.repair);
+        let approved=false;
+        if(opts.fix&&repairs.length){
+          const prompt=repairs.map(finding=>finding.line).join('\n')+'\nApply these consistency repairs? [no]';
+          approved=confirm(await system.ask(prompt).catch(()=>''));
+          driftDeclined||=!approved&&samePath(state,profile.state);
+        }
+        for(const finding of findings){
+          let repaired=false,note=finding.line;
+          if(approved&&finding.repair)try{
+            repaired=await finding.repair();
+            note+=repaired?' Repaired.':' The record changed before repair.';
+          }catch{note+=' The repair could not be completed.';}
+          rows.push({...row('Consistency audit',repaired,note,false),warning:repaired?undefined:true});
+        }
+      }finally{store.close();}
+    }catch{rows.push({...row('Consistency audit',false,'Could not read the consistency records.',false),warning:true});}
     try{
       const store=new FactoryStore(database,{readOnly:!opts.fix||opts.offline});
       try{
@@ -527,8 +552,8 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
             `(saved Git remote ${request.check.remote}) `+
             'is awaiting removal. The repository owner can remove it.',false),warning:true});
         }
-        if(!opts.offline)for(const note of await system.inspectCiExports(store,!!opts.fix,AbortSignal.timeout(60_000),
-          {...process.env,...system.env})){
+        if(!opts.offline)for(const note of await system.inspectCiExports(
+          store,!!opts.fix,AbortSignal.timeout(60_000),env,false,{preserveEnded:true})){
           rows.push({...row('Remote CI cleanup',false,note,false),warning:true});
         }
       }finally{store.close();}
@@ -606,12 +631,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const canStart = worker.canStart && temporal.namespace && configValid && writable && backend.every(item => item.ok) &&
     rows.filter(item => item.name.startsWith('Herdr')).every(item => item.ok);
   let fixed = true;
-  if (opts.fix && canStart && !worker.running && worker.intake) {
+  if (opts.fix && !driftDeclined && canStart && !worker.running && worker.intake) {
     try { fixed = await system.fixWorker(profile, true); } catch { fixed = false; }
   }
   rows.push(row('Worker', worker.running || canStart&&fixed, worker.detail ?? (worker.running ? 'The matching worker is running.' : canStart ?
     !fixed ? 'The worker could not start. Inspect worker.log and the selected project route.' :
-    opts.fix&&worker.intake ? 'Started the worker for the selected state.' : 'Ready to start at intake. A new state needs its first project route.' :
+    opts.fix&&!driftDeclined&&worker.intake ? 'Started the worker for the selected state.' : 'Ready to start at intake. A new state needs its first project route.' :
     'Verify the worker build, installed dependencies and Temporal.')));
   const lastExit=lastWorkerExit(workerEvents(profile.state));
   rows.push(row('Worker log',!!lastExit,lastExit??'No worker exit is recorded.',false));
@@ -1183,7 +1208,8 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
   if (!overrides.ask && process.stdin.isTTY) system.ask = async prompt => {
     input ??= createInterface({input: process.stdin, crlfDelay: Infinity});
     lines ??= input[Symbol.asyncIterator]();
-    system.print(prompt);
+    if(json)console.error(prompt);
+    else system.print(prompt);
     const reply = await lines.next();
     if (reply.done) throw Error('Input closed. Run again to finish the installation.');
     return reply.value;

@@ -75,7 +75,7 @@ export function validatedTicketRef(tracker:Tracker,ref:TicketRef):TicketRef|unde
 }
 
 export type TrackerResult<T>={ok:true;value:T}|{ok:false;reason:string};
-export interface OpenIssue {ref:TicketRef;title:string;body?:string;labels?:string[]}
+export interface OpenIssue {ref:TicketRef;title:string;body?:string;labels?:string[];updatedAt?:string}
 interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number;apply?:boolean;closed?:boolean;canWrite?:()=>boolean}
 interface TicketDetails {title:string;body:string;state:string;url:string}
 export interface Tracker {
@@ -231,7 +231,8 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
           }
           const labels=Array.isArray(row.labels)?(row.labels as (string|{name?:unknown}|null)[])
             .map(label=>typeof label==='string'?label:label?.name).filter(name=>typeof name==='string'):undefined;
-          issues.push({ref,title:row.title,body:typeof row.body==='string'?row.body:undefined,labels});
+          issues.push({ref,title:row.title,body:typeof row.body==='string'?row.body:undefined,labels,
+            ...(typeof row.updated_at==='string'?{updatedAt:row.updated_at}:{})});
         }
         if(rows.length<size)break;
       }
@@ -379,7 +380,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
   return {config,parseRef,
     async listOpen(){
       const closed=config.closedState??defaultClosedState;
-      const wiql='SELECT [System.Id], [System.TeamProject], [System.Title], [System.State], [System.Description], [System.Tags] FROM WorkItems'+
+      const wiql='SELECT [System.Id], [System.TeamProject], [System.Title], [System.State], [System.Description], [System.Tags], [System.ChangedDate] FROM WorkItems'+
         ` WHERE [System.TeamProject] = ${wiqlLiteral(config.project)} AND [System.State] <> ${wiqlLiteral(closed)}`+
         (config.workItemType?` AND [System.WorkItemType] = ${wiqlLiteral(config.workItemType)}`:'')+
         (config.areaPath?` AND [System.AreaPath] = ${wiqlLiteral(config.areaPath)}`:'')+' ORDER BY [System.Id]';
@@ -397,10 +398,10 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
           unusable=true;
           continue;
         }
-        const body=fields['System.Description'],labels=fields['System.Tags'];
+        const body=fields['System.Description'],labels=fields['System.Tags'],updatedAt=fields['System.ChangedDate'];
         issues.push({ref:{tracker:'azure-devops',id:item.id,url:web(item.id)},title,
           body:typeof body==='string'?body.replace(/<\/(?:div|p)>|<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,''):undefined,
-          labels:typeof labels==='string'?labels.split(';'):undefined});
+          labels:typeof labels==='string'?labels.split(';'):undefined,...(typeof updatedAt==='string'?{updatedAt}:{})});
       }
       return unusable&&!issues.length?{ok:false,reason:'Azure DevOps returned no usable work item records.'}:{ok:true,value:issues};
     },

@@ -111,7 +111,8 @@ export function queueGroups(rows, projects, {search='',project='',status='',sort
   const groups = new Map(projects.filter(id=>!project||id===project).map(id=>[id,[]]));
   for (const row of rows) {
     const text = [row.ticket,row.title,row.projectName,row.status,row.role,row.activity].join(' ').toLocaleLowerCase();
-    if ((!status||row.status===status)&&words.every(word=>text.includes(word))) groups.get(row.project)?.push(row);
+    const matchesStatus = !status || (status.startsWith('@') ? row.bucket===status.slice(1) : row.status===status);
+    if (matchesStatus&&words.every(word=>text.includes(word))) groups.get(row.project)?.push(row);
   }
   const sortText = row => sort==='ticket' ? row.ticket||row.title : row[sort];
   const compareText = (a,b) => String(a??'').localeCompare(String(b??''),undefined,{numeric:true,sensitivity:'base'});
@@ -133,6 +134,7 @@ export function queueGroups(rows, projects, {search='',project='',status='',sort
 }
 
 function appearanceFor(item, card) {
+  if (item.step==='Delivered (not verified)') return {label:item.step,icon:'–',tone:'quiet'};
   if (item.state==='running' && /^(Reviewing ruling|Orchestrator triage)/.test(item.step)) {
     return {label:item.step.startsWith('Reviewing ruling')?'Ruling review':'Preparing a ruling',icon:'●',tone:'live'};
   }
@@ -164,7 +166,7 @@ function statusFor(item={}, card) {
   currentText = card?.content?.ruleCard?.summary[0] ?? currentText;
   const phase = 'key' in item ? phaseOf(item) : item.state==='waiting'?'external-wait':item.state==='planning'?'running':item.state;
   const graph = PHASES[phase]??PHASES.running;
-  const graphStatus = owner||['Superseded','Report ready'].includes(item.step)||card&&graph.word==='Needs you';
+  const graphStatus = owner||['Superseded','Report ready','Delivered (not verified)'].includes(item.step)||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
     graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
@@ -651,6 +653,112 @@ export function liveRows(goal) {
       role:member.tail?.role??'Developer',doing:'contributing',since:lead.since,tail:member.tail,sub:true}))];
   });
 }
+export function queueRow(goal, outcome, live) {
+  const item = outcome ?? goal;
+  const card = goal.draft ? undefined : outcome ? outcomeCase(goal,outcome) : primaryOwnerCase(ownerCases(goal));
+  const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
+  const ticketIdentity = trackerLabelOf(outcome) ?? outcome?.key;
+  const ticket = live?.ticket ?? ticketLabel(outcome);
+  const startedAt = outcome?.pipeline?.find(step=>step.name==='Developer')?.at ?? goal.startedAt;
+  const tail = live?.tail ?? item.tail;
+  const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
+    : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
+  return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
+    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
+    role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
+    running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
+    active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
+    ...(live?.sub?{sub:true}:{})};
+}
+
+const nowSections = [
+  ['needs','Needs you','inbox','attention'],
+  ['running','Running','pulse','live'],
+  ['queued','Up next','wait','quiet'],
+  ['delivered','Delivered in the last 24 hours','check','done'],
+];
+
+export function nowBoard(snapshot,blocks,trackers=new Map(),now=Date.parse(snapshot.at)) {
+  const rows=nowRows(snapshot,blocks,trackers,now);
+  return nowSections.map(([id,label,glyph,tone])=>{
+    const items=rows.filter(row=>row.bucket===id);
+    if(id==='queued')items.sort(comparePriority);
+    if(id==='delivered')items.sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
+    return {id,label,glyph,tone,rows:items,count:items.length};
+  });
+}
+
+function nowRows(snapshot,blocks,trackers,now) {
+  const results=new Map();
+  const add=(row,bucket)=>{if(!results.has(row.id))results.set(row.id,{...row,bucket});};
+  const visible=new Set(blocks.map(block=>block.id));
+  const stalls=list(snapshot.stalls);
+  const stallIds=new Set(stalls.map(stall=>stall.id));
+  const stalled=(goal,outcome)=>stalls.some(stall=>stall.goal===goal.id&&stall.outcome===outcome?.key);
+  const running=(goal,outcome,live)=>{
+    const row=queueRow(goal,outcome,live);
+    const since=row.since??outcome?.since??goal.since??goal.startedAt;
+    add({...row,since,chip:stalled(goal,outcome)?{...row.chip,label:'Stuck',tone:'blocked'}:row.chip},'running');
+  };
+  for(const block of blocks)for(const card of block.attention){
+    if(card.answered||stallIds.has(card.content.id)||!(card.reply||card.controls.length||card.approvalControls.length))continue;
+    const {goal,outcome}=card;
+    // A planning question on a running goal has its own conversation. A ticket hold uses the ticket row.
+    const item=goal.openPlanningQuestion&&card.content.kind==='question'?undefined:outcome;
+    if(item?.state==='stopped')continue;
+    const row=queueRow(goal,item);
+    add({...row,ticket:row.ticket||(goal.tickets.length===1?goal.tickets[0].label:''),title:item?.title??goal.title},'needs');
+  }
+  const live=new Map();
+  for(const block of blocks)for(const goal of block.running){
+    const work=liveRows(goal).filter(row=>!row.sub);
+    live.set(goal.id,new Map(work.map(row=>[row.outcome?.key,row])));
+    if(goal.actions.includes('resume')){
+      const item=goal.outcomes.length===1?goal.outcomes[0]:undefined;
+      add({...queueRow(goal,item),chip:{label:'Paused',tone:'waiting'}},'needs');
+    }else if(goal.state==='planning'||!goal.outcomes.length||
+      goal.finalReview?.state==='running'&&!goal.outcomes.some(outcome=>/^Final review\b/i.test(outcome.step))){
+      running(goal,undefined,work.find(row=>!row.outcome));
+    }
+  }
+  const known=new Set();
+  for(const {goal,outcome,bucket} of dashboardTickets(snapshot)){
+    if(!visible.has(goal.project))continue;
+    const phase=phaseOf(outcome);
+    if(outcome.ticket)for(const identity of [outcome.ticket.identity,outcome.ticket.url].filter(Boolean))
+      known.add(JSON.stringify([goal.project,identity]));
+    if(bucket==='delivered'){
+      const updated=outcome.deliveredAt??outcome.since??goal.endedAt;
+      const age=now-Date.parse(updated??'');
+      if(age>=0&&age<=86400_000) add({...queueRow(goal,outcome),updated},'delivered');
+    }else if(goal.active&&(bucket==='running'||bucket==='queued'&&phase==='external-wait'||stalled(goal,outcome))&&phase!=='paused'){
+      running(goal,outcome,live.get(goal.id)?.get(outcome.key));
+    }else if(goal.active&&['not-started','waits-for-ticket'].includes(phase)&&!outcome.ticket?.closed){
+      add(queueRow(goal,outcome),'queued');
+    }
+  }
+  const byTicket=new Map([...results.values()].filter(row=>row.bucket==='queued'&&row.outcome?.ticket)
+    .map(row=>[JSON.stringify([row.project,trackerIdentityOf(row.outcome)]),row]));
+  for(const [project,queue] of trackers)for(const issue of list(queue?.issues)){
+    const key=JSON.stringify([project,issue.identity]);
+    const retained=byTicket.get(key)??byTicket.get(JSON.stringify([project,issue.url]));
+    if(retained)retained.priority=issue.priority;
+    else if(!known.has(key)&&!known.has(JSON.stringify([project,issue.url]))) {
+      const outcome={key:issue.identity,ticket:issue,title:issue.title,state:'queued',step:'Up next'};
+      add({id:'tracker/'+key,project,ticket:issue.label,title:issue.title,url:issue.url,priority:issue.priority,updated:issue.updatedAt,
+        chip:outcomeStatus(outcome)},'queued');
+    }
+  }
+  return [...results.values()];
+}
+
+function comparePriority(a,b) {
+  if(!a.priority||!b.priority)return Number(!a.priority)-Number(!b.priority);
+  return a.priority[0]-b.priority[0]||
+    Math.sign(Number(BigInt(a.priority[1])-BigInt(b.priority[1])))||
+    Math.sign(Number(BigInt(a.priority[2])-BigInt(b.priority[2])));
+}
+
 /** The one figure a request's row shows: "4 of 8 delivered", "repairing, round 2", "blocked after 3 repairs". */
 export function figure(goal, now=Date.now(), ticketsShown=false) {
   const outcomes = list(goal.outcomes);

@@ -1,6 +1,6 @@
 import {existsSync, lstatSync, readFileSync, realpathSync, readdirSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
-import {isGuardCommand} from '../src/guard-command-corpus.ts';
+import {guardCommandShape, isGuardCommand} from '../src/guard-command-corpus.ts';
 
 const [artifacts, output, ...extra] = process.argv.slice(2);
 if (!output || extra.length) throw Error('Usage: node scripts/extract-guard-commands.mjs <run artifacts> <private corpus.json>');
@@ -28,7 +28,17 @@ while (folders.length) {
   for (const entry of readdirSync(folder,{withFileTypes:true})) {
     if (entry.isDirectory()) folders.push(join(folder,entry.name));
     if (basename(folder)!=='mvp-guard' || entry.name!=='admitted-commands.jsonl' || !entry.isFile()) continue;
-    for (const line of readFileSync(join(folder,entry.name),'utf8').split('\n').filter(Boolean)) add(JSON.parse(line));
+    for (const line of readFileSync(join(folder,entry.name),'utf8').split('\n').filter(Boolean)) {
+      const row = JSON.parse(line);
+      if (row?.mode !== 'change') {
+        add(row);
+        continue;
+      }
+      if (row.cwd !== '.' || typeof row.tool !== 'string' || typeof row.command !== 'string')
+        throw Error('Invalid admitted command record.');
+      const shape = guardCommandShape(row.mode,row.tool,row.command);
+      if (shape) add(shape);
+    }
   }
 }
 if (!rows.size) throw Error('No supported commands found in the retained run.');

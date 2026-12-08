@@ -77,9 +77,12 @@ export async function runStableSetup(run) {
     run();
     return;
   } catch (error) {
-    if (!(error instanceof CommandFailure) || !error.output.includes('database is locked')) throw error;
+    if (!(error instanceof CommandFailure)) throw error;
+    const reason = ['database is locked', 'The dashboard could not verify ownership of its listener.']
+      .find(message => error.output.includes(message));
+    if (!reason) throw error;
+    console.log('Retrying stable setup once after '+reason);
   }
-  console.log('Retrying stable setup once after database is locked');
   await delay(1_000);
   run();
 }
@@ -96,7 +99,7 @@ async function fromInstalled(action, checkout, args) {
   const binding = config.default;
   const ready = {present:true,signedIn:true,models:[{id:binding.model,reasoning:[binding.reasoning]}]};
   const unavailable = {present:false,signedIn:false,models:[]};
-  // A retry after dashboard readiness can reuse the saved installation and skip provisioning.
+  // A retry can reuse the installation saved before dashboard startup and skip provisioning.
   const needsBootstrap = setup && !existsSync(installationFile(checkout));
   let reusedBootstrap = false;
   if (setup) skip('This runner lacks Herdr, a Temporal server and signed-in agents. Setup uses readiness fixtures.');

@@ -457,7 +457,7 @@ Manually resetting a goal workflow in Temporal is unsupported because slot grant
 
 ### Release channels
 
-Stable uses published `v<major>.<minor>.<patch>` releases from public `main`. Canary follows prereleases tagged `v<next>-canary.<yyyymmdd>` from public `canary`. Setup selects stable without an extra question. `update --channel canary|stable` records the selected channel after activation. For specific releases, pass the version with or without the `v` prefix. A prerelease tag requires the canary channel.
+Stable uses published `v<major>.<minor>.<patch>` releases from public `main`. Canary follows prereleases from public `canary` in core version, UTC date and sequence order. A daily tag such as `v1.4.0-canary.20261204` has sequence 1. A fix for a canary defect that stops deliveries, installs or upgrades can use the next sequence on the same date, such as `v1.4.0-canary.20261204.2`. Setup selects stable without an extra question. `update --channel canary|stable` records the selected channel after activation. For specific releases, pass the version with or without the `v` prefix. A prerelease tag requires the canary channel.
 
 `update --check` prints the installed and target versions or says the installation is current. The JSON plan includes `status`, `currentVersion`, `currentChannel`, `version`, `channel` and `tag`. An actual update prints the version transition before fetching and reports the activation, backups and release notes. The JSON result includes `backups` and `whatsNew`. [Update procedure](INSTALL.md#update)
 

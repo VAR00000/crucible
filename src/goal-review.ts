@@ -11,6 +11,7 @@ export interface GoalReview {
   original: { outcome: string; acceptance: string[] };
   parentTicketSource?: IssueReviewSource;
   superseded?:{outcome:string;acceptance:string[];replacement:string}[];
+  cancelled?:{outcome:string;reason?:string}[];
   outcomes: { id: string; outcome: string; acceptance: string[]; briefRevision: number; covers: number[];
     dependencies: string[]; commit: string; context?: string;result?:AssignmentResult; ticketSource?:IssueReviewSource; ciChecks?:CiReceipt[]; narrowed?:NarrowedTicket }[];
 }

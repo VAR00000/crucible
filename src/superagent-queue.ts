@@ -26,6 +26,7 @@ export type SuperagentAction={id:number;time:string;superagent:string;event:stri
 export type SuperagentRegistration={name:string;project?:string;goal?:string;events:WatchKind[];method:'wait'|'command'|'webhook'|'superagent';paused:boolean;
   lastEvent:string|null;lastWake:string|null;lastWakeResult:string|null;superagent?:SuperagentIdentity};
 export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'handled'|'unhandled';registrations:string[];
+  escalationOpen?:false;
   claim?:{name:string;since:string;until:string};escalatedAt?:string;escalation?:string;
   claimedHold?:{type:NonNullable<WatchCandidate['holdType']>;id?:string;outcome?:string}};
 export type SuperagentSnapshot={detectorHeartbeat:string|null;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
@@ -98,6 +99,28 @@ const dashboardEscalation=(legacy=false,replayOnly='e.replay_only')=>`e.kind='es
   AND ${unresolvedEvent('e',legacy)} AND (${openEscalationSource(legacy)})`;
 
 export const openDashboardEscalation=dashboardEscalation();
+
+// Keep event history and delivery cursors while closing the dashboard warning.
+const handledWarning=()=>`e.replay_only=0 AND warning.handled IS NULL AND (
+  e.kind='banner' AND e.acknowledged=1 AND warning.escalated IS NOT NULL OR
+  e.kind='escalation' AND (e.acknowledged=1 OR source_work.handled IS NOT NULL OR
+    source.acknowledged=1 AND NOT (${unreadWatchEvent}))
+)`;
+const warningSources=`FROM watch_events e LEFT JOIN watch_superagent_work warning ON warning.seq=e.seq
+  LEFT JOIN watch_events source ON source.id=json_extract(e.body,'$.relatedEvent')
+  LEFT JOIN watch_superagent_work source_work ON source_work.seq=source.seq`;
+
+export function handledWatchWarnings(db:DatabaseSync){
+  return db.prepare(`SELECT e.id,e.kind ${warningSources} WHERE ${handledWarning()}`).all()
+    .map(row=>({id:String(row.id),kind:row.kind==='banner'?'banner':'escalation'}));
+}
+
+export function closeHandledWatchWarning(db:DatabaseSync,id:string,now=Date.now(),related=false){
+  return db.prepare(`INSERT INTO watch_superagent_work(seq,handled)
+    SELECT e.seq,? ${warningSources} WHERE ${handledWarning()} AND ${related?'source.id':'e.id'}=?
+    ON CONFLICT(seq) DO UPDATE SET handled=excluded.handled,claim_name=NULL,claim_run=NULL,lease_until=NULL`)
+    .run(now,id).changes>0;
+}
 
 function unreadEvent(legacy=false,hasPriorityReads=true,replayOnly='e.replay_only'){
   const recipient=legacy?'NULL':'e.recipient';
@@ -606,9 +629,11 @@ export class SuperagentQueue {
         WHERE e.kind IN ${ownerNoticeKinds} AND w.handled IS NULL AND w.escalated IS NULL
         AND (e.kind!='stalled' OR EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=w.seq))`).all())
         this.settleDeadlines(Number(row.seq),now);
-      this.db.prepare(`UPDATE watch_superagent_work SET handled=?,claim_name=NULL,claim_run=NULL,lease_until=NULL
+      const closed=this.db.prepare(`UPDATE watch_superagent_work SET handled=?,claim_name=NULL,claim_run=NULL,lease_until=NULL
         WHERE handled IS NULL AND seq IN (SELECT seq FROM watch_events WHERE kind IN ${ownerNoticeKinds})
-        AND seq NOT IN (SELECT seq FROM watch_open_holds)`).run(now);
+        AND seq NOT IN (SELECT seq FROM watch_open_holds)
+        RETURNING (SELECT id FROM watch_events WHERE seq=watch_superagent_work.seq) AS id`).all(now);
+      for(const {id} of closed)closeHandledWatchWarning(this.db,String(id),now,true);
     };
     if(this.db.isTransaction)reconcile();
     else this.transact(reconcile);
@@ -765,7 +790,10 @@ export class SuperagentQueue {
   finishDecision(id:string,actor:SuperagentActor|undefined,attempt:string,decision:Decision,result:'handled'|'failed',now:number,confirmedFailure=false){
     return this.withWork(id,undefined,now,({seq,work,event,outcome})=>{
       if(work?.attempt!==attempt)return false;
-      if(result==='handled')this.db.prepare('UPDATE watch_superagent_work SET handled=?,applied=? WHERE seq=?').run(now,now,seq);
+      if(result==='handled'){
+        this.db.prepare('UPDATE watch_superagent_work SET handled=?,applied=? WHERE seq=?').run(now,now,seq);
+        closeHandledWatchWarning(this.db,id,now,true);
+      }
       if(confirmedFailure)this.db.prepare('UPDATE watch_superagent_work SET intent=NULL,intent_by=NULL WHERE seq=?').run(seq);
       this.clearClaim(seq,result==='failed');
       const action={superagent:actor?.name??'owner',event:id,action:decision.action,decision:decision.decision,reason:decision.reason,
@@ -814,6 +842,7 @@ export class SuperagentQueue {
       if(work?.claim_name)this.clearClaim(seq);
       this.db.prepare(`INSERT INTO watch_superagent_work(seq,handled) VALUES (?,?)
         ON CONFLICT(seq) DO UPDATE SET handled=excluded.handled,intent=NULL,intent_by=NULL,attempt=NULL,applied=NULL`).run(seq,now);
+      closeHandledWatchWarning(this.db,id,now,true);
       if(event.goal)this.clearSuperagentAnswer(event.goal,outcome,id);
       if(!prior)this.append({superagent:'owner',event:id,action,decision,reason,goal:event.goal??undefined,outcome,result:'handled'},now);
     });
@@ -826,6 +855,7 @@ export class SuperagentQueue {
       if(event.kind==='needs-owner')throw Error('An owner hold is completed through its decision or by the owner.');
       if(work?.handled!=null)throw Error('This event was already handled.');
       this.db.prepare('UPDATE watch_superagent_work SET handled=? WHERE seq=?').run(now,seq);
+      closeHandledWatchWarning(this.db,id,now,true);
       this.clearClaim(seq);
       this.append({superagent:actor.name,event:id,action:'complete',reason,result:'handled'},now);
     });
@@ -1032,12 +1062,14 @@ export class SuperagentQueue {
       ?'0':'e.replay_only';
     const dashboardEvents=`e.seq IN (SELECT seq FROM watch_events ORDER BY seq DESC LIMIT 256)
       OR e.seq IN (SELECT seq FROM watch_open_holds)
-      OR (${dashboardEscalation(legacy,replayOnly)})
+      OR (e.kind='escalation' AND ${replayOnly}=0)
       OR (e.kind='banner' AND ${unresolvedEvent('e',legacy)} AND ${unreadEvent(legacy,hasPriorityReads,replayOnly)})`;
-    const rows=this.db.prepare(legacy?`SELECT e.*,e.seq AS event_seq,
+    const openEscalation=dashboardEscalation(legacy,replayOnly);
+    const rows=this.db.prepare(legacy?`SELECT e.*,e.seq AS event_seq,(${openEscalation}) AS open_escalation,
       EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq) AS open_hold
       FROM watch_events e WHERE ${dashboardEvents} ORDER BY e.seq DESC`:
       `SELECT e.body,w.*,e.seq AS event_seq,e.replay_only,e.hold,e.hold_type,e.outcome,coalesce(e.recipient,'') AS recipient,
+      e.acknowledged,(${openEscalation}) AS open_escalation,
       EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq) AS open_hold,
       (SELECT json_group_array(name) FROM watch_superagent_deliveries d WHERE d.seq=e.seq) AS recipients
       FROM watch_events e LEFT JOIN watch_superagent_work w USING(seq)
@@ -1062,9 +1094,11 @@ export class SuperagentQueue {
         return pendingHolds.has(key)||!!registration&&!row.replay_only&&!acknowledged.has(key)&&!priorityReads.has(key)&&
           Number(row.event_seq)>Number(event.kind==='progress'?registration.progress_cursor:registration.cursor);
       });
-      const status=work.handled!=null?'handled':work.escalated!=null?'unhandled':claim?'claimed':
+      const status=row.open_escalation?'unhandled':
+        work.handled!=null||work.escalated!=null&&row.acknowledged?'handled':work.escalated!=null?'unhandled':claim?'claimed':
         recipients.length||pending||row.open_hold?'pending':'handled';
       return {event,status,registrations:names,
+        ...(event.kind==='escalation'&&!row.open_escalation&&status!=='handled'?{escalationOpen:false as const}:{}),
         ...(claim?{claim:{name:claim.claim_name!,since:iso(claim.claimed!),until:iso(claim.lease_until!)}}:{}),
         ...(claim&&claim.claim_name!=='owner'&&work.handled==null&&row.open_hold&&row.hold_type?
           {claimedHold:{type:row.hold_type as NonNullable<WatchCandidate['holdType']>,

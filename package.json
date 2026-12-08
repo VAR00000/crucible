@@ -1,6 +1,7 @@
 {
   "name": "crucible",
   "version": "1.4.0",
+  "crucibleReleaseCapabilities": ["canary-sequence"],
   "private": false,
   "license": "MIT",
   "repository": {

@@ -8,7 +8,9 @@ import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,type CodebaseMemoryExpect
 import {checkNativeFileRead,isNativeFileRead,ReadScope,ReadScopeError,type ReadGrants,writeTargetInside} from './mvp-read-scope.ts';
 import {checkShellRead,EarlierPackageWriteError,hasEnforcedShellWrite,isShellTool,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
 import {checkScopedPowerShell} from './mvp-write-powershell.ts';
-import {isSerializedCheckCommand} from './serialized-check.ts';
+import {configuredCheckCommand,isSerializedCheckCommand} from './serialized-check.ts';
+import {deniedNpmBuildStep} from './npm-check-steps.ts';
+import {projectCheckStepHold} from './project-check-step.ts';
 import {readGuardMode} from './mvp-read-guard-mode.ts';
 
 export type MvpGuardMode='change'|'review'|'answer';
@@ -28,7 +30,7 @@ export interface MvpHookPolicy {
 const nonblank=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0;
 const denied=(reason:string)=>({allowed:false,reason});
 type Analysis={mutability:'read'|'write'|'delegate'|'control'|'unknown';hashIntent?:boolean;dependencyIntent?:boolean;affectedPaths?:string[];analysisReason?:string};
-interface HookDecision{allowed:boolean;reason?:string;classification?:string;readDenial?:{rule:string;path?:string}}
+interface HookDecision{allowed:boolean;reason?:string;classification?:string;readDenial?:{rule:string;path?:string};buildStep?:string}
 const codexAgentControls=['list_agents','send_input','resume_agent','followup_task','send_message'];
 const nativeAgentControls:Record<HookProvider,Set<string>>={
  codex:new Set([...codexAgentControls,...['list_agents','followup_task','send_message'].map(name=>'collaboration'+name),
@@ -164,6 +166,7 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  const recognizeProjectWrites=policy.mode==='change'&&!policy.codeOnlyReview&&
   (policy.allowedPaths===null||policy.allowedPaths.includes('**'));
  if(isNativeFileRead(lower)||isShellTool(lower)){
+  let projectCommand:string|undefined;
   try{
    const guard=policyPath?dirname(resolve(policyPath)):undefined;
    const legacyInvocation=guard&&basename(guard)==='mvp-guard'&&basename(policyPath!)==='policy.json'?dirname(guard):undefined;
@@ -178,6 +181,7 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
    const shell=shellReadInput(scope,toolArgs,provider==='codex',nativeCwd);
    if(shell.realCwd===scope.workspace&&(isEvidenceReadCommand(policy.evidenceReader,shell.command)
     ||!policy.codeOnlyReview&&policy.mode!=='answer'&&isSerializedCheckCommand(policy.checks,shell.command)))return {allowed:true};
+   if(policy.mode==='change'&&!policy.codeOnlyReview&&shell.realCwd===scope.workspace)projectCommand=shell.command;
    const powershell=['powershell','pwsh','powershell_command'].includes(lower);
    try{
     shellWrite=checkShellRead(scope,shell.cwd,shell.command,powershell,policy.mode==='change',
@@ -191,10 +195,13 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
    if(!shellWrite)return allow();
   }catch(error){
    const refusal=error instanceof ReadScopeError?error:new ReadScopeError(undefined,'a local path and arguments the guard can verify');
-   if(observe&&isShellTool(lower)&&
-    ['command','cmd','script','code'].some(key=>typeof toolArgs[key]==='string'&&hasEnforcedShellWrite(toolArgs[key],isWrite)))
-    return {allowed:false,reason:refusal.message,classification:'WRITE_SCOPE'};
-   return readDenial(refusal.rule,refusal.message,refusal.path);
+   const decision=observe&&isShellTool(lower)&&
+    ['command','cmd','script','code'].some(key=>typeof toolArgs[key]==='string'&&hasEnforcedShellWrite(toolArgs[key],isWrite))
+    ?{allowed:false,reason:refusal.message,classification:'WRITE_SCOPE'}:readDenial(refusal.rule,refusal.message,refusal.path);
+   const buildStep=!decision.allowed&&projectCommand?deniedNpmBuildStep(cwd,projectCommand,
+    (policy.checks??[]).flatMap(check=>configuredCheckCommand(check)??[])):undefined;
+   if(buildStep)return {...decision,buildStep,reason:refusal.message+'\n'+projectCheckStepHold('npm run '+buildStep).reason};
+   return decision;
   }
  }
  const cbm=codebaseMemoryAnalysis(name,toolArgs,policy,cwd);

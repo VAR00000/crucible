@@ -7,6 +7,7 @@ import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
 import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData} from '../src/dashboard-data.ts';
+import {GitDelivery} from '../src/git.ts';
 import type {Project} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {terminalEvents} from '../src/temporal-workflow-reports.ts';
@@ -37,8 +38,14 @@ export async function deliveredDetailFacts(state:string,now:number,{keepOutput=t
 }:{keepOutput?:boolean;recordTriageAndIntegration?:boolean;triageReply?:Record<string,unknown>}={}):Promise<GoalFacts> {
   const at = (seconds:number) => new Date(now-seconds*1000).toISOString();
   const title = 'Keep the report totals stable';
-  const candidate = 'a'.repeat(40);
-  const project:Project = {id:'fixture-toolkit',repo:state,target:'main',checks:['npm run check','npm test'].map(name=>
+  const git=new GitDelivery(),repo=join(state,'repo');
+  mkdirSync(repo);
+  await git.command(repo,'init','-b','main');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','--allow-empty','-m','Base');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','--allow-empty','-m','Delivery fixture');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  const project:Project = {id:'fixture-toolkit',repo,target:'main',checks:['npm run check','npm test'].map(name=>
     ({name,kind:'test',executable:'npm',args:name.split(' ').slice(1),tier:'fast'}))};
   const store = new FactoryStore(join(state,'factory.sqlite'));
   try {
@@ -79,7 +86,7 @@ export async function deliveredDetailFacts(state:string,now:number,{keepOutput=t
     const checks = recordChecks(false);
     const integrationChecks = recordTriageAndIntegration ? recordChecks(true) : checks.map(check=>({...check,reusedFrom:check.invocation}));
     const events = terminalEvents({directory:developer,verification:{status:'passed',directory:verifier,candidate},checks,
-      integrationChecks,delivery:{status:'delivered',commit:candidate}});
+      integrationChecks,delivery:{status:'delivered',commit:candidate,base}});
     if (recordTriageAndIntegration) {
       const directory = join(artifacts,'developer-triage-1'), invocation = 'triage';
       mkdirSync(directory);
@@ -102,7 +109,8 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   const at = (minutes:number) => new Date(now-minutes*60_000).toISOString();
   const ticket = (id:string,title:string,closed=false) => ({label:'#'+id,url:'https://github.com/example-owner/fixture-toolkit/issues/'+id,title,...(closed?{closed}:{})});
   const event = (stage:string,minutes:number,directory='w/developer',extra:Partial<TimedEvent>={}):TimedEvent => ({stage,directory,at:at(minutes),...extra});
-  const outcome = (extra:Partial<OutcomeFacts>):OutcomeFacts => ({key:'outcome',title:'',dependencies:[],events:[],repairs:[],...extra});
+  const outcome = (extra:Partial<OutcomeFacts>):OutcomeFacts => ({key:'outcome',title:'',dependencies:[],events:[],repairs:[],
+    ...(extra.receipt?.status==='Delivered'?{deliveryMatch:'exact'}:{}),...extra});
   const passed = (summary:string,criteria:string[]) => verdictView({pass:true,summary,criteria:criteria.map(note=>({met:true,note})),
     followUps:['A negative net below one cent prints -0.00; no criterion covers it.'],findings:[],
     evidence:['Method applied: code-review (pinned 4ae2317d, instruction revision 93ef90c7). I read the exact diff 582a9c7..2074000.','I did not run any checks. The Runner owns npm test and npm run check.']})!;

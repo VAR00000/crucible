@@ -107,11 +107,11 @@ for (const width of [390,1440]) test(`planning and CI receipts stay scoped on re
 });
 
 for (const width of [390,1440]) {
-  test(`queue search and filters at ${width}px`,async t=>{
+  test(`History search and filters at ${width}px`,async t=>{
     const unavailable = skip();
     if (unavailable) return t.skip(unavailable);
     const phone = width===390;
-    const page = await open('phone-run',{width,mobile:phone});
+    const page = await open('idle',{width,mobile:phone,path:'/#history'});
     const queue = page.getByRole('region',{name:'Ticket queue'});
     const toggle = queue.getByRole('button',{name:'Search and filter tickets'});
     const search = queue.getByLabel('Search tickets',{exact:true});
@@ -148,27 +148,25 @@ for (const width of [390,1440]) {
         for (const control of [search,project,status,sort]) assert.ok(await control.isVisible());
         await checkGroupLayout();
         await shot(page,'queue-filters-open-390');
-        await search.fill('Schedule');
+        await search.fill('Median');
         await project.selectOption('fixture-toolkit');
-        await status.selectOption('@running');
+        await status.selectOption('Delivered');
         await sort.selectOption('ticket:false');
         await toggle.tap();
         assert.equal(await toggle.getAttribute('aria-expanded'),'false');
         for (const control of [search,project,status,sort]) assert.equal(await control.isVisible(),false);
-        assert.deepEqual(await chips.allInnerTexts(),['Search: Schedule','Project: fixture-toolkit','Status: Running tickets']);
-        assert.deepEqual(await queue.locator('.desk-ticket strong').allInnerTexts(),['Schedule the hourly report']);
+        assert.deepEqual(await chips.allInnerTexts(),['Search: Median','Project: fixture-toolkit','Status: Delivered']);
+        assert.deepEqual(await queue.locator('.desk-ticket strong').allInnerTexts(),['Add Median expense line to text report summary']);
         await checkGroupLayout();
         await shot(page,'queue-filters-collapsed-390');
         await toggle.press('Enter');
         assert.deepEqual(await Promise.all([search,project,status,sort].map(control=>control.inputValue())),
-          ['Schedule','fixture-toolkit','@running','ticket:false']);
+          ['Median','fixture-toolkit','Delivered','ticket:false']);
         await search.fill('');
         await project.selectOption('');
         await status.selectOption('');
         await toggle.press('Enter');
         assert.equal(await chips.count(),0);
-        await page.locator('.desk-metric.live').click();
-        assert.deepEqual(await chips.allInnerTexts(),['Status: Running tickets']);
         await page.keyboard.press('/');
         assert.equal(await toggle.getAttribute('aria-expanded'),'true');
         assert.ok(await search.evaluate(node=>document.activeElement===node));
@@ -204,7 +202,7 @@ for (const width of [390,1440]) {
       {key:'ci',title:'Verify imports remotely',state:'waiting',phase:'external-wait',step:'Waiting for CI'},
       {key:'queued',title:'Queue scheduling',state:'queued',phase:'not-started',step:'Waiting to start'},
       {key:'blocked',title:'Choose a format',state:'blocked',phase:'blocked',step:'Blocked'},
-      {key:'delivered',title:'Deliver totals',state:'delivered',phase:'delivered',step:'Delivered'},
+      {key:'delivered',title:'Deliver totals',state:'delivered',phase:'delivered',step:'Delivered',since:startedAt},
     ] as const).map((outcome,index)=>({...outcome,rounds:0,pipeline:[],repairs:[],
       ticket:{label:'#'+(index+1),url:'https://github.com/example/tile-fixture/issues/'+(index+1),title:outcome.title}}));
     active.outcomes[0]!.team = [{name:'Check helper'}];
@@ -227,46 +225,25 @@ for (const width of [390,1440]) {
     const page = await open('idle',{snapshot,width,mobile:width===390,path:'/#running'});
     try {
       const tiles = page.locator('.desk-metric');
-      const rows = page.locator('[data-desk-row]');
-      assert.equal(await tiles.nth(0).locator('strong').innerText(),'4','checks, repair and automatic CI wait are all running');
-      assert.deepEqual(await tiles.allInnerTexts(),['Running\n4','Needs you\n1','Queued\n1','Delivered\n1']);
-      assert.equal(await rows.locator('.desk-ticket-number').filter({hasText:/^#\d+$/}).count(),7);
-      assert.equal(await page.locator('.desk-queue-total').innerText(),'7 tickets');
+      const sections = page.locator('[data-now-section]');
+      const rows = (index:number)=>sections.nth(index).locator('[data-desk-row]');
+      assert.equal(await tiles.count(),4);
       assert.equal(await overflow(page),0);
       await shot(page,`ticket-tiles-${width}`);
-      const status = page.getByLabel('Filter by status');
-      await tiles.nth(0).click();
-      await tab(page,'Now');
-      assert.equal(await status.inputValue(),'','Now clears the tile status filter even on the same page');
-      for (const [index,titles] of [['Validate exports','Repair rounding','Verify imports remotely','Validate invoices'],['Choose a format'],
-        ['Queue scheduling'],['Deliver totals']].entries()) {
+      const titles = [['Fix the crash on a CSV with a header but no data rows'],
+        ['Validate exports','Repair rounding','Verify imports remotely','Validate invoices','Planning placeholder'],
+        ['Queue scheduling'],['Deliver totals']];
+      for (const [index,expected] of titles.entries()) {
         await tiles.nth(index).click();
-        assert.deepEqual((await rows.locator('.desk-ticket strong').allInnerTexts()).sort(),titles.sort());
+        assert.equal(await sections.nth(index).evaluate(node=>node===document.activeElement),true);
+        assert.equal(await rows(index).count(),Number(await tiles.nth(index).locator('strong').innerText()));
+        assert.deepEqual((await rows(index).locator('.desk-ticket strong').allInnerTexts()).sort(),expected.sort());
       }
-      Object.assign(active.outcomes[2]!,{state:'delivered',phase:'delivered',step:'Delivered'});
+      Object.assign(active.outcomes[2]!,{state:'delivered',phase:'delivered',step:'Delivered',since:startedAt});
       writeFileSync(fixture,JSON.stringify(snapshot));
       await nextDashboardPoll(page);
-      assert.deepEqual(await tiles.allInnerTexts(),['Running\n3','Needs you\n1','Queued\n1','Delivered\n2']);
-      assert.deepEqual((await rows.locator('.desk-ticket strong').allInnerTexts()).sort(),['Deliver totals','Verify imports remotely']);
-      const project = page.getByLabel('Filter by project');
-      const search = page.getByRole('searchbox',{name:'Search tickets'});
-      const total = page.locator('.desk-queue-total');
-      if (width===390) await page.getByRole('button',{name:'Search and filter tickets'}).tap();
-      await status.selectOption('');
-      await project.selectOption(active.project);
-      const projectCounts = await tiles.allInnerTexts();
-      const projectTotal = await total.innerText();
-      await search.fill('validate');
-      const searchCounts = await tiles.allInnerTexts();
-      const searchTotal = await total.innerText();
-      await tiles.nth(0).click();
-      const drilled = {search:await search.inputValue(),project:await project.inputValue(),
-        status:await status.inputValue(),titles:await rows.locator('.desk-ticket strong').allInnerTexts(),total:await total.innerText()};
-      assert.deepEqual({projectCounts,projectTotal,searchCounts,searchTotal,drilled},{
-        projectCounts:['Running\n2','Needs you\n1','Queued\n1','Delivered\n2'],projectTotal:'6 tickets',
-        searchCounts:['Running\n1','Needs you\n0','Queued\n0','Delivered\n0'],searchTotal:'1 ticket',
-        drilled:{search:'validate',project:active.project,status:'@running',titles:['Validate exports'],total:'1 ticket'},
-      });
+      assert.deepEqual(await tiles.locator('strong').allInnerTexts(),['1','4','1','2']);
+      assert.deepEqual((await rows(3).locator('.desk-ticket strong').allInnerTexts()).sort(),['Deliver totals','Verify imports remotely']);
     } finally {await page.close();}
   });
 }
@@ -283,6 +260,8 @@ for(const width of [390,1440]) {
     }};
     const page=await open('idle',{snapshot,width,mobile:width===390});
     try {
+      assert.equal(await page.getByRole('region',{name:'Machine leases'}).count(),0);
+      await tab(page,'Projects');
       const row=page.getByRole('region',{name:'Machine leases'});
       assert.match(await row.innerText(),/Held · suite \(exclusive\) · PID 4100/);
       assert.match(await row.innerText(),/Waiting · agent · Crucible PID 8200 · exclusive suite lease held/);
@@ -309,7 +288,7 @@ for (const width of [390,1440]) {
       const row = page.getByRole('button',{name:new RegExp(title)});
       const rowTitle = row.locator('strong');
       assert.equal(await row.getAttribute('title'),title);
-      assert.ok(await rowTitle.evaluate((node,wide)=>wide?node.scrollWidth>node.clientWidth:node.scrollWidth<=node.clientWidth,desktop));
+      assert.ok(await rowTitle.evaluate(node=>node.scrollWidth>node.clientWidth));
       assert.equal(await overflow(page),0);
       await row.click();
       const body = page.locator('#sheet-body');
@@ -468,8 +447,13 @@ for (const width of [390,1440]) {
     for (const path of ['/', '/projects']) {
       const page = await open('running',{...options,path,snapshot});
       try {
-        const banners = page.locator('#banners .banner');
-        assert.deepEqual(await banners.allTextContents(),snapshot.banners.map(message=>'⚠ '+message));
+        const fold = page.locator('#banners .banner-fold');
+        const summary = fold.locator('summary');
+        assert.equal(await summary.innerText(),'2 warnings');
+        const banners = fold.locator('.banner');
+        assert.equal(await banners.first().isVisible(),false);
+        await summary.click();
+        assert.deepEqual(await banners.allTextContents(),snapshot.banners);
         assert.deepEqual(await page.evaluate(()=>({
           width:window.innerWidth,fits:document.documentElement.scrollWidth<=window.innerWidth
         })),{width,fits:true},path);
@@ -517,33 +501,30 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
     if (skip()) return t.skip(skip() as string);
     const errors:string[] = [];
     const page = await open('desktop',{width,height,errors});
-    const desk = page.locator('#desktop'), grid = desk.getByRole('table',{name:'Tickets'});
+    const desk = page.locator('#desktop');
     try {
-      await tab(page,'Now');
-      assert.equal(await grid.locator('tbody').count(),2);
+      await tab(page,'History');
+      const grid = desk.getByRole('table',{name:'Tickets'});
       assert.equal(await page.locator('#updated').innerText(),'Online');
       assert.equal(await overflow(page),0);
-      await grid.getByRole('button',{name:'Ticket',exact:true}).click();
+      const ticketSort=grid.getByRole('button',{name:'Ticket',exact:true});
+      await ticketSort.click();
       assert.equal(await grid.getByRole('columnheader',{name:'Ticket',exact:true}).getAttribute('aria-sort'),'ascending');
-      assert.equal((await grid.locator('tbody').first().locator('[data-desk-row]').first().innerText()).includes('#8'),true);
-      await grid.getByRole('button',{name:'Ticket',exact:true}).click();
+      await ticketSort.click();
       assert.equal(await grid.getByRole('columnheader',{name:'Ticket',exact:true}).getAttribute('aria-sort'),'descending');
-      await desk.getByLabel('Filter by project').selectOption('rust-workbench');
-      assert.deepEqual(await grid.locator('tbody').evaluateAll(groups=>groups.map(group=>group.getAttribute('aria-label'))),['rust-workbench']);
-      await desk.getByLabel('Filter by project').selectOption('');
-      await desk.getByLabel('Filter by status').selectOption('@running');
-      await page.keyboard.press('Escape');
-      await desk.getByRole('heading',{name:'Now',exact:true}).click();
       await page.keyboard.press('/');
       const search = desk.getByRole('searchbox',{name:'Search tickets'});
       assert.equal(await search.evaluate(node=>document.activeElement===node),true);
-      await search.fill('version');
+      await search.fill('Median');
       assert.equal(await grid.locator('[data-desk-row]').count(),1);
       await search.blur();
       await page.keyboard.press('j');
-      assert.match(await page.evaluate(()=>document.activeElement?.textContent??''),/Add --version/);
-      await page.keyboard.press('k');
+      assert.match(await page.evaluate(()=>document.activeElement?.textContent??''),/Median/);
       await page.keyboard.press('Enter');
+      await page.locator('#desk-detail').waitFor();
+      await page.keyboard.press('Escape');
+      await tab(page,'Now');
+      await desk.getByRole('button',{name:/#8 Add --version/}).click();
       const detail = page.locator('#desk-detail'), context = detail.getByRole('complementary',{name:'Ticket context'});
       await detail.waitFor();
       assert.equal(await detail.getByRole('tab',{name:'Pipeline'}).getAttribute('aria-selected'),'true');
@@ -568,11 +549,11 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       await page.setViewportSize({width:1024,height});
       await detail.waitFor();
       assert.equal(await detail.getByRole('tab',{name:'Evidence'}).getAttribute('aria-selected'),'true');
-      assert.equal(await search.inputValue(),'version');
       assert.equal(await overflow(page),0);
       await page.keyboard.press('Escape');
       await detail.waitFor({state:'hidden'});
-      assert.equal(await search.inputValue(),'version');
+      await tab(page,'History');
+      assert.equal(await search.inputValue(),'Median');
       await page.locator('#help summary').click();
       assert.match(await page.locator('.help-panel').innerText(),/Grey connectors join reached steps/);
       assert.deepEqual(errors,[]);
@@ -727,9 +708,8 @@ test('desktop run controls, Re-check and startup reconnect',async t=>{
     await boot.waitFor({state:'hidden'});
     assert.equal(await page.locator('#updated').innerText(),'Online');
     await tab(page,'Now');
-    const queued = await desk.locator('[data-desk-row^="m1/"]').evaluateAll(items=>items.map(item=>item.getAttribute('data-desk-row')));
-    assert.equal(queued.filter(id=>id==='m1/').length,1,'one request row before any of its tickets start');
-    assert.equal(queued.length,4,'each of its three queued tickets has a row');
+    const queued = await desk.locator('#now-queued [data-desk-row^="m1/"]').evaluateAll(items=>items.map(item=>item.getAttribute('data-desk-row')));
+    assert.deepEqual(queued,['m1/budgets','m1/report'],'each open queued ticket has one row');
     await desk.getByRole('button',{name:/#8 Add --version/}).click();
     await detail.getByRole('button',{name:'Resume',exact:true}).click();
     await recordedAction('resume');

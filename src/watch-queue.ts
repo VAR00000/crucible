@@ -9,7 +9,7 @@ import {FactoryStore} from './store.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {matchesWatchKind,ownerNotice,ownerNoticeKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentName,SuperagentQueue,unreadWatchEvent,
+import {closeHandledWatchWarning,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentName,SuperagentQueue,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
@@ -515,7 +515,10 @@ export class WatchQueue {
     if(!replayOnly){
       this.superagents.observeEvent(seq,{...candidate,event},Date.parse(time),ownerNotice(event.kind)&&this.detectorRunning());
       if(ownerNotice(event.kind))this.recordOwnerWake(event.id,event.id);
-      if(event.kind==='escalation'&&event.relatedEvent)this.recordOwnerWake(event.relatedEvent,event.id);
+      if(event.kind==='escalation'&&event.relatedEvent){
+        this.recordOwnerWake(event.relatedEvent,event.id);
+        closeHandledWatchWarning(this.db,event.id,Date.parse(time));
+      }
       this.audit('detected',{payload:event});
     }
     return seq;
@@ -713,7 +716,7 @@ export class WatchQueue {
 
   openStalls():{event:WatchEvent;outcome?:string}[] {
     return this.db.prepare(`SELECT e.body,e.outcome FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq
-      WHERE e.kind='stalled' ORDER BY e.seq`).all().map(row=>({event:JSON.parse(String(row.body)),
+      WHERE e.kind='stalled' AND e.acknowledged=0 ORDER BY e.seq`).all().map(row=>({event:JSON.parse(String(row.body)),
         ...(typeof row.outcome==='string'?{outcome:row.outcome}:{})}));
   }
 
@@ -960,6 +963,7 @@ export class WatchQueue {
     const now=Date.now();
     if(!progress)this.superagents.settleEventDeadlines(event.id,now);
     this.advance(name,seq,progress,priority);
+    if(event.kind==='escalation')closeHandledWatchWarning(this.db,event.id,now);
     if(first<seq)this.db.prepare(`UPDATE watch_superagent_deliveries SET replay=0 WHERE name=? AND replay=1 AND seq IN (
       SELECT e.seq FROM watch_events e JOIN watch_superagent_work w USING(seq)
       WHERE e.seq>=? AND e.seq<? AND e.kind=? AND json_extract(e.body,'$.reason')=?
@@ -1043,6 +1047,7 @@ export class WatchQueue {
       this.superagents.settleDeadlines(Number(event.seq),Date.now());
       const saved=this.db.prepare('INSERT OR IGNORE INTO watch_acknowledged VALUES (?,?)').run(name,Number(event.seq));
       this.db.prepare('UPDATE watch_events SET acknowledged=1 WHERE seq=?').run(Number(event.seq));
+      closeHandledWatchWarning(this.db,String(event.id),Date.now(),true);
       this.db.prepare('DELETE FROM watch_pending_holds WHERE name=? AND seq=?').run(name,Number(event.seq));
       if(saved.changes)this.audit('acknowledged',{name,id:event.id});
       return true;

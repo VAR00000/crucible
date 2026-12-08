@@ -145,7 +145,7 @@ function retryTicket(intake:Intake,bindings:TicketBinding[]):TicketBinding|undef
 /** A delivery activity's settlement outlives the dashboard cache and Temporal history. */
 export function settledRetryReport(intake:Intake,bindings:TicketBinding[]):TemporalReportSnapshot|undefined{
   const runId=intake.temporalAdmission?.runId,binding=retryTicket(intake,bindings);
-  if(runId&&binding?.settlement?.outcome==='Delivered')return {runId,status:'COMPLETED',closedAt:binding.settlement.at,
+  if(runId&&binding?.settlement?.outcome==='Delivered'&&binding.settlement.commit)return {runId,status:'COMPLETED',closedAt:binding.settlement.at,
     receipts:[{key:binding.outcome,status:'Delivered'}]};
 }
 

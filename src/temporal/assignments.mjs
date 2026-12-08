@@ -30,9 +30,11 @@ export async function readAssignments(invocation,base,effect,retainedKeys=[],acc
     }
     if((acceptedBrief&&returned.waiting!==undefined)||returned.waiting?.kind==='external'){
       const waiting=assignmentWait(returned.waiting,acceptedBrief?[acceptedBrief.outcome,...acceptedBrief.acceptance]:[]);
-      const failure=waiting.kind==='external'?blockedByMvpGuard(invocation,returned.waiting.guardDenial):undefined;
-      if(failure)return {failureCode:CRUCIBLE_GUARD_DENIED,failure};
+      const guard=waiting.kind==='external'?blockedByMvpGuard(invocation,returned.waiting.guardDenial):undefined;
+      if(guard?.failure)return {failureCode:CRUCIBLE_GUARD_DENIED,failure:guard.failure};
       const candidate=await new GitDelivery().candidate(invocation.cwd).catch(()=>undefined);
+      if(guard?.hold)return {candidate,ownerHold:guard.hold,
+        waiting:{...waiting,reason:guard.hold.reason,resumeCondition:guard.hold.reason}};
       return {candidate,waiting};
     }
     if(returned.assignments===undefined)return {};

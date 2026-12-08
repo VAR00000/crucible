@@ -16,4 +16,10 @@ export function serializedCheckShell(workspace:string,check:AgentCheck,repo?:str
 export function isSerializedCheckCommand(checks:string[]|undefined,command:string){
  return checks?.includes(command)===true&&command.startsWith('& '+shellQuote(process.execPath)+' '+shellQuote(cli)+' ');
 }
+export function configuredCheckCommand(command:string){
+ if(!isSerializedCheckCommand([command],command))return;
+ const parts=[...command.matchAll(/'((?:[^']|'')*)'/g)].map(match=>match[1]!.replaceAll("''","'"));
+ const [executable,...args]=parts.slice(parts[2]?.startsWith('--')?4:3);
+ if(executable)return {executable,args};
+}
 export function checkWorkspaceKey(workspace:string){const path=realpathSync.native(workspace);return createHash('sha256').update(process.platform==='win32'?path.toLowerCase():path).digest('hex');}

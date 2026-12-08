@@ -63,8 +63,8 @@ async function execution(t,workflow=goalWorkflow,identity={}){
     if(!queryOnly)historyBound+=3+3*(jobs.length+commands.length);
     return commands;
   };
-  return {activate,historyBound:()=>historyBound,query:async queryType=>{
-    const commands=await activate([{queryWorkflow:{queryId:queryType,queryType}}]);
+  return {activate,historyBound:()=>historyBound,query:async (queryType,...args)=>{
+    const commands=await activate([{queryWorkflow:{queryId:queryType,queryType,arguments:args.map(encode)}}]);
     return decode(commands.find(command=>command.respondToQuery).respondToQuery.succeeded.response);
   }};
 }
@@ -245,9 +245,13 @@ test('an owner hold wakes the pending admission when it frees capacity',async t=
 
 const externalEvidence={kind:'external',reason:'The staging service is down.',resumeCondition:'Staging responds again.',evidence:['Connection refused']};
 
-async function settleDeliveredGoal(workflow,items=plan('first','second')){
+async function settleDeliveredGoal(workflow,items=plan('first','second'),cancelKey){
   let commands=await begin(workflow,items,1);
-  for(const {key} of items){
+  if(cancelKey){
+    const cancelled=await workflow.activate([controlOutcome('cancel-before-review',{key:cancelKey,kind:'cancel'})]);
+    assert.equal(updateResult(cancelled).status,'cancellation-requested');
+  }
+  for(const {key} of items.filter(item=>item.key!==cancelKey)){
     const admission=scheduled(commands,'acquireGoalSlot');
     const prepare=scheduled(await workflow.activate([resolveActivity(admission.seq,true)]),'prepareGoalOutcome');
     const child=(await workflow.activate([resolveActivity(prepare.seq,[{id:key},[]])]))
@@ -260,7 +264,11 @@ async function settleDeliveredGoal(workflow,items=plan('first','second')){
     const release=scheduled(await workflow.activate([finished(child.seq,unchanged)]),'releaseGoalSlot');
     commands=await workflow.activate([resolveActivity(release.seq,undefined)]);
   }
-  assert.deepEqual((await workflow.query('outcomeReceipts')).map(receipt=>receipt.status),['Delivered','Delivered']);
+  const receipts=await workflow.query('outcomeReceipts');
+  assert.deepEqual(receipts.map(({key,status})=>[key,status]),[
+    ...(cancelKey?[[cancelKey,'Cancelled']]:[]),
+    ...items.filter(item=>item.key!==cancelKey).map(({key})=>[key,'Delivered']),
+  ]);
   return commands;
 }
 const deliveredGoal=async workflow=>scheduled(await settleDeliveredGoal(workflow),'prepareAggregateGoalReview');
@@ -291,7 +299,191 @@ async function reviewedGoal(workflow,prepare,id){
 
 const recheck=(id,hold)=>({doUpdate:{id,protocolInstanceId:id,name:'recheck',input:[encode({hold})],runValidator:true}});
 const completedGoal=commands=>decode(commands.find(command=>command.completeWorkflowExecution).completeWorkflowExecution.result);
-const updateResult=commands=>decode(commands.find(command=>command.updateResponse?.completed).updateResponse.completed);
+const updateResult=commands=>{
+  const completed=commands.find(command=>command.updateResponse?.completed)?.updateResponse.completed;
+  assert.ok(completed,'The workflow update must return an acknowledgement');
+  return decode(completed);
+};
+
+const update=(name,id,request)=>({doUpdate:{id,protocolInstanceId:id,name,input:[encode(request)],runValidator:true}});
+const controlOutcome=(id,request)=>update('controlOutcome',id,request);
+const goalPause=(paused,expectedRevision)=>update('setAssignmentPaused','goal-'+expectedRevision,{paused,expectedRevision});
+
+test('aggregate review receives a pending cancellation alongside remaining delivery evidence',async t=>{
+  const workflow=await execution(t);
+  const commands=await settleDeliveredGoal(workflow,plan('first','second','removed'),'removed');
+  const prepare=scheduled(commands,'prepareAggregateGoalReview');
+  assert.deepEqual(decode(prepare.arguments[1]).map(({key,status})=>[key,status]),[
+    ['first','Delivered'],['second','Delivered'],['removed','Cancelled'],
+  ]);
+});
+
+test('cancelling a pending hard prerequisite still prevents its dependent from starting',async t=>{
+  const workflow=await execution(t),items=plan('prerequisite','dependent');
+  items[1].dependencies=['prerequisite'];
+  const planRead=scheduled(await workflow.activate([initialize(manifest)]),'readGoalPlan');
+  const concurrencyRead=scheduled(await workflow.activate([resolveActivity(planRead.seq,items)]),'readGoalConcurrency');
+  await workflow.activate([controlOutcome('cancel-prerequisite',{key:'prerequisite',kind:'cancel'})]);
+  const commands=await workflow.activate([resolveActivity(concurrencyRead.seq,1)]);
+  assert.equal(commands.some(command=>command.scheduleActivity||command.startChildWorkflowExecution),false);
+  const [prerequisite,dependent]=completedGoal(commands).outcomes;
+  assert.equal(prerequisite.status,'Cancelled');
+  assert.equal(dependent.status,'Blocked');
+  assert.deepEqual(dependent.blockedBy,['prerequisite']);
+});
+
+test('pending controls fence the already-satisfied shortcut',async t=>{
+  for(const [kind,stage] of [
+    ['amend','preparation'],['pause','preparation'],['resume','preparation'],['cancel','preparation'],
+    ['amend','verification'],['pause','verification'],['cancel','verification'],['amend','owner hold'],
+  ])await t.test(kind+' during '+stage,async t=>{
+    const workflow=await execution(t);
+    const item={...plan('alpha')[0],trackerTicket:true};
+    let commands=await begin(workflow,[item],1);
+    const resolve=async(name,value)=>{
+      const activity=scheduled(commands,name);
+      assert.ok(activity,name);
+      commands=await workflow.activate([resolveActivity(activity.seq,value)]);
+    };
+    const spec={id:'probe',directory:'probe',cwd:'fixture',executable:'node',args:[]};
+    const criteria=['Use the corrected acceptance.'];
+    await resolve('prepareGoalTicketCheck',{acceptance:criteria,target:'base'});
+    await resolve('recordGoalTicketChecks',true);
+    await resolve('prepareGoalTicketCheck',{invocation:spec,owner:spec,acceptance:criteria,target:'base',ownerTimeoutMs:30_000});
+    await resolve('executeInvocation',{state:'completed',exitCode:0,directory:'probe'});
+    await resolve('readGoalTicketCheck',{phase:'dispatch',outcome:'already-done',commit:'base',covered:[],remaining:[]});
+    await resolve('recordGoalTicketChecks',true);
+    let preflight;
+    if(stage!=='preparation'){
+      await resolve('prepareGoalOutcome',[spec,[],{targetSatisfaction:true}]);
+      preflight=commands.find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
+      assert.equal(preflight.workflowId,'fixture-goal/ticket-satisfaction/alpha');
+      await workflow.activate([started(preflight.seq,'satisfaction-run')]);
+      if(stage==='owner hold'){
+        commands=await workflow.activate([finished(preflight.seq,{state:'completed',exitCode:0,
+          verification:{status:'passed',pass:true,candidate:'base',directory:'review',ticketCriteria:[{path:'example',note:'Checked'}]},
+          delivery:{status:'delivered',commit:'base',base:'base',policyHash:'policy'},
+        })]);
+        await resolve('recordGoalTicketChecks',true);
+        await resolve('settleSatisfiedGoalTicket',true);
+        assert.ok((await workflow.query('controlState')).ticketHolds?.alpha);
+      }
+    }
+    const expectedRevision=kind==='resume'?1:0;
+    if(kind==='resume')await workflow.activate([controlOutcome('pause-first',{key:'alpha',kind:'pause',expectedRevision:0})]);
+    const preparationCommands=commands;
+    const accepted=commands=await workflow.activate([controlOutcome('control-before-shortcut',{
+      key:'alpha',kind,expectedRevision,instruction:'Apply the corrected brief.',
+    })]);
+    assert.equal(updateResult(accepted)[kind==='cancel'?'status':'controlRevision'],
+      kind==='cancel'?'cancellation-requested':expectedRevision+1);
+    if(stage==='preparation'){
+      // The update does not resolve the in-flight preparation activity.
+      commands=preparationCommands;
+      await resolve('prepareGoalOutcome',[spec,[],{targetSatisfaction:true}]);
+    }else if(stage==='verification'){
+      assert.equal(commands.find(command=>command.cancelChildWorkflowExecution)?.cancelChildWorkflowExecution.childWorkflowSeq,preflight.seq);
+      commands=await workflow.activate([{resolveChildWorkflowExecution:{seq:preflight.seq,result:{cancelled:{failure:{
+        message:'Cancelled',canceledFailureInfo:{},
+      }}}}}]);
+    }else{
+      assert.equal((await workflow.query('controlState')).ticketHolds?.alpha,undefined);
+    }
+    assert.equal(commands.some(command=>command.startChildWorkflowExecution),false);
+    if(kind==='cancel'){
+      assert.equal(completedGoal(commands)[0].status,'Cancelled');
+      return;
+    }
+    await resolve('acquireGoalSlot',true);
+    await resolve('prepareGoalOutcome',[spec]);
+    const child=commands.find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
+    assert.equal(child.workflowId,outcomeId('alpha'));
+    assert.equal(decode(child.input[8]),expectedRevision+1);
+    if(kind==='amend')assert.deepEqual(decode(child.input[5]).instructions,['Apply the corrected brief.']);
+    else assert.equal(decode(child.input[4]),kind==='pause');
+  });
+});
+
+test('pending controls initialize the exact child before work and leave stale state unchanged',async t=>{
+  const workflow=await execution(t);
+  const commands=await begin(workflow,['alpha']);
+  const acquire=scheduled(commands,'acquireGoalSlot');
+  const change=(id,kind,expectedRevision,instruction,runValidator=true)=>workflow.activate([
+    {doUpdate:{...controlOutcome(id,{key:'alpha',kind,expectedRevision,instruction}).doUpdate,runValidator}},
+  ]);
+  const amended=await change('amend','amend',0,'Honor the pending amendment.');
+  assert.equal(updateResult(amended).controlRevision,1);
+  const pending=await workflow.query('outcomeControl','alpha');
+  assert.deepEqual(pending,{state:'pending',control:updateResult(amended)});
+  for(const kind of ['amend','pause','resume']){
+    const stale=await change('stale-'+kind,kind,0,'Discard this stale instruction.');
+    assert.match(stale.find(command=>command.updateResponse?.rejected)?.updateResponse.rejected.message??'',
+      /stale revision: current is 1/);
+  }
+  assert.deepEqual(await workflow.query('outcomeControl','alpha'),pending);
+  assert.equal(updateResult(await change('pause','pause',1)).pausedByUser,true);
+  assert.equal(updateResult(await change('resume','resume',2)).pausedByUser,false);
+  const preparing=scheduled(await workflow.activate([resolveActivity(acquire.seq,true)]),'prepareGoalOutcome');
+  assert.equal(updateResult(await change('last-pause','pause',3)).controlRevision,4);
+  const invocation={id:'author',directory:'author',cwd:'fixture',executable:'node',args:[]};
+  const dispatch=await workflow.activate([resolveActivity(preparing.seq,[invocation])]);
+  const child=dispatch.find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
+  assert.equal(child.workflowId,outcomeId('alpha'));
+  const inFlight=await change('first-child-command','resume',4);
+  assert.equal(inFlight.some(command=>command.updateResponse?.completed),false);
+  assert.deepEqual(updateResult(await workflow.activate([started(child.seq,'exact-child-run')])),{
+    state:'dispatched',workflowId:child.workflowId,runId:'exact-child-run',
+  });
+  const outcomeWorkflow=await execution(t,invocationProof,{workflowId:child.workflowId,
+    parent:{workflowId:'fixture-goal',runId:'first'}});
+  const childStart=await outcomeWorkflow.activate([initialize(...child.input.map(decode))]);
+  assert.equal(childStart.some(command=>command.scheduleActivity||command.startChildWorkflowExecution),false);
+  const control=await outcomeWorkflow.query('controlState');
+  assert.equal(control.phase,'Paused');
+  assert.equal(control.controlRevision,4);
+  assert.equal(control.pendingAmendments,1);
+  assert.deepEqual((await outcomeWorkflow.query('resumeCheckpoint')).amendments,{instructions:['Honor the pending amendment.'],applied:0});
+  const staleChild=await outcomeWorkflow.activate([update('setAssignmentPaused','stale-child-resume',{paused:false,expectedRevision:0})]);
+  assert.match(staleChild.find(command=>command.updateResponse?.rejected)?.updateResponse.rejected.message??'',
+    /stale revision: current is 4/);
+  assert.deepEqual(await outcomeWorkflow.query('controlState'),control);
+  assert.equal(updateResult(await outcomeWorkflow.activate([
+    update('setAssignmentPaused','first-child-command',{paused:false,expectedRevision:4}),
+  ])).controlRevision,5);
+  const resumed=await outcomeWorkflow.query('controlState');
+  assert.equal(resumed.pausedByUser,false);
+  assert.equal(resumed.pendingAmendments,0);
+  assert.equal(resumed.revision,1);
+});
+
+test('cancelling while dispatch is paused removes the outcome even after resume',async t=>{
+  const workflow=await execution(t);
+  const planRead=scheduled(await workflow.activate([initialize(manifest)]),'readGoalPlan');
+  const concurrencyRead=scheduled(await workflow.activate([resolveActivity(planRead.seq,plan('alpha'))]),'readGoalConcurrency');
+  await workflow.activate([goalPause(true,0)]);
+  await workflow.activate([resolveActivity(concurrencyRead.seq,1)]);
+  const cancelled=await workflow.activate([controlOutcome('cancel-alpha',{key:'alpha',kind:'cancel'})]);
+  assert.equal(updateResult(cancelled).status,'cancellation-requested');
+  assert.deepEqual(await workflow.query('outcomeExecutions'),[]);
+  const resumed=await workflow.activate([goalPause(false,1)]);
+  assert.equal(resumed.some(command=>command.scheduleActivity||command.startChildWorkflowExecution),false);
+  assert.deepEqual(completedGoal(resumed),[{key:'alpha',status:'Cancelled',reason:'the human cancelled it'}]);
+});
+
+test('cancellation fences a preparation result and releases the reserved slot',async t=>{
+  const workflow=await execution(t),commands=await begin(workflow,['alpha']);
+  const acquire=scheduled(commands,'acquireGoalSlot');
+  const preparing=scheduled(await workflow.activate([resolveActivity(acquire.seq,true)]),'prepareGoalOutcome');
+  const cancelled=await workflow.activate([controlOutcome('cancel-alpha',{key:'alpha',kind:'cancel'})]);
+  assert.equal(updateResult(cancelled).status,'cancellation-requested');
+  const prepared=await workflow.activate([resolveActivity(preparing.seq,[{id:'alpha',directory:'alpha'}])]);
+  assert.equal(prepared.some(command=>command.startChildWorkflowExecution),false);
+  const release=scheduled(prepared,'releaseGoalSlot');
+  assert.equal(decode(release.arguments[1]),'fixture-goal/first/alpha');
+  assert.deepEqual(completedGoal(await workflow.activate([resolveActivity(release.seq,undefined)])),[
+    {key:'alpha',status:'Cancelled',reason:'the human cancelled it'},
+  ]);
+});
 
 test('a final review refreshes evidence at the pinned target and refuses a delayed Re-check for the last hold',async t=>{
   const workflow=await execution(t),prepare=await deliveredGoal(workflow);

@@ -16,7 +16,8 @@ async function scenario(t,mode){
   t.after(()=>workflow.dispose());
   const owner={id:'owner',directory:'owner',cwd:'repo',executable:'node',args:[]};
   const review={base:'base',invocation:{...owner,id:'review',directory:'review'},repair:true,deliver:true,concurrentDelivery:true,
-    project:{checks:[{name:'full',tier:'full'},{name:'unit'}],maxRepairRounds:mode.endsWith('deadline')||mode==='conflict'?1:0}};
+    project:{checks:[{name:'full',tier:'full'},{name:'unit'}],
+      maxRepairRounds:mode.endsWith('deadline')||mode==='conflict'||mode==='missing step'?1:0}};
   const args=[owner,[],review,undefined,false,{instructions:[],applied:0},false,true];
   const encode=value=>codec.toPayload(value),decode=payload=>codec.fromPayload(payload);
   const activate=async jobs=>{
@@ -78,6 +79,9 @@ async function scenario(t,mode){
         }
         if(mode==='deadline'&&spec.id==='owner-check-1'||mode==='legacy deadline'&&spec.id==='owner-check-0')
           result={...result,state:'interrupted',failureCode:'INVOCATION_DEADLINE'};
+        if(mode==='missing step'&&spec.id==='owner-check-1')
+          result={...result,exitCode:1,output:'Run compile first',
+            buildSteps:{scripts:[{script:'compile',coveredBy:['compile'],installRuns:false}]}};
         if(mode==='recheck'&&spec.id==='owner-check-1-integration')result={...result,exitCode:1,output:'fresh test failed'};
         jobs.push({resolveChildWorkflowExecutionStart:{seq,succeeded:{runId:'child'}}},
           {resolveChildWorkflowExecution:{seq,result:completed(result)}});
@@ -90,6 +94,10 @@ async function scenario(t,mode){
       }else if(command.completeWorkflowExecution)return {...decode(command.completeWorkflowExecution.result),timers,lifecycle};
       else assert.fail('Unexpected command '+Object.keys(command));
     }
+    if(mode==='missing step'&&!commands.length){
+      const [response]=await activate([{queryWorkflow:{queryId:'q',queryType:'workflowReports'}}]);
+      return decode(response.respondToQuery.succeeded.response);
+    }
   }
   assert.fail('Workflow did not reach the expected boundary');
 }
@@ -98,6 +106,14 @@ test('a publication recheck rejection retains its findings at the repair cap',as
   const result=await scenario(t,'recheck');
   assert.match(result.verification.findings.join(' '),/Stopped after 0 repair rounds.*fresh test failed/s);
   assert.equal(result.delivery,undefined);
+});
+
+test('a missing required build step routes the ticket to an owner decision',async t=>{
+  const report=await scenario(t,'missing step');
+  assert.equal(report.needs?.kind,'decision');
+  assert.equal(report.needs?.ownerOnly,true);
+  assert.match(report.needs.reason,/Add npm run compile as a project check after Install/);
+  assert.equal(report.events.at(-1)?.stage,'NeedsOwner');
 });
 test('busy publication backs off in the outcome workflow and caps its timer',async t=>{
   const result=await scenario(t,'busy');

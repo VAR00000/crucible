@@ -295,6 +295,7 @@ for (const width of [390,1440]) {
       assert.equal(await page.locator('#state').isVisible(),true);
       assert.match(await page.locator('#state').innerText(),/Release 2026\.01\.15\.2 · stable channel · 3fcb2e4 · activated 11:40/);
       const banners = page.locator('#banners');
+      await banners.getByText('3 warnings',{exact:true}).click();
       for (const warning of snapshot.banners) assert.ok(await banners.getByText(warning,{exact:false}).isVisible());
       await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
       for (const warning of warnings.slice(1)) {

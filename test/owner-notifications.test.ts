@@ -102,6 +102,8 @@ test('hold operations durably settle both deadlines before acting',async t=>{
       assert.equal(related().length,1);
       assert.equal(mark()?.escalatedAt,at);
     });
+    const {auditStateConsistency}=await import('../src/consistency-audit.ts');
+    assert.deepEqual((await auditStateConsistency(state,undefined,{offline:true})).findings,[]);
   }finally{pushes.close();queue.close();}
 });
 

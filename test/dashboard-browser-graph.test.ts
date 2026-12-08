@@ -38,15 +38,12 @@ test('the project graph shows the read-only tracker queue, reconciles retained s
     row('81','Update the data model','Depends on #89\nDepends on #999',['P1']),
   ]));
   for(const [width,height] of [[1440,1000],[390,844]] as const){
-    const page=await open('split-graph',{snapshot,width,height});
-    const pageError=new Promise<never>((_,reject)=>page.on('pageerror',reject));
     let fail=false;
+    const page=await open('split-graph',{snapshot,width,height,trackerQueue:id=>
+      readProjectTrackerQueue(directory,id,{...fake.env,FAKE_GH_OPEN_ISSUES_FILE:rows,
+        ...(fail?{FAKE_TRACKER_FAIL:'fixture unavailable'}:{})})});
+    const pageError=new Promise<never>((_,reject)=>page.on('pageerror',reject));
     try{
-      await page.route('**/api/project-tracker?*',async route=>{
-        const id=new URL(route.request().url()).searchParams.get('project')!;
-        await route.fulfill({json:await readProjectTrackerQueue(directory,id,{...fake.env,FAKE_GH_OPEN_ISSUES_FILE:rows,
-          ...(fail?{FAKE_TRACKER_FAIL:'fixture unavailable'}:{})})});
-      });
       await page.context().route('https://github.com/acme/widgets/issues/*',route=>route.fulfill({body:'Fake tracker issue'}));
       await Promise.race([tab(page,'Projects'),pageError]);
       const graph=page.getByRole('region',{name:'Project dependency graph'});
@@ -438,7 +435,7 @@ test('a ticket amended and resumed shows its repairs and holds in order',async t
   for (const width of [390,1016]) {
     const page = await open('resumed',{width});
     try {
-      assert.match(await page.locator('[data-desk-row]').first().locator('.desk-cell-role .desk-cell-value').innerText(),/^Developer · repair round 5 · /);
+      assert.match(await page.locator('#now-running .now-step-chip').first().textContent()??'',/^Developer repairing \(round 5\)/);
       const card = (await detail(page,'Feed publication')).locator('article');
       const all = await card.locator('.desk-step-line strong').allInnerTexts();
       assert.equal(all.filter(text=>/^Waited for you/.test(text)).length,2);

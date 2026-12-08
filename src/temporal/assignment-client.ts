@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { assignmentFingerprint } from '../assignment-fingerprint.ts';
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError, type WorkflowClient, type WorkflowStartOptions } from '@temporalio/client';
 import { matchesTemporalAssignment, temporalClientAddress } from '../temporal-assignment-status.ts';
 import { TEMPORAL_WORKER_PROTOCOL, type FactoryStore } from '../store.ts';
@@ -15,10 +15,7 @@ interface AssignmentStart {
   args: Parameters<typeof invocationProof>;
 }
 
-export function assignmentFingerprint(args: unknown[]): string {
-  // The SDK encodes each top-level argument independently, including undefined.
-  return createHash('sha256').update(JSON.stringify(args.map(value => value === undefined ? [] : [value]))).digest('hex');
-}
+export { assignmentFingerprint } from '../assignment-fingerprint.ts';
 
 /** The caller must supply the same retained ID and inputs on each admission retry. */
 export async function startAssignment(client: WorkflowClient, request: AssignmentStart) {

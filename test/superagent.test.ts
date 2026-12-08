@@ -764,7 +764,7 @@ test('removing an automatic superagent preserves a deferred wake and stops cover
 });
 
 test('the supervised tick durably escalates missed pick-up and abandoned handling once and preserves healthy claims',async t=>{
-  const {queue,superagents}=fixture(t);
+  const {queue,superagents,state}=fixture(t);
   install(queue,'helper');install(queue,'lookout');
   queue.register({name:'owner-watch',events:['escalation']});
   const actor={name:'lookout',run:randomUUID()},event=hold(queue);
@@ -789,6 +789,8 @@ test('the supervised tick durably escalates missed pick-up and abandoned handlin
   const next=hold(queue,start+131_000,'second','t2');
   tick(start+141_000);
   assert.equal((await escalation())?.relatedEvent,next);
+  const {auditStateConsistency}=await import('../src/consistency-audit.ts');
+  assert.deepEqual((await auditStateConsistency(state,undefined,{offline:true})).findings,[]);
 });
 
 test('cron and once schedules persist, pause, and target only their registration (intended, test updated: reminders are read before pick-up expires)',async t=>{

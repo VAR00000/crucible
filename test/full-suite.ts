@@ -165,7 +165,9 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
    const failures=output.split(/\r?\n/).filter(line=>/^\s*not ok /.test(line)).join('\n');
    if(failures)console.log(failures);
    writeFileSync(report,`===== ${row.file}${retry?' retry':''} (${row.status}, exit ${code})\n${output}\n`,{flag:'a'});
-   if(retryFailed&&!retry)failedAttempts.set(row.file,describeFlake(row.file,output,row.status,row.ms,0));
+   // A retry can create a clean fixture while concealing drift observed in the original state.
+   if(retryFailed&&!retry&&!/\bERR_FIXTURE_CONSISTENCY\b/.test(output))
+    failedAttempts.set(row.file,describeFlake(row.file,output,row.status,row.ms,0));
   }
   if(!retry){rows.push(row);return;}
   const first=rows.findIndex(attempt=>attempt.file===row.file);

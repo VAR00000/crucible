@@ -2,6 +2,7 @@ import type { FactoryStore } from './store.ts';
 import {dirname} from 'node:path';
 import { assertNotFactoryRepository } from './self-target.ts';
 import type { ticketView } from './tickets.ts';
+import type { WorkflowClient } from '@temporalio/client';
 
 const factoryRoot = new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url);
 
@@ -39,6 +40,12 @@ export async function processTemporalConsoleTurn(store: FactoryStore, state: str
     processConsoleTurn(store: FactoryStore, state: string, intake: string, signal: AbortSignal): Promise<ReturnType<FactoryStore['intake']>>;
   };
   return runtime.processConsoleTurn(store, state, intake, signal);
+}
+
+export async function reconcileTemporalPlanningTurn(client: WorkflowClient, store: FactoryStore, intake: string) {
+  const runtime = await import(new URL('src/temporal/intake-turn-client.ts',factoryRoot).href) as
+    typeof import('./temporal/intake-turn-client.ts');
+  return runtime.reconcileIntakeTurn(client,store,intake);
 }
 
 export async function processTemporalNativeSources(store: FactoryStore, state: string, intake: string, signal: AbortSignal) {

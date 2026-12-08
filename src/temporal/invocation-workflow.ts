@@ -1,4 +1,4 @@
-import type {AggregateOutcomeEvidence,AggregateReviewBinding,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
+import type {AggregateOutcomeEvidence,AggregateReviewBinding,AggregateReviewOutcome,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
 import type {IssueRequest,IssueSource} from '../issues.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
 import {ActivityFailure,ApplicationFailure,CancellationScope,TimeoutFailure,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
@@ -23,6 +23,7 @@ import type {SourceRejection} from '../source-repair-review.ts';
 import type {SourceVerdictReference} from '../source-verdict.ts';
 import {nativeModelArgs,type ModelChoice} from '../native-model.ts';
 import type {AssignmentResult,AssignmentResultReference,AssignmentWait} from '../assignment-result.ts';
+import {staleControlRevision} from '../temporal-outcome-control.ts';
 import type {BackendSelection} from '../backend-config.ts';
 import type {Assignment} from '../assignments.ts';
 import type {RecoveryReaderBinding} from '../recovery-evidence.ts';
@@ -37,6 +38,7 @@ import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_C
 import {eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,type LoopAction,type RepairKinds} from '../loop-controller.ts';
 import {finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
 import {busyCheckEndpoint,busyCheckOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
+import {missingBuildStepHold,type BuildStepEvidence} from '../project-check-step.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
 import {classRepairInstruction,emptyLedger,ledgerText,lessonInstruction,recordRejection,recordRulings,rulingsView,
@@ -47,7 +49,7 @@ import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedR
 
 interface InvocationActivities {
   executeInvocation(invocation:Invocation):Promise<Pick<InvocationOutcome,
-    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'>>;
+    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'>>;
   stopInvocation(invocation:Invocation,holdRecoveredVerifier?:true):Promise<void|'unstarted'|'stopped'>;
 }
 const invocationOptions={startToCloseTimeout:'4 hours',heartbeatTimeout:'5 seconds',cancellationType:'WAIT_CANCELLATION_COMPLETED',
@@ -112,7 +114,7 @@ const assessment=proxyActivities<{
   prepareSourceVerification(invocation:Invocation,context:SourceVerificationContext,sourceMvp?:SourceMvpReview,contribution?:true):Promise<Invocation|{finding:string}>;
   readAssignments(invocation:Invocation,base:string,effect:'change',retainedKeys:string[],
     acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>,allowRulingRequest?:true):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait;
-      failureCode?:typeof CRUCIBLE_GUARD_DENIED;failure?:string;rulingRequest?:{class:string;reason:string}}>;
+      ownerHold?:OwnerHold;failureCode?:typeof CRUCIBLE_GUARD_DENIED;failure?:string;rulingRequest?:{class:string;reason:string}}>;
   prepareAssignments(owner:Invocation,team:Team,request:AssignmentRequest,identities:{job:string;author:string;verifier:string}[],retainedKeys:string[]):Promise<Contribution[]>;
   prepareResume(invocation:Invocation,workflowId?:string,bindNativeSession?:boolean):Promise<{observation?:InvocationOutcome;paused?:boolean;cancelled?:boolean;completedWorkflow?:boolean;checkpoint?:Contribution;model?:ModelChoice;nativeResume?:Invocation['nativeResume']}>;
   prepareSourceReconciliation(owner:Invocation,project:Project,base:string,identity:string,contribution?:true):Promise<Invocation>;
@@ -220,7 +222,7 @@ interface Review {candidateChecksBase?:string;ticket?:{intake:string;key:string}
   narrowingDecision?:string|null;
   integrationTicket?:string;integrationGroup?:TicketIntegrationGroup;
   integrationMembers?:TicketIntegrationMember[];integrationTree?:string}
-interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;policyHash?:string;finding?:string;reconciliation?:string;index?:number}
+interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number}
 interface CheckObservation {flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 interface ReconciliationReviewOrigin extends PassedCheckReview {
@@ -261,6 +263,7 @@ export interface InvocationOutcome {
   secondOpinion?:string;
   followUps?:string[];
   missingCheckLauncher?:true;
+  buildSteps?:BuildStepEvidence;
   authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;aggregate?:FinalReviewResult;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
 
 function acceptedContribution(outcome?:InvocationOutcome):boolean{
@@ -308,11 +311,12 @@ export const holdResumeGranted=defineSignal('holdResumeGranted');
 export const setAssignmentPaused=defineUpdate<PauseAcknowledgement,[PauseRequest]>('setAssignmentPaused');
 const amendAssignment=defineUpdate<PauseAcknowledgement&{pendingAmendments:number},
   [{instruction:string;expectedRevision:number;hold?:string;superagent?:true}]>('amendAssignment');
+export const amendInstruction=defineSignal<[string]>('amend');
 type HoldAnswer={answer:string;superagent?:true;recording?:Promise<OwnerHold|undefined>}|
   {instruction:string;superagent?:never;recording?:never};
 
-export async function invocationProof(invocation:Invocation,children:Contribution[]=[],review?:Review,observation?:InvocationOutcome,initiallyPaused=false,amendments:Amendments={instructions:[],applied:0},preserveRecoveryInput=false,goalManaged=false):Promise<InvocationOutcome>{
-  const run=prepareTicket(invocation,children,review,observation,initiallyPaused,amendments,preserveRecoveryInput,goalManaged);
+export async function invocationProof(invocation:Invocation,children:Contribution[]=[],review?:Review,observation?:InvocationOutcome,initiallyPaused=false,amendments:Amendments={instructions:[],applied:0},preserveRecoveryInput=false,goalManaged=false,initialControlRevision=0):Promise<InvocationOutcome>{
+  const run=prepareTicket(invocation,children,review,observation,initiallyPaused,amendments,preserveRecoveryInput,goalManaged,initialControlRevision);
   try{
     if(initiallyPaused){await condition(()=>run.resumeRequested);run.resumeRequested=false;run.control.phase='Running';}
     for(;;){
@@ -443,7 +447,7 @@ type WaitEscalation={needs:'revoked-decision';deadline:'owner-response'}|{needs:
 type ContributionEscalation={needs:'contribution';outcome:InvocationOutcome};
 
 function prepareTicket(invocation:Invocation,children:Contribution[],review:Review|undefined,observation:InvocationOutcome|undefined,
-  initiallyPaused:boolean,amendments:Amendments,preserveRecoveryInput:boolean,goalManaged:boolean){
+  initiallyPaused:boolean,amendments:Amendments,preserveRecoveryInput:boolean,goalManaged:boolean,initialControlRevision:number){
   // Initialize fields in workflow order, including between handler registrations.
   const run={invocation,children,review,observation,amendments,preserveRecoveryInput,goalManaged} as TicketRun;
   run.ticketState={phase:'preparing',resume:false};
@@ -462,7 +466,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   run.resumeRequested=false;
   run.resumes=0;
   run.explicitPause=initiallyPaused;
-  run.controlRevision=0;
+  run.controlRevision=initialControlRevision;
   run.pauseAfterOperation=false;
   run.awaitingInvocation=false;
   run.transportRecovery=undefined;
@@ -601,7 +605,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
     if(typeof request?.paused!=='boolean'||!Number.isSafeInteger(request.expectedRevision)){
       throw new Error('Assignment pause control needs a desired state and revision');
     }
-    if(request.expectedRevision!==run.controlRevision)throw new Error('Stale assignment control revision');
+    if(request.expectedRevision!==run.controlRevision)throw staleControlRevision(run.controlRevision);
   }});
   // Only the owner can replace a superagent answer while the same question is open.
   setHandler(defineUpdate<PauseAcknowledgement,[{hold:string;answer:string;expectedRevision:number;superagentDecision?:string}]>('answerHold'),request=>{
@@ -644,7 +648,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   run.yieldedSlot=false;
   run.slotGranted=false;
   if(run.goalOutcome)setHandler(holdResumeGranted,()=>{run.slotGranted=true;});
-  setHandler(defineSignal<[string]>('amend'),instruction=>{
+  setHandler(amendInstruction,instruction=>{
     if(typeof instruction!=='string'||!instruction.trim())return;
     if(run.integrationPending)return condition(()=>!run.integrationPending).then(()=>{
       if(run.ticketIntegration?.state!=='delivered')amend(run,instruction);
@@ -663,15 +667,15 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
     };
     return request.hold===undefined?submit():submitAfterOwnerRecording(run,request.expectedRevision,submit);
   },{validator:request=>{
-    if(run.integrationPending)throw new Error('The ticket is settling its integration. Retry the amendment after delivery or fallback.');
     if(typeof request?.instruction!=='string'||!request.instruction.trim()||!Number.isSafeInteger(request.expectedRevision)){
       throw new Error('Assignment amendment needs a nonempty instruction and revision');
     }
+    if(request.expectedRevision!==run.controlRevision)throw staleControlRevision(run.controlRevision);
+    if(run.integrationPending)throw new Error('The ticket is settling its integration. Retry the amendment after delivery or fallback.');
     if(run.scopedNarrowing&&request.superagent)throw new Error('Choose an offered answer for this ticket.');
     const blockedByAnswer=run.pendingAnswer&&(request.superagent||!run.pendingAnswer.superagent&&!run.pendingAnswer.recording);
     if(request.hold!==undefined&&(run.ownerNeed?.id!==request.hold||blockedByAnswer||run.recheckRequests>run.recheckHandled||run.amendments.instructions.length>run.amendments.applied))
       throw new Error('That hold is no longer waiting for an amendment.');
-    if(request.expectedRevision!==run.controlRevision)throw new Error('Stale assignment control revision');
   }});
 
   return run;
@@ -2314,6 +2318,9 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           const findings=[`Required check ${check.id} did not pass${checked.failure?`: ${checked.failure}`:''}${contentionNote?'.'+contentionNote:''}${checked.output?`${contentionNote?'':'.'} Its output ends:\n${checked.output}`:''}${checkoutNote}`];
           const repairableLauncher=checked.failureCode==='ENOENT'&&!!check.checkAdmission&&repairableCheckFailure(checked,check.checkAdmission);
           const environmental=loop&&!repairableLauncher&&isEnvironmentalCheckFailure(checks.at(-1)!,findings);
+          const buildHold=!environmental&&checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));
+          if(buildHold)return {checks,verification:{candidate,base,pass:false,status:'unavailable',directory:check.directory,
+            findings:[buildHold.reason,...findings],evidence:[`Observed exit code ${checked.exitCode}`],ownerHold:{...buildHold,findings}}};
           const status=(!environmental&&(checked.state==='completed'&&(checked.exitCode??-1)>=0&&!checked.failure&&!checked.failureCode||
             deadlineRepair||repairableLauncher))?'rejected' as const:'unavailable' as const;
           return {checks,
@@ -2546,7 +2553,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           const prior=rejectedAttempt?.outcome;
           return {...result,contributions,...(prior&&candidate&&prior.verification?.candidate===candidate?{checks:prior.checks}:{}),
             verification:{candidate,base:review.base,pass:false,status:'unavailable',findings:[waiting.reason,...waiting.conflicts],
-              evidence:waiting.evidence,directory:executing.directory,resumeCondition:waiting.resumeCondition}};
+              evidence:waiting.evidence,directory:executing.directory,resumeCondition:waiting.resumeCondition,
+              ...(decision.ownerHold?{ownerHold:decision.ownerHold}:{})}};
         }
         if(decision.assignments&&review.integrationMembers)return {...result,contributions,
           delivery:{status:'unavailable',finding:'The integration Developer returned a delegation request instead of a resolved merge.'}};
@@ -3291,7 +3299,7 @@ function finalReviewError(error:unknown):string{
   return cause instanceof Error?cause.message:String(cause);
 }
 
-export async function runFinalGoalReview(manifest:GoalManifest,outcomes:AggregateOutcomeEvidence[],
+export async function runFinalGoalReview(manifest:GoalManifest,outcomes:AggregateReviewOutcome[],
   executeVerifier:(spec:Invocation)=>Promise<InvocationOutcome>,awaitEvidence:AwaitFinalReviewEvidence,
   boundary?:()=>Promise<void>,unpublished?:Parameters<typeof prepareAggregateGoalReview>[3],
   ownerTimeoutMs?:number):Promise<FinalReviewResult>{

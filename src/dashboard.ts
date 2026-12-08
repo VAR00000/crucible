@@ -1,5 +1,5 @@
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
-import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -49,7 +49,6 @@ const files = new Map<string,[string,string]>([
     .map(name=>['/splash/'+name,[join(assets,'icons','splash',name),'image/png']] as [string,[string,string]]),
 ]);
 /** The page's one inline style block, allowed by its hash and nothing else. */
-const inlineStyles = (html:string) => [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map(match=>"'sha256-"+createHash('sha256').update(match[1]!).digest('base64')+"'");
 const option = (name:string) => {const index = process.argv.indexOf(name);return index>=0 ? process.argv[index+1] : undefined;};
 /** `--fixture <file>` serves a canned snapshot and records actions beside it, for browser tests and screenshots. */
 const fixture = option('--fixture');
@@ -279,8 +278,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   response.setHeader('Cache-Control','no-store');
   response.setHeader('X-Content-Type-Options','nosniff');
   response.setHeader('Referrer-Policy','no-referrer');
-  const policy = (styles:string[]=[]) => "default-src 'none'; script-src 'self'; style-src 'self'"+styles.map(item=>' '+item).join('')+"; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-  response.setHeader('Content-Security-Policy',policy());
+  response.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   const localOwnerOrigin=ownerOrigin(credentialState,listening),cookieName=ownerCookie(credentialState,listening);
   const own=dashboardConfig(process.env.LOCALAPPDATA);
   const config={origins:[...own.origins,...previewAccess.origins],tailscaleUsers:[...own.tailscaleUsers,...previewAccess.tailscaleUsers]};
@@ -404,7 +402,6 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   const file = files.get((request.url??'').replace(/\?.*$/,''));
   if (!file) {response.writeHead(404).end();return;}
   const content = readFileSync(file[0]!);
-  if (file[1]!.startsWith('text/html')) response.setHeader('Content-Security-Policy',policy(inlineStyles(content.toString('utf8'))));
   response.writeHead(200,{'Content-Type':file[1]!}).end(request.method==='HEAD'?undefined:content);
 }
 // No request, however malformed, can take the dashboard down.

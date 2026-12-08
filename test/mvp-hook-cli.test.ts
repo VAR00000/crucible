@@ -36,6 +36,28 @@ const nativeShells=[
  ['codex','exec_command', (cwd:string,cmd:string)=>({cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{cmd}})],
 ] as const;
 
+for(const [provider,tool,payload] of nativeShells)for(const separator of [';','&&'])
+ test(`${tool} records the admitted multiline Git chain with ${separator}`,()=>{
+  const fixture=developerWorktree();
+  writeFileSync(join(fixture.cwd,'f'),'fixture');
+  const admit=(command:string)=>{
+   const run=launchFixtureSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,
+    input:JSON.stringify(payload(fixture.cwd,command))});
+   assert.ifError(run.error);assert.equal(run.status,0,run.diagnostic);
+   return run.stdout.trim();
+  };
+  const prior='git add -- README.md';
+  assert.equal(admit(prior),'');
+  if(separator==='&&'){
+   assert.match(admit('git add -- f; git add -- ../repo/private.txt'),/deny/);
+   assert.match(admit('git add -- .git'),/deny/);
+  }
+  const command=`git add -- f${separator==='&&'?' &&':';'} git commit -m "line1\nline2"`;
+  assert.equal(admit(command),'');
+  const rows=readFileSync(join(fixture.directory,'mvp-guard','admitted-commands.jsonl'),'utf8').trimEnd().split('\n');
+  assert.deepEqual(rows.map(line=>JSON.parse(line).command),[prior,command]);
+ });
+
 test('the release corpus replays change, review and answer calls through the native hook CLI',()=>{
  const fixture=developerWorktree();
  const corpus=JSON.parse(readFileSync(new URL('./fixtures/guard-commands.json',import.meta.url),'utf8')) as
@@ -64,13 +86,13 @@ test('the release corpus replays change, review and answer calls through the nat
 test('extraction retains Git tool syntax and strips project literals from the private corpus',()=>{
  const fixture=developerWorktree();
  writeFileSync(join(fixture.cwd,'private customer.txt'),'fixture');
- const command='git add "private customer.txt"; git commit -q -m "Customer name; ticket #42"';
+ const command='git add "private customer.txt"; git commit -q -m "Customer name; ticket #42\nPrivate details"';
  assert.equal(observeCall(fixture,'exec_command',{cmd:command}), '');
  const output=join(fixture.root,'guard-corpus.json');
  executeFixtureSync(process.execPath,[fileURLToPath(new URL('../scripts/extract-guard-commands.mjs',import.meta.url)),
   fixture.directory,output]);
  assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),[{mode:'change',cwd:'.',tool:'exec_command',
-  command:'git add "new file.txt" ; git commit -q -m "Finish assignment; keep checks green"'}]);
+  command:'git add "new file.txt" ; git commit -q -m "Finish assignment; keep checks green\nKeep changes scoped"'}]);
 });
 
 const diffReads=['git diff','git diff --cached','git diff --stat','git diff --cached --stat','git show HEAD','git log -p','git log --patch'];

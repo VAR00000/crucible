@@ -1,8 +1,8 @@
-import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,staleness,stepDuration,ticketFindings,ticketLabel,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
+import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {notificationSettings} from '/notifications.js';
 import {machineLeaseRow} from '/view.js';
-import {superagentDecisionLink,superagentWarnings,renderSuperagentPage} from '/superagent-view.js';
+import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage} from '/superagent-view.js';
 
 const $ = id => document.getElementById(id);
 // Cookie domains ignore ports. This second value stays in browser storage for this exact origin.
@@ -672,12 +672,13 @@ function leave(names) {
 }
 /** The open Start work: where it was opened, the project chosen in it and the draft, kept across any redraw. */
 let composed = {project:'',chosen:'',text:''}, focusAfter = '', opener;
-/** Opens the sheet on a request ({detail, ticket?}) or on Start work for a project ({start, text?}). */
+/** Opens the sheet on retained work, a queued tracker ticket or the Start work form. */
 function openSheet(target) {
   if ($('sheet').hidden) opener = document.activeElement;
   const params = hashParams();
-  for (const name of ['detail','ticket','need','start']) params.delete(name);
+  for (const name of ['detail','ticket','need','tracker','start']) params.delete(name);
   if (target.start!==undefined) {composed = {project:target.start,chosen:target.start,text:target.text??''};params.set('start',target.start||'-');}
+  else if (target.tracker) params.set('tracker',target.tracker);
   else {
     params.set('detail',target.detail);
     if (target.ticket) params.set('ticket',target.ticket);
@@ -686,7 +687,7 @@ function openSheet(target) {
   focusAfter = target.focus ?? '';
   setHash(params,$('sheet').hidden);
 }
-const closeSheet = () => leave(['detail','ticket','need','start']);
+const closeSheet = () => leave(['detail','ticket','need','tracker','start']);
 addEventListener('popstate',route);
 function route() {
   PAGE = pageOfUrl();
@@ -820,6 +821,7 @@ function setSheetTitle(text, title=text) {
 function renderSheet() {
   const params = hashParams(), sheet = $('sheet');
   const detail = params.get('detail'), start = params.get('start');
+  const queued = desktop.queuedTicket(params.get('tracker'));
   const goal = detail ? findGoal(detail) : undefined;
   const ticketKey = params.get('ticket');
   const outcome = ticketKey===null ? undefined : goal?.outcomes.find(item=>item.key===ticketKey);
@@ -828,7 +830,7 @@ function renderSheet() {
   const selected = cases.find(card=>card.key===needKey);
   const card = selected ?? primaryOwnerCase(cases);
   const staleTicket = detail!==null && ticketKey!==null && !outcome;
-  const open = !!goal || staleTicket || start!==null;
+  const open = !!goal || staleTicket || !!queued || start!==null;
   if (!open) {
     if (!sheet.hidden) {
       sheet.hidden = true;document.documentElement.classList.remove('sheet-open');$('sheet-body').replaceChildren();
@@ -837,7 +839,7 @@ function renderSheet() {
     }
     return;
   }
-  const targetKey = JSON.stringify([detail,ticketKey,start]);
+  const targetKey = JSON.stringify([detail,ticketKey,queued?.id,start]);
   const changedTarget = sheet.hidden||sheet.dataset.target!==targetKey;
   sheet.dataset.target = targetKey;
   sheet.dataset.detail = String(start===null);
@@ -857,6 +859,9 @@ function renderSheet() {
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>desktop.detail(goal,outcome,{scoped,cases,card}),
       '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth:''));
+  } else if (queued) {
+    setSheetTitle(queued.ticket+' · '+queued.title,queued.title);
+    reconcile($('sheet-body'),[queued],item=>item.id,()=>desktop.queuedDetail(queued));
   } else {
     setSheetTitle('Start work');
     const project = start==='-' ? (view.projects[0]?.id ?? '') : start;
@@ -1259,7 +1264,7 @@ function render() {
     {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey});
   else {
     const blocks = projectBlocks(view,Date.now(),showArchived);
-    if (PAGE==='home') section ??= blocks.some(block=>block.needsCount>0) ? 'needs' : 'now';
+    if (PAGE==='home') section ??= 'now';
     desktop.render(view,PAGE==='projects'?'projects':section,blocks,outgoing);
   }
   renderSheet();
@@ -1269,7 +1274,7 @@ function render() {
   banners();
 }
 function renderMachineLeases() {
-  const box=$('machine-leases'), rows=machineLeaseRow(view), key=JSON.stringify(rows);
+  const box=$('machine-leases'), rows=PAGE==='home'&&section==='now'?[]:machineLeaseRow(view), key=JSON.stringify(rows);
   box.hidden=!rows.length;
   if(box.dataset.key===key)return;
   box.dataset.key=key;
@@ -1281,12 +1286,7 @@ function renderMachineLeases() {
   box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
 function banners() {
-  const list = [...(view?.banners??[]),problem,offline,view?staleness(refreshedAt??view.at):''].filter(Boolean);
-  const warnings = (view?.superagent?.events??[]).filter(row=>row.status==='unhandled'||row.event.kind==='escalation');
-  const key = JSON.stringify([list,warnings.map(({event})=>[event.id,event.superagent,event.reason])]);
-  if ($('banners').dataset.key===key) return;
-  $('banners').dataset.key = key;
-  $('banners').replaceChildren(...superagentWarnings(h,view?.superagent),...list.map(text=>h('p',{class:'banner'},h('span',{'aria-hidden':'true'},'⚠ '),text)));
+  dashboardWarnings($('banners'),h,view,{problem,offline,refreshedAt});
 }
 function tick() {
   for (const element of document.querySelectorAll('[data-since]')) {
@@ -1328,7 +1328,7 @@ function signedOut(result) {
     document.documentElement.classList.remove('sheet-open','graph-full');
     if (fullscreen()) document.exitFullscreen?.().catch(()=>{});
     const params = hashParams();
-    for (const name of ['detail','ticket','start','full']) params.delete(name);
+    for (const name of ['detail','ticket','tracker','start','full']) params.delete(name);
     history.replaceState(null,'',location.pathname+location.search+(params.size?'#'+params:''));
   }
   if (!out) return;

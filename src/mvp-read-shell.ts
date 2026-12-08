@@ -46,7 +46,9 @@ const operator=/^(?:&&|\|\||;|\|)$/;
 function tokenize(script:string,change:boolean):Segment[]{
  // Classify punctuation in its quote context for Developer commands.
  const forbidden='literal shell arguments without expansion, redirection or multiline scripts';
- if(/[\r\n\x00-\x08\x0b\x0c\x0e-\x1f]/.test(script)||!change&&/[><\x60$%!^#\u2018-\u201f]/.test(script))
+ const lineBreak=/[\r\n]/;
+ if(/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(script)||!change&&/[><\x60$%!^#\u2018-\u201f]/.test(script)||
+  lineBreak.test(script)&&(!change||lineBreak.test(script.replace(/'[^']*'|"[^"]*"/g,''))))
   return unexpected(forbidden);
  const segments:Segment[]=[];
  let segment:Segment={tokens:[],piped:false,start:0,end:script.length},end=0,previousDelimiter=true;
@@ -66,7 +68,7 @@ function tokenize(script:string,change:boolean):Segment[]{
   if(change&&(!quoted&&(/[><\x60$!#\u2018-\u201f]/.test(value)||value.startsWith('@')||value==='--%')||
    (raw.startsWith('"')? /[$\x60\u201c-\u201f]/.test(value):quoted&&/[\u2018-\u201b]/.test(value))))
    return unexpected(forbidden);
-  if(!quoted&&/[(){}\u2013-\u2015]/.test(value)||raw.startsWith('"')&&/\\(?:$|[\\"])/.test(value))
+  if(!quoted&&/[(){}\u2013-\u2015]/.test(value)||raw.startsWith('"')&&/\\(?:$|[\\"\r\n])/.test(value))
    return unexpected('literal shell arguments with unambiguous quoting');
   segment.tokens.push({value,quoted,...(raw===','?{comma:true as const}:{})});
  }

@@ -129,9 +129,9 @@ On the selected revision, run `npm run test:fast` and `npm run check` and compar
 
 The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the release is excluded from Latest. Run canary on development machines and retain observations required for promotion.
 
-After today's canary is tagged on origin, add `--urgent-canary "<one-line reason>"` with `--channel canary` to publish an urgent fix in tomorrow's UTC slot. This takes tomorrow's ordinary slot. Repeat the flag when running `--tag` that day so the reason appears in the release notes. If CI passes after midnight UTC, use `--tag --message "Urgent canary, published a day early: <reason>"` to use the recorded date and include the reason.
+A second canary on the same UTC day is justified by a canary defect that stops deliveries, installs or upgrades. After today's canary is tagged on origin, add `--canary-sequence "<one-line reason>"` with `--channel canary` to publish the next sequence, such as `v1.4.0-canary.20261204.2`. The publisher includes the reason in the release notes and requires the latest published stable release to advertise support for sequenced tags. Repeat the flag and reason when retrying with `--tag`.
 
-Older installs require a canary tag that ends at the UTC date. The publisher will keep dating urgent releases a day ahead until a later release adopts sequenced tags such as `v1.4.0-canary.20261204.2`.
+`--urgent-canary "<one-line reason>"` with `--channel canary` remains available after today's canary is tagged on origin. It uses tomorrow's ordinary UTC slot. Repeat the flag when running `--tag` that day so the reason appears in the release notes. If CI passes after midnight UTC, use `--tag --message "Urgent canary, published a day early: <reason>"` to use the recorded date and include the reason.
 
 ### Stable promotion
 

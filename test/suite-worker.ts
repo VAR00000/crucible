@@ -35,6 +35,8 @@ if(!tupleValid||!pidMatches||!identityMatches||membership!=='owned'){
 }
 process.env.HERDR_FACTORY_CHECK_OWNER=owner;
 process.env.HERDR_FACTORY_TEST_HARNESS='1';
-const child=spawn(process.execPath,['--test','--test-concurrency=2',...args],{windowsHide:true,stdio:'inherit'});
+const audit=process.env.HERDR_FACTORY_TEST_SUITE_CHILD==='1'
+ ?['--import',new URL('./suite-consistency-hook.ts',import.meta.url).href]:[];
+const child=spawn(process.execPath,[...audit,'--test','--test-concurrency=2',...args],{windowsHide:true,stdio:'inherit'});
 child.on('error',error=>{console.error(error);process.exitCode=1;});
 child.on('close',code=>{process.exitCode=code??1;});

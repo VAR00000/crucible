@@ -82,7 +82,12 @@ test(exhaust
       `\nexport async function prepareGoalOutcome(){return JSON.parse(readFileSync(${JSON.stringify(argsFile)},'utf8'));}\n`);
     const worker=join(runtime,'src','temporal','run-worker.mjs');
     const entry=readFileSync(worker,'utf8');
-    writeFileSync(worker,`import {existsSync} from 'node:fs';\nif(existsSync(${JSON.stringify(markers.fail)}))process.exit(17);\n`+entry);
+    writeFileSync(worker,`import {existsSync,writeSync} from 'node:fs';
+      if(existsSync(${JSON.stringify(markers.fail)})){
+        writeSync(2,'fixture diagnostic before ownership\\n');
+        process.exit(17);
+      }
+    `+entry);
 
     const git=new GitDelivery();
     await git.command(repo,'init','-b','main');
@@ -163,7 +168,15 @@ test(exhaust
       },'The dashboard never reported exhausted restarts');
       assert.match(banner,/3 attempts.*code 17/);
       assert.match(banner,/Last Factory worker exit/);
-      assert.equal(workerEvents(state).filter(event=>event.event==='restart').length,3);
+      const events=workerEvents(state);
+      assert.equal(events.filter(event=>event.event==='restart').length,3);
+      const earlyExits=events.filter(event=>event.event==='exit'&&event.code===17);
+      assert.equal(earlyExits.length,3);
+      for(const exit of earlyExits){
+        assert.equal(exit.reason,'exited with code 17, cause unknown');
+        assert.match(exit.stderr,/fixture diagnostic before ownership/);
+        assert.ok(typeof exit.uptimeMs==='number'&&exit.uptimeMs>0);
+      }
       assert.equal(store.runnerIsAlive(),false);
     }else{
       await until(()=>store.runnerIsAlive()&&store.runnerOwner().pid!==original.pid,'The dashboard did not restart the worker');

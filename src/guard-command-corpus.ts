@@ -9,9 +9,11 @@ const reserved = new Set(['HEAD','--no-pager']);
 
 /** Preserve only recognized Git syntax. Rebuild literals from fixed fixture values. */
 export function guardCommandShape(mode:GuardCommand['mode'],tool:string,command:string):GuardCommand|undefined {
-  if(!tools.has(tool)||command.length>4096||/[\r\n`$\\]/.test(command))return;
-  const tokens=command.match(/"[^"\r\n]*"|'[^'\r\n]*'|&&|;|[^\s"';&|<>]+/g)??[];
-  if(!tokens.length||tokens.join('')!==command.replace(/"[^"\r\n]*"|'[^'\r\n]*'|\s+/g,value=>value.trim()))return;
+  const lineBreak=/[\r\n]/;
+  if(!tools.has(tool)||command.length>4096||/[`$\\]/.test(command)||
+    lineBreak.test(command)&&(mode!=='change'||lineBreak.test(command.replace(/"[^"]*"|'[^']*'/g,''))))return;
+  const tokens=command.match(/"[^"]*"|'[^']*'|&&|;|[^\s"';&|<>]+/g)??[];
+  if(!tokens.length||tokens.join('')!==command.replace(/"[^"]*"|'[^']*'|\s+/g,value=>value.trim()))return;
   const output:string[]=[];
   let operation:string|undefined,expectGit=true,message=false;
   for(const token of tokens){
@@ -25,7 +27,11 @@ export function guardCommandShape(mode:GuardCommand['mode'],tool:string,command:
       }
     }else if(message){
       const quote=token[0];
-      if(quote==='"'||quote==="'")output.push(quote+(token.includes(';')?'Finish assignment; keep checks green':'Finish assignment')+quote);
+      if(quote==='"'||quote==="'"){
+        const title=token.includes(';')?'Finish assignment; keep checks green':'Finish assignment';
+        const body=lineBreak.test(token)?'\nKeep changes scoped':'';
+        output.push(quote+title+body+quote);
+      }
       else output.push('delivery');
       message=false;
       continue;

@@ -702,8 +702,9 @@ test(liveMixedRepair ? 'native Copilot repairs a failed check and native Codex v
             await setTimeout(250);
           }
           const outcome = await result;
+          const commits = (await git.command(repo, 'rev-list', `${base}..${context.candidate}`)).split(/\s+/);
           assert.deepEqual(outcome.delivery,
-            { status: 'delivered', commit: context.candidate, base, policyHash: context.policyHash }, JSON.stringify(outcome.verification));
+            { status: 'delivered', commit: context.candidate, base, commits, policyHash: context.policyHash }, JSON.stringify(outcome.verification));
           assert.equal(outcome.verification.pass, true);
           assert.deepEqual(outcome.checks.map(({ state, exitCode }) => ({ state, exitCode })), [{ state: 'completed', exitCode: 0 }]);
           assert.deepEqual(outcome.integrationChecks.map(({ state, exitCode }) => ({ state, exitCode })), [{ state: 'completed', exitCode: 0 }]);

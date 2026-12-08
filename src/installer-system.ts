@@ -292,7 +292,7 @@ export async function restartInstallationWorkerInChild(root: string, processReco
     child.once('close', (code, signal) => {
       clearTimeout(deadline);
       if (deadlineError) reject(deadlineError);
-      else if (code === 0 && !inputError) resolve();
+      else if (code === 0) resolve();
       else reject(Error(stderr.trim() || inputError?.message || 'Worker restart exited (' + (code ?? signal) + ')'));
     });
     child.stdin.end(JSON.stringify({root, worker}));

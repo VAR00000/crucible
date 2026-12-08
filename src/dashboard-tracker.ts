@@ -4,7 +4,7 @@ import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import type {TicketLink} from './dashboard-model.ts';
 
 export interface ProjectTrackerQueue {
-  issues: (TicketLink & {identity:string;dependencies:string[]})[];
+  issues: (TicketLink & {identity:string;dependencies:string[];updatedAt?:string;priority?:[group:number,rank:string,number:string]})[];
   note?:string;
 }
 
@@ -32,7 +32,7 @@ export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.
     const result=await tracker.listOpen();
     if(!result.ok)return unavailable;
     const seen=new Set<string>();
-    const ranked=result.value.flatMap(({ref,title,body='',labels=[]})=>{
+    const ranked=result.value.flatMap(({ref,title,body='',labels=[],updatedAt})=>{
       const identity=ticketIdentity(tracker,ref);
       if(!identity||seen.has(identity))return [];
       seen.add(identity);
@@ -46,8 +46,9 @@ export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.
         const key=target&&ticketIdentity(tracker,target);
         return key&&key!==identity?[key]:[];
       });
-      const issue={identity,title,url:ref.url,label:(ref.tracker==='github'?'#':'AB#')+ref.id,dependencies:[...new Set(dependencies)]};
-      return [{group,rank,number,issue}];
+      const issue={identity,title,url:ref.url,label:(ref.tracker==='github'?'#':'AB#')+ref.id,dependencies:[...new Set(dependencies)],
+        ...(updatedAt&&Number.isFinite(Date.parse(updatedAt))?{updatedAt}:{})};
+      return [{group,rank,number,issue:{...issue,priority:[group,String(rank),String(number)] as [number,string,string]}}];
     });
     ranked.sort((a,b)=>a.group-b.group||compare(a.rank,b.rank)||compare(a.number,b.number));
     return {issues:ranked.map(entry=>entry.issue)};

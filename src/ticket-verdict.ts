@@ -47,6 +47,32 @@ interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[];criter
 const candidateMarker='\n\nVerification candidate:\n';
 const amendmentMarker='\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n';
 
+function verificationScope(input:string|undefined){
+  const start=input?.lastIndexOf(candidateMarker)??-1;
+  if(input&&start>=0)return JSON.parse(input.slice(start+candidateMarker.length));
+}
+
+function retainedOutcomeDirectory(stateFile:string,intake:Intake,outcome:string,directory:string){
+  const admission=intake.temporalAdmission;
+  if(admission?.workflowType!=='goalWorkflow'||!admission.runId||!Number.isSafeInteger(admission.revision))return;
+  const root=join(stateLocation(stateFile),'native',intake.id,'artifacts','temporal-'+admission.revision);
+  const parent=dirname(directory),key=join(parent,'outcome-key.txt');
+  if(insidePath(root,directory)&&samePath(dirname(parent),root)&&lstatSync(key).isFile()&&readFileSync(key,'utf8')===outcome)
+    return parent;
+}
+
+export function retainedDeliveryCandidate(stateFile:string,intake:Intake,outcome:string,directory:string|undefined){
+  if(typeof directory!=='string')return;
+  try{
+    if(!retainedOutcomeDirectory(stateFile,intake,outcome,directory))return;
+    const invocation=JSON.parse(readScopedInvocationArtifact(directory,join(directory,'invocation.json'),
+      'invocation.json','Delivery evidence').toString('utf8')) as Invocation;
+    if(invocation.agent?.role!=='verifier'||!samePath(invocation.directory,directory))return;
+    const candidate=verificationScope(readInvocationInput(invocation))?.candidate;
+    if(typeof candidate==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(candidate))return candidate;
+  }catch{return;}
+}
+
 export function ticketCriterionEvidence(value:unknown,count:number):TicketCriterionEvidence[]|undefined{
   if(!Array.isArray(value)||!count||value.length!==count)return;
   const criteria:TicketCriterionEvidence[]=[];
@@ -81,7 +107,7 @@ function readVerdict(directory:string,commit:string|undefined,decisions:Decision
     if(completion.state!=='completed'||completion.exitCode!==0||completion.failure||completion.failureCode)return;
     const input=readInvocationInput(invocation),start=input?.lastIndexOf(candidateMarker)??-1;
     if(!input||start<0)return;
-    const {candidate,narrowedAcceptance}=JSON.parse(input.slice(start+candidateMarker.length));
+    const {candidate,narrowedAcceptance}=verificationScope(input);
     if(typeof candidate!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(candidate)||commit&&commit!==candidate)return;
     const assignment=suppliedAssignment(input),acceptance=narrowedAcceptance??assignment?.acceptance;
     if(assignment?.role!=='verifier'||!Array.isArray(acceptance)||!acceptance.every(item=>typeof item==='string'))return;
@@ -109,10 +135,10 @@ function readVerdict(directory:string,commit:string|undefined,decisions:Decision
 /** Recover the exact verdict named by delivery. Multiple review rounds can approve the same commit. */
 export function retainedTicketVerdict(stateFile:string,intake:Intake,outcome:string,decisions:DecisionRecord[],
   {directory,commit}:{directory?:string;commit?:string}):TicketVerdict|undefined{
-  const admission=intake.temporalAdmission;
-  if(typeof directory!=='string'||!directory||admission?.workflowType!=='goalWorkflow'||!admission.runId||!Number.isSafeInteger(admission.revision))return;
-  const root=join(stateLocation(stateFile),'native',intake.id,'artifacts','temporal-'+admission.revision);
-  return ticketVerdictInGoal(root,outcome,decisions,{directory,commit});
+  if(typeof directory!=='string'||!directory)return;
+  try{
+    if(retainedOutcomeDirectory(stateFile,intake,outcome,directory))return readVerdict(directory,commit,decisions);
+  }catch{return;}
 }
 
 export function ticketVerdictInGoal(root:string,outcome:string,decisions:DecisionRecord[],

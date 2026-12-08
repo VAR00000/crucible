@@ -16,6 +16,45 @@ import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssu
 import {suppliedAssignment} from '../src/invariant-verdict.ts';
 import {readInvocationInput} from '../src/invocation-input.ts';
 import {FactoryStore} from '../src/store.ts';
+import type {GoalReview} from '../src/goal-review.ts';
+
+test('aggregate preparation reviews the retained scope after pending cancellation',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-reduced-final-review-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const repo=join(root,'repo');
+  mkdirSync(repo);
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial delivery');
+  const project={id:'fixture',repo,target:'main',checks:[]};
+  const acceptance=['Keep the first result','Omit the cancelled result','Keep the last result'];
+  const brief={outcome:'Deliver the selected results',acceptance,dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const keys=['first','removed','last'];
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:keys.map((key,index)=>({
+    key,outcome:key,acceptance:[acceptance[index]!],covers:[index],dependencies:[],
+  }))});
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'goal'));
+  const candidate=await git.target(project);
+  const delivered=(key:string):AggregateOutcomeEvidence=>({
+    key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),candidate,briefRevision:1,
+  });
+  const cancelled={key:'removed',status:'Cancelled' as const,reason:'the human cancelled it'};
+  const prep=(receipts:Parameters<typeof prepareAggregateGoalReview>[1])=>
+    prepareAggregateGoalReview(manifest,receipts,'reduced-review');
+  const retained=[delivered('first'),delivered('last')];
+  await assert.rejects(prep(retained),/every planned outcome/);
+  const review=await prep([...retained,cancelled]);
+  const scope=suppliedAssignment(review.invocation.stdin)?.goalReview as GoalReview|undefined;
+  assert.deepEqual(scope?.original.acceptance,[acceptance[0],acceptance[2]]);
+  assert.deepEqual(scope?.outcomes.map(({id,covers})=>({id,covers})),[
+    {id:'first',covers:[0]},{id:'last',covers:[1]},
+  ]);
+  assert.deepEqual(scope?.cancelled,[{outcome:'removed',reason:cancelled.reason}]);
+});
 
 test('final review uses retained issue bodies and comments and distinguishes waits, missing verdicts and findings',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-final-review-')),repo=join(root,'repo');

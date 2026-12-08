@@ -546,6 +546,13 @@ export interface AggregateOutcomeEvidence extends Omit<GoalOutcomeReceipt,'statu
   ciChecks?: import('../ci-check.ts').CiReceipt[];
 }
 
+export type AggregateReviewOutcome = AggregateOutcomeEvidence | {
+  key: string;
+  status: 'Cancelled';
+  reason?: string;
+  workflowId?: never;
+};
+
 async function goalTicketSources(goal: GoalInput, keys:ReadonlySet<string>, mode:'dispatch'|'review') {
   const store = new FactoryStore(goal.route.state, {readOnly: true});
   let tickets,projects;
@@ -603,7 +610,7 @@ async function matchesAggregateTarget(git:GitDelivery,project:Project,target:str
 }
 
 export async function prepareAggregateGoalReview(
-  manifest: GoalManifest, outcomes: AggregateOutcomeEvidence[], identity: string,
+  manifest: GoalManifest, outcomes: AggregateReviewOutcome[], identity: string,
   unpublished?: { key:string; base:string; candidate:string },
   retainInput?: true, invocationId?: string, finalReview?: {expectedTarget?: string; delivered?:true},
 ) {
@@ -611,19 +618,24 @@ export async function prepareAggregateGoalReview(
   const { intake, project } = goal;
   const selected = new RepositoryOwnership(goal.route.state).selectedTemporalRoute(project.repo);
   if (!isDeepStrictEqual(selected, goal.route)) throw ApplicationFailure.nonRetryable('Goal no longer owns the selected Temporal route');
-  if (!/^[a-zA-Z0-9-]+$/.test(identity) || !intake.plan || intake.plan.length < 2 || outcomes.length !== intake.plan.length) {
+  const receipts = new Map(outcomes.map(receipt=>[receipt.key,receipt]));
+  if (!/^[a-zA-Z0-9-]+$/.test(identity) || !intake.plan || intake.plan.length < 2 ||
+    outcomes.length !== intake.plan.length || intake.plan.some(item=>!receipts.has(item.key))) {
     throw ApplicationFailure.nonRetryable('Aggregate review needs evidence for every planned outcome');
   }
   if (invocationId !== undefined && !isNativeSessionUuid(invocationId)) {
     throw ApplicationFailure.nonRetryable('Aggregate review needs a native invocation UUID');
   }
-  const replacements=new Map(outcomes.filter(receipt=>receipt.status==='Superseded').map(receipt=>[receipt.key,receipt.replacement]));
-  const active=intake.plan.filter(item=>!replacements.has(item.key));
+  const replacements=new Map(outcomes.flatMap(receipt=>receipt.status==='Superseded'?[[receipt.key,receipt.replacement] as const]:[]));
+  const cancelled=new Map(outcomes.filter(receipt=>receipt.status==='Cancelled'&&!receipt.workflowId).map(receipt=>[receipt.key,receipt]));
+  const active=intake.plan.filter(item=>!replacements.has(item.key)&&!cancelled.has(item.key));
+  if(!active.length||active.some(item=>item.dependencies.some(key=>cancelled.has(key))))
+    throw ApplicationFailure.nonRetryable('Aggregate review needs delivered outcomes with all hard prerequisites satisfied');
   if(replacements.size){
     const store=new FactoryStore(goal.route.state,{readOnly:true});
     try{
       const tickets=store.tickets(intake.id);
-      if(!active.length||[...replacements].some(([key,url])=>!url||!tickets.some(item=>item.outcome===key&&
+      if([...replacements].some(([key,url])=>!url||!tickets.some(item=>item.outcome===key&&
         item.settlement?.outcome==='Superseded'&&item.settlement.replacement===url&&!item.settlement.pending)))
         throw ApplicationFailure.nonRetryable('Aggregate review needs the retained owner decisions on superseded tickets');
     }finally{store.close();}
@@ -632,18 +644,23 @@ export async function prepareAggregateGoalReview(
     const replacement=replacements.get(item.key);
     return replacement?[{outcome:item.outcome,acceptance:item.acceptance,replacement}]:[];
   });
+  const cancellations=intake.plan.flatMap(item=>{
+    const receipt=cancelled.get(item.key);
+    return receipt?[{outcome:item.outcome,reason:receipt.reason}]:[];
+  });
+  const reduced=replacements.size>0||cancelled.size>0;
   const activeCovers=new Set(active.flatMap(item=>item.covers)),allAcceptance=intake.brief!.acceptance;
-  const retainedCovers=allAcceptance.flatMap((_item,index)=>!replacements.size||activeCovers.has(index)?[index]:[]);
+  const retainedCovers=allAcceptance.flatMap((_item,index)=>!reduced||activeCovers.has(index)?[index]:[]);
   const original = { outcome: intake.brief!.outcome, acceptance: retainedCovers.map(index=>allAcceptance[index]!) };
   const bindings = active.map(item => {
-    const receipt = outcomes.find(outcome => outcome.key === item.key);
+    const receipt = receipts.get(item.key);
     const status = item.key===unpublished?.key?'Verified':'Delivered';
     if (receipt?.status !== status || !receipt.workflowId || !receipt.evidenceDirectory || !/^[a-f0-9]{40,64}$/i.test(receipt.candidate) ||
         !Number.isSafeInteger(receipt.briefRevision) || receipt.briefRevision < 1) {
       throw ApplicationFailure.nonRetryable('Aggregate review needs verified evidence for ' + item.key);
     }
     return { ...receipt, id: item.key, outcome: receipt.narrowed?.title??item.outcome, acceptance: receipt.narrowed?.acceptance??item.acceptance,
-      covers: replacements.size?item.covers.map(index=>retainedCovers.indexOf(index)):item.covers,
+      covers: reduced?item.covers.map(index=>retainedCovers.indexOf(index)):item.covers,
       dependencies: item.dependencies.filter(key=>!replacements.has(key)), commit: receipt.deliveredCommit??receipt.candidate };
   });
   if(unpublished&&!bindings.some(outcome=>outcome.key===unpublished.key&&outcome.status==='Verified'&&outcome.candidate===unpublished.candidate)){
@@ -691,8 +708,9 @@ export async function prepareAggregateGoalReview(
   });
   const parentEvidence = parentTicketSource ? {parentTicketSource:dispatchTicketEvidence(parentTicketSource)} : {};
   const supersessionEvidence=superseded.length?{superseded}:{};
-  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes, ...parentEvidence,...supersessionEvidence })).digest('hex');
-  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes, ...parentEvidence,...supersessionEvidence };
+  const cancellationEvidence=cancellations.length?{cancelled:cancellations}:{};
+  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes, ...parentEvidence,...supersessionEvidence,...cancellationEvidence })).digest('hex');
+  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes, ...parentEvidence,...supersessionEvidence,...cancellationEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
     generation: 1, candidate, workspace, instructions, goalReview, sources: intakeSources, context: intake.notes };
@@ -706,9 +724,10 @@ export async function prepareAggregateGoalReview(
     ? '\nUse the Factory-captured ticketSource.file for the issue body, comments and their authors. Use parentTicketSource.file for the parent issue when supplied. When a dispatch-time capture is unavailable, review without that issue body using the retained brief and acceptance.'
     : '';
   const supersessionGuidance=superseded.length?'\nThe owner confirmed goalReview.superseded. Review the current outcomes and remaining acceptance. Treat the listed replacements as scope decisions.':'';
+  const cancellationGuidance=cancellations.length?'\nThe owner cancelled the pending work listed in goalReview.cancelled. Review the remaining outcomes and acceptance.':'';
   const captured = new Set(reviewSources.filter(source => source.status==='read'));
   const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),

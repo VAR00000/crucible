@@ -674,7 +674,8 @@ test('a durable observation produces each kind once and scopes events to matchin
   queue=new WatchQueue(directory);
   try {
     queue.observe(active);
-    const finished=goal('g','p',{status:'COMPLETED',closedAt:now(),outcomes:[{...goal('g','p').outcomes[0]!,receipt:{status:'Delivered'}}]});
+    const finished=goal('g','p',{status:'COMPLETED',closedAt:now(),
+      outcomes:[{...goal('g','p').outcomes[0]!,receipt:{status:'Delivered'},deliveryMatch:'exact'}]});
     queue.observe(snapshot([finished,goal('other','q',{ended:true})]));
     assert.ok(!log(directory).some(item=>item.event==='detected'&&item.payload.kind==='idle'));
     const ended=snapshot([finished,goal('other','q',{status:'CANCELLED',closedAt:now(),unavailable:true})]);

@@ -26,7 +26,7 @@ import {githubActionsCi} from '../src/github-actions-ci.ts';
 import {remoteCi} from '../src/remote-ci.ts';
 import type {CiBranchCleanup} from '../src/ci-check.ts';
 import {readReleaseHistory} from '../src/release.ts';
-import {dailyReleaseNotice} from '../src/public-releases.ts';
+import {dailyReleaseNotice, latestPublishedRelease} from '../src/public-releases.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
@@ -582,6 +582,55 @@ test('doctor reads the task, fixes a legacy profile and reports the logon-only f
   assert.equal(f.tasks.get(task.name), task);
 });
 
+test('doctor consistency readback loads without source-only worker modules',()=>{
+  const audit=new URL('../src/consistency-audit.ts',import.meta.url).href;
+  const result=spawnSync(process.execPath,['--input-type=module','-e',`
+    import {registerHooks} from 'node:module';
+    registerHooks({resolve(specifier,context,next){
+      if(context.parentURL?.includes('/src/')&&specifier.startsWith('.')&&specifier.endsWith('.mjs'))
+        throw Error('Source-only runtime module: '+specifier);
+      return next(specifier,context);
+    }});
+    await import(${JSON.stringify(audit)});
+  `],{encoding:'utf8',windowsHide:true});
+  assert.equal(result.status,0,result.stderr);
+});
+
+test('doctor lists consistency findings and closes a handled escalation only after confirmation',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  new FactoryStore(join(f.state,'factory.sqlite')).close();
+  const now=Date.now(),queue=new WatchQueue(f.state,{autoOwnerWake:false});
+  try{
+    const time=new Date(now).toISOString();
+    queue.observe({time,complete:true,active:[],uncertain:[],candidates:[{
+      key:'fixture-warning',event:{kind:'escalation',project:null,goal:null,ticket:null,reason:'Fixture escalation'},
+    }]});
+  }finally{queue.close();}
+  const db=new DatabaseSync(join(f.state,'watcher','queue.sqlite'));
+  f.cleanup.push(()=>db.close());
+  const event=db.prepare("SELECT id,seq FROM watch_events WHERE kind='escalation'").get()!;
+  db.prepare('UPDATE watch_events SET acknowledged=1 WHERE seq=?').run(Number(event.seq));
+  const handled=()=>db.prepare('SELECT handled FROM watch_superagent_work WHERE seq=?').get(Number(event.seq))?.handled;
+  const doctor=async (...flags:string[])=>{
+    f.output.length=0;
+    assert.equal(await f.run(['doctor','--json',...flags]),0,f.output.join('\n'));
+    return (JSON.parse(f.output.join('\n')).checks as {name:string;detail:string}[])
+      .filter(check=>check.name==='Consistency audit');
+  };
+  assert.match((await doctor())[0]!.detail,/still open after its event was handled/);
+  assert.equal(handled(),undefined);
+  f.system.ask=async prompt=>{f.questions.push(prompt);return 'no';};
+  await doctor('--fix');
+  assert.match(f.questions.at(-1)!,/Apply these consistency repairs/);
+  assert.equal(handled(),undefined);
+  f.system.ask=async ()=> 'yes';
+  assert.match((await doctor('--fix'))[0]!.detail,/Repaired/);
+  assert.equal(typeof handled(),'number');
+  assert.equal(db.prepare('SELECT id FROM watch_events WHERE seq=?').get(Number(event.seq))?.id,event.id);
+  assert.deepEqual(await doctor(),[]);
+});
+
 test('doctor fix records autostart for a linked installation that predates installation profiles', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
@@ -963,7 +1012,8 @@ test('doctor reads the release, exit log and watcher detector without writing st
   queue.register({name:'owner'});
   queue.reportDetector();
   queue.close();
-  workerLogger(f.state)('exit', {pid:42, code:17, reason:'process disappeared'});
+  workerLogger(f.state)('exit', {pid:42, code:17, reason:'cause unknown: termination source unavailable',
+    detail:'fixture\nworker'});
   const realWorker = createInstallerSystem({env:f.env}).worker;
   f.system.worker = realWorker;
   const contents=()=>readdirSync(f.state).filter(name=>!/^factory\.sqlite-(?:shm|wal)$/.test(name));
@@ -974,7 +1024,7 @@ test('doctor reads the release, exit log and watcher detector without writing st
   const report = f.output.join('\n');
   assert.match(report, /Release \| Crucible 4\.5\.6 \(commit aaaaaaa, activated /);
   assert.match(report, /PASS \| Release channel \| stable/);
-  assert.match(report, /Last Factory worker exit.*code 17.*process disappeared/);
+  assert.match(report, /Last Factory worker exit.*code 17.*cause unknown: termination source unavailable.*fixture worker/);
   assert.match(report, /Watchers \| 1 registration.*owner/);
   assert.match(report, /Watcher registration \| Done/);
   assert.match(report, /Watcher detector \| Running/);
@@ -1642,6 +1692,48 @@ test('update reports the current version without fetching when the release is al
   assert.equal(await f.run(['update']), 0, f.output.join('\n'));
   assert.match(f.output.join('\n'), /already on the latest version/);
   assert.ok(!f.calls.some(call => call.startsWith('git fetch ')));
+});
+
+test('update advances an installed canary through a same-day sequence and the next day', async t => {
+  const f = fixture(t);
+  const first = '4.6.0-canary.20261204', second = first+'.2', nextDay = '4.6.0-canary.20261205';
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const commits = new Map([first,second,nextDay].map((version,index)=>['refs/tags/v'+version, String(index+1).repeat(40)]));
+  let head = 'a'.repeat(40), fetched: string|undefined;
+  const run = f.system.run!, activate = f.system.activate!;
+  f.system.run = (...call) => {
+    const [command,args] = call;
+    const result = run(...call);
+    if (command !== 'git') return result;
+    if (args[0] === 'ls-remote') {
+      const ref = args.at(-2)!;
+      return {ok: true, text: commits.get(ref)+'\t'+ref};
+    }
+    if (args[0] === 'fetch') fetched = commits.get(args.at(-1)!);
+    if (args[0] === 'rev-parse' && args[1] === 'HEAD') return {ok: true, text: head};
+    if (args[0] === 'rev-parse' && args.at(-1) === 'FETCH_HEAD^{commit}')
+      return {ok: !!fetched, text: fetched ?? ''};
+    return result;
+  };
+  f.system.activate = async (...args) => { await activate(...args); head = args[1]; };
+  const published = [first];
+  f.system.latestRelease = async channel => {
+    assert.equal(channel, 'canary');
+    return latestPublishedRelease(channel,async()=>Response.json(published.map(version=>
+      ({tag_name:'v'+version,draft:false,prerelease:true}))));
+  };
+  assert.equal(await f.run(['update', '--channel', 'canary']), 0, f.output.join('\n'));
+  for (const [previous, version] of [[first, second], [second, nextDay]] as const) {
+    published.push(version);
+    const callsBefore = f.calls.length;
+    assert.equal(await f.run(['update']), 0, f.output.join('\n'));
+    assert.ok(f.calls.slice(callsBefore).some(call => call.startsWith('git fetch ') && call.endsWith(' refs/tags/v'+version)));
+    const installed = readReleaseHistory(f.state).at(-1);
+    assert.equal(installed?.version, version);
+    assert.equal(installed?.updatedFrom, previous);
+    assert.equal(installed?.channel, 'canary');
+    assert.ok(f.output.some(line=>line.startsWith('Installed Crucible '+version+' ')));
+  }
 });
 
 test('channel switches use released tags, announce before backing up, and persist the selected version', async t => {

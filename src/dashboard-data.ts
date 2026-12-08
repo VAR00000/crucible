@@ -52,6 +52,9 @@ import {pendingWhatsNew} from './dashboard-release.ts';
 import {namesCandidate} from './source-verdict.ts';
 import {collectPlanningStalls,collectStalls,StallCiReads} from './dashboard-stall-data.ts';
 import type {StallGoal} from './watch-events.ts';
+import type {WorkflowClient} from '@temporalio/client';
+import {reconcileTemporalPlanningTurn} from './temporal-delegation.ts';
+import {distributionRoot} from './installation-profile.ts';
 
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
@@ -156,9 +159,41 @@ function retainedReviewScope(native:string,directory:string|undefined,candidate:
   }catch{return;}
 }
 
-async function targetContainsDelivery(project:Parameters<GitDelivery['target']>[0],candidate:string,git:GitDelivery):Promise<boolean>{
-  try{return await git.hasCommitAncestor(project.repo,candidate,await git.target(project,{refOnly:true}));}
-  catch{return false;}
+async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],install:string,candidate:string,base:string|undefined,
+  retained:readonly string[]|undefined,alreadySatisfied:boolean,git:GitDelivery):Promise<NonNullable<OutcomeFacts['deliveryMatch']>>{
+  const {repo}=project;
+  const commitId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+  if(!commitId.test(candidate))return 'missing';
+  const branches=await Promise.all([project,{repo:install,target:'main'}].map(branch=>
+    git.target(branch,{refOnly:true}).catch(()=>undefined)));
+  const heads=[...new Set(branches.filter(head=>head!==undefined))];
+  if(!heads.length)return 'missing';
+  // Read the installation's objects alongside the project's objects without fetching or writing either repository.
+  const objects=branches[1]&&!samePath(repo,install)?await git.command(install,'rev-parse','--path-format=absolute','--git-path','objects')
+    .catch(()=>undefined):undefined;
+  const reader=objects?new GitDelivery(objects):git;
+  const read=(...args:string[])=>reader.command(repo,'--no-lazy-fetch','--no-replace-objects',...args);
+  const onBranch=async (sha:string)=>(await Promise.all(heads.map(head=>reader.hasCommitAncestor(repo,sha,head)))).some(Boolean);
+  try{
+    // An observed empty range still needs its exact target commit.
+    if(alreadySatisfied||base===candidate&&!retained)return await onBranch(candidate)?'exact':'missing';
+    const from=base&&base!==candidate&&await reader.hasCommitAncestor(repo,base,candidate)?base:undefined;
+    const commits=from?(await read('rev-list',`${from}..${candidate}`)).split(/\s+/):retained;
+    if(!Array.isArray(commits)||!commits.includes(candidate)||!commits.every(sha=>typeof sha==='string'&&commitId.test(sha)))return 'missing';
+    const distinct=[...new Set(commits)];
+    if(!from)for(const sha of distinct)if(!await reader.hasCommitAncestor(repo,sha,candidate))return 'missing';
+    if(await onBranch(candidate))return 'exact';
+    for(const sha of distinct){
+      if(sha!==candidate&&await onBranch(sha))continue;
+      // A root has no limit commit for git cherry. Read the actual parent header from the object.
+      const header=(await read('cat-file','commit',sha)).split('\n\n',1)[0]!;
+      const parent=/^parent ([a-f0-9]+)$/m.exec(header)?.[1];
+      const patches=await Promise.all(heads.map(head=>read('cherry',head,sha,...(parent?[parent]:[])).catch(()=>'')));
+      if(!patches.some(patch=>patch===`- ${sha}`))return 'missing';
+    }
+    return 'patch';
+  }catch{/* The retained object or its commit range is unavailable. */}
+  return 'missing';
 }
 
 /** The findings the repairing Developer received: the evidence JSON appended to its input after "Repair evidence:". */
@@ -638,6 +673,7 @@ export class DashboardData {
   private readonly runtime={address:process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',
     namespace:process.env.HERDR_TEMPORAL_NAMESPACE??'default',taskQueue:''};
   readonly build:string;
+  private readonly install:string;
   private readonly version=readPackageVersion();
   private fallbackVersionLabel?:string;
   private guardSummary?:{release:string;expires:number;line?:string};
@@ -648,10 +684,11 @@ export class DashboardData {
   /** Where an intake's invocation artifacts are: the directories its workflow events name lie inside it. */
   artifactRoot(intake:string) {return join(this.routeState??this.state,'native',intake,'artifacts');}
 
-  constructor(state:string, temporalUi:string, build='', checkLongPaths=windowsLongPathWarning) {
+  constructor(state:string, temporalUi:string, build='', checkLongPaths=windowsLongPathWarning, install=distributionRoot) {
     this.state = state;
     this.temporalUi = temporalUi;
     this.build = build;
+    this.install = install;
     this.longPathWarning = checkLongPaths();
     this.retainedFile = join(state,'dashboard','retained-reports.json');
     // Finished reports outlive Temporal's retention, so old work keeps its final stage and history.
@@ -746,7 +783,8 @@ export class DashboardData {
     for(const goal of facts){
       const reason=this.workerRecoveryProblems.get(goal.id);
       if(!reason)continue;
-      if(goal.historyMissing||goal.ended||goal.status&&goal.status!=='RUNNING')this.workerRecoveryProblems.delete(goal.id);
+      if(goal.historyMissing||goal.ended||goal.status&&goal.status!=='RUNNING'||!goal.admitted&&!goal.pending)
+        this.workerRecoveryProblems.delete(goal.id);
       else recovery.set(goal.id,{reason,command:workerStartCommand(this.state,goal.id)});
     }
     const continued=new Set(intakes.filter(intake=>!intake.dashboardDismissedAt).map(intake=>intake.continuationOf));
@@ -794,7 +832,8 @@ export class DashboardData {
   }
 
   /** Lists running workflows and closes finished planning turns, one connection per Temporal binding. */
-  async observeTemporal(bindings:Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>[],turns:TemporalAdmission[]) {
+  async observeTemporal(bindings:Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>[],turns:TemporalAdmission[],
+    reconcile?:(client:WorkflowClient,turn:TemporalAdmission)=>Promise<void>) {
     const runs = new Set<string>();
     const unavailableBindings = new Set<string>();
     try {
@@ -811,16 +850,20 @@ export class DashboardData {
             await connection.withDeadline(Date.now()+5000,async ()=>{
               await connection.ensureConnected();
               for await (const execution of workflow.list({query:'ExecutionStatus = "Running"'})) listed.push(execution.runId);
-              for (const turn of pending.slice(0,10)) {
-                try {
-                  const described = await workflow.getHandle(turn.workflowId,turn.runId).describe();
-                  if (described.closeTime) {
-                    this.turnEnds.set(turn.runId!,described.closeTime.toISOString());
-                    this.needsRetention=true;
+              const running=new Set(listed);
+              for (const turn of pending.filter(turn=>!running.has(turn.runId!)).slice(0,10)) {
+                if(!this.turnEnds.has(turn.runId!)&&!this.turnMissing.has(turn.runId!)){
+                  try {
+                    const described = await workflow.getHandle(turn.workflowId,turn.runId).describe();
+                    if (described.closeTime) {
+                      this.turnEnds.set(turn.runId!,described.closeTime.toISOString());
+                      this.needsRetention=true;
+                    }
+                  } catch (error) {
+                    if (error instanceof WorkflowNotFoundError) this.turnMissing.add(turn.runId!);
                   }
-                } catch (error) {
-                  if (error instanceof WorkflowNotFoundError) this.turnMissing.add(turn.runId!);
                 }
+                if(this.turnEnds.has(turn.runId!)||this.turnMissing.has(turn.runId!))await reconcile?.(workflow,turn);
               }
             });
           } finally {await connection.close();}
@@ -854,15 +897,32 @@ export class DashboardData {
     if (this.routeState) Object.assign(store as unknown as {repositories:RepositoryOwnership},{repositories:new RepositoryOwnership(join(this.routeState,'factory.sqlite'))});
     try {
       const projects = store.projects().filter(project=>!options.project||project.id===options.project);
-      const intakes = store.intakes(options.project);
+      let intakes = store.intakes(options.project);
       const owner = store.runnerOwner();
       if(observe){
         const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
         for (const binding of [owner?.temporal,...intakes.map(intake=>intake.temporalAdmission??intake.temporalTurn)]) {
           if (binding) bindings.set(this.bindingKey(binding),binding);
         }
-        const turnsToClose = intakes.flatMap(intake=>turnsOf(intake)).filter(turn=>turn.runId&&!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId)).reverse();
-        await this.observeTemporal(bindings.size?[...bindings.values()]:[this.runtime],turnsToClose);
+        const pending = new Map(intakes.flatMap(intake=>intake.pending&&!intake.native&&!intake.temporalAdmission&&
+          intake.temporalTurn?.runId?[[intake.temporalTurn.runId,intake.id] as const]:[]));
+        const writable=!options.readOnly&&!options.copiedState&&!this.routeState;
+        const turnsToClose = intakes.flatMap(turnsOf).filter(turn=>turn.runId&&
+          (writable&&pending.has(turn.runId)||!this.turnEnds.has(turn.runId)&&!this.turnMissing.has(turn.runId))).reverse();
+        let writer:FactoryStore|undefined;
+        try {
+          await this.observeTemporal(bindings.size?[...bindings.values()]:[this.runtime],turnsToClose,writable?async (workflow,turn)=>{
+            const id=pending.get(turn.runId!);
+            if(!id)return;
+            try{
+              writer??=new FactoryStore(store.filename);
+              const latest=writer.intake(id);
+              if(latest.pending&&latest.temporalTurn?.runId===turn.runId)
+                await reconcileTemporalPlanningTurn(workflow,writer,id);
+            }catch(error){workerLogger(this.state)('observation-error',{detail:String(error)});}
+          }:undefined);
+          if(writer)intakes=store.intakes(options.project);
+        }finally{writer?.close();}
       }
       const running = this.health.value?.runs ?? new Set<string>();
       let worker:Health['worker'] = 'down';
@@ -1062,19 +1122,22 @@ export class DashboardData {
       const observedMerge=currentAttempt.findLast(event=>event.stage==='Delivered');
       const settlement=binding?.settlement?.outcome==='Delivered'?binding.settlement:undefined;
       const mergedCommit=(receipt?.status==='Delivered'?receipt.deliveredCommit??receipt.satisfaction?.commit:undefined)??settlement?.commit;
+      const deliveredCandidate=observedMerge?.candidate??mergedCommit;
+      const git=new GitDelivery();
+      const member=receipt?.verifiedCandidate??settlement?.verifiedCandidate;
+      const review=retainedReviewScope(native,receipt?.evidenceDirectory??settlement?.evidenceDirectory,member??deliveredCandidate);
+      const recordedBase=observedMerge?.base??review?.base??currentAttempt.findLast(event=>event.candidate===deliveredCandidate&&event.base)?.base;
+      const match=deliveredCandidate?project?await deliveryMatch(project,this.install,deliveredCandidate,recordedBase,receipt?.deliveredCommits??settlement?.deliveredCommits,
+        !!receipt?.satisfaction||settlement?.alreadySatisfied===true,git):'missing':undefined;
+      const verifiedMerge=match==='missing'?undefined:mergedCommit;
       let retainedCi:TimedEvent[]|undefined;
       let earlierCi:TimedEvent[]|undefined;
       let deliveryCi:TimedEvent[]|undefined;
-      let verifiedMerge=mergedCommit;
       if(capturedProject?.ciChecks?.length){
-        const git=new GitDelivery();
-        if(!observedMerge&&mergedCommit&&!await targetContainsDelivery(capturedProject,mergedCommit,git))verifiedMerge=undefined;
         if(observedMerge||mergedCommit)deliveryCi=[];
         const scope=currentAttempt.findLast(event=>event.candidate);
         const landed=observedMerge?.candidate??verifiedMerge;
         const candidate=landed??scope?.candidate;
-        const member=receipt?.verifiedCandidate??settlement?.verifiedCandidate;
-        const review=retainedReviewScope(native,receipt?.evidenceDirectory??settlement?.evidenceDirectory,member??landed);
         const integration=child?.ticketIntegration;
         const publicationPath=integration?.state==='delivered'&&integration.workflowId&&integration.keys.includes(key)&&
           contained(native,integration.directory,'joint-publication.json');
@@ -1164,7 +1227,7 @@ export class DashboardData {
       const caseList=originalCases===undefined&&caseReview?verificationCaseList(retainedReviewInput(native,caseReview.directory)):originalCases;
       return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(item?.outcome??key)),
         ...(caseList!==undefined?{caseList}:{}),
-        ...(receipt?.cancelled||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
+        ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
         ...(ticket?{ticket}:{}),dependencies:item?.dependencies??[],events,started:!!child,
         ...(unavailableOutcomes.has(key)?{stale:true as const}:{}),
         ...(item&&'dependencyReasons' in item&&item.dependencyReasons?{dependencyReasons:item.dependencyReasons}:{}),
@@ -1190,7 +1253,7 @@ export class DashboardData {
         repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at})}:{}),
         ...(asking?{approval:asking}:{}),...(prompt?{prompt}:{}),
         ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket)}:{}),
-        mergedCommit:verifiedMerge,retainedCi,earlierCi,deliveryCi,
+        mergedCommit:verifiedMerge,deliveryMatch:match,deliveredAt:observedMerge?.at??settlement?.at,retainedCi,earlierCi,deliveryCi,
         ...(delivered&&project?(timing=>timing?{checkTime:timing}:{})(deliveryCheckTime(native,events,project,delivered)):{}),
         ...(child?{temporal:temporal(child.workflowId,child.runId)}:{})};
     }));
@@ -1222,9 +1285,12 @@ export class DashboardData {
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
       ...(intake.continuedDependantsOf?{continuedDependants:true}:{}),
       ...(workers.length?{workers}:{}),
-      pending:intake.pending,starting:!!intake.start&&!intake.dashboardDismissedAt,lastSpeaker,lastReply:reply?.trim().slice(0,6000),
+      pending:intake.pending,planningClosed:!!intake.temporalTurn?.runId&&
+        (this.turnEnds.has(intake.temporalTurn.runId)||this.turnMissing.has(intake.temporalTurn.runId)),
+      starting:!!intake.start&&!intake.dashboardDismissedAt,lastSpeaker,lastReply:reply?.trim().slice(0,6000),
       ownerPending:messages.at(-1)?.ownerPending,
       planningError:intake.lastError,ready:intake.ready,revision:intake.revision,
+      ...(intake.planningReadbackFailureRevision===intake.revision?{planningReadbackFailed:true as const}:{}),
       dismissed:!!intake.dashboardDismissedAt,
       // A closed request records why in its outcome; a question can carry an empty placeholder brief.
       noWork:!admission && !!intake.brief?.outcome?.trim() && !intake.brief.acceptance?.length,

@@ -7,7 +7,9 @@ import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, w
 import {registerHooks} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {withCiExportLock} from '../src/ci-export-lock.ts';
+import {auditConsistency,recoverRecordedResults} from '../src/consistency-audit.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import type {WorkflowClient} from '@temporalio/client';
@@ -191,6 +193,34 @@ async function exportFixture(t:TestContext,outcome:'passed'|'failed',contents='r
 }
 
 const workflowActivities=Symbol.for('fixture.remote-ci.activities');
+
+test('worker restart releases a completed export stopped at its own lock release boundary',async t=>{
+  const {request,driver,bare,denylist,publicBase,publicGit}=await exportFixture(t,'passed');
+  const child=spawn(process.execPath,[fileURLToPath(new URL('./fixtures/ci-export-before-release.mjs',import.meta.url)),
+    JSON.stringify(request),bare,denylist],{windowsHide:true,stdio:['ignore','pipe','inherit']});
+  const closed=once(child,'close');
+  try{
+    const observed=once(child.stdout,'data').then(([data])=>String(data).trim());
+    assert.equal(await Promise.race([observed,closed]),'before-release');
+    assert.equal(await publicGit('show-ref'),`${publicBase} refs/heads/main`);
+  }finally{child.kill();await closed;}
+
+  const key=createHash('sha256').update(exportSettings.repository).digest('base64url');
+  const lock=new DatabaseSync(join(process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY!,`ci-export-${key}.sqlite`));
+  try{lock.exec('ALTER TABLE ci_export_holder DROP COLUMN released');}
+  finally{lock.close();}
+  const store=new FactoryStore(request.state!);
+  try{
+    const findings=async()=>(await auditConsistency(store,{offline:true})).findings.map(({kind})=>kind);
+    assert.deepEqual(await findings(),['lock-ended']);
+    const restart=()=>recoverRecordedResults(store,{} as WorkflowClient,{address:'',namespace:'',taskQueue:''},
+      AbortSignal.timeout(5_000),error=>{throw error;});
+    await restart();
+    await restart();
+    assert.deepEqual(await findings(),[]);
+  }finally{store.close();}
+  assert.equal((await driver.runExport(request,Date.now()+15_000,AbortSignal.timeout(15_000))).status,'passed');
+});
 
 for(const end of ['stopped','finished'] as const)test(`a ${end} export releases its lock in the same worker`,async t=>{
   const {request,createDriver,driver,publicGit,publicBase}=await exportFixture(t,'passed');
@@ -545,6 +575,9 @@ test('startup recovery sweeps the former destination after a worker dies and con
   const store=new FactoryStore(request.state!);
   try{
     store.registerProject({...project,ciChecks:[current]});
+    assert.match((await recovery.inspectExports(store,true,signal,process.env,false,{preserveEnded:true})).join(' '),
+      /Public CI export lock .* held by #30/);
+    assert.ok(await publicGit('rev-parse',ref),'inspection must preserve the ended holder and its branch');
     assert.deepEqual(await recovery.inspectExports(store,false,signal),[
       `Temporary branch ${ciBranch(request.check,request.identity)} on ${exportSettings.repository} is awaiting removal.`,
     ]);

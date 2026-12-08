@@ -1,0 +1,97 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {exemptFixtureConsistency} from './suite-consistency.ts';
+
+test('the suite audits delivery drift in alternate Factory stores before file deletion',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-audit-stores-'));
+  exemptFixtureConsistency(root,'The child audit verifies these deliberately unpublished deliveries.');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const fixture=join(root,'fixture.mjs');
+  const preload=new URL('./suite-consistency-hook.ts',import.meta.url).href;
+  const audit=new URL('./suite-consistency.ts',import.meta.url).href;
+  const store=new URL('../src/store.ts',import.meta.url).href;
+  writeFileSync(fixture,`
+    import {mkdirSync,rmSync} from 'node:fs';
+    import {execFileSync} from 'node:child_process';
+    import {join} from 'node:path';
+    import {FactoryStore} from ${JSON.stringify(store)};
+    import {exemptFixtureConsistency} from ${JSON.stringify(audit)};
+    const root=process.env.TEMP,repo=join(root,'repo');
+    mkdirSync(repo);
+    execFileSync('git',['init','-b','main'],{cwd:repo});
+    execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+      'commit','--allow-empty','-m','Initial'],{cwd:repo});
+    const makeStore=(state,name)=>{
+      const path=join(state,name),store=new FactoryStore(path);
+      store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+      const intake=store.createIntake('fixture','Deliver a change.');
+      store.claimTicket({intake:intake.id,outcome:name,title:'Fixture delivery',
+        settlement:{outcome:'Delivered',closed:true,commit:'a'.repeat(40),at:'2026-01-15T12:00:00Z'}});
+      store.close();
+      return path;
+    };
+    const mixed=join(root,'mixed'),exempt=join(mixed,'exempt');
+    mkdirSync(exempt,{recursive:true});
+    exemptFixtureConsistency(exempt,'This fixture deliberately records a delivery without publishing it.');
+    rmSync(makeStore(exempt,'exempt-file.sqlite'));
+    makeStore(exempt,'exempt-directory.sqlite');
+    makeStore(mixed,'mixed.sqlite');
+    rmSync(mixed,{recursive:true});
+    makeStore(root,'retained.sqlite');
+    for(const name of ['state.sqlite','reports.sqlite','alternate.db']){
+      rmSync(makeStore(root,name));
+    }
+  `);
+  assert.throws(()=>execFileSync(process.execPath,['--import',preload,'--test',fixture],{
+    env:{...process.env,TEMP:root,TMP:root,TMPDIR:root,NODE_TEST_CONTEXT:undefined},encoding:'utf8',stdio:'pipe',
+  }),error=>typeof error==='object'&&error!==null&&'stdout' in error&&
+    ['state.sqlite','reports.sqlite','alternate.db','mixed.sqlite','retained.sqlite']
+      .every(name=>String(error.stdout).includes('Delivery '+name+' for goal'))&&
+    !String(error.stdout).includes('Delivery exempt-'));
+});
+
+for(const unlockDuringCleanup of [true,false]){
+  test(`the suite audits retained stores ${unlockDuringCleanup?'after cleanup':'with a bounded lock failure'}`,t=>{
+    const root=mkdtempSync(join(tmpdir(),'hf-audit-lock-'));
+    t.after(()=>rmSync(root,{recursive:true,force:true}));
+    const fixture=join(root,'fixture.mjs');
+    const preload=new URL('./suite-consistency-hook.ts',import.meta.url).href;
+    const store=new URL('../src/store.ts',import.meta.url).href;
+    writeFileSync(fixture,`
+      import {after,test} from 'node:test';
+      import {join} from 'node:path';
+      import {DatabaseSync} from 'node:sqlite';
+      import {setImmediate} from 'node:timers/promises';
+      import {FactoryStore} from ${JSON.stringify(store)};
+      const path=join(process.env.TEMP,'locked.sqlite');
+      new FactoryStore(path).close();
+      const database=new DatabaseSync(path);
+      database.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
+      test('fixture',()=>{});
+      after(async()=>{
+        await setImmediate();
+        if(${unlockDuringCleanup})database.close();
+        console.log('fixture cleanup ran');
+      });
+    `);
+    const run=()=>execFileSync(process.execPath,['--import',preload,'--test',fixture],{
+      env:{...process.env,TEMP:root,TMP:root,TMPDIR:root,NODE_TEST_CONTEXT:undefined},encoding:'utf8',stdio:'pipe',timeout:10_000,
+    });
+    if(unlockDuringCleanup){
+      assert.match(run(),/fixture cleanup ran/);
+      return;
+    }
+    assert.throws(run,error=>{
+      assert.equal((error as {status?:number}).status,1);
+      const output=(error as {stdout?:string}).stdout??'';
+      assert.match(output,/fixture cleanup ran/);
+      assert.match(output,/audit skipped: .*locked\.sqlite locked/);
+      return true;
+    });
+  });
+}

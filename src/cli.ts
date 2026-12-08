@@ -809,7 +809,9 @@ try {
         return { engine: 'temporal', workflowId: retained?.workflowId, runId: retained?.runId,
           ...(historyMissing ? historyUnavailable(store, intake) : { status: 'UNAVAILABLE', goal: store.goalStatus(intake) }) };
       });
-      const report=output().json({...status,release:activeRelease(state)},2);
+      const {control,...details}='control' in status?status:{...status,control:undefined};
+      const {controlRevision,revision:_appliedRevision,...controlState}=control??{};
+      const report=output().json({...details,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state)},2);
       if (unreachable) {
         console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
         console.log(report);
