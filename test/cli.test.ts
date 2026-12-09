@@ -34,6 +34,7 @@ const operands: Record<string, string[]> = {
   open: ['goal'],
   config: ['project.json'],
   'contract check': ['project.json'],
+  'setup status': ['project.json'],
   cleanup: ['project.json'],
   release: ['project.json'],
   'promote-lesson': ['project.json', '1'],
@@ -65,9 +66,12 @@ const operands: Record<string, string[]> = {
   'superagent recheck': ['event','--reason','checked'],
   'superagent limits': ['fixture','--runs-per-day','4'],
   'superagent reset-session': ['fixture'],
+  'remote-run started': ['request','--session','cloud-session','--as','fixture'],
+  'remote-run finished': ['request','--as','fixture'],
+  'remote-run failed': ['request','--reason','checked','--as','fixture'],
+  'remote-run cancel-request': ['request'],
   'schedule add': ['fixture','--name','watcher','--cron','0 9 * * *'],
   'schedule remove': ['fixture'],
-  'setup status': ['project'],
   update: ['v1.2.1'],
 };
 
@@ -241,7 +245,8 @@ test('CLI preflights help and malformed arguments for every command in its usage
     .flatMap(([, command, action]) => action ? action.split('|').map(word => command + ' ' + word) : [command!])
     .filter(command => !['--help', 'help', '-h'].includes(command)))];
   assert.ok(commands.includes('dashboard') && commands.includes('watch ack') && commands.includes('--version'));
-  assert.ok(commands.includes('contract check'));
+  assert.ok(commands.includes('contract check') && commands.includes('setup status'));
+  for (const action of ['started','finished','failed','cancel-request']) assert.ok(commands.includes('remote-run '+action));
   t.diagnostic('Command forms covered: ' + commands.length);
   for (const name of commands) await t.test(name, async () => {
     const command = name.split(' '), args = [...command, ...(operands[name] ?? [])];

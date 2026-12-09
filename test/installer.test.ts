@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
-import {dirname, isAbsolute, join} from 'node:path';
+import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -24,6 +24,7 @@ import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
+import {rememberState} from '../src/startup.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
 import {remoteCi} from '../src/remote-ci.ts';
 import type {CiBranchCleanup} from '../src/ci-check.ts';
@@ -167,6 +168,7 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
       if (args[0] === 'branch') return {ok: true, text: 'main'};
       if (args[0] === 'fetch') fetched = true;
       if (args[0] === 'ls-remote') return {ok: true, text: (args.at(-2)==='refs/tags/v'+version&&!fetched?'a':'b').repeat(40)+'\t'+args.at(-2)};
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return {ok: false, text: ''};
       if (args[0] === 'rev-parse') return {ok: true, text: (fetched && args.includes('FETCH_HEAD^{commit}') ? 'b' : 'a').repeat(40)};
       if (args.includes('--no-recreate')) temporalListening = true;
       if (args[0] === 'ci' || (args[0] === 'run' && args[1] === 'build')) assert.equal(cwd, root);
@@ -831,6 +833,67 @@ test('doctor fix honors an explicit setup opt-out', async t => {
   assert.match(f.output.join('\n'), /Dashboard autostart \| .*disabled/i);
   assert.equal(f.tasks.size, 0);
   assert.ok(!f.calls.includes('task install'));
+});
+
+test("offline doctor and setup status select the same registration from the repository's custom state",async t=>{
+  const f=fixture(t);
+  const repo=join(f.base,'project');
+  mkdirSync(join(repo,'.factory'),{recursive:true});
+  assert.equal(spawnSync('git',['init','-b','main',repo],{windowsHide:true}).status,0);
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'fixture',repo:'.',target:'main',checks:[
+    {name:'INV-1',executable:'fixture-check',args:[]},
+  ]}));
+  writeFileSync(join(repo,'.factory','contract.yaml'),`api: []
+invariants:
+  - {id: INV-1, text: Preserve order, kind: checkable, method: grep, stage: build, ticket: T-1}
+  - {id: INV-2, text: Preserve the header, kind: testable, test_tag: header, stage: build, ticket: T-2}
+ambiguities: []
+`);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const custom=join(f.base,'custom-state');
+  mkdirSync(custom);
+  await rememberState(repo,custom);
+  const store=new FactoryStore(join(custom,'factory.sqlite'));
+  const main={id:'fixture',repo,target:'main',checks:[{name:'INV-1',kind:'test' as const,executable:'fixture-check',args:[]}]};
+  let goal;
+  try{
+    store.registerProject({id:'alternate',repo,target:'alternate',checks:[]});
+    store.registerProject(main);
+    goal=store.createIntake('fixture','Preserve order',{project:main});
+  }finally{store.close();}
+  const receipt=join(custom,'native',goal.id,'artifacts','check');
+  mkdirSync(receipt,{recursive:true});
+  writeFileSync(join(receipt,'invocation.json'),JSON.stringify({id:'check',checkName:'INV-1'}));
+  writeFileSync(join(receipt,'result.json'),JSON.stringify({id:'check',exitCode:0}));
+  const run=f.system.run!;
+  f.system.run=(command,args,...rest)=>command==='git'&&args.join(' ')==='rev-parse --show-toplevel'
+    ?{ok:true,text:repo}:run(command,args,...rest);
+  const cli=fileURLToPath(new URL('../scripts/crucible.mjs',import.meta.url));
+  const assertCoverage=async (projectId:string,expected:string)=>{
+    f.output.length=0;
+    await f.run(['doctor','--offline','--json']);
+    const report=JSON.parse(f.output.join('\n'));
+    const setup=spawnSync(process.execPath,[cli,'setup','status','--json'],{
+      cwd:repo,env:{...process.env,...f.env,CRUCIBLE_STATE:'',HERDR_FACTORY_STATE:'',CRUCIBLE_DEFAULT_STATE:f.state},
+      encoding:'utf8',windowsHide:true,
+    });
+    assert.equal(setup.status,0,setup.stderr);
+    const {project,repository,contractCoverage}=JSON.parse(setup.stdout);
+    assert.equal(project,projectId);
+    assert.equal(resolve(repository.path),repo);
+    assert.equal(repository.registered,true);
+    const {summary}=contractCoverage;
+    assert.equal(summary,expected);
+    assert.equal(report.checks.find((check:{name:string})=>check.name==='Contract coverage')?.detail,summary);
+  };
+  const mainCoverage='1 of 2 invariants proven; pending: none; missing: INV-2';
+  await assertCoverage('fixture',mainCoverage);
+  rmSync(join(repo,'crucible.json'));
+  await assertCoverage('fixture',mainCoverage);
+  assert.equal(spawnSync('git',['-C',repo,'symbolic-ref','HEAD','refs/heads/alternate'],{windowsHide:true}).status,0);
+  await assertCoverage('alternate','0 of 2 invariants proven; pending: none; missing: INV-1, INV-2');
+  rmSync(join(repo,'.factory','contract.yaml'));
+  await assertCoverage('alternate','no contract');
 });
 
 test('offline doctor checks temporary configuration and state without live prerequisites', async t => {

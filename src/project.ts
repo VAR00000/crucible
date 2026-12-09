@@ -49,6 +49,8 @@ export interface Project extends GitProject {
   upstream?: { remote: string; branch: string };
   checks: CheckCommand[];
   ciChecks?: CiCheck[];
+  /** Enabling hosted writers authorizes exporting run branches to this project's private origin. */
+  remoteWriters?: {enabled?:boolean;maxConcurrent?:number};
   remoteWriterProtectedPaths?: string[];
   stall?: StallSettings;
   /** Binds automatically detected commands so later explicit edits remain authoritative. */
@@ -222,12 +224,18 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
 
 type ProjectOptions=Partial<Pick<Project,'concurrency'|'codebaseMemory'|'cleanChecks'|'cleanup'|'review'|'autonomy'|
   'parallelism'|'maxRepairRounds'|'intake'|'planning'|'architecture'|'holds'|'stall'>>&
-  {quality?:unknown;remoteWriterProtectedPaths?:unknown};
+  {quality?:unknown;remoteWriterProtectedPaths?:unknown;remoteWriters?:unknown};
 
 export function parseProjectOptions(value:ProjectOptions){
   if (value.quality !== undefined)
     throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
-  const protectedPaths = value.remoteWriterProtectedPaths;
+  const remoteWriters = value.remoteWriters as Project['remoteWriters'];
+  if(remoteWriters!==undefined&&(!remoteWriters||typeof remoteWriters!=='object'||Array.isArray(remoteWriters)||
+    Object.keys(remoteWriters).some(key=>key!=='enabled'&&key!=='maxConcurrent')||
+    remoteWriters.enabled!==undefined&&typeof remoteWriters.enabled!=='boolean'||
+    remoteWriters.maxConcurrent!==undefined&&(!Number.isSafeInteger(remoteWriters.maxConcurrent)||remoteWriters.maxConcurrent<1)))
+    throw Error('remoteWriters accepts a boolean enabled and a positive integer maxConcurrent');
+  const protectedPaths: unknown = value.remoteWriterProtectedPaths;
   if (protectedPaths !== undefined && (!Array.isArray(protectedPaths) || protectedPaths.some(path =>
     typeof path !== 'string' || /[\\:\0]/.test(path) ||
     path.replace(/\/$/, '').split('/').some(part => !part || /[. ]$/.test(part))))) {
@@ -261,7 +269,7 @@ export function parseProjectOptions(value:ProjectOptions){
   const architecture=value.architecture===undefined?undefined:parseArchitectureSettings(value.architecture);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
   const stall=value.stall===undefined?undefined:parseStallSettings(value.stall);
-  return {parallelism,planning,architecture,holds,stall,protectedPaths:protectedPaths as string[]|undefined};
+  return {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths:protectedPaths as string[]|undefined};
 }
 
 export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string,
@@ -270,7 +278,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   if (!value || typeof value.id !== 'string' || !value.id.trim()
     || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
   const {checks,ciChecks,bootstrap}=parseProjectChecks(value,{allowEmptyChecks});
-  const {parallelism,planning,architecture,holds,stall,protectedPaths}=parseProjectOptions(value);
+  const {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths}=parseProjectOptions(value);
   const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
   const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   if(value.costBudgets!==undefined)parseCostBudgets(value.costBudgets,'project');
@@ -279,6 +287,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
     concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
+    ...(remoteWriters===undefined?{}:{remoteWriters:{enabled:remoteWriters.enabled??false,maxConcurrent:remoteWriters.maxConcurrent??4}}),
     ...(protectedPaths===undefined?{}:{remoteWriterProtectedPaths:protectedPaths}),
     ...(stall?{stall}:{}),...(planning?{planning}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),

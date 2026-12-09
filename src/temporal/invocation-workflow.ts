@@ -51,7 +51,7 @@ import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedR
 
 interface InvocationActivities {
   executeInvocation(invocation:Invocation,cost?:CostAdmission):Promise<Pick<InvocationOutcome,
-    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'>>;
+    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'|'remoteWriterFallback'>>;
   stopInvocation(invocation:Invocation,holdRecoveredVerifier?:true):Promise<void|'unstarted'|'stopped'>;
 }
 const invocationOptions={startToCloseTimeout:'4 hours',heartbeatTimeout:'5 seconds',cancellationType:'WAIT_CANCELLATION_COMPLETED',
@@ -273,6 +273,7 @@ export interface InvocationOutcome {
   followUps?:string[];
   missingCheckLauncher?:true;
   buildSteps?:BuildStepEvidence;
+  remoteWriterFallback?:string;
   authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;aggregate?:FinalReviewResult;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
 
 function acceptedContribution(outcome?:InvocationOutcome):boolean{
@@ -2584,6 +2585,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
     let result=review?.contributionLead&&observation?contributionExecution(observation):observation;
     if(review?.targetSatisfaction)result={state:'completed',exitCode:0,directory:invocation.directory,targetSatisfaction:true};
     let writingRetry:{head:string;previous:InvocationOutcome}|undefined;
+    let remoteWriterFallback:string|undefined;
     for(let retried=false;!result;){
       // The machine admits this invocation as it starts: agents per ticket, all agents and local jobs.
       const slot=`${workflowInfo().workflowId}/${executing.id}`;
@@ -2625,6 +2627,11 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         view?.();
         if(gated)await CancellationScope.nonCancellable(()=>dispatch.releaseDispatchSlot(executing,slot));
       }
+      if(result.remoteWriterFallback){
+        remoteWriterFallback=result.remoteWriterFallback;
+        result=undefined;
+        continue;
+      }
       if(result.failureCode===costBudgetHold){
         observeStage?.('Waiting',executing,undefined,undefined,result.failure);
         await waitForCostRecheck(executing);
@@ -2632,6 +2639,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         result=undefined;
         continue;
       }
+      if(remoteWriterFallback)result={...result,remoteWriterFallback};
       // Ticket Verifiers and final goal reviewers are retried by their callers.
       if(!developerTurn||!incompleteModelTurn(result)||!patched('retry-incomplete-model-turn'))break;
       if(patched(guardModelRetryWorktree)){
@@ -2651,6 +2659,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       executing=retryModelInvocation(executing);
       invocation=executing;
       result=undefined;
+      remoteWriterFallback=undefined;
       retried=true;
     }
     if(review&&result.state==='completed'&&result.exitCode===0&&!(result.failure||result.failureCode)){
@@ -3490,8 +3499,9 @@ const boundedFinalReviewActivities=proxyActivities<{
 }>({startToCloseTimeout:'5 minutes',scheduleToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED',retry:{maximumAttempts:1}});
 
 function aggregateReviewBinding(prepared: Awaited<ReturnType<typeof prepareAggregateGoalReview>>): AggregateReviewBinding {
-  const { invocation, candidate, target, fingerprint, repairOutcome, delivered } = prepared;
-  return { invocation: invocationLocation(invocation), candidate, target, fingerprint, repairOutcome, ...(delivered?{delivered}:{}) };
+  const { invocation, candidate, target, fingerprint, repairOutcome, delivered, contractReport } = prepared;
+  return { invocation: invocationLocation(invocation), candidate, target, fingerprint, repairOutcome,
+    ...(delivered?{delivered}:{}), ...(contractReport?{contractReport}:{}) };
 }
 
 export type AwaitFinalReviewEvidence=(waiting:AssignmentWait,deadline:number)=>Promise<'recheck'|'expired'>;

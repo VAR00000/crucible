@@ -237,6 +237,8 @@ test('Windows conversion leaves a late protected occupant alone and reports both
     return true;
   });
   assert.equal(readFileSync(database(directory),'utf8'),'protected occupant');
+  // The cleanup audit reads recognized stores before removing the fixture directory.
+  fs.renameSync(database(directory),join(watcher,'protected-occupant.txt'));
 });
 
 test('Windows conversion restores the original watcher when installation fails with the path free',async t=>{

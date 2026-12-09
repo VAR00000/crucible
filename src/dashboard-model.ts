@@ -14,6 +14,7 @@ import type {WhatsNew} from './changelog.ts';
 import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
 import type {MachineLease} from './machine-leases.ts';
 import type {SuperagentAction,SuperagentSnapshot} from './superagent-queue.ts';
+import type {RemoteWriterRequest} from './remote-writer.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
 import {missingProjectCheckStep} from './project-check-step.ts';
@@ -25,6 +26,7 @@ export interface TicketLink {label:string; url:string; title:string; closed?:boo
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
 export interface TimedEvent {
   stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; base?:string; policyHash?:string; resumeAt?:string;
+  remoteWriterFallback?:string;
   observedGuardDenials?:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
@@ -172,6 +174,7 @@ export interface GoalFacts {
   aggregatePassed?:boolean;
   aggregateUnavailable?:string;
   aggregateFindings?:string[];
+  aggregateContractCoverage?:string;
   aggregateHold?:FinalReviewHold;
   historyMissing?:boolean;
   workerRecovery?:{reason:string;command:string};
@@ -375,6 +378,7 @@ export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unk
   workerRecovery?:string; lastWorkerExit?:string; workerLogWarning?:string}
 export interface DashboardView {
   superagent?:SuperagentSnapshot;
+  remoteWriterRequests?:(RemoteWriterRequest&{provider:'Claude cloud'})[];
   at:string; state:string; build:string; temporalUi:string; banners:string[];
   bannerEvents?: (string|null)[];
   bannerKeys?: string[];
@@ -557,6 +561,8 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
     // A repair after the owner's decision says so: "after your decision", "2nd after your decision".
     const held = steps.at(-1)?.owner;
     if (held) {decided++;developer.note = (decided===1?'':ordinal(decided)+' ')+'after your decision';}
+    const fallback=round.find(event=>event.remoteWriterFallback)?.remoteWriterFallback;
+    if(fallback)developer.note=[developer.note,'Local fallback. '+fallback].filter(Boolean).join(' · ');
     for (const step of [developer,verifier,checks,merged]) step.id = 'a'+index+'-'+step.name.split(' ')[0]!.toLowerCase();
     const failing = [checks,...ci,verifier].find(step=>step.state==='failed');
     const handed = repairs.find(repair=>repair.round===attempt+1)?.findings ?? (last ? stopFindings : undefined);
@@ -1365,7 +1371,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   const live = !review && goal.aggregateReview ? goal.aggregateReview : undefined;
   const unavailableReview = goal.aggregateUnavailable ? finalReviewCouldNotRun(goal.aggregateUnavailable) : undefined;
   const cancelled=outcomes.some(outcome=>outcome.step==='Cancelled');
-  const aggregateRejected = !cancelled&&!unavailableReview&&goal.status==='COMPLETED'&&(goal.aggregatePassed??goal.aggregateReview?.pass)===false;
+  const aggregateRejected = (!cancelled||!!goal.aggregateContractCoverage)&&!unavailableReview&&goal.status==='COMPLETED'&&(goal.aggregatePassed??goal.aggregateReview?.pass)===false;
   const missingReview = !cancelled&&outcomes.length>1&&goal.status==='COMPLETED'&&goal.aggregatePassed!==true&&!aggregateRejected&&
     outcomes.every(outcome=>outcome.state!=='blocked')
     ? unavailableReview??finalReviewCouldNotRun('The final review returned no usable verdict.') : undefined;
@@ -1374,13 +1380,14 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   const rejection = aggregateRejected ? [reviewFindings?.[0],review?.verdict?.pass===false?review.verdict.points[0]:undefined,
     goal.aggregateReview?.summary].map(plain).find(Boolean) : undefined;
   const reviewFailure = missingReview??(aggregateRejected?rejection??'The final review rejected the goal.':undefined);
+  const coverageNote = [reviewFailure,goal.aggregateContractCoverage].filter(Boolean).join(' · ');
   const reviewStep:StepView[] = single ? [] : [{name:'Final review',id:'final-review',
     state:reviewFailure?'failed':unavailableReview?'todo':aggregateWaiting?'waiting':review?.verdict ? (review.verdict.pass?'done':'failed') : review||live&&!live.end ? 'current'
       : live?.pass===false?'failed':goal.aggregatePassed===true||live?.pass===true?'done':summaryStep.state==='done'&&goal.status==='RUNNING'?'current':'todo',
     at:review?.at??live?.at,end:review?.end??live?.end??(reviewFailure||unavailableReview?goal.closedAt:undefined),
-    note:reviewFailure??unavailableReview??(aggregateWaiting?goal.aggregateHold?.reason??'waiting for evidence':goal.aggregatePassed===true?'whole goal passed':
+    note:unavailableReview??(coverageNote||(aggregateWaiting?goal.aggregateHold?.reason??'waiting for evidence':goal.aggregatePassed===true?'whole goal passed':
       review?.verdict ? (review.verdict.pass?'whole goal passed':'whole goal rejected')
-      : live?.pass!==undefined?(live.pass?'whole goal passed':live.summary||'whole goal rejected'):live?'the Verifier reviews all tickets together':'whole goal, after the last ticket'),
+      : live?.pass!==undefined?(live.pass?'whole goal passed':live.summary||'whole goal rejected'):live?'the Verifier reviews all tickets together':'whole goal, after the last ticket')),
     ...(reviewFindings?.length?{findings:reviewFindings}:{}),
     ...(review?.verdict?{verdict:review.verdict}:{})}];
   const finalReview:GoalView['finalReview'] = !single && goal.aggregateReview ? {
@@ -1676,7 +1683,8 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
 
 /** The page: what runs now, what needs the owner, and finished work newest first. */
 export function dashboardView(all:GoalView[], context:{at:string;state:string;build:string;release?:Release|null;versionLabel?:string;temporalUi:string;health:Health;
-  projects:DashboardView['projects'];whatsNew?:DashboardView['whatsNew'];machineLeases?:DashboardView['machineLeases'];machineLeasesUnavailable?:boolean;budgetBanners?:string[]}):DashboardView {
+  projects:DashboardView['projects'];whatsNew?:DashboardView['whatsNew'];machineLeases?:DashboardView['machineLeases'];machineLeasesUnavailable?:boolean;budgetBanners?:string[];
+  remoteWriterRequests?:RemoteWriterRequest[]}):DashboardView {
   const goals = all.filter(goal=>!goal.hidden);
   const banners:string[] = [...(context.budgetBanners??[])];
   const activity = all.some(goal=>goal.active);
@@ -1749,5 +1757,6 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   return {at:context.at,state:context.state,build:context.build,temporalUi:context.temporalUi,banners,
     ...(machineLeases?{machineLeases}:{}),
     ...(context.release!==undefined?{release:context.release}:{}),...(context.versionLabel?{versionLabel:context.versionLabel}:{}),
+    ...(context.remoteWriterRequests?{remoteWriterRequests:context.remoteWriterRequests.map(request=>({...request,provider:'Claude cloud' as const}))}:{}),
     ...(context.whatsNew?{whatsNew:context.whatsNew}:{}),running,needsYou,drafts,recent,projects:context.projects,history};
 }

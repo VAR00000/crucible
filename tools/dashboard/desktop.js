@@ -1,6 +1,6 @@
 import {ago,checkSeconds,clock,goalStatus,nowBoard,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,queueRow,splitProgress,stepDuration,ticketLabel,ticketStatusItem,trackerLinks} from './view.js';
 import {superagentDecisionLink} from './superagent-view.js';
-import {projectPage} from './project-view.js';
+import {contractCheckRecord,projectPage} from './project-view.js';
 
 const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
 const columns = [['ticket','Ticket'],['status','Status'],['role','Current role'],['activity','Latest activity'],['updated','Updated']];
@@ -495,6 +495,12 @@ export function desktopDashboard(root, ui) {
     },
     invalidate() {signature=undefined;},
     initialProject(id) {filters.project=id??'';},
+    contractCheck(goal,ticket,name) {
+      const coverage=projectSetup?.value?.contractCoverage;
+      if(coverage?.goal!==goal)return;
+      const proof=coverage.invariants?.find(item=>item.id===name)?.proof;
+      if(proof?.kind==='check'&&(proof.run.outcome??null)===ticket)return proof;
+    },
     selectDetail(goal,outcome) {
       const key = goal.id+'/'+(outcome?.key??'');
       if (detailKey!==key) {detailKey=key;detailTab='pipeline';}
@@ -513,7 +519,7 @@ export function desktopDashboard(root, ui) {
   };
 }
 
-function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
+function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab}) {
   const {h,external,openSheet,controls,note,needBlock,activityBlock,decidedLine,decisionDetail,requestTickets,splitLine,helpFor,
     reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,withEarlier,commitLink,live} = ui;
   const item = outcome??(goal.outcomes.length===1 ? goal.outcomes[0] : goal);
@@ -663,7 +669,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,tab,setTab}) {
         context('Findings',findingsBlock(item,true)),
         item.caseList?.length?context('Closed case list',h('ul',{'aria-label':'Closed case list'},
           item.caseList.map(item=>h('li',null,h('code',null,item.id),' · '+item.text)))):null,
-        context('Check results',checkResultsBlock(item,true)),
+        context('Check results',checkProof?contractCheckRecord(h,checkProof):null,checkResultsBlock(item,!checkProof)),
         decisions.length?context('Decisions',decisions.map(decisionBlock)):
           inlineDecisions.size?null:context('Decisions',h('p',{class:'muted'},'No decisions recorded.')),
         context('Dependencies',dependencies.length?h('ul',null,dependencies.map(ticket=>h('li',null,

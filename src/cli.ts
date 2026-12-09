@@ -36,7 +36,8 @@ import {applyInstallationEnvironment, distributionRoot, readInstallation, regist
   type Installation} from './installation-profile.ts';
 
 import {watchCommand,type WatchCommand} from './watch-cli.ts';
-import {drainOwnerWakes} from './watch-queue.ts';
+import {drainOwnerWakes,readRemoteWriterRequests,WatchQueue} from './watch-queue.ts';
+import type {RemoteWriterReport} from './remote-writer.ts';
 import {leaseKinds,type LeaseKind} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import type {LeaseCommand} from './lease-cli.ts';
@@ -130,6 +131,10 @@ const commands: Record<string, CommandSyntax> = {
   'superagent recheck': {usage:' <event> --reason <text>'+superagentUsage+jsonUsage,operands:[1,1],requires:'reason',options:['reason','json']},
   'superagent limits': {usage:' <name>'+wakeLimitUsage+jsonUsage,operands:[1,1],options:[...wakeLimitOptions,'json']},
   'superagent reset-session': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
+  'remote-run started': {usage:' <request-id> --session <id> [--url <url>] --as <name>',operands:[1,1],requires:'as',options:['session','url']},
+  'remote-run finished': {usage:' <request-id> [--commit <sha>] --as <name>',operands:[1,1],requires:'as',options:['commit']},
+  'remote-run failed': {usage:' <request-id> --reason <text> --as <name>',operands:[1,1],requires:'as',options:['reason']},
+  'remote-run cancel-request': {usage:' <request-id>',operands:[1,1]},
   'schedule add': {usage:' <schedule> --name <watcher> (--cron <expression> | --at <time>) [--note <text>]'+superagentUsage+jsonUsage,
     operands:[1,1],requires:'name',options:['name','cron','at','note','json']},
   'schedule list': {usage:superagentUsage+jsonUsage,options:['json']},
@@ -147,7 +152,7 @@ const commands: Record<string, CommandSyntax> = {
 const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
   'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
-  'as','session','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
+  'as','session','url','commit','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
   'launcher','launcher-cwd',...wakeLimitOptions]);
 const exclusiveOptions = [
   ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke','ensure'],
@@ -196,7 +201,7 @@ function parseCommandLine(input: string[]) {
     process.exit(1);
   }
   const child = base+' '+words[0];
-  const grouped=['watch','project','contract','notify','lease','superagent','schedule'].includes(base??'');
+  const grouped=['watch','project','contract','notify','lease','superagent','schedule','remote-run'].includes(base??'');
   const subcommand = (grouped||base==='setup')&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
   if (subcommand) words.shift();
@@ -230,6 +235,8 @@ function parseCommandLine(input: string[]) {
   }
   if (spec.requires&&!options.has(spec.requires)) fail('--'+spec.requires+' is required.');
   if (name==='superagent connect'&&!options.has('session')) fail('--session is required.');
+  if (name==='remote-run started'&&!options.has('session')) fail('--session is required.');
+  if (name==='remote-run failed'&&!options.has('reason')) fail('--reason is required.');
   if (name==='schedule add'&&!options.has('cron')&&!options.has('at')) fail('Choose --cron or --at.');
   if (name==='superagent complete'&&!options.has('reason')) fail('--reason is required.');
   if (name==='notify escalate'&&options.has('reason')&&!options.has('as')) fail('Use --as with --reason.');
@@ -364,7 +371,9 @@ const jsonOutput = options.has('json');
 const output=()=>reportOutput(state);
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 let superagentContext:SuperagentInvocation|undefined;
-const watcherCommand=watcher||startupCommand==='superagent'||startupCommand==='schedule';
+const watcherCommand=watcher||startupCommand==='superagent'||startupCommand==='schedule'||startupCommand==='remote-run';
+const remoteWriterStatus=(goal?:string)=>readRemoteWriterRequests(state,{...superagentContext?.scope,
+  goal:goal??superagentContext?.scope.goal,superagent:superagentContext?.actor.name});
 async function ownerWakeExit(code:number,retryState?:string){
   try{
     const undelivered=await drainOwnerWakes(retryState);
@@ -392,6 +401,21 @@ if(asSuperagent||watcherCommand){
     if(watcher){
       const result=await watchCommand(watcher,options,args[2],commandArgs,state,superagentContext?.actor);
       process.exit(await ownerWakeExit(result??0,state));
+    }
+    if(startupCommand==='remote-run'){
+      if(!existsSync(join(state,'watcher','queue.sqlite')))throw Error('No remote writer request with that ID is in scope.');
+      const reports:Record<string,()=>RemoteWriterReport>={
+        started:()=>({state:'started',sessionId:options.get('session')!,sessionUrl:options.get('url')}),
+        finished:()=>({state:'finished',commit:options.get('commit')}),
+        failed:()=>({state:'failed',reason:options.get('reason')!}),
+        'cancel-request':()=>({state:'cancelled'}),
+      };
+      const queue=new WatchQueue(state,{busyMs:750});
+      try{
+        const request=queue.reportRemoteWriter(args[2]!,reports[args[1]!]!(),superagentContext?.actor);
+        writeFileSync(1,output().json(request)+'\n');
+      }finally{queue.close();}
+      process.exit(0);
     }
     if(startupCommand==='superagent'||startupCommand==='schedule'){
       const {superagentCommand,scheduleCommand}=await import('./superagent-cli.ts');
@@ -499,7 +523,7 @@ if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!ar
   ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','land','backfill-acceptance'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
 }
-if(startupCommand==='contract'){
+if(commandName==='contract check'){
   const {contractCheck}=await import('./contract-cli.ts');
   process.exit(await contractCheck(state,args[2],jsonOutput,explicitState===undefined));
 }
@@ -534,7 +558,7 @@ if(readOnly&&!existsSync(stateFile)){
     process.exit(1);
   }
   if(startupCommand==='status'){
-    console.log(output().json({release:activeRelease(state),goals:[],...(jsonOutput?{cost:invocationSpendReport(state)}:{})},2));
+    console.log(output().json({release:activeRelease(state),goals:[],...(jsonOutput?{cost:invocationSpendReport(state),remoteWriterRequests:remoteWriterStatus()}:{})},2));
   }else if(startupCommand==='backfill-acceptance')console.log('No delivered tickets found.');
   else console.log('[]');
   process.exit(0);
@@ -852,7 +876,7 @@ try {
       });
       const {control,...details}='control' in status?status:{...status,control:undefined};
       const {controlRevision,revision:_appliedRevision,...controlState}=control??{};
-      const report=output().json({...details,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal))}:{})},2);
+      const report=output().json({...details,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
       if (unreachable) {
         console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
         console.log(report);
@@ -946,7 +970,7 @@ try {
       ...(intake.release?{release:intake.release}:{}),
       status: intake.temporalAdmission || (intake.pending && intake.temporalTurn)
         ? await temporalConversationStatus(store,intake.id,address,undefined,{readOnly}) : store.goalStatus(intake.id) })));
-    console.log(output().json({release:activeRelease(state),goals,...(jsonOutput?{cost:invocationSpendReport(state,store,visible,!!(superagentContext?.scope?.project||superagentContext?.scope?.goal))}:{})},2));
+    console.log(output().json({release:activeRelease(state),goals,...(jsonOutput?{cost:invocationSpendReport(state,store,visible,!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus()}:{})},2));
   } else if (command === 'backfill-acceptance') {
     const {backfillTicketAcceptance}=await import('./tickets.ts');
     const apply=applyBackfill;

@@ -49,6 +49,9 @@ if(tool==='gh'){
   }
   else if(action==='list')process.stdout.write(JSON.stringify(createdItems().reverse()));
   else if(args[0]==='api'&&args.includes('user'))process.stdout.write(JSON.stringify({id:1,login:filingAccount}));
+  else if(args[0]==='api'&&args[1]==='repos/acme/widgets'){
+    process.stdout.write(JSON.stringify({full_name:'acme/widgets',visibility:process.env.FAKE_GH_VISIBILITY}));
+  }
   else if(args[0]==='api'&&args[1].endsWith('/comments')){
     process.stdout.write(JSON.stringify((comments()[args[1].split('/').at(-2)]??[]).map(body=>({body}))));
   }

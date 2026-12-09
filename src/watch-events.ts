@@ -1,17 +1,20 @@
 import {createHash} from 'node:crypto';
 import type {DashboardView,GoalResult,GoalView} from './dashboard-model.ts';
 import {stallDefaults,type StallSettings} from './project.ts';
+import type {RemoteWriterInput} from './remote-writer.ts';
 
 export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','escalation'] as const;
 export type WakeKind=typeof wakeKinds[number];
 export const watchKinds=[...wakeKinds,'progress','scheduled','hold-resolved'] as const;
 export type WatchKind=typeof watchKinds[number];
+type EventKind=WatchKind|'remote-writer-request';
 export type EventResolution={actor:string;at:string;decision:string};
-type EventDetails={kind:WatchKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
-  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution};
+type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
+  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
+  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'>};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
-export const ownerNotice=(kind:WatchKind)=>kind==='needs-owner'||kind==='stalled';
+export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';
 export const ownerNoticeKinds="('needs-owner','stalled')";
 export const matchesWatchKind=(kind:string,events:string)=>`(${kind} IN (${events}) OR ${kind}='stalled' AND 'needs-owner' IN (${events}))`;
 

@@ -1,8 +1,8 @@
-import {dirname,join,resolve} from 'node:path';
-import {repositoryProjectFile} from './backend-config.ts';
-import {projectFile} from './dashboard-actions.ts';
+import {join} from 'node:path';
+import {projectContractStatus} from './contract-cli.ts';
 import {readDashboardRecord} from './dashboard-launch.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
+import {selectProject} from './project-selection.ts';
 import {localProjectGit} from './project-setup-findings.ts';
 import {readSuperagentSetup} from './watch-queue.ts';
 
@@ -14,14 +14,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
 }={}){
   let projects;
   try{projects=registeredProjects(state);}catch{/* Repository inspection is available without the project registry. */}
-  const selected=selector&&projects?.find(project=>project.id===selector);
-  if(registeredOnly&&!selected)throw Error('Select a registered project by ID.');
-  const directory=resolve(selector??'.');
-  const explicitFile=!selected&&selector&&/\.json$/i.test(selector)?directory:undefined;
-  const start=selected?selected.repo:explicitFile?dirname(explicitFile):directory;
-  const repo=selected?selected.repo:localProjectGit(start,'rev-parse','--show-toplevel')??start;
-  const registered=selected||projects?.find(project=>resolve(project.repo)===resolve(repo));
-  const file=explicitFile??(registered?projectFile(state,registered):repositoryProjectFile(repo));
+  const selection=selectProject(state,projects??[],selector,registeredOnly);
+  const {repo,file,registered}=selection;
   const details=await readProjectSetup(repo,file,registered,{localAppData});
   const {config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,permissions,candidates,readiness,configurationProblems,
     checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,budgetsAvailable,configurationUnavailable}=details;
@@ -49,6 +43,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     details.identity&&registered?item('done','The Git project is registered.'):
     item('missing',details.identity?'Project configuration is present. Register the project to open its dashboard page.':
       file?'The project identity could not be read.':'Git is present. Project configuration is missing.');
+  let contractCoverage;
+  try{contractCoverage=projectContractStatus(state,selection);}
+  catch{contractCoverage={summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};}
   return {
     project:id??null,
     repository:{...repositoryStatus,
@@ -62,6 +59,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       checksProblem?unreadable('Checks',checksProblem):checks.length?item('done','Required check commands are configured.'):
       pending('checks',candidates.length?'Check candidates were inferred from repository files.':'No check commands are configured.')),
       configured:checks,candidates},
+    contractCoverage,
     readiness:[...readiness.filter(({kind})=>!(kind==='tracker'&&(trackerProblem||configurationUnavailable)||
       kind==='checks'&&(checksProblem||configurationUnavailable))).map(({kind,line,ready})=>{
       const reason=kind==='files'?'Repository files could not be listed.':line;
@@ -86,7 +84,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         pending('chat',agents?.some(agent=>agent.chat==='unreachable')?'The registered chat is unreachable.':
           registrations?'No registered superagent has a chat connection.':'Chat connection status is unavailable.'),
       agents:agents??[]},
-    remoteWriters:{available:false,...pending('remoteWriters','This installation has no remote writer support.')},
+    remoteWriters:details.remoteWriters?.enabled
+      ?{available:true,...item('done','Remote writers are enabled for this project.')}
+      :{available:false,...pending('remoteWriters','Remote writers are disabled for this project.')},
     intakeWorkflow:details.intakeWorkflow,
     dashboard:{projectPath:dashboardPath??null,url:dashboardPath&&dashboard?new URL(dashboardPath,'http://127.0.0.1:'+dashboard.port).href:null},
     ...(problem?{problem}:{}),
@@ -94,7 +94,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
 }
 
 export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStatus>>):string{
-  const {repository,checks,readiness,models,permissions,budgets,superagent,remoteWriters,dashboard}=status;
+  const {repository,checks,readiness,models,permissions,budgets,superagent,remoteWriters,dashboard,contractCoverage}=status;
+  const detail='detail' in contractCoverage?contractCoverage.detail:undefined;
   const line=(label:string,value:{status:SetupState;reason:string})=>label+' ['+value.status+'] '+value.reason;
   return [
     line('Repository ('+repository.state+')',repository),
@@ -103,6 +104,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     line('Checks',checks),
     ...checks.configured.map(check=>'  '+check.stage+' · '+check.name+('executable' in check?' · '+check.executable:'')),
     ...checks.candidates.map(check=>'  Candidate · '+check.stage+' · '+[check.executable,...check.args].join(' ')),
+    'Contract coverage · '+contractCoverage.summary,...(detail?['  '+detail]:[]),
     ...readiness.map(finding=>line('Readiness · '+finding.kind,finding)),
     line('Models',models),...models.roles.map(role=>'  '+role.role+' · '+role.backend+' · '+role.model+(role.effort?' · '+role.effort:'')),
     ...models.findings.map(({role,reason})=>line('  '+role,item('missing','Settings could not be read. '+reason))),

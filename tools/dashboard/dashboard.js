@@ -1,5 +1,6 @@
 import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
+import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
 import {machineLeaseRow} from '/view.js';
 import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage} from '/superagent-view.js';
@@ -677,18 +678,19 @@ let composed = {project:'',chosen:'',text:''}, focusAfter = '', opener;
 function openSheet(target) {
   if ($('sheet').hidden) opener = document.activeElement;
   const params = hashParams();
-  for (const name of ['detail','ticket','need','tracker','start']) params.delete(name);
+  for (const name of ['detail','ticket','need','tracker','start','check']) params.delete(name);
   if (target.start!==undefined) {composed = {project:target.start,chosen:target.start,text:target.text??''};params.set('start',target.start||'-');}
   else if (target.tracker) params.set('tracker',target.tracker);
   else {
     params.set('detail',target.detail);
     if (target.ticket) params.set('ticket',target.ticket);
     if (target.needKey) params.set('need',target.needKey);
+    if (target.check) params.set('check',target.check);
   }
   focusAfter = target.focus ?? '';
   setHash(params,$('sheet').hidden);
 }
-const closeSheet = () => leave(['detail','ticket','need','tracker','start']);
+const closeSheet = () => leave(['detail','ticket','need','tracker','start','check']);
 addEventListener('popstate',route);
 function route() {
   PAGE = pageOfUrl();
@@ -825,13 +827,15 @@ function renderSheet() {
   const queued = desktop.queuedTicket(params.get('tracker'));
   const goal = detail ? findGoal(detail) : undefined;
   const ticketKey = params.get('ticket');
+  const check = params.get('check');
+  const checkProof = detail && check ? desktop.contractCheck(detail,ticketKey,check) : undefined;
   const outcome = ticketKey===null ? undefined : goal?.outcomes.find(item=>item.key===ticketKey);
   const needKey = params.get('need');
   const cases = goal ? ownerCases(goal).filter(card=>ticketKey===null||card.ticketKey===ticketKey) : [];
   const selected = cases.find(card=>card.key===needKey);
   const card = selected ?? primaryOwnerCase(cases);
   const staleTicket = detail!==null && ticketKey!==null && !outcome;
-  const open = !!goal || staleTicket || !!queued || start!==null;
+  const open = !!goal || staleTicket || !!checkProof || !!queued || start!==null;
   if (!open) {
     if (!sheet.hidden) {
       sheet.hidden = true;document.documentElement.classList.remove('sheet-open');$('sheet-body').replaceChildren();
@@ -840,12 +844,15 @@ function renderSheet() {
     }
     return;
   }
-  const targetKey = JSON.stringify([detail,ticketKey,queued?.id,start]);
+  const targetKey = JSON.stringify([detail,ticketKey,queued?.id,start,check,checkProof?.run.id]);
   const changedTarget = sheet.hidden||sheet.dataset.target!==targetKey;
   sheet.dataset.target = targetKey;
   sheet.dataset.detail = String(start===null);
   sheet.hidden = false;document.documentElement.classList.add('sheet-open');
-  if ((staleTicket || goal?.detailsUnavailable) && cases.length) {
+  if (checkProof && (!goal || staleTicket || goal.detailsUnavailable)) {
+    setSheetTitle(ticketKey ? 'Ticket '+ticketKey : 'Check results');
+    reconcile($('sheet-body'),[checkProof],()=>targetKey,()=>h('div',{class:'sheet-detail'},contractCheckRecord(h,checkProof)));
+  } else if ((staleTicket || goal?.detailsUnavailable) && cases.length) {
     setSheetTitle(goal.title);
     reconcile($('sheet-body'),[{goal,ticketKey,needKey}],()=>JSON.stringify([detail,ticketKey,needKey]),
       ()=>h('div',{class:'sheet-detail'},cases.map(entry=>needBlock(entry,true))));
@@ -858,8 +865,8 @@ function renderSheet() {
     const activeTab = desktop.selectDetail(goal,outcome);
     setSheetTitle(goal.projectName+' · '+(outcome ? ticketLabel(outcome) : goal.title),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
-      ()=>desktop.detail(goal,outcome,{scoped,cases,card}),
-      '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth:''));
+      ()=>desktop.detail(goal,outcome,{scoped,cases,card,checkProof}),
+      '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth:'')+'|'+JSON.stringify(checkProof));
   } else if (queued) {
     setSheetTitle(queued.ticket+' · '+queued.title,queued.title);
     reconcile($('sheet-body'),[queued],item=>item.id,()=>desktop.queuedDetail(queued));
@@ -872,8 +879,15 @@ function renderSheet() {
     if (changedTarget) $('sheet-body').scrollTop = 0;
     queueMicrotask(()=>{
       const target = focusAfter==='reply' ? (selected&&document.getElementById(replyId(selected.key,true)))??$('sheet-body').querySelector('textarea')
-        : focusAfter==='approval' ? $('sheet-body').querySelector('.approval .callout-title') : start!==null ? $('start-text') : $('sheet-close');
+        : focusAfter==='approval' ? $('sheet-body').querySelector('.approval .callout-title')
+        : checkProof ? $('contract-check-run') : start!==null ? $('start-text') : $('sheet-close');
       if (focusAfter==='approval') $('sheet-body').querySelector('.approval')?.scrollIntoView({block:'start'});
+      if (checkProof) {
+        const record=$('contract-check-run');
+        const section=record?.closest('details');
+        if (section) section.open=true;
+        record?.scrollIntoView({block:'nearest'});
+      }
       (target ?? $('sheet-close')).focus({preventScroll:true});
       focusAfter = '';
     });

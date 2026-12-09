@@ -173,6 +173,16 @@ test('contract check reports the latest goal evidence in text and JSON', t => {
   assert.equal(plain.status, 0, plain.stderr);
   assert.match(plain.stdout, /Contract is valid/);
   assert.match(plain.stdout, /3 of 8 invariants proven; pending: INV-5, INV-6, INV-8; missing: INV-4, INV-7/);
+  const setupStatus = (...args: string[]) => spawnSync(process.execPath,
+    [cli, 'setup', 'status', '--state', state, 'sample', ...args], {cwd: repo, env, encoding: 'utf8'});
+  const status = setupStatus();
+  assert.equal(status.status, 0, status.stderr);
+  const summary = plain.stdout.split('\n')[1];
+  assert.ok(status.stdout.split('\n').includes('Contract coverage · ' + summary));
+  const statusJson = setupStatus('--json');
+  assert.equal(statusJson.status, 0, statusJson.stderr);
+  assert.equal(JSON.parse(statusJson.stdout).contractCoverage.summary, summary);
+
   const json = command('sample', '--json');
   assert.equal(json.status, 0, json.stderr);
   assert.deepEqual(JSON.parse(json.stdout), {
@@ -228,6 +238,9 @@ test('contract check reports the latest goal evidence in text and JSON', t => {
   assert.equal(invalidText.status, 1);
   assert.match(invalidText.stderr, /line 19, ambiguities\[0\]\.confidence/);
   rmSync(path);
+  const absent = setupStatus();
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.match(absent.stdout, /^Contract coverage · no contract\n  \.factory\/contract\.yaml records project invariants/m);
   mkdirSync(path);
   const unreadableContract = command(config, '--json');
   assert.equal(unreadableContract.status, 1);

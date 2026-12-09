@@ -11,6 +11,7 @@ import {Context} from '@temporalio/activity';
 import {HerdrAdapter} from '../../src/herdr.ts';
 import {checkEnvironment} from '../../src/check-environment.ts';
 import {executeFixtureCommand} from './service.mjs';
+import {usesRemoteWriter} from '../../src/temporal/remote-writer-activity.ts';
 
 Runtime.install({logger:new DefaultLogger('WARN')});
 const [,,address,taskQueue,workflowsPath,mode,bundlePath,commandMode,namespace='default']=process.argv;
@@ -52,9 +53,15 @@ try{
   // inputs can run locally and retain the same command and input evidence.
   const localCommands=commandMode==='fixture-commands';
   if(localCommands)HerdrAdapter.prototype.checkEnvironment=async()=>checkEnvironment();
+  const executeRemoteFixture=async(spec,cost)=>{
+    if(!await usesRemoteWriter(spec,process.env.HERDR_TEMPORAL_FACTORY_STATE,Context.current().info.workflowExecution.workflowId))
+      throw Error('Expected a remote writer in the restart fixture');
+    return configured.executeInvocation(spec,cost);
+  };
   const worker=await createFactoryWorker({connection,namespace,taskQueue,maxHeartbeatThrottleInterval:'1 second',
     ...(bundlePath?{workflowBundle:{codePath:bundlePath}}:{workflowsPath:workflowsPath??fileURLToPath(new URL('../../src/temporal/workflows.ts',import.meta.url))}),
-    ...(mode==='workflow-only'?{}:{activities:localCommands?{...configured,executeInvocation:executeFixtureCommand}:configured})});
+    ...(mode==='workflow-only'?{}:{activities:localCommands?{...configured,executeInvocation:executeFixtureCommand}:
+      commandMode==='remote-writer-fixture'?{...configured,executeInvocation:executeRemoteFixture}:configured})});
   process.on('message',message=>{if(message==='shutdown')worker.shutdown();});
   await worker.run();
 }finally{await connection.close();if(process.connected)process.disconnect();}

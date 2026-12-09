@@ -198,6 +198,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
   const [author, children, review] = prepared;
   assert.deepEqual(children, []);
   assert.deepEqual(author.backend, codex);
+  assert.equal(author.remoteWriter, undefined);
   assert.deepEqual(review.invocation.backend, copilot);
   assert.notEqual(author.id, review.invocation.id);
   assert.equal(author.agent.task, 'Report current behavior');
@@ -229,7 +230,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
   assert.deepEqual(factory.intake(ready.id), ready);
   writeFileSync(sourcePath, sourceBytes);
   const path = join(directory, 'goal.json');
-  const retained = JSON.stringify({ intake, project, backend, directory: join(directory, 'goal'),
+  const retained = JSON.stringify({ intake, project: {...project,remoteWriters:{enabled:true,maxConcurrent:2}}, backend, directory: join(directory, 'goal'),
     route: { state: process.platform === 'win32' ? realpathSync.native(state).toLowerCase() : realpathSync.native(state), admission: 'temporal', attempt } });
   writeFileSync(path, retained);
   const manifest = { path, sha256: createHash('sha256').update(retained).digest('hex') };
@@ -246,6 +247,10 @@ test('root preparation captures both qualified roles and preserves the reserved 
   }
   const first = await prepareGoalOutcome(manifest, plan[1], 'goal-work');
   const [goalAuthor, , goalReview] = first;
+  // The remote Developer uses the captured tracker policy to check the origin's visibility.
+  assert.deepEqual(goalAuthor.remoteWriter,{project:project.id,goal:intake.id,ticket:JSON.stringify([project.id,intake.id,'behavior']),
+    ticketLabel:'behavior',maxConcurrent:2,protectedPaths:undefined,tracker:{type:'none'}});
+  assert.equal(goalReview.invocation.remoteWriter,undefined);
   if (process.platform === 'win32') {
     assert.equal(realpathSync.native(goalAuthor.cwd), join(physicalRoot, 'goal-work', 'work'));
     assert.equal(goalReview.invocation.cwd, goalAuthor.cwd);

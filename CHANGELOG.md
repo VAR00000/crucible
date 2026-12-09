@@ -8,7 +8,16 @@
 - Installing or refreshing the superagent installs a router and focused skills for setup, intake, holds and operating Crucible.
 - The installed cloud skill explains which checks can run in hosted CI and why project work stays on the local installation.
 - The superagent runs authorized commands and makes approved file edits itself during setup, intake, hold handling and recovery.
-
+- Run the same seeded testbed tickets on two Crucible versions and compare delivery, reviews, usage and owner questions in a Markdown report.
+- Eval runs count ticket satisfaction and supersession questions, apply matching scripted answers, and report when an owner answer is needed.
+- Eval review totals exclude aggregate failures caused by outcomes blocked before review.
+- Project coverage links open the passing check run in ticket detail or the tagged test result on the Project page.
+- `crucible setup status` and `crucible doctor` show the same contract coverage, including when a repository uses a custom state directory.
+- Final review checks invariants named in the brief, edited in the contract, or affected by changed checks or removed or renamed tagged tests, and flags missing evidence such as a removed check.
+- The first prompt in a new Claude or Copilot session counts against its new goal's budget.
+- Agents can start without a spending-ledger write when no budget is configured, and Crucible still records their usage.
+- The test suite fails the affected test file when it finds an unreadable watcher queue.
+- The test suite waits for each file's server cleanup before checking its retained databases in read-only mode.
 - Every dashboard warning has a Mark handled action, including a warning shown on its own.
 - Open a project from the dashboard to inspect its setup, readiness, and 7- or 30-day ticket and spending stats.
 - Project Setup lists check names, stages, and executable names and hides credentials in tracker URLs.
@@ -22,6 +31,10 @@
 - Contract coverage shows the path and read error for unreadable evidence alongside the affected pending invariants.
 - Crucible bundles eight more Matt Pocock skills and refreshes the existing methods from upstream.
 - The Orchestrator can use Wayfinder to map decisions for very large requests and resolve the blocking questions in chat.
+- Remote writer requests send the connected superagent chat the run branch, repository and writer brief for a hosted Claude session.
+- Pending remote writer requests reach the connected chat after the superagent resumes.
+- Superagents can report remote writer sessions as started, finished or failed, and Crucible can cancel outstanding requests.
+- JSON status and dashboard data include remote writer request states and session links.
 
 - Crucible records the token usage, model and effort reported for each agent invocation and marks missing usage as unknown.
 - Owners can set goal, project and machine spending limits, set a share for a role and supply model prices for dollar limits.

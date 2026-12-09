@@ -221,6 +221,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
 | Project | `target` | Local branch that receives delivery. |
 | Project | `checks` | Required local commands and opt-in [remote CI checks](docs/REFERENCE.md#remote-ci-checks). |
+| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Claude Developer turns using the private `origin` remote and a connected superagent chat. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. The Runner verifies returned work locally. |
 | Project | `remoteWriterProtectedPaths` | Extra repository-relative files or directories remote writer results cannot change. Matches are case-insensitive. |
 | Project | `bootstrap` | Lets a new repository start with empty checks and declare them in its first delivery. |
 | Project | `backend` | Default and `roles` bindings for `orchestrator`, `developer`, `verifier`, `triage` and `rulingReview`. |

@@ -16,6 +16,7 @@ import {FactoryStore} from '../store.ts';
 import {commentTicketDecision,createRemainderTicket} from '../tickets.ts';
 import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
 import {roleTurn} from './decision-role-turn.ts';
+import {remoteWriterFallbackFile} from '../remote-writer.ts';
 
 const read=(path,limit)=>{try{return readFileSync(path,'utf8').slice(0,limit);}catch{return '';}};
 const requirementLimit=8*1024*1024;
@@ -304,8 +305,14 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
     try{const {status}=await client.workflow.getHandle(other.slice(0,other.lastIndexOf('/'))).describe();return status.name!=='RUNNING';}catch{return false;}
   }:undefined;
   const acquire=async()=>{
-    try{return await admitDispatch({repo:invocation.cwd,owner,kind:invocation.checkName!==undefined||invocation.checkTier?'local':'agent',
-      ticket:dispatchTicket(workflowId),parallelism,stale,sample:sample?.()});
+    const request={repo:invocation.cwd,owner,ticket:dispatchTicket(workflowId),parallelism,stale};
+    const remote=invocation.agent?.role==='developer'&&invocation.remoteWriter;
+    const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
+    if(remote&&state&&!existsSync(join(invocation.directory,remoteWriterFallbackFile)))try{
+      if((await admitDispatch({...request,kind:'remote',maxRemote:remote.maxConcurrent})).admitted)return {admitted:true};
+    }catch{/* An unavailable remote admission still needs ordinary local admission. */}
+    try{
+      return await admitDispatch({...request,kind:invocation.checkName!==undefined||invocation.checkTier?'local':'agent',sample:sample?.()});
     }catch{
       if(!machineLeasesEnabled())return {admitted:true};
       // Some direct invocations have no repository slot store. The native wrapper still takes a machine reservation.
@@ -323,5 +330,9 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
 
 export async function releaseDispatchSlot(invocation,owner){
   const {releaseDispatch}=await import('./dispatch-slots.mjs');
-  try{await releaseDispatch({repo:invocation.cwd,owner});}catch{/* Nothing was held. */}
+  try{await releaseDispatch({repo:invocation.cwd,owner});}
+  catch(error){
+    // The fallback reuses this owner. Temporal must retry the release before the next admission.
+    if(invocation.remoteWriter&&existsSync(join(invocation.directory,remoteWriterFallbackFile)))throw error;
+  }
 }

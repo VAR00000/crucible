@@ -16,6 +16,7 @@ const runBranch = /^crucible\/run\/[A-Za-z0-9][A-Za-z0-9-]*-[1-9]\d*$/;
 const guardFile = 'crucible-guard.mjs';
 const logName = 'admitted-commands.jsonl';
 const temporaryDirectories = ['.claude', '.crucible-run'];
+export const remoteWriterFallbackFile='remote-writer-fallback.json';
 
 export function remoteWriterRunBranch(ticket: string, attempt: number): string {
   const branch = `crucible/run/${ticket}-${attempt}`;
@@ -36,9 +37,10 @@ type IntakeResult =
 
 export type RemoteWriterIntake = IntakeResult & {remoteBranchCleanup: 'succeeded' | 'failed'};
 
-function gitAt(cwd: string) {
+function gitAt(cwd: string, commitDate?:string) {
   const executable = installedGit(cwd);
   const env = projectGitEnvironment(process.env, {GIT_GRAFT_FILE: devNull, GIT_TERMINAL_PROMPT: '0'});
+  if(commitDate)env.GIT_AUTHOR_DATE=env.GIT_COMMITTER_DATE=commitDate;
   const flags = ['--no-replace-objects', '--no-lazy-fetch', '-c', 'core.commitGraph=false'];
   if (process.platform === 'win32') flags.push('-c', 'core.longpaths=true');
   return (args: string[], input?: Buffer | string) => new Promise<Buffer>((resolve, reject) => {
@@ -66,7 +68,7 @@ async function makeTree(git: RunGit, entries: Map<string, string>) {
 }
 
 export async function prepareRemoteWriterRun(
-  workspace: Workspace, ticket: string, attempt: number, allowedPaths: string[] | null = null,
+  workspace: Workspace, ticket: string, attempt: number, allowedPaths: string[] | null = null, commitDate?:string,
 ): Promise<RemoteWriterRun> {
   const branch = remoteWriterRunBranch(ticket, attempt);
   const scope = allowedPaths?.map(path => path.replace(/^\.\//, '').replace(/\/$/, '')) ?? null;
@@ -74,7 +76,7 @@ export async function prepareRemoteWriterRun(
     throw Error('Invalid remote writer base or write scope');
   }
 
-  const git = gitAt(workspace.path);
+  const git = gitAt(workspace.path,commitDate);
   const root = await treeEntries(git, workspace.base);
   const replaceFiles = async (directory: string, files: Record<string, string>, remove: string[] = []) => {
     const original = root.get(directory);
@@ -99,8 +101,43 @@ export async function prepareRemoteWriterRun(
   const tree = await makeTree(git, root);
   const guardCommit = text(await git(['-c', 'user.name=Crucible', '-c', 'user.email=guard@example.invalid', '-c', 'commit.gpgSign=false',
     'commit-tree', tree, '-p', workspace.base, '-m', 'Set up the remote writer guard']));
-  await git(['update-ref', 'refs/heads/' + branch, guardCommit, '0'.repeat(workspace.base.length)]);
+  const ref='refs/heads/' + branch;
+  try{await git(['update-ref', ref, guardCommit, '0'.repeat(workspace.base.length)]);}
+  catch(error){
+    if(!commitDate||text(await git(['rev-parse','--verify',ref]).catch(()=>Buffer.alloc(0)))!==guardCommit)throw error;
+  }
   return {branch, guardCommit};
+}
+
+export async function pushRemoteWriterRun(workspace:Workspace,run:RemoteWriterRun,remote:string){
+  const ref='refs/heads/'+run.branch;
+  await pushRunRef(gitAt(workspace.path),remote,run.guardCommit+':'+ref,'--force-with-lease='+ref+':');
+}
+
+async function pushRunRef(git:RunGit,remote:string,refspec:string,lease:string){
+  // An explicit push URL ignores pushInsteadOf. Refuse a second insteadOf rewrite of the checked destination.
+  const name='crucible-run-'+randomUUID();
+  const config=['-c',`remote.${name}.url=${remote}`,'-c',`remote.${name}.pushurl=${remote}`];
+  if(text(await git([...config,'ls-remote','--get-url',name]))!==remote)
+    throw Error('Git rewrote the remote writer push URL');
+  await git([...config,'-c','push.recurseSubmodules=no','push','--no-verify','--no-follow-tags',lease,'--',name,refspec]);
+}
+
+async function removeRemoteRun(git:RunGit,ref:string,remote:string,expected?:string){
+  if(!expected){
+    const advertised=text(await git(['ls-remote','--refs','--',remote,ref]));
+    if(!advertised)return;
+    const [id,name]=advertised.split('\t');
+    if(!id||!objectId.test(id)||name!==ref)throw Error('Invalid remote run branch advertisement');
+    expected=id;
+  }
+  await pushRunRef(git,remote,':'+ref,'--force-with-lease='+ref+':'+expected);
+}
+
+export async function discardRemoteWriterRun(workspace:Workspace,run:RemoteWriterRun,remote?:string,expected?:string){
+  const git=gitAt(workspace.path),ref='refs/heads/'+run.branch;
+  try{if(remote)await removeRemoteRun(git,ref,remote,expected);}
+  finally{await git(['update-ref','-d',ref,run.guardCommit]);}
 }
 
 const defaultProtectedPaths = [
@@ -172,9 +209,11 @@ async function rewriteCommit(git: RunGit, commit: string, tree: string, parents:
     Buffer.concat([Buffer.from(rewritten, 'latin1'), raw.subarray(end)])));
 }
 
-export async function intakeRemoteWriter({workspace, run, remote, invocationDirectory, denylist = [], project}: {
+export async function intakeRemoteWriter({workspace, run, remote, invocationDirectory, denylist = [], project,
+  expectedCommit, requireResult, beforeApply, retainResult}: {
   workspace: Workspace; run: RemoteWriterRun; remote: string; invocationDirectory: string; denylist?: string[];
   project?: Pick<Project, 'remoteWriterProtectedPaths'>;
+  expectedCommit?:string;requireResult?:boolean;beforeApply?:()=>void;retainResult?:(result:IntakeResult,tip?:string)=>void;
 }): Promise<RemoteWriterIntake> {
   if (!runBranch.test(run.branch) || !objectId.test(run.guardCommit) || !objectId.test(workspace.base) ||
     !remote.trim() || samePath(workspace.path, invocationDirectory) || insidePath(workspace.path, invocationDirectory)) {
@@ -192,6 +231,8 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
     await git(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance',
       '--refmap=', '--', remote, `${ref}:${scratch}`]);
     tip = text(await git(['rev-parse', '--verify', scratch]));
+    if(requireResult&&tip===run.guardCommit)throw Error('The finished remote writer left only the guard commit');
+    if(expectedCommit&&!tip.startsWith(expectedCommit.toLowerCase()))throw Error('The run branch differs from the reported remote writer commit');
     const history = text(await git(['rev-list', '--topo-order', '--reverse', '--parents', tip, '^' + workspace.base]))
       .split('\n').map(line => line.split(' '));
     if (history[0]?.join(' ') !== run.guardCommit + ' ' + workspace.base) {
@@ -241,23 +282,27 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
 
     const branch = text(await git(['symbolic-ref', '--quiet', 'HEAD']));
     if (branch !== 'refs/heads/' + workspace.branch) throw Error('Remote writer ticket branch is no longer checked out');
+    beforeApply?.();
     await new GitDelivery().publish({repo: workspace.path, target: workspace.branch}, candidate, workspace.base);
     result = {status: 'accepted', candidate, commits};
   } catch (error) {
+    try { beforeApply?.(); }
+    catch (interrupted) {
+      await git(['update-ref','-d',scratch]).catch(()=>{});
+      throw interrupted;
+    }
     result = {status: 'rejected', reason: (error as Error).message, paths: error instanceof IntakeRejection ? error.paths : []};
   }
 
   let remoteBranchCleanup: RemoteWriterIntake['remoteBranchCleanup'];
   try {
-    let expected = tip;
-    if (!expected) {
-      const advertised = text(await git(['ls-remote', '--refs', '--', remote, ref]));
-      const [id, name] = advertised.split('\t');
-      if (advertised && (!id || !objectId.test(id) || name !== ref)) throw Error('Invalid remote run branch advertisement');
-      expected = id ?? '';
-    }
-    await git(['-c', 'push.recurseSubmodules=no', 'push', '--no-verify', '--no-follow-tags',
-      '--force-with-lease=' + ref + ':' + expected, '--', remote, ':' + ref]);
+    retainResult?.(result,tip);
+  } catch(error) {
+    await git(['update-ref','-d',scratch]).catch(()=>{});
+    throw error;
+  }
+  try {
+    await removeRemoteRun(git,ref,remote,tip);
     remoteBranchCleanup = 'succeeded';
   } catch (error) {
     remoteBranchCleanup = 'failed';
@@ -270,4 +315,72 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
       .filter(Boolean).join('\n');
   }
   return {...result, remoteBranchCleanup};
+}
+
+export interface RemoteWriterInput {
+  project:string;
+  goal:string;
+  /** Canonical tracker ticket identity. */
+  ticket:string;
+  attempt:number;
+  superagent:string;
+  runBranch:string;
+  repositoryUrl:string;
+  brief:string;
+  invocation?:string;
+}
+
+export type RemoteWriterReport=
+  | {state:'started';sessionId:string;sessionUrl?:string}
+  | {state:'finished';commit?:string}
+  | {state:'failed';reason:string}
+  | {state:'cancelled'};
+
+export interface RemoteWriterRequest extends RemoteWriterInput {
+  id:string;
+  state:'requested'|RemoteWriterReport['state'];
+  createdAt:string;
+  startedAt?:string;
+  finishedAt?:string;
+  failedAt?:string;
+  cancelledAt?:string;
+  sessionId?:string;
+  sessionUrl?:string;
+  commit?:string;
+  reason?:string;
+}
+
+export function applyRemoteWriterReport(request:RemoteWriterRequest,report:RemoteWriterReport,at:string):RemoteWriterRequest {
+  if(request.state===report.state){
+    switch(report.state){
+      case 'started': if(request.sessionId===report.sessionId&&request.sessionUrl===report.sessionUrl)return request;break;
+      case 'finished': if(request.commit===report.commit)return request;break;
+      case 'failed': if(request.reason===report.reason)return request;break;
+      case 'cancelled': return request;
+    }
+  }
+  const allowed=request.state==='requested'
+    ? report.state!=='finished'
+    : request.state==='started'&&report.state!=='started';
+  if(!allowed)throw Error(`Cannot report ${report.state} for a ${request.state} remote writer request.`);
+
+  switch(report.state){
+    case 'started': {
+      if(!report.sessionId.trim()||/[\x00-\x1f\x7f]/.test(report.sessionId))throw Error('Provide a session ID on one line.');
+      if(report.sessionUrl!==undefined){
+        const url=URL.parse(report.sessionUrl);
+        if(!url||!['https:','http:'].includes(url.protocol))throw Error('Provide an HTTP or HTTPS session URL.');
+      }
+      return {...request,...report,startedAt:at};
+    }
+    case 'finished': {
+      if(report.commit!==undefined&&!/^[0-9a-f]{7,64}$/i.test(report.commit))throw Error('Provide a commit SHA.');
+      return {...request,...report,finishedAt:at};
+    }
+    case 'failed': {
+      if(!report.reason.trim())throw Error('Provide a reason for the failed remote writer request.');
+      return {...request,...report,failedAt:at};
+    }
+    case 'cancelled': return {...request,...report,cancelledAt:at};
+  }
 }

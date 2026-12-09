@@ -4,15 +4,17 @@ import {ticketAdmission} from '../machine-probe.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { insidePath, stateLocation } from '../path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
 import { backendAgentCommand } from '../backend-command.ts';
+import { optionalProjectContract, readContractCoverage } from '../contract-coverage.ts';
+import { contractFile, parseProjectContract } from '../project-contract.ts';
 import { withoutCaseBlocks } from '../closed-cases.ts';
 import type { BoundedFinalReviewRead } from '../final-review.ts';
 import type { GoalReview } from '../goal-review.ts';
 import type { Invocation } from '../herdr.ts';
-import { retainInvocationInput } from '../invocation-input.ts';
+import { publishInvocationArtifact, readScopedInvocationArtifact, retainInvocationInput } from '../invocation-input.ts';
 import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../native-model.ts';
 import { assertTemporalIssueSources, captureDispatchedGithubIssue, dispatchedIssueLocation, githubIssueBudget, readDispatchedGithubIssue, type RetainedIssue, type IssueReviewSource } from '../issues.ts';
 import { roleInvocationPolicy } from '../role-invocation-policy.ts';
@@ -29,8 +31,8 @@ import { RepositoryOwnership, type TemporalRoute } from '../repository-ownership
 import { retainTemporalEvidenceReader, supplyTemporalEvidenceReader } from '../recovery-evidence.ts';
 import { FactoryStore, type Intake, type Job } from '../store.ts';
 import { refreshInferredNodeChecks } from '../startup.ts';
-import { openTracker, projectTracker, validatedTicketRef } from '../tracker.ts';
-import { bootstrapAcceptance } from '../project.ts';
+import { boundTicketIdentity, openTracker, projectTracker, validatedTicketRef } from '../tracker.ts';
+import { bootstrapAcceptance, loadProject, projectFileCandidates } from '../project.ts';
 import { TICKET_CHECK_TIMEOUT_MS, TICKET_CHECK_TOKEN_LIMIT, type TicketCheckPhase, type TicketNeedCheck, type TicketReplacement } from '../ticket-need.ts';
 import { ticketEvidencePath } from '../mvp-read-shell.ts';
 import type { TriageContext } from '../orchestrator-triage.ts';
@@ -467,8 +469,13 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
   if (!review?.team) throw ApplicationFailure.nonRetryable('Goal outcome needs its prepared review and team');
   const store = new FactoryStore(goal.route.state,{readOnly:true});
   try {
-    const tracked=store.tickets(goal.intake.id).some(item=>item.outcome===outcome.key&&item.ticket);
+    const tracked=store.tickets(goal.intake.id).find(item=>item.outcome===outcome.key&&item.ticket)?.ticket;
     const ticket={intake:goal.intake.id,key:outcome.key};
+    if(project.remoteWriters?.enabled&&owner.mvpGit)
+      owner.remoteWriter={project:project.id,goal:ticket.intake,
+        ticket:tracked&&boundTicketIdentity(tracked)||JSON.stringify([project.id,ticket.intake,ticket.key]),
+        ticketLabel:tracked?.id??ticket.key,maxConcurrent:project.remoteWriters.maxConcurrent??4,
+        protectedPaths:project.remoteWriterProtectedPaths,tracker:projectTracker(project)};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
     return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket,
       ...(initialLedgerView?{initialLedgerView}:{}),
@@ -638,6 +645,163 @@ async function matchesAggregateTarget(git:GitDelivery,project:Project,target:str
   }
 }
 
+async function changedContractInvariants(git: GitDelivery, repo: string, range: {base:string;tip:string}): Promise<string[]> {
+  const {base,tip}=range;
+  if (base===tip||!await git.command(repo,'diff','--name-only',base,tip,'--',contractFile)) return [];
+  const at=async (commit:string)=>{
+    const exists=await git.command(repo,'ls-tree','--name-only',commit,'--',contractFile);
+    return exists?parseProjectContract(await git.commandRaw(repo,'show',commit+':'+contractFile)).invariants:[];
+  };
+  const [before,after]=await Promise.all([at(base),at(tip)]);
+  const previous=new Map(before.map(item=>[item.id,item]));
+  return after.filter(item=>!isDeepStrictEqual(previous.get(item.id),item)).map(item=>item.id);
+}
+
+type CheckPolicy = Pick<Project, 'checks' | 'ciChecks'>;
+
+async function committedCheckPolicy(git: GitDelivery, repo: string, state: string, commit: string, files: string[]): Promise<CheckPolicy> {
+  const present = (await git.command(repo, 'ls-tree', '-r', '--name-only', '-z', commit, '--', ...files)).split('\0');
+  const config = files.find(file => present.includes(file));
+  if (!config) return {checks: []};
+  return loadProject(join(repo, config), await git.commandRaw(repo, 'show', commit + ':' + config), state, {allowEmptyChecks: true});
+}
+
+function taggedTestNames(source: string): {name:string; declaration:string}[] {
+  // Match static names in test calls. Read the whole call so a multiline tag stays
+  // attached to its test even if the name and tag appear on different lines.
+  const call=/\b(?:test|it|specify)(?:\.(?:only|skip|todo|concurrent|serial))*\s*\(\s*(?<quote>["'`])(?<name>(?:\\[\s\S]|(?!\k<quote>)[^\\])*?)\k<quote>/;
+  const opaque=/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(?<delimiter>["'`])(?:\\[\s\S]|(?!\k<delimiter>)[^\\])*?\k<delimiter>/;
+  const tokens=new RegExp(call.source+'|'+opaque.source+'|[()]','g');
+  const tests:{name:string;declaration:string}[]=[];
+  const open:{name:string;start:number;depth:number}[]=[];
+  let depth=0, comment:RegExpMatchArray|undefined;
+  for (const token of source.matchAll(tokens)) {
+    const [text]=token;
+    const name=token.groups?.name;
+    if (name!==undefined) {
+      const gap=comment&&source.slice(comment.index!+comment[0].length,token.index);
+      const start=gap!==undefined&&/^[ \t]*(?:\r?\n[ \t]*)?$/.test(gap)?comment!.index!:token.index!;
+      open.push({name,start,depth:++depth});
+    } else if (text==='(') {
+      depth++;
+    } else if (text===')') {
+      const test=open.at(-1);
+      if (test?.depth===depth) {
+        open.pop();
+        const end=token.index!+1;
+        const trailing=/^[ \t]*;?[ \t]*(?:\/\/[^\r\n]*|\/\*[^\r\n]*?\*\/)/.exec(source.slice(end));
+        tests.push({name:test.name,declaration:source.slice(test.start,end+(trailing?.[0].length??0))});
+      }
+      depth--;
+    }
+    comment=undefined;
+    if (text.startsWith('/')) {
+      const lineStart=source.lastIndexOf('\n',token.index!-1)+1;
+      if (!source.slice(lineStart,token.index).trim()) comment=token;
+    }
+  }
+  return tests;
+}
+
+async function removedTestTags(git: GitDelivery, repo: string, base: string, tip: string, tags: readonly string[],
+  excluded: readonly string[]): Promise<Set<string>> {
+  const paths=['--','.',...excluded.map(file=>':(exclude,literal)'+file)];
+  const changed=new Set((await git.command(repo,'diff','--no-ext-diff','--no-renames','--name-only','-z',base,tip,...paths))
+    .split('\0').filter(Boolean));
+  if (!changed.size) return new Set();
+  const patterns=tags.map(tag=>{
+    const literal=tag.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    return new RegExp('(?<![\\p{L}\\p{N}_-])'+literal+'(?![\\p{L}\\p{N}_-])','u');
+  });
+  const matching=await git.command(repo,'grep','-Ilz','--full-name','-F',...tags.flatMap(tag=>['-e',tag]),base,tip,...paths)
+    .catch(error=>{
+      if (error.code===1) return '';
+      throw error;
+    });
+  const namesAt=async (commit:string)=>{
+    const counts=patterns.map(()=>new Map<string,number>());
+    for (const blob of matching.split('\0')) {
+      const path=blob.slice(commit.length+1);
+      if (!blob.startsWith(commit+':')||!changed.has(path)) continue;
+      const source=await git.commandRaw(repo,'cat-file','blob',blob);
+      for (const {name,declaration} of taggedTestNames(source)) {
+        const identity=path+'\0'+name;
+        for (const [index,pattern] of patterns.entries()) {
+          if (!pattern.test(declaration)) continue;
+          const names=counts[index]!;
+          names.set(identity,(names.get(identity)??0)+1);
+        }
+      }
+    }
+    return counts;
+  };
+  const [before,after]=await Promise.all([namesAt(base),namesAt(tip)]);
+  return new Set(tags.filter((_tag,index)=>[...before[index]!].some(([identity,count])=>(after[index]!.get(identity)??0)<count)));
+}
+
+async function retainReviewCoverage(goal: GoalInput, git: GitDelivery, workspace: string, directory: string,
+  candidate: string, scope: readonly string[], ranges: readonly {base:string;tip:string}[]): Promise<GoalReview['contractCoverage']> {
+  const name='aggregate-contract-coverage.json', file=join(directory,name);
+  const retained=()=>JSON.parse(readScopedInvocationArtifact(directory,file,name,'Contract coverage').toString('utf8')) as GoalReview['contractCoverage'];
+  if (existsSync(file)) return retained();
+  let coverage: GoalReview['contractCoverage'];
+  try {
+    if (!insidePath(workspace,join(workspace,contractFile))) throw Error('Contract is outside the review worktree');
+    const contract=optionalProjectContract(workspace);
+    if (!contract) return;
+    const ids=new Set(scope.flatMap(text=>text.match(/\bINV-[1-9]\d*\b/g)??[]));
+    const {project}=goal, {repo}=project, state=stateLocation(goal.route.state);
+    const projectFiles=project.configFile&&!insidePath(repo,project.configFile)?[]:
+      [...new Set([...(project.configFile?[project.configFile]:[]),...projectFileCandidates(repo)]
+        .map(file=>relative(repo,file).replaceAll('\\','/')))];
+    const changedChecks=new Set<string>();
+    const testable=contract.invariants.filter(item=>item.kind==='testable');
+    const tags=[...new Set(testable.map(item=>item.test_tag))];
+    const policies=new Map<string,Promise<CheckPolicy>>();
+    const policyAt=(commit:string)=>{
+      if(!policies.has(commit))policies.set(commit,committedCheckPolicy(git,repo,state,commit,projectFiles));
+      return policies.get(commit)!;
+    };
+    const byName=(policy:CheckPolicy)=>Map.groupBy([...policy.checks,...policy.ciChecks??[]],check=>check.name);
+    for (const range of ranges) {
+      // Older receipts can lack a readable publication range. Explicit references are still reviewable.
+      const {base,tip}=range;
+      if(base===tip||!await git.command(repo,'rev-parse','--verify',base+'^{commit}').catch(()=>undefined))continue;
+      for (const id of await changedContractInvariants(git,repo,range)) ids.add(id);
+      if(projectFiles.length&&await git.command(repo,'diff','--no-renames','--name-only','-z',base,tip,'--',...projectFiles)){
+        const [before,after]=await Promise.all([policyAt(base),policyAt(tip)]);
+        const previous=byName(before), current=byName(after);
+        for(const invariant of contract.invariants){
+          if(invariant.kind==='checkable'&&!isDeepStrictEqual(previous.get(invariant.id),current.get(invariant.id))){
+            changedChecks.add(invariant.id);
+            ids.add(invariant.id);
+          }
+        }
+      }
+      if(tags.length){
+        const touched=await removedTestTags(git,repo,base,tip,tags,[contractFile,...projectFiles]);
+        for(const item of testable)if(touched.has(item.test_tag))ids.add(item.id);
+      }
+    }
+    const invariants=contract.invariants.filter(item=>ids.has(item.id));
+    if (!invariants.length) return;
+    let configured:CheckPolicy=project;
+    if(changedChecks.size){
+      const current=await policyAt(candidate);
+      configured={
+        checks:[...project.checks.filter(check=>!changedChecks.has(check.name)),...current.checks.filter(check=>changedChecks.has(check.name))],
+        ciChecks:[...(project.ciChecks??[]).filter(check=>!changedChecks.has(check.name)),
+          ...(current.ciChecks??[]).filter(check=>changedChecks.has(check.name))],
+      };
+    }
+    const report=readContractCoverage({...contract,invariants},configured,state,goal.directory);
+    coverage={summary:report.summary,invariants:report.invariants};
+  } catch {
+    coverage={summary:'Contract coverage is unavailable for this review.'};
+  }
+  return publishInvocationArtifact(file,JSON.stringify(coverage)) ? coverage : retained();
+}
+
 export async function prepareAggregateGoalReview(
   manifest: GoalManifest, outcomes: AggregateReviewOutcome[], identity: string,
   unpublished?: { key:string; base:string; candidate:string },
@@ -738,8 +902,25 @@ export async function prepareAggregateGoalReview(
   const parentEvidence = parentTicketSource ? {parentTicketSource:dispatchTicketEvidence(parentTicketSource)} : {};
   const supersessionEvidence=superseded.length?{superseded}:{};
   const cancellationEvidence=cancellations.length?{cancelled:cancellations}:{};
-  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes, ...parentEvidence,...supersessionEvidence,...cancellationEvidence })).digest('hex');
-  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes, ...parentEvidence,...supersessionEvidence,...cancellationEvidence };
+  const scope=[...original.acceptance,...(reduced?[]:[original.outcome]),...reviewedOutcomes.flatMap(outcome=>[
+    outcome.outcome,...outcome.acceptance,...outcome.amendments??[],
+  ])];
+  const ranges = new Map<string,{base:string;tip:string}>();
+  for (const outcome of bindings) {
+    // Publication receipts list commits newest first, through the first commit after the published base.
+    const first=outcome.deliveredCommits?.at(-1);
+    if (outcome.status==='Delivered' && first && /^[a-f0-9]{40,64}$/i.test(first)) {
+      const base=first+'^', tip=outcome.commit;
+      ranges.set(base+'..'+tip,{base,tip});
+    }
+  }
+  if (unpublished) ranges.set(unpublished.base+'..'+candidate,{base:unpublished.base,tip:candidate});
+  const contractCoverage=await retainReviewCoverage(goal,git,workspace.path,directory,candidate,scope,[...ranges.values()]);
+  const contractEvidence=contractCoverage?{contractCoverage}:{};
+  const fingerprint = createHash('sha256').update(JSON.stringify({ manifest, target, candidate, bindings: reviewedOutcomes,
+    ...parentEvidence,...supersessionEvidence,...cancellationEvidence,...contractEvidence })).digest('hex');
+  const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes,
+    ...parentEvidence,...supersessionEvidence,...cancellationEvidence,...contractEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
     generation: 1, candidate, workspace, instructions, goalReview, sources: intakeSources, context: intake.notes };
@@ -754,27 +935,34 @@ export async function prepareAggregateGoalReview(
     : '';
   const supersessionGuidance=superseded.length?'\nThe owner confirmed goalReview.superseded. Review the current outcomes and remaining acceptance. Treat the listed replacements as scope decisions.':'';
   const cancellationGuidance=cancellations.length?'\nThe owner cancelled the pending work listed in goalReview.cancelled. Review the remaining outcomes and acceptance.':'';
+  const contractGuidance = contractCoverage
+    ? '\nUse goalReview.contractCoverage. List each missing invariant in findings. Report pending coverage as informational goalEvidence.'
+    : '';
   const captured = new Set(reviewSources.filter(source => source.status==='read'));
   const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + contractGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
     ...roleInvocationPolicy('verifier', job, project, goal.parent) };
   const prepared = supplyTemporalEvidenceReader(invocation,evidenceReader(goal));
+  const contractReport=contractCoverage ? {summary:contractCoverage.summary, findings:contractCoverage.invariants?.flatMap(
+    item=>item.status==='missing'?[item.id+': '+item.detail]:[],
+  )??[]} : undefined;
   return { invocation:retainInput ? retainInvocationInput(prepared) : prepared, candidate, target, fingerprint, repairOutcome: unpublished?.key,
+    ...(contractReport ? {contractReport} : {}),
     ...(delivered ? {delivered} : {}),
     ...(finalReview ? {ownerResponseTimeoutMs: Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA, project.holds) * MILLISECONDS_PER_HOUR)} : {}) };
 }
 
-export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome' | 'delivered'> & {
+export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome' | 'delivered' | 'contractReport'> & {
   invocation: Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 };
 
 export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding,
   directory: string): Promise<BoundedFinalReviewRead> {
   const { project, route } = readGoal(manifest);
-  const { candidate, target, fingerprint, invocation, repairOutcome, delivered } = prepared;
+  const { candidate, target, fingerprint, invocation, repairOutcome, delivered, contractReport } = prepared;
   const location = { candidate, fingerprint, directory };
   const invalid = {...location, status:'invalid' as const};
   try {
@@ -797,9 +985,11 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
     if (result.pass ? !hasEvidence || result.findings.length > 0 : !result.findings.length) return invalid;
-    const pass = result.pass;
+    const findings = [...(result.findings as string[])];
+    for (const finding of contractReport?.findings ?? []) if (!findings.includes(finding)) findings.push(finding);
+    const pass = result.pass && !findings.length;
     const repairable = !pass && !!repairOutcome && result.repairOutcome === repairOutcome;
-    return { ...location, pass, repairable, status: pass ? 'passed' : 'rejected',
-      findings: result.findings as string[], evidence: goalEvidence };
+    return { ...location, pass, repairable, status: pass ? 'passed' : 'rejected', findings, evidence: goalEvidence,
+      ...(contractReport ? {contractCoverage:contractReport.summary} : {}) };
   } catch { return invalid; }
 }

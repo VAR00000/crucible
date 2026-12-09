@@ -40,7 +40,7 @@ export interface TemporalReportSnapshot {
  /** Live shared integration reports, keyed to the lead ticket for watcher observations. */
  integrationProgress?:TemporalProgress[];
  aggregateFinding?:string;
- aggregateUnavailable?:string;aggregateFindings?:string[];aggregateHold?:FinalReviewHold;
+ aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateHold?:FinalReviewHold;
  ticketChecks?:Record<string,TicketNeedCheck[]>;
  ticketHolds?:Record<string,TicketSupersessionHold>;
  progressUnavailable?:boolean;
@@ -51,9 +51,10 @@ export interface TemporalReportSnapshot {
  /** Outcomes ready to run that wait for the machine's ticket limit. */
  queued?:string[];
 }
-export function finalReviewSummary(snapshot:Pick<TemporalReportSnapshot,'aggregate'|'aggregateUnavailable'>):string{
+export function finalReviewSummary(snapshot:Pick<TemporalReportSnapshot,'aggregate'|'aggregateUnavailable'|'aggregateContractCoverage'>):string{
  if(snapshot.aggregateUnavailable)return ' '+finalReviewCouldNotRun(snapshot.aggregateUnavailable);
- return snapshot.aggregate===undefined?'':snapshot.aggregate?' Independent aggregate review passed.':' Independent aggregate review did not pass.';
+ const verdict=snapshot.aggregate===undefined?'':snapshot.aggregate?' Independent aggregate review passed.':' Independent aggregate review did not pass.';
+ return verdict+(snapshot.aggregateContractCoverage?' Contract coverage: '+snapshot.aggregateContractCoverage+'.':'');
 }
 export type TemporalReportReader=(store:FactoryStore,intake:string,address:string)=>Promise<TemporalReportSnapshot>;
 export interface TemporalWorkflowReport {

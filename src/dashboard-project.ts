@@ -3,6 +3,9 @@ import {dirname,join,resolve,win32} from 'node:path';
 import {BACKEND_ROLES,inspectSetupBackend,inspectSetupRole,type BackendBinding,type FactoryRole} from './backend-config.ts';
 import {parseCheckBudget} from './check-budget.ts';
 import {configurationFileProblem,parseConfigurationJson} from './configuration-file-error.ts';
+import {contractPurpose,latestContractCoverage,noContract,optionalProjectContract,
+  type InvariantCoverage} from './contract-coverage.ts';
+import {samePath} from './path-identity.ts';
 import {modelSelection} from './copilot-session.ts';
 import {normalizedCostState,readCostLedger} from './cost-budget.ts';
 import {projectFile} from './dashboard-actions.ts';
@@ -102,9 +105,10 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   const permissionsProblem=backend.permissions?.problem;
 
   let optionsProblem:string|undefined;
+  let remoteWriters=!file?registered?.remoteWriters:undefined;
   if(config&&file)try{
     if(!identity)throw Error('Invalid project identity');
-    parseProjectOptions(config);
+    ({remoteWriters}=parseProjectOptions(config));
   }catch(error){optionsProblem=configurationFileProblem(error,file);}
   const emptyChecksProblem=file&&config&&!checksProblem&&!checks.length&&!config.bootstrap?
     configurationFileProblem(new Error('Missing required checks'),file):undefined;
@@ -113,7 +117,7 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   const intakeWorkflow=config?.intake?.workflow??(!file?registered?.intake?.workflow:undefined);
   return {readiness,candidates,repository,identity,config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,prices,permissions,
     configurationProblems,text,triage:backend.triage?.value,checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,
-    configurationUnavailable:!!configurationProblem,budgetsAvailable:!!availableBudgets,
+    configurationUnavailable:!!configurationProblem,budgetsAvailable:!!availableBudgets,remoteWriters,
     intakeWorkflow:intakeWorkflow==='auto'||intakeWorkflow==='skip'?intakeWorkflow:'suggest'};
 }
 
@@ -132,10 +136,35 @@ export function registeredProjects(state:string,copiedState=false):Project[]{
   try{return store.projects();}finally{store.close();}
 }
 
-export async function readDashboardProject(state:string,id:string,{copiedState=false,at=new Date().toISOString(),localAppData}:SetupOptions={}){
+interface DashboardContractCoverage {
+  summary: string;
+  goal?: string | null;
+  detail?: string;
+  invariants?: InvariantCoverage[];
+}
+
+function readCoverage(store: FactoryStore, state: string, project: ReturnType<FactoryStore['project']>,
+  registered: ReturnType<FactoryStore['project']>): DashboardContractCoverage {
+  try {
+    const contract=optionalProjectContract(project.repo);
+    if (!contract) return {summary:noContract,detail:contractPurpose};
+    const matches=project.target===registered.target&&samePath(project.repo,registered.repo);
+    const {summary,goal,invariants}=latestContractCoverage(contract,project,state,store,matches?project.id:undefined);
+    return {summary,goal,invariants};
+  } catch {
+    return {summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};
+  }
+}
+
+export async function readDashboardProject(state:string,id:string,{copiedState=false,at=new Date().toISOString(),localAppData=process.env.LOCALAPPDATA??'.'}:SetupOptions={}){
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true,copiedState});
-  let registered;
-  try{registered=store.project(id);}finally{store.close();}
+  try {
+    return await dashboardProject(store,state,id,at,localAppData,copiedState);
+  } finally {store.close();}
+}
+
+async function dashboardProject(store:FactoryStore,state:string,id:string,at:string,localAppData:string,copiedState:boolean) {
+  const registered=store.project(id);
   const file=projectFile(state,registered);
   const details=await readProjectSetup(registered.repo,file,registered,{localAppData});
   const {text,configurationProblems:[problem],prices,triage,roles,tracker,checks,budgets}=details;
@@ -143,12 +172,14 @@ export async function readDashboardProject(state:string,id:string,{copiedState=f
   // The full dashboard setup and spending view requires a runnable project.
   const sectionProblem=details.checksProblem??details.trackerProblem??details.modelsProblem??details.roleProblems[0]?.reason??
     details.budgetsProblem??details.permissionsProblem;
-  if(problem||sectionProblem||!triage)return {problem:problem??sectionProblem,readiness};
+  if(problem||sectionProblem||!triage)return {problem:problem??sectionProblem,readiness,
+    contractCoverage:readCoverage(store,state,registered,registered)};
   let project:Project;
   try{
     project=file?loadProject(file,text,state):registered;
     if(project.id!==registered.id)throw Error('The project configuration ID does not match the registered project.');
-  }catch(error){return {problem:configurationFileProblem(error,file??'config.json'),readiness};}
+  }catch(error){return {problem:configurationFileProblem(error,file??'config.json'),readiness,
+    contractCoverage:readCoverage(store,state,registered,registered)};}
   const setup={repo:project.repo,target:project.target,tracker,roles:roles.filter(({role})=>role!=='triage'&&role!=='rulingReview'),
     checks,budgets,parallelism:project.parallelism??'auto',concurrency:project.concurrency,
     maxRepairRounds:project.maxRepairRounds??DEFAULT_MAX_REPAIR_ROUNDS,triage,caseListRequired:false};
@@ -157,5 +188,5 @@ export async function readDashboardProject(state:string,id:string,{copiedState=f
   if(!copiedState)try{
     spend=readCostLedger(state,ledger=>ledger.projectSpend(normalizedCostState(state),id,at,{prices,...setup.budgets}));
   }catch{/* Usage is unavailable; the setup stays readable. */}
-  return {setup,readiness,spend};
+  return {setup,readiness,spend,contractCoverage:readCoverage(store,state,project,registered)};
 }

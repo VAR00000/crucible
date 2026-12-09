@@ -4,8 +4,43 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
+
+for(const corrupt of [true,false])test(corrupt?'a corrupt watcher queue fails its owning test file':'the audit reads legacy watcher queues',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-audit-corrupt-'));
+  if(corrupt)exemptFixtureConsistency(root,'The child audit verifies the deliberately corrupt queue.');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const fixture=join(root,'fixture.mjs');
+  const guard=new URL('./require-harness.ts',import.meta.url).href;
+  const preload=new URL('./suite-consistency-hook.ts',import.meta.url).href;
+  writeFileSync(fixture,`
+    import ${JSON.stringify(guard)};
+    import {mkdirSync,writeFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    import {DatabaseSync} from 'node:sqlite';
+    const watcher=join(process.env.TEMP,'watcher');
+    mkdirSync(watcher);
+    const path=join(watcher,'queue.sqlite');
+    if(${corrupt})writeFileSync(path,'not a database');
+    else {
+      using db=new DatabaseSync(path);
+      db.exec('CREATE TABLE watch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    }
+  `);
+  const run=()=>execFileSync(process.execPath,['--import',preload,'--test',fixture],{
+    env:{...process.env,TEMP:root,TMP:root,TMPDIR:root,NODE_TEST_CONTEXT:undefined},encoding:'utf8',stdio:'pipe',
+  });
+  if(!corrupt){run();return;}
+  assert.throws(run,error=>{
+    assert.equal((error as {status?:number}).status,1);
+    const output=(error as {stdout:string}).stdout;
+    assert.match(output,/audit failed: .*queue\.sqlite unreadable: file is not a database/);
+    assert.match(output,/fixture\.mjs/);
+    return true;
+  });
+});
 
 test('the suite audits delivery drift in alternate Factory stores before file deletion',t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-audit-stores-'));
@@ -60,9 +95,11 @@ for(const unlockDuringCleanup of [true,false]){
     const root=mkdtempSync(join(tmpdir(),'hf-audit-lock-'));
     t.after(()=>rmSync(root,{recursive:true,force:true}));
     const fixture=join(root,'fixture.mjs');
+    const guard=new URL('./require-harness.ts',import.meta.url).href;
     const preload=new URL('./suite-consistency-hook.ts',import.meta.url).href;
     const store=new URL('../src/store.ts',import.meta.url).href;
     writeFileSync(fixture,`
+      import ${JSON.stringify(guard)};
       import {after,test} from 'node:test';
       import {join} from 'node:path';
       import {DatabaseSync} from 'node:sqlite';
@@ -72,18 +109,23 @@ for(const unlockDuringCleanup of [true,false]){
       new FactoryStore(path).close();
       const database=new DatabaseSync(path);
       database.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
-      test('fixture',()=>{});
+      const started=Promise.withResolvers(),release=Promise.withResolvers();
+      test('fixture',async()=>{started.resolve();await release.promise;});
+      await started.promise;
       after(async()=>{
         await setImmediate();
         if(${unlockDuringCleanup})database.close();
         console.log('fixture cleanup ran');
       });
+      release.resolve();
     `);
     const run=()=>execFileSync(process.execPath,['--import',preload,'--test',fixture],{
       env:{...process.env,TEMP:root,TMP:root,TMPDIR:root,NODE_TEST_CONTEXT:undefined},encoding:'utf8',stdio:'pipe',timeout:10_000,
     });
     if(unlockDuringCleanup){
       assert.match(run(),/fixture cleanup ran/);
+      using database=new DatabaseSync(join(root,'locked.sqlite'),{readOnly:true});
+      assert.equal(database.prepare('PRAGMA journal_mode').get()?.journal_mode,'delete');
       return;
     }
     assert.throws(run,error=>{

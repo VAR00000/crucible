@@ -20,6 +20,7 @@ const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
   status:'status','setup status':'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
   cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
   submit:'start',intake:'start',land:'answer',
+  'remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
   'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
   'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
   'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',

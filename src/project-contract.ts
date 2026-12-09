@@ -3,7 +3,7 @@ import {basename, dirname, join} from 'node:path';
 import {isMap, isScalar, isSeq, LineCounter, parseDocument, type Node, type YAMLMap} from 'yaml';
 import {readScopedInvocationArtifact} from './invocation-input.ts';
 
-const contractFile = '.factory/contract.yaml';
+export const contractFile = '.factory/contract.yaml';
 const methods = ['code-inspection', 'grep', 'file-structure', 'lint-rule', 'import-contract'] as const;
 const kinds = ['checkable', 'testable'] as const;
 const confidences = ['low', 'medium', 'high'] as const;

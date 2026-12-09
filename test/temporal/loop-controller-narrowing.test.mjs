@@ -117,32 +117,27 @@ test('a PASS on the full acceptance records the pending request as moot',{timeou
 });
 
 test('an automatic re-check retains pending narrowing for the next owner hold',{timeout:120_000},async t=>{
-  const releaseTriage=Promise.withResolvers();
-  let triaging=false,requested=false,shown=false,attempts,checks=0,checksBeforeRecheck;
+  const releaseCheck=Promise.withResolvers();
+  let failures=0,requested=false,shown=false,attempts;
   const {result,triages}=await triageScenario(t,{...trackedScope,passWhen,roundFindings:[scopeFindings[0]],
-    environmentalCheck:'AssertionError: the fixture check still fails',unchangedDuringRepair:true,
-    decision:async()=>{
-      if(triaging)return {decision:'ask-owner',question:'Continue the fixture?',why:'Publication still needs a decision.'};
-      triaging=true;
-      await releaseTriage.promise;
-      return {decision:'recheck',why:'Retry the fixture port.'};
-    },
-    executeCheck:invocation=>{
-      checks++;
-      return fixtureTriageCommands.executeCheck(invocation);
+    environmentalCheck:'port is busy',unchangedDuringRepair:true,
+    executeCheck:async invocation=>{
+      const observed=await fixtureTriageCommands.executeCheck(invocation);
+      if(observed.exitCode===17&&++failures===1)await releaseCheck.promise;
+      return observed;
     },
     drive:async(handle,{needs},root)=>{
-      if(triaging&&!requested){
+      if(failures&&!requested){
         requested=true;
         attempts=countDevelopers(root);
-        assert.ok(attempts<=3,'an unchanged failing candidate uses one check repair before reaching triage');
-        checksBeforeRecheck=checks;
         try{await handle.executeUpdate('requestNarrowing');}
-        finally{releaseTriage.resolve();}
+        finally{releaseCheck.resolve();}
         return true;
       }
-      if(!needs||checks===checksBeforeRecheck||shown)return false;
+      if(!needs||shown)return false;
       shown=true;
+      assert.equal(needs.kind,'recheck');
+      assert.equal(failures,2,'the same failed check was run once more before the owner hold');
       assert.equal(countDevelopers(root),attempts,'no Developer repair between the re-check and owner hold');
       assert.equal(needs.narrowingRequest?.by,'owner');
       assert.deepEqual(needs.narrowingRequest?.deferred,[deferred]);
@@ -151,7 +146,7 @@ test('an automatic re-check retains pending narrowing for the next owner hold',{
       return true;
     }});
   assert.equal(shown,true);
-  assert.equal(triages[0]?.stop,'recheck');
+  assert.equal(triages.length,0);
   assert.equal(result.delivery?.status,'delivered');
 });
 

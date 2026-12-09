@@ -1,14 +1,17 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 // @ts-expect-error The slot store is plain JavaScript.
-import { admitDispatch, releaseDispatch } from '../src/temporal/dispatch-slots.mjs';
+import { admitDispatch, dispatchKind, releaseDispatch } from '../src/temporal/dispatch-slots.mjs';
+// @ts-expect-error The dispatch activity is plain JavaScript.
+import { releaseDispatchSlot } from '../src/temporal/triage-activities.mjs';
 import { GB } from '../src/parallelism.ts';
+import { remoteWriterFallbackFile } from '../src/remote-writer.ts';
 import { RepositoryOwnership } from '../src/repository-ownership.ts';
 import { rememberState, repositoryState } from '../src/startup.ts';
 import { FactoryStore } from '../src/store.ts';
@@ -36,6 +39,30 @@ test('dispatch admits agents per ticket and local jobs up to their caps, and a r
   // Auto on four cores: two local jobs at most.
   assert.equal((await admit('t3/check-0', 'local', 't3', 'auto')).admitted, true);
   assert.equal((await admit('t4/check-0', 'local', 't4', 'auto')).admitted, false);
+});
+
+test('remote fallback releases its dispatch slot even when SQLite is busy', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'hf-dispatch-fallback-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  const slot = { repo, owner: 't1/developer', ticket: 't1', kind: 'remote', maxRemote: 1 };
+  assert.equal((await admitDispatch(slot)).admitted, true);
+  writeFileSync(join(repo, remoteWriterFallbackFile), JSON.stringify('Remote setup failed'));
+
+  const release = () => releaseDispatchSlot({ cwd: repo, directory: repo, agent: { role: 'developer' }, remoteWriter: {} }, slot.owner);
+  using blocker = new DatabaseSync(join(repo, '.git', 'herdr-factory-owner.sqlite'));
+  blocker.exec('BEGIN IMMEDIATE');
+  try {
+    await assert.rejects(release, { errcode: 5 }, 'the activity must fail so Temporal retries release before local admission');
+  } finally {
+    blocker.exec('ROLLBACK');
+  }
+  await release();
+  assert.equal(await dispatchKind(repo, slot.owner), undefined);
+  const sample = { cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.2, at: Date.now() };
+  assert.equal((await admitDispatch({ ...slot, kind: 'agent', sample })).admitted, true);
+  assert.equal(await dispatchKind(repo, slot.owner), 'agent');
+  assert.equal((await admitDispatch({ ...slot, owner: 't2/developer', ticket: 't2' })).admitted, true);
 });
 
 test('dispatch upgrades a slot-only database without inventing an ownership record', async () => {

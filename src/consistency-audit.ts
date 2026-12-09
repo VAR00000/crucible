@@ -126,7 +126,8 @@ function readWatcher(path:string){
   const db=new DatabaseSync(path,{readOnly:true,timeout:1000});
   try{
     db.exec('BEGIN');
-    const checkpoint=db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get()?.document;
+    const hasCheckpoint=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_checkpoint' AND type='table'").get();
+    const checkpoint=hasCheckpoint&&db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get()?.document;
     const active:unknown=typeof checkpoint==='string'?JSON.parse(checkpoint).active:undefined;
     const current=db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='acknowledged'").get()&&
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_work' AND type='table'").get();

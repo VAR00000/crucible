@@ -22,6 +22,8 @@ import {guardDenials,guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {readableText} from './outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
 import {FactoryStore,type Intake,type TemporalAdmission,type TicketLanding} from './store.ts';
+import {readRemoteWriterRequests} from './watch-queue.ts';
+import {remoteWriterFallbackFile} from './remote-writer.ts';
 import {RepositoryOwnership} from './repository-ownership.ts';
 import {ticketCloseFailure,type TicketBinding} from './tickets.ts';
 import {boundTicketIdentity} from './tracker.ts';
@@ -429,10 +431,13 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
     const progress=ciRunProgress(native,event);
+    const fallbackPath=event.stage==='Working'&&contained(native,event.directory,remoteWriterFallbackFile);
+    const remoteWriterFallback=fallbackPath?json<string>(fallbackPath):undefined;
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
       ...(['Working','Submitted','Verifying','Triage','Reviewing ruling'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
       ...(reviewPassed?{reviewPassed:true}:{}),...(observedGuardDenials?{observedGuardDenials}:{}),
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
+      ...(typeof remoteWriterFallback==='string'?{remoteWriterFallback:remoteWriterFallback.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
       ...(event.candidate?{candidate:event.candidate}:{}),...(event.base?{base:event.base}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
       ...(event.ci?{ci:event.ci}:{}),...(event.policyHash?{policyHash:event.policyHash}:{}),
       ...(progress?.lockWait&&event.stage==='Waiting for CI'?{detail:progress.lockWait}:
@@ -1034,6 +1039,7 @@ export class DashboardData {
           projects.map(project=>canonicalPath(project.repo))))??[];
       }catch{budgetBanners=['Agent spend is unavailable.'];}
       const context={budgetBanners,state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+        remoteWriterRequests:readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState}),
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
@@ -1340,7 +1346,7 @@ export class DashboardData {
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
       ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
-      aggregateUnavailable,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
+      aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,

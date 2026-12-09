@@ -12,11 +12,11 @@ export async function until(check){
   while(Date.now()<deadline){if(await check())return;await setTimeout(100);}
   assert.fail('The expected native effect was not observed within the test observation window');
 }
-export async function worker(t,root,address,queue,name,workflowOnly=false){
+export async function worker(t,root,address,queue,name,workflowOnly=false,commandMode=''){
   const bundle=await factoryWorkflowBundleFile();
   const logfile=openSync(join(root,name+'.log'),'a');
   const args=[fileURLToPath(new URL('./worker.mjs',import.meta.url)),address,queue,
-    '',workflowOnly?'workflow-only':'',bundle,'',process.env.HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE??'default'];
+    '',workflowOnly?'workflow-only':'',bundle,commandMode,process.env.HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE??'default'];
   try{
     return ownWorker(t,spawn(process.execPath,args,{windowsHide:true,stdio:['ignore',logfile,logfile]}));
   }finally{closeSync(logfile);}

@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -113,6 +113,17 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.deepEqual(ready.models.roles.slice(0,3),dashboard.setup?.roles);
   assert.deepEqual(ready.models.roles.slice(3).map(role=>role.role),['triage','rulingReview']);
   assert.deepEqual(ready.readiness.map(({kind,reason})=>({kind,line:reason})),dashboard.readiness);
+  const projectConfig=JSON.parse(readFileSync(file,'utf8'));
+  writeFileSync(file,JSON.stringify({...projectConfig,remoteWriters:{enabled:true,maxConcurrent:2},setup:{}}));
+  const enabled=await read('sample');
+  assert.equal(enabled.remoteWriters.status,'done');
+  assert.equal(enabled.remoteWriters.available,true);
+  writeFileSync(file,JSON.stringify({...projectConfig,remoteWriters:{enabled:true,maxConcurrent:0},setup:{}}));
+  assert.throws(()=>loadProject(file),/remoteWriters/);
+  const invalid=await read('sample');
+  assert.equal(invalid.remoteWriters.available,false);
+  assert.match(invalid.problem??'',/crucible\.json cannot be loaded/);
+  assert.equal(invalid.checks.status,'done');
 });
 
 test('setup status keeps readable sections when individual settings are invalid',async t=>{

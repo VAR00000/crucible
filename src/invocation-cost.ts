@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,readFileSync} from 'node:fs';
+import {existsSync,readFileSync,statSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {dirname,join} from 'node:path';
 import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostState,readBudgetFile,readCostLedger,readCostPolicy,hasCostLimits,type CostScope,type CostWake} from './cost-budget.ts';
@@ -13,7 +13,7 @@ import {costBudgetHold} from './temporal-evidence-signatures.ts';
 import {retainedNativeModel} from './native-worker-model.ts';
 
 export interface CostAdmission {ticket?:string;repair?:number}
-interface UsageBinding {id:string;state:string;projectFile?:string}
+interface UsageBinding {id:string;state:string;projectFile?:string;scope?:CostScope}
 export const costBindingFile=(invocation:Pick<Invocation,'directory'>)=>join(invocation.directory,'agent-spend.json');
 export const costInvocationId=(invocation:Pick<Invocation,'id'|'directory'>)=>createHash('sha256')
  .update(JSON.stringify([invocation.id,process.platform==='win32'?invocation.directory.toLowerCase():invocation.directory])).digest('hex');
@@ -44,10 +44,12 @@ export function invocationCost(store:FactoryStore,execution:Omit<CostWake,'invoc
  const projectFile=costProjectFile(intake.temporalProject??store.project(intake.project),intake);
  const id=costInvocationId(invocation),state=dirname(store.filename);
  const policy=policyFor(projectFile);
+ const binding:UsageBinding={id,state,projectFile,scope};
+ if(!hasCostLimits(policy))return {admitted:true,binding};
  const ledger=new CostLedger(costLedgerFile(state));
  try{
-  const decision=ledger.admit(id,scope,provider,policy,undefined,hasCostLimits(policy),{...execution,invocationId:invocation.id});
-  return {...decision,binding:{id,state,projectFile} satisfies UsageBinding};
+  const decision=ledger.admit(id,scope,provider,policy,undefined,true,{...execution,invocationId:invocation.id});
+  return {...decision,binding};
  }finally{ledger.close();}
 }
 
@@ -162,10 +164,12 @@ export function workerUsage(invocation:Invocation){
  const binding=JSON.parse(readFileSync(file,'utf8')) as UsageBinding;
  if(binding.id!==costInvocationId(invocation))throw Error('Usage binding does not match the invocation');
  const policy=policyFor(binding.projectFile);
+ const limited=hasCostLimits(policy);
  const path=costLedgerFile(binding.state);
  let model:string|undefined,effort:string|undefined,copilotSession:string|undefined;
- let usageId=binding.id,usageDay:string|undefined,deferredStart:string|undefined;
- const persist=()=>{
+ const start=binding.scope&&{scope:binding.scope,provider,at:statSync(file).mtime.toISOString()};
+ let usageId=binding.id,usageDay=start?.at.slice(0,10),deferredStart:string|undefined;
+ const persist=(finished=false)=>{
   if(copilotSession)try{
    const choice=retainedNativeModel(invocation.directory,copilotSession);
    model=choice?.modelId;effort=choice?.reasoningEffort;
@@ -173,26 +177,35 @@ export function workerUsage(invocation:Invocation){
   const ledger=new CostLedger(path);
   try{
    if(deferredStart){
-    usageId=ledger.readmit(binding.id,{},deferredStart).id;
+    usageId=ledger.readmit(binding.id,{},deferredStart,start).id;
     deferredStart=undefined;
    }
-   usageDay=ledger.observe(usageId,usage.samples(),policy,undefined,model,effort,provider);
+   usageDay=ledger.observe(usageId,usage.samples(),policy,undefined,model,effort,provider,start);
+   if(finished&&!limited)ledger.clear(binding.id);
   }finally{ledger.close();}
  };
- const resume=invocation.nativeResume,usage=new ProviderUsage(provider,persist,!!resume&&existsSync(resume.path));
+ let turnLimited=limited,observedUsage=false;
+ const resume=invocation.nativeResume,usage=new ProviderUsage(provider,(_,pending)=>{
+  // An unlimited turn keeps its pending sample in memory until the provider reports or exits.
+  if(pending&&!turnLimited)return;
+  if(!pending)observedUsage=true;
+  persist();
+ },!!resume&&existsSync(resume.path));
  let waitingForBudget=false;
  const followUp=(signal?:AbortSignal)=>{
   const current=policyFor(binding.projectFile);
   const at=new Date().toISOString();
   if(!hasCostLimits(current)){
+   turnLimited=false;
    if(usageDay!==at.slice(0,10)){usage.beginDay();deferredStart=at;}
    return;
   }
   const admit=(limits:typeof current)=>{
    const ledger=new CostLedger(path);
    try{
-    const decision=ledger.readmit(binding.id,limits);
+    const decision=ledger.readmit(binding.id,limits,undefined,start);
     waitingForBudget=!decision.admitted;
+    if(decision.admitted)turnLimited=hasCostLimits(limits);
     if(decision.admitted&&decision.id!==usageId){
      usage.beginDay();
      usageId=decision.id;
@@ -208,9 +221,9 @@ export function workerUsage(invocation:Invocation){
  return {usage,followUp,copilot(session:string){copilotSession=session;},selection(value:unknown){
   const reported=value as {modelId?:string;resolvedModel?:string;reasoningEffort?:string};
   model=reported.resolvedModel??reported.modelId;effort=reported.reasoningEffort;
-  persist();
+  if(turnLimited||observedUsage&&usage.samples().length)persist();
  },finish(){
-  try{persist();}
+  try{persist(true);}
   finally{if(waitingForBudget)clearInvocationCost(binding.state,invocation);}
  }};
 }

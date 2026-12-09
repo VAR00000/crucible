@@ -155,14 +155,16 @@ function capture(data:{sessionId:string;cwd:string;prompt:string;agentId?:string
   const report=copilotWorkflowReportInput(store,intake,data.sessionId,data.prompt.trim());
   if(report.blocked)return {decision:'block',reason:report.blocked};
   if(data.sessionId!==b.session&&!/^[a-f\d-]{36}$/i.test(data.sessionId))throw Error('Invalid native session identity');
-  admit?.(intake);
-  if(report.known)return;
-  if(data.sessionId!==b.session){
-    const captured=store.updateIntake(intake.id,intake.revision,{native:{...intake.native!,input:{id:randomUUID(),prompt:data.prompt.trim(),kind:'message',intentRevisions:{}}}});
-    const created=store.newNativeGoal(captured.id,captured.revision,{session:data.sessionId});
-    writeFileSync(filename,JSON.stringify({...b,intake:created.id,session:data.sessionId}));return;
+  if(!report.known&&data.sessionId!==b.session){
+    const created=store.newNativeGoal(intake.id,intake.revision,{
+      sessionPrompt:{session:data.sessionId,prompt:data.prompt.trim()},
+    });
+    writeFileSync(filename,JSON.stringify({...b,intake:created.id,session:data.sessionId}));
+    admit?.(created);
+    return;
   }
-  captureNativeInput(store,intake.id,data.prompt,event,b.bootstrap);
+  admit?.(intake);
+  if(!report.known)captureNativeInput(store,intake.id,data.prompt,event,b.bootstrap);
 }
 function context(purpose?:'model'){
   const {binding:b,intake}=boundContext();let inputReadFailure:unknown;

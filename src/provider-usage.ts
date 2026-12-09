@@ -28,8 +28,8 @@ export class ProviderUsage {
  private readonly claudeResults=new Set<number>();
  private baselineFromLast:boolean;
  private readonly provider:UsageProvider;
- private readonly changed:(samples:TokenSample[])=>void;
- constructor(provider:UsageProvider,changed:(samples:TokenSample[])=>void=()=>{},resumed=false){
+ private readonly changed:(samples:TokenSample[],pending?:true)=>void;
+ constructor(provider:UsageProvider,changed:(samples:TokenSample[],pending?:true)=>void=()=>{},resumed=false){
   this.provider=provider;this.changed=changed;this.baselineFromLast=resumed;
  }
  samples(){return [...this.reported.values()];}
@@ -43,9 +43,14 @@ export class ProviderUsage {
   this.reported.set(key,value);
   this.changed(this.samples());
  }
+ private pending(key:string){
+  if(this.reported.has(key))return;
+  this.reported.set(key,{});
+  this.changed(this.samples(),true);
+ }
  beginCodex(){
   this.codexTurn=undefined;
-  this.record('codex-turn:'+ ++this.codexAttempt,{});
+  this.pending('codex-turn:'+ ++this.codexAttempt);
  }
  bindCodex(thread:string,turn:string){
   this.codexTurn=JSON.stringify([thread,turn]);
@@ -53,7 +58,7 @@ export class ProviderUsage {
   this.observedCodexTurns.clear();
   if(observed&&this.reported.delete('codex-turn:'+this.codexAttempt))this.changed(this.samples());
  }
- beginClaude(attempt:number){this.record(attempt+':pending',{});}
+ beginClaude(attempt:number){this.pending(attempt+':pending');}
  codex(params:any){
   const key=label(params?.threadId),total=params?.tokenUsage?.total;
   if(this.provider!=='codex'||!key||!total)return;

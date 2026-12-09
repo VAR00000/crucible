@@ -32,6 +32,7 @@ interface UsageRow extends CostScope {
  model:string;
  effort:string;
 }
+interface UsageStart {scope:CostScope;provider:UsageProvider;at:string}
 type ScopeKind='machine'|'project'|'goal'|'role';
 interface BudgetState {
  scope:ScopeKind;
@@ -304,10 +305,14 @@ export class CostLedger {
    return {admitted:true};
   });
  }
- readmit(id:string,policy:CostPolicy,at=now()):Admission&{id:string}{
+ private usageRow(id:string,start?:UsageStart):UsageRow{
   const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
-  if(!retained)throw Error('Follow-up has no admitted invocation');
-  const {day,provider,usage,model,effort,...scope}=JSON.parse(String(retained.document)) as UsageRow;
+  if(retained)return JSON.parse(String(retained.document)) as UsageRow;
+  if(!start)throw Error('Usage has no admitted invocation');
+  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown'};
+ }
+ readmit(id:string,policy:CostPolicy,at=now(),start?:UsageStart):Admission&{id:string}{
+  const {day,provider,usage,model,effort,...scope}=this.usageRow(id,start);
   const today=utcDay(at),usageId=day===today?id:hash(id,today);
   return {...this.admit(usageId,scope,provider,policy,at,hasCostLimits(policy),undefined,id),id:usageId};
  }
@@ -320,15 +325,14 @@ export class CostLedger {
    this.warn(row,this.budgets(row,policy,at),at);
   });
  }
- observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider){
+ observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart){
   return this.transaction(()=>{
-   const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
-   if(!retained)throw Error('Usage has no admitted invocation');
-   const previous=JSON.parse(String(retained.document)) as UsageRow;
+   const previous=this.usageRow(id,start);
    if(provider&&provider!==previous.provider&&previous.usage!=='unknown')throw Error('Invocation usage changed provider');
    const row:UsageRow={...previous,provider:provider??previous.provider,usage:samples.length?samples:'unknown',
     model:model??'unknown',effort:effort??'unknown'};
-   this.db.prepare('UPDATE cost_usage SET document=? WHERE id=?').run(JSON.stringify(row),id);
+   this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
+    .run(id,row.day,row.state,row.goal,JSON.stringify(row));
    this.warn(row,this.budgets(row,policy,row.day),row.day);
    return row.day;
   });

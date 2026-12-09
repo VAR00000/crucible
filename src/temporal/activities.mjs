@@ -9,6 +9,7 @@ import {readCodexResumeRollout} from '../codex-instructions.ts';
 import {nativeWorkerJournalPath} from '../native-worker.ts';
 import {ApplicationFailure,Context} from '@temporalio/activity';
 import {setTimeout} from 'node:timers/promises';
+import {executeRemoteWriter,stopRemoteWriter,usesRemoteWriter} from './remote-writer-activity.ts';
 import {closeSync,existsSync,openSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync,mkdirSync} from 'node:fs';
 import {classifyCaseFindings,ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../findings-ledger.ts';
 import {dirname,join} from 'node:path';
@@ -1037,9 +1038,9 @@ export async function executeInvocation(scheduled,admission){
   const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
   const workerInfo=state?context.info:undefined;
   const previousWorker=workerInfo?.heartbeatDetails?.workerPid;
-  let nextProgress=0,progress,retained=false;
+  let nextProgress=0,progress,retained=false,remoteWriter=workerInfo?.heartbeatDetails?.remoteWriter;
   const heartbeatDetails=()=>({invocation:invocation.id,directory:invocation.directory,
-    ...(workerInfo?{workerPid:process.pid}:{}),...(progress?{progress}:{})});
+    ...(workerInfo?{workerPid:process.pid}:{}),...(progress?{progress}:{}),...(remoteWriter?{remoteWriter}:{})});
   const beat=()=>context.heartbeat(heartbeatDetails());
   beat();
   const heartbeat=globalThis.setInterval(beat,1000);
@@ -1057,6 +1058,7 @@ export async function executeInvocation(scheduled,admission){
       context.cancellationSignal.throwIfAborted();
       return {state:'completed',directory:source.directory,exitCode:source.status==='read'?0:1};
     }
+    const hosted=await usesRemoteWriter(invocation,state,context.info.workflowExecution?.workflowId);
     // This identity survives a lost launch or completion acknowledgement.
     const predecessor=invocation.verifierTransportPredecessor;
     const stopped=new Error(verifierStopReason);
@@ -1079,8 +1081,8 @@ export async function executeInvocation(scheduled,admission){
     if(pauseRecorded())return await settlePause();
     if(recoveredStop())
       return {state:'unavailable',directory:invocation.directory,failure:stopped.message,failureCode:VERIFIER_TRANSPORT_STOPPED,...execution};
-    recordBackendRebind(invocation,await currentBackendSelection(invocation));
-    const provider=effectiveProvider(invocation),controlledWait=provider==='claude'||provider==='codex';
+    if(!hosted)recordBackendRebind(invocation,await currentBackendSelection(invocation));
+    const provider=hosted?'claude':effectiveProvider(invocation),controlledWait=provider==='claude'||provider==='codex';
     const waitControl=join(invocation.directory,'provider-wait-control.json');
     const writeWaitControl=value=>{
       const staging=waitControl+'.tmp';
@@ -1098,9 +1100,15 @@ export async function executeInvocation(scheduled,admission){
       if(!decision)return;
       if(!decision.admitted){budgetReason=decision.reason;throw budgetBlocked;}
       const path=costBindingFile(invocation),serialized=JSON.stringify(decision.binding);
-      if(!publishInvocationArtifact(path,serialized)&&readFileSync(path,'utf8')!==serialized)
-        throw Error('Retained usage binding changed');
+      if(!publishInvocationArtifact(path,serialized)){
+        const existing=readFileSync(path,'utf8'),{scope,...legacy}=decision.binding;
+        if(existing!==serialized&&existing!==JSON.stringify(legacy))throw Error('Retained usage binding changed');
+      }
     }:undefined;
+    if(hosted)return await executeRemoteWriter(state,invocation,context,details=>{remoteWriter=details;beat();},()=>{
+      try{costCheck?.();}
+      catch(error){if(error!==budgetBlocked)throw error;return budgetReason??budgetBlocked.message;}
+    });
     const planningRules=invocation.planningArchitectureRules;
     const handle=await adapter.launch(invocation,predecessor||recovered||controlledWait||planningRules||beforeStart||costCheck?async()=>{
       if(planningRules)assertArchitectureRules({repo:invocation.cwd,architecture:planningRules.settings},planningRules.files);
@@ -1439,6 +1447,11 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
       reason:holdRecoveredVerifier?'paused':'stop requested'});
     return finish('stopped');
   };
+  if(await usesRemoteWriter(invocation,state,context.info.workflowExecution?.workflowId,true)){
+    const heartbeat=globalThis.setInterval(()=>context.heartbeat({stopping:invocation.id}),1000);
+    try{return finish(await stopRemoteWriter(state,invocation));}
+    finally{globalThis.clearInterval(heartbeat);}
+  }
   if(holdRecoveredVerifier){
     if(!recovered)throw Error('The pause fence requires the original overlong Verifier invocation');
     recoveredVerifierPause(invocation,true);

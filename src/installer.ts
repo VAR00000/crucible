@@ -4,12 +4,14 @@ import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {backup, DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual, parseArgs} from 'node:util';
+import {projectContractStatus} from './contract-cli.ts';
 import {projectSteeringNotice} from './architecture.ts';
 import {projectSetupConfiguration,projectSetupFindings,projectSetupFiles} from './project-setup-findings.ts';
 import {formatWhatsNew,readChangelog,releaseNotes} from './changelog.ts';
-import {CLI_BACKENDS, parseBackendLayer, repositoryProjectFile, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
+import {CLI_BACKENDS, parseBackendLayer, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
 import {dashboardCredentials, dashboardRecordFile, parseDashboardConfig} from './dashboard-auth.ts';
 import {inspectDashboardRuntimes,readDashboardRecord} from './dashboard-launch.ts';
+import {registeredProjects} from './dashboard-project.ts';
 import {dashboardTask, type DashboardTaskResult} from './dashboard-task.ts';
 import {canonicalPath, distributionRoot, inside, installationFile, installationStateTask, knownInstallationStates, pathKey, readInstallation, registerInstallation,
   samePath, temporalAddressKey,
@@ -23,6 +25,8 @@ import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
 import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
+import {selectProject} from './project-selection.ts';
+import {repositoryState} from './startup.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
 import {stateMigrationListingWarnings} from './state-migration.ts';
 import {FactoryStore} from './store.ts';
@@ -630,7 +634,11 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   }catch(error){rows.push({...failedCheck('Superagent listeners',error,false),check:'superagent-listeners'});}
   rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
   const projectRoot = await check('Project Git checkout',()=>system.run('git',['rev-parse','--show-toplevel']),{ok:false,text:''});
-  const projectFile=projectRoot.ok&&projectRoot.text?repositoryProjectFile(projectRoot.text):undefined;
+  const projectContext=projectRoot.ok&&projectRoot.text?await check('Contract coverage',async()=>{
+    const state=stateOverride(system.env)??await repositoryState(projectRoot.text,profile.state);
+    return {state,selection:selectProject(state,registeredProjects(state),projectRoot.text)};
+  },undefined,false):undefined;
+  const projectFile=projectContext?.selection.file;
   if(projectFile){
     try{
       const config=readJson(projectFile);
@@ -641,6 +649,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     await check('Project check dependencies',()=>{
       for(const warning of projectCheckWarnings(projectFile,readJson(projectFile)))
         rows.push({...row('Project check dependencies',false,warning,false),warning:true});
+    },undefined,false);
+  }
+  if (projectContext) {
+    await check('Contract coverage',()=>{
+      const {summary}=projectContractStatus(projectContext.state,projectContext.selection);
+      rows.push({...row('Contract coverage',true,summary,false),info:true});
     },undefined,false);
   }
   if (opts.offline) {

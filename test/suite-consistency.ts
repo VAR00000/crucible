@@ -78,7 +78,11 @@ async function auditSuiteDirectories(paths:string[],excluded:ReadonlyMap<string,
         const {findings,watcherReadError}=await auditStateConsistency(state,store,{offline:!address||!namespace,address,namespace});
         checkedWatchers.add(state);
         for(const finding of findings)problems.add(finding.line);
-        if(watcherReadError&&isSqliteLocked(watcherReadError.error))problems.add(`audit skipped: ${watcherReadError.path} locked`);
+        if(watcherReadError){
+          const {path,error}=watcherReadError;
+          const reason=error instanceof Error?error.message:String(error);
+          problems.add(isSqliteLocked(error)?`audit skipped: ${path} locked`:`audit failed: ${path} unreadable: ${reason}`);
+        }
       }finally{store?.close();}
     }catch(error){problems.add(isSqliteLocked(error)?`audit skipped: ${database} locked`:String(error));}
   }

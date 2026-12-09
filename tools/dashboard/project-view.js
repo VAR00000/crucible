@@ -94,8 +94,18 @@ function spendMetrics(details, snapshot, days) {
   ];
 }
 
+export function contractCheckRecord(h,proof) {
+  const {run}=proof;
+  return h('article',{id:'contract-check-run',tabIndex:-1},
+    h('h3',null,proof.name+' · Passed'),
+    h('p',null,'Run ',h('code',null,run.id)),
+    h('p',null,'exitCode' in run?'Exit code '+run.exitCode:run.conclusion),
+    run.completedAt?h('p',null,'Completed ',h('time',{dateTime:run.completedAt},run.completedAt)):null,
+    Number.isFinite(run.runMs)?h('p',null,'Duration '+(run.runMs/1000)+' s'):null);
+}
+
 export function projectPage(h,{details,snapshot,id,days,now,windowControl,selection,selectMetric,openTicket}) {
-  const setup=details?.setup;
+  const setup=details?.setup, coverage=details?.contractCoverage;
   const spec = entries => h('dl',{class:'project-spec'},entries.flatMap(([key,value])=>[
     h('dt',null,key),h('dd',null,value),
   ]));
@@ -104,6 +114,16 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
   const agents=(snapshot.superagent?.registrations??[]).filter(row=>row.superagent&&
     (!row.project||row.project===id)&&(!row.goal||dashboardGoals(snapshot).some(goal=>goal.id===row.goal&&goal.project===id)));
   const {parallelism,budgets,triage,tracker}=setup??{};
+  const tests=new Map((coverage?.invariants??[]).flatMap(({proof})=>proof?.kind==='test'?[[proof.record,proof.test]]:[]));
+  const proofLink = proof => {
+    if(proof.kind==='test')return h('a',{href:'#contract-test-'+proof.record},'Test tag '+proof.name);
+    const target={detail:coverage.goal,...(proof.run.outcome?{ticket:proof.run.outcome}:{}),check:proof.name};
+    return h('a',{href:'#'+new URLSearchParams(target),onclick:event=>{
+      if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+      event.preventDefault();
+      openTicket(target);
+    }},'Check '+proof.name);
+  };
   const trackerLine=tracker?.type==='azure-devops' ? ['Azure DevOps',tracker.organization,tracker.project,tracker.workItemType,tracker.areaPath,tracker.closedState].filter(Boolean).join(' · ')
     : tracker?.type==='github' ? ['GitHub',tracker.repo].filter(Boolean).join(' · ') : 'Local tickets';
   const stats=projectStats(snapshot,id,days,now),spend=spendMetrics(details,snapshot,days);
@@ -143,6 +163,15 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
           ' · '+titleCase(row.superagent.tool)+' · '+(row.paused?'Paused':row.superagent.listening?'Listening':'Registered'),
         ])):'No superagent connected'],
       ])),
+    coverage?h('section',{class:'project-section','aria-labelledby':'project-contract'},h('h2',{id:'project-contract'},'Contract coverage'),
+      h('p',null,coverage.summary),coverage.detail?h('p',null,coverage.detail):null,
+      coverage.invariants?.length?list(coverage.invariants.map(({id:invariant,text,status,proof,detail})=>[
+        h('strong',null,invariant), ' · '+text+' · '+titleCase(status)+' · ',
+        proof?proofLink(proof):detail,
+      ])):null,
+      tests.size?h('section',null,h('h3',null,'Test results'),[...tests].map(([record,test])=>
+        h('article',{id:'contract-test-'+record,tabIndex:-1},h('h4',null,'Test result '+record),
+          spec([['Tags',test.tags.join(', ')],['Result',titleCase(test.status)]])))):null):null,
     h('section',{class:'project-section','aria-labelledby':'project-readiness'},h('h2',{id:'project-readiness'},'Readiness'),
       details?.readiness?.length?list(details.readiness.map(finding=>finding.line)):h('p',{role:'status'},details?.problem?'Readiness is unavailable.':'Reading the repository…')),
     h('section',{class:'project-section','aria-labelledby':'project-stats'},

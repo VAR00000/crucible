@@ -27,9 +27,21 @@ test('aggregate preparation reviews the retained scope after pending cancellatio
   mkdirSync(repo);
   const git=new GitDelivery();
   await git.command(repo,'init','-b','main');
+  mkdirSync(join(repo,'.factory'));
+  const file=join(repo,'.factory','contract.yaml');
+  const contract=`api: []
+invariants:
+  - {id: INV-1, text: Keep the first result, kind: testable, test_tag: first, stage: build, ticket: T-1}
+  - {id: INV-2, text: Keep the last result, kind: testable, test_tag: last, stage: build, ticket: T-2}
+  - {id: INV-3, text: Omit the cancelled result, kind: testable, test_tag: cancelled, stage: build, ticket: T-3}
+ambiguities: []
+`;
+  writeFileSync(file,contract);
+  await git.command(repo,'add','.factory/contract.yaml');
   await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial delivery');
   const project={id:'fixture',repo,target:'main',checks:[]};
-  const acceptance=['Keep the first result','Omit the cancelled result','Keep the last result'];
+  const base=await git.target(project);
+  const acceptance=['Keep the first result (INV-1)','Omit the cancelled result (INV-3)','Keep the last result (INV-2)'];
   const brief={outcome:'Deliver the selected results',acceptance,dependencies:[]};
   const intake=store.createIntake(project.id,brief.outcome,{project,brief});
   assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
@@ -38,10 +50,17 @@ test('aggregate preparation reviews the retained scope after pending cancellatio
   const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:keys.map((key,index)=>({
     key,outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],dependencies:[],
   }))});
-  const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'goal'));
+  const artifacts=join(root,'native',intake.id,'artifacts','temporal-'+ready.revision);
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,artifacts);
+  const results=join(artifacts,'test-results.json');
+  writeFileSync(results, JSON.stringify([{tags:['first'],status:'passed'},{tags:['last'],status:'not-run'}]));
+  writeFileSync(file,contract.replace('ambiguities:',`  - {id: INV-4, text: Preserve result order, kind: testable, test_tag: ordered, stage: build, ticket: T-4}\nambiguities:`));
+  await git.command(repo,'add','.factory/contract.yaml');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Record result ordering');
   const candidate=await git.target(project);
   const delivered=(key:string):AggregateOutcomeEvidence=>({
-    key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),candidate,briefRevision:1,
+    key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),candidate:key==='last'?candidate:base,briefRevision:1,
+    ...(key==='last'?{deliveredCommits:[candidate]}:{}),
   });
   const cancelled={key:'removed',status:'Cancelled' as const,reason:'the human cancelled it'};
   const prep=(receipts:Parameters<typeof prepareAggregateGoalReview>[1])=>
@@ -55,6 +74,113 @@ test('aggregate preparation reviews the retained scope after pending cancellatio
     {id:'first',covers:[0]},{id:'last',covers:[1]},
   ]);
   assert.deepEqual(scope?.cancelled,[{outcome:'removed',reason:cancelled.reason}]);
+  assert.deepEqual(scope?.contractCoverage?.invariants?.map(({id,status})=>[id,status]),[
+    ['INV-1','proven'],['INV-2','pending'],['INV-4','missing'],
+  ]);
+  assert.match(review.invocation.stdin!,/pending coverage as informational goalEvidence/);
+  const verdict=async (prepared:typeof review)=>{
+    const directory=prepared.invocation.directory;
+    mkdirSync(directory);
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({
+      candidate,pass:true,findings:[],evidence:['Observed the selected outcomes'],goalEvidence:['The selected outcomes work together'],
+    }));
+    const result=await readAggregateGoalReview(manifest,prepared,directory);
+    assert.ok('pass' in result);
+    return finalReviewReport(result);
+  };
+  assert.deepEqual(await verdict(review),{
+    aggregate:false,aggregateFindings:['INV-4: No recorded test tagged ordered.'],
+    aggregateContractCoverage:'1 of 3 invariants proven; pending: INV-2; missing: INV-4',
+  });
+  writeFileSync(results,JSON.stringify([{tags:['first'],status:'passed'},{tags:['last','ordered'],status:'not-run'}]));
+  assert.deepEqual(await prep([...retained,cancelled]),review);
+  const retry=await prepareAggregateGoalReview(manifest,[...retained,cancelled],'review-with-pending');
+  assert.deepEqual(await verdict(retry),{aggregate:true,aggregateFindings:[],
+    aggregateContractCoverage:'1 of 3 invariants proven; pending: INV-2, INV-4; missing: none'});
+});
+
+test('final review finds removed checks and selects renamed or removed tagged tests without brief references',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-final-review-coverage-')),repo=join(root,'repo');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  mkdirSync(join(repo,'.factory'),{recursive:true});
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  const commit=async (message:string)=>{
+    await git.command(repo,'add','-A');
+    await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m',message);
+  };
+  const config=join(repo,'crucible.json');
+  const checks=[
+    {name:'INV-1',kind:'test' as const,executable:'fixture-check',args:['order']},
+    {name:'INV-2',kind:'test' as const,executable:'fixture-check',args:['header']},
+  ];
+  const configure=(current:typeof checks)=>writeFileSync(config,JSON.stringify({id:'fixture',repo:'.',target:'main',checks:current}));
+  configure(checks);
+  writeFileSync(join(repo,'.factory','contract.yaml'),`api: []
+invariants:
+  - {id: INV-1, text: Preserve order, kind: checkable, method: grep, stage: build, ticket: T-1}
+  - {id: INV-2, text: Preserve the header, kind: checkable, method: grep, stage: build, ticket: T-1}
+  - {id: INV-3, text: Test reading, kind: testable, test_tag: reads-ordered, stage: build, ticket: T-1}
+  - {id: INV-4, text: Test writing, kind: testable, test_tag: writes-ordered, stage: build, ticket: T-1}
+  - {id: INV-5, text: Test opening, kind: testable, test_tag: opens-ordered, stage: build, ticket: T-1}
+ambiguities: []
+`);
+  const tests=join(repo,'records.test.js');
+  const reading=(name:string)=>`test(
+  '${name}',
+  {tags: ['reads-ordered']},
+  readRecords,
+);
+`;
+  const fallback=reading('reads fallback records');
+  const writingTag='// writes-ordered\n';
+  writeFileSync(tests,reading('reads records')+fallback+writingTag+
+    "test('writes records', writeRecords);\n\ntest('opens-ordered', openRecords);\n");
+  await commit('Record delivery policy and tests');
+  const project={id:'fixture',repo,target:'main',configFile:config,checks};
+  const acceptance=['Establish the records baseline','Refresh the records'];
+  const brief={outcome:'Refresh records',acceptance,dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:[{
+    key:'baseline',outcome:caseOutcome('Establish the baseline',acceptance[0]!),
+    acceptance:[acceptance[0]!],covers:[0],dependencies:[],
+  },{
+    key:'records',outcome:caseOutcome(brief.outcome,acceptance[1]!),acceptance:[acceptance[1]!],covers:[1],dependencies:['baseline'],
+  }]});
+  const artifacts=join(root,'native',intake.id,'artifacts','temporal-'+ready.revision);
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,artifacts);
+  const run=join(artifacts,'old-check');
+  mkdirSync(run,{recursive:true});
+  writeFileSync(join(run,'invocation.json'),JSON.stringify({id:'old-check',checkName:'INV-1'}));
+  writeFileSync(join(run,'result.json'),JSON.stringify({id:'old-check',exitCode:0}));
+  writeFileSync(join(artifacts,'test-results.json'),JSON.stringify([{tags:['reads-ordered'],status:'not-run'}]));
+  configure([{...checks[1]!,args:['new-header']}]);
+  const base=await git.target(project);
+  writeFileSync(tests,reading('reads refreshed records')+fallback+writingTag+
+    "\ntest('opens-ordered', openRefreshedRecords);\n");
+  await commit('Update the check policy and records tests');
+  const candidate=await git.target(project);
+  const review=await prepareAggregateGoalReview(manifest,[
+    {key:'baseline',status:'Delivered',workflowId:'baseline',evidenceDirectory:artifacts,candidate:base,briefRevision:1},
+    {key:'records',status:'Delivered',workflowId:'records',evidenceDirectory:artifacts,candidate,briefRevision:1,
+      deliveredCommits:[candidate]},
+  ],'coverage-review');
+  const scope=suppliedAssignment(review.invocation.stdin)?.goalReview as GoalReview|undefined;
+  assert.deepEqual(scope?.contractCoverage?.invariants?.map(({id,status})=>[id,status]),[
+    ['INV-1','missing'],['INV-2','pending'],['INV-3','pending'],['INV-4','missing'],
+  ]);
+  mkdirSync(review.invocation.directory,{recursive:true});
+  writeFileSync(join(review.invocation.directory,'stdout.log'),JSON.stringify({
+    candidate,pass:true,findings:[],evidence:['Observed the outcome'],goalEvidence:['Observed the goal'],
+  }));
+  const result=await readAggregateGoalReview(manifest,review,review.invocation.directory);
+  assert.ok('pass' in result);
+  assert.deepEqual(finalReviewReport(result).aggregateFindings,[
+    'INV-1: No configured check named INV-1.','INV-4: No recorded test tagged writes-ordered.',
+  ]);
 });
 
 test('final review uses retained issue bodies and comments and distinguishes waits, missing verdicts and findings',async t=>{

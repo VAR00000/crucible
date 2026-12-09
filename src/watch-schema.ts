@@ -46,6 +46,10 @@ export function initializeWatchSchema(db:DatabaseSync) {
       seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE, PRIMARY KEY(name,seq)
     );
     CREATE INDEX IF NOT EXISTS watch_goal_ending_read_seq ON watch_goal_ending_reads(seq);
+    CREATE TABLE IF NOT EXISTS remote_writer_requests (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, ticket TEXT NOT NULL, attempt INTEGER NOT NULL,
+      document TEXT NOT NULL, UNIQUE(ticket,attempt)
+    );
   `);
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_events') WHERE name='replay_only'").get())
     db.exec('ALTER TABLE watch_events ADD COLUMN replay_only INTEGER NOT NULL DEFAULT 0');

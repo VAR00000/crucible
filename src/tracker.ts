@@ -81,6 +81,7 @@ interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number;apply?:bo
 interface TicketDetails {title:string;body:string;state:string;url:string}
 export interface Tracker {
   config:Exclude<TrackerConfig,{type:'none'}>;
+  repositoryVisibility?(pushUrl:string):Promise<TrackerResult<'private'|'public'|'internal'>>;
   create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number}>>;
   /** Finds an exact body line on a ticket filed by the current account. */
   findByBodyMarker(marker:string,recordedAt:string):Promise<TrackerResult<TicketRef|undefined>>;
@@ -225,6 +226,21 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
     }catch{return {ok:false,reason:'gh issue view returned invalid JSON.'};}
   };
   return {config,parseRef,
+    async repositoryVisibility(pushUrl){
+      const https=/^https:\/\/(?:[A-Za-z0-9._~!$&'()*+,;=:%-]+@)?github\.com(?::443)?\/([\w.-]+\/[\w.-]+)\/?$/i.exec(pushUrl);
+      const ssh=/^(?:git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)([\w.-]+\/[\w.-]+)$/i.exec(pushUrl);
+      const repo=(https?.[1]??ssh?.[1])?.replace(/\.git$/i,'');
+      if(!repo||!repoPattern.test(repo)||repo.split('/').some(part=>part==='.'||part==='..'))
+        return {ok:false,reason:'The origin push URL does not identify a GitHub repository.'};
+      const result=await gh(['api',`repos/${repo}`,'--hostname','github.com','--method','GET']);
+      if(!result.ok)return result;
+      try{
+        const {visibility,full_name}=JSON.parse(result.value);
+        if(typeof full_name==='string'&&full_name.toLowerCase()===repo.toLowerCase()&&
+          ['private','public','internal'].includes(visibility))return {ok:true,value:visibility};
+      }catch{/* An invalid response does not establish visibility. */}
+      return {ok:false,reason:'The GitHub origin repository visibility is unknown.'};
+    },
     async listOpen(){
       if(!config.repo||!repoPattern.test(config.repo))return {ok:false,reason:'No GitHub repository is configured.'};
       const issues:OpenIssue[]=[];

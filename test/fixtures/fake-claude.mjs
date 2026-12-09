@@ -42,4 +42,5 @@ const answer=scenario==='failed'?'API error':scenario==='prose'&&!reminded?'All 
  :scenario==='invariants'?JSON.stringify({candidate:'abc123',pass:true,...(input.includes('"invariants" with one')?{invariants:[{index:1,status:'held',evidence:'cents only'}]}:{})})
  :'{"candidate":"abc123","summary":"done"}';
 emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:answer}]}});row('end_turn',scenario==='wrong-effort'?'high':undefined);
-emit({type:'result',subtype:scenario==='failed'?'error_during_execution':'success',is_error:scenario==='failed',result:answer,num_turns:2});
+emit({type:'result',subtype:scenario==='failed'?'error_during_execution':'success',is_error:scenario==='failed',result:answer,num_turns:2,
+ usage:{input_tokens:7,output_tokens:2,cache_read_input_tokens:0,cache_creation_input_tokens:1}});

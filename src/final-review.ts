@@ -10,6 +10,7 @@ export interface FinalReviewVerdict extends ReviewLocation {
   repairable:boolean;
   findings:string[];
   evidence:string[];
+  contractCoverage?:string;
   failureCode?:FailureCode;
 }
 
@@ -44,9 +45,12 @@ export function projectFinalReview(aggregate:GoalAggregate):FinalReviewResult {
   return aggregate;
 }
 
-export function finalReviewReport(aggregate:GoalAggregate) {
+export function finalReviewReport(aggregate:GoalAggregate):{
+  aggregate?:boolean;aggregateFindings?:string[];aggregateUnavailable?:string;aggregateContractCoverage?:string;
+} {
   const review=projectFinalReview(aggregate);
   if(review.status==='unavailable')return {aggregateUnavailable:review.reason};
   if(review.status==='blocked')return {aggregate:false,aggregateFindings:[review.reason]};
-  return {aggregate:review.pass,aggregateFindings:review.findings};
+  return {aggregate:review.pass,aggregateFindings:review.findings,
+    ...(review.contractCoverage?{aggregateContractCoverage:review.contractCoverage}:{})};
 }

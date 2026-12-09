@@ -36,6 +36,8 @@ export interface Invocation {
   /** Declarative component selection requires fresh integration execution. */
   affectedCheck?: true;
   agent?: {role:'developer'|'verifier';name:string;task?:string;parent?:string};
+  remoteWriter?: {project:string;goal:string;ticket:string;ticketLabel:string;maxConcurrent:number;protectedPaths?:string[];
+    tracker?:import('./tracker.ts').TrackerConfig};
   decisionRole?:import('./backend-config.ts').DecisionRole;
   nativeCopilot?: boolean;
   /** An attended Codex role can require its native viewer before its first turn. */

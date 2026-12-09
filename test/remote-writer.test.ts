@@ -8,6 +8,11 @@ import test, {type TestContext} from 'node:test';
 import {loadProject, type Project} from '../src/project.ts';
 import {projectGitEnvironment} from '../src/project-git-environment.ts';
 import {intakeRemoteWriter, prepareRemoteWriterRun, remoteWriterRunBranch} from '../src/remote-writer.ts';
+import {FactoryStore} from '../src/store.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
+import {WatchDelivery} from '../src/watch-delivery.ts';
+import {WatchQueue} from '../src/watch-queue.ts';
+import {cliDouble} from './superagent-fixture.ts';
 
 const log = '.crucible-run/admitted-commands.jsonl';
 const script = '.claude/crucible-guard.mjs';
@@ -257,3 +262,113 @@ for (const accepted of [true, false]) {
     assert.equal(f.remoteRef(), tip);
   });
 }
+
+test('a remote writer request reaches the connected chat once and accepts only matching reports',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-remote-writer-'));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const queue=new WatchQueue(state,{autoOwnerWake:false,busyMs:750});
+  const messages:{session:string;text:string}[]=[];
+  t.mock.method(queue,'verifyHooks',async()=>true);
+  const delivery=new WatchDelivery(queue,{sendChat:async (session,text)=>{messages.push({session,text});return undefined;}});
+  t.after(async()=>{
+    try{await delivery.stop();}
+    finally{queue.close();rmSync(state,{recursive:true,force:true});}
+  });
+
+  const token='sa_'+'a'.repeat(43),otherToken='sa_'+'b'.repeat(43);
+  const cli=cliDouble(state,{},token,state),other=cliDouble(state,{},otherToken,state);
+  queue.installSuperagent({...superagentDefaults,name:'writer-chat',credential:'fixture',tokenHash:hashSuperagentToken(token),tool:'claude'});
+  queue.installSuperagent({...superagentDefaults,name:'other-chat',credential:'fixture',tokenHash:hashSuperagentToken(otherToken),tool:'claude'});
+  const run=(args:string[],name?:string)=>cli(args,name);
+  const ok=(result:ReturnType<typeof run>)=>assert.equal(result.status,0,result.stderr);
+  const refused=(result:ReturnType<typeof run>,pattern:RegExp)=>{
+    assert.equal(result.status,1,result.stdout);
+    assert.match(result.stderr,pattern);
+  };
+  ok(run(['superagent','connect','--session','connected-chat'],'writer-chat'));
+  ok(other(['superagent','connect','--session','unrelated-chat'],'other-chat'));
+  const input={project:'fixture',goal:'goal',ticket:'ticket-1',attempt:1,superagent:'writer-chat',runBranch:'runs/ticket-1',
+    repositoryUrl:'file:///fixture/repository',brief:'Write the requested change.\nRun the captured checks.'};
+  const request=queue.requestRemoteWriter(input);
+  assert.equal(request.state,'requested');
+  assert.deepEqual(queue.requestRemoteWriter(input),request);
+  const report=(action:string,...flags:string[])=>run(['remote-run',action,request.id,...flags],'writer-chat');
+  refused(report('finished'),/requested/);
+  refused(other(['remote-run','started',request.id,'--session','cloud-session'],'other-chat'),/no remote writer request/i);
+  refused(run(['remote-run','started',request.id,'--session','cloud-session']),/--as is required/);
+
+  queue.superagents.pause('writer-chat',true);
+  await delivery.pump();
+  assert.equal(messages.length,0);
+  queue.superagents.pause('writer-chat',false);
+  await delivery.pump();
+  await delivery.pump();
+  assert.equal(messages.length,1);
+  assert.equal(messages[0]!.session,'connected-chat');
+  assert.ok(messages[0]!.text.startsWith(`Crucible: remote-writer-request (event ${request.id})`));
+  for(const text of [input.runBranch,input.repositoryUrl,input.brief,
+    `crucible remote-run started ${request.id} --session <id> [--url <url>] --as writer-chat`,
+    `crucible remote-run finished ${request.id} [--commit <sha>] --as writer-chat`,
+    `crucible remote-run failed ${request.id} --reason <text> --as writer-chat`])assert.ok(messages[0]!.text.includes(text),text);
+
+  const sessionUrl='https://192.0.2.1/session';
+  const start=['--session','cloud-session','--url',sessionUrl];
+  ok(report('started',...start));
+  const status=()=>{
+    const result=run(['status','--json']);
+    ok(result);
+    return JSON.parse(result.stdout).remoteWriterRequests;
+  };
+  const [started]=status();
+  assert.equal(started.state,'started');
+  assert.equal(started.sessionId,'cloud-session');
+  assert.equal(started.sessionUrl,sessionUrl);
+  assert.ok(started.startedAt);
+  ok(report('started',...start));
+  assert.deepEqual(status(),[started]);
+  refused(report('started','--session','different-session'),/started/);
+  const commit='a'.repeat(40);
+  ok(report('finished','--commit',commit));
+  const [finished]=status();
+  assert.equal(finished.state,'finished');
+  assert.equal(finished.commit,commit);
+  assert.ok(finished.finishedAt);
+  ok(report('finished','--commit',commit));
+  assert.deepEqual(status(),[finished]);
+  assert.deepEqual(queue.requestRemoteWriter(input),finished);
+  refused(report('finished'),/finished/);
+  refused(report('started',...start),/finished/);
+  refused(run(['remote-run','cancel-request',request.id]),/finished/);
+
+  const cancelled=queue.requestRemoteWriter({...input,attempt:2});
+  refused(run(['remote-run','cancel-request',cancelled.id],'writer-chat'),/owner/);
+  ok(run(['remote-run','cancel-request',cancelled.id]));
+  const cancelledRow=status().find((item:{id:string})=>item.id===cancelled.id);
+  assert.equal(cancelledRow.state,'cancelled');
+  assert.ok(cancelledRow.cancelledAt);
+  ok(run(['remote-run','cancel-request',cancelled.id]));
+  assert.deepEqual(status().find((item:{id:string})=>item.id===cancelled.id),cancelledRow);
+  refused(run(['remote-run','started',cancelled.id,...start],'writer-chat'),/cancelled/);
+  await delivery.pump();
+  assert.equal(messages.length,1);
+
+  const failed=queue.requestRemoteWriter({...input,attempt:3});
+  ok(run(['remote-run','started',failed.id,'--session','failed-session'],'writer-chat'));
+  const fail=(reason:string)=>run(['remote-run','failed',failed.id,'--reason',reason],'writer-chat');
+  ok(fail('Fixture failure'));
+  const failedRow=status().find((item:{id:string})=>item.id===failed.id);
+  assert.equal(failedRow.state,'failed');
+  assert.equal(failedRow.reason,'Fixture failure');
+  assert.ok(failedRow.failedAt);
+  ok(fail('Fixture failure'));
+  assert.deepEqual(status().find((item:{id:string})=>item.id===failed.id),failedRow);
+  refused(fail('Different failure'),/failed/);
+
+  const pending=queue.requestRemoteWriter({...input,attempt:4});
+  ok(run(['remote-run','failed',pending.id,'--reason','Session creation refused'],'writer-chat'));
+  const failedBeforeStart=status().find((item:{id:string})=>item.id===pending.id);
+  assert.equal(failedBeforeStart.state,'failed');
+  assert.equal(failedBeforeStart.reason,'Session creation refused');
+  assert.ok(failedBeforeStart.failedAt);
+  assert.equal(failedBeforeStart.sessionId,undefined);
+});

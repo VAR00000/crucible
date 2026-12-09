@@ -25,18 +25,26 @@ async function dispatchDatabase(repo){
 }
 
 /** Admits one invocation of `kind` for `ticket`, or says why it waits. `stale(owner)` clears rows of closed workflows. */
-export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample=sampleMachine(),stale}){
+export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,stale,maxRemote}){
   const database=await dispatchDatabase(repo);
   try{
     if(stale){
-      const rows=database.prepare('SELECT owner FROM dispatch_slots').all();
+      // Local admission does not wait on hosted workflows to validate its load.
+      const rows=database.prepare("SELECT owner FROM dispatch_slots WHERE (kind='remote')=?").all(Number(kind==='remote'));
       for(const row of rows)if(row.owner!==owner&&await stale(row.owner))database.prepare('DELETE FROM dispatch_slots WHERE owner=?').run(row.owner);
     }
     database.exec('BEGIN IMMEDIATE');
     try{
       if(database.prepare('SELECT owner FROM dispatch_slots WHERE owner=?').get(owner)){database.exec('COMMIT');return {admitted:true};}
       const count=(sql,...args)=>database.prepare(sql).get(...args).count;
-      const load={tickets:count("SELECT COUNT(DISTINCT ticket) count FROM dispatch_slots"),agents:count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='agent'"),
+      if(kind==='remote'){
+        const admitted=count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='remote'")<maxRemote;
+        if(admitted)database.prepare('INSERT INTO dispatch_slots(owner,kind,ticket,at) VALUES (?,?,?,?)').run(owner,kind,ticket,Date.now());
+        database.exec('COMMIT');
+        return {admitted};
+      }
+      sample??=sampleMachine();
+      const load={tickets:count("SELECT COUNT(DISTINCT ticket) count FROM dispatch_slots WHERE kind!='remote'"),agents:count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='agent'"),
         local:count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='local'")};
       if(machineLeasesEnabled())load.leases=new MachineLeases().load();
       state=nextState(state,sample,load);
@@ -49,6 +57,12 @@ export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample=s
       return decision;
     }catch(error){if(database.isTransaction)database.exec('ROLLBACK');throw error;}
   }finally{database.close();}
+}
+
+export async function dispatchKind(repo,owner){
+  const database=await dispatchDatabase(repo);
+  try{return database.prepare('SELECT kind FROM dispatch_slots WHERE owner=?').get(owner)?.kind;}
+  finally{database.close();}
 }
 
 export async function releaseDispatch({repo,owner}){

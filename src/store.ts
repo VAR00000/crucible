@@ -723,19 +723,22 @@ export class FactoryStore {
 
   newNativeGoal(id: string, revision: number, options: {
     session?: string; clear?: boolean; temporal?: {workflowId:string;runId:string}; requestMessage?: number;
+    sessionPrompt?: {session:string;prompt:string};
   } = {}): Intake {
-    const {session,clear,temporal,requestMessage} = options;
+    const {clear,temporal,requestMessage,sessionPrompt} = options;
+    const session=sessionPrompt?.session??options.session;
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const current=this.intake(id);
-      if(current.revision!==revision||!current.native?.owner||!current.native.input)throw new Error('Native context changed');
+      const input:NativeInput|undefined=sessionPrompt
+        ?{id:randomUUID(),prompt:sessionPrompt.prompt,kind:'message',intentRevisions:{}}:current.native?.input;
+      if(current.revision!==revision||!current.native?.owner||!input)throw new Error('Native context changed');
       if(clear&&(!clearGoalRequested(current)||current.invocation||current.coordination||current.native.response||this.conversationAssignments(current)
         .some(job=>!clearablePhase(job.phase)||job.invocation||job.control)))throw Error('Clear needs a captured human request and verified stopped assignments');
       if(clear&&current.temporalAdmission&&(!temporal||!current.temporalAdmission.runId||
           temporal.workflowId!==current.temporalAdmission.workflowId||temporal.runId!==current.temporalAdmission.runId||
           !this.temporalRouteForIntake(id)))throw Error('Clear needs verified quiescence on the retained Temporal run');
       if(clear&&current.temporalTurnIssue&&current.temporalTurn)throw Error('Reconcile the retained Temporal source read before clearing');
-      const input=current.native.input;
       const ownClear=clear&&isClearGoalRequest(input.prompt);
       const completed=clear?(ownClear||input.completed):false;
       const messages:Intake['messages']=[];
@@ -748,7 +751,7 @@ export class FactoryStore {
       messages.push({role:'user',content:input.prompt});
       const created: Intake={id:randomUUID(),project:current.project,revision:0,notes:'',pending:clear?!completed:true,ready:false,
           ...(current.projectConfigFile?{projectConfigFile:current.projectConfigFile}:{}),
-          ...(clear?{cleared:{previous:current.id,input:current.native.input.id,historyThrough:1}}:{}),
+          ...(clear?{cleared:{previous:current.id,input:input.id,historyThrough:1}}:{}),
           messages,native:{session:session??current.native.session,previousGoal:current.id,owner:current.native.owner,active:true,backend:current.native.backend,
             backendCommand:current.native.backendCommand,
             codexTemporalReports:!session||session===current.native.session?current.native.codexTemporalReports:undefined,
@@ -763,7 +766,7 @@ export class FactoryStore {
       const report=current.native.workflowReports?.pending;
       const reports=report&&!['processed','aborted','superseded'].includes(report.status)
         ?{...current.native.workflowReports!,pending:{...report,status:'superseded' as const,error:'Foreground moved to another goal'}}:current.native.workflowReports;
-      const previous={...current,...(clear?{ready:false}:{}),revision:current.revision+1,pending:!!(current.coordination||current.invocation),native:{...current.native,workflowReports:reports,owner:undefined,response:undefined,input:{...current.native.input,completed:true}}};
+      const previous={...current,...(clear?{ready:false}:{}),revision:current.revision+1,pending:!!(current.coordination||current.invocation),native:{...current.native,workflowReports:reports,owner:undefined,response:undefined,input:current.native.input&&{...current.native.input,completed:true}}};
       this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify(previous),id);
       const record=this.insertIntake(created);
       this.database.exec('COMMIT');return record;

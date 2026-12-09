@@ -132,7 +132,7 @@ export function closeHandledWatchWarning(db:DatabaseSync,id:string,now=Date.now(
 
 function unreadForRegistration(legacy=false,hasPriorityReads=true,replayOnly='e.replay_only'){
   const recipient=legacy?'NULL':'e.recipient';
-  return `${replayOnly}=0 AND e.seq>CASE WHEN e.kind='progress' THEN r.progress_cursor ELSE r.cursor END
+  return `${replayOnly}=0 AND e.kind!='remote-writer-request' AND e.seq>CASE WHEN e.kind='progress' THEN r.progress_cursor ELSE r.cursor END
     AND (${recipient}=r.name OR ${recipient} IS NULL AND
       ${matchesWatchKind('e.kind',"SELECT value FROM json_each(r.document,'$.events')")}
       AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
@@ -656,7 +656,7 @@ export class SuperagentQueue {
 
   observeEvent(seq:number,candidate:WatchCandidate,now:number,canDeferOwnerWake:boolean){
     this.settleDeadlines(seq,now);
-    if(['progress','escalation','hold-resolved'].includes(candidate.event.kind))return;
+    if(['progress','escalation','hold-resolved','remote-writer-request'].includes(candidate.event.kind))return;
     const {recipient,event}=candidate;
     const targets=this.db.prepare(`SELECT o.name,o.pickup,o.credential,
       json_extract(r.document,'$.wake.method')='superagent' AS automatic,
@@ -1266,7 +1266,8 @@ export class SuperagentQueue {
     const events=rows.map((row):SuperagentEventView=>{
       const event=JSON.parse(String(row.body)) as WatchEvent,work=row as unknown as Work;
       const claim=this.liveClaim(work,now),recipients=row.recipients?JSON.parse(String(row.recipients)) as string[]:[];
-      const ordinary=registrations.filter(r=>!r.superagent&&r.events.includes(event.kind)&&(!r.goal||r.goal===event.goal)&&
+      const {kind}=event;
+      const ordinary=kind==='remote-writer-request'?[]:registrations.filter(r=>!r.superagent&&r.events.includes(kind)&&(!r.goal||r.goal===event.goal)&&
         (!r.project||r.project===event.project)&&(!!row.open_hold||event.time>=String(cursors.get(r.name)?.created)));
       const names=row.recipient?[String(row.recipient)]:[...new Set([...recipients,...ordinary.map(r=>r.name)])];
       const pending=names.some(name=>{

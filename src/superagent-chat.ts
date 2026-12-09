@@ -13,6 +13,16 @@ export function chatMessage(claim:ChatClaim) {
     `Crucible: ${kind} (event ${id})`,
     `Project: ${project??'none'}`,`Goal: ${goal??'none'}`,`Ticket: ${ticket??'none'}`,`Reason: ${reason}`,
   ];
+  if(kind==='remote-writer-request'&&claim.event.remoteWriter){
+    const {runBranch,repositoryUrl,brief}=claim.event.remoteWriter;
+    return [...lines,`Run branch: ${runBranch}`,`Repository: ${repositoryUrl}`,
+      'Use your session tools to start the hosted session. Give it the writer brief and have it return its work on the run branch.',
+      'Report the session ID after launch, then report its final result:',
+      `crucible remote-run started ${id} --session <id> [--url <url>] --as ${claim.name}`,
+      `crucible remote-run finished ${id} [--commit <sha>] --as ${claim.name}`,
+      `crucible remote-run failed ${id} --reason <text> --as ${claim.name}`,
+      'Writer brief:',brief].join('\n');
+  }
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${resolution.decision}`);
     if(note)lines.push(note);

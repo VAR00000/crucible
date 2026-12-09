@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {reportOutput} from './report-output.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {FactoryStore} from './store.ts';
+import {applyRemoteWriterReport,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from './remote-writer.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {matchesWatchKind,ownerNotice,ownerNoticeKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
@@ -103,6 +104,36 @@ export function readSuperagentSetup(state:string){
     return {registrations,chats};
   })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>()};
 }
+
+export function readRemoteWriterRequests(state:string,scope:Partial<Pick<RemoteWriterInput,'project'|'goal'|'superagent'|'ticket'|'attempt'>>={},
+  {copiedState=false}={}):RemoteWriterRequest[] {
+  if(!existsSync(join(state,'watcher','queue.sqlite')))return [];
+  const db=openReadOnlyDatabase(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),copiedState);
+  try{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='remote_writer_requests'").get())return [];
+    return db.prepare(`SELECT document FROM remote_writer_requests
+      WHERE ($project IS NULL OR project=$project)
+        AND ($goal IS NULL OR json_extract(document,'$.goal')=$goal)
+        AND ($superagent IS NULL OR json_extract(document,'$.superagent')=$superagent)
+        AND ($ticket IS NULL OR ticket=$ticket)
+        AND ($attempt IS NULL OR attempt=$attempt)
+      ORDER BY rowid`).all({$project:scope.project??null,$goal:scope.goal??null,$superagent:scope.superagent??null,
+        $ticket:scope.ticket??null,$attempt:scope.attempt??null})
+      .map(row=>JSON.parse(String(row.document)));
+  }finally{db.close();}
+}
+export function connectedRemoteWriterChat(state:string,project:string,goal:string):string|undefined {
+  if(!existsSync(join(state,'watcher','queue.sqlite')))return;
+  const db=openReadOnlyDatabase(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),false);
+  try{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get())return;
+    const row=db.prepare(`SELECT c.name,json_extract(r.document,'$.project') AS project_scope,json_extract(r.document,'$.goal') AS goal_scope
+      FROM watch_superagent_chats c JOIN watch_registrations r USING(name) JOIN watch_superagents a USING(name)
+      WHERE (project_scope IS NULL OR project_scope=?) AND (goal_scope IS NULL OR goal_scope=?)
+      ORDER BY goal_scope IS NULL,project_scope IS NULL,c.name LIMIT 1`).get(project,goal);
+    return row?String(row.name):undefined;
+  }finally{db.close();}
+}
 const retentionAge=7*24*60*60_000,retentionCount=256,maxLogBytes=256*1024;
 export const detectorOffline='Watcher events cannot arrive until the dashboard is running.';
 export class WatchDetectorOffline extends Error {
@@ -130,11 +161,15 @@ const withEscalations=(events:WatchKind[])=>events.some(ownerNotice)&&!events.in
 const eventScope=(name:string,events:string,project:string,goal:string)=>
   `(e.recipient=${name} OR e.recipient IS NULL AND ${matchesWatchKind('e.kind',`SELECT value FROM json_each(${events})`)}
   AND (${project} IS NULL OR e.project=${project}) AND (${goal} IS NULL OR e.goal=${goal}))`;
-const watchScope=eventScope('$name','$events','$project','$goal');
+const watchScope=`e.kind!='remote-writer-request' AND ${eventScope('$name','$events','$project','$goal')}`;
+// An unsent request stays pending until its state changes, including across a pause boundary.
 const pendingChatEvent=`${eventScope('c.name',"json_extract(r.document,'$.events')",
-  "json_extract(r.document,'$.project')","json_extract(r.document,'$.goal')")} AND ${superagentEventOpen('c.name')}
-  AND (e.seq>CASE WHEN e.kind='progress' THEN c.progress_cursor ELSE c.cursor END OR EXISTS
-    (SELECT 1 FROM watch_pending_holds WHERE name=c.name AND seq=e.seq))
+  "json_extract(r.document,'$.project')","json_extract(r.document,'$.goal')")}
+  AND (e.kind='remote-writer-request' AND EXISTS (SELECT 1 FROM remote_writer_requests req
+    WHERE req.id=e.id AND json_extract(req.document,'$.state')='requested')
+    OR e.kind!='remote-writer-request' AND ${superagentEventOpen('c.name')}
+    AND (e.seq>CASE WHEN e.kind='progress' THEN c.progress_cursor ELSE c.cursor END OR EXISTS
+      (SELECT 1 FROM watch_pending_holds WHERE name=c.name AND seq=e.seq)))
   AND NOT EXISTS (SELECT 1 FROM watch_superagent_chat_sent WHERE name=c.name AND seq=e.seq)`;
 const unreadEvent=`e.seq>$cursor AND e.replay_only=0 AND ${watchScope}
   AND NOT EXISTS (SELECT 1 FROM watch_acknowledged WHERE name=$name AND seq=e.seq)
@@ -558,8 +593,8 @@ export class WatchQueue {
     if(this.logPending){this.logPending=false;this.syncLog();}
   }
 
-  private emit(candidate:WatchCandidate,time:string,replayOnly=false) {
-    const event:WatchEvent=JSON.parse(this.output.json({id:randomUUID(),time,...candidate.event}));
+  private emit(candidate:WatchCandidate,time:string,replayOnly=false,id:string=randomUUID()) {
+    const event:WatchEvent=JSON.parse(this.output.json({id,time,...candidate.event}));
     if(!replayOnly&&event.kind==='escalation'&&event.relatedEvent)
       this.superagents.settleEventDeadlines(event.relatedEvent,Date.parse(time));
     const seq=this.tail()+1;
@@ -1254,6 +1289,45 @@ export class WatchQueue {
       if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,event_id) VALUES (?,?,?)')
         .run(name,current.session,current.generation);
       return {name,session};
+    });
+  }
+
+  requestRemoteWriter(input:RemoteWriterInput,now=Date.now()):RemoteWriterRequest {
+    return this.change(()=>{
+      const {ticket,attempt,project,goal,superagent,runBranch,repositoryUrl,brief}=input;
+      if(!Number.isSafeInteger(attempt)||attempt<1||[ticket,project,goal,runBranch,repositoryUrl,brief].some(value=>!value.trim()))
+        throw Error('Provide the remote writer ticket, positive attempt, project, goal, run branch, repository URL and brief.');
+      const previous=this.db.prepare('SELECT document FROM remote_writer_requests WHERE ticket=? AND attempt=?').get(ticket,attempt);
+      if(previous)return JSON.parse(String(previous.document));
+      const row=this.row(superagent);
+      const registration=row?JSON.parse(row.document) as Registration:undefined;
+      if(!registration||!this.chatConnection(superagent)||registration.project&&registration.project!==project||
+        registration.goal&&registration.goal!==goal)throw Error('Select a connected superagent chat in scope for the remote writer request.');
+      const request:RemoteWriterRequest={...input,id:randomUUID(),state:'requested',createdAt:new Date(now).toISOString()};
+      this.db.prepare('INSERT INTO remote_writer_requests(id,project,ticket,attempt,document) VALUES (?,?,?,?,?)')
+        .run(request.id,project,ticket,attempt,JSON.stringify(request));
+      this.emit({key:request.id,recipient:superagent,event:{kind:'remote-writer-request',project,goal,ticket,
+        reason:'Start a hosted Claude cloud session for this writer.',remoteWriter:{runBranch,repositoryUrl,brief}}},request.createdAt,false,request.id);
+      return request;
+    });
+  }
+
+  reportRemoteWriter(id:string,report:RemoteWriterReport,actor?:SuperagentActor,now=Date.now(),pendingOnly=false):RemoteWriterRequest {
+    return this.transaction(()=>{
+      if(report.state==='cancelled'){
+        if(actor)throw Error('Only the owner or worker can cancel a remote writer request.');
+      }else{
+        if(!actor)throw Error('Report remote writer requests as the connected superagent.');
+        this.superagents.assertActor(actor);
+        this.superagents.require(actor.name,'watch','report remote writer request');
+      }
+      const row=this.db.prepare('SELECT document FROM remote_writer_requests WHERE id=?').get(id);
+      const request:RemoteWriterRequest|undefined=row?JSON.parse(String(row.document)):undefined;
+      if(!request||actor&&request.superagent!==actor.name)throw Error('No remote writer request with that ID is in scope.');
+      if(pendingOnly&&report.state==='cancelled'&&request.state!=='requested'&&request.state!=='started')return request;
+      const next=applyRemoteWriterReport(request,report,new Date(now).toISOString());
+      if(next!==request)this.db.prepare('UPDATE remote_writer_requests SET document=? WHERE id=?').run(JSON.stringify(next),id);
+      return next;
     });
   }
 

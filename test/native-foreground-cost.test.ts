@@ -3,7 +3,7 @@ import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {appendFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {appendFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
@@ -35,11 +35,13 @@ for(const cli of ['claude','copilot'] as const)test(cli+' foreground records the
  const binding:NativeBinding={state,project:'sample',intake:intake.id,session,...owner,backend,bootstrap:nativeBootstrap};
  const bindingPath=join(state,'binding.json');writeFileSync(bindingPath,JSON.stringify(binding));
  type Decision={decision?:string;reason?:string}|undefined;
- function exercise(submit:(prompt:string)=>Decision,stop:()=>Decision){
-  const path=cli==='claude'?claudeTranscriptPath(session,state):nativeWorkerJournalPath(session);
+ const nextSession=randomUUID();
+ const journal=(id:string)=>cli==='claude'?claudeTranscriptPath(id,state):nativeWorkerJournalPath(id);
+ function exercise(submit:(prompt:string,id?:string)=>Decision,stop:()=>Decision){
+  const path=journal(session);
   mkdirSync(dirname(path),{recursive:true});
-  const evidence=(id:string)=>JSON.stringify(cli==='claude'
-   ?{type:'assistant',sessionId:session,message:{id,model:backend.model,usage:{input_tokens:8,output_tokens:2,cache_read_input_tokens:0,cache_creation_input_tokens:0}}}
+  const evidence=(id:string,sessionId=session)=>JSON.stringify(cli==='claude'
+   ?{type:'assistant',sessionId,message:{id,model:backend.model,usage:{input_tokens:8,output_tokens:2,cache_read_input_tokens:0,cache_creation_input_tokens:0}}}
    :{type:'session.usage_record',data:{usage:{apiCallId:id,model:backend.model,inputTokens:8,outputTokens:2,cacheReadTokens:0,cacheWriteTokens:0}}})+'\n';
   writeFileSync(path,evidence('previous'));
   assert.equal(submit(nativeBootstrap),undefined);
@@ -48,10 +50,23 @@ for(const cli of ['claude','copilot'] as const)test(cli+' foreground records the
   assert.equal(invocationSpendReport(state,store).goals[0]?.spend.tokens,10);
   assert.match(submit('A follow-up')?.reason??'',/reached its limit/);
   assert.equal(store.intake(intake.id).native?.input?.kind,'bootstrap');
+  assert.equal(submit('Start a separate goal',nextSession),undefined);
+  const next=JSON.parse(readFileSync(bindingPath,'utf8')) as NativeBinding;
+  assert.equal(next.session,nextSession);
+  assert.notEqual(next.intake,intake.id);
+  assert.equal(store.intake(next.intake).messages[0]?.content,'Start a separate goal');
+  const nextJournal=journal(nextSession);
+  mkdirSync(dirname(nextJournal),{recursive:true});
+  writeFileSync(nextJournal,evidence('new-goal',nextSession));
+  assert.equal(stop(),undefined);
+  const spend=invocationSpendReport(state,store).goals;
+  assert.equal(spend.find(goal=>goal.goal===intake.id)?.spend.tokens,10);
+  assert.equal(spend.find(goal=>goal.goal===next.intake)?.spend.tokens,10);
+  assert.equal(submit('A follow-up',nextSession)?.decision,'block');
   budget(20);
-  assert.equal(submit('A follow-up')?.decision,'block');
-  requestCostRecheck(store,intake.id);
-  assert.equal(submit('A follow-up'),undefined);
+  assert.equal(submit('A follow-up',nextSession)?.decision,'block');
+  requestCostRecheck(store,next.intake);
+  assert.equal(submit('A follow-up',nextSession),undefined);
  }
  if(cli==='claude'){
   const bridge=fileURLToPath(new URL('../src/native-bridge.ts',import.meta.url));
@@ -59,15 +74,15 @@ for(const cli of ['claude','copilot'] as const)test(cli+' foreground records the
    const output=execFileSync(process.execPath,[bridge,mode,bindingPath],{input:JSON.stringify(payload),encoding:'utf8'});
    return output?JSON.parse(output):undefined;
   };
-  exercise(prompt=>hook('claude-hook',{hook_event_name:'UserPromptSubmit',session_id:session,cwd:state,prompt}),
+  exercise((prompt,id=session)=>hook('claude-hook',{hook_event_name:'UserPromptSubmit',session_id:id,cwd:state,prompt}),
    ()=>hook('claude-stop',{hook_event_name:'Stop'}));
  }else{
   await observeFactory(async({hooks})=>{
-   exercise(prompt=>hooks.onUserPromptSubmitted({cwd:state,prompt},{sessionId:session}) as Decision,
+   exercise((prompt,id=session)=>hooks.onUserPromptSubmitted({cwd:state,prompt},{sessionId:id}) as Decision,
     ()=>hooks.onAgentStop({stopReason:'end_turn'}) as Decision);
-   const current=store.intake(intake.id);
+   const current=store.intake((JSON.parse(readFileSync(bindingPath,'utf8')) as NativeBinding).intake);
    store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:undefined}});
-   return {sessionId:session,log:async()=>{}};
+   return {sessionId:nextSession,log:async()=>{}};
   },bindingPath);
  }
 });

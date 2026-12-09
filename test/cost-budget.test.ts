@@ -1,17 +1,78 @@
 import './require-harness.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import childProcess,{execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {closeSync,mkdirSync,mkdtempSync,openSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {runClaudeWorker} from '../src/claude-worker.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
 import {CostLedger,budgetStatus,costBanners,costLedgerFile,parseCostBudgets,readCostPolicy,type CostScope} from '../src/cost-budget.ts';
 import {ProviderUsage} from '../src/provider-usage.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {parseBackendLayer} from '../src/backend-config.ts';
-import {costBindingFile,costInvocationId,workerUsage} from '../src/invocation-cost.ts';
+import {costBindingFile,costInvocationId,invocationCost,invocationSpendReport,workerUsage} from '../src/invocation-cost.ts';
 import type {Invocation} from '../src/herdr.ts';
 import {loadProject} from '../src/project.ts';
+import {FactoryStore} from '../src/store.ts';
+
+test('unlimited invocation admission and worker dispatch leave SQLite alone and usage is recorded',async t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-unlimited-cost-'));
+ const store=new FactoryStore(join(state,'factory.sqlite'));
+ t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+ for(const [name,value] of Object.entries({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:state,CRUCIBLE_CONFIG:join(state,'global.json'),
+  CLAUDE_CONFIG_DIR:join(state,'claude-home'),FAKE_CLAUDE_SCENARIO:'complete',FAKE_CLAUDE_ARGS:join(state,'args.json')})){
+  const previous=process.env[name];process.env[name]=value;
+  t.after(()=>{if(previous===undefined)delete process.env[name];else process.env[name]=previous;});
+ }
+ execFileSync('git',['init','-b','main'],{cwd:state,stdio:'ignore'});
+ const project={id:'sample',repo:state,target:'main',checks:[]};
+ store.registerProject(project);
+ const intake=store.createIntake(project.id,'Measure usage');
+ const workflowId=`factory-intake-${intake.id}-1`;
+ store.updateIntake(intake.id,intake.revision,{temporalAdmission:{workflowId,revision:intake.revision,
+  namespace:'fixture',taskQueue:'fixture',workflowType:'goalWorkflow',fingerprint:'fixture'}});
+ const directory=join(state,'invocation');
+ mkdirSync(directory);
+ const fake=fileURLToPath(new URL('./fixtures/fake-claude.mjs',import.meta.url));
+ const invocation:Invocation={id:randomUUID(),directory,cwd:state,executable:process.execPath,
+  args:[fake,'--model','claude-haiku-5-5','--effort','low','--permission-mode','bypassPermissions'],
+  backend:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'},stdin:'ROLE PROMPT',instructions:captureInstructions(state),
+  agent:{role:'developer',name:'Fixture'},mvpMode:'change'};
+ const sql=t.mock.method(DatabaseSync.prototype,'exec');
+ const admission=invocationCost(store,{workflowId,runId:'fixture'},invocation,'claude');
+ assert.equal(admission?.admitted,true);
+ assert.deepEqual(sql.mock.calls,[]);
+ writeFileSync(costBindingFile(invocation),JSON.stringify(admission!.binding));
+ const meter=workerUsage(invocation)!;
+ const spawn=childProcess.spawn;
+ const dispatch=t.mock.method(childProcess,'spawn',(...args:Parameters<typeof spawn>)=>{
+  assert.deepEqual(sql.mock.calls.map(call=>call.arguments[0]),[],'SQLite was written before provider dispatch');
+  assert.equal(args[0],process.execPath);
+  assert.equal(args[1]?.[0],fake);
+  return spawn(...args);
+ });
+ syncBuiltinESMExports();
+ const stdout=openSync(join(directory,'stdout.log'),'w'),stderr=openSync(join(directory,'stderr.log'),'w');
+ try{
+  await runClaudeWorker(invocation,stdout,stderr,(name,value)=>{
+   if(name==='model-selection')meter.selection(value);
+  },{usage:meter.usage});
+ }finally{
+  dispatch.mock.restore();
+  syncBuiltinESMExports();
+  closeSync(stdout);
+  closeSync(stderr);
+ }
+ assert.equal(dispatch.mock.callCount(),1);
+ meter.finish();
+ assert.equal(invocationSpendReport(state,store).goals.find(goal=>goal.goal===intake.id)?.spend.tokens,10);
+});
 
 test('provider token samples preserve reported counts, deduplicate snapshots, and expose missing usage',()=>{
  const codex=new ProviderUsage('codex'),events=new CodexRoleEvents('thread',()=>{},false,undefined,codex);

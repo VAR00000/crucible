@@ -3,8 +3,6 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {isAbsolute,relative,resolve,sep} from 'node:path';
-import {before} from 'node:test';
-import {setImmediate} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {auditFailure,fixtureConsistencyExemptions,fixtureStores} from './suite-consistency.ts';
 
@@ -48,13 +46,14 @@ fs.promises.rm=async(path,options)=>{auditBeforeRemoval(path);await removeAsync(
 fs.promises.unlink=async path=>{auditBeforeRemoval(path);await unlinkAsync(path);};
 syncBuiltinESMExports();
 
-before(async context=>{
-  // Node can start the first test while the file is still registering its cleanup hooks.
-  await setImmediate();
-  if(!('after' in context))throw Error('The fixture audit must run at file scope.');
-  context.after(()=>{
+if(process.env.NODE_TEST_CONTEXT==='child-v8')process.once('exit',()=>{
+  // Node has awaited the file's hooks before its isolated test process exits.
+  try{
     const paths=[...fixtureRoots].filter(root=>!fixtureStores(root).next().done);
     if(paths.length)auditStores(paths);
-    if(failures.length)throw Error(auditFailure+'\n'+failures.join('\n'));
-  });
+  }catch(error){failures.push(String(error));}
+  if(failures.length){
+    process.exitCode ||= 1;
+    fs.writeSync(2,auditFailure+'\n'+failures.join('\n')+'\n');
+  }
 });
