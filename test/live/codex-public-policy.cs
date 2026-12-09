@@ -125,7 +125,8 @@ try
                     if (!same) throw new Exception("Codebase Memory path differs from the prepared workspace/cache binding");
                 }
             }
-            else if (key is not "mcp_servers.herdr_factory.command" and not "mcp_servers.herdr_factory.args")
+            // The Verifier disables native delegation with this exact literal.
+            else if (setting != "features.multi_agent=false" && key is not "mcp_servers.herdr_factory.command" and not "mcp_servers.herdr_factory.args")
                 throw new Exception("Unqualified native configuration override");
         }
         string? model = null;

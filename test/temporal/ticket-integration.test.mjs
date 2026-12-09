@@ -6,30 +6,33 @@ import {Client} from '@temporalio/client';
 import {defaultPayloadConverter} from '@temporalio/common';
 import {NativeConnection} from '@temporalio/worker';
 import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {assignmentFingerprint} from '../../src/assignment-fingerprint.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
 import {GitDelivery} from '../../src/git.ts';
 import {HerdrAdapter,readInvocationResult} from '../../src/herdr.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {temporalPublicationProcess} from '../../src/repository-ownership.ts';
 import {FactoryStore} from '../../src/store.ts';
+import {inspectTemporalGoalReports,requestTemporalRecheck} from '../../src/temporal-assignment-status.ts';
 import {ensureTemporalRoute} from '../../src/temporal-route.ts';
 import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
 import {openTickets} from '../../src/tickets.ts';
 import {captureGoalManifest} from '../../src/temporal/goal-preparation.ts';
 import {acquireSourceSlot} from '../../src/temporal/source-slots.mjs';
 import {waitForActivityAdmission} from '../../src/temporal/goal-admission.ts';
+import {integrationRunMs} from '../../src/temporal/ticket-integration.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import * as activities from '../../src/temporal/activities.mjs';
 import {reservePublication} from '../../src/temporal/publication-ownership.mjs';
 import {fakeTrackerTools} from '../fake-tracker.ts';
-import {acquireFixtureDispatchSlot,executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
+import {acquireFixtureDispatchSlot,executeFixtureCommand,factoryWorkflows,privateTemporalService,sharedTemporalService} from './service.mjs';
 
 const startTemporal=sharedTemporalService();
 const firstWave=['alpha','beta','gamma'];
@@ -41,6 +44,8 @@ const fixtureGit=String.raw`
 `;
 
 const cases={merge:'three overlapping tickets deliver in one integration round',
+  dirty:'a dirty target holds the verified joint candidate past the integration deadline',
+  collision:'an untracked collision holds the verified joint candidate until Re-check',
   reject:'a rejected integration returns each verified ticket to its delivery path',
   'lost-ack':'a settlement timeout and a lost final reply cannot repeat a landed publication',
   'resumed-publication':'settlement recovers the merge published under a resumed invocation',
@@ -74,8 +79,9 @@ for(const [mode,name] of Object.entries(cases))test(name,
   {timeout:testTimeoutMs},async t=>{
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
   const fail=mode==='reject';
+  const blockedPath=mode==='dirty'?files[0]:mode==='collision'?'joint-addition.txt':undefined;
   const recovering=['lost-ack','resumed-publication','external-publication'].includes(mode);
-  const keys=mode==='pause'||mode==='cancel'?['alpha','gamma']:mode==='resume'?firstWave.slice(0,2):firstWave;
+  const keys=mode==='pause'||mode==='cancel'?['alpha','gamma']:mode==='resume'||blockedPath?firstWave.slice(0,2):firstWave;
   const authorsStarted=new Set(),draftsReady=Promise.withResolvers();
   const root=mkdtempSync(join(tmpdir(),'hf-int-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
@@ -109,6 +115,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
   const route=store.temporalRouteForIntake(intake.id);
   const base=await git.target(project),id=randomUUID();
   const integrations=[],publications=[],repairs=[],checksOnMerge=[];
+  let blocked;
   let publishedCommit,settlementAttempts=0;
   let preparing=false,verifyingJoint=false;
   const prepareAllowed=Promise.withResolvers(),jointVerifyAllowed=Promise.withResolvers();
@@ -134,9 +141,12 @@ for(const [mode,name] of Object.entries(cases))test(name,
     writeFileSync(join(spec.directory,'invocation.json'),JSON.stringify(spec));
     return {id:spec.id,directory:spec.directory,address:'fixture'};
   });
-  const server=await startTemporal(),connection=await NativeConnection.connect({address:server.address});
+  const server=mode==='dirty'?await privateTemporalService(root,{persistent:false,timeSkipping:true}):await startTemporal();
+  if(mode==='dirty')t.after(()=>server.close());
+  const connection=await NativeConnection.connect({address:server.address});
   t.after(()=>connection.close());
-  const interceptors=mode==='lost-ack'?[fileURLToPath(new URL('../fixtures/temporal/integration-timeout.mjs',import.meta.url))]:[];
+  const interceptor=mode==='lost-ack'?'integration-timeout':mode==='dirty'?'integration-time-skip':undefined;
+  const interceptors=interceptor?[fileURLToPath(new URL(`../fixtures/temporal/${interceptor}.mjs`,import.meta.url))]:[];
   const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(interceptors),activities:{...activities,
     acquireDispatchSlot:acquireFixtureDispatchSlot,
     acquireGoalSlot:async(_manifest,owner,wait)=>{
@@ -185,7 +195,9 @@ for(const [mode,name] of Object.entries(cases))test(name,
           assert.ok(fs.readFileSync(file,'utf8').includes('<<<<<<<'));
           fs.writeFileSync(file,[...git('show','HEAD:'+file).split('\n'),...members,''].join('\n'));
         }
-        git('add','--',...files);git('commit','-m','Resolve ticket integration');${submitted}`),children,
+        const added=${mode==='collision'}?['joint-addition.txt']:[];
+        for(const file of added)fs.writeFileSync(file,'verified addition');
+        git('add','--',...files,...added);git('commit','-m','Resolve ticket integration');${submitted}`),children,
       {...review,invocation:role(review.invocation,`
         const patch=fs.readFileSync(${JSON.stringify(join(review.invocation.directory,'resolutions.diff'))},'utf8');
         for(const file of files)assert.ok(patch.includes(file));
@@ -209,6 +221,10 @@ for(const [mode,name] of Object.entries(cases))test(name,
     },
     deliverCandidate:async(...args)=>{
       const [,review,outcome,policy]=args,group=review.integrationGroup;
+      if(group&&blockedPath&&!blocked){
+        writeFileSync(join(repo,blockedPath),'owner change');
+        blocked={candidate:outcome.verification.candidate};
+      }
       if(group&&mode==='resumed-publication'){
         const resumed={id:randomUUID(),directory:join(root,'resumed')};
         const candidate=outcome.verification.candidate;
@@ -258,9 +274,15 @@ for(const [mode,name] of Object.entries(cases))test(name,
     readAggregateGoalReview:async(_manifest,prepared,directory)=>({pass:true,candidate:prepared.candidate,directory,findings:[],evidence:['Reviewed the aggregate']}),
   }});
   const client=new Client({connection:server.connection, namespace: server.namespace});
+  const args=[manifest],fingerprint=assignmentFingerprint(args);
+  const admission={revision:store.intake(intake.id).revision,address:server.address,namespace:server.namespace,taskQueue:id,
+    workflowType:'goalWorkflow',fingerprint};
+  const workflowId=blockedPath?store.recordTemporalAdmission(intake.id,admission).workflowId:id;
   const result=await worker.runUntil(async()=>{
-    const goal=await client.workflow.start('goalWorkflow',{workflowId:id,taskQueue:id,args:[manifest]});
-    const outcome=key=>client.workflow.getHandle(`${id}/outcome/${key}`);
+    if(blockedPath)assert.ok(store.claimTemporalStart(intake.id,workflowId));
+    const goal=await client.workflow.start('goalWorkflow',{workflowId,taskQueue:id,args,memo:{assignmentFingerprint:fingerprint}});
+    if(blockedPath)store.recordTemporalAdmission(intake.id,admission,goal.firstExecutionRunId);
+    const outcome=key=>client.workflow.getHandle(`${workflowId}/outcome/${key}`);
     const signals=async(name,key)=>(await goal.fetchHistory()).events.filter(event=>{
       const signal=event.workflowExecutionSignaledEventAttributes;
       return signal?.signalName===name&&defaultPayloadConverter.fromPayload(signal.input.payloads[0]).key===key;
@@ -298,6 +320,61 @@ for(const [mode,name] of Object.entries(cases))test(name,
         await assert.rejects(gamma.result(),{name:'WorkflowFailedError'});
         jointVerifyAllowed.resolve();
       }
+      if(blockedPath){
+        const {candidate}=await eventually(()=>blocked,'joint publication did not reach delivery',35_000);
+        const openHold=(previousId)=>eventually(async()=>{
+          const {aggregateHold}=await inspectTemporalGoalReports(store,intake.id,server.address,'dashboard');
+          return aggregateHold?.publication&&aggregateHold.id!==previousId?aggregateHold:undefined;
+        },'the joint publication did not open a hold');
+        let hold=await openHold();
+        assert.ok(hold.reason.includes(JSON.stringify(blockedPath)));
+        assert.equal(await git.target(project),base);
+        assert.deepEqual(publications,[]);
+        const recheck=id=>requestTemporalRecheck(store,intake.id,server.address,undefined,id);
+        if(mode==='collision'){
+          const previousId=hold.id;
+          assert.equal((await recheck(previousId)).status,'recheck-requested');
+          hold=await openHold(previousId);
+          assert.ok(hold.reason.includes(JSON.stringify(blockedPath)));
+          assert.equal((await recheck(previousId)).status,'not-applicable');
+          assert.equal(await git.target(project),base);
+        }
+        if(mode==='dirty'){
+          const {children}=await goal.query('activeWorkerViews');
+          const joint=children.find(child=>child.startsWith(workflowId+'/integration/'));
+          assert.ok(joint);
+          await eventually(async()=>{
+            const reports=await Promise.all(keys.map(key=>outcome(key).query('workflowReports')));
+            return reports.every(({ticketIntegration})=>ticketIntegration?.workflowId===joint&&!ticketIntegration.deadlineAt);
+          },'the participating tickets did not suspend their integration deadlines');
+          const events=(await goal.fetchHistory()).events;
+          const timer=events.find(event=>Number(event.timerStartedEventAttributes?.startToFireTimeout?.seconds)===integrationRunMs/1000);
+          assert.ok(timer&&events.some(event=>String(event.timerCanceledEventAttributes?.startedEventId)===String(timer.eventId)),
+            'the goal did not cancel its integration deadline during the hold');
+          const {workflowService}=server.connection,namespace=server.namespace;
+          await server.connection.withDeadline(Date.now()+15_000,async()=>{
+            // Temporal skips the child clocks while the parent waits for their results.
+            for(const id of [joint,...keys.map(key=>outcome(key).workflowId)]){
+              const workflowExecution={workflowId:id},handle=client.workflow.getHandle(id);
+              await handle.signal('fixtureAdvanceClock');
+              await eventually(async()=>(await handle.fetchHistory()).events.some(event=>
+                Number(event.timerStartedEventAttributes?.startToFireTimeout?.seconds)===35*60),`no clock timer for ${id}`);
+              await workflowService.updateWorkflowExecutionOptions({namespace,workflowExecution,
+                workflowExecutionOptions:{timeSkippingConfig:{enabled:true,fastForwardConfig:{id:randomUUID(),duration:{seconds:36*60}}}},
+                updateMask:{paths:['time_skipping_config']}});
+              const elapsed=await eventually(()=>handle.query('fixtureElapsed'),`clock did not advance for ${id}`,4000);
+              assert.ok(elapsed>=35*60_000,`${id} advanced only ${elapsed} ms`);
+              await workflowService.updateWorkflowExecutionOptions({namespace,workflowExecution,
+                workflowExecutionOptions:{timeSkippingConfig:{enabled:false}},updateMask:{paths:['time_skipping_config']}});
+            }
+          });
+          assert.equal((await openHold()).id,hold.id);
+          writeFileSync(join(repo,blockedPath),'baseline\n');
+        }
+        else unlinkSync(join(repo,blockedPath));
+        assert.equal((await recheck(hold.id)).status,'recheck-requested');
+        await eventually(()=>publications.some(item=>item.commit===candidate),'the verified joint candidate did not publish');
+      }
       return await server.connection.withDeadline(Date.now()+75_000,()=>goal.result());
     }
     catch(error){await goal.cancel();throw error;}
@@ -318,7 +395,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
   assert.equal(result.aggregate.pass,true);
   if(!fail){
     assert.deepEqual(repairs,[]);
-    assert.deepEqual([...new Set(checksOnMerge)].sort(),files);
+    assert.deepEqual([...new Set(checksOnMerge)].sort(),checkedFiles);
     if(publications.length)assert.equal(publications[0].base,base);
     for(const commit of Object.values(integrations[0].commits))assert.equal(await git.hasCommitAncestor(repo,commit,head),true);
   }

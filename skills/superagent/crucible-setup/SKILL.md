@@ -26,7 +26,9 @@ Use `crucible init <directory> --yes --json` for an approved repository that nee
 
 Record an explicit decline in the project configuration under `setup.declined` as a list of the relevant names (`remote`, `checks`, `architecture`, `decisions`, `tracker`, `models`, `budgets`, `registration`, `chat`, `remoteWriters`). Use `tracker.type: none` for local tickets. Clear a decline when reopening its stage.
 
-After each stage, run setup status again, give one line with the observed done, missing or declined result, and link to the Project page. Use its dashboard URL, or get the address with `crucible dashboard --ensure --json` and append the Project path. If the project is not registered yet, link to Projects and explain when its page will appear. Resume at the first missing stage, preserving recorded declines and reporting any unavailable capability.
+When a stage changes project files, commit the approved files to the target branch with the message `Crucible setup: <stage>`. Stage approval covers the commit. Before editing an existing repository, verify that the target branch is checked out. Review the diff, stage only the approved paths, then commit with `git commit --only -m "Crucible setup: <stage>" -- <paths>`. Preserve unrelated edits and staging. Initialization already commits its generated files.
+
+Run setup status again after each stage. Give one line with the observed done, missing or declined result and link to the Project page. Use its dashboard URL, or get the address with `crucible dashboard --ensure --json` and append the Project path. If the project is unregistered, link to Projects and say when its page will appear. Resume at the first missing stage, preserving recorded declines and reporting unavailable capabilities.
 
 ## First request
 

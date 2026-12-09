@@ -136,11 +136,12 @@ test('generated Windows Codex hook permits a retained transcript read and denies
  assert.equal(hook(read,'observe'),'');
  assert.match(denied('npm run build','enforce'),/no proven file targets/);
  const builds=['npm run build','npm test','Get-Content AGENTS.md; npm.cmd run build'];
- for(const command of builds)assert.match(denied(command,'observe'),/no proven file targets/);
+ for(const command of builds)assert.match(denied(command,'observe'),
+  command==='npm test'?/execute only in Developer change mode/:/no proven file targets/);
  const events=readFileSync(join(spec.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.ok(events.some(event=>event.command===ungrantedRead&&event.type==='tool.read_denied'&&event.observed===true));
  assert.deepEqual(events.slice(-builds.length).map(({command,rule,observed})=>[command,rule,observed]),
-  builds.map(command=>[command,'WRITE_SCOPE',false]));
+  builds.map(command=>[command,command==='npm test'?'EXECUTE_SCOPE':'WRITE_SCOPE',false]));
 });
 
 test('Copilot and Codex guard definitions bind to one retained invocation',()=>{

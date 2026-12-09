@@ -55,6 +55,9 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     role,artifactDirectory:job.artifactDirectory,
     assignment:job.assignment,contributions:job.contributions,
     ...(role==='developer'?{contributionInterface:contributionInterface(job.effect)}:{}),
+    ...(role==='developer'?{projectConfiguration:project.bootstrap&&!job.assignment
+      ?'This is the bootstrap ticket. Use the bootstrap acceptance criterion to configure checks in crucible.json.'
+      :'Preserve crucible.json and any legacy project configuration. Only the bootstrap ticket may edit project configuration.'}:{}),
     ...(role==='developer'&&job.verification&&job.rejectedCandidate?.checkInvocation?{postReviewCheckRecovery:{
       failedInvocation:job.rejectedCandidate.checkInvocation,directory:job.rejectedCandidate.evidence,
       submit:'Use this current Runner result contract with the retained role. For a diagnosed owned-process fixture blocker, return the external wait below. Describe and cite the observed blocker. A source defect requires a source repair.',

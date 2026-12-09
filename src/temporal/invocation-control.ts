@@ -106,8 +106,16 @@ async function offerIntegration(run:TicketRun,integrationKey:string,member:Omit<
     let reason='The joint integration reply timed out.';
     try{
       await CancellationScope.withTimeout(integrationMessageMs,()=>parent.signal(offerTicketIntegration,{...member,key,workflowId,runId,offerId}));
-      const remaining=deadline-Date.now();
-      if(remaining>0)await condition(()=>finished()||run.integrationPaused,remaining);
+      while(!finished()&&!run.integrationPaused){
+        const update=response(),held=update?.publicationHeld;
+        const changed=()=>finished()||run.integrationPaused||response()?.publicationHeld!==held||
+          held!==undefined&&response()!==update;
+        if(held){await condition(changed);continue;}
+        const expiresAt=held===false&&update?.step?.deadlineAt
+          ?Date.parse(update.step.deadlineAt)+integrationSettlementMs+2*integrationMessageMs:deadline;
+        const remaining=expiresAt-Date.now();
+        if(remaining<=0||!await condition(changed,remaining))break;
+      }
     }catch(error){
       if(CancellationScope.current().consideredCancelled)throw error;
       reason='The goal could not acknowledge the joint integration offer.';

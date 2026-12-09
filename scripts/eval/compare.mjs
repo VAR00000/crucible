@@ -31,7 +31,8 @@ function validate(report) {
     throw Error('Expected a complete eval result file');
   }
   const tickets = new Map();
-  for (const row of report.tickets) {
+  for (const fields of report.tickets) {
+    const row = {guardRefusals: 'unknown', guardObservations: 'unknown', launcherRefusals: 'unknown', ...fields};
     if (!identifier.test(row.id) || tickets.has(row.id) || typeof row.seed !== 'string' ||
         !['delivered', 'ended', 'timed out', 'needs owner', 'error'].includes(row.status) ||
         typeof row.delivered !== 'boolean' || metrics.slice(2).some(([key]) =>
@@ -48,7 +49,7 @@ function report(a, b) {
     throw Error('Comparison requires matching ticket IDs and seed commits');
   }
   const pairs = [...aRows].map(([id, row]) => [id, row, bRows.get(id)]);
-  pairs.push(['Total', totals(a.tickets), totals(b.tickets)]);
+  pairs.push(['Total', totals([...aRows.values()]), totals([...bRows.values()])]);
   const columns = ['Ticket', ...metrics.map(([, title]) => title + ' (A → B)')];
   const cells = (left, right, markdown) => metrics.map(([key]) => {
     const before = formatted(left[key]), after = formatted(right[key]);

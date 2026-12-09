@@ -59,7 +59,7 @@ test('init records the yolo permission it was given',async()=>{
    const repo=join(root,name);
    await initRepository({directory:repo,env,yolo});
    assert.deepEqual(JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).permissions,{yolo},name);
-   assert.match(execFileSync('git',['log','--oneline'],{cwd:repo,env,encoding:'utf8'}),/Configure Crucible/);
+   assert.equal(execFileSync('git',['log','-1','--format=%s'],{cwd:repo,env,encoding:'utf8'}).trim(),'Crucible setup: Repository');
   }
  }finally{rmSync(root,{recursive:true,force:true});}
 });

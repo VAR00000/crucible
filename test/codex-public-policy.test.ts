@@ -140,6 +140,14 @@ test('public native test launcher enforces model policy at the executable bounda
   const before=markerText();assert.equal((await invocation(args)).status,78);
   assert.equal(markerText(),before,'The provider must not start after a policy violation');
  };
+ await t.test('allows only the literal Verifier delegation-off override',async()=>{
+  const args=['-c','features.multi_agent=false'];
+  const accepted=await invocation(args);
+  assert.equal(accepted.status,0,accepted.stderr??'');
+  assert.deepEqual(JSON.parse(accepted.stdout).args.slice(-args.length),args);
+  for(const setting of ['features.multi_agent=true','features.multi_agent="false"','features.multi_agent = false',
+   'features={multi_agent=false}','features.other=false'])await rejects(['-c',setting]);
+ });
  await t.test('allows only the empty terminal title used by Factory panes',async()=>{
   const accepted=await invocation(['-c','tui.terminal_title=[]']);
   assert.equal(accepted.status,0,accepted.stderr??'');

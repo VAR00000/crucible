@@ -13,6 +13,7 @@ const fakeCli = `
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,existsSync,mkdirSync,appendFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {briefCaseList} from ${JSON.stringify(new URL('../src/closed-cases.ts',import.meta.url).href)};
 const [command,...args] = process.argv.slice(2);
 const state = args[args.indexOf('--state')+1];
 assert.equal(state,process.env.CRUCIBLE_STATE);
@@ -22,7 +23,7 @@ appendFileSync(join(state,'commands'),command+'\\n');
 const id = args[args.indexOf('--intake')+1];
 const out = value => console.log(JSON.stringify(value));
 if(command==='config'){
- out({roles:Object.fromEntries(['orchestrator','developer','verifier','triage','rulingReview'].map(role=>[role,{cli:'codex',model:${JSON.stringify(testModel.modelId)},reasoning:'low'}]))});
+ out({roles:Object.fromEntries(['orchestrator','developer','verifier','triage','rulingReview'].map(role=>[role,{cli:'codex',model:${JSON.stringify(testModel.modelId)},reasoning:${JSON.stringify(testModel.reasoningEffort)}}]))});
 }else if(command==='intake'){
  const project = JSON.parse(readFileSync(args[0],'utf8'));
  if(args[2]==='--json'){
@@ -34,6 +35,13 @@ if(command==='config'){
    {type:'tool.guard_denied',reason:'refusal'},
    {type:'tool.read_denied',reason:'observation',observed:true},
   ].map(row=>JSON.stringify({...row,invocation:'worker'})).join('\\n'));
+  const verifier = join(state,'native',project.id,'artifacts','temporal-2','verifier');
+  mkdirSync(verifier,{recursive:true});
+  writeFileSync(join(verifier,'stderr.log'),[
+   'Guarded public Codex test launch rejected: Unqualified native configuration override',
+   'unrelated provider error',
+   'Guarded public Codex test launch rejected: Conflicting model policy override',
+  ].join('\\r\\n'));
   out({id:project.id,revision:1,ready:false,messages:[{role:'assistant',content:'Which format?',ownerPending:true}]});
  }else{
   assert.equal(readFileSync(args[1],'utf8'),'Use JSON.');
@@ -41,7 +49,10 @@ if(command==='config'){
  }
 }else if(command==='submit'){
  const project = JSON.parse(readFileSync(args[0],'utf8'));
- assert.deepEqual(JSON.parse(readFileSync(args[1],'utf8')),{outcome:'Make a change',acceptance:['JSON is emitted']});
+ const brief = JSON.parse(readFileSync(args[1],'utf8'));
+ assert.equal(brief.outcome,'Make a change');
+ assert.equal(brief.acceptance[0],'JSON is emitted');
+ assert.deepEqual(briefCaseList(brief),[{id:'case-1',text:'JSON is emitted'},{id:'case-2',text:'The input is preserved'}]);
  out({intake:project.id,engine:'temporal'});
 }else if(command==='delegate'){
  assert.equal(args[1],'2');
@@ -82,7 +93,7 @@ test('isolates seed copies, answers once, records observed results and stops unf
  mkdirSync(repo);
  mkdirSync(state);
  writeFileSync(join(checkout,'scripts','crucible.mjs'),fakeCli);
- writeFileSync(join(state,'config.json'),JSON.stringify({version:1,default:{cli:'codex',model:testModel.modelId,reasoning:'low'}}));
+ writeFileSync(join(state,'config.json'),JSON.stringify({version:1,default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort}}));
  const git=(cwd:string,...args:string[])=>execFileSync('git',['-C',cwd,...args],{encoding:'utf8'}).trim();
  for(const path of [checkout,repo]){
   git(path,'init','--initial-branch=main');
@@ -100,7 +111,7 @@ test('isolates seed copies, answers once, records observed results and stops unf
   'unanswered-outcome-hold':'decision.json','ticket-holds':'ticket-decisions.json'};
  writeFileSync(tickets,JSON.stringify({checks:[{name:'unit',executable:'node',args:['--test']}],
   tickets:[...intakeTickets,'held','unanswered-outcome-hold','ticket-holds','unanswered-hold','blocked-review','rejected-review'].map(id=>({
-   id,seed:'main',request:'Make a change',cases:['JSON is emitted'],flow:intakeTickets.includes(id)?'intake':'submit',
+   id,seed:'main',request:'Make a change',cases:['JSON is emitted','The input is preserved'],flow:intakeTickets.includes(id)?'intake':'submit',
    timeoutSeconds:id==='timeout'?3:15,answers:answerFiles[id],
   }))}));
  const ticketHolds={
@@ -139,8 +150,11 @@ test('isolates seed copies, answers once, records observed results and stops unf
  assert.deepEqual(report.tickets.map((row:{status:string})=>row.status),
   ['delivered','needs owner','timed out','delivered','needs owner','delivered','needs owner','ended','ended']);
  assert.deepEqual({rounds:delivered.reviewRounds,gates:delivered.gateRejections,verifier:delivered.verifierRejections,
-  tokens:delivered.tokens,cost:delivered.costUsd,guard:delivered.guardRefusals,questions:delivered.ownerQuestions},
-  {rounds:2,gates:1,verifier:1,tokens:{known:123,incomplete:true},cost:'unknown',guard:1,questions:1});
+  tokens:delivered.tokens,cost:delivered.costUsd,guard:delivered.guardRefusals,
+  observations:delivered.guardObservations,questions:delivered.ownerQuestions},
+  {rounds:2,gates:1,verifier:1,tokens:{known:123,incomplete:true},cost:'unknown',guard:1,observations:1,questions:1});
+ assert.equal(delivered.launcherRefusals,2);
+ assert.equal(held.launcherRefusals,0);
  assert.equal(unanswered.ownerQuestions,1);
  assert.equal(unanswered.tokens,'unknown');
  assert.equal(timeout.delivered,false);

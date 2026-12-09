@@ -6,6 +6,7 @@ import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
+import {formatCaseBlock} from '../../src/closed-cases.ts';
 import {guardDenials} from '../../src/mvp-guard-denial.ts';
 import {testModel} from '../../src/test-model.ts';
 import {digest, identifier, options, readJson} from './shared.mjs';
@@ -48,17 +49,26 @@ function loadCatalog(path) {
   })};
 }
 
-function countGuardRefusals(state, intakes) {
-  let total = 0;
+function countInvocationDenials(state, intakes) {
+  const counts = {guardRefusals: 0, guardObservations: 0, launcherRefusals: 0};
   const visit = directory => {
     if (!lstatSync(directory, {throwIfNoEntry: false})?.isDirectory()) return;
-    if (existsSync(join(directory, 'mvp-guard'))) total += guardDenials(directory).filter(row => row.observed !== true).length;
+    if (existsSync(join(directory, 'mvp-guard'))) {
+      for (const row of guardDenials(directory)) {
+        counts[row.observed === true ? 'guardObservations' : 'guardRefusals']++;
+      }
+    }
+    const stderr = join(directory, 'stderr.log');
+    if (lstatSync(stderr, {throwIfNoEntry: false})?.isFile()) {
+      const log = readFileSync(stderr, 'utf8');
+      counts.launcherRefusals += log.match(/^Guarded public Codex test launch rejected: /gm)?.length ?? 0;
+    }
     for (const entry of readdirSync(directory, {withFileTypes: true})) {
       if (entry.isDirectory() && entry.name !== 'mvp-guard') visit(join(directory, entry.name));
     }
   };
   for (const id of intakes) visit(join(state, 'native', id));
-  return total;
+  return counts;
 }
 
 function spend(value, status) {
@@ -94,7 +104,7 @@ async function runTicket({ticket, checkout, state, env, cli, pollMs, observe, pr
   const project = join(directory, 'crucible.json'), repo = join(directory, 'repo');
   const message = join(directory, 'request.txt');
   const row = {id: ticket.id, seed: ticket.commit, status: 'error', delivered: false, reviewRounds: 0, gateRejections: 0,
-    verifierRejections: 0, tokens: 'unknown', costUsd: 'unknown', wallMs: 0, guardRefusals: 0, ownerQuestions: 0,
+    verifierRejections: 0, tokens: 'unknown', costUsd: 'unknown', wallMs: 0, ownerQuestions: 0,
     ...(ticket.expectedOwnerQuestions === undefined ? {} : {expectedOwnerQuestions: ticket.expectedOwnerQuestions})};
   const owned = new Set(), dispatched = new Set(), ended = new Set(), usage = new Map(), progress = new Map(), settled = new Map();
   const seenQuestions = new Set(), scripts = [...ticket.script];
@@ -336,7 +346,7 @@ async function runTicket({ticket, checkout, state, env, cli, pollMs, observe, pr
         {known: total, incomplete: true} : total;
     }
   }
-  row.guardRefusals = countGuardRefusals(state, owned);
+  Object.assign(row, countInvocationDenials(state, owned));
   return {row, stopConfirmed};
 }
 
@@ -385,7 +395,8 @@ export async function runEvaluation(input, observe = readObservation, prepare) {
     writeFileSync(join(directory, 'crucible.json'), JSON.stringify({id: ticket.id, repo: 'repo', target: 'eval',
       checks: catalog.checks, codebaseMemory: false}));
     writeFileSync(join(directory, 'request.txt'), ticket.flow === 'submit' ?
-      JSON.stringify({outcome: ticket.request, acceptance: ticket.cases}) : ticket.request);
+      JSON.stringify({outcome: ticket.request, acceptance: [...ticket.cases,
+        formatCaseBlock(ticket.cases.map((text, index) => ({id: 'case-' + (index + 1), text})))]}) : ticket.request);
     const {row, stopConfirmed} = await runTicket({ticket, checkout, state, env, cli, pollMs: input.pollMs ?? 2000, observe, prepare});
     report.tickets.push(row);
     save();

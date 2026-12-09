@@ -12,8 +12,8 @@ import type {AggregateOutcomeEvidence,AggregateReviewOutcome,prepareGoalIntegrat
 import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
-import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
-  overlappingTickets,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationUpdate,
+import {integrationCollectionMs,integrationMessageMs,integrationPublicationHold,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
+  overlappingTickets,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationPublicationHold,type IntegrationUpdate,
   type TicketIntegrationGroup,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
 import {acknowledgeGoalPause,amendInstruction,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
   invocationProof,runFinalGoalReview,setAssignmentPaused,
@@ -92,7 +92,8 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   let pausedByUser=false,controlRevision=0,activeStages=0,unconfirmedVerifierStop=false;
   let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false;
   let admission:{key:string;scope:CancellationScope}|undefined;
-  let integrationRun:{members:TicketIntegrationMember[];scope:CancellationScope;reason?:string}|undefined;
+  let integrationRun:{members:TicketIntegrationMember[];scope:CancellationScope;reason?:string;
+    publicationHold?:(request:IntegrationPublicationHold)=>Promise<void>}|undefined;
   const children=new Map<string,Promise<ChildWorkflowHandle<typeof invocationProof>>>();
   const held=new Set<string>();
   const outcomeExecutions=new Map<string,string>();
@@ -364,11 +365,25 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   };
   const integrate=async(members:TicketIntegrationMember[])=>{
     const identity=uuid4(),workflowId=`${workflowInfo().workflowId}/integration/${identity}`;
-    const group:TicketIntegrationGroup={workflowId,expiresAt:Date.now()+integrationRunMs};
-    const scope=new CancellationScope({cancellable:true,timeout:integrationRunMs});
-    const run=integrationRun={members,scope,reason:undefined};
+    const pausableDeadline=patched('pausable-joint-publication-deadline');
+    const group:TicketIntegrationGroup={workflowId,expiresAt:Date.now()+integrationRunMs,...(pausableDeadline?{pausableDeadline:true}:{})};
+    const scope=new CancellationScope({cancellable:true,...(!pausableDeadline?{timeout:integrationRunMs}:{})});
+    const run:NonNullable<typeof integrationRun>=integrationRun={members,scope};
     activeStages++;
     let step:TicketIntegrationStep|undefined,delivery:IntegratedDelivery|undefined,reason:string|undefined;
+    let publicationHeld=false;
+    // The parent owns the deadline so the child can keep its verified candidate across a hold.
+    const timer=new CancellationScope();
+    const deadline=pausableDeadline?timer.run(async()=>{
+      for(;;){
+        if(publicationHeld){await condition(()=>!publicationHeld);continue;}
+        const expiresAt=group.expiresAt;
+        if(await condition(()=>publicationHeld||group.expiresAt!==expiresAt,Math.max(1,expiresAt-Date.now())))continue;
+        run.reason='Joint integration timed out.';
+        scope.cancel();
+        return;
+      }
+    }).catch(error=>{if(!isCancellation(error))throw error;}):undefined;
     try{
       await scope.run(async()=>{
         const prepared=await integrationPreparation.prepareGoalIntegration(manifest,members,identity,{developer:uuid4(),verifier:uuid4()});
@@ -380,8 +395,16 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
           directory:owner.directory,startedAt:new Date().toISOString(),deadlineAt:new Date(group.expiresAt).toISOString()};
         await Promise.all(members.map(member=>reply(member,{finished:false,step})));
         if(scope.consideredCancelled)return await scope.cancelRequested;
+        if(pausableDeadline)run.publicationHold=async request=>{
+          if(!step||request.workflowId!==workflowId||scope.consideredCancelled||publicationHeld===request.held)return;
+          publicationHeld=request.held;
+          if(!request.held)group.expiresAt=request.expiresAt;
+          step={...step,deadlineAt:request.held?undefined:new Date(group.expiresAt).toISOString()};
+          await Promise.all(members.map(member=>reply(member,{finished:false,step,publicationHeld:request.held})));
+        };
         const child=startChild(invocationProof,{workflowId,args:[owner,team,review&&{...review,integrationGroup:group},undefined,false,undefined,false,true],
-          workflowExecutionTimeout:Math.max(1,group.expiresAt-Date.now()),cancellationType:'WAIT_CANCELLATION_REQUESTED'});
+          ...(!pausableDeadline?{workflowExecutionTimeout:Math.max(1,group.expiresAt-Date.now())}:{}),
+          cancellationType:'WAIT_CANCELLATION_REQUESTED'});
         children.set(workflowId,child);
         const result=await (await child).result();
         const verdict=result.verification,landed=result.delivery;
@@ -399,6 +422,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         error instanceof Error?(error.cause instanceof Error?error.cause.message:error.message):String(error);
     }finally{
       try{
+        if(deadline){timer.cancel();await deadline;}
         // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
         while(!delivery){
           try{
@@ -422,6 +446,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     if(delivery)for(const member of members)published.set(member.key,{delivery,candidate:member.candidate,step:finished});
     return {finished:true,step:finished,...(delivery?{delivery}:{})};
   };
+  setHandler(integrationPublicationHold,async request=>{await integrationRun?.publicationHold?.(request);});
   setHandler(withdrawTicketIntegration,async request=>{
     const {key,workflowId,offerId,reason,candidate}=request;
     if(outcomeExecutions.get(key)!==workflowId||!offerId)return;

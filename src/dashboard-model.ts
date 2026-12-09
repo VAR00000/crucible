@@ -89,7 +89,7 @@ export interface OutcomeFacts {
     blockedBy?:string[]};
   paused?:boolean; pausing?:boolean; activityWait?:string;
   /** The workflow's owner request. Null means the workflow reports no open hold. */
-  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string}|null;
+  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string; publication?:true}|null;
   /** An owner hold confirmed by the latest parent read. */
   parentHold?:Pick<TicketSupersessionHold,'kind'|'id'>;
   /** Ready to start but held by the machine's parallelism limit. */
@@ -245,6 +245,7 @@ export interface OutcomeView {
   canRetry?:true;
   parentHold?:OutcomeFacts['parentHold'];
   finalReviewResumeCondition?:string;
+  publicationHold?:true;
   resumingAfterHold?:true;
   need?:Need;
   holdClass?:string;
@@ -1096,13 +1097,13 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       last?.stage==='NeedsOwner'&&facts.events.at(-2)?.stage==='Waiting for repository');
     const waitingForRunner=ci?.stage==='CI unavailable'&&ci.ci?.conclusion==='queued';
     const missingStep=needs.reason.startsWith(missingProjectCheckStep+'. ');
-    return {...base,state:'waiting',step:missingStep?missingProjectCheckStep:repositoryWait||ci?'Waiting for your Re-check':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
+    return {...base,state:'waiting',step:missingStep?missingProjectCheckStep:needs.publication||repositoryWait||ci?'Waiting for your Re-check':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
       reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
-      ...(needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
+      ...(needs.publication?{publicationHold:true}:needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
       ...(needs.autoApply?{autoApply:needs.autoApply}:{}),
       ...(needs.class?{holdClass:needs.class}:{}),...(needs.findings?.length?{holdFindings:needs.findings}:{}),
       next:missingStep?needs.reason.slice(missingProjectCheckStep.length+2):replacement?'Choose whether to close this ticket or run its original acceptance.':waitingForRunner?'Choose Re-check when a CI runner is available.':
-        repositoryWait?'Once the blocking goal ends, choose Re-check to retry publication.':
+        needs.publication?needs.resumeCondition:repositoryWait?'Once the blocking goal ends, choose Re-check to retry publication.':
         needs.resumeCondition?'Re-check runs the final review again on the same candidate.':needs.kind==='recheck'?'Re-check runs its checks again on the same candidate; the tickets waiting for it continue in this goal.'
         :'Amend the ticket (the Orchestrator can split or narrow it); it then continues in this goal.'};
   };
@@ -1379,7 +1380,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   const missingReview = !cancelled&&outcomes.length>1&&goal.status==='COMPLETED'&&goal.aggregatePassed!==true&&!aggregateRejected&&
     outcomes.every(outcome=>outcome.state!=='blocked')
     ? unavailableReview??finalReviewCouldNotRun('The final review returned no usable verdict.') : undefined;
-  const aggregateWaiting = !!goal.aggregateHold || outcomes.some(outcome=>outcome.finalReviewResumeCondition);
+  const aggregateWaiting = !!goal.aggregateHold&&!goal.aggregateHold.publication || outcomes.some(outcome=>outcome.finalReviewResumeCondition);
   const reviewFindings = missingReview ? [missingReview] : aggregateRejected ? goal.aggregateFindings : undefined;
   const rejection = aggregateRejected ? [reviewFindings?.[0],review?.verdict?.pass===false?review.verdict.points[0]:undefined,
     goal.aggregateReview?.summary].map(plain).find(Boolean) : undefined;
@@ -1407,7 +1408,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const lead = single ?? live[0] ?? waiting[0] ?? outcomes.find(outcome=>outcome.state==='queued');
     const named = (outcome:OutcomeView) => (outcome.ticket?.label ?? outcome.title)+': '+outcome.step[0]!.toLowerCase()+outcome.step.slice(1);
     const owed = waiting.find(outcome=>outcome.phase==='needs-owner');
-    const step = goal.aggregateHold?'Final review waiting for Re-check':single ? single.step : owed ? owed.step : live.length ? live.map(named).join(' · ')
+    const step = goal.aggregateHold?.publication?'Publication waiting for Re-check':
+      goal.aggregateHold?'Final review waiting for Re-check':single ? single.step : owed ? owed.step : live.length ? live.map(named).join(' · ')
       : waiting[0]?.step ?? lead?.step ?? (outcomes.length>1&&completed===outcomes.length?'Final review of the whole goal':'Starting');
     const since = single?.since ?? latest(...live.map(outcome=>outcome.since)) ?? finalReview?.at ?? goal.startedAt;
     const state:GoalState = goal.aggregateHold||!live.length && waiting.length ? 'waiting' : 'running';
@@ -1529,7 +1531,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   if (reviewWait) return {kind:'re-check',id:reviewWait.id,...(reviewOutcome?{ticket:label(reviewOutcome),outcome:reviewOutcome.key}:{}),
     summary:`${sentence(reviewWait.reason)} ${sentence(reviewWait.resumeCondition)}`,
     suggestions:ordered([goal.actions.includes('recheck')&&{label:'Re-check',action:'recheck',outcome:reviewOutcome?.key,
-      hold:reviewWait.id,primary:true,why:'Captures fresh evidence and runs the final review again.'},
+      hold:reviewWait.id,primary:true,why:wholeGoalReview?.publication?reviewWait.resumeCondition:'Captures fresh evidence and runs the final review again.'},
       ask(`${named(reviewOutcome)}. ${plain(reviewWait.reason)} ${plain(reviewWait.resumeCondition)}`)])};
   const hold = owed?.hold ? {id:owed.hold} : {};
   const holdFindings = owed?.holdFindings?.slice(0,2).map(line=>clip(plain(line),160));
@@ -1606,7 +1608,8 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   }
   if (owed?.needsOwner==='recheck') return {kind:'re-check',...hold,ticket:label(owed),outcome:owed.key,
     summary:(label(owed)??owed.title)+' stopped: '+clip(plain(owed.reason),650).replace(/^Its /,'its ').replace(/\s*Re-check\?$/,''),
-    suggestions:ordered([{label:'Re-check',action:'recheck',outcome:owed.key,hold:owed.hold,primary:true,why:'Runs its checks again on the same candidate; nothing is rebuilt.'},
+    suggestions:ordered([{label:'Re-check',action:'recheck',outcome:owed.key,hold:owed.hold,primary:true,
+      why:owed.publicationHold?owed.next:'Runs its checks again on the same candidate; nothing is rebuilt.'},
       ask(`${named(owed)} stopped: ${plain(owed.reason)} Look into it before I re-check.`)])};
   if (owed?.needsOwner==='decision') {
     const finding = /\((F\d+: [^)]*)\)/.exec(owed.reason??'')?.[1];

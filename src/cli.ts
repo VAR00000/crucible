@@ -748,6 +748,10 @@ try {
     if(superagentContext)assertSuperagentStartText(state,superagentContext.token,message);
     const start=superagentContext?await captureSuperagentStart(store,state,superagentContext.actor,file):undefined;
     const project=start?.project??loadProject(file,undefined,state);
+    const {uncommittedProjectFile}=await import('./project-setup-findings.ts');
+    const uncommitted=uncommittedProjectFile(project.repo,file,project.target);
+    if(uncommitted)console.error(output().text(
+      `Warning: ${JSON.stringify(uncommitted.path)} differs from the committed version on ${project.target}. Commit it to align the project file with the delivery branch.`));
     if(!start)(await import('./dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
     const previous = args[3] ? store.intake(args[3]) : undefined;
     const retried = options.get('retry-from');

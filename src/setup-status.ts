@@ -1,15 +1,30 @@
+import {isDeepStrictEqual} from 'node:util';
 import {join} from 'node:path';
+import {DEFAULT_CHECK_BUDGET,parseCheckBudget} from './check-budget.ts';
+import {parseConfigurationJson} from './configuration-file-error.ts';
 import {projectContractStatus} from './contract-cli.ts';
 import {readDashboardRecord} from './dashboard-launch.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
 import {selectProject} from './project-selection.ts';
-import {localProjectGit} from './project-setup-findings.ts';
+import {parseProjectChecks} from './project.ts';
+import {localProjectGit,uncommittedProjectFile} from './project-setup-findings.ts';
 import {FactoryStore} from './store.ts';
+import {invocationTimeouts} from './timeouts.ts';
 import {assertPrivateRemoteWriterOrigin} from './tracker.ts';
 import {readSuperagentSetup} from './watch-queue.ts';
 
 type SetupState='done'|'missing'|'declined';
 const item=(status:SetupState,reason:string)=>({status,reason});
+type SetupConfiguration=NonNullable<Awaited<ReturnType<typeof readProjectSetup>>['config']>;
+
+function effectiveChecks(config:SetupConfiguration|undefined){
+  if(!config)return;
+  try{
+    return {...parseProjectChecks(config,{allowEmptyChecks:true}),timeout:invocationTimeouts(config).check,
+      cleanChecks:config.cleanChecks!==false,codebaseMemory:config.codebaseMemory,
+      checkBudget:config.checkBudget===undefined?DEFAULT_CHECK_BUDGET:parseCheckBudget(config.checkBudget)};
+  }catch{/* An invalid configuration supplies no effective check policy. */}
+}
 
 export async function readSetupStatus(state:string,selector?:string,{localAppData,identity,registeredOnly=false}:{
   localAppData?:string;identity?:string;registeredOnly?:boolean;
@@ -23,15 +38,26 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,budgetsAvailable,configurationUnavailable}=details;
   const [problem]=configurationProblems;
   const {containsCode,path,git,remotes}=details.repository;
+  const target=details.identity?.target??(git?localProjectGit(path,'symbolic-ref','--quiet','--short','HEAD'):undefined);
+  const uncommitted=file&&target?uncommittedProjectFile(path,file,target):undefined;
+  let committed:typeof config;
+  if(file&&uncommitted?.committed)try{committed=parseConfigurationJson(file,uncommitted.committed);}
+  catch{/* An unreadable version supplies no committed setup settings. */}
   const declined=Array.isArray(config?.setup?.declined)?config.setup.declined:[];
+  const committedDeclines=Array.isArray(committed?.setup?.declined)?committed.setup.declined:[];
+  const pendingCommit=(status:ReturnType<typeof item>,key:string,changed:boolean)=>
+    status.status!=='missing'&&uncommitted&&config&&(declined.includes(key)!==committedDeclines.includes(key)||changed)
+      ?item('missing',`Commit ${JSON.stringify(uncommitted.path)} on ${target} to finish this stage.`):status;
+  const stage=(status:ReturnType<typeof item>,key:string,...fields:(keyof SetupConfiguration)[])=>
+    pendingCommit(status,key,fields.some(field=>!isDeepStrictEqual(config?.[field],committed?.[field])));
   const pending=(key:string,reason:string)=>declined.includes(key)?item('declined','The owner declined this setup step.'):item('missing',reason);
   const id=details.identity?.id??registered?.id??(typeof config?.id==='string'?config.id:undefined);
   const unreadable=(section:string,reason:string)=>item('missing',section+' could not be read. '+reason);
-  const trackerStatus=configurationUnavailable?item('missing','Tracker settings are unavailable.'):
+  const trackerStatus=stage(configurationUnavailable?item('missing','Tracker settings are unavailable.'):
     trackerProblem?unreadable('Tracker settings',trackerProblem):
     trackerDeclined?item('declined','The owner chose to keep tickets local.'):
     tracker.type!=='none'?item('done','A tracker binding is available.'):
-      pending('tracker','No tracker binding was found.');
+      pending('tracker','No tracker binding was found.'),'tracker','tracker');
   let goals:string[]=[];
   if(registered)try{
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
@@ -66,47 +92,52 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     details.identity&&registered?item('done','The Git project is registered.'):
     item('missing',details.identity?'Project configuration is present. Register the project to open its dashboard page.':
       file?'The project identity could not be read.':'Git is present. Project configuration is missing.');
+  const checksStatus=pendingCommit(configurationUnavailable?item('missing','Configured check commands are unavailable.'):
+    checksProblem?unreadable('Checks',checksProblem):checks.length?item('done','Required check commands are configured.'):
+    pending('checks',candidates.length?'Check candidates were inferred from repository files.':'No check commands are configured.'),
+    'checks',!!uncommitted&&!isDeepStrictEqual(effectiveChecks(config),effectiveChecks(committed)));
+  remoteWriterStatus=stage(remoteWriterStatus,'remoteWriters','remoteWriters');
   let contractCoverage;
   try{contractCoverage=projectContractStatus(state,selection);}
   catch{contractCoverage={summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};}
   return {
     project:id??null,
-    repository:{...repositoryStatus,
+    repository:{...stage(repositoryStatus,'repository','id','repo','target'),
       state:containsCode===undefined?'unknown':containsCode?'existing code':git&&!file&&!registered?'plain git':'empty',
-      path,configFile:file??null,git,registered:!!registered,containsCode:containsCode??null,target:details.identity?.target??(git?localProjectGit(path,'symbolic-ref','--quiet','--short','HEAD'):undefined)??null,
-      remote:{...(remotes===undefined?item('missing','Git remote information is unavailable.'):
-        remotes.length?item('done','Git has a configured remote.'):pending('remote','Git has no configured remote.')),
+      path,configFile:file??null,git,registered:!!registered,containsCode:containsCode??null,target:target??null,
+      uncommitted:uncommitted?[uncommitted.path]:[],
+      remote:{...stage(remotes===undefined?item('missing','Git remote information is unavailable.'):
+        remotes.length?item('done','Git has a configured remote.'):pending('remote','Git has no configured remote.'),'remote'),
         origin:remotes?.includes('origin')??false},
       tracker:{...trackerStatus,type:configurationUnavailable||trackerProblem?null:tracker.type}},
-    checks:{...(configurationUnavailable?item('missing','Configured check commands are unavailable.'):
-      checksProblem?unreadable('Checks',checksProblem):checks.length?item('done','Required check commands are configured.'):
-      pending('checks',candidates.length?'Check candidates were inferred from repository files.':'No check commands are configured.')),
-      configured:checks,candidates},
+    checks:{...checksStatus,configured:checks,candidates},
     contractCoverage,
     readiness:[...readiness.filter(({kind})=>!(kind==='tracker'&&(trackerProblem||configurationUnavailable)||
       kind==='checks'&&(checksProblem||configurationUnavailable))).map(({kind,line,ready})=>{
       const reason=kind==='files'?'Repository files could not be listed.':line;
-      const status=kind==='tracker'?trackerStatus.status:
-        (ready?'done':declined.includes(kind)?'declined':'missing');
-      return {kind,status,reason};
+      const current=item(ready?'done':declined.includes(kind)?'declined':'missing',reason);
+      const status=kind==='tracker'?{...current,status:trackerStatus.status}:kind==='checks'
+        ?{...current,status:checksStatus.status}
+        :stage(current,kind,...(kind==='architecture'?['architecture' as const]:[]));
+      return {kind,...status};
     }),...configurationProblems.map(reason=>({kind:'configuration' as const,...item('missing',reason)}))],
-    models:{...(modelsProblem?unreadable('Backend and model selections',modelsProblem):
+    models:{...stage(modelsProblem?unreadable('Backend and model selections',modelsProblem):
       roleProblems.length?item('missing','Some backend and model selections are unavailable.'):
       roles.length&&!declined.includes('models')?item('done','Effective backend and model selections are available.'):
-      pending('models','Backend and model selections could not be read.')),roles,findings:roleProblems},
-    permissions:{...(permissionsProblem?unreadable('Permissions',permissionsProblem):
-      permissions?item('done','Effective worker permissions are available.'):item('missing','Worker permissions are unavailable.')),
+      pending('models','Backend and model selections could not be read.'),'models','backend'),roles,findings:roleProblems},
+    permissions:{...stage(permissionsProblem?unreadable('Permissions',permissionsProblem):
+      permissions?item('done','Effective worker permissions are available.'):item('missing','Worker permissions are unavailable.'),'permissions','permissions'),
       effective:permissions??null},
-    budgets:{...(budgetsProblem?unreadable('Budgets',budgetsProblem):
+    budgets:{...stage(budgetsProblem?unreadable('Budgets',budgetsProblem):
       Object.keys(budgets).length?item('done','Spending limits are configured.'):
-      pending('budgets',budgetsAvailable?'No spending limits are configured.':'Spending limits are unavailable.')),limits:budgets},
-    superagent:{registration:agents?.length?item('done','A superagent is registered for this project.'):
-      pending('registration',registrations?'No superagent is registered for this project.':'The superagent registry could not be read.'),
-      chat:connected?item('done','A registered superagent has a chat connection.'):
+      pending('budgets',budgetsAvailable?'No spending limits are configured.':'Spending limits are unavailable.'),'budgets','costBudgets'),limits:budgets},
+    superagent:{registration:stage(agents?.length?item('done','A superagent is registered for this project.'):
+      pending('registration',registrations?'No superagent is registered for this project.':'The superagent registry could not be read.'),'registration'),
+      chat:stage(connected?item('done','A registered superagent has a chat connection.'):
         registrations&&!chats?item('missing','Superagent chat connections could not be read.'):
         chatFailure?item('missing','Chat delivery failed. '+chatFailure):
         pending('chat',
-          registrations?'No registered superagent has a chat connection.':'Chat connection status is unavailable.'),
+          registrations?'No registered superagent has a chat connection.':'Chat connection status is unavailable.'),'chat'),
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
     intakeWorkflow:details.intakeWorkflow,
@@ -121,7 +152,8 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
   const line=(label:string,value:{status:SetupState;reason:string})=>label+' ['+value.status+'] '+value.reason;
   return [
     line('Repository ('+repository.state+')',repository),
-    '  '+repository.path+(repository.target?' · '+repository.target:''),line('Remote',repository.remote),
+    '  '+repository.path+(repository.target?' · '+repository.target:''),
+    ...(repository.uncommitted.length?['  Uncommitted project files · '+repository.uncommitted.join(', ')]:[]),line('Remote',repository.remote),
     line('Tracker'+(repository.tracker.type?' ('+repository.tracker.type+')':''),repository.tracker),
     line('Checks',checks),
     ...checks.configured.map(check=>'  '+check.stage+' · '+check.name+('executable' in check?' · '+check.executable:'')),

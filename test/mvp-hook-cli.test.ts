@@ -59,29 +59,45 @@ for(const [provider,tool,payload] of nativeShells)for(const separator of [';','&
   assert.deepEqual(rows.map(line=>JSON.parse(line).command),[prior,command]);
  });
 
-test('the release corpus replays change, review and answer calls through the native hook CLI',()=>{
+test('the guard corpus declares decisions in observe and enforce mode across native tool inputs',t=>{
  const fixture=developerWorktree();
+ t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
+ t.after(()=>{process.env.CRUCIBLE_READ_GUARD='enforce';});
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test',check:'node --version'}}));
+ fixture.git(fixture.repo,'commit','--allow-empty','-m','Later target');
+ const later=fixture.git(fixture.repo,'rev-parse','HEAD');
+ const rawCheck='cargo test --locked';
+ const scheduled=serializedCheckShell(fixture.cwd,{executable:'cargo',args:['test','--locked']});
+ type Decision='allow'|'observe'|'deny';
  const corpus=JSON.parse(readFileSync(new URL('./fixtures/guard-commands.json',import.meta.url),'utf8')) as
-  {mode:MvpHookPolicy['mode'];command:string;cwd:string;tool?:string}[];
- assert.deepEqual(new Set(corpus.map(row=>row.mode)),new Set(['change','review','answer']));
+  {mode:MvpHookPolicy['mode']|'all';command:string;cwd:string;tool?:string;pinned?:true;observe:Decision;enforce:Decision}[];
  const privateCorpus=process.env.CRUCIBLE_GUARD_CORPUS;
  if(privateCorpus){
   const rows:unknown[]=JSON.parse(readFileSync(privateCorpus,'utf8'));
   assert.ok(rows.every(isGuardCommand));
-  corpus.push(...rows);
+  corpus.push(...rows.map(row=>({...row,observe:'allow' as const,enforce:'allow' as const})));
  }
  const change=readMvpHookPolicy(fixture.policy);
- const refusals=[];
- for(const {mode,command,cwd,tool:only} of corpus){
-  writeFileSync(fixture.policy,JSON.stringify({...change,mode,codeOnlyReview:mode==='review'}));
-  for(const [provider,tool,payload] of nativeShells.filter(([,tool])=>!only||only===tool)){
-   const run=launchFixtureSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,
-    input:JSON.stringify(payload(join(fixture.cwd,cwd),command))});
-   assert.ifError(run.error);assert.equal(run.status,0,run.diagnostic);
-   if(run.stdout.trim())refusals.push({mode,tool,command,decision:JSON.parse(run.stdout)});
+ const mismatches=[];
+ for(const guard of ['observe','enforce'] as const){
+  if(guard==='observe')delete process.env.CRUCIBLE_READ_GUARD;
+  else process.env.CRUCIBLE_READ_GUARD=guard;
+  for(const row of corpus){
+   assert.ok(['allow','observe','deny'].includes(row[guard]),row.command);
+   const command=row.command.replace('{base}',fixture.base).replace('{later}',later)
+    .replace('{check}',scheduled).replace('{rawCheck}',rawCheck);
+   const modes=row.mode==='all'?['change','review','answer'] as const:[row.mode];
+   const shells=nativeShells.filter(([,tool])=>row.tool?row.tool===tool:row.mode!=='all'||tool==='exec_command');
+   for(const mode of modes)for(const [provider,tool,payload] of shells){
+    const policy={...change,mode,codeOnlyReview:mode==='review'?true as const:undefined,checks:[scheduled],
+     git:row.pinned?{...change.git!,pinnedFiles:true as const}:change.git};
+    const result=evaluateMvpHook(policy,provider,payload(join(fixture.cwd,row.cwd),command),fixture.policy);
+    const actual=!result.allowed?'deny':result.readDenial?'observe':'allow';
+    if(actual!==row[guard])mismatches.push({guard,mode,tool,command,expected:row[guard],actual,reason:result.reason});
+   }
   }
  }
- assert.deepEqual(refusals,[]);
+ assert.equal(mismatches.length,0,JSON.stringify(mismatches.slice(0,20),null,2));
 });
 
 test('extraction retains Git tool syntax and strips project literals from the private corpus',()=>{
@@ -154,7 +170,7 @@ for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits
   ...shellCommands.map(cmd=>observeCall(fixture,'exec_command',{cmd}))];
  assert.deepEqual(responses.filter(Boolean),[]);
  const events=readFileSync(join(directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
- const observed=(index:number)=>role!=='developer'||index!==4;
+ const observed=(index:number)=>![1,2].includes(index)&&(index!==4||role==='verifier');
  assert.deepEqual(events.map(event=>event.command),commands.filter((_,index)=>observed(index)));
  assert.deepEqual(events.map(event=>event.tool),tools.filter((_,index)=>observed(index)));
  for(const event of events){
@@ -164,23 +180,26 @@ for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits
  }
  assert.deepEqual(events.map(event=>event.reason),[
   'codebase_memory_read_arguments_unbound',
-  'Read scope requires a known pipeline reader',
-  'Read scope requires a known pipeline reader',
   'Read scope requires literal shell arguments without expansion, redirection or multiline scripts',
-  'Read scope requires an allow-listed read command. "node" has no proven file targets',
+  ...(role==='verifier'?['Project checks and tests may execute only in Developer change mode']:[]),
   'Read scope requires separate shell arguments with balanced quotes',
   'Read scope requires separate shell arguments with balanced quotes',
- ].filter((_,index)=>observed(index)));
+ ]);
 });
 
 test('observe mode still enforces a configured Git hook and protected write destinations',()=>{
- const fixture=developerWorktree(),{cwd,git,repo}=fixture;
+ const fixture=developerWorktree(),{cwd,git,repo,directory}=fixture;
  git(cwd,'config','hook.fixture-lint.command','exit 0');
  git(cwd,'config','hook.fixture-lint.event','pre-commit');
  assert.match(observeCall(fixture,'exec_command',{cmd:'git commit -m "Candidate"'}),/Git write without active hooks/);
  assert.match(observeCall(fixture,'exec_command',{cmd:'Set-Content ../repo/README.md changed'}),/deny/);
  assert.match(observeCall(fixture,'exec_command',{cmd:"[IO.File]::WriteAllText('../repo/README.md','changed')"}),/deny/);
  assert.match(observeCall(fixture,'exec_command',{cmd:'$x > ../repo/README.md'}),/deny/);
+ const output='git stash show --output ../repo/output';
+ assert.match(observeCall(fixture,'exec_command',{cmd:output}),/deny/);
+ const events=readFileSync(join(directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.deepEqual(events.filter(event=>event.command===output).map(event=>[event.type,event.rule,event.observed]),
+  [['tool.guard_denied','WRITE_SCOPE',false]]);
  assert.match(observeCall(fixture,'exec_command',{cmd:'cd ../repo; git add README.md'}),/deny/);
  assert.match(observeCall(fixture,'exec_command',{cmd:'Get-Content README.md | Select-Object -First 1; git add ../repo/README.md'}),/deny/);
  for(const tool of ['delete_project','index_repository']){
@@ -417,6 +436,36 @@ test('Developer npm test admits existing pretest and posttest scripts',()=>{
  assert.equal(observeCall(fixture,'exec_command',{command:'npm test'}),'');
 });
 
+test('a project check does not require unrestricted source writes',t=>{
+ const fixture=developerWorktree();
+ t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
+ writeLocalCheckFixtures(fixture.cwd);
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({
+  scripts:{check:'node --version',test:'node --test',lint:'node --version'},
+ }));
+ const base=readMvpHookPolicy(fixture.policy);
+ const configured=[['run','lint'],['install','--dry-run'],['ci','--dry-run'],['pack','--dry-run']];
+ const policy={...base,allowedPaths:['README.md'],
+  checks:configured.map(args=>serializedCheckShell(fixture.cwd,{executable:'npm',args}))};
+ const evaluate=(command:string,invocation=policy)=>evaluateMvpHook(invocation,'codex',
+  {cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command}},fixture.policy);
+ const rawChecks=configured.map(args=>['npm',...args].join(' '));
+ for(const command of ['npm run check','npm test','node --test README.md',...rawChecks,...policy.checks])
+  assert.deepEqual(evaluate(command),{allowed:true},command);
+ for(const mode of ['review','answer'] as const){
+  const readOnly={...policy,mode};
+  for(const command of policy.checks)assert.deepEqual(evaluate(command,readOnly),{allowed:true},command);
+  for(const command of ['npm run check','npm test -- README.md','node --test README.md',...rawChecks]){
+   const refusal=evaluate(command,readOnly);
+   assert.equal(refusal.allowed,false,command);
+   assert.equal(refusal.classification,'EXECUTE_SCOPE',command);
+  }
+ }
+ assert.equal(evaluate('npm install').classification,'WRITE_SCOPE');
+ assert.equal(evaluate('npm install --dry-run > ../repo/output').classification,'WRITE_SCOPE');
+ assert.equal(evaluate('npm run check > ../repo/output').classification,'WRITE_SCOPE');
+});
+
 test('Developer test runners use the assigned package and newly guarded writes follow read guard mode',()=>{
  const fixture=developerWorktree(),{cwd,repo,policy}=fixture,change=readMvpHookPolicy(policy);
  const evaluate=(command:string,workdir:string)=>evaluateMvpHook(change,'codex',
@@ -434,12 +483,13 @@ test('Developer test runners use the assigned package and newly guarded writes f
  for(const input of [
   {command:'npm view fixture'}, {command:'npx some-remote-package'}, {command:'npx vitest',workdir:repo},
   {command:'vitest run'}, {command:'node --test',workdir:repo}, {command:'cd ../repo; node --test'},
-  {command:'node --test --test-reporter-destination=../repo/output | Select-Object -First 1'},
   {command:"$file=Get-Item README.md; $file.Delete()"},
  ]){
   assert.equal(observeCall(fixture,'exec_command',input),'',input.command);
   assert.match(observeCall(fixture,'exec_command',input,'codex',true),/deny/,input.command);
  }
+ assert.match(observeCall(fixture,'exec_command',
+  {command:'node --test --test-reporter-destination=../repo/output | Select-Object -First 1'}),/deny/);
  assert.equal(evaluate('npx vitest','.'),false);
  unlinkSync(join(cwd,'package.json'));
  assert.equal(evaluate('npm test','.'),false);
@@ -484,8 +534,8 @@ test('a read observation before an authorized Git write leaves the call allowed'
  const fixture=developerWorktree();
  writeFileSync(join(fixture.cwd,'package.json'),'{}');
  const commands=[
-  'Get-Content README.md | Select-Object -First 1; git add README.md',
-  'node --test README.md | Select-Object -First 1; git add README.md',
+  'Get-Content README.md | Select-Object -Property Length; git add README.md',
+  'node --test README.md | Select-Object -Property Length; git add README.md',
  ];
  for(const cmd of commands)assert.equal(observeCall(fixture,'exec_command',{cmd}),'',cmd);
  const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));

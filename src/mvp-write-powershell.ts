@@ -141,7 +141,7 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
  onDenial?:(error:ReadScopeError)=>void):'read'|'write'|undefined{
  // Ordinary Git and test commands use the in-process shell parser.
  if(!/[\r\n$>]|=\s*['"]|^\s*&\s*['"]|\b(?:new-item|set-content|remove-item)\b|::\s*writealltext\b/i.test(script))return;
- let wrote=false,redirected=false;
+ let wrote=false,redirected=false,checked=false;
  const packageFiles={changed:false,onDenial};
  const bindings=new Map<string,Value>();
  const absoluteTemp=tmpdir();
@@ -376,6 +376,10 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
    if(nested||node.redirects?.length)return unsupported();
    wrote=true;
   }
+  if(outcome==='check'){
+   if(nested)return unsupported();
+   checked=true;
+  }
   if(name==='get-content')return dynamicText;
  }
 
@@ -428,7 +432,7 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
   const tree=parse(script);
   if(!tree)return;
   visit(tree);
-  return wrote?'write':redirected?'read':undefined;
+  return wrote?'write':redirected||checked?'read':undefined;
  }catch(error){
   if(error instanceof EarlierPackageWriteError)throw error;
   return;

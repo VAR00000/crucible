@@ -65,10 +65,10 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(existing.checks.status,'missing');
   assert.ok(existing.checks.candidates.some(check=>check.name==='npm run test'));
   assert.ok(existing.readiness.some(finding=>finding.kind==='checks'&&finding.status==='missing'));
-  assert.equal(existing.models.status,'done');
+  assert.equal(existing.models.status,'missing');
   assert.deepEqual(existing.models.roles[0],{role:'orchestrator',backend:'codex',model:testModel.modelId,effort:testModel.reasoningEffort});
   assert.deepEqual(existing.budgets.limits,config.costBudgets);
-  assert.equal(existing.repository.tracker.status,'declined');
+  assert.equal(existing.repository.tracker.status,'missing');
   assert.equal(existing.repository.tracker.type,'none');
   assert.match(existing.problem??'',/crucible\.json cannot be loaded/);
   assert.deepEqual(existing.readiness.filter(finding=>finding.kind==='configuration'),[
@@ -79,6 +79,8 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   mkdirSync(join(repo,'docs','adr'),{recursive:true});
   writeFileSync(join(repo,'docs','adr','001.md'),'# Keep records ordered\n');
   git('remote','add','origin','https://opaque-credential@example.test/repository?token=opaque-query');
+  git('add','--','crucible.json','package.json','ARCHITECTURE.md','docs/adr/001.md');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Repository baseline');
   writeFileSync(file,JSON.stringify({...config,checks:[
     {name:'Unit',executable:'node',args:['--test','opaque-argument'],env:{PRIVATE:'opaque-environment'}},
     {name:'Build',tier:'full',executable:'npm',args:['run','build']},
@@ -88,6 +90,33 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   try{store.registerProject(loadProject(file));}finally{store.close();}
   const unconnected=await read('sample');
   assert.equal(unconnected.superagent.registration.status,'missing');
+  assert.equal(unconnected.repository.status,'done');
+  assert.deepEqual(unconnected.repository.uncommitted,['crucible.json']);
+  assert.equal(unconnected.checks.status,'missing');
+  assert.match(unconnected.checks.reason,/Commit.*crucible\.json/);
+  assert.match(run('sample').stdout,/Commit.*crucible\.json/);
+  git('add','--','crucible.json');
+  assert.equal((await read('sample')).checks.status,'missing');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Crucible setup: Checks');
+  const committedConfig=readFileSync(file,'utf8');
+  const checkChanges=[
+    {mutation:{executable:'node',args:['mutation.cjs']}},
+    {timeouts:{check:20_000}},
+  ];
+  for(const change of checkChanges){
+    writeFileSync(file,JSON.stringify({...JSON.parse(committedConfig),...change}));
+    assert.equal((await read('sample')).checks.status,'missing',JSON.stringify(change));
+    git('add','--','crucible.json');
+    assert.equal((await read('sample')).checks.status,'missing');
+    git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Update check policy');
+    assert.equal((await read('sample')).checks.status,'done');
+    writeFileSync(file,committedConfig);
+    git('add','--','crucible.json');
+    git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Restore fixture policy');
+  }
+  writeFileSync(file,JSON.stringify({...JSON.parse(committedConfig),cleanChecks:true,timeouts:{verifier:20_000}}));
+  assert.equal((await read('sample')).checks.status,'done','equivalent checks and role-only changes leave the stage ready');
+  writeFileSync(file,committedConfig);
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   try{
     const credential=randomUUID();
@@ -95,6 +124,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
     queue.connectSuperagentChat({name:'listener',credential},'opaque-session');
   }finally{queue.close();}
   const ready=await read('sample');
+  assert.deepEqual(ready.repository.uncommitted,[]);
   assert.equal(ready.repository.status,'done');
   assert.equal(ready.repository.remote.status,'done');
   assert.equal(ready.repository.tracker.status,'declined');
@@ -147,6 +177,8 @@ test('setup status requires a connected chat and a confirmed private origin for 
   const file=join(repo,'crucible.json');
   writeFileSync(file,JSON.stringify({id:'remote-fixture',repo,target:'main',checks:[],bootstrap:true,
     tracker:{type:'github',repo:'acme/tickets'},remoteWriters:{enabled:true}}));
+  git('add','--','crucible.json');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Repository baseline');
   const store=new FactoryStore(join(state,'factory.sqlite'));
   let goal:string;
   try{
@@ -211,6 +243,9 @@ test('setup status keeps readable sections when individual settings are invalid'
     backend:{default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort}},
     costBudgets:{projectDay:{tokens:100}},tracker:{type:'github',repo:'example/records'}};
   writeFileSync(file,JSON.stringify(config));
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:repo,stdio:'pipe'});
+  git('add','--','crucible.json','ARCHITECTURE.md');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Repository baseline');
   const store=new FactoryStore(join(state,'factory.sqlite'));
   try{store.registerProject(loadProject(file));}finally{store.close();}
   const queue=new WatchQueue(state,{autoOwnerWake:false});

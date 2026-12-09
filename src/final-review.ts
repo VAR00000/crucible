@@ -29,7 +29,7 @@ export interface FinalReviewBlocked extends Partial<ReviewLocation> {
 
 export type FinalReviewResult = FinalReviewVerdict | FinalReviewUnavailable | FinalReviewBlocked;
 export type BoundedFinalReviewRead = FinalReviewVerdict | (ReviewLocation & ({status:'invalid'} | {waiting:AssignmentWait}));
-export type FinalReviewHold = Pick<AssignmentWait,'reason'|'resumeCondition'> & {id:string;kind:'recheck'};
+export type FinalReviewHold = Pick<AssignmentWait,'reason'|'resumeCondition'> & {id:string;kind:'recheck';publication?:true};
 
 export const finalReviewCouldNotRun = (reason:string) => `Final review could not run: ${reason}`;
 

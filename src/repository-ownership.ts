@@ -64,8 +64,9 @@ function temporalStartClaim(intake: string, admission: TemporalAdmission): Tempo
   return { intake, workflowId, revision, workflowType, address, namespace, taskQueue, fingerprint };
 }
 
-export function temporalPublicationProcess(owner: Pick<Invocation, 'id' | 'directory'>) {
-  return { id: `${owner.id}-publication`, directory: `${owner.directory}-publication` };
+export function temporalPublicationProcess(owner: Pick<Invocation, 'id' | 'directory'>, retry = 0) {
+  const suffix = retry ? `-publication-${retry}` : '-publication';
+  return { id: owner.id + suffix, directory: owner.directory + suffix };
 }
 
 export type UnlaunchedTemporalPublication = ReturnType<typeof temporalPublicationProcess> & { status: 'not-launched'; scope: string };

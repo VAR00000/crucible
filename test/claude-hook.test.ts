@@ -73,7 +73,7 @@ test('a Verifier may compose read-only shell commands but no part may write or e
  for(const command of ['git diff --no-ext-diff --no-textconv HEAD; rm -rf src','cat README.md > copy.md','grep x src && npm test',
   'cat $(node payload.js)','find . -name x -delete','sed -i s/a/b/ src/csv.js','sort -o out.txt src/csv.js','ls & npm test','echo "unterminated'])
   assert.equal(bash(command),false,command);
- assert.match(evaluateMvpHook(review,'claude',pre('Bash',{command:'npm test'})).reason!,/no proven file targets/);
+ assert.match(evaluateMvpHook(review,'claude',pre('Bash',{command:'npm test'})).reason!,/execute only in Developer change mode/);
  // The Verifier often prefixes its own workspace; that is not a write.
  assert.equal(bash("cd '"+state+"' && git --no-pager diff --no-ext-diff --no-textconv HEAD~1 && cat src/csv.js"),true);
  assert.equal(bash("git -C '"+state+"' --no-pager diff --no-ext-diff --no-textconv HEAD~1"),true);

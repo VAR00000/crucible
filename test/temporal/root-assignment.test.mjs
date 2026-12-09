@@ -163,7 +163,9 @@ test('root preparation captures both qualified roles and preserves the reserved 
   await git.command(repo, 'init', '-b', 'main');
   await git.command(repo, 'config', 'user.name', 'Fixture');
   await git.command(repo, 'config', 'user.email', 'fixture@example.invalid');
-  await git.command(repo, 'commit', '--allow-empty', '-m', 'base');
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'fixture',repo:'.',target:'main',checks:[],bootstrap:true}));
+  await git.command(repo,'add','--','crucible.json');
+  await git.command(repo, 'commit', '-m', 'bootstrap base');
   const project = { id: 'fixture', repo, target: 'main',
     checks: [{ name: 'contract', kind: 'test', executable: 'node', args: ['--test'] }] };
   const base = await git.target(project);
@@ -202,6 +204,11 @@ test('root preparation captures both qualified roles and preserves the reserved 
   assert.deepEqual(review.invocation.backend, copilot);
   assert.notEqual(author.id, review.invocation.id);
   assert.equal(author.agent.task, 'Report current behavior');
+  assert.match(author.stdin, /Preserve crucible\.json/);
+  const [bootstrap,, bootstrapReview] = await prepareRootAssignment(intake, {...project, checks:[], bootstrap:true},
+    {...root,id:'bootstrap-fixture',directory:join(directory,'bootstrap-assignment')});
+  assert.match(bootstrap.stdin, /This is the bootstrap ticket/);
+  assert.match(bootstrapReview.team.acceptance.at(-1), /each as .*"executable"/);
   assert.equal(author.mvpMode, 'change');
   assert.equal(review.invocation.mvpMode, 'review');
   assert.deepEqual(review.team.acceptance, ['Behavior evidenced']);

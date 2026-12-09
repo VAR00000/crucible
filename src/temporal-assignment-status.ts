@@ -627,6 +627,15 @@ export async function observeCleanupGoal(store:FactoryStore,intake:Intake){
 }
 
 /** Exact parent/child binding supplies intermediate source handoffs as well as final receipts. */
+const jointHoldPrefix=(workflowId:string,runId:string)=>`joint-publication:${workflowId}:${runId}:`;
+
+async function jointPublicationHoldChild(client:WorkflowClient,parent:WorkflowExecutionDescription,hold:string){
+  const [,workflowId,runId,id]=/^joint-publication:(.+):([^:]+):(H\d+)$/.exec(hold)??[];
+  if(!workflowId?.startsWith(parent.workflowId+'/integration/')||!runId||!id)
+    throw Error('Invalid joint publication hold identity');
+  return {...await recordedChild(client,parent,workflowId,runId),hold:id};
+}
+
 export async function inspectTemporalGoalReports(store:FactoryStore,intake:string,address:string,mode?:'dashboard'):Promise<TemporalReportSnapshot>{
   const observe=async(client:WorkflowClient,goal:Awaited<ReturnType<typeof recordedTemporalAssignment>>):Promise<TemporalReportSnapshot>=>{
     const {runId,status}=goal.execution;
@@ -744,12 +753,18 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
     }
     const shared=integrations.length?await observeProgress(integrations):undefined;
     for(const key of shared?.unavailableOutcomes??[])unavailableOutcomes.add(key);
+    const jointHold=shared?.progress.find(({needs,executionStatus})=>needs?.publication&&executionStatus==='RUNNING');
+    const needs=jointHold?.needs;
+    const hold=control.aggregateHold??(jointHold&&needs?.id&&needs.resumeCondition?{
+      kind:'recheck' as const,publication:true as const,id:jointHoldPrefix(jointHold.workflowId,jointHold.runId)+needs.id,
+      reason:needs.reason,resumeCondition:needs.resumeCondition,
+    }:undefined);
     return {runId,status:status.name,receipts,paused:control.pausedByUser||control.phase!=='Running',
       ...observed,invocations,...timing,
       ...(shared?.progress.length?{integrationProgress:shared.progress}:{}),
       ...(unavailableOutcomes.size?{unavailableOutcomes:[...unavailableOutcomes]}:{}),
       ...(mode==='dashboard'&&(goal.execution.raw.pendingActivities?.length||pendingIntegrations.length)?{workPending:true as const}:{}),
-      ...(control.aggregateHold?{aggregateHold:control.aggregateHold}:{}),
+      ...(hold?{aggregateHold:hold}:{}),
       ...(control.ticketChecks?{ticketChecks:control.ticketChecks}:{}),...(control.ticketHolds?{ticketHolds:control.ticketHolds}:{}),
       ...(mode==='dashboard'?{pausedByUser:control.pausedByUser,controlPhase:control.phase,...(control.queued?.length?{queued:control.queued}:{})}:{})};
   };
@@ -1062,14 +1077,16 @@ export async function requestTemporalSuperagentDecision(store:FactoryStore,intak
   if(hold.startsWith('satisfaction-'))throw new SuperagentDecisionRefused('Closing an already-satisfied ticket requires the owner’s answer.');
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
-    const target=outcome?await recordedGoalOutcome(client,goal,outcome):goal;
+    const joint=!outcome&&decision.action==='recheck'&&hold.startsWith('joint-publication:')
+      ?await jointPublicationHoldChild(client,goal.execution,hold):undefined;
+    const target=joint??(outcome?await recordedGoalOutcome(client,goal,outcome):goal);
     const {handle,execution}=target;
     const running=execution.status.name==='RUNNING';
     fence();
     try{
       if(decision.action==='recheck'){
         const request=(id:string)=>running
-          ?handle.executeUpdate<RecheckResult,[RecheckRequest]>('recheck',{updateId:id,args:[{hold,rejectIfUnavailable:true}]})
+          ?handle.executeUpdate<RecheckResult,[RecheckRequest]>('recheck',{updateId:id,args:[{hold:joint?.hold??hold,rejectIfUnavailable:true}]})
           :handle.getUpdateHandle<RecheckResult>(id).result();
         let result=await request(updateId);
         if(result.status==='not-applicable'){
@@ -1100,7 +1117,7 @@ export async function requestTemporalSuperagentDecision(store:FactoryStore,intak
   });
 }
 
-/** Re-check a ticket or the standalone final review of its goal. */
+/** Re-check a ticket, joint publication, or the standalone final review of its goal. */
 export async function requestTemporalRecheck(store:FactoryStore,intake:string,address:string,key?:string,hold?:string){
   if(!hold){
     const waiting=requestCostRecheck(store,intake,key);
@@ -1119,6 +1136,14 @@ export async function requestTemporalRecheck(store:FactoryStore,intake:string,ad
   }
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
+    if(!key&&hold?.startsWith('joint-publication:')){
+      if(goal.execution.status.name!=='RUNNING')
+        return {status:'not-applicable' as const,reason:'That joint publication hold is no longer open.'};
+      const {handle,execution,hold:id}=await jointPublicationHoldChild(client,goal.execution,hold);
+      if(execution.status.name!=='RUNNING')
+        return {status:'not-applicable' as const,reason:'That joint publication hold is no longer open.'};
+      return handle.executeUpdate<RecheckResult,[RecheckRequest]>('recheck',{args:[{hold:id}]});
+    }
     if(!key){
       if(goal.execution.type!=='goalWorkflow'||goal.execution.status.name!=='RUNNING'){
         return {status:'not-applicable' as const,reason:'There is no final review waiting for evidence.'};

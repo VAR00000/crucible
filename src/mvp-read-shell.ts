@@ -37,17 +37,23 @@ type Token=ShellToken;
 type Segment={tokens:Token[];piped:boolean;start:number;end:number};
 type PackageFileWrites={changed:boolean;onDenial?:(error:ReadScopeError)=>void};
 export class EarlierPackageWriteError extends ReadScopeError {
- constructor(){super(undefined,'an npm test command with no earlier package file writes in the same chain');}
+ constructor(){super(undefined,'an npm check or test with no earlier package file writes in the same chain');}
+}
+export class ProjectCheckExecutionError extends ReadScopeError {
+ constructor(){
+  super(undefined,'Developer change mode to execute project checks and tests');
+  this.message='Project checks and tests may execute only in Developer change mode';
+ }
 }
 export const isPackageFile=(path:string)=>/^(?:package\.json|package-lock\.json|\.npmrc)$/i.test(basename(path));
 const shellToken=/'[^']*'|"[^"]*"|&&|\|\||[;|,]|[0-9]+,[0-9]+p(?=\s|$)|[^\s'"&,;|]+/g;
 const operator=/^(?:&&|\|\||;|\|)$/;
 
 function tokenize(script:string,change:boolean):Segment[]{
- // Classify punctuation in its quote context for Developer commands.
+ // Interpret comments, redirection and expansion in their quote context.
  const forbidden='literal shell arguments without expansion, redirection or multiline scripts';
  const lineBreak=/[\r\n]/;
- if(/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(script)||!change&&/[><\x60$%!^#\u2018-\u201f]/.test(script)||
+ if(/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(script)||
   lineBreak.test(script)&&(!change||lineBreak.test(script.replace(/'[^']*'|"[^"]*"/g,''))))
   return unexpected(forbidden);
  const segments:Segment[]=[];
@@ -65,8 +71,8 @@ function tokenize(script:string,change:boolean):Segment[]{
    segment={tokens:[],piped:raw==='|',start:end,end:script.length};continue;
   }
   const value=quoted?raw.slice(1,-1):raw;
-  if(change&&(!quoted&&(/[><\x60$!#\u2018-\u201f]/.test(value)||value.startsWith('@')||value==='--%')||
-   (raw.startsWith('"')? /[$\x60\u201c-\u201f]/.test(value):quoted&&/[\u2018-\u201b]/.test(value))))
+  if(!quoted&&(/[><\x60$!#\u2018-\u201f]/.test(value)||!change&&/[%^]/.test(value)||value.startsWith('@')||value==='--%')||
+   (raw.startsWith('"')? /[$\x60\u201c-\u201f]/.test(value):quoted&&/[\u2018-\u201b]/.test(value)))
    return unexpected(forbidden);
   if(!quoted&&/[(){}\u2013-\u2015]/.test(value)||raw.startsWith('"')&&/\\(?:$|[\\"\r\n])/.test(value))
    return unexpected('literal shell arguments with unambiguous quoting');
@@ -141,6 +147,9 @@ const rangeSeparator=/\.{2,3}/;
 const revisionPart=/^([^~^]+)((?:[~^]\d*)*)$/;
 const gitDisplay=new Set(['--no-ext-diff','--no-textconv','--stat','--name-only','--name-status','--numstat','--summary','--check',
  '--oneline','--no-decorate','--ignore-submodules=none','--no-renames']);
+const gitPrettyFormat=/^--(?:format|pretty)=(\S+)$/;
+const literalGitPrettyFormat=/^(?:t?format:|.*%|(?:oneline|short|medium|full|fuller|reference|email|mboxrd|raw)$)/;
+const gitRefFormat=/%[-+ ]?(?:[NdD]|[acg][NEL]|\((?:decorate|describe)[):])/;
 const diffDisplay=new Set(['-p','--patch','--stat','--shortstat','--name-only','--name-status','--numstat','--summary','--check','--raw']);
 const changeDisplay=new Set(['-p','--patch','--no-patch','--shortstat','--raw','--no-color','--exit-code','--quiet',
  '--color=never','--binary','--first-parent','--reverse','--no-merges','--graph']);
@@ -433,35 +442,48 @@ function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,bin
   tokens=tokens.slice(2);
  }
  if(tokens[0]?.value==='--no-pager')tokens=tokens.slice(1);
+ const pinned=binding?.pinnedFiles,base=binding?.base;
+ const noOptionalLocks=pinned&&tokens[0]?.value==='--no-optional-locks';
+ if(noOptionalLocks)tokens=tokens.slice(1);
  const noReplace=tokens[0]?.value==='--no-replace-objects';
  if(noReplace)tokens=tokens.slice(1);
- const noLazyFetch=binding?.pinnedFiles&&tokens[0]?.value==='--no-lazy-fetch';
+ const noLazyFetch=pinned&&tokens[0]?.value==='--no-lazy-fetch';
  if(noLazyFetch)tokens=tokens.slice(1);
  const operation=tokens.shift()?.value;
  const values=tokens.map(token=>token.value);
  const separator=values.indexOf('--');
  const flags=separator===-1?values:values.slice(0,separator);
  const paths=separator===-1?[]:tokens.slice(separator+1);
- const revision=(value:string)=>revisionArgument(value,binding,change);
+ const revision=(value:string)=>pinned?value==='HEAD'||value===base:revisionArgument(value,binding,change);
  if(scope.target(cwd,'.','workdir')!==scope.workspace)
   throw new ReadScopeError(cwd,'must be the assigned worktree for Git commands');
  let lookup:ReturnType<typeof gitProbe>|undefined;
  const git:ReturnType<typeof gitProbe>=(args,input)=>(lookup??=gitProbe(cwd))(args,input);
- if(operation==='show'&&noLazyFetch&&noReplace&&binding?.base&&fullObjectId.test(binding.base)&&separator===-1&&
-   values.length===3&&values[0]==='--no-ext-diff'&&values[1]==='--no-textconv'){
-  const object=values[2]!;
-  if(object.startsWith(binding.base+':')){
-   if(!ticketEvidencePath(object.slice(binding.base.length+1)))return unexpected('a literal path in the pinned target commit');
-   checkGitHistory(scope,cwd,[binding.base],binding,true,git);
+ if(operation==='show'&&noLazyFetch&&noReplace&&base&&fullObjectId.test(base)&&separator===-1&&
+   values.length===6&&values[0]==='--no-ext-diff'&&values[1]==='--no-textconv'&&
+   values[2]==='--no-notes'&&values[3]==='--no-decorate'&&values[4]==='--no-mailmap'){
+  const object=values[5]!;
+  if(object.startsWith(base+':')){
+   if(!ticketEvidencePath(object.slice(base.length+1)))return unexpected('a literal path in the pinned target commit');
+   checkGitHistory(scope,cwd,[base],binding,true,git);
    return 'read';
   }
  }
- if(binding?.pinnedFiles)return unexpected('a blob read at the pinned target commit');
+ if(pinned&&operation!=='log'&&operation!=='diff'&&(operation!=='status'||!noOptionalLocks))
+  return unexpected('a pinned target blob, Git status with --no-optional-locks, or scoped Git log or diff');
+ if(pinned&&operation==='log'){
+  const formats=flags.flatMap(value=>gitPrettyFormat.exec(value)?.[1]??[]);
+  // Pretty formats can consult notes or tags, and mailmap.blob can name another revision.
+  if(!flags.includes('--no-notes')||!flags.includes('--no-decorate')||!flags.includes('--no-mailmap')||
+    !flags.includes('--oneline')&&!formats.length||
+    formats.some(format=>!literalGitPrettyFormat.test(format)||gitRefFormat.test(format)))
+   return unexpected('Git log with --no-notes, --no-decorate, --no-mailmap, and an explicit format without notes or refs');
+ }
+ if(tokens.some(token=>token.comma||!token.value||token.value.includes('"')))
+  return unexpected('unambiguous native Git arguments');
  if(change){
   if(!lstatSync(resolve(cwd,'.git'),{throwIfNoEntry:false}))return unexpected('Git at the assigned worktree root');
-  if(tokens.some(token=>token.comma||!token.value||token.value.includes('"')))
-   return unexpected('unambiguous native Git arguments');
-  const result=gitChange(scope,cwd,operation,tokens,git,binding,noReplace,packageFiles);
+  const result=pinned?undefined:gitChange(scope,cwd,operation,tokens,git,binding,noReplace,packageFiles);
   if(result)return result;
  }
  const history=(terms:string[])=>checkGitHistory(scope,cwd,terms,binding??(change&&terms.length?
@@ -492,16 +514,21 @@ function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,bin
   lstatSync(scope.target(cwd,token.value,'git-path'),{throwIfNoEntry:false})&&
   git(['rev-parse','--verify','--end-of-options',token.value]).status!==0):[];
  const bareNames=barePaths.map(token=>token.value);
+ const needsDiffFlags=operation==='show'||operation==='diff'&&!pinned&&flags.some(revision);
  const display=(operation==='diff'||operation==='show'||operation==='log')&&
-  (change||operation==='log'||flags.includes('--no-ext-diff')&&flags.includes('--no-textconv'))&&
+  (change||!needsDiffFlags||flags.includes('--no-ext-diff')&&flags.includes('--no-textconv'))&&
   flags.every(value=>gitDisplay.has(value)||revision(value)||objectPaths.includes(value)||bareNames.includes(value)||
-   /^(?:-\d+|--max-count=\d+|--(?:format|pretty)=[^\s]+)$/.test(value)||
-   change&&(changeDisplay.has(value)||operation==='diff'&&['--cached','--staged'].includes(value)));
+   /^(?:-\d+|--max-count=\d+)$/.test(value)||gitPrettyFormat.test(value)||
+   pinned&&operation==='log'&&['--no-notes','--no-mailmap'].includes(value)||
+   change&&changeDisplay.has(value)||operation==='diff'&&['--cached','--staged'].includes(value));
  if(blame||display){
   checkPaths(scope,cwd,[...paths,...barePaths],'git-path');
   checkPaths(scope,cwd,objectPaths.map(value=>({value:value.slice(value.indexOf(':')+1),quoted:true})),'git-path');
   const terms=[...flags.filter(value=>!bareNames.includes(value)&&revision(value)),...objectPaths.map(value=>value.split(':',1)[0]!)];
-  history(terms.length||operation==='diff'&&!flags.some(value=>['--cached','--staged'].includes(value))?terms:['HEAD']);
+  const usesHead=terms.includes('HEAD')||!terms.length&&(operation!=='diff'||flags.some(value=>['--cached','--staged'].includes(value)));
+  if(pinned&&usesHead&&git(['rev-parse','--verify','HEAD']).stdout?.trim()!==base)
+   return unexpected('Git HEAD at the pinned target commit');
+  history(usesHead&&!terms.length?['HEAD']:terms);
   if(display&&(operation!=='log'||flags.some(value=>diffDisplay.has(value))))checkGitDiffPrograms(git,flags);
   return 'read';
  }
@@ -597,6 +624,19 @@ function findReader(scope:ReadScope,cwd:string,tokens:Token[],rewrite:RewriteSea
 
 const directVitest=/^(?:\.\/)?node_modules\/\.bin\/vitest\.cmd$/i;
 const isNode=(program:string)=>/^node(?:\.exe)?$/i.test(program)||isAbsolute(program)&&samePath(program,process.execPath);
+const isNpm=(program:string)=>/^npm(?:\.cmd)?$/i.test(program);
+const isNpxVitest=(program:string,operation?:string)=>/^npx(?:\.cmd)?$/i.test(program)&&operation==='vitest';
+const isBareVitest=(program:string)=>/^vitest(?:\.cmd)?$/i.test(program);
+const isVitestRun=(program:string,operation?:string)=>
+ operation==='run'&&(isBareVitest(program)||directVitest.test(program));
+const unsafeShimArgument=/[%!&|<>()^"\r\n]/;
+const npmCheckScript=([operation,script]:readonly string[])=>
+ operation==='test'?'test':/^(?:run|run-script)$/.test(operation??'')&&
+ ['test','check','lint'].includes(script??'')?script:undefined;
+type ConfiguredChecks=readonly {executable:string;args:string[]}[];
+const configuredCheckMatches=(checks:ConfiguredChecks,program:string,args:readonly string[])=>
+ checks.some(check=>program===check.executable&&args.length===check.args.length&&
+  args.every((arg,index)=>arg===check.args[index]));
 
 function testPackage(scope:ReadScope,cwd:string,npmPrefix:boolean){
  const unavailable=()=>unexpected('a package manifest in the assigned worktree');
@@ -616,18 +656,17 @@ function testPackage(scope:ReadScope,cwd:string,npmPrefix:boolean){
 }
 
 function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],packageFiles?:PackageFileWrites,
- earlierPackageWrite=packageFiles?.changed,remote=false){
+ earlierPackageWrite=packageFiles?.changed,allowFixers=true,remote=false){
  const [operation,...operands]=args;
  const node=isNode(program);
- const npm=/^npm(?:\.cmd)?$/i.test(program);
- const npx=/^npx(?:\.cmd)?$/i.test(program)&&operation?.value==='vitest';
- const bareVitest=/^vitest(?:\.cmd)?$/i.test(program);
- const vitest=npx||(bareVitest||directVitest.test(program))&&operation?.value==='run';
+ const npm=isNpm(program);
+ const npx=isNpxVitest(program,operation?.value);
+ const vitest=npx||isVitestRun(program,operation?.value);
  const eslint=node&&operation?.value==='node_modules/eslint/bin/eslint.js';
  const prettier=/^(?:\.\/)?node_modules\/\.bin\/prettier(?:\.cmd)?$/i.test(program)&&operation?.value==='--write';
- if(remote&&(vitest||eslint||prettier))return;
+ if(remote&&vitest||!allowFixers&&(eslint||prettier))return;
  // On Windows the package and formatter shims pass through cmd.exe.
- if((npm||vitest||prettier)&&args.some(arg=>/[%!&|<>()^"\r\n]/.test(arg.value)))
+ if((npm||vitest||prettier)&&args.some(arg=>unsafeShimArgument.test(arg.value)))
   return unexpected('literal arguments for a Windows command shim');
  if(eslint||prettier){
   const tool=scope.target(cwd,eslint?operation.value:program,'git-path');
@@ -640,7 +679,8 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
    isPackageFile(token.value)||isPackageFile(scope.target(cwd,token.value,'git-path'))))packageFiles.changed=true;
   return 'write' as const;
  }
- if(!(node&&operation?.value==='--test'||npm&&(operation?.value==='test'||operation?.value==='run'&&operands[0]?.value==='test')||vitest))return;
+ const script=npm?npmCheckScript(args.map(arg=>arg.value)):undefined;
+ if(!(node&&operation?.value==='--test'||script&&(script==='test'||!remote)||vitest))return;
  const {dir,manifest:project}=remote&&node?{dir:cwd,manifest:undefined}:testPackage(scope,cwd,npm||npx);
  if(npm){
   if(earlierPackageWrite){
@@ -648,10 +688,11 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
    if(!packageFiles?.onDenial)throw error;
    packageFiles.onDenial(error);
   }
-  if(typeof project?.scripts?.test!=='string'||!project.scripts.test.trim())return unexpected('a local test script');
-  if(operation?.value==='run')operands.shift();
+  const body=script&&project?.scripts?.[script];
+  if(typeof body!=='string'||!body.trim())return unexpected('a local npm '+script+' script');
+  if(operation?.value!=='test')operands.shift();
   if(operands[0]?.value==='--')operands.shift();
-  else if(operands.some(arg=>arg.value.startsWith('-')))return unexpected('test flags after npm test --');
+  else if(operands.some(arg=>arg.value.startsWith('-')))return unexpected('script flags after the npm -- separator');
  }
  if(vitest){
   const unavailable=()=>unexpected('Vitest installed in the assigned worktree');
@@ -664,6 +705,7 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
     project?.bin&&typeof project.bin==='object'&&Object.hasOwn(project.bin,'vitest'))return unavailable();
    if(operands[0]?.value==='run')operands.shift();
   }else{
+   const bareVitest=isBareVitest(program);
    const launch=bareVitest?windowsShellTool(cwd,process.env.PATH??'',program):resolve(cwd,program);
    if(!launch||!samePath(scope.target(cwd,launch,'git-path'),shim))return unavailable();
    if(bareVitest&&program.toLowerCase()==='vitest'){
@@ -694,24 +736,35 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
   if(/^--test-name-pattern=.+$/.test(value)||!node&&/^--testNamePattern=.+$/.test(value))continue;
   checkPaths(scope,npm?dir:cwd,[token],'git-path');
  }
- return remote?'read' as const:'write' as const;
+ return 'check' as const;
 }
 
-type ProjectChecks=boolean|'remote';
+type ProjectChecks='remote'|{
+ allowFixers:boolean;
+ allowExecution:boolean;
+ configured:ConfiguredChecks;
+ isWrite:(command:string)=>boolean;
+};
 
 function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,powershell:boolean,canWrite:boolean,git?:GitReadBinding,
- projectChecks:ProjectChecks=false,packageFiles?:PackageFileWrites,rewrite?:RewriteSearch){
+ projectChecks?:ProjectChecks,packageFiles?:PackageFileWrites,rewrite?:RewriteSearch){
   const command=tokens[0]!,args=tokens.slice(1),name=command.value;
   const cmdlet=/^(?:get-content|get-childitem|get-item|test-path|select-string)$/i.test(name);
   if(command.quoted||!powershell&&!cmdlet&&args.some(token=>!token.quoted&&token.value.includes('\\')))
    return unexpected('an allow-listed command and unambiguous quoting for Windows paths');
   if(Object.hasOwn(readers,name))return fileReader(scope,cwd,name,args,piped,rewrite);
-  if(piped)return unexpected('a known pipeline reader');
+  if(piped){
+   if(/^out-null$/i.test(name)&&!args.length)return;
+   if(/^select-object$/i.test(name)&&args.length&&args.length%2===0&&
+    args.every((token,index)=>index%2===0?!token.quoted&&/^-(?:skip|first|last)$/i.test(token.value):numeric.test(token.value)))return;
+   return unexpected('a known pipeline reader');
+  }
   if(name==='find'&&rewrite)return findReader(scope,cwd,args,rewrite);
   if(cmdlet)return powershellRead(scope,cwd,name.toLowerCase(),args);
-  if(name==='git'||canWrite&&/^git(?:\.exe)?$/i.test(name))return gitCommand(scope,cwd,args,canWrite,git,packageFiles);
+  if(/^git(?:\.exe)?$/i.test(name))return gitCommand(scope,cwd,args,canWrite,git,packageFiles);
  if(projectChecks){
-  const check=projectCheck(scope,cwd,name,args,packageFiles,undefined,projectChecks==='remote');
+  const check=projectCheck(scope,cwd,name,args,packageFiles,undefined,
+   projectChecks!=='remote'&&projectChecks.allowFixers,projectChecks==='remote');
   if(check)return check;
  }
   if(name==='cd'&&args.length===1){
@@ -719,7 +772,9 @@ function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,pow
     throw new ReadScopeError(args[0]!.value,'would change the shell working directory. Supply a path to the read command');
    return;
   }
-  if(name==='pwd'&&!args.length||name==='echo'&&args.every(token=>!token.comma&&(token.quoted||!/[~*?[\]]/.test(token.value))))return;
+  if(!args.length&&/^(?:get-location|pwd|whoami(?:\.exe)?|date|get-date)$/i.test(name)||
+   isNode(name)&&args.length===1&&!args[0]!.quoted&&/^(?:--version|-v)$/.test(args[0]!.value)||
+   name==='echo'&&args.every(token=>!token.comma&&(token.quoted||!/[~*?[\]]/.test(token.value))))return;
   return unexpected('an allow-listed read command. '+JSON.stringify(name)+' has no proven file targets');
 }
 
@@ -731,39 +786,52 @@ export function checkPowerShellCommand(scope:ReadScope,cwd:string,tokens:ShellTo
   const check=projectCheck(scope,cwd,program.value,args,packageFiles,earlierPackageWrite);
   if(check)return check;
  }
- return checkShellSegment(scope,cwd,{tokens,piped:false,start:0,end:0},true,true,git,false,packageFiles);
+ return checkShellSegment(scope,cwd,{tokens,piped:false,start:0,end:0},true,true,git,undefined,packageFiles);
 }
 
 export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershell:boolean,canWrite:boolean,git?:GitReadBinding,
- observe?:{isWrite:(command:string)=>boolean;onDenial:(error:ReadScopeError)=>void},projectChecks:ProjectChecks=false,
+ observe?:{isWrite:(command:string)=>boolean;onDenial:(error:ReadScopeError)=>void},projectChecks?:ProjectChecks,
  searchRewrites?:{start:number;end:number;command:string}[]):'read'|'write'|'push'{
  const segments=tokenize(script,canWrite);
+ const localChecks=projectChecks==='remote'?undefined:projectChecks;
  if(git?.allowRunBranchPush&&canWrite&&segments.length===1){
   const [command,operation,remote,refspec,...extra]=segments[0]!.tokens;
   if(command?.value==='git'&&!command.quoted&&operation?.value==='push'&&remote?.value==='origin'&&!extra.length)
    return checkRunBranchPush(scope,cwd,git.branch,refspec?.value);
+ }
+ if(localChecks?.allowExecution&&localChecks.configured.length&&segments.length===1&&
+  scope.target(cwd,'.','workdir')===scope.workspace){
+  const [program,...args]=segments[0]!.tokens;
+  const executable=program!.value;
+  if(!program!.quoted&&(!isNpm(executable)||args.every(arg=>!unsafeShimArgument.test(arg.value)))&&
+   args.every(arg=>!arg.comma)&&configuredCheckMatches(localChecks.configured,executable,args.map(arg=>arg.value))&&
+   enforcedShellScope(script,localChecks.isWrite,localChecks.configured)!=='write')
+   return 'read';
  }
  const packageFiles=projectChecks?{changed:false,onDenial:observe?.onDenial}:undefined;
  let write=false;
  for(const [index,segment] of segments.entries()){
   const feedsPipeline=segments[index+1]?.piped===true;
   const [program,...args]=segment.tokens;
-  // Observe mode may log an unsupported pipeline reader only after validating its test source.
-  if(observe&&projectChecks&&feedsPipeline&&isNode(program!.value)&&args[0]?.value==='--test')
-   projectCheck(scope,cwd,program!.value,args);
   try{
+   const values=args.map(arg=>arg.value);
+   if(localChecks&&!localChecks.allowExecution&&(configuredCheckMatches(localChecks.configured,program!.value,values)||
+    isNpm(program!.value)&&npmCheckScript(values)||isNode(program!.value)&&values[0]==='--test'||
+    isNpxVitest(program!.value,values[0])||isVitestRun(program!.value,values[0])))
+    throw new ProjectCheckExecutionError();
    const rewrite:RewriteSearch|undefined=searchRewrites&&(transform=>{
     const original=script.slice(segment.start,segment.end);
     const start=segment.start+original.length-original.trimStart().length;
     const end=segment.start+original.trimEnd().length;
     searchRewrites.push({start,end,command:transform(script.slice(start,end))});
    });
-   if(checkShellSegment(scope,cwd,segment,powershell,canWrite,git,feedsPipeline?false:projectChecks,packageFiles,rewrite)!=='write')continue;
+   const checks=feedsPipeline&&projectChecks==='remote'||localChecks&&!localChecks.allowExecution?undefined:projectChecks;
+   if(checkShellSegment(scope,cwd,segment,powershell,canWrite,git,checks,packageFiles,rewrite)!=='write')continue;
   }catch(error){
    const command=script.slice(segment.start,segment.end);
    const changesDirectory=/^(?:cd|chdir|set-location|pushd|push-location|popd|pop-location)\b/i.test(command.trim());
-   if(!observe||!(error instanceof ReadScopeError)||hasEnforcedShellWrite(command,observe.isWrite)||
-    changesDirectory&&hasEnforcedShellWrite(script,observe.isWrite))throw error;
+   if(!observe||!(error instanceof ReadScopeError)||enforcedShellScope(command,observe.isWrite,localChecks?.configured)||
+    changesDirectory&&enforcedShellScope(script,observe.isWrite,localChecks?.configured))throw error;
    const renames=/^(?:rename-item|rename|ren|rni)$/i.test(program!.value);
    const gitMovesOrRemoves=/^git(?:\.exe)?$/i.test(program!.value)&&/^(?:mv|rm)$/.test(args[0]?.value??'');
    if(packageFiles&&(renames||gitMovesOrRemoves)&&args.some(arg=>isPackageFile(arg.value)))
@@ -778,23 +846,37 @@ export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershe
  return write?'write':'read';
 }
 
-/** Keep existing write refusals enforced when the read guard is observing. */
-export function hasEnforcedShellWrite(script:string,isWrite:(command:string)=>boolean):boolean{
+/** Preserve explicit write refusals and npm execution refusals in observe mode. */
+export function enforcedShellScope(script:string,isWrite:(command:string)=>boolean,configured:ConfiguredChecks=[]):'write'|'execute'|undefined{
  const streams=script.replace(/'[^']*'|"[^"]*"|(?:[1-6]|\*)?>&[1-6](?=\s|$|[;|])/g,token=>token.startsWith("'")||token.startsWith('"')?token:'');
  const commands=streams.match(/(?:'[^']*'|"[^"]*"|[^'";|&\r\n])+/g)??[];
- return commands.some(command=>{
+ let execution=false;
+ const write=commands.some(command=>{
   const unquoted=command.replace(/'[^']*'|"[^"]*"/g,'');
   if(/>/.test(unquoted)||/\[\s*(?:System\.)?IO\.[\w.]+\s*\]\s*::\s*(?:Write|Append|Create|Delete|Move|Copy|Replace|Set)/i.test(unquoted))return true;
   const [program,...args]=[...command.matchAll(shellToken)].map(([word])=>word.replace(/^(['"])(.*)\1$/,'$2'));
   if(!program)return false;
   const name=basename(program).toLowerCase().replace(/\.(?:exe|cmd|bat)$/,'');
-  // Package scripts can write build outputs or run lifecycle hooks.
-  if(['npm','pnpm','yarn'].includes(name)&&/^(?:run|run-script|build|test|start|stop|restart|exec|dlx)$/.test(args[0]??''))return true;
+  if(name==='node'&&args.includes('--test')&&args.some((arg,index)=>{
+   const [option,destination=args[index+1]]=arg.replaceAll('_','-').split(/=(.*)/s,2);
+   return option==='--test-rerun-failures'||option==='--test-reporter-destination'&&
+    destination!==undefined&&!['stdout','stderr'].includes(destination);
+  }))return true;
+  if(name==='node'&&args[0]==='--test')return false;
+  if(['npm','pnpm','yarn'].includes(name)){
+   const runsScript=/^(?:run|run-script|build|test|start|stop|restart|exec|dlx)$/.test(args[0]??'');
+   if((name==='npm'||runsScript)&&configuredCheckMatches(configured,program,args)||name==='npm'&&npmCheckScript(args)){
+    execution=true;
+    return false;
+   }
+   if(runsScript)return true;
+  }
   if(name!=='git')return isWrite(command)||isWrite(name);
   // Keep the write policy even when Git is invoked with a repository or config override.
   let index=0;
   while(args[index]?.startsWith('-'))index+=/^(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(args[index]!)?2:1;
   const normalized=args.slice(index),[operation,subcommand]=normalized;
+  if(normalized.slice(1).some(arg=>/^--out(?:p(?:u(?:t)?)?)?(?:=|$)/.test(arg)))return true;
   if(operation==='stash')return !['list','show'].includes(subcommand??'');
   if(operation==='hook')return subcommand!=='list';
   if(operation==='worktree')return subcommand!=='list';
@@ -806,4 +888,5 @@ export function hasEnforcedShellWrite(script:string,isWrite:(command:string)=>bo
    return false;
   return isWrite('git '+normalized.map(arg=>JSON.stringify(arg)).join(' '));
  });
+ return write?'write':execution?'execute':undefined;
 }

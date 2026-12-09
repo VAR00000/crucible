@@ -44,6 +44,13 @@ export class TargetCollision extends Error {
     this.name='TargetCollision';this.paths=paths;
   }
 }
+export class TargetWorktreeDirty extends Error {
+  readonly paths:string[];
+  constructor(paths:string[]){
+    super('Target worktree is dirty');
+    this.paths=paths;
+  }
+}
 /** Tracked files changed but not committed: the Developer that owns the worktree commits or discards them. */
 export class UncommittedChangesError extends Error {
   readonly paths:string[];
@@ -663,9 +670,8 @@ export class GitDelivery {
       if (await this.command(path, 'symbolic-ref', '--quiet', 'HEAD') !== `refs/heads/${target}`) {
         throw Error('Target worktree switched branches before integration');
       }
-      if (await this.command(path, 'status', '--porcelain', '--untracked-files=no')) {
-        throw Error('Target worktree is dirty; waiting for user changes');
-      }
+      const dirty=await this.trackedChanges(path);
+      if(dirty.length)throw new TargetWorktreeDirty(dirty);
       const collisions = await this.targetCollisions(path, base, candidate);
       if (collisions.length) throw new TargetCollision(collisions);
       await this.command(path, 'read-tree', '-m', '-u', base, candidate);
@@ -685,16 +691,33 @@ export class GitDelivery {
     await this.command(path, 'hook', 'run', '--ignore-missing', 'post-merge', '--', '0').catch(() => {});
   }
 
+  private async trackedChanges(path:string):Promise<string[]>{
+    const status=await this.command(path,'status','--porcelain','-z','--untracked-files=no','--no-renames');
+    return status.split('\0').filter(Boolean).map(entry=>entry.slice(3));
+  }
+
+  private async checkedOutTarget(project:GitProject):Promise<string|undefined>{
+    const checkedOut=(await this.worktreeRecords(project.repo)).filter(record=>record.includes(`branch refs/heads/${project.target}`));
+    if(checkedOut.length>1)throw Error('Target checked out in multiple worktrees');
+    if(!checkedOut.length)return;
+    const path=checkedOut[0]!.find(field=>field.startsWith('worktree '))?.slice(9);
+    if(!path)throw Error('Could not identify the target worktree');
+    return path;
+  }
+
+  async targetChanges(project:GitProject):Promise<string[]>{
+    const path=await this.checkedOutTarget(project);
+    return path?this.trackedChanges(path):[];
+  }
+
   async publish(project: GitProject, candidate: string, base: string): Promise<void> {
     if (!/^[a-f0-9]{40,64}$/.test(candidate)) throw new Error('Invalid candidate commit identity');
     const actual = await this.target(project);
     if (actual === candidate) return;
     if (actual !== base) throw new Error('Target moved: owner must reconcile and reverify');
     await this.command(project.repo, 'merge-base', '--is-ancestor', base, candidate);
-    const checkedOut = (await this.worktreeRecords(project.repo)).filter(record => record.includes(`branch refs/heads/${project.target}`));
-    if (checkedOut.length > 1) throw new Error('Target checked out in multiple worktrees');
-    if (checkedOut.length === 1) {
-      const path = checkedOut[0]!.find(field => field.startsWith('worktree '))!.slice(9);
+    const path=await this.checkedOutTarget(project);
+    if (path) {
       await this.publishCheckedOut(path, project.target, candidate, base);
     } else {
       await this.command(project.repo, 'update-ref', `refs/heads/${project.target}`, candidate, base);

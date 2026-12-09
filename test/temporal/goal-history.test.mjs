@@ -110,11 +110,11 @@ test('a resumed offer is admitted again after its earlier withdrawal',async t=>{
   assert.deepEqual(decode(preparation.arguments[1]).map(member=>member.offerId),['resumed','beta']);
 });
 
-async function offerVerifiedTicket(t){
+async function offerVerifiedTicket(t,offerIntegration=true){
   const workflow=await execution(t,invocationProof,{workflowId:outcomeId('alpha'),parent:{workflowId:'fixture-goal',runId:'parent'}});
   const invocation={id:'author',directory:'author',cwd:'fixture',executable:'node',args:[]};
   const verifier={...invocation,id:'verifier',directory:'verifier'};
-  const review={invocation:verifier,base:'base',integrationTicket:'alpha',deliver:true,
+  const review={invocation:verifier,base:'base',...(offerIntegration?{integrationTicket:'alpha'}:{}),deliver:true,
     team:{outcome:'Alpha',acceptance:['alpha']},project:{repo:'fixture',checks:[]}};
   const responses={readAssignments:{},reviewCandidate:{candidate:'alpha'},
     preparePolicy:{checks:[],policyHash:'policy',impact:{files:[{path:'shared.txt'}]}},
@@ -122,6 +122,8 @@ async function offerVerifiedTicket(t){
   let commands=await workflow.activate([initialize(invocation,[],review,{state:'completed',directory:'author',exitCode:0},false,undefined,false,true)]);
   let offer;
   for(let step=0;step<12&&!offer;step++){
+    const delivery=scheduled(commands,'deliverCandidate');
+    if(!offerIntegration&&delivery)return {workflow,delivery};
     const activity=commands.find(command=>command.scheduleActivity)?.scheduleActivity;
     const child=commands.find(command=>command.startChildWorkflowExecution)?.startChildWorkflowExecution;
     if(activity){
@@ -136,6 +138,29 @@ async function offerVerifiedTicket(t){
   assert.ok(offer,'the verified ticket offered its candidate');
   return {workflow,waiting:await workflow.activate([{resolveSignalExternalWorkflow:{seq:offer.seq}}])};
 }
+
+test('a dirty target opens a publication hold and Re-check retries the same reviewed candidate',async t=>{
+  const {workflow,delivery}=await offerVerifiedTicket(t,false);
+  const finding='Commit or stash "crucible.json".';
+  const dirty={status:'dirty-target',finding};
+  const held=await workflow.activate([resolveActivity(delivery.seq,dirty)]);
+  assert.ok(!held.some(command=>command.completeWorkflowExecution));
+  const {needs}=await workflow.query('workflowReports');
+  assert.equal(needs?.reason,finding);
+  assert.equal(needs.publication,true);
+  const release=held.find(command=>command.signalExternalWorkflowExecution?.signalName==='outcomeHold').signalExternalWorkflowExecution;
+  assert.equal(decode(release.args[0]).held,true);
+  await workflow.activate([{resolveSignalExternalWorkflow:{seq:release.seq}}]);
+  const resumed=await workflow.activate([recheck('clean-target','H1')]);
+  const reclaim=resumed.find(command=>command.signalExternalWorkflowExecution?.signalName==='outcomeHold').signalExternalWorkflowExecution;
+  assert.equal(decode(reclaim.args[0]).held,false);
+  const retry=scheduled(await workflow.activate([{resolveSignalExternalWorkflow:{seq:reclaim.seq}},
+    signal('holdResumeGranted')]),'deliverCandidate');
+  assert.ok(retry);
+  assert.deepEqual(retry.arguments,delivery.arguments);
+  const done=await workflow.activate([resolveActivity(retry.seq,outcome('alpha').delivery)]);
+  assert.equal(completedGoal(done).delivery.status,'delivered');
+});
 
 test('a dashboard pause withdraws an offered candidate before the integration worker starts',async t=>{
   const {workflow}=await offerVerifiedTicket(t);

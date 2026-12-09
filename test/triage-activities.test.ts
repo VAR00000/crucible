@@ -37,7 +37,7 @@ function scratch(t:TestContext){
   return directory;
 }
 
-test('a ticket check can read only the bound target blob through the native guard',async t=>{
+test('a ticket blob read stays bound to the target commit through the native guard',async t=>{
   const root=scratch(t),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
   const command=(...args:string[])=>git.command(repo,...args);
@@ -51,13 +51,14 @@ test('a ticket check can read only the bound target blob through the native guar
   assert.equal(await git.command(checkout.path,'rev-parse','HEAD'),base);
   await assert.rejects(git.command(checkout.path,'symbolic-ref','-q','HEAD'));
   assert.equal(existsSync(join(checkout.path,'existing.txt')),false);
-  assert.equal(await git.command(checkout.path,'--no-replace-objects','--no-lazy-fetch','show','--no-ext-diff','--no-textconv',`${base}:existing.txt`),'Committed evidence');
+  const show=['--no-replace-objects','--no-lazy-fetch','show','--no-ext-diff','--no-textconv','--no-notes','--no-decorate','--no-mailmap'];
+  assert.equal(await git.command(checkout.path,...show,`${base}:existing.txt`),'Committed evidence');
   const mvpGit={branch:'main',base,pinnedFiles:true as const};
   const guard=prepareMvpHooks({id:'ticket-check',directory:join(root,'turn'),cwd:checkout.path,executable:process.execPath,args:[],
     mvpMode:'answer',readOnlyTicketCheck:true,instructions:captureInstructions(root),mvpGit})!;
   const policy=readMvpHookPolicy(guard.policy);
   const read=(object:string)=>evaluateMvpHook(policy,'claude',{hook_event_name:'PreToolUse',tool_name:'Bash',
-    tool_input:{command:`git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv ${object}`}},guard.policy).allowed;
+    tool_input:{command:`git ${show.join(' ')} ${object}`}},guard.policy).allowed;
   assert.equal(read(`${base}:existing.txt`),true);
   assert.equal(read('HEAD:existing.txt'),false);
   assert.equal(read(`${base}:../outside.txt`),false);

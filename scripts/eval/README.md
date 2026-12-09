@@ -18,8 +18,8 @@ the seed source for both runs.
 
 The runner stages each ticket in a fresh repository with a local `eval` target
 and no configured remote. It copies only Git data from the supplied local
-testbed and declares the catalog's local required checks. Submit tickets pass
-their case list as acceptance. Intake tickets pass the request verbatim so the
+testbed and declares the catalog's local required checks. Submit tickets include
+a fenced `crucible-cases` block in acceptance. Intake tickets pass the request verbatim so the
 Orchestrator can ask for missing details. Case lists and expected owner-question
 counts describe the expected results for these tickets.
 
@@ -82,13 +82,16 @@ their evidence through the audit.
 
 Delivered requires completed workflows and Delivered outcome receipts. Review
 rounds, gate rejections and Verifier rejections come from the retained workflow
-reports. Counts can be partial if workflow evidence is unavailable. Guard
-refusals count enforced decisions from the retained invocation journals. Owner
-questions count separate prompts and holds presented to the runner. Tokens
-and cost use the saved goal spending records when present. A measured subtotal
+reports. Counts can be partial if workflow evidence is unavailable. The report
+counts enforced guard refusals and observed-only guard denials separately from
+the retained invocation journals. Launcher refusals count guarded Codex launch
+rejections in invocation stderr logs. Owner questions count separate prompts and
+holds presented to the runner. Tokens and cost use the saved goal spending
+records when present. A measured subtotal
 with missing records is shown as a value plus **unknown**. A missing total is
 shown as **unknown**.
 
 Comparison requires complete result files with the same catalog, config and
 seed commits. It prints A and B side by side for each ticket and the totals.
+Missing refusal or denial counts in older result files are shown as **unknown**.
 Changed values carry an asterisk in the terminal and appear in bold in Markdown.

@@ -77,6 +77,8 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.deepEqual([...setup.matchAll(/^\d\. \*\*(.*?)\*\*/gm)].map(match=>match[1]),
     ['Repository','Checks','Architecture and invariants','Tracker','Models','Budgets','Superagent connection','Remote writers']);
   assert.match(setup,/run every command yourself/i);
+  assert.match(setup,/stage approval covers the commit/i);
+  assert.match(setup,/Crucible setup: <stage>/);
   assert.match(setup,/first request/i);
   assert.match(read('crucible-intake'),/intake\.workflow/);
 

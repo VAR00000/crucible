@@ -26,12 +26,12 @@ import {sweepClosedPublication} from '../../src/temporal/publication-sweep.mjs';
 import {acquireDispatchSlotWithSample} from '../../src/temporal/triage-activities.mjs';
 import {runTemporalWorker} from '../../src/temporal/worker-host.mjs';
 import {carryCheckReceipt,deliverCandidate,prepareCheckWorkspace,preparePolicy,readVerification,removeCheckWorkspace,
-  recordGoalPublicationOutcome,settleIntegrationPublication} from '../../src/temporal/activities.mjs';
+  settleIntegrationPublication} from '../../src/temporal/activities.mjs';
 import {service} from './service.mjs';
 
 const publicationWorker=fileURLToPath(new URL('../../src/temporal/publication-worker.mjs',import.meta.url));
 
-async function fixture(t,tier,legacy=false,existingRepo){
+async function fixture(t,tier,legacy=false,existingRepo,beforePublication){
   const root=mkdtempSync(join(tmpdir(),'tier-')),repo=existingRepo??join(root,'repo'),git=new GitDelivery();
   let checkout;
   t.after(async()=>{
@@ -71,13 +71,13 @@ async function fixture(t,tier,legacy=false,existingRepo){
     assert.equal(typeof prepared,'object',String(prepared));
     checkout=prepared;
   }
-  const retain=(spec,output)=>{
+  const retain=(spec,output,exitCode=0)=>{
     mkdirSync(spec.directory,{recursive:true});
     writeFileSync(join(spec.directory,'invocation.json'),JSON.stringify(spec));
     writeFileSync(join(spec.directory,'started.json'),JSON.stringify({id:spec.id,checkEnvironment:checkEnvironment()}));
     const checkInputs=spec.checkAdmission?checkInputFiles(spec):undefined;
     writeFileSync(join(spec.directory,'verification-started.json'),JSON.stringify({id:spec.id,checkInputs}));
-    writeFileSync(join(spec.directory,'result.json'),JSON.stringify({id:spec.id,exitCode:0,checkInputs}));
+    writeFileSync(join(spec.directory,'result.json'),JSON.stringify({id:spec.id,exitCode,checkInputs}));
     if(output)writeFileSync(join(spec.directory,'stdout.log'),output);
     return {invocation:spec.id,directory:spec.directory,candidate,base,state:'completed',exitCode:0,policyHash:policy.policyHash,
       ...checkLocation(spec),...(spec.checkLogicalCwd?{execution:spec}:{})};
@@ -96,7 +96,12 @@ async function fixture(t,tier,legacy=false,existingRepo){
   t.mock.method(HerdrAdapter.prototype,'observe',async handle=>readInvocationResult(handle));
   t.mock.method(HerdrAdapter.prototype,'launch',async invocation=>{
     assert.equal(invocation.args[0],publicationWorker);
-    retain(invocation,execFileSync(invocation.executable,invocation.args,{cwd:repo,encoding:'utf8',windowsHide:true}));
+    beforePublication?.(repo);
+    try{retain(invocation,execFileSync(invocation.executable,invocation.args,{cwd:repo,encoding:'utf8',windowsHide:true}));}
+    catch(error){
+      if(typeof error.status!=='number')throw error;
+      retain(invocation,error.stdout,error.status);
+    }
     return invocation;
   });
   const deliver=(details={},context={})=>asyncLocalStorage.run({info:{attempt:1},heartbeat(){},cancellationSignal:new AbortController().signal,...context},
@@ -104,32 +109,51 @@ async function fixture(t,tier,legacy=false,existingRepo){
   return {root,owner,repo,checkout,evidence,review,receipt,deliver,base,candidate,policy,git,project,target:()=>git.target(project)};
 }
 
-test('a goal blocked by a dirty target releases publication so the next goal can deliver',async t=>{
+test('a dirty target releases publication and the same reviewed candidate can deliver after Re-check',async t=>{
   const first=await fixture(t,'fast');
   const second=await fixture(t,'fast',false,first.repo);
   const execution={workflowId:'goal-a',runId:'run-a'};
-  const document=JSON.stringify({directory:first.root,project:first.project,intake:{id:'a'}});
-  const path=join(first.root,'goal.json');
-  writeFileSync(path,document);
-  const manifest={path,sha256:createHash('sha256').update(document).digest('hex')};
   const tracked=join(first.repo,'tracked.txt');
   writeFileSync(tracked,'dirty target');
-  const blocked=await first.deliver({ticket:{intake:'a',key:'A-1'}},{info:{attempt:1,workflowExecution:execution}});
-  assert.equal(blocked.status,'unavailable');
-  assert.equal(blocked.retainedPublication,true);
-  assert.match(blocked.finding,/Target worktree is dirty/);
+  const deliver=()=>first.deliver({ticket:{intake:'a',key:'A-1'}},{info:{attempt:1,workflowExecution:execution}});
+  const blocked=await deliver();
+  assert.equal(blocked.status,'dirty-target');
+  assert.equal(blocked.finding,'Commit or stash "tracked.txt".');
   assert.equal(await first.target(),first.base);
-  // The transient edit ends while A still holds the reservation.
-  writeFileSync(tracked,'clean target');
-  assert.equal((await second.deliver()).status,'busy');
-  const result=[{key:'A-1',status:'Blocked',reason:'Target worktree is dirty'}];
-  await asyncLocalStorage.run({info:{workflowExecution:execution}},()=>recordGoalPublicationOutcome(manifest,{status:'COMPLETED',result}));
   using db=new DatabaseSync(join(first.repo,'.git','herdr-factory-owner.sqlite'));
   assert.equal(db.prepare('SELECT document FROM ownership WHERE id=1').get(),undefined);
-  assert.deepEqual(JSON.parse(db.prepare('SELECT document FROM temporal_publication_outcomes WHERE workflow_id=? AND run_id=?')
-    .get(execution.workflowId,execution.runId).document),{status:'COMPLETED',result});
-  assert.equal((await second.deliver()).status,'delivered');
-  assert.equal(await second.target(),second.candidate);
+  assert.equal((await second.deliver()).status,'dirty-target');
+  writeFileSync(tracked,'clean target');
+  assert.equal((await deliver()).status,'delivered');
+  assert.equal(await first.target(),first.candidate);
+});
+
+test('tracked edits arriving after the publication preflight produce the same hold',async t=>{
+  const run=await fixture(t,'fast',false,undefined,repo=>writeFileSync(join(repo,'tracked.txt'),'late edit'));
+  const result=await run.deliver();
+  assert.equal(result.status,'dirty-target');
+  assert.equal(result.finding,'Commit or stash "tracked.txt".');
+  assert.equal(await run.target(),run.base);
+  assert.equal(readFileSync(join(run.repo,'tracked.txt'),'utf8'),'late edit');
+  using db=new DatabaseSync(join(run.repo,'.git','herdr-factory-owner.sqlite'));
+  assert.equal(db.prepare('SELECT document FROM ownership WHERE id=1').get(),undefined);
+});
+
+test('a candidate addition colliding with an untracked file produces a publication hold',async t=>{
+  const run=await fixture(t,'fast');
+  const path=join(run.repo,'verify.cjs');
+  writeFileSync(path,'owner file');
+  const result=await run.deliver();
+  assert.equal(result.status,'dirty-target');
+  assert.match(result.finding,/"verify\.cjs"/);
+  assert.equal(await run.target(),run.base);
+  assert.equal(readFileSync(path,'utf8'),'owner file');
+  using db=new DatabaseSync(join(run.repo,'.git','herdr-factory-owner.sqlite'));
+  assert.equal(db.prepare('SELECT document FROM ownership WHERE id=1').get(),undefined);
+  fs.unlinkSync(path);
+  assert.equal(result.retryPublication,true);
+  assert.equal((await run.deliver({publicationRetry:1})).status,'delivered');
+  assert.equal(await run.target(),run.candidate);
 });
 
 for(const replaced of [false,true])test(replaced?'the sweep preserves a reservation replaced during contention':

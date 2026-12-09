@@ -164,7 +164,8 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
         index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since));
     }
     if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
-      notice(identity(run,'final-review',goal.aggregateHold.id),'The final review needs a re-check decision.',undefined,true,'final-review',goal.aggregateHold.id);
+      notice(identity(run,'final-review',goal.aggregateHold.id),goal.aggregateHold.publication
+        ?'Joint publication needs a re-check decision.':'The final review needs a re-check decision.',undefined,true,'final-review',goal.aggregateHold.id);
     if(!goal.stale)for(const outcome of goal.outcomes) {
       if(outcome.stale||!outcome.cancelledPrerequisites?.length)continue;
       candidates.push({key:identity(run,outcome.key,'cancelled-prerequisite'),outcome:outcome.key,stable:true,

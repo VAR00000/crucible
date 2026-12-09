@@ -458,7 +458,7 @@ export function rulingReviewPrompt(context:TriageContext, decision:Ruling|Split)
     const {commit,covered}=context.ticketCheck;
     return [
       'Independently review the Orchestrator’s proposal to narrow the implementation scope of a tracker ticket.',
-      `Inspect the pinned target ${commit}. Use git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv ${commit}:<path> to confirm each covered criterion.`,
+      `Confirm each covered criterion against the pinned target with git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv --no-notes --no-decorate --no-mailmap ${commit}:<path>.`,
       'The original acceptance and required checks remain the delivery contract. Clear the proposal only if all listed criteria are already satisfied at this commit.',
       'Return one JSON object with verdict (no-conflict, conflict or unsure), conflicts ({source:"acceptance",line:"verbatim",why:"reason"}), and citations (each covered criterion verbatim).',
       'Also return permitsForbidden:"no", bounded:"yes", changesPublicBehavior:"no" and settles:"yes" only when the evidence clears the proposal.',

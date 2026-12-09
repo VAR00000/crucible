@@ -24,11 +24,15 @@ const cli = new URL('../src/cli.ts', import.meta.url);
 test('intake accepts an owner reply when another reader saves the same planning result', t => {
   const {path:state, remove} = fs.mkdtempDisposableSync(join(tmpdir(), 'crucible-cli-reply-'));
   t.after(remove);
-  const {repo} = fixtureGit(state);
+  const {repo,git} = fixtureGit(state);
   const projectFile = join(repo, 'crucible.json'), answerFile = join(state, 'reply.txt');
   const filename = join(state, 'factory.sqlite');
-  fs.writeFileSync(projectFile, JSON.stringify({id:'sample', repo:'.', target:'main',
-    planning:{requireCaseBlock:false}, checks:[{name:'check', executable:process.execPath, args:['--version']}]}));
+  const projectConfig={id:'sample', repo:'.', target:'main',planning:{requireCaseBlock:false}};
+  fs.writeFileSync(projectFile,JSON.stringify({...projectConfig,bootstrap:true,checks:[]}));
+  git('add','--','crucible.json');
+  git('commit','-m','Bootstrap baseline');
+  fs.writeFileSync(projectFile, JSON.stringify({...projectConfig,
+    checks:[{name:'check', executable:process.execPath, args:['--version']}]}));
   fs.writeFileSync(answerFile, 'Use JSON.');
   const store = new FactoryStore(filename);
   let id: string;
@@ -100,6 +104,7 @@ test('intake accepts an owner reply when another reader saves the same planning 
   const result = run(['intake', projectFile, answerFile, id, '--json']);
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr,/Warning:.*crucible\.json.*main/);
   const reply = JSON.parse(result.stdout);
   assert.equal(reply.pending, false);
   assert.equal(reply.started.workflowId, 'fixture');

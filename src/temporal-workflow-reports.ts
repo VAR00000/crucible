@@ -24,7 +24,7 @@ export interface TemporalProgress {
  ticketIntegration?:TicketIntegrationStep;
  pausing?:true;
  /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
- needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;
+ needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;publication?:true;
   ask?:import('./dashboard-model.ts').OwnerAsk;autoApply?:TriageAutoApplyDecision};
  /** Decisions the Orchestrator applied to the ticket without the owner. */
  decided?:import('./dashboard-model.ts').Decided[];

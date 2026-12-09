@@ -8,6 +8,7 @@ export const integrationSettlementMs=30_000;
 export interface TicketIntegrationGroup {
   workflowId:string;
   expiresAt:number;
+  pausableDeadline?:true;
   settlementDirectory?:string;
 }
 
@@ -53,8 +54,11 @@ export interface IntegrationUpdate {
   finished:boolean;
   step?:TicketIntegrationStep;
   delivery?:IntegratedDelivery;
+  publicationHeld?:boolean;
 }
 
+export type IntegrationPublicationHold={workflowId:string}&({held:true}|{held:false;expiresAt:number});
+export const integrationPublicationHold=defineSignal<[IntegrationPublicationHold]>('integrationPublicationHold');
 export const offerTicketIntegration=defineSignal<[TicketIntegrationMember]>('offerTicketIntegration');
 export const withdrawTicketIntegration=defineSignal<[{key:string;workflowId:string;offerId?:string;reason?:string;candidate?:string}]>('withdrawTicketIntegration');
 export const ticketIntegrationUpdate=defineSignal<[IntegrationUpdate]>('ticketIntegrationUpdate');

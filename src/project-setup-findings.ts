@@ -1,8 +1,9 @@
 import {execFile,execFileSync} from 'node:child_process';
 import {lstatSync,readFileSync,statSync} from 'node:fs';
 import {readdir} from 'node:fs/promises';
-import {dirname,join,resolve} from 'node:path';
+import {dirname,join,relative,resolve} from 'node:path';
 import {recordedArchitecture} from './architecture.ts';
+import {insidePath} from './path-identity.ts';
 import {missingChecks,type Project} from './project.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {parseTrackerConfig,projectTracker} from './tracker.ts';
@@ -32,6 +33,18 @@ export function localProjectGit(repo:string,...args:string[]):string|undefined{
   try{return execFileSync(installedGit(repo),['-C',repo,...args],{env:projectGitEnvironment(),encoding:'utf8',
     stdio:['ignore','pipe','ignore'],windowsHide:true,timeout:5000}).trim();}
   catch{return;}
+}
+
+export function uncommittedProjectFile(repo:string,file:string,target:string){
+  if(!insidePath(repo,file))return;
+  const root=localProjectGit(repo,'rev-parse','--show-toplevel');
+  if(!root)return;
+  const path=relative(root,file).replaceAll('\\','/');
+  if(path.toLowerCase().startsWith('.git/'))return;
+  const ref='refs/heads/'+target+':'+path;
+  const worktree=localProjectGit(root,'hash-object','--path='+path,'--',path);
+  if(!worktree||worktree===localProjectGit(root,'rev-parse','--verify',ref))return;
+  return {path,committed:localProjectGit(root,'show',ref)};
 }
 
 export async function projectSetupFiles(repo:string,env?:NodeJS.ProcessEnv,gitRepository=true):Promise<SetupFiles>{

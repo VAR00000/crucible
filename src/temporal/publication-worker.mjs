@@ -1,6 +1,6 @@
 // Execute the Git effect inside the existing retained native invocation boundary.
 import {DatabaseSync} from 'node:sqlite';
-import {GitDelivery} from '../git.ts';
+import {GitDelivery,TargetCollision,TargetWorktreeDirty} from '../git.ts';
 import {jointPublicationExpired} from './publication-ownership.mjs';
 
 const {database,invocation,publication,project,candidate,base}=JSON.parse(process.argv[2]);
@@ -12,8 +12,13 @@ try{
     ||retained.effect.publication?.id!==publication||retained.effect.candidate!==candidate||retained.effect.base!==base)
     throw Error('Publication no longer owns its retained reservation');
   if(jointPublicationExpired(retained))throw Error('The joint publication reservation has expired');
-  const git=new GitDelivery();await git.publish(project,candidate,base);
+  const git=new GitDelivery();
+  await git.publish(project,candidate,base);
   if(await git.target(project)!==candidate)throw Error('Target does not contain the verified candidate');
   lock.exec('COMMIT');
   console.log(JSON.stringify({candidate,base,publication}));
+}catch(error){
+  if(error instanceof TargetWorktreeDirty||error instanceof TargetCollision)
+    console.log(JSON.stringify({candidate,base,publication,dirtyPaths:error.paths}));
+  throw error;
 }finally{if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}

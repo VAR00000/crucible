@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The guarded Codex launcher lets Verifiers start with native delegation disabled.
+- Eval submit tickets send their acceptance cases in the format required by intake.
+- Eval results and comparisons show Codex launcher refusals alongside guard refusals.
+- Setup commits the approved project files at the end of each stage.
+- Setup status lists uncommitted project files and shows which stages still need a commit.
+- Intake warns when the project file differs from the target branch.
+- Developer briefs use the captured check configuration to identify the bootstrap ticket and tell other Developers to preserve the project file.
+- A dirty target worktree keeps delivery open, names the files to commit or stash, and lets you resume publication with Re-check.
+- The read guard admits ordinary worktree inspection and pinned Git reads while keeping observe mode as the default.
+- Project checks and tests such as `npm run check` can run without being treated as file writes.
+- Commands that hide writes behind Git output options or shell redirection still follow write scope in observe mode.
+- Eval reports show observed-only guard denials separately from blocked tool calls.
 - Answering a planning question no longer fails with "Stale intake revision" when the worker saves the same reply at the same moment.
 - You can submit work from another shell when its PATH finds the same tools.
 - When launch settings prevent work from starting, the refusal and worker log show the differing settings with credentials redacted.

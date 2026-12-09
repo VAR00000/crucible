@@ -6,7 +6,7 @@ import {capturedGuardSource,instructionRoot,type InstructionSnapshot} from './en
 import {isEvidenceReadCommand,type RecoveryReaderBinding} from './recovery-evidence.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,type CodebaseMemoryExpectation} from './codebase-memory.ts';
 import {checkNativeFileRead,isNativeFileRead,ReadScope,ReadScopeError,type ReadGrants,writeTargetInside} from './mvp-read-scope.ts';
-import {checkShellRead,EarlierPackageWriteError,hasEnforcedShellWrite,isShellTool,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
+import {checkShellRead,EarlierPackageWriteError,enforcedShellScope,isShellTool,ProjectCheckExecutionError,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
 import {checkScopedPowerShell} from './mvp-write-powershell.ts';
 import {configuredCheckCommand,isSerializedCheckCommand} from './serialized-check.ts';
 import {deniedNpmBuildStep} from './npm-check-steps.ts';
@@ -152,11 +152,15 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  const observe=readGuardMode()==='observe';
  const readDenial=(rule:string,reason:string,path?:string):HookDecision=>
   ({allowed:observe,reason,classification:'READ_SCOPE',readDenial:{rule,path}});
+ const executeDenial=(reason:string,enforced=false):HookDecision=>
+  ({allowed:observe&&!enforced,reason,classification:'EXECUTE_SCOPE',
+   ...(!enforced?{readDenial:{rule:'EXECUTE_SCOPE'}}:{})});
  let observation:ReadScopeError|undefined;
  const onDenial=(error:ReadScopeError)=>{
   if(!observation||error instanceof EarlierPackageWriteError)observation=error;
  };
- const allow=()=>observation?readDenial(observation.rule,observation.message,observation.path):{allowed:true};
+ const allow=()=>observation instanceof ProjectCheckExecutionError?executeDenial(observation.message):
+  observation?readDenial(observation.rule,observation.message,observation.path):{allowed:true};
  const isWrite=(script:string)=>{
   const require=createRequire(import.meta.url),root=capturedGuardSource(policy.snapshot);
   const {analyzeShell}=require(join(root,'adapters/codex-tool-classifier.cjs')) as {analyzeShell:(script:string)=>Analysis};
@@ -165,6 +169,8 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  let shellWrite=false;
  const recognizeProjectWrites=policy.mode==='change'&&!policy.codeOnlyReview&&
   (policy.allowedPaths===null||policy.allowedPaths.includes('**'));
+ const canExecuteChecks=policy.mode==='change'&&!policy.codeOnlyReview;
+ const configuredChecks=(policy.checks??[]).flatMap(check=>configuredCheckCommand(check)??[]);
  if(isNativeFileRead(lower)||isShellTool(lower)){
   let projectCommand:string|undefined;
   try{
@@ -179,13 +185,14 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
     return {allowed:true};
    }
    const shell=shellReadInput(scope,toolArgs,provider==='codex',nativeCwd);
-   if(shell.realCwd===scope.workspace&&(isEvidenceReadCommand(policy.evidenceReader,shell.command)
-    ||!policy.codeOnlyReview&&policy.mode!=='answer'&&isSerializedCheckCommand(policy.checks,shell.command)))return {allowed:true};
-   if(policy.mode==='change'&&!policy.codeOnlyReview&&shell.realCwd===scope.workspace)projectCommand=shell.command;
+   if(shell.realCwd===scope.workspace&&(isEvidenceReadCommand(policy.evidenceReader,shell.command)||
+    isSerializedCheckCommand(policy.checks,shell.command)))return {allowed:true};
+   if(canExecuteChecks&&shell.realCwd===scope.workspace)projectCommand=shell.command;
    const powershell=['powershell','pwsh','powershell_command'].includes(lower);
    try{
     shellWrite=checkShellRead(scope,shell.cwd,shell.command,powershell,policy.mode==='change',
-     policy.git,observe?{isWrite,onDenial}:undefined,recognizeProjectWrites)==='write';
+     policy.git,observe?{isWrite,onDenial}:undefined,{allowFixers:recognizeProjectWrites,
+      allowExecution:canExecuteChecks,configured:configuredChecks,isWrite})==='write';
    }catch(error){
     if(!recognizeProjectWrites||!(powershell||provider==='codex'))throw error;
     const recognized=checkScopedPowerShell(scope,shell.cwd,shell.command,policy.git,observe?onDenial:undefined);
@@ -195,11 +202,13 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
    if(!shellWrite)return allow();
   }catch(error){
    const refusal=error instanceof ReadScopeError?error:new ReadScopeError(undefined,'a local path and arguments the guard can verify');
-   const decision=observe&&isShellTool(lower)&&
-    ['command','cmd','script','code'].some(key=>typeof toolArgs[key]==='string'&&hasEnforcedShellWrite(toolArgs[key],isWrite))
-    ?{allowed:false,reason:refusal.message,classification:'WRITE_SCOPE'}:readDenial(refusal.rule,refusal.message,refusal.path);
-   const buildStep=!decision.allowed&&projectCommand?deniedNpmBuildStep(cwd,projectCommand,
-    (policy.checks??[]).flatMap(check=>configuredCheckCommand(check)??[])):undefined;
+   const enforced=isShellTool(lower)?['command','cmd','script','code'].flatMap(key=>
+    typeof toolArgs[key]==='string'?enforcedShellScope(toolArgs[key],isWrite,configuredChecks)??[]:[]):[];
+   const decision=enforced.includes('write')?{allowed:false,reason:refusal.message,classification:'WRITE_SCOPE'}:
+    enforced.includes('execute')?executeDenial(refusal.message,true):
+    refusal instanceof ProjectCheckExecutionError?executeDenial(refusal.message):
+    readDenial(refusal.rule,refusal.message,refusal.path);
+   const buildStep=!decision.allowed&&projectCommand?deniedNpmBuildStep(cwd,projectCommand,configuredChecks):undefined;
    if(buildStep)return {...decision,buildStep,reason:refusal.message+'\n'+projectCheckStepHold('npm run '+buildStep).reason};
    return decision;
   }

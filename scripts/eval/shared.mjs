@@ -21,5 +21,6 @@ export const metrics = [
   ['status', 'Result'], ['delivered', 'Delivered'], ['reviewRounds', 'Review rounds'],
   ['gateRejections', 'Gate rejections'], ['verifierRejections', 'Verifier rejections'],
   ['tokens', 'Tokens'], ['costUsd', 'Cost (USD)'], ['wallMs', 'Wall time (ms)'],
-  ['guardRefusals', 'Guard refusals'], ['ownerQuestions', 'Owner questions'],
+  ['guardRefusals', 'Guard refusals'], ['guardObservations', 'Observed-only guard denials'],
+  ['launcherRefusals', 'Launcher refusals'], ['ownerQuestions', 'Owner questions'],
 ];

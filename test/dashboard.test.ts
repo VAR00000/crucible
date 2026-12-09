@@ -6870,6 +6870,41 @@ test('a Re-check rule card shows the check stop alongside the proposed ruling',(
   assert.deepEqual(need?.suggestions.slice(0,2).map(item=>[item.action,item.outcome]),[['amend','source'],['recheck','source']]);
 });
 
+test('a dirty target tells the owner which file to commit or stash and offers Re-check',()=>{
+  const reason='Commit or stash "crucible.json".';
+  const resumeCondition='Once the target worktree is clean, choose Re-check to retry publication.';
+  const held=goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('NeedsOwner',1)],
+    needs:{kind:'recheck',id:'H1',reason,resumeCondition,publication:true}})]}),NOW);
+  const need=dashboardView([held],context).needsYou[0]?.outcomes[0]?.need;
+  assert.ok(need);
+  assert.match(need.summary,/Commit or stash "crucible\.json"/);
+  assert.equal(held.outcomes[0]?.step,'Waiting for your Re-check');
+  assert.deepEqual(need.suggestions.filter(item=>item.action==='recheck').map(item=>[item.outcome,item.hold,item.why]),
+    [['source','H1',resumeCondition]]);
+});
+
+test('a joint publication hold appears on the goal with a Re-check action',()=>{
+  const reason='Commit or stash "joint-addition.txt".';
+  const resumeCondition='Once the target worktree is clean, choose Re-check to retry publication.';
+  const hold={kind:'recheck' as const,id:'joint-hold',reason,resumeCondition,publication:true as const};
+  const integration={keys:['source','sibling'],files:['joint-addition.txt'],state:'integrating' as const,
+    directory:'joint/developer',startedAt:at(12)};
+  const view=goalView(goal({aggregateHold:hold,outcomes:[
+    outcome({key:'source',ticket:ticket('41'),integration}),outcome({key:'sibling',ticket:ticket('42'),integration}),
+  ]}),NOW);
+  assert.equal(view.step,'Publication waiting for Re-check');
+  assert.equal(view.pipeline.find(step=>step.id==='final-review')?.state,'todo');
+  for(const item of view.outcomes){
+    const step=item.pipeline.find(step=>step.id==='ticket-integration');
+    assert.equal(step?.state,'current');
+    assert.doesNotMatch(step?.note??'',/until/i);
+  }
+  const need=dashboardView([view],context).needsYou[0]?.need;
+  assert.match(need!.summary,/joint-addition\.txt/);
+  assert.deepEqual(need?.suggestions.filter(item=>item.action==='recheck').map(item=>[item.outcome,item.hold,item.why]),
+    [[undefined,hold.id,resumeCondition]]);
+});
+
 test('a Re-check question keeps the actual failed command and owner action visible',()=>{
   const reason='Required check lint failed in a clean checkout (exit code 1). Last output: fixture-lint: command not found.\nRestore the missing tool or dependencies, then choose Re-check.\nWrong command? Fix crucible.json in the project, commit it, then cancel and start the request again.';
   const ask={question:'Can you restore the lint tool?',suggestions:[]};

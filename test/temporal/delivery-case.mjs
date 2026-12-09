@@ -231,6 +231,21 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
       assert.equal(await git.target(project),base);return;
     }
     const result=await worker.runUntil(async()=>{
+      if(kind==='dirty-target'){
+        const deadline=Date.now()+30_000;
+        let hold;
+        while(Date.now()<deadline&&(await workflow.describe()).status.name==='RUNNING'){
+          hold=(await workflow.query('workflowReports')).needs;
+          if(hold)break;
+          await setTimeout(100);
+        }
+        assert.equal(hold?.kind,'recheck');
+        assert.equal(hold.reason,'Commit or stash "README.md".');
+        assert.equal(await git.target(project),base);
+        assert.equal(readFileSync(join(repo,'README.md'),'utf8'),'Preserve unfinished tracked edits');
+        writeFileSync(join(repo,'README.md'),'Baseline');
+        assert.deepEqual(await workflow.executeUpdate('recheck',{args:[{hold:hold.id}]}),{status:'recheck-requested'});
+      }
       if(receiptRace){
         const result=await workflow.result();
         ({events:raceEvents}=await workflow.query('workflowReports'));
@@ -295,12 +310,12 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
       assert.equal(await git.target(project),base);
       return;
     }
-    const blocked=['dirty-target','integration-failure','uncertain-effect','failed-child','failed-grandchild'].includes(kind);
+    const blocked=['integration-failure','uncertain-effect','failed-child','failed-grandchild'].includes(kind);
     const nativeError=join(root,'native-verifier-error.log');
     assert.equal(result.delivery?.status,blocked?'unavailable':'delivered',JSON.stringify({delivery:result.delivery,
       verification:result.verification,emulator:existsSync(nativeError)?readFileSync(nativeError,'utf8'):undefined}));
     assert.equal(await git.target(project),blocked&&kind!=='uncertain-effect'?base:candidate);
-    assert.equal(readFileSync(join(repo,'README.md'),'utf8'),kind==='dirty-target'?'Preserve unfinished tracked edits':blocked&&kind!=='uncertain-effect'?'Baseline':'Complete usage example');
+    assert.equal(readFileSync(join(repo,'README.md'),'utf8'),blocked&&kind!=='uncertain-effect'?'Baseline':'Complete usage example');
     assert.equal(readFileSync(join(repo,'user-notes.txt'),'utf8'),'Preserve unfinished user notes');
     assert.equal(readFileSync(join(root,'authors'),'utf8'),'author\n');
     if(kind==='failed-child'||kind==='failed-grandchild'){

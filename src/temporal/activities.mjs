@@ -460,12 +460,32 @@ export async function prepareRecoveryInput(invocation,evidence){
   }catch(error){return {finding:`Recovery input is unresolved: ${error.message}`};}
 }
 
-function publicationInvocation(owner,project,candidate,base,database){
-  const identity=temporalPublicationProcess(owner);
+function publicationInvocation(owner,project,candidate,base,database,retry=0){
+  const identity=temporalPublicationProcess(owner,retry);
   // Retained publication manifests and reservations compare the full launch arguments.
   return {...identity,cwd:project.repo,
     executable:process.execPath,timeoutMs:300000,args:[fileURLToPath(new URL('./publication-worker.mjs',import.meta.url)),
       JSON.stringify({database,invocation:owner.id,publication:identity.id,project:{repo:project.repo,target:project.target},candidate,base})]};
+}
+
+function retainedPublicationInvocation(owner,project,candidate,base,database,publication){
+  const {id}=temporalPublicationProcess(owner);
+  const retry=publication?.id?.startsWith(id+'-')?Number(publication.id.slice(id.length+1)):0;
+  if(!Number.isSafeInteger(retry)||retry<0)throw Error('Invalid publication retry identity');
+  return publicationInvocation(owner,project,candidate,base,database,retry);
+}
+
+function publicationReceipt(publication,observed,candidate,base){
+  if(observed.state!=='completed'||observed.failure||observed.failureCode||![0,1].includes(observed.exitCode))return;
+  let receipt;
+  try{receipt=roleResult(publication.directory);}
+  catch(error){if(observed.exitCode===1)return;throw error;}
+  if(receipt.candidate!==candidate||receipt.base!==base||receipt.publication!==publication.id)
+    throw Error('Publication receipt does not match its reservation');
+  const paths=receipt.dirtyPaths;
+  const obstructed=Array.isArray(paths)&&paths.length>0&&paths.every(path=>typeof path==='string'&&path.length>0);
+  // Earlier workers reported the same obstruction receipt with exit code zero.
+  if(obstructed||observed.exitCode===0&&paths===undefined)return receipt;
 }
 
 export async function stopPublication(owner,review,candidate){
@@ -473,7 +493,8 @@ export async function stopPublication(owner,review,candidate){
   try{
   context.heartbeat({stoppingPublication:owner.id});
   const directory=realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
-  const database=join(directory,'herdr-factory-owner.sqlite'),publication=publicationInvocation(owner,review.project,candidate,review.base,database);
+  const database=join(directory,'herdr-factory-owner.sqlite');
+  const publication=publicationInvocation(owner,review.project,candidate,review.base,database,review.publicationRetry);
   const lock=existsSync(database)?new DatabaseSync(database,{readOnly:true}):undefined;
   let reservation;
   try{
@@ -485,7 +506,7 @@ export async function stopPublication(owner,review,candidate){
     if(await new HerdrAdapter().find(publication))throw Error('Native publication exists without its launch manifest');
     const scope=readWorkerJobScope();
     if(scope&&!reservation&&isTemporalPublicationDirectoryAbsent(publication.directory)){
-      return {status:'not-launched',...temporalPublicationProcess(owner),scope};
+      return {status:'not-launched',id:publication.id,directory:publication.directory,scope};
     }
     return;
   }
@@ -512,26 +533,29 @@ export async function reconcileAmendedPublication(owner,review){
     let completedEffect;
     if(!reservation&&!receipt){
       for(const previous of [owner,...(review.priorOwners??[]).slice().reverse()]){
-        const manifest=join(previous.directory+'-publication','invocation.json');
-        if(!existsSync(manifest))continue;
-        const recorded=JSON.parse(readFileSync(manifest,'utf8')),input=JSON.parse(recorded.args[1]);
-        if(input.base!==review.base)continue;
-        const publication=publicationInvocation(previous,review.project,input.candidate,review.base,database);
-        if(!isDeepStrictEqual(recorded,publication))throw Error('Completed publication identity changed');
-        const handle=await adapter.find(publication)??{id:publication.id,directory:publication.directory,address:`retained:${publication.id}`};
-        const observed=await adapter.observe(handle),result=roleResult(publication.directory);
-        if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode||
-          result.candidate!==input.candidate||result.base!==review.base||result.publication!==publication.id)
-          throw Error('Cleared publication lacks matching successful native evidence');
-        completedEffect={state:previous.directory,effect:{kind:'temporal-delivery',invocation:previous.id,candidate:input.candidate,base:review.base,publication}};
-        break;
+        for(let retry=0;;retry++){
+          const manifest=join(temporalPublicationProcess(previous,retry).directory,'invocation.json');
+          if(!existsSync(manifest))break;
+          const recorded=JSON.parse(readFileSync(manifest,'utf8')),input=JSON.parse(recorded.args[1]);
+          if(input.base!==review.base)continue;
+          const publication=publicationInvocation(previous,review.project,input.candidate,review.base,database,retry);
+          if(!isDeepStrictEqual(recorded,publication))throw Error('Completed publication identity changed');
+          const handle=await adapter.find(publication)??{id:publication.id,directory:publication.directory,address:`retained:${publication.id}`};
+          const result=publicationReceipt(publication,await adapter.observe(handle),input.candidate,review.base);
+          if(!result)throw Error('Cleared publication lacks matching native evidence');
+          if(result.dirtyPaths?.length)continue;
+          completedEffect={state:previous.directory,effect:{kind:'temporal-delivery',invocation:previous.id,candidate:input.candidate,base:review.base,publication}};
+          break;
+        }
+        if(completedEffect)break;
       }
     }
     if(!reservation&&!receipt&&!completedEffect)return {base:review.base};
     const previous=reservation??receipt?.reservation??completedEffect,effect=previous?.effect;
     const prior=[owner,...(review.priorOwners??[])].find(item=>previous.state===item.directory&&effect?.invocation===item.id);
     if(!prior||effect.base!==review.base||!isDeepStrictEqual(effect,{kind:'temporal-delivery',invocation:prior.id,
-      candidate:effect.candidate,base:review.base,publication:publicationInvocation(prior,review.project,effect.candidate,review.base,database)}))
+      candidate:effect.candidate,base:review.base,
+      publication:retainedPublicationInvocation(prior,review.project,effect.candidate,review.base,database,effect.publication)}))
       throw Error('Amendment cannot reconcile unrelated publication ownership');
     const publication=effect.publication;
     if(readFileSync(join(publication.directory,'invocation.json'),'utf8')!==JSON.stringify(publication))throw Error('Prior publication identity changed');
@@ -648,8 +672,10 @@ export async function settleIntegrationPublication({manifest,identity,group,memb
   lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
   const retained=JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
   const {reservation}=publicationOwnership(retained,route);
+  // A re-check can extend the deadline while settlement is racing a cancellation.
   const own=reservation?.effect?.kind==='temporal-delivery'&&reservation.integration?.workflowId===group.workflowId&&
-    reservation.integration.expiresAt===group.expiresAt;
+    (group.pausableDeadline?reservation.integration.settlementDirectory===group.settlementDirectory:
+      reservation.integration.expiresAt===group.expiresAt);
   const delivery=await sealIntegrationPublication(lock,git,project,directory,group.workflowId,own?reservation:undefined,members);
   lock.exec('COMMIT');
   if(delivery)closePublishedTickets({project,temporalRoute:route,ticket:{intake:intake.id},integrationMembers:members},
@@ -674,7 +700,7 @@ async function integrationMembersReady(context,members){
  * (the reservation is released and the delivery refreshes under the current policy).
  */
 async function reconcileReservedPublication({lock,selected,reservation,owner,project,candidate,base,commits,database,policyHash,directory,review,verifier}){
-  const reserved=publicationInvocation(owner,project,candidate,base,database);
+  const reserved=retainedPublicationInvocation(owner,project,candidate,base,database,reservation.effect.publication);
   if(!isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:owner.id,candidate,base,publication:reserved}))
     throw Error('Delivery policy or impact changed while another publication effect remains reserved');
   const adapter=new HerdrAdapter();
@@ -732,7 +758,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     const directory=await common(project.repo);
     if(await common(owner.cwd)!==directory||await common(verifier.cwd)!==directory)throw Error('Delivery evidence belongs to another repository');
     const database=join(directory,'herdr-factory-owner.sqlite');
-    const publication=publicationInvocation(owner,project,candidate,base,database);
+    const publication=publicationInvocation(owner,project,candidate,base,database,review.publicationRetry);
     effect={kind:'temporal-delivery',invocation:owner.id,candidate,base,publication};
     // Reuse the repository ownership database as the local Git-effect mutex.
     // An existing runner record, including unreconciled ownership, remains authoritative.
@@ -767,7 +793,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     }
     const priorOwner=reservation=>reservation&&review.priorOwners?.find(previous=>reservation.state===previous.directory&&
       isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:previous.id,candidate,base,
-        publication:publicationInvocation(previous,project,candidate,base,database)}));
+        publication:retainedPublicationInvocation(previous,project,candidate,base,database,reservation.effect?.publication)}));
     const competing=reservation=>reservation&&!priorOwner(reservation)&&
       (reservation.state!==owner.directory||!isDeepStrictEqual(reservation.effect,effect));
     if(competing(reservation)){
@@ -886,7 +912,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(confirmJointMembers)await confirmJointMembers();
     context.cancellationSignal.throwIfAborted();
     if(prior){
-      const previous=publicationInvocation(prior,project,candidate,base,database);
+      const previous=retainedPublicationInvocation(prior,project,candidate,base,database,reservation.effect.publication);
       if(readFileSync(join(previous.directory,'invocation.json'),'utf8')!==JSON.stringify(previous))throw Error('Prior publication identity changed');
       const handle=await adapter.find(previous)??{id:previous.id,directory:previous.directory,address:`retained:${previous.id}`};
       const observed=await adapter.observe(handle);
@@ -905,6 +931,10 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     // Commit uncertainty before spawning Git. A worker death must not release
     // publication authority while a native Git child could still be running.
     if(!reservation){
+      if(await git.target(project)===base){
+        const dirty=await git.targetChanges(project);
+        if(dirty.length)return dirtyTarget(dirty);
+      }
       context.cancellationSignal.throwIfAborted();
       const goal=review.ticket&&publicationGoal({state:owner.directory,route},review.ticket.key);
       if(goal&&publicationGoalClosed(lock,goal))return {status:'unavailable',finding:'The publication goal has already ended.'};
@@ -921,7 +951,8 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     const observed=await executeInvocation(publication,confirmJointMembers);
     beat();
     heartbeat=globalThis.setInterval(beat,1000);
-    if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode){
+    const receipt=publicationReceipt(publication,observed,candidate,base);
+    if(!receipt){
       if(review.integrationMembers&&!group&&observed.state!=='running'){
         // A terminal failure at the publication boundary lets the source tickets resume once the effect is known absent.
         lock.exec('BEGIN IMMEDIATE');
@@ -932,11 +963,15 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       }
       throw Error('Native publication has no successful terminal evidence');
     }
-    const receipt=roleResult(publication.directory);
-    if(receipt.candidate!==candidate||receipt.base!==base||receipt.publication!==publication.id)throw Error('Publication receipt does not match its reservation');
     lock.exec('BEGIN IMMEDIATE');
     ({reservation}=selected());
     if(reservation&&(reservation.state!==owner.directory||!isDeepStrictEqual(reservation.effect,effect)))throw Error('Publication ownership changed');
+    if(receipt.dirtyPaths?.length){
+      clearPublication(lock,reservation);
+      lock.exec('COMMIT');
+      // Re-check must start a new native invocation with the same verified candidate.
+      return {...dirtyTarget(receipt.dirtyPaths),retryPublication:true};
+    }
     if(!await landedPublication(git,project,candidate))throw Error('Target does not contain the verified candidate');
     if(group&&reservation)await sealIntegrationPublication(lock,git,project,group.settlementDirectory??owner.directory,group.workflowId,reservation);
     else clearPublication(lock,reservation);
@@ -957,6 +992,10 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     }catch{/* An uncertain reservation can be recovered by the closed-run sweep. */}
     return unavailable;
   }finally{globalThis.clearInterval(heartbeat);if(lock){if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}}
+}
+
+function dirtyTarget(paths){
+  return {status:'dirty-target',finding:`Commit or stash ${paths.map(path=>JSON.stringify(path)).join(', ')}.`};
 }
 
 function busyPublication(reservation){

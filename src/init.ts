@@ -167,7 +167,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   must(repo, 'add', '--', ...written);
   if (git(repo, 'diff', '--cached', '--quiet', '--', ...written).ok) messages.push('Configuration unchanged; no commit made.');
   else {
-    must(repo, 'commit', '-q', '-m', 'Configure Crucible', '--only', '--', ...written);
+    must(repo, 'commit', '-q', '-m', 'Crucible setup: Repository', '--only', '--', ...written);
     messages.push(`Committed ${written.join(' and ')} on ${target.out}.`);
   }
   if (bootstrap) messages.push('Bootstrap: no checks yet. The setup ticket declares the project checks in crucible.json before feature work starts.');
