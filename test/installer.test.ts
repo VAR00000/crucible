@@ -624,6 +624,28 @@ test('doctor reports why the worker log is unreadable in text and JSON',async t=
   }
 });
 
+test('offline doctor reports launch settings that differ from a live worker',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const store=new FactoryStore(join(f.state,'factory.sqlite'));
+  f.cleanup.push(()=>store.close());
+  const before=process.env.COPILOT_HOME;
+  const workerHome=join(f.state,'worker-home');
+  process.env.COPILOT_HOME=workerHome;
+  const release=store.claimRunner();
+  try{
+    f.output.length=0;
+    await f.run(['doctor','--offline','--json']);
+    const check=JSON.parse(f.output.join('\n')).checks.find((check:{name:string})=>check.name==='Worker launch environment');
+    assert.equal(check?.status,'WARN');
+    assert.ok(check.detail.includes(JSON.stringify(workerHome)));
+    assert.ok(check.detail.includes(JSON.stringify(f.system.env!.COPILOT_HOME)));
+  }finally{
+    release();
+    if(before===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=before;
+  }
+});
+
 test('doctor retains its audit when a check throws and reports the failure in each output format',async t=>{
   const f=fixture(t);
   assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));

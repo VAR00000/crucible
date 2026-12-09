@@ -9,7 +9,7 @@ import {publishInvocationArtifact,readInvocationInput} from '../invocation-input
 import {discardRemoteWriterRun,intakeRemoteWriter,prepareRemoteWriterRun,pushRemoteWriterRun,remoteWriterFallbackFile,type RemoteWriterRequest,
   type RemoteWriterRun} from '../remote-writer.ts';
 import {FactoryStore} from '../store.ts';
-import {openTracker,projectTracker} from '../tracker.ts';
+import {assertPrivateRemoteWriterOrigin,projectTracker} from '../tracker.ts';
 import {connectedRemoteWriterChat,readRemoteWriterRequests,WatchQueue} from '../watch-queue.ts';
 import {costBudgetHold} from '../temporal-evidence-signatures.ts';
 import {dispatchKind} from './dispatch-slots.mjs';
@@ -47,7 +47,7 @@ function withQueue<T>(state:string,apply:(queue:WatchQueue)=>T):T {
 
 function cancelRequest(state:string,request?:RemoteWriterRequest){
   if(request?.state==='requested'||request?.state==='started')
-    withQueue(state,queue=>queue.reportRemoteWriter(request.id,{state:'cancelled'},undefined,Date.now(),true));
+    withQueue(state,queue=>queue.reportRemoteWriter(request.id,{state:'cancelled'},undefined,Date.now(),'pending'));
 }
 
 export async function usesRemoteWriter(spec:Invocation,state:string|undefined,workflowId:string|undefined,stopping=false):Promise<boolean> {
@@ -84,11 +84,7 @@ async function checkOriginPrivacy(state:string,spec:Writer,plan:Plan){
     try{config=projectTracker(store.project(spec.remoteWriter.project));}
     finally{store.close();}
   }
-  const tracker=openTracker(config,spec.cwd);
-  if(!tracker?.repositoryVisibility)throw Error('The project tracker cannot confirm the origin repository visibility.');
-  const visibility=await tracker.repositoryVisibility(plan.remote);
-  if(!visibility.ok)throw Error(visibility.reason);
-  if(visibility.value!=='private')throw Error(`The origin repository is ${visibility.value} according to the project tracker.`);
+  await assertPrivateRemoteWriterOrigin(config,spec.cwd,plan.remote);
 }
 
 async function clean(spec:Invocation,plan:Plan,run:RemoteWriterRun,remote?:string,tip?:string){
@@ -147,7 +143,8 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     run=read<RemoteWriterRun>(spec,'guard');
     const receipt=read<Receipt>(spec,'result');
     if(receipt){
-      if(plan&&run)await clean(spec,plan,run,receipt.tip?plan.remote:undefined,receipt.tip);
+      const expired=retainedRequest?.state==='cancelled'&&retainedRequest.reason;
+      if(plan&&run)await clean(spec,plan,run,receipt.tip||expired?plan.remote:undefined,receipt.tip);
       return complete(receipt);
     }
     const superagent=request?undefined:connectedRemoteWriterChat(state,scope.project,scope.goal);
@@ -168,20 +165,25 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
       retain(spec,'push',true);
       await pushRemoteWriterRun(workspace,run,remote);
       assertActive();
-      const brief=`Work on ${run.branch} with its installed guard. Commit your source changes and return them on this run branch through the hosted session. The local Runner will perform checks and independent review.\n\n`+
+      const brief=`Work on ${run.branch} with its installed guard. Commit your source changes and return them with git push origin refs/heads/${run.branch}. The local Runner will perform checks and independent review.\n\n`+
         (readInvocationInput(spec)||spec.agent?.task||scope.ticket);
       submitting=true;
       identify(withQueue(state,queue=>queue.requestRemoteWriter({project:scope.project,goal:scope.goal,ticket:scope.ticket,
         attempt:attempt(spec),invocation:spec.id,superagent,runBranch:run!.branch,repositoryUrl,brief})));
     }
-    while(request?.state==='requested'||request?.state==='started'){
-      const deadline=Date.parse(request.createdAt)+(spec.timeoutMs??3*60*60_000);
-      if(Date.now()>=deadline){
-        cancelRequest(state,request);
-        const result=retain(spec,'result',failure('The Claude cloud writer exceeded its invocation deadline'));
+    while(request){
+      const pending=request.state==='requested'||request.state==='started';
+      const deadline=Date.parse(request.createdAt)+(spec.timeoutMs||3*60*60_000);
+      const now=Date.now();
+      if(now>=deadline&&(pending||request.state==='finished')){
+        const reason='The Claude cloud writer exceeded its invocation deadline';
+        const id=request.id;
+        withQueue(state,queue=>queue.reportRemoteWriter(id,{state:'cancelled',reason},undefined,now,'expired'));
+        const result=retain(spec,'result',failure(reason));
         await clean(spec,plan,run,remote);
         return complete(result);
       }
+      if(!pending)break;
       await setTimeout(500,undefined,{signal});
       assertActive();
       const next=requestFor(state,spec);

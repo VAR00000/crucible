@@ -3,11 +3,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { Client, Connection } from '@temporalio/client';
-import { assertRunnerNativeEnvironment, inspectFactoryTerminal, launchFactoryProcess } from '../chat.ts';
+import { assertRunnerNativeEnvironment, inspectFactoryTerminal, launchFactoryProcess, runnerNativeEnvironmentError } from '../chat.ts';
 import { TEMPORAL_WORKER_PROTOCOL } from '../store.ts';
 import { processIdentity } from '../process-identity.ts';
 import { stopOwnedProcess } from '../windows-job.ts';
-import { nativeLaunchFingerprint } from '../native-launch-environment.ts';
+import { nativeLaunchMismatch } from '../native-launch-environment.ts';
 import { recordedTemporalAssignment } from '../temporal-assignment-status.ts';
 import { readbackUnavailable, temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../temporal-rpc.ts';
 import { localTemporalDeployment, restartRetainedTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
@@ -85,7 +85,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
       throw Error('The owned Factory worker is bound to a different runtime');
     return compatibleWorkerBinding(initialOwner);
   }
-  const staleEnvironment = activeWorker && initialOwner.nativeEnvironment !== nativeLaunchFingerprint(environment);
+  const staleEnvironment = activeWorker && nativeLaunchMismatch(initialOwner, environment);
   const environmentRefresh = staleEnvironment && replaceStaleEnvironment === true;
   const replaceWorker = activeWorker && ((initialOwner.protocol ?? 0) < TEMPORAL_WORKER_PROTOCOL || environmentRefresh);
   if (replaceWorker || (!running && initialOwner?.temporal?.identity && initialOwner.installation)) assertWorkerOwner(state, initialOwner);
@@ -94,7 +94,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
     throw new Error('The running Temporal worker uses an incompatible Factory protocol and its process ownership could not be verified');
   }
   if (replaceWorker && staleEnvironment && !environmentRefresh) {
-    throw new Error('The running Temporal worker uses a different native launch environment; recover with matching native settings');
+    throw runnerNativeEnvironmentError(state, staleEnvironment);
   }
   const configured=binding?.address ?? (onlyIfMissing ? undefined : environment.HERDR_TEMPORAL_ADDRESS);
   const previousWorker = onlyIfMissing ? initialOwner?.temporal : activeWorker;
@@ -187,11 +187,13 @@ export async function replaceStaleTemporalWorker(store, state) {
 async function replaceStaleWorker(store, state) {
   if (!store.runnerIsAlive()) return false;
   const owner = store.runnerOwner();
-  if (!owner?.temporal || owner.nativeEnvironment === nativeLaunchFingerprint()) return false;
+  if (!owner?.temporal) return false;
+  const mismatch = nativeLaunchMismatch(owner);
+  if (!mismatch) return false;
   assertWorkerOwner(state,owner);
   if (activationInProgress()) throw Error('Factory activation is in progress');
   if (process.platform !== 'win32' || processIdentity(owner.pid) !== owner.identity)
-    throw Error('The running Temporal worker uses a different native launch environment and its process ownership could not be verified');
+    throw runnerNativeEnvironmentError(state, mismatch + ' The worker process ownership could not be verified.');
   const runtime = owner.temporal;
   for (const intake of store.intakes().reverse()) {
     const retained = intake.temporalAdmission ?? (intake.pending && intake.temporalTurn);

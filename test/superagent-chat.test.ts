@@ -1,14 +1,59 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import childProcess, {type ExecFileOptionsWithStringEncoding} from 'node:child_process';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {claudeChatSender} from '../src/superagent-chat.ts';
+import {chatMessage,claudeChatSender} from '../src/superagent-chat.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {cliDouble} from './superagent-fixture.ts';
+
+test('the built-in Claude sender streams a 60 KB remote writer brief and verifies its receipt',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-chat-stdin-')),script=join(root,'fake-claude.cjs');
+  const original=process.env.CRUCIBLE_CONFIG;
+  process.env.CRUCIBLE_CONFIG=join(root,'missing.json');
+  t.after(()=>{
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if(original===undefined)delete process.env.CRUCIBLE_CONFIG;
+    else process.env.CRUCIBLE_CONFIG=original;
+    rmSync(root,{recursive:true,force:true});
+  });
+  writeFileSync(script,`
+    const prompt=require('node:fs').readFileSync(0,'utf8');
+    const {session,text}=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));
+    for(const row of [
+      {type:'assistant',message:{content:[{type:'tool_use',name:'SendMessage',id:'send',input:{to:session,
+        message:process.argv[2]==='mismatch'?text.slice(0,-1):text}}]}},
+      {type:'user',message:{content:[{type:'tool_result',tool_use_id:'send',content:'Delivered to inbox.'}]}},
+      {type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'},
+    ]) console.log(JSON.stringify(row));
+  `);
+  const execute=childProcess.execFile;
+  let mismatch=false;
+  t.mock.method(childProcess,'execFileSync',()=>process.execPath);
+  t.mock.method(childProcess,'execFile',(_executable:string,args:string[],options:ExecFileOptionsWithStringEncoding,
+    callback:(error:Error|null,stdout:string,stderr:string)=>void)=>{
+    assert.ok(args.includes('-p'));
+    assert.ok(args.every(arg=>arg.length<100), 'The request must travel outside argv');
+    return execute(process.execPath,[script,mismatch?'mismatch':'exact'],options,callback);
+  });
+  syncBuiltinESMExports();
+  const brief='é'.repeat(30*1024-1)+'\r\n';
+  assert.equal(Buffer.byteLength(brief),60*1024);
+  const session='connected-chat';
+  const request=chatMessage({name:'writer',session,lease:'lease',generation:'generation',attempt:1,seq:1,
+    event:{id:'fixture',time:new Date().toISOString(),kind:'remote-writer-request',project:'project',goal:'goal',ticket:'ticket',
+      reason:'Write the ticket',remoteWriter:{brief,repositoryUrl:'https://example.test/repo',runBranch:'crucible/run/ticket'}}});
+  const send=claudeChatSender({LOCALAPPDATA:root});
+  assert.equal(await send(session,request,new AbortController().signal),undefined);
+  mismatch=true;
+  assert.equal(await send(session,request,new AbortController().signal),'Claude Code SendMessage text did not match the Crucible message.');
+});
 
 test('chat sender requires exactly one SendMessage to the intended session with the full message',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-chat-receipt-')),config=join(state,'chat.json');

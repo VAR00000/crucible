@@ -13,5 +13,5 @@ Read the selected skill's SKILL.md before recommending a step. Open only the ski
 | A Crucible message, watcher event or hold arrives | [Holds](../crucible-holds/SKILL.md) |
 | The owner has an idea, feature or first request for a project | [Intake](../crucible-intake/SKILL.md) |
 | Something is broken | [Intake's diagnosing-bugs route](../crucible-intake/SKILL.md) |
-| The owner asks about cloud execution or remote writers | [Cloud execution](../crucible-cloud/SKILL.md) |
+| A remote writer request or cancellation arrives, or the owner asks about cloud execution | [Cloud execution](../crucible-cloud/SKILL.md) |
 | The owner wants to operate or troubleshoot the installation | [Installation operations](../crucible-operate/SKILL.md) |

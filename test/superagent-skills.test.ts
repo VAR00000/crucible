@@ -61,7 +61,16 @@ test('install and refresh ship the short skills and every router target',t=>{
   for(const target of targets)assert.ok(existsSync(resolve(skills,'crucible',target)),target);
   assert.match(router,/read .*SKILL\.md.*before/i);
   assert.match(router,/\|[^\n]*cloud execution[^\n]*\.\.\/crucible-cloud\/SKILL\.md/);
-  assert.match(read('crucible-cloud'),/remote writers are unavailable/i);
+  const cloud=read('crucible-cloud');
+  assert.match(cloud,/source repository/i);
+  assert.match(cloud,/source revision[^\n]*run branch/i);
+  assert.match(cloud,/outcome branch[^\n]*run branch/i);
+  assert.match(cloud,/brief[^\n]*prompt/i);
+  for(const command of [
+    'crucible remote-run started <request-id> --session <id> [--url <url>] --as <name>',
+    'crucible remote-run finished <request-id> --commit <sha> --as <name>',
+    'crucible remote-run failed <request-id> --reason <text> --as <name>',
+  ])assert.ok(cloud.includes(command),command);
 
   const setup=read('crucible-setup');
   assert.match(setup,/## Walkthrough/);

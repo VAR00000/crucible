@@ -128,7 +128,7 @@ function powershellRead(scope:ReadScope,cwd:string,name:string,tokens:Token[]){
  checkPaths(scope,cwd,paths.length?paths:[{value:'.',quoted:false}],recursive?'tree':'literal',literal);
 }
 
-export interface GitReadBinding {branch:string;base?:string;target?:string;pinnedFiles?:true;writeOperations?:readonly string[]}
+export interface GitReadBinding {branch:string;base?:string;target?:string;pinnedFiles?:true;writeOperations?:readonly string[];allowRunBranchPush?:true}
 
 export function ticketEvidencePath(value:unknown):value is string{
  return typeof value==='string'&&value.length<=260&&!/[\\:\p{Cc}]/u.test(value)&&
@@ -156,9 +156,9 @@ function revisionArgument(value:string,binding?:GitReadBinding,change=false){
  });
 }
 
-function gitProbe(cwd:string){
+function gitProbe(cwd:string,env=projectGitEnvironment()){
  const executable=installedGit(cwd),options={cwd,encoding:'utf8' as const,windowsHide:true,timeout:2500,maxBuffer:64*1024,
-  env:projectGitEnvironment(process.env,{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'})};
+  env:{...env,GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}};
  return (args:string[],input?:string)=>spawnSync(executable,['--no-replace-objects',...args],{...options,input});
 }
 
@@ -284,6 +284,35 @@ function hasConfiguredWriteHook(git:ReturnType<typeof gitProbe>){
   const active=git(['hook','list','-z',event]);
   return active.status!==1&&(active.status!==0||localNames.has(event)||active.stdout.split('\0').some(name=>localNames.has(name)));
  });
+}
+
+function checkRunBranchPush(scope:ReadScope,cwd:string,branch:string,refspec:string|undefined){
+ const expected='refs/heads/'+branch;
+ const deny=()=>unexpected('a non-force push of the checked-out run branch to origin only');
+ if(![branch,expected,`HEAD:${expected}`,`${expected}:${expected}`].includes(refspec??'')||
+  process.env.GIT_CONFIG||gitRedirects.some(name=>process.env[name]))return deny();
+ // Inspect the same Git configuration the push uses, including its environment overrides.
+ const configEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>/^GIT_CONFIG_/i.test(name)));
+ const git=gitProbe(cwd,projectGitEnvironment(process.env,configEnv));
+ const layout=git(['rev-parse','--path-format=absolute','--show-toplevel','--git-path','hooks']);
+ const [root,hooks]=layout.stdout.trim().split(/\r?\n/);
+ const head=git(['symbolic-ref','--quiet','HEAD']);
+ if(layout.status!==0||!root||!hooks||scope.target(cwd,root,'workdir')!==scope.workspace||
+  head.status!==0||head.stdout.trim()!==expected)return deny();
+ if(refspec===branch){
+  const source=git(['rev-parse','--symbolic-full-name','--verify','--end-of-options',branch]);
+  if(source.status!==0||source.stderr||source.stdout.trim()!==expected)return deny();
+ }
+ const remote=git(['remote','get-url','--push','--all','origin']);
+ const urls=remote.stdout.trim().split(/\r?\n/);
+ const settings=gitSettings(git,'^(remote\\.origin\\.(mirror|push|receivepack)|push\\.(followtags|recursesubmodules|pushoption)|submodule\\.recurse|hook\\..+\\.event)$');
+ if(remote.status!==0||urls.length!==1||!urls[0]||!settings||
+  ['pre-push','reference-transaction'].some(hook=>lstatSync(resolve(cwd,hooks,hook),{throwIfNoEntry:false}))||settings.some(({key,value})=>{
+   if(key.startsWith('hook.'))return value==='pre-push'||value==='reference-transaction';
+   if(['remote.origin.push','remote.origin.receivepack','push.pushoption'].includes(key))return true;
+   return !/^(?:false|no|off|0)$/i.test(value);
+  }))return deny();
+ return 'push' as const;
 }
 
 const stageOptions=new Set(['-A','--all','-u','--update','-f','--force','-N','--intent-to-add','--ignore-removal','-v','--verbose']);
@@ -679,8 +708,13 @@ export function checkPowerShellCommand(scope:ReadScope,cwd:string,tokens:ShellTo
 }
 
 export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershell:boolean,canWrite:boolean,git?:GitReadBinding,
- observe?:{isWrite:(command:string)=>boolean;onDenial:(error:ReadScopeError)=>void},projectChecks=false):'read'|'write'{
+ observe?:{isWrite:(command:string)=>boolean;onDenial:(error:ReadScopeError)=>void},projectChecks=false):'read'|'write'|'push'{
  const segments=tokenize(script,canWrite);
+ if(git?.allowRunBranchPush&&canWrite&&segments.length===1){
+  const [command,operation,remote,refspec,...extra]=segments[0]!.tokens;
+  if(command?.value==='git'&&!command.quoted&&operation?.value==='push'&&remote?.value==='origin'&&!extra.length)
+   return checkRunBranchPush(scope,cwd,git.branch,refspec?.value);
+ }
  const packageFiles=projectChecks?{changed:false,onDenial:observe?.onDenial}:undefined;
  let write=false;
  for(const [index,segment] of segments.entries()){

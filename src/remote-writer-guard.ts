@@ -44,7 +44,8 @@ export function runRemoteWriterGuard(root: string, branch: string, allowedPaths:
   if (tool_name !== 'Bash') throw Error('Tool has no proven scope under the remote writer guard');
 
   const shell = shellReadInput(scope, tool_input, false, cwd);
-  const write = checkShellRead(scope, shell.cwd, shell.command, false, true, {branch, writeOperations: ['add', 'commit']}) === 'write';
+  const write = checkShellRead(scope, shell.cwd, shell.command, false, true,
+    {branch, writeOperations: ['add', 'commit'], allowRunBranchPush: true}) === 'write';
   if (write && allowedPaths !== null && !allowedPaths.includes('**')) {
     throw Error('Shell write has no proven targets inside the declared file boundary');
   }

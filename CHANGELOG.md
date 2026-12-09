@@ -3,11 +3,20 @@
 ## Unreleased
 
 - Answering a planning question no longer fails with "Stale intake revision" when the worker saves the same reply at the same moment.
+- You can submit work from another shell when its PATH finds the same tools.
+- When launch settings prevent work from starting, the refusal and worker log show the differing settings with credentials redacted.
+- Doctor shows which launch settings differ from the running worker.
 - The superagent walks you through adding a project in chat, resumes where you left off, and helps route your first request.
 - Setup status reports repository readiness, configured checks and project settings without printing credentials.
 - Setup status shows the settings it can read and identifies which checks, models, permissions, spending limits or tracker settings are invalid.
 - Installing or refreshing the superagent installs a router and focused skills for setup, intake, holds and operating Crucible.
-- The installed cloud skill explains which checks can run in hosted CI and why project work stays on the local installation.
+- The cloud skill tells the superagent how to start a hosted writer and report its result.
+- Cloud writers get up to three hours when the project leaves its Developer timeout at the default.
+- Hosted writers can push their commits back to the assigned run branch on origin.
+- Claude blocks the tool call if the cloud writer guard fails to load or run.
+- The built-in Claude chat sender can deliver large writer briefs intact.
+- Cancelling or timing out a cloud writer tells the connected chat to stop the session and keeps late pushes out of the ticket branch.
+- Setup status reports cloud writers as ready when they are enabled, a chat is connected, and origin is confirmed private.
 - The superagent runs authorized commands and makes approved file edits itself during setup, intake, hold handling and recovery.
 - Run the same seeded testbed tickets on two Crucible versions and compare delivery, reviews, usage and owner questions in a Markdown report.
 - Eval runs count ticket satisfaction and supersession questions, apply matching scripted answers, and report when an owner answer is needed.

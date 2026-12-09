@@ -1,5 +1,6 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -14,6 +15,7 @@ import {GitDelivery} from '../../src/git.ts';
 import {HerdrAdapter} from '../../src/herdr.ts';
 import {loadProject} from '../../src/project.ts';
 import {FactoryStore} from '../../src/store.ts';
+import {invocationTimeouts} from '../../src/timeouts.ts';
 import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {admitDispatch,dispatchKind,releaseDispatch} from '../../src/temporal/dispatch-slots.mjs';
@@ -109,7 +111,8 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
   const make=async(name,enabled=true,review=false)=>{
     const id=randomUUID(),workspace=await git.create(project,id,join(root,'work-'+name),base);
     const author={id,directory:join(root,'dev-'+name),cwd:workspace.path,executable:process.execPath,args:['-e',''],
-      stdin:'Implement the fixture ticket.',timeoutMs:60_000,mvpGit:{branch:workspace.branch,base},agent:{role:'developer',name},
+      stdin:'Implement the fixture ticket.',timeoutMs:name==='timeout'?8_000:name==='late-finish'?250:invocationTimeouts(project).developer,
+      mvpGit:{branch:workspace.branch,base},agent:{role:'developer',name},
       ...(enabled?{remoteWriter:{project:project.id,goal:name,ticket:`fixture/${name}`,ticketLabel:name,
         maxConcurrent:project.remoteWriters.maxConcurrent,...(name==='privacy-error'?{}:{tracker:project.tracker})}}:{})};
     const verifier={id:randomUUID(),directory:join(root,'verify-'+name),cwd:workspace.path,executable:process.execPath,
@@ -128,13 +131,17 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
   };
   const start=(request)=>queue.reportRemoteWriter(request.id,{state:'started',sessionId:'cloud-'+request.goal,
     sessionUrl:'https://192.0.2.1/session/'+request.goal},actor);
-  const finish=async request=>{
-    const cloud=join(root,'cloud-writer');
+  const cloudCommit=async request=>{
+    const cloud=join(root,'cloud-'+request.goal);
     await git.command(root,'clone','-b',request.runBranch,bare,cloud);
     writeFileSync(join(cloud,'change.txt'),'cloud');
     await git.command(cloud,'add','change.txt');
     await git.command(cloud,'-c','user.name=Cloud fixture','-c','user.email=cloud@example.invalid','commit','-m','Write ticket');
-    await git.command(cloud,'push','origin','HEAD:'+request.runBranch);
+    return cloud;
+  };
+  const finish=async request=>{
+    const cloud=await cloudCommit(request);
+    await git.command(cloud,'push','origin','refs/heads/'+request.runBranch);
     queue.reportRemoteWriter(request.id,{state:'finished',commit:await git.command(cloud,'rev-parse','HEAD')},actor);
   };
 
@@ -198,13 +205,32 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
       assert.equal((await disabled.result()).exitCode,0);
       assert.deepEqual(requests('disabled'),[]);
 
-      for(const mode of ['failed','missing','cancel']){
-        const pending=await (await make(mode)).start();
+      for(const mode of ['failed','missing','cancel','timeout']){
+        const fixture=await make(mode);
+        const pending=await fixture.start();
         const request=start(await awaitRequest(mode));
-        if(mode==='cancel'){
-          await pending.cancel();
-          await assert.rejects(pending.result(),/cancel/i);
+        if(mode==='cancel'||mode==='timeout'){
+          const cloud=await cloudCommit(request);
+          if(mode==='cancel'){
+            await pending.cancel();
+            await assert.rejects(pending.result(),/cancel/i);
+          }else{
+            const outcome=await pending.result();
+            assert.equal(outcome.exitCode,1);
+            assert.match(outcome.failure,/exceeded its invocation deadline/);
+          }
           assert.equal(requests(mode)[0].state,'cancelled');
+          const notice=queue.reserveChatSend(actor.name,Date.now(),1_000);
+          assert.equal(notice.session,'fixture-superagent');
+          assert.equal(notice.event.kind,'remote-writer-cancelled');
+          assert.equal(notice.event.relatedEvent,request.id);
+          assert.equal(notice.event.remoteWriterSession,request.sessionId);
+          queue.settleChatSend(notice,undefined,0);
+          assert.equal(await git.command(bare,'branch','--list',request.runBranch),'');
+          await git.command(cloud,'push','origin','refs/heads/'+request.runBranch);
+          assert.throws(()=>queue.reportRemoteWriter(request.id,{state:'finished'},actor),/cancelled/);
+          assert.equal(await git.command(fixture.workspace.path,'rev-parse','HEAD'),base);
+          await git.command(bare,'branch','-D',request.runBranch);
         }else{
           if(mode==='missing')await git.command(bare,'branch','-D',request.runBranch);
           queue.reportRemoteWriter(request.id,mode==='failed'?{state:'failed',reason:'Cloud fixture failed'}:{state:'finished'},actor);
@@ -214,6 +240,46 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
         }
         assert.equal(await git.command(bare,'branch','--list',request.runBranch),'');
       }
+
+      const late=await make('late-finish');
+      const report=Promise.withResolvers();
+      const requestWriter=WatchQueue.prototype.requestRemoteWriter;
+      const enqueueLate=t.mock.method(WatchQueue.prototype,'requestRemoteWriter',function(input){
+        const request=requestWriter.call(this,input);
+        const started=start(request);
+        const deadline=Date.parse(request.createdAt)+late.author.timeoutMs;
+        // Run inside the first poll sleep. Synchronous fixture Git keeps the push and report in the same timer turn.
+        setTimeout(()=>{
+          try{
+            const cloud=join(root,'cloud-late-finish');
+            const runGit=(cwd,...args)=>execFileSync('git',['-c','core.longpaths=true',...args],{cwd,encoding:'utf8',windowsHide:true}).trim();
+            assert.ok(Date.now()>=deadline);
+            runGit(root,'clone','-b',request.runBranch,bare,cloud);
+            writeFileSync(join(cloud,'change.txt'),'late cloud result');
+            runGit(cloud,'add','change.txt');
+            runGit(cloud,'-c','user.name=Cloud fixture','-c','user.email=cloud@example.invalid','commit','-m','Late result');
+            runGit(cloud,'push','origin','refs/heads/'+request.runBranch);
+            const commit=runGit(cloud,'rev-parse','HEAD');
+            report.resolve(queue.reportRemoteWriter(request.id,{state:'finished',commit},actor));
+          }catch(error){report.reject(error);}
+        },Math.max(1,deadline-Date.now()+1));
+        return started;
+      });
+      const lateTurn=await late.start();
+      const [lateResult,finishedLate]=await Promise.all([lateTurn.result(),report.promise]);
+      enqueueLate.mock.restore();
+      assert.equal(lateResult.exitCode,1);
+      assert.match(lateResult.failure,/exceeded its invocation deadline/);
+      const expired=requests('late-finish')[0];
+      assert.equal(expired.state,'cancelled');
+      assert.equal(expired.reason,lateResult.failure);
+      const lateNotice=queue.reserveChatSend(actor.name,Date.now(),1_000);
+      assert.equal(lateNotice?.event.kind,'remote-writer-cancelled');
+      assert.equal(lateNotice.event.relatedEvent,finishedLate.id);
+      assert.equal(lateNotice.event.remoteWriterSession,finishedLate.sessionId);
+      queue.settleChatSend(lateNotice,undefined,0);
+      assert.equal(await git.command(late.workspace.path,'rev-parse','HEAD'),base);
+      assert.equal(await git.command(bare,'branch','--list',finishedLate.runBranch),'');
 
       const noSession=await (await make('no-session')).start();
       const requested=await awaitRequest('no-session');

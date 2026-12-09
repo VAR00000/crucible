@@ -6,24 +6,27 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@temporalio/client';
+import { NativeConnection } from '@temporalio/worker';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../../src/store.ts';
 import { GitDelivery } from '../../src/git.ts';
 import { HerdrAdapter } from '../../src/herdr.ts';
 import { processIdentity } from '../../src/process-identity.ts';
 import { localTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
 import { startRoutedAssignment, startRoutedIntakeTurn } from '../../src/temporal/assignment-client.ts';
+import { retainIntakeReply } from '../../src/temporal/activities.mjs';
 import { processConsoleTurn } from '../../src/temporal/console-turn.mjs';
+import { createFactoryWorker } from '../../src/temporal/create-worker.mjs';
 import { reconcileIntakeTurn } from '../../src/temporal/intake-turn-client.ts';
 import { factoryTaskQueue } from '../../src/temporal/worker-queue.mjs';
 import { workerReady } from '../../src/temporal/worker-readiness.ts';
-import { connectFixture, service } from './service.mjs';
+import { connectFixture, executeFixtureCommand, factoryWorkflows, service } from './service.mjs';
 
 const execute = promisify(execFile);
 
@@ -36,6 +39,65 @@ async function until(predicate, description) {
   }
   assert.fail(description);
 }
+
+test('PowerShell PATH dispatches intake to a worker started with Git Bash PATH', { skip: process.platform !== 'win32' }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-temporal-intake-path-'));
+  const repo = join(root, 'repo'), projectFile = join(root, 'project.json'), messageFile = join(root, 'message.txt');
+  const gitBashBin = join(root, 'Git', 'usr', 'bin'), powershellBin = join(root, 'PowerShell');
+  mkdirSync(repo);
+  mkdirSync(gitBashBin, { recursive: true });
+  mkdirSync(powershellBin);
+  await new GitDelivery().command(repo, 'init', '-b', 'main');
+  const project = { id: 'fixture', repo, target: 'main', checks: [{ name: 'Node', executable: process.execPath, args: ['--version'] }] };
+  const message = 'Plan a change in the fixture';
+  writeFileSync(projectFile, JSON.stringify(project));
+  writeFileSync(messageFile, message);
+  const store = new FactoryStore(join(root, 'factory.sqlite'));
+  t.after(() => store.close());
+  store.registerProject(project);
+  assert.deepEqual(store.fenceDrainedRepository(repo, 'intake-path'), []);
+  assert.deepEqual(store.selectTemporalRoute(repo, 'intake-path'), []);
+  const intake = store.createIntake(project.id, message, { backend: null, project, projectConfigFile: projectFile });
+  const reply = { message: 'A reply from the selected worker', notes: '', ready: false };
+  store.updateIntake(intake.id, intake.revision, { temporalTurnInvocation: {
+    id: randomUUID(), directory: join(root, 'invocation'), cwd: repo, executable: process.execPath,
+    args: ['-e', 'console.log(process.argv[1]);', JSON.stringify(reply)],
+  } });
+
+  const server = await service(root);
+  t.after(() => server.close());
+  const connection = await NativeConnection.connect({ address: server.address });
+  t.after(() => connection.close());
+  const binding = { address: server.address, namespace: server.namespace, identity: randomUUID(),
+    taskQueue: factoryTaskQueue(store.temporalRouteForIntake(intake.id).state) };
+  const path = process.env.PATH;
+  process.env.PATH = [gitBashBin, powershellBin, path].join(delimiter);
+  let release;
+  try {
+    release = store.claimRunner(binding);
+    const owner = store.runnerOwner();
+    const worker = await createFactoryWorker({ connection, ...binding, ...await factoryWorkflows(),
+      activities: { executeInvocation: executeFixtureCommand, retainIntakeReply,
+        acquireDispatchSlot: () => ({ admitted: true }), releaseDispatchSlot: () => {} } });
+    await worker.runUntil(async () => {
+      const cli = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
+      const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const args = [process.execPath, cli, 'intake', projectFile, messageFile, intake.id, '--state', root, '--json'];
+      const command = '& ' + args.map(arg => "'" + arg.replaceAll("'", "''") + "'").join(' ') + '\nexit $LASTEXITCODE';
+      const { stdout } = await execute(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], {
+        env: { ...process.env, PATH: [powershellBin, gitBashBin, path].join(delimiter) }, windowsHide: true, timeout: 35_000,
+      });
+      const dispatched = JSON.parse(stdout);
+      assert.ok(dispatched.temporalTurn?.runId);
+      assert.equal(dispatched.pending, false);
+      assert.deepEqual(dispatched.messages.at(-1), { role: 'assistant', content: reply.message });
+      assert.deepEqual(store.runnerOwner(), owner);
+    });
+  } finally {
+    release?.();
+    process.env.PATH = path;
+  }
+});
 
 test('CLI recovery starts, reuses and replaces the owned native Temporal worker', { skip: herdrCoreSkip || process.platform !== 'win32' }, async () => {
   const core = process.env.HERDR_CORE_PATH;

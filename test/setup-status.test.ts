@@ -14,6 +14,7 @@ import {superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {readDashboardProject} from '../src/dashboard-project.ts';
 import {testModel} from '../src/test-model.ts';
+import {fakeTrackerTools} from './fake-tracker.ts';
 
 const cli=fileURLToPath(new URL('../scripts/crucible.mjs',import.meta.url));
 
@@ -116,14 +117,74 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   const projectConfig=JSON.parse(readFileSync(file,'utf8'));
   writeFileSync(file,JSON.stringify({...projectConfig,remoteWriters:{enabled:true,maxConcurrent:2},setup:{}}));
   const enabled=await read('sample');
-  assert.equal(enabled.remoteWriters.status,'done');
-  assert.equal(enabled.remoteWriters.available,true);
+  assert.equal(enabled.remoteWriters.available,false);
+  assert.match(enabled.remoteWriters.reason,/cannot confirm.*visibility/i);
   writeFileSync(file,JSON.stringify({...projectConfig,remoteWriters:{enabled:true,maxConcurrent:0},setup:{}}));
   assert.throws(()=>loadProject(file),/remoteWriters/);
   const invalid=await read('sample');
   assert.equal(invalid.remoteWriters.available,false);
   assert.match(invalid.problem??'',/crucible\.json cannot be loaded/);
   assert.equal(invalid.checks.status,'done');
+});
+
+test('setup status requires a connected chat and a confirmed private origin for remote writers',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-remote-')),state=join(root,'state'),repo=join(root,'repo');
+  let queue:WatchQueue|undefined;
+  t.after(()=>{queue?.close();rmSync(root,{recursive:true,force:true});});
+  mkdirSync(repo);
+  mkdirSync(state);
+  useGlobalConfig(t,join(root,'global.json'));
+  const {env,calls}=fakeTrackerTools(root);
+  for(const [key,value] of Object.entries({GH_EXECUTABLE:env.GH_EXECUTABLE,FAKE_TRACKER_LOG:env.FAKE_TRACKER_LOG,
+    FAKE_GH_VISIBILITY:'private',FAKE_TRACKER_FAIL:''})){
+    const previous=process.env[key];
+    t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+    process.env[key]=value;
+  }
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:repo,stdio:'pipe'});
+  git('init','-b','main');
+  git('remote','add','origin','https://example.test/acme/tickets.git');
+  const file=join(repo,'crucible.json');
+  writeFileSync(file,JSON.stringify({id:'remote-fixture',repo,target:'main',checks:[],bootstrap:true,
+    tracker:{type:'github',repo:'acme/tickets'},remoteWriters:{enabled:true}}));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  let goal:string;
+  try{
+    store.registerProject(loadProject(file));
+    goal=store.createIntake('remote-fixture','Write a fixture change.').id;
+  }finally{store.close();}
+  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const status=()=>readSetupStatus(state,'remote-fixture',{localAppData:root});
+  const read=async()=>(await status()).remoteWriters;
+  assert.match((await read()).reason,/connected.*chat/i);
+  assert.deepEqual(calls(),[]);
+  queue=new WatchQueue(state,{autoOwnerWake:false});
+  const unrelated={name:'unrelated-listener',credential:randomUUID()};
+  queue.installSuperagent({...superagentDefaults,...unrelated,goal:randomUUID(),tool:'claude',tokenHash:'fixture-other'});
+  queue.connectSuperagentChat(unrelated,'other-chat');
+  assert.equal((await status()).superagent.chat.status,'missing');
+  assert.match((await read()).reason,/connected.*chat/i);
+  assert.deepEqual(calls(),[]);
+  const actor={name:'remote-listener',credential:randomUUID()};
+  queue.installSuperagent({...superagentDefaults,...actor,project:'remote-fixture',goal,tool:'claude',tokenHash:'fixture'});
+  queue.connectSuperagentChat(actor,'fixture-chat');
+  assert.equal((await status()).superagent.chat.status,'done');
+  assert.equal((await read()).available,false);
+  assert.match((await read()).reason,/origin push URL/i);
+  git('remote','set-url','--push','origin','https://github.com/acme/widgets.git');
+  for(const visibility of ['public','internal','unknown','private']){
+    process.env.FAKE_GH_VISIBILITY=visibility;
+    const result=await read();
+    assert.equal(result.available,visibility==='private');
+    assert.match(result.reason,new RegExp(visibility,'i'));
+  }
+  assert.deepEqual(calls().at(-1)?.args,['api','repos/acme/widgets','--hostname','github.com','--method','GET']);
+  process.env.FAKE_TRACKER_FAIL='Fixture tracker unavailable';
+  const unavailable=await read();
+  assert.equal(unavailable.available,false);
+  assert.match(unavailable.reason,/Fixture tracker unavailable/);
+  git('remote','remove','origin');
+  assert.match((await read()).reason,/origin push URL/i);
 });
 
 test('setup status keeps readable sections when individual settings are invalid',async t=>{

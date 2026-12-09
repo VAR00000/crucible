@@ -1640,6 +1640,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
       ['../../deploy/temporal/compose-service.mjs',`export function localTemporalDeployment(){throw Error('Expected the captured Temporal address');}
         export function restartRetainedTemporalDeployment(){throw Error('Unexpected Temporal recovery');}`],
       ['../../src/chat.ts',`export function assertRunnerNativeEnvironment(){}; export function inspectFactoryTerminal(){throw Error('Worker did not claim');}
+        export function runnerNativeEnvironmentError(){throw Error('Unexpected native launch environment mismatch');}
         export async function launchFactoryProcess(...args){globalThis[Symbol.for('predecessor activation launch')](...args);return 'fixture';}`],
     ]);
     const hooks=registerHooks({resolve(specifier,context,nextResolve){

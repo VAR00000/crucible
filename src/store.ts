@@ -7,7 +7,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type { Workspace } from './git.ts';
 import type { Invocation, Handle, VerificationTiming } from './herdr.ts';
 import { processIdentity } from './process-identity.ts';
-import {nativeLaunchFingerprint} from './native-launch-environment.ts';
+import {nativeLaunchIdentity,type LaunchIdentity} from './native-launch-environment.ts';
 import {inspectWorkerJob} from './windows-job.ts';
 import {sameBackendSelection} from './backend-config.ts';
 import type { Project } from './project.ts';
@@ -326,9 +326,9 @@ export interface TemporalWorkerBinding {
   identity: string;
 }
 
-export interface RunnerOwner {
-  pid:number; identity:string; protocol?:number; nativeEnvironment?:string; temporal?:TemporalWorkerBinding;
-  installation?:string; state?:string; terminal?:string; launchEnvironment?:Record<string,string|null>; stopped?:boolean;
+export interface RunnerOwner extends LaunchIdentity {
+  pid:number; identity:string; protocol?:number; temporal?:TemporalWorkerBinding;
+  installation?:string; terminal?:string; stopped?:boolean;
 }
 
 export class FactoryStore {
@@ -350,7 +350,7 @@ export class FactoryStore {
   claimRunner(temporal?: TemporalWorkerBinding, installation?: string,
     lifecycle?: Pick<RunnerOwner,'state'|'terminal'|'launchEnvironment'>): () => void {
     const owner = { pid: process.pid, identity: processIdentity(process.pid), token: randomUUID(),
-      protocol: temporal ? TEMPORAL_WORKER_PROTOCOL : RUNNER_PROTOCOL, nativeEnvironment:nativeLaunchFingerprint(),
+      protocol: temporal ? TEMPORAL_WORKER_PROTOCOL : RUNNER_PROTOCOL, ...nativeLaunchIdentity(),
       ...(temporal ? { temporal } : {}), ...(installation ? { installation } : {}), ...lifecycle };
     this.database.exec('BEGIN IMMEDIATE');
     try {

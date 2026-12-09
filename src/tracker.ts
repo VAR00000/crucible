@@ -553,3 +553,11 @@ export function openTracker(config:TrackerConfig,cwd:string,env:NodeJS.ProcessEn
   if(config.type==='github')return githubTracker(config,cwd,env);
   if(config.type==='azure-devops')return azureTracker(config,cwd,env);
 }
+
+export async function assertPrivateRemoteWriterOrigin(config:TrackerConfig,cwd:string,pushUrl:string){
+  const tracker=openTracker(config,cwd);
+  if(!tracker?.repositoryVisibility)throw Error('The project tracker cannot confirm the origin repository visibility.');
+  const visibility=await tracker.repositoryVisibility(pushUrl);
+  if(!visibility.ok)throw Error(visibility.reason);
+  if(visibility.value!=='private')throw Error(`The origin repository is ${visibility.value} according to the project tracker.`);
+}

@@ -149,7 +149,16 @@ test('dashboard data includes remote writer requests and refreshes their state a
   assert.deepEqual((await read()).remoteWriterRequests,[{...finished,provider:'Claude cloud'}]);
   const pending=queue.requestRemoteWriter({...request,ticket:'ticket-2',invocation:'developer-two'});
   const failed=queue.reportRemoteWriter(pending.id,{state:'failed',reason:'Hosted creation refused'},actor);
-  assert.deepEqual((await read()).remoteWriterRequests,[finished,failed].map(item=>({...item,provider:'Claude cloud'})));
+  const third=queue.requestRemoteWriter({...request,ticket:'ticket-3',invocation:'developer-three'});
+  queue.reportRemoteWriter(third.id,{state:'started',sessionId:'cancelled-session',sessionUrl},actor);
+  const cancelled=queue.reportRemoteWriter(third.id,{state:'cancelled'});
+  assert.deepEqual((await read()).remoteWriterRequests,[finished,failed,cancelled].map(item=>({...item,provider:'Claude cloud'})));
+  assert.throws(()=>queue.reportRemoteWriter(finished.id,{state:'cancelled'}),/finished/);
+  const reason='The Claude cloud writer exceeded its invocation deadline';
+  const expired=queue.reportRemoteWriter(finished.id,{state:'cancelled',reason},undefined,Date.now(),'expired');
+  assert.equal(expired.state,'cancelled');
+  assert.equal(expired.reason,reason);
+  assert.deepEqual((await read()).remoteWriterRequests,[expired,failed,cancelled].map(item=>({...item,provider:'Claude cloud'})));
 });
 
 test('the worker recovers stalled delegation on its route and the dashboard offers one way back',async t=>{

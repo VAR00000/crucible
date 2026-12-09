@@ -43,6 +43,7 @@ import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {superagentDefaults} from './superagent-queue.ts';
 import {lastWorkerExit,readWorkerLog} from './worker-log.ts';
+import {nativeLaunchMismatch} from './native-launch-environment.ts';
 import {MachineLeases,machineLeasePath} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import {readGuardMode} from './mvp-read-guard-mode.ts';
@@ -554,6 +555,9 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     try{
       const store=new FactoryStore(database,{readOnly:true});
       try{
+        const owner=store.runnerIsAlive()?store.runnerOwner():undefined;
+        const mismatch=owner&&await check('Worker launch environment',()=>nativeLaunchMismatch(owner,system.env),undefined,false);
+        if(mismatch)rows.push({...row('Worker launch environment',false,state+' — '+mismatch,false),warning:true});
         const {auditConsistency}=await import('./consistency-audit.ts');
         const {findings,unavailable}=await auditConsistency(store,{address:profile.answers.Q3.address,env,offline:opts.offline});
         for(const note of unavailable)rows.push({...row('Consistency audit',false,note,false),warning:true});

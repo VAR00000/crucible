@@ -3,7 +3,7 @@ import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync,mkdirSync,writeFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -23,12 +23,25 @@ import {rememberProjectFile} from '../src/dashboard-actions.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 test('legacy startup rejects a mismatched live Runner before publishing selection or inspecting a provider',async()=>{
- const f=await fixture(),old=process.env.COPILOT_HOME;
+ const f=await fixture(),old=process.env.COPILOT_HOME,oldCli=process.env.TEMPORAL_CLI;
  try{
   const before=f.store.selection();process.env.COPILOT_HOME=join(f.state,'different-native-home');
-  await assert.rejects(prepareStartupBackend(f.store,f.project,f.state,undefined),/different native launch environment/);
+  const token='ghp_'+'a'.repeat(32);
+  process.env.TEMPORAL_CLI=join(f.state,token,'temporal.exe');
+  await assert.rejects(prepareStartupBackend(f.store,f.project,f.state,undefined),(error:Error)=>{
+   assert.match(error.message,/different native launch environment/);
+   assert.match(error.message,/COPILOT_HOME.*worker.*caller.*different-native-home/);
+   assert.match(error.message,/TEMPORAL_CLI.*worker.*caller.*credential redacted/);
+   assert.ok(!error.message.includes(token));
+   assert.ok(readFileSync(join(f.state,'worker.log'),'utf8').includes('different-native-home'));
+   return true;
+  });
   assert.deepEqual(f.store.selection(),before);assert.equal(f.store.runnerIsAlive(),true);
- }finally{if(old===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=old;f.close();}
+ }finally{
+  if(old===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=old;
+  if(oldCli===undefined)delete process.env.TEMPORAL_CLI;else process.env.TEMPORAL_CLI=oldCli;
+  f.close();
+ }
 });
 
 async function fixture(claimRunner=true){

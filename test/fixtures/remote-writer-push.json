@@ -1,0 +1,22 @@
+[
+  {"command":"git push origin <run>","allowed":true},
+  {"command":"git push origin refs/heads/<run>","allowed":true},
+  {"command":"git push origin HEAD:refs/heads/<run>","allowed":true},
+  {"command":"git push origin refs/heads/<run>:refs/heads/<run>","allowed":true},
+  {"command":"git push","allowed":false},
+  {"command":"git push origin","allowed":false},
+  {"command":"git push upstream <run>","allowed":false},
+  {"command":"git push origin main","allowed":false},
+  {"command":"git push origin <run> main","allowed":false},
+  {"command":"git push origin HEAD:refs/heads/main","allowed":false},
+  {"command":"git push origin main:refs/heads/<run>","allowed":false},
+  {"command":"git push origin +refs/heads/<run>","allowed":false},
+  {"command":"git push --force origin <run>","allowed":false},
+  {"command":"git push --force-with-lease origin <run>","allowed":false},
+  {"command":"git push --mirror origin","allowed":false},
+  {"command":"git push --delete origin <run>","allowed":false},
+  {"command":"git push origin :refs/heads/<run>","allowed":false},
+  {"command":"git push --follow-tags origin <run>","allowed":false},
+  {"command":"git -c remote.origin.mirror=true push origin <run>","allowed":false},
+  {"command":"git push origin <run> | cat","allowed":false}
+]

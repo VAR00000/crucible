@@ -4,6 +4,8 @@ import {readDashboardRecord} from './dashboard-launch.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
 import {selectProject} from './project-selection.ts';
 import {localProjectGit} from './project-setup-findings.ts';
+import {FactoryStore} from './store.ts';
+import {assertPrivateRemoteWriterOrigin} from './tracker.ts';
 import {readSuperagentSetup} from './watch-queue.ts';
 
 type SetupState='done'|'missing'|'declined';
@@ -30,12 +32,30 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     trackerDeclined?item('declined','The owner chose to keep tickets local.'):
     tracker.type!=='none'?item('done','A tracker binding is available.'):
       pending('tracker','No tracker binding was found.');
+  let goals:string[]=[];
+  if(registered)try{
+    const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    try{goals=store.intakes(registered.id).map(intake=>intake.id);}finally{store.close();}
+  }catch{/* Project-wide registrations are still readable if goals are unavailable. */}
   let superagentSetup;
-  try{superagentSetup=readSuperagentSetup(state);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
+  try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
   const {registrations,chats}=superagentSetup??{};
-  const agents=registrations?.filter(({name,project,goal})=>!(identity&&name!==identity||project&&project!==id||goal))
-    .map(({name,tool,paused})=>({name,tool,paused,chat:chats?chats.get(name)??'missing':'unknown'}));
+  const agents=registrations?.map(({name,tool,paused})=>({name,tool,paused,chat:chats?chats.get(name)??'missing':'unknown'}));
   const connected=agents?.some(agent=>agent.chat==='connected');
+  let remoteWriterStatus:ReturnType<typeof item>;
+  if(!details.remoteWriters?.enabled)remoteWriterStatus=pending('remoteWriters','Remote writers are disabled for this project.');
+  else if(!connected)remoteWriterStatus=item('missing','Remote writers need a connected superagent chat.');
+  else {
+    const urls=localProjectGit(path,'remote','get-url','--push','--all','origin')?.split(/\r?\n/);
+    if(urls?.length!==1||!urls[0])remoteWriterStatus=item('missing','Remote writers need exactly one origin push URL.');
+    else if(trackerProblem)remoteWriterStatus=unreadable('Tracker settings',trackerProblem);
+    else try{
+      await assertPrivateRemoteWriterOrigin(tracker.type==='github'?tracker:{type:'none'},path,urls[0]);
+      remoteWriterStatus=item('done','Remote writers are enabled, a chat is connected, and the origin is private.');
+    }catch(error){
+      remoteWriterStatus=item('missing',error instanceof Error?error.message:'The origin repository visibility could not be verified.');
+    }
+  }
   const dashboardPath=id?'/project?'+new URLSearchParams({project:id}):undefined;
   const dashboard=readDashboardRecord(join(state,'dashboard'));
   const repositoryStatus=!projects?item('missing','The project registry could not be read.'):
@@ -84,9 +104,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         pending('chat',agents?.some(agent=>agent.chat==='unreachable')?'The registered chat is unreachable.':
           registrations?'No registered superagent has a chat connection.':'Chat connection status is unavailable.'),
       agents:agents??[]},
-    remoteWriters:details.remoteWriters?.enabled
-      ?{available:true,...item('done','Remote writers are enabled for this project.')}
-      :{available:false,...pending('remoteWriters','Remote writers are disabled for this project.')},
+    remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
     intakeWorkflow:details.intakeWorkflow,
     dashboard:{projectPath:dashboardPath??null,url:dashboardPath&&dashboard?new URL(dashboardPath,'http://127.0.0.1:'+dashboard.port).href:null},
     ...(problem?{problem}:{}),

@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual,promisify} from 'node:util';
 import {assertRunnerNativeEnvironment,attachOrchestrator,inspectFactoryTerminal,launchFactoryProcess,liveCoreTerminal,readFactoryTerminalOutput} from './chat.ts';
-import {nativeChildEnvironment,nativeLaunchFingerprint} from './native-launch-environment.ts';
+import {nativeChildEnvironment,nativeLaunchFingerprint,nativeLaunchMismatch} from './native-launch-environment.ts';
 import {processIdentity} from './process-identity.ts';
 import {TEMPORAL_WORKER_PROTOCOL,type FactoryStore,type Intake} from './store.ts';
 import {sameBackendBinding,type BackendConfiguration} from './backend-config.ts';
@@ -65,7 +65,7 @@ function foregroundContext(environment=process.env):string{
 async function recoverWorkerPath(store:FactoryStore,project:Project,state:string){
  const owner=store.runnerOwner(),route=store.temporalRouteForRepository(project.repo);
  if(!route||!owner?.temporal||(owner.protocol??0)<TEMPORAL_WORKER_PROTOCOL||
-  owner.nativeEnvironment===nativeLaunchFingerprint()||!store.runnerIsAlive())return;
+  !store.runnerIsAlive()||!nativeLaunchMismatch(owner))return;
  if((process.env.HERDR_TEMPORAL_ADDRESS!==undefined&&process.env.HERDR_TEMPORAL_ADDRESS!==owner.temporal.address)||
   (process.env.HERDR_TEMPORAL_NAMESPACE!==undefined&&process.env.HERDR_TEMPORAL_NAMESPACE!==owner.temporal.namespace))return;
  if(!Number.isSafeInteger(owner.pid)||owner.pid<=0)return;
@@ -85,7 +85,7 @@ async function recoverWorkerPath(store:FactoryStore,project:Project,state:string
   const path:unknown=JSON.parse(/^const environment=(.+);\r?$/m.exec(readFileSync(file,'utf8'))?.[1]??'null')?.PATH;
   if(typeof path!=='string')return;
   const environment={...nativeChildEnvironment(),PATH:path};
-  if(nativeLaunchFingerprint(environment)!==owner.nativeEnvironment||!isDeepStrictEqual(store.runnerOwner(),owner)||
+  if(nativeLaunchMismatch(owner,environment)||!isDeepStrictEqual(store.runnerOwner(),owner)||
    processIdentity(owner.pid)!==owner.identity||!isDeepStrictEqual(store.temporalRouteForRepository(project.repo),route))return;
   return {path,worker:{owner,route}};
  }catch{
@@ -172,7 +172,7 @@ export function assertRecoveredWorker(store:FactoryStore,project:Project,configu
  {owner,route}:RecoveredWorker):void{
  const selection=store.selection();
  if(processIdentity(owner.pid)!==owner.identity||!isDeepStrictEqual(store.runnerOwner(),owner)||
-  nativeLaunchFingerprint()!==owner.nativeEnvironment||!isDeepStrictEqual(store.temporalRouteForRepository(project.repo),route)||
+  nativeLaunchMismatch(owner)||!isDeepStrictEqual(store.temporalRouteForRepository(project.repo),route)||
   selection.active!==project.id||selection.requested||
   !isDeepStrictEqual(configuration,selection.backend?.configuration))
   throw Error('The selected Worker or repository route changed before Orchestrator startup');

@@ -16,12 +16,18 @@ export function chatMessage(claim:ChatClaim) {
   if(kind==='remote-writer-request'&&claim.event.remoteWriter){
     const {runBranch,repositoryUrl,brief}=claim.event.remoteWriter;
     return [...lines,`Run branch: ${runBranch}`,`Repository: ${repositoryUrl}`,
-      'Use your session tools to start the hosted session. Give it the writer brief and have it return its work on the run branch.',
+      'Follow the crucible-cloud skill. Use the repository as the source, the run branch as the source revision and outcome branch, and the writer brief as the prompt.',
       'Report the session ID after launch, then report its final result:',
       `crucible remote-run started ${id} --session <id> [--url <url>] --as ${claim.name}`,
-      `crucible remote-run finished ${id} [--commit <sha>] --as ${claim.name}`,
+      `crucible remote-run finished ${id} --commit <sha> --as ${claim.name}`,
       `crucible remote-run failed ${id} --reason <text> --as ${claim.name}`,
       'Writer brief:',brief].join('\n');
+  }
+  if(kind==='remote-writer-cancelled'){
+    const session=claim.event.remoteWriterSession;
+    return [...lines,`Request event: ${relatedEvent}`,
+      session?`Hosted session: ${session}\nStop this hosted session.`:
+        'Stop any hosted session you launched for this request, including a launch still in progress.'].join('\n');
   }
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${resolution.decision}`);
@@ -91,18 +97,25 @@ export function claudeChatSender(env:NodeJS.ProcessEnv):ChatSender {
       `Reply with exactly ${confirmation} only if SendMessage confirms that the message was delivered to the inbox. `+
       'If it was held, queued pending permission, or failed, report the reason instead.\n'+JSON.stringify({session,text});
     const args=command?[...command.args,session,text]:[
-      '-p','--allowedTools','SendMessage','--tools','SendMessage','--output-format','stream-json','--verbose','--',prompt,
+      '-p','--allowedTools','SendMessage','--tools','SendMessage','--output-format','stream-json','--verbose',
     ];
-    return new Promise(resolve=>execFile(executable,args,{
-      signal,killSignal:'SIGKILL',windowsHide:true,env:superagentEnvironment(env),maxBuffer:256*1024,
-    },(error,stdout,stderr)=>{
-      if(signal.aborted){resolve('Chat send timed out or stopped.');return;}
-      if(error){
-        resolve(deliveryFailure(stderr)??(error.code==='ENOENT'?'Chat send command could not start.':
-          typeof error.code==='number'?`Chat send command exited with code ${error.code}.`:'Chat send command failed.'));
-        return;
+    return new Promise(resolve=>{
+      const child=execFile(executable,args,{
+        signal,killSignal:'SIGKILL',windowsHide:true,env:superagentEnvironment(env),maxBuffer:256*1024,
+      },(error,stdout,stderr)=>{
+        if(signal.aborted){resolve('Chat send timed out or stopped.');return;}
+        if(error){
+          resolve(deliveryFailure(stderr)??(error.code==='ENOENT'?'Chat send command could not start.':
+            typeof error.code==='number'?`Chat send command exited with code ${error.code}.`:'Chat send command failed.'));
+          return;
+        }
+        resolve(claudeReceipt(stdout,session,text));
+      });
+      if(!command){
+        // The child can close its input on exit or cancellation. The callback checks delivery.
+        child.stdin?.on('error',()=>{});
+        child.stdin?.end(prompt,'utf8');
       }
-      resolve(claudeReceipt(stdout,session,text));
-    }));
+    });
   };
 }

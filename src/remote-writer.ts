@@ -91,7 +91,7 @@ export async function prepareRemoteWriterRun(
     root.set(directory, `040000 tree ${tree}\t${directory}`);
   };
   const settings = {hooks: {PreToolUse: [{matcher: '*', hooks: [{
-    type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/' + guardFile + '"',
+    type: 'command', command: `node "$CLAUDE_PROJECT_DIR/.claude/${guardFile}" || { echo "Crucible remote writer guard blocked the tool." >&2; exit 2; }`,
   }]}]}};
   await replaceFiles('.claude', {
     'settings.json': JSON.stringify(settings, null, 2) + '\n',
@@ -334,7 +334,7 @@ export type RemoteWriterReport=
   | {state:'started';sessionId:string;sessionUrl?:string}
   | {state:'finished';commit?:string}
   | {state:'failed';reason:string}
-  | {state:'cancelled'};
+  | {state:'cancelled';reason?:string};
 
 export interface RemoteWriterRequest extends RemoteWriterInput {
   id:string;
@@ -350,7 +350,8 @@ export interface RemoteWriterRequest extends RemoteWriterInput {
   reason?:string;
 }
 
-export function applyRemoteWriterReport(request:RemoteWriterRequest,report:RemoteWriterReport,at:string):RemoteWriterRequest {
+export function applyRemoteWriterReport(request:RemoteWriterRequest,report:RemoteWriterReport,at:string,
+  allowFinishedCancellation=false):RemoteWriterRequest {
   if(request.state===report.state){
     switch(report.state){
       case 'started': if(request.sessionId===report.sessionId&&request.sessionUrl===report.sessionUrl)return request;break;
@@ -359,9 +360,10 @@ export function applyRemoteWriterReport(request:RemoteWriterRequest,report:Remot
       case 'cancelled': return request;
     }
   }
-  const allowed=request.state==='requested'
+  const allowed=(request.state==='requested'
     ? report.state!=='finished'
-    : request.state==='started'&&report.state!=='started';
+    : request.state==='started'&&report.state!=='started')||
+    (allowFinishedCancellation&&request.state==='finished'&&report.state==='cancelled');
   if(!allowed)throw Error(`Cannot report ${report.state} for a ${request.state} remote writer request.`);
 
   switch(report.state){

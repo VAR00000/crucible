@@ -166,10 +166,14 @@ export async function projectStartupFixture(t:TestContext,address='fixture'){
  await until(()=>store.runnerIsAlive());
  const originalWorker=store.runnerOwner()!;
  assert.equal(originalWorker.nativeEnvironment,nativeLaunchFingerprint(environment));
+ const differentPath=join(f.root,'different-path');
+ mkdirSync(differentPath);
+ // Shadow an unused tool so recovery still exercises a genuine PATH mismatch.
+ writeFileSync(join(differentPath,'claude.exe'),'unexecuted fixture');
  const caller=join(f.root,'caller.ps1');
  writeFileSync(caller,`param([switch]$Yolo,[switch]$MatchingPath,[switch]$OtherHome,[switch]$ExplicitState,[switch]$InsideHerdr,[switch]$OtherTemporal,[string]$InheritedTerminal)
  ${Object.entries(nativeLaunchEnvironment(environment)).map(([key,value])=>`\$env:${key} = ${value===null?'$null':ps(value)}`).join('\n ')}
- if (!$MatchingPath) { \$env:Path += ${ps(';'+join(f.root,'different-path'))} }
+ if (!$MatchingPath) { \$env:Path = ${ps(differentPath+';')} + \$env:Path }
  if ($OtherHome) { \$env:COPILOT_HOME = ${ps(join(f.root,'other-home'))} }
  Remove-Item Env:HERDR_FACTORY_STATE,Env:CRUCIBLE_STATE,Env:HERDR_TEMPORAL_ADDRESS,Env:HERDR_TEMPORAL_NAMESPACE -ErrorAction SilentlyContinue
  if ($InsideHerdr) { \$env:HERDR_TEMPORAL_ADDRESS = 'replacement-fixture' }

@@ -7,11 +7,13 @@ export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','es
 export type WakeKind=typeof wakeKinds[number];
 export const watchKinds=[...wakeKinds,'progress','scheduled','hold-resolved'] as const;
 export type WatchKind=typeof watchKinds[number];
-type EventKind=WatchKind|'remote-writer-request';
+const remoteWriterKinds=['remote-writer-request','remote-writer-cancelled'] as const;
+export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
+type EventKind=WatchKind|typeof remoteWriterKinds[number];
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
   schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
-  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'>};
+  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'>;remoteWriterSession?:string};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
 export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';

@@ -87,19 +87,71 @@ test('prepares an isolated run branch with a standalone Claude hook', async t =>
       cwd: f.writer, env: f.env, encoding: 'utf8',
       input: JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.writer, tool_name, tool_input}),
     });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
+    return result;
   };
-  const denial = (output: string) => assert.equal(JSON.parse(output).hookSpecificOutput.permissionDecision, 'deny');
-  assert.equal(hook('Bash', {command: 'git status --short'}), '');
+  const denial = (result: ReturnType<typeof hook>) => {
+    assert.equal(result.status,2,result.stdout||result.stderr);
+    assert.ok(result.stderr.trim());
+  };
+  assert.equal(hook('Bash', {command: 'git status --short'}).status, 0);
   denial(hook('Bash', {command: 'git status --short && git push'}));
   denial(hook('Bash', {command: 'git status --short && git add src/base.txt'}));
-  assert.equal(hook('Write', {file_path: 'src/new.txt'}), '');
+  assert.equal(hook('Write', {file_path: 'src/new.txt'}).status, 0);
   denial(hook('Write', {file_path: 'other.txt'}));
   denial(hook('Edit', {file_path: '../outside.txt'}));
   denial(hook('Edit', {file_path: '.claude/settings.json'}));
   const entries = readFileSync(join(f.writer, log), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(entries.map(row => row.command), ['git status --short']);
+});
+
+test('the remote shell corpus allows only the assigned branch to return to origin', async t => {
+  const f = await fixture(t, ['src/**']);
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/remote-writer-push.json', import.meta.url), 'utf8')) as
+    {command:string;allowed:boolean}[];
+  const check = (command:string,allowed:boolean) => {
+    const result = spawnSync(process.execPath, [join(f.writer, script)], {
+      cwd:f.writer,env:f.env,encoding:'utf8',
+      input:JSON.stringify({hook_event_name:'PreToolUse',cwd:f.writer,tool_name:'Bash',tool_input:{command}}),
+    });
+    if(allowed) {
+      assert.equal(result.status,0,command);
+      assert.equal(result.stdout.trim(),'',command);
+    }else{
+      assert.equal(result.status,2,command);
+      assert.ok(result.stderr.trim(),command);
+    }
+  };
+  for(const {command,allowed} of cases)check(command.replaceAll('<run>',f.run.branch),allowed);
+  f.write(f.writer,'src/return.txt','Cloud result\n');
+  const commit=f.commit(f.writer,'Return cloud result');
+  f.git(f.writer,'push','origin',f.ref);
+  assert.equal(f.remoteRef(),commit);
+  for(const [key,value] of [['remote.origin.mirror','true'],['push.followTags','true'],['push.recurseSubmodules','on-demand'],
+    ['remote.origin.push',f.ref+':refs/heads/main']] as const){
+    f.git(f.writer,'config',key,value);
+    check('git push origin '+f.ref,false);
+    f.git(f.writer,'config','--unset',key);
+  }
+  f.git(f.writer,'config','--add','remote.origin.pushurl',f.remote);
+  f.git(f.writer,'config','--add','remote.origin.pushurl',f.remote);
+  check('git push origin '+f.ref,false);
+  f.git(f.writer,'config','--unset-all','remote.origin.pushurl');
+  f.git(f.writer,'switch','--detach');
+  check('git push origin '+f.ref,false);
+});
+
+test('the configured Claude hook blocks when its entry point throws at import', async t => {
+  const f = await fixture(t);
+  f.write(f.writer,'.claude/throw.mjs','throw Error("Fixture guard import failed");');
+  const entry = join(f.writer,script);
+  writeFileSync(entry,'import "./throw.mjs";\n'+readFileSync(entry,'utf8'));
+  const settings = JSON.parse(readFileSync(join(f.writer,'.claude/settings.json'),'utf8'));
+  const command = settings.hooks.PreToolUse[0].hooks[0].command;
+  const result = spawnSync('git',['-c','alias.fixture-hook=!'+command,'fixture-hook'],{
+    cwd:f.writer,env:{...f.env,CLAUDE_PROJECT_DIR:f.writer.replaceAll('\\','/')},encoding:'utf8',
+  });
+  assert.equal(result.status,2,result.stderr);
+  assert.match(result.stderr,/Fixture guard import failed/);
 });
 
 test('intake extracts the appended log and excludes it from candidate commits', async t => {
@@ -308,7 +360,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   assert.ok(messages[0]!.text.startsWith(`Crucible: remote-writer-request (event ${request.id})`));
   for(const text of [input.runBranch,input.repositoryUrl,input.brief,
     `crucible remote-run started ${request.id} --session <id> [--url <url>] --as writer-chat`,
-    `crucible remote-run finished ${request.id} [--commit <sha>] --as writer-chat`,
+    `crucible remote-run finished ${request.id} --commit <sha> --as writer-chat`,
     `crucible remote-run failed ${request.id} --reason <text> --as writer-chat`])assert.ok(messages[0]!.text.includes(text),text);
 
   const sessionUrl='https://192.0.2.1/session';
@@ -341,6 +393,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   refused(run(['remote-run','cancel-request',request.id]),/finished/);
 
   const cancelled=queue.requestRemoteWriter({...input,attempt:2});
+  ok(run(['remote-run','started',cancelled.id,'--session','stop-this-session'],'writer-chat'));
   refused(run(['remote-run','cancel-request',cancelled.id],'writer-chat'),/owner/);
   ok(run(['remote-run','cancel-request',cancelled.id]));
   const cancelledRow=status().find((item:{id:string})=>item.id===cancelled.id);
@@ -350,7 +403,12 @@ test('a remote writer request reaches the connected chat once and accepts only m
   assert.deepEqual(status().find((item:{id:string})=>item.id===cancelled.id),cancelledRow);
   refused(run(['remote-run','started',cancelled.id,...start],'writer-chat'),/cancelled/);
   await delivery.pump();
-  assert.equal(messages.length,1);
+  await delivery.pump();
+  assert.equal(messages.length,2);
+  assert.equal(messages[1]!.session,'connected-chat');
+  assert.match(messages[1]!.text,/^Crucible: remote-writer-cancelled \(event [^)]+\)/);
+  assert.ok(messages[1]!.text.includes(cancelled.id));
+  assert.ok(messages[1]!.text.includes('stop-this-session'));
 
   const failed=queue.requestRemoteWriter({...input,attempt:3});
   ok(run(['remote-run','started',failed.id,'--session','failed-session'],'writer-chat'));

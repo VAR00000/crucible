@@ -26,33 +26,32 @@ export function remoteWriterGuardScript(branch: string, allowedPaths: string[] |
     }),
   ]);
 
-  return `import {registerHooks} from 'node:module';
-import {fileURLToPath} from 'node:url';
+  return `import {fileURLToPath} from 'node:url';
 const files = ${JSON.stringify(sources)};
 const modules = new URL('./crucible-guard/', import.meta.url);
 const embedded = url => url.startsWith(modules.href) ? url.slice(modules.href.length) : '';
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier.startsWith('.') && (context.parentURL === import.meta.url || embedded(context.parentURL ?? ''))) {
-      const url = new URL(specifier, context.parentURL === import.meta.url ? modules : context.parentURL).href;
-      if (!Object.hasOwn(files, embedded(url))) throw Error('Guard module is missing');
-      return {url, shortCircuit: true};
-    }
-    return next(specifier, context);
-  },
-  load(url, context, next) {
-    const file = embedded(url);
-    if (!file) return next(url, context);
-    return {format: file.endsWith('.cjs') ? 'commonjs' : 'module', source: files[file], shortCircuit: true};
-  },
-});
 try {
+  const {registerHooks} = await import('node:module');
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier.startsWith('.') && (context.parentURL === import.meta.url || embedded(context.parentURL ?? ''))) {
+        const url = new URL(specifier, context.parentURL === import.meta.url ? modules : context.parentURL).href;
+        if (!Object.hasOwn(files, embedded(url))) throw Error('Guard module is missing');
+        return {url, shortCircuit: true};
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      const file = embedded(url);
+      if (!file) return next(url, context);
+      return {format: file.endsWith('.cjs') ? 'commonjs' : 'module', source: files[file], shortCircuit: true};
+    },
+  });
   const {runRemoteWriterGuard} = await import('./remote-writer-guard${extension}');
   runRemoteWriterGuard(fileURLToPath(new URL('../', import.meta.url)), ${JSON.stringify(branch)}, ${JSON.stringify(allowedPaths)});
 } catch (error) {
-  console.log(JSON.stringify({hookSpecificOutput: {
-    hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: String(error),
-  }}));
+  console.error(String(error));
+  process.exitCode = 2;
 }
 `;
 }

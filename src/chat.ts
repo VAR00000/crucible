@@ -3,7 +3,7 @@ import {delegateSelectedTemporalIntake,processTemporalConsoleTurn} from './tempo
 import { execFile, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {randomUUID} from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
@@ -11,7 +11,8 @@ import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {RUNNER_PROTOCOL,type FactoryStore,type Intake} from './store.ts';
 import type { Project } from './project.ts';
-import {writeNativeLaunch,nativeLaunchFingerprint} from './native-launch-environment.ts';
+import {writeNativeLaunch,nativeLaunchMismatch} from './native-launch-environment.ts';
+import {workerLogger} from './worker-log.ts';
 import {herdrApp} from './herdr-view.ts';
 import {canonicalPath,samePath} from './path-identity.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
@@ -22,8 +23,16 @@ interface CoreTerminal {address:string;pid?:number;state:string;exit_code?:numbe
 export function assertRunnerNativeEnvironment(store:FactoryStore,environment=process.env):void{
  if(!store.runnerIsAlive())return;
  const owner=store.runnerOwner()!;
- if((owner.protocol??0)>=RUNNER_PROTOCOL&&owner.nativeEnvironment!==nativeLaunchFingerprint(environment))
-  throw Error('The running factory uses a different native launch environment; preserve its work and restart with matching native settings');
+ if((owner.protocol??0)<RUNNER_PROTOCOL)return;
+ const mismatch=nativeLaunchMismatch(owner,environment);
+ if(mismatch)throw runnerNativeEnvironmentError(dirname(store.filename),mismatch);
+}
+
+export function runnerNativeEnvironmentError(state:string,mismatch:string):Error{
+ const detail='The running factory uses a different native launch environment. '+mismatch+
+  ' Preserve its work and restart with matching native settings.';
+ workerLogger(state)('launch-environment-mismatch',{detail});
+ return Error(detail);
 }
 
 function factoryCore(environment=process.env):string {
