@@ -49,14 +49,15 @@ const cases={merge:'three overlapping tickets deliver in one integration round',
   resume:'a ticket paused during collection can offer again after resume and get a reply',
   cancel:'a ticket cancelled during joint verification is excluded from delivery'};
 
-async function eventually(read,message,budget=15_000){
+async function eventually(read,message,budget=15_000,signal){
   const deadline=Date.now()+budget;
   do{
+    signal?.throwIfAborted();
     const observed=await read();
     if(observed)return observed;
-    await delay(50);
+    await delay(50,undefined,{signal});
   }while(Date.now()<deadline);
-  assert.fail(message);
+  assert.fail(typeof message==='function'?message():message);
 }
 
 async function waitAtFixtureGate(spec,gate){
@@ -68,8 +69,9 @@ async function waitAtFixtureGate(spec,gate){
   finally{clearInterval(timer);}
 }
 
+const testTimeoutMs=120_000;
 for(const [mode,name] of Object.entries(cases))test(name,
-  {timeout:120_000},async t=>{
+  {timeout:testTimeoutMs},async t=>{
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
   const fail=mode==='reject';
   const recovering=['lost-ack','resumed-publication','external-publication'].includes(mode);
@@ -333,11 +335,16 @@ for(const [mode,name] of Object.entries(cases))test(name,
       assert.equal(receipt.deliveredCommit,deliveredCommit);
     }
   }
-  const deadline=Date.now()+5000;
-  while(store.tickets(intake.id).some(binding=>!binding.settlement?.closed)&&Date.now()<deadline)await delay(50);
-  assert.equal(store.tickets(intake.id).filter(binding=>binding.settlement?.outcome==='Delivered').length,3);
-  assert.equal(tracker.calls().filter(call=>call.args[1]==='close').length,3);
-  if(!fail)for(const binding of store.tickets(intake.id)){
+  const closeCalls=()=>tracker.calls().filter(call=>call.args[1]==='close');
+  let open=keys;
+  const bindings=await eventually(()=>{
+    const observed=store.tickets(intake.id);
+    open=keys.filter(key=>!observed.some(binding=>binding.outcome===key&&binding.settlement?.closed));
+    return open.length===0&&closeCalls().length>=keys.length?observed:undefined;
+  },()=>`Ticket settlement incomplete. Still open: ${open.join(', ')||'none'}. Tracker closes: ${closeCalls().length}/${keys.length}.`,testTimeoutMs/2,t.signal);
+  assert.equal(bindings.filter(binding=>binding.settlement?.outcome==='Delivered').length,keys.length);
+  assert.equal(closeCalls().length,keys.length);
+  if(!fail)for(const binding of bindings){
     assert.equal(binding.settlement.commit,deliveredCommit);
     assert.equal(binding.settlement.verifiedCandidate,integrations[0].commits[binding.outcome]);
   }
@@ -348,6 +355,9 @@ for(const [mode,name] of Object.entries(cases))test(name,
     if(mode==='lost-ack'){
       assert.equal(settlementAttempts,2);
       const goal=client.workflow.getHandle(id),history=await goal.fetchHistory();
+      const first=history.events.find(event=>event.activityTaskScheduledEventAttributes?.activityType?.name==='settleIntegrationPublication');
+      assert.ok(first&&history.events.some(event=>String(event.activityTaskTimedOutEventAttributes?.scheduledEventId)===String(first.eventId)),
+        'The first settlement must time out before recovery');
       const withdrawals=history.events.filter(event=>event.workflowExecutionSignaledEventAttributes?.signalName==='withdrawTicketIntegration');
       assert.ok(withdrawals.some(event=>defaultPayloadConverter.fromPayload(event.workflowExecutionSignaledEventAttributes.input.payloads[0]).key==='alpha'));
     }

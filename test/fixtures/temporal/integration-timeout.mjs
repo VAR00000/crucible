@@ -1,23 +1,32 @@
-import {integrationRunMs,integrationSettlementMs} from '../../../src/temporal/ticket-integration.ts';
+import {defineSignal,setHandler} from '@temporalio/workflow';
+import {integrationRunMs} from '../../../src/temporal/ticket-integration.ts';
+
+const expireOfferWait=defineSignal('fixtureExpireOfferWait');
 
 export const interceptors=()=>{
-  let alpha=false,dropped=false;
+  const offerDeadline=Promise.withResolvers();
+  let alpha=false,dropped=false,firstSettlement=true;
   return {outbound:[{
     startTimer(input,next){
-      if(alpha&&input.durationMs>integrationRunMs)return next({...input,durationMs:15_000});
-      if(alpha&&input.durationMs<=integrationSettlementMs&&input.durationMs>20_000)return next({...input,durationMs:3000});
+      if(alpha&&input.durationMs>integrationRunMs)return Promise.race([next(input),offerDeadline.promise]);
       return next(input);
     },
     scheduleActivity(input,next){
-      if(input.activityType==='settleIntegrationPublication'&&input.options.scheduleToCloseTimeout)
+      if(firstSettlement&&input.activityType==='settleIntegrationPublication'){
+        firstSettlement=false;
         return next({...input,options:{...input.options,scheduleToCloseTimeout:2000}});
+      }
       return next(input);
     },
     signalWorkflow(input,next){
-      if(input.signalName==='offerTicketIntegration')alpha=input.args[0].key==='alpha';
+      if(input.signalName==='offerTicketIntegration'&&input.args[0].key==='alpha'&&!alpha){
+        alpha=true;
+        setHandler(expireOfferWait,offerDeadline.resolve);
+      }
       if(input.signalName==='ticketIntegrationUpdate'&&input.args[0].finished&&input.target.childWorkflowId?.endsWith('/alpha')&&!dropped){
         dropped=true;
-        return Promise.resolve();
+        // Expire the offer only when the goal would send the final reply.
+        return next({...input,signalName:expireOfferWait.name,args:[]});
       }
       return next(input);
     },

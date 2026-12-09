@@ -1,4 +1,4 @@
-import {CancellationScope,condition,isCancellation,proxyActivities,sleep,uuid4} from '@temporalio/workflow';
+import {CancellationScope,condition,isCancellation,patched,proxyActivities,sleep,uuid4} from '@temporalio/workflow';
 import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../ci-check.ts';
 import {suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 
@@ -48,7 +48,9 @@ export async function retainRemoteCheck(receipt:CiReceipt,verifierDirectory:stri
 export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,ticket:CiTicket|undefined,ownerTimeoutMs:number,
   onWait:(reason:string,run?:CiRun,attempt?:Pick<CiRequest,'identity'|'directory'>)=>void,boundary?:()=>Promise<void>):Promise<CiReceipt> {
   const {check,candidate,base,policyHash,directory,identity}=request;
-  const startedAt=new Date().toISOString(),deadline=Date.now()+Math.min(check.timeoutMs??DEFAULT_CI_TIMEOUT_MS,ownerTimeoutMs);
+  const started=Date.now(),startedAt=new Date(started).toISOString();
+  const waitMs=check.timeoutMs??DEFAULT_CI_TIMEOUT_MS,ownerDeadline=started+ownerTimeoutMs;
+  let deadline=Math.min(started+waitMs,ownerDeadline);
   const branch=ciBranch(check,identity);
   if(check.export){
     onWait('Waiting for the public CI export and matching push run.');
@@ -71,6 +73,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
       ...(initialFailure?{initialFailure}:{}),startedAt,
       completedAt:new Date().toISOString()},verifierDirectory,ticket);
   }
+  const pollAfterPush=patched('named-remote-ci-poll-deadline-after-push');
   let destination:CiDestination|undefined, pushAttempted=false, pushed=false, run:CiRun|undefined;
   let observation:CiInspection={status:'unavailable',reason:'Waiting for the configured CI remote.'};
   let cleanup: string|undefined;
@@ -89,14 +92,18 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
         if ('reason' in resolved) observation={status:'unavailable',reason:resolved.reason};
         else destination=resolved;
       }
-      if (destination&&!pushed&&Date.now()<deadline) {
+      if (destination&&!pushed&&Date.now()<(pollAfterPush?ownerDeadline:deadline)) {
         const remote=destination;
         pushAttempted=true;
         const publication=await CancellationScope.nonCancellable(()=>
           retryable(activities.pushRemoteCi(request,remote),'CI publication could not be confirmed.'));
         if(CancellationScope.current().consideredCancelled)await CancellationScope.current().cancelRequested;
         if (typeof publication==='string') observation={status:'unavailable',reason:publication};
-        else pushed=true;
+        else {
+          pushed=true;
+          // Setup retries and polling have separate budgets within the owner deadline.
+          if(pollAfterPush)deadline=Math.min(Date.now()+waitMs,ownerDeadline);
+        }
       }
       if (destination&&pushed&&Date.now()<deadline) {
         observation=await retryable(activities.inspectRemoteCi(request,destination,run),{status:'unavailable',reason:'The CI service did not respond.'});

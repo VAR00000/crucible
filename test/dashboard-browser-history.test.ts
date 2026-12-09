@@ -152,7 +152,10 @@ test('each project offers Start work, its Orchestrator and its graph from the pr
   assert.match(await rust.getByRole('menuitem',{name:/^Open Orchestrator/}).innerText(),/claude CLI is not signed in/);
   await rust.getByRole('menuitem',{name:/^Open Orchestrator/}).click();
   await page.waitForFunction(()=>/claude CLI is not signed in/.test(document.getElementById('toast')!.textContent!));
-  const contrast = await page.locator('#toast[data-tone="error"]').evaluate(node=>{
+  const toast = page.locator('#toast[data-tone="error"]');
+  assert.deepEqual(await toast.evaluate(node=>getComputedStyle(node).transitionProperty.split(/,\s*/)),['opacity','transform']);
+  const contrast = await toast.evaluate(async node=>{
+    await Promise.all(node.getAnimations().map(animation=>animation.finished));
     const luminance = (color:string) => color.match(/[\d.]+/g)!.slice(0,3).map(Number)
       .map(value=>value/255).map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4)
       .reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index]!,0);

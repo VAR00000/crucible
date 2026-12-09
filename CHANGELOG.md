@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Answering a planning question no longer fails with "Stale intake revision" when the worker saves the same reply at the same moment.
 - The superagent walks you through adding a project in chat, resumes where you left off, and helps route your first request.
 - Setup status reports repository readiness, configured checks and project settings without printing credentials.
 - Setup status shows the settings it can read and identifies which checks, models, permissions, spending limits or tracker settings are invalid.
@@ -19,6 +20,7 @@
 - The test suite fails the affected test file when it finds an unreadable watcher queue.
 - The test suite waits for each file's server cleanup before checking its retained databases in read-only mode.
 - Every dashboard warning has a Mark handled action, including a warning shown on its own.
+- Dashboard toast colours switch immediately so an error stays readable when it replaces a success message.
 - Open a project from the dashboard to inspect its setup, readiness, and 7- or 30-day ticket and spending stats.
 - Project Setup lists check names, stages, and executable names and hides credentials in tracker URLs.
 - Project Readiness keeps its findings visible when the configuration cannot be loaded.

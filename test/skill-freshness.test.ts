@@ -461,14 +461,45 @@ test('SQLite writer releases when marker removal fails and a later writer can pr
  const root=mkdtempSync(join(tmpdir(),'skill-freshness-finish-cleanup-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state'),marker=join(state,'freshness-check.json'),ready=join(root,'locked'),gate=join(root,'release'),log=join(root,'holder.log'),receipt=join(root,'holder.json'),job=randomUUID();
  mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
- let holder:{pid:number;identity:string}|undefined,cleanupSafe=false,locked=false;const script=join(root,'hold-marker.ps1');writeFileSync(script,'param([string]$lockPath,[string]$readyPath,[string]$gatePath)\n$s=[System.IO.File]::Open($lockPath,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::Read)\n[System.IO.File]::WriteAllText($readyPath,"locked")\nwhile(-not (Test-Path -LiteralPath $gatePath)){Start-Sleep -Milliseconds 20}\n$s.Dispose()\n');
+ let holder:{pid:number;identity:string}|undefined;
+ const script=join(root,'hold-marker.ps1');
+ writeFileSync(script,`param([string]$lockPath,[string]$readyPath,[string]$gatePath)
+$ErrorActionPreference = 'Stop'
+while(-not (Test-Path -LiteralPath $lockPath)){
+ if(Test-Path -LiteralPath $gatePath){return}
+ Start-Sleep -Milliseconds 20
+}
+$s=[System.IO.File]::Open($lockPath,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::Read)
+try {
+ [System.IO.File]::WriteAllText($readyPath,"locked")
+ while(-not (Test-Path -LiteralPath $gatePath)){Start-Sleep -Milliseconds 20}
+} finally {$s.Dispose()}
+`);
  const powershell=join(process.env.WINDIR??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
- const api={request:async(path:string)=>{if(path.endsWith('/releases/latest')){if(!locked){locked=true;holder=launchContainedProcess(job,powershell,['-NoProfile','-NonInteractive','-File',script,marker,ready,gate],process.cwd(),log,receipt);const deadline=Date.now()+5000;while(Date.now()<deadline&&!existsSync(ready)){if(readProcessIdentity(holder.pid)!==holder.identity)break;await delay(20);}assert.equal(readFileSync(ready,'utf8'),'locked','the contained process holds a handle that denies delete sharing');}return {draft:false,prerelease:false,tag_name:'v1'};}
+ let holderReady:Promise<{ready:boolean}|{error:unknown}>|undefined;
+ const api={request:async(path:string)=>{if(path.endsWith('/releases/latest')){
+   // Readiness errors are asserted by the test after runSkillFreshness returns.
+   await holderReady;
+   return {draft:false,prerelease:false,tag_name:'v1'};
+  }
   if(path.includes('/matching-refs/'))return [{ref:'refs/tags/v1',object:{type:'commit',sha:'c'.repeat(40)}}];if(path.includes('/git/trees/'))return {tree:[{path:'.github/skills/alpha/SKILL.md',type:'blob',sha:blob(content)}]};if(path.includes('/contents/LICENSE'))return {type:'file',sha:blob(license)};if(path.includes('/compare/'))return {status:'identical'};throw Error(path);}};
- try{await assert.rejects(runSkillFreshness(state,install,()=>new Date(),api));assert.ok(holder);assert.equal(readProcessIdentity(holder.pid),holder.identity);assert.ok(inspectWorkerJob(job)>0);
+ try{
+  const owned=holder=launchContainedProcess(job,powershell,['-NoProfile','-NonInteractive','-File',script,marker,ready,gate],process.cwd(),log,receipt);
+  holderReady=(async()=>{
+   const deadline=Date.now()+30_000;
+   while(!existsSync(ready)&&Date.now()<deadline&&readProcessIdentity(owned.pid)===owned.identity)await delay(20);
+   return existsSync(ready);
+  })().then(ready=>({ready}),(error:unknown)=>({error}));
+  const failure=await runSkillFreshness(state,install,()=>new Date(),api).then(()=>undefined,(error:unknown)=>error);
+  const readiness=await holderReady;
+  if('error' in readiness)throw readiness.error;
+  assert.ok(readiness.ready,`The marker holder never became ready. ${existsSync(log)?readFileSync(log,'utf8'):''}`);
+  assert.ok(failure instanceof Error,'Removing the locked marker must fail');
+  assert.equal((failure as NodeJS.ErrnoException&{path?:string}).path,marker);
+  assert.equal(readProcessIdentity(holder.pid),holder.identity);assert.ok(inspectWorkerJob(job)>0);
   writeFileSync(gate,'release');const deadline=Date.now()+5000;while(Date.now()<deadline&&(readProcessIdentity(holder.pid)===holder.identity||inspectWorkerJob(job)>0))await delay(20);assert.notEqual(readProcessIdentity(holder.pid),holder.identity);assert.ok(inspectWorkerJob(job)<=0);
   const retry=await runSkillFreshness(state,install,()=>new Date(),api);assert.equal(retry.status,'current','the next independent writer proceeds after cleanup obstruction clears');
- }finally{writeFileSync(gate,'release');if(holder&&readProcessIdentity(holder.pid)===holder.identity&&inspectWorkerJob(job)>0)inspectWorkerJob(job,true);const deadline=Date.now()+5000;while(holder&&Date.now()<deadline&&(readProcessIdentity(holder.pid)===holder.identity||inspectWorkerJob(job)>0))await delay(20);cleanupSafe=!holder||readProcessIdentity(holder.pid)!==holder.identity&&inspectWorkerJob(job)<=0;if(cleanupSafe)rmSync(root,{recursive:true,force:true});else process.stderr.write(`Preserving finish-check fixture because contained lock holder shutdown is unverified: ${root} (pid=${holder?.pid}, identity=${holder?.identity})\n`);}
+ }finally{writeFileSync(gate,'release');if(holder&&readProcessIdentity(holder.pid)===holder.identity&&inspectWorkerJob(job)>0)inspectWorkerJob(job,true);const deadline=Date.now()+5000;while(holder&&Date.now()<deadline&&(readProcessIdentity(holder.pid)===holder.identity||inspectWorkerJob(job)>0))await delay(20);const cleanupSafe=!holder||readProcessIdentity(holder.pid)!==holder.identity&&inspectWorkerJob(job)<=0;if(cleanupSafe)rmSync(root,{recursive:true,force:true});else process.stderr.write(`Preserving finish-check fixture because contained lock holder shutdown is unverified: ${root} (pid=${holder?.pid}, identity=${holder?.identity})\n`);}
 });
 
 test('a later launch does not reuse a completed check while notification owns the writer',async()=>{

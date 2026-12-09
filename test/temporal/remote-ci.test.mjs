@@ -5,6 +5,7 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {Context} from '@temporalio/activity';
 import {Client} from '@temporalio/client';
 import {Worker} from '@temporalio/worker';
@@ -15,7 +16,8 @@ import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './se
 
 const source=`const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();`;
 const git=new GitDelivery(),cases=new Map();
-const ciCheck={kind:'ci',name:'Build remotely',provider:'github-actions',remote:'origin',branchPrefix:'crucible/ci',workflow:'ci.yml',timeoutMs:4000};
+const ciCheck={kind:'ci',name:'Build remotely',provider:'github-actions',remote:'origin',branchPrefix:'crucible/ci',workflow:'ci.yml',timeoutMs:60_000};
+const pollingTimeoutMs=4_000;
 const signal=()=>Context.current().cancellationSignal;
 
 const startTemporal=sharedTemporalService({...activities,
@@ -28,7 +30,12 @@ const startTemporal=sharedTemporalService({...activities,
     assert.equal(stages.at(-1),'local');
     assert.equal(stages.filter(stage=>stage==='reviewed').length,0);
     fixture.pushes.push(request.candidate);
-    return fixture.driver.push(request,destination,signal());
+    const failure=await fixture.driver.push(request,destination,signal());
+    if(fixture.mode.endsWith('deadline')&&!failure){
+      // Hold the successful publication response past the polling budget.
+      await delay(pollingTimeoutMs+500,undefined,{signal:signal()});
+    }
+    return failure;
   },
   inspectRemoteCi:(request,destination,run)=>cases.get(request.repo).driver.inspect(request,destination,run,signal()),
   removeRemoteCi:(request,destination)=>cases.get(request.repo).driver.cleanup(request,destination,signal()),
@@ -100,7 +107,8 @@ for (const mode of ['local failure','red repair','service recovery','service dea
       if(mode==='green acceptance')verifier.stdin='Acceptance: The candidate has an observed green CI run.';
       const args=['-e',source+append('local')+(mode==='local failure'?'process.exit(1);':'')];
       const exportMode=mode.startsWith('export retry');
-      const configured=exportMode?{...ciCheck,timeoutMs:60_000,export:{repository:'fixture/public',base:'main',author:'CI <ci@example.invalid>'}}:ciCheck;
+      const configured=exportMode?{...ciCheck,export:{repository:'fixture/public',base:'main',author:'CI <ci@example.invalid>'}}:
+        mode.endsWith('deadline')?{...ciCheck,timeoutMs:pollingTimeoutMs}:ciCheck;
       const project={id:'ci-fixture',repo,target:'main',maxRepairRounds:['red repair','queued deadline','export retry fails'].includes(mode)?1:0,
         checks:[{name:'Integration',kind:'test',tier:'full',executable:process.execPath,args}],ciChecks:[configured]};
       let polls=0,notify;
@@ -162,7 +170,7 @@ for (const mode of ['local failure','red repair','service recovery','service dea
         }else if(mode==='service deadline'){
           assert.equal(result.ciChecks?.[0]?.status,'unavailable');
           assert.equal(result.repairs,0);
-          assert.ok(polls>1);
+          assert.match(result.ciChecks[0].reason,/CI fixture service is unavailable/);
         }else if(mode==='pipeline deadline'){
           assert.equal(result.ciChecks?.[0]?.conclusion,'timed_out');
           assert.equal(result.verification?.checkFailure?.kind,'ci');

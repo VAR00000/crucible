@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { defaultPayloadConverter, WorkflowNotFoundError, type WorkflowClient, type WorkflowHandle } from '@temporalio/client';
 import type { Invocation } from '../herdr.ts';
 import { validateSourceArtifact, type IssueSource } from '../issues.ts';
@@ -7,7 +8,7 @@ import { readScopedInvocationArtifact } from '../invocation-input.ts';
 import { applyCasePlanning } from '../case-dispatch.ts';
 import { intakeProject } from '../intake-workflow.ts';
 import { isGoAhead, validateIntakeReply } from '../planning.ts';
-import type { FactoryStore, TemporalAdmission } from '../store.ts';
+import type { FactoryStore, Intake, TemporalAdmission } from '../store.ts';
 import { matchesTemporalAssignment } from '../temporal-assignment-status.ts';
 import { boundedPlanningResumeDirectory } from '../temporal-planning-artifact.ts';
 import { readbackUnavailable } from '../temporal-rpc.ts';
@@ -141,9 +142,20 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const prompt = latest.messages.findLast(item => item.role === 'user');
   const goAhead = ready && isGoAhead(prompt?.content);
   const starting = !prompt?.superagentDecision && (start || goAhead);
-  return store.updateIntake(id, latest.revision, {
+  const changes = {
     pending: false, ready, start: starting, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(ownerPending!==undefined?{ownerPending}:{}) }],
-  });
+  } satisfies Partial<Intake>;
+  try {
+    return store.updateIntake(id, latest.revision, changes);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'Stale intake revision') throw error;
+    // Another observer may have committed the same reply since we read the pending turn.
+    const saved = store.intake(id);
+    const expected = { ...latest, ...changes, revision: latest.revision + 1 };
+    if (starting && Number.isFinite(saved.deliveryStartAt)) expected.deliveryStartAt = saved.deliveryStartAt;
+    if (isDeepStrictEqual(saved, JSON.parse(JSON.stringify(expected)))) return saved;
+    throw error;
+  }
 }

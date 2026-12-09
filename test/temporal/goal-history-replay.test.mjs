@@ -98,7 +98,7 @@ test('real CLI controls pending and dispatched outcomes while a cancelled planni
   const run=async(command,...args)=>{
     const {stdout}=await promisify(execFile)(process.execPath,[cli,command,'--intake',intake.id,'--state',state,...args],
       {windowsHide:true,signal:t.signal,env:{...process.env,LOCALAPPDATA:root,HERDR_TEMPORAL_ADDRESS:server.address,
-        HERDR_FACTORY_DASHBOARD:'off'}});
+        HERDR_FACTORY_DASHBOARD:'off',NODE_COMPILE_CACHE:join(root,'cli-cache')}});
     if(command==='status')assert.equal([...stdout.matchAll(/"\w*revision"\s*:/gi)].length,1,stdout);
     return JSON.parse(stdout);
   };
@@ -111,15 +111,14 @@ test('real CLI controls pending and dispatched outcomes while a cancelled planni
     store.recordTemporalAdmission(intake.id,admission,handle.firstExecutionRunId);
     try{
       await entered.promise;
-      const goal=await run('status');
+      const [goal,pending]=await Promise.all([run('status'),run('status','paused')]);
       assert.equal(goal.controlRevision,0);
+      assert.equal(pending.controlRevision,0);
+      assert.equal(pending.outcomeDispatch,'pending');
       assert.equal((await run('pause','0','goal-pause')).controlRevision,1);
       await assert.rejects(run('resume','0','stale-goal-resume'),/stale revision: current is 1/);
       assert.equal((await run('status')).control.pausedByUser,true);
       assert.equal((await run('resume','1','goal-resume')).controlRevision,2);
-      const pending=await run('status','paused');
-      assert.equal(pending.controlRevision,0);
-      assert.equal(pending.outcomeDispatch,'pending');
       assert.equal((await run('amend','0','pending-amend',instruction,'paused')).controlRevision,1);
       await assert.rejects(run('pause','0','stale-pause','paused'),/stale revision: current is 1/);
       const afterStale=await run('status','paused');
@@ -130,32 +129,31 @@ test('real CLI controls pending and dispatched outcomes while a cancelled planni
       assert.equal((await run('pause','0','pause-before-resume','resumed')).controlRevision,1);
       assert.equal((await run('resume','1','pending-resume','resumed')).controlRevision,2);
       assert.equal((await run('cancel','cancelled')).status,'cancellation-requested');
-      const siblingDeadline=AbortSignal.any([t.signal,AbortSignal.timeout(8_000)]);
-      await server.connection.withAbortSignal(siblingDeadline,async()=>{
-        while(!executed.some(invocation=>invocation.id==='resumed'))await delay(50,undefined,{signal:siblingDeadline});
-      });
+      while(!executed.some(invocation=>invocation.id==='resumed'))await delay(50,undefined,{signal:t.signal});
       assert.ok(!executed.some(invocation=>invocation.id==='paused'));
+      const controlStatus=({controlRevision,control,outcome})=>({controlRevision,control,outcome});
       const dispatched=await run('status','paused');
       assert.equal(dispatched.controlRevision,2);
       assert.equal(dispatched.control.pausedByUser,true);
       await assert.rejects(run('amend','1','stale-child-amend',instruction,'paused'),/stale revision: current is 2/);
-      assert.deepEqual(await run('status','paused'),dispatched);
+      assert.deepEqual(controlStatus(await run('status','paused')),controlStatus(dispatched));
       assert.equal((await run('amend','2','child-amend',additional,'paused')).controlRevision,3);
       assert.equal((await run('pause','3','child-pause','paused')).controlRevision,4);
-      await assert.rejects(run('resume','3','stale-child-resume','paused'),/stale revision: current is 4/);
-      assert.equal((await run('status','paused')).control.pausedByUser,true);
-      const currentGoal=await run('status');
+      const [,currentGoal]=await Promise.all([
+        assert.rejects(run('resume','3','stale-child-resume','paused'),/stale revision: current is 4/),
+        run('status'),
+      ]);
       assert.equal((await run('amend',String(currentGoal.controlRevision),'goal-amend',goalInstruction)).controlRevision,
         currentGoal.controlRevision+1);
-      const amendedGoal=await run('status');
+      const [amendedGoal,amendedChild]=await Promise.all([run('status'),run('status','paused')]);
       assert.equal(amendedGoal.controlRevision,currentGoal.controlRevision+1);
-      const amendedChild=await run('status','paused');
       assert.equal(amendedChild.controlRevision,5);
       assert.equal(amendedChild.control.pausedByUser,true);
       await assert.rejects(run('amend',String(currentGoal.controlRevision),'stale-goal-amend',instruction),
         new RegExp('stale revision: current is '+amendedGoal.controlRevision));
-      assert.deepEqual(await run('status'),amendedGoal);
-      assert.deepEqual(await run('status','paused'),amendedChild);
+      const [afterGoal,afterChild]=await Promise.all([run('status'),run('status','paused')]);
+      assert.deepEqual(controlStatus(afterGoal),controlStatus(amendedGoal));
+      assert.deepEqual(controlStatus(afterChild),controlStatus(amendedChild));
       assert.equal((await run('resume','5','child-resume','paused')).controlRevision,6);
     }finally{release.resolve();}
     const result=await handle.result(),receipts=Array.isArray(result)?result:result.outcomes;

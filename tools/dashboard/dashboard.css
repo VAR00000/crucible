@@ -111,7 +111,7 @@ button.ghost:hover { color:var(--text); }
 .empty p:first-child { font-size:1.06rem; font-weight:600; color:var(--text); }
 .empty p + p { margin-top:6px; }
 
-.toast { position:fixed; bottom:20px; left:50%; transform:translate(-50%,20px); opacity:0; transition:.2s; background:var(--text); color:var(--bg); padding:10px 18px; border-radius:10px; font-weight:550; max-width:min(90vw,640px); pointer-events:none; }
+.toast { position:fixed; bottom:20px; left:50%; transform:translate(-50%,20px); opacity:0; transition:opacity .2s, transform .2s; background:var(--text); color:var(--bg); padding:10px 18px; border-radius:10px; font-weight:550; max-width:min(90vw,640px); pointer-events:none; }
 .toast.show { opacity:1; transform:translate(-50%,0); }
 .toast[data-tone=error] { background:var(--blocked-bg); color:var(--blocked); }
 .state { max-width:1180px; margin:0 auto; padding:0 24px 24px; color:var(--muted); font-size:.8rem; overflow-wrap:anywhere; }

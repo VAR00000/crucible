@@ -9,6 +9,7 @@ import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,writeFileSync
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
@@ -85,38 +86,64 @@ test('an open Orchestrator can await delivery while an exclusive suite runs befo
  const checkManifest=join(check,'manifest.json'),ran=join(check,'ran');
  writeFileSync(checkManifest,JSON.stringify({id:randomUUID(),directory:check,cwd:check,checkName:'delivery',executable:process.execPath,timeoutMs:8_000,
   args:['-e',`require('node:fs').writeFileSync(${JSON.stringify(ran)},'passed')`]}));
+ const controller=new AbortController();
  const until=async(condition:()=>boolean)=>{
   const deadline=Date.now()+fixtureProcessTimeoutMs;
-  while(!condition()&&Date.now()<deadline)await setTimeout(30);
-  assert.ok(condition(),`The fixture condition was not reached within ${fixtureProcessTimeoutMs} ms. ${sessionError}`);
+  while(!condition()){
+   assert.ok(Date.now()<deadline,`The fixture condition was not reached within ${fixtureProcessTimeoutMs} ms. ${sessionError}`);
+   await setTimeout(30,undefined,{signal:controller.signal});
+  }
+ };
+ const within=async<T>(pending:Promise<T>,ms:number,message:string)=>{
+  const timeout=new AbortController();
+  try{
+   return await Promise.race([pending,setTimeout(ms,undefined,{signal:timeout.signal,ref:false}).then(()=>{throw Error(message);})]);
+  }finally{timeout.abort();}
  };
  let worker:ReturnType<typeof spawn>|undefined,workerClosed:Promise<unknown[]>|undefined;
- const controller=new AbortController();
- let suite:ReturnType<MachineLeases['acquire']>|undefined;
+ let suite:Awaited<ReturnType<MachineLeases['acquire']>>|undefined;
  try{
   await Promise.race([until(()=>existsSync(ready)),sessionClosed.then(()=>{throw Error('Orchestrator exited before delivery: '+sessionError);})]);
-  suite=table.acquire({kind:'suite',exclusive:true,waitMs:fixtureProcessTimeoutMs,signal:controller.signal});
-  void suite.catch(()=>{});
+  suite=await table.acquire({kind:'suite',exclusive:true,waitMs:fixtureProcessTimeoutMs,signal:controller.signal});
   worker=spawn(process.execPath,['src/invocation-worker.ts',checkManifest],{env:{...process.env,...environment},stdio:'ignore',windowsHide:true});
   workerClosed=once(worker,'close');
-  const granted=await suite;
-  await until(()=>table.list().waiting.some(row=>row.pid===worker!.pid&&row.work==='local'));
+  const pid=worker.pid;
+  void workerClosed.catch(()=>{});
+  assert.ok(pid,'The check worker did not start');
+  {
+   // The suite already opened the private lease table. Poll its queue without rerunning the ACL probe.
+   using leases=new DatabaseSync(table.path,{readOnly:true,timeout:5000});
+   const waiting=leases.prepare("SELECT 1 FROM leases WHERE pid=? AND work='local' AND acquiredAt IS NULL");
+   await Promise.race([until(()=>!!waiting.get(pid)),workerClosed.then(([code,signal])=>{
+    throw Error(`The check worker exited before admission (code ${code}, signal ${signal})`);
+   })]);
+  }
   assert.equal(session.exitCode,null,'the Orchestrator is still waiting for delivery');
   assert.equal(existsSync(ran),false,'the next check is waiting for the running suite');
-  assert.ok(table.release(granted.id,granted));
-  assert.deepEqual(await workerClosed,[0,null]);
+  assert.ok(table.release(suite.id,suite));
+  suite=undefined;
+  assert.deepEqual(await within(workerClosed,fixtureProcessTimeoutMs,'The check worker did not exit'),[0,null]);
   assert.ok(existsSync(ran));
   assert.equal(session.exitCode,null);
   writeFileSync(delivery,'');
-  assert.deepEqual(await sessionClosed,[0,null]);
+  assert.deepEqual(await within(sessionClosed,fixtureProcessTimeoutMs,`The Orchestrator did not exit. ${sessionError}`),[0,null]);
  }finally{
   controller.abort();
-  const granted=await suite?.catch(()=>undefined);if(granted)table.release(granted.id,granted);
-  writeFileSync(delivery,'');
-  if(worker&&worker.exitCode===null&&worker.signalCode===null)worker.kill();
-  await workerClosed;
-  await sessionClosed;
-  release();f.store.close();
+  try{
+   writeFileSync(delivery,'');
+   if(suite)table.release(suite.id,suite);
+  }finally{
+   const childrenClosed=Promise.allSettled([workerClosed,sessionClosed]);
+   try{
+    await within(childrenClosed,10_000,'Fixture children did not exit after delivery and lease release');
+   }catch(error){
+    for(const child of [worker,session])if(child?.pid&&child.exitCode===null&&child.signalCode===null)child.kill();
+    await within(childrenClosed,10_000,'Fixture children did not close after termination');
+    throw error;
+   }finally{
+    try{release();}finally{f.store.close();}
+   }
+  }
  }
 });
 

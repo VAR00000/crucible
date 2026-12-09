@@ -14,8 +14,100 @@ import {fileURLToPath} from 'node:url';
 import {dashboardCredentials, dashboardRecordFile, ownerKey} from '../src/dashboard-auth.ts';
 import {factoryRoot, recordDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
+import {loadProject} from '../src/project.ts';
+import {FactoryStore} from '../src/store.ts';
+import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {cliDouble, fixtureGit} from './superagent-fixture.ts';
 
 const cli = new URL('../src/cli.ts', import.meta.url);
+
+test('intake accepts an owner reply when another reader saves the same planning result', t => {
+  const {path:state, remove} = fs.mkdtempDisposableSync(join(tmpdir(), 'crucible-cli-reply-'));
+  t.after(remove);
+  const {repo} = fixtureGit(state);
+  const projectFile = join(repo, 'crucible.json'), answerFile = join(state, 'reply.txt');
+  const filename = join(state, 'factory.sqlite');
+  fs.writeFileSync(projectFile, JSON.stringify({id:'sample', repo:'.', target:'main',
+    planning:{requireCaseBlock:false}, checks:[{name:'check', executable:process.execPath, args:['--version']}]}));
+  fs.writeFileSync(answerFile, 'Use JSON.');
+  const store = new FactoryStore(filename);
+  let id: string;
+  try {
+    const project = loadProject(projectFile, undefined, state);
+    ensureTemporalRoute(store, project);
+    const draft = store.createIntake(project.id, 'Export the report.', {project, backend:null});
+    id = store.updateIntake(draft.id, draft.revision, {pending:false,
+      messages:[...draft.messages, {role:'assistant', content:'Which format?', ownerPending:true}]}).id;
+  } finally { store.close(); }
+
+  const moduleUrl = (path:string) => JSON.stringify(new URL('../' + path, import.meta.url).href);
+  const run = cliDouble(state, {'./temporal-delegation.ts':`
+    import assert from 'node:assert/strict';
+    import {createHash, randomUUID} from 'node:crypto';
+    import {mkdirSync, writeFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    import {defaultPayloadConverter} from ${JSON.stringify(import.meta.resolve('@temporalio/client'))};
+    import {FactoryStore} from ${moduleUrl('src/store.ts')};
+    import {startRoutedIntakeTurn} from ${moduleUrl('src/temporal/assignment-client.ts')};
+    import {reconcileIntakeTurn} from ${moduleUrl('src/temporal/intake-turn-client.ts')};
+    export async function processTemporalConsoleTurn(store, state, id) {
+      const current = store.intake(id);
+      assert.equal(current.messages.at(-1).content, 'Use JSON.');
+      const directory = join(state, 'invocation');
+      const invocation = {id:randomUUID(), directory, cwd:current.temporalProject.repo,
+        executable:process.execPath, args:[], timeoutMs:1000};
+      const path = join(directory, 'intake-reply.json');
+      const reply = JSON.stringify({message:'I will use JSON.', notes:'JSON selected.', ready:true, start:true, ownerPending:false,
+        brief:{outcome:'Export the report as JSON.', acceptance:['A report exports valid JSON.'], dependencies:[]}});
+      mkdirSync(directory);
+      writeFileSync(path, reply);
+      const runId = randomUUID();
+      const encode = value => ({payloads:[defaultPayloadConverter.toPayload(value)]});
+      let handle;
+      const address = '127.0.0.1:1';
+      const client = {
+        options:{namespace:'default'}, connection:{options:{address}},
+        getHandle:() => handle,
+        start:async (type, {workflowId,taskQueue,memo}) => handle = {
+          describe:async () => ({type,workflowId,taskQueue,memo,runId,status:{name:'COMPLETED'}}),
+          result:async () => ({path,sha256:createHash('sha256').update(reply).digest('hex')}),
+          fetchHistory:async () => ({events:[
+            {workflowExecutionStartedEventAttributes:{firstExecutionRunId:runId,originalExecutionRunId:runId,input:encode(invocation)}},
+            {eventId:2,activityTaskScheduledEventAttributes:{activityType:{name:'executeInvocation'},input:encode(invocation)}},
+            {activityTaskCompletedEventAttributes:{scheduledEventId:2,result:encode({state:'completed',exitCode:0,directory})}},
+            {activityTaskScheduledEventAttributes:{activityType:{name:'retainIntakeReply'},input:encode(directory)}},
+          ]}),
+        },
+      };
+      await startRoutedIntakeTurn(client,store,id,current.revision,'fixture',invocation);
+      const other = new FactoryStore(store.filename);
+      const apply = store.updateIntake.bind(store);
+      store.updateIntake = (id, revision, changes) => {
+        // A worker can commit the very same readback after the CLI reads the pending revision.
+        other.updateIntake(id, revision, {...changes, deliveryStartAt:changes.deliveryStartAt-1});
+        return apply(id, revision, changes);
+      };
+      try { return await reconcileIntakeTurn(client,store,id); }
+      finally { other.close(); }
+    }
+    export function delegateSelectedTemporalIntake(store, _state, id, revision) {
+      const intake = store.intake(id);
+      assert.equal(intake.revision, revision);
+      assert.equal(intake.start, true);
+      return {workflowId:'fixture'};
+    }`,
+  }, '');
+  const result = run(['intake', projectFile, answerFile, id, '--json']);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const reply = JSON.parse(result.stdout);
+  assert.equal(reply.pending, false);
+  assert.equal(reply.started.workflowId, 'fixture');
+  assert.deepEqual(reply.messages.slice(-2).map((message: {content:string}) => message.content),
+    ['Use JSON.', 'I will use JSON.']);
+  assert.equal(reply.revision, 3);
+});
+
 // The fullest valid positional form for each command that takes operands.
 const operands: Record<string, string[]> = {
   chat: ['project.json', 'goal'],

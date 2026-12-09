@@ -3,10 +3,10 @@ import type {DatabaseSync} from 'node:sqlite';
 export function initializeFactorySchema(db:DatabaseSync) {
   // Release schema hashes include the whitespace SQLite stores in table definitions.
   db.exec(`
+      PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
       PRAGMA foreign_keys=ON;
-      PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS intakes (id TEXT PRIMARY KEY, document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runner_lock (id INTEGER PRIMARY KEY CHECK(id = 1), owner TEXT NOT NULL);

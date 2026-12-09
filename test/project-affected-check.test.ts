@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
@@ -227,10 +227,15 @@ if __name__ == "__main__":
       mkdirSync(spec.directory,{recursive:true});
       const manifest=join(spec.directory,'invocation.json');
       writeFileSync(manifest,JSON.stringify(spec));
-      const workerExit=await execute(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{timeout:30000})
-        .then(()=>0,(error:NodeJS.ErrnoException)=>error.code);
-      const {exitCode}=JSON.parse(readFileSync(join(spec.directory,'result.json'),'utf8'));
-      assert.equal(workerExit,exitCode);
+      const worker=await execute(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{timeout:30000})
+        .then(({stdout,stderr})=>({code:0,signal:null,killed:false,stdout,stderr}),error=>({
+          code:error.code??null,signal:error.signal??null,killed:error.killed??false,
+          stdout:error.stdout??'',stderr:error.stderr??'',error:error.message,
+        }));
+      const result=join(spec.directory,'result.json');
+      assert.ok(existsSync(result),`Worker did not write ${result}. ${JSON.stringify(worker)}`);
+      const {exitCode}=JSON.parse(readFileSync(result,'utf8'));
+      assert.equal(worker.code,exitCode,JSON.stringify(worker));
       const stdout=readFileSync(join(spec.directory,'stdout.log'),'utf8');
       const stderr=readFileSync(join(spec.directory,'stderr.log'),'utf8');
       executions.push({exitCode,stdout,stderr});
@@ -247,7 +252,7 @@ if __name__ == "__main__":
       assert.equal(hasPassingCheckReceipt(spec),!affected&&exitCode===0);
       assert.equal(hasPassingCheckReceipt(spec,affected),exitCode===0);
     }
-    assert.equal(executions[0]?.exitCode,0);
+    assert.equal(executions[0]?.exitCode,0,JSON.stringify(executions[0]));
     assert.match(executions[0]!.stderr,/test_contract/);
     const affected=executions[1]!;
     assert.equal(affected.exitCode,0,affected.stderr);
