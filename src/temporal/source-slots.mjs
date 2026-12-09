@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {GitDelivery} from '../git.ts';
 import {publicationOwnership} from './publication-ownership.mjs';
+import {sweepClosedPublication} from './publication-sweep.mjs';
 import {notifySlotChange} from './goal-admission.ts';
 import {MachineLeases} from '../machine-leases.ts';
 import {machineLeasesEnabled} from '../machine-lease-settings.ts';
@@ -138,6 +139,7 @@ export async function acquireSourceSlot(project,route,owner,admission,waiter){
   let database;
   try{
     database=await slotDatabase(project);
+    await sweepClosedPublication(database,waiter.client,route?.state,waiter.signal);
     const capacity=project.concurrency??null,routeKey=JSON.stringify(route??null);
     if(!await migrateSlotDatabase(database,project,route,routeKey,waiter))return false;
     if(await reapClosedSlots(database,route,routeKey,waiter))return false;

@@ -131,6 +131,7 @@ const commands: Record<string, CommandSyntax> = {
   'superagent recheck': {usage:' <event> --reason <text>'+superagentUsage+jsonUsage,operands:[1,1],requires:'reason',options:['reason','json']},
   'superagent limits': {usage:' <name>'+wakeLimitUsage+jsonUsage,operands:[1,1],options:[...wakeLimitOptions,'json']},
   'superagent reset-session': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
+  'remote-run list': {usage:' --as <name>',operands:[0,0],requires:'as'},
   'remote-run started': {usage:' <request-id> --session <id> [--url <url>] --as <name>',operands:[1,1],requires:'as',options:['session','url']},
   'remote-run finished': {usage:' <request-id> [--commit <sha>] --as <name>',operands:[1,1],requires:'as',options:['commit']},
   'remote-run failed': {usage:' <request-id> --reason <text> --as <name>',operands:[1,1],requires:'as',options:['reason']},
@@ -403,6 +404,11 @@ if(asSuperagent||watcherCommand){
       process.exit(await ownerWakeExit(result??0,state));
     }
     if(startupCommand==='remote-run'){
+      if(commandName==='remote-run list'){
+        const pending=remoteWriterStatus().filter(request=>request.state==='requested');
+        writeFileSync(1,output().json(pending)+'\n');
+        process.exit(0);
+      }
       if(!existsSync(join(state,'watcher','queue.sqlite')))throw Error('No remote writer request with that ID is in scope.');
       const reports:Record<string,()=>RemoteWriterReport>={
         started:()=>({state:'started',sessionId:options.get('session')!,sessionUrl:options.get('url')}),
@@ -413,7 +419,9 @@ if(asSuperagent||watcherCommand){
       const queue=new WatchQueue(state,{busyMs:750});
       try{
         const request=queue.reportRemoteWriter(args[2]!,reports[args[1]!]!(),superagentContext?.actor);
-        writeFileSync(1,output().json(request)+'\n');
+        const {id,state:requestState,sessionId}=request;
+        const confirmation=requestState==='started'||requestState==='finished'?{id,state:requestState,sessionId}:request;
+        writeFileSync(1,output().json(confirmation)+'\n');
       }finally{queue.close();}
       process.exit(0);
     }

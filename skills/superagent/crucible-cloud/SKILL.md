@@ -1,6 +1,6 @@
 ---
 name: crucible-cloud
-description: Launch, report, or stop a Claude cloud writer for a Crucible chat event. Explain remote writer availability and hosted checks.
+description: Launch, report, or stop a Claude cloud writer. Recover a pending request after chat delivery fails. Explain remote writer availability and hosted checks.
 ---
 
 # Cloud execution
@@ -8,6 +8,8 @@ description: Launch, report, or stop a Claude cloud writer for a Crucible chat e
 For availability questions, run `crucible setup status [project] --json` and report `remoteWriters.available` and its reason. The local Runner performs delivery checks and independent verification. Configured checks can run in hosted CI.
 
 ## `remote-writer-request`
+
+If chat delivery fails, run `crucible remote-run list --as <name>`. Each pending request includes its ID, repository, run branch, and writer brief.
 
 1. Use your Claude cloud session tools to create a session. Set the source repository to the requested repository, the source revision to the run branch, and the outcome branch to the same run branch. Use the complete writer brief as the prompt.
 2. Report the session ID as soon as the session starts. Use the request event ID for `<request-id>` and your registered superagent name for `<name>`.

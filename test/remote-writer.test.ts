@@ -17,7 +17,7 @@ import {cliDouble} from './superagent-fixture.ts';
 const log = '.crucible-run/admitted-commands.jsonl';
 const script = '.claude/crucible-guard.mjs';
 
-async function fixture(t: TestContext, allowedPaths: string[] | null = null, baseSymlink = false) {
+async function fixture(t: TestContext, allowedPaths: string[] | null = null, baseSymlink = false, legacyLog = false) {
   const root = mkdtempSync(join(tmpdir(), 'remote-writer-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const repo = join(root, 'repo'), remote = join(root, 'remote.git'), writer = join(root, 'writer');
@@ -56,12 +56,20 @@ async function fixture(t: TestContext, allowedPaths: string[] | null = null, bas
   git(repo, 'init', '--bare', remote);
   const workspace = {path, branch: 'factory/ticket', base};
   git(repo, 'worktree', 'add', '-b', workspace.branch, path, base);
-  const run = await prepareRemoteWriterRun(workspace, 'WRK-7', 2, allowedPaths);
+  let run = await prepareRemoteWriterRun(workspace, 'WRK-7', 2, allowedPaths, undefined, ['npm run check','node -p 726','git push origin main'], ['config/']);
   assert.equal(run.branch, 'crucible/run/WRK-7-2');
   const ref = 'refs/heads/' + run.branch;
   assert.equal(git(path, 'rev-parse', ref), run.guardCommit);
   assert.equal(git(path, 'rev-parse', 'HEAD'), base);
   assert.equal(git(path, 'status', '--porcelain'), '');
+  if(legacyLog){
+    git(repo,'worktree','add',writer,run.branch);
+    write(writer,log,'');
+    git(writer,'add','--',log);
+    git(writer,'commit','--amend','-m','Set up the legacy remote writer guard');
+    run={...run,guardCommit:git(writer,'rev-parse','HEAD')};
+    git(repo,'worktree','remove',writer);
+  }
   git(repo, 'push', remote, ref);
   git(root, 'clone', '--branch', run.branch, remote, writer);
   const push = () => git(writer, 'push', 'origin', 'HEAD:' + ref);
@@ -94,36 +102,77 @@ test('prepares an isolated run branch with a standalone Claude hook', async t =>
     assert.ok(result.stderr.trim());
   };
   assert.equal(hook('Bash', {command: 'git status --short'}).status, 0);
+  assert.equal(f.git(f.writer, 'status', '--porcelain'), '');
+  f.write(f.writer, 'package.json', '{"scripts":{"test":"node --test"}}');
+  f.write(f.writer, 'e2e/example.test.js', '');
+  for (const command of ['node --test e2e/', 'npm test', 'npm run check', 'git status && git log && ls && cat src/base.txt']) {
+    const result = hook('Bash', {command});
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const search = hook('Glob', {pattern: '**/*.txt'});
+  assert.equal(search.status, 0, search.stderr);
+  denial(hook('Glob', {pattern: '../*.txt'}));
+  denial(hook('Bash', {command: 'node --test ../outside.js'}));
+  denial(hook('Bash', {command: 'npm run unconfigured'}));
   denial(hook('Bash', {command: 'git status --short && git push'}));
   denial(hook('Bash', {command: 'git status --short && git add src/base.txt'}));
   assert.equal(hook('Write', {file_path: 'src/new.txt'}).status, 0);
   denial(hook('Write', {file_path: 'other.txt'}));
   denial(hook('Edit', {file_path: '../outside.txt'}));
   denial(hook('Edit', {file_path: '.claude/settings.json'}));
-  const entries = readFileSync(join(f.writer, log), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(entries.map(row => row.command), ['git status --short']);
+  denial(hook('Edit', {file_path: '.github/workflows/ci.yml'}));
+  denial(hook('Edit', {file_path: 'config/settings.json'}));
+  const entries = readFileSync(join(f.writer, '.git/crucible-admitted-commands.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(entries.map(row => row.command), ['git status --short', 'node --test e2e/', 'npm test', 'npm run check',
+    'git status && git log && ls && cat src/base.txt']);
 });
 
-test('the remote shell corpus allows only the assigned branch to return to origin', async t => {
+test('the remote guard logs Git status and a configured check in linked worktree metadata', async t => {
+  const f = await fixture(t);
+  const linked = join(dirname(f.writer), 'linked');
+  f.git(f.writer, 'worktree', 'add', '--detach', linked, f.run.branch);
+  const check = 'node -p 726';
+  const commands = ['git status', check];
+  for (const command of commands) {
+    const result = spawnSync(process.execPath, [join(linked, script)], {
+      cwd: linked, env: f.env, encoding: 'utf8',
+      input: JSON.stringify({hook_event_name: 'PreToolUse', cwd: linked, tool_name: 'Bash', tool_input: {command}}),
+    });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.equal(execFileSync(process.execPath, ['-p', '726'], {cwd: linked, encoding: 'utf8'}).trim(), '726');
+  assert.equal(f.git(linked, 'status', '--porcelain'), '');
+  const directory = f.git(linked, 'rev-parse', '--absolute-git-dir');
+  const entries = readFileSync(join(directory, 'crucible-admitted-commands.jsonl'), 'utf8').trim().split('\n');
+  assert.deepEqual(entries.map(line => JSON.parse(line).command), commands);
+  assert.equal(existsSync(join(f.writer, '.git/crucible-admitted-commands.jsonl')), false);
+});
+
+test('the remote shell corpus covers scoped searches and pushes to the assigned branch', async t => {
   const f = await fixture(t, ['src/**']);
   const cases = JSON.parse(readFileSync(new URL('./fixtures/remote-writer-push.json', import.meta.url), 'utf8')) as
-    {command:string;allowed:boolean}[];
-  const check = (command:string,allowed:boolean) => {
+    {command:string;allowed:boolean;updated?:string}[];
+  const check = (command:string,allowed:boolean,updated?:string) => {
     const result = spawnSync(process.execPath, [join(f.writer, script)], {
       cwd:f.writer,env:f.env,encoding:'utf8',
       input:JSON.stringify({hook_event_name:'PreToolUse',cwd:f.writer,tool_name:'Bash',tool_input:{command}}),
     });
     if(allowed) {
-      assert.equal(result.status,0,command);
-      assert.equal(result.stdout.trim(),'',command);
+      assert.equal(result.status,0,`${command}\n${result.stderr}`);
+      if(updated) assert.deepEqual(JSON.parse(result.stdout).hookSpecificOutput,{
+        hookEventName:'PreToolUse',updatedInput:{command:updated},
+      });
+      else assert.equal(result.stdout.trim(),'',command);
     }else{
       assert.equal(result.status,2,command);
       assert.ok(result.stderr.trim(),command);
     }
   };
-  for(const {command,allowed} of cases)check(command.replaceAll('<run>',f.run.branch),allowed);
+  for(const {command,allowed,updated} of cases)check(command.replaceAll('<run>',f.run.branch),allowed,updated);
   f.write(f.writer,'src/return.txt','Cloud result\n');
   const commit=f.commit(f.writer,'Return cloud result');
+  check('git status',true);
+  assert.equal(f.git(f.writer,'status','--porcelain'),'');
   f.git(f.writer,'push','origin',f.ref);
   assert.equal(f.remoteRef(),commit);
   for(const [key,value] of [['remote.origin.mirror','true'],['push.followTags','true'],['push.recurseSubmodules','on-demand'],
@@ -138,6 +187,9 @@ test('the remote shell corpus allows only the assigned branch to return to origi
   f.git(f.writer,'config','--unset-all','remote.origin.pushurl');
   f.git(f.writer,'switch','--detach');
   check('git push origin '+f.ref,false);
+  const accepted=await f.intake();
+  assert.equal(accepted.status,'accepted',JSON.stringify(accepted));
+  assert.equal(existsSync(join(f.invocationDirectory,'admitted-commands.jsonl')),false);
 });
 
 test('the configured Claude hook blocks when its entry point throws at import', async t => {
@@ -155,7 +207,7 @@ test('the configured Claude hook blocks when its entry point throws at import', 
 });
 
 test('intake extracts the appended log and excludes it from candidate commits', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t,null,false,true);
   const recorded = JSON.stringify({command: 'git status --short'}) + '\n';
   const appended = JSON.stringify({command: 'git diff --stat'}) + '\n';
   f.write(f.writer, 'src/first.txt', 'first\n');
@@ -186,7 +238,7 @@ test('intake extracts the appended log and excludes it from candidate commits', 
 });
 
 test('intake rejects a rewritten command log and reports other changed run files', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t,null,false,true);
   const other = '.crucible-run/other.json';
   appendFileSync(join(f.writer, log), '{"command":"git status --short"}\n');
   f.commit(f.writer, 'Record command evidence');
@@ -344,6 +396,13 @@ test('a remote writer request reaches the connected chat once and accepts only m
   const request=queue.requestRemoteWriter(input);
   assert.equal(request.state,'requested');
   assert.deepEqual(queue.requestRemoteWriter(input),request);
+  const list=(name:string,runCli=cli)=>runCli(['remote-run','list'],name);
+  const pendingList=list('writer-chat');
+  ok(pendingList);
+  assert.deepEqual(JSON.parse(pendingList.stdout),[request]);
+  const otherList=list('other-chat',other);
+  ok(otherList);
+  assert.deepEqual(JSON.parse(otherList.stdout),[]);
   const report=(action:string,...flags:string[])=>run(['remote-run',action,request.id,...flags],'writer-chat');
   refused(report('finished'),/requested/);
   refused(other(['remote-run','started',request.id,'--session','cloud-session'],'other-chat'),/no remote writer request/i);
@@ -365,7 +424,9 @@ test('a remote writer request reaches the connected chat once and accepts only m
 
   const sessionUrl='https://192.0.2.1/session';
   const start=['--session','cloud-session','--url',sessionUrl];
-  ok(report('started',...start));
+  const startedReport=report('started',...start);
+  ok(startedReport);
+  assert.deepEqual(JSON.parse(startedReport.stdout),{id:request.id,state:'started',sessionId:'cloud-session'});
   const status=()=>{
     const result=run(['status','--json']);
     ok(result);
@@ -380,7 +441,10 @@ test('a remote writer request reaches the connected chat once and accepts only m
   assert.deepEqual(status(),[started]);
   refused(report('started','--session','different-session'),/started/);
   const commit='a'.repeat(40);
-  ok(report('finished','--commit',commit));
+  const finishedReport=report('finished','--commit',commit);
+  ok(finishedReport);
+  assert.deepEqual(JSON.parse(finishedReport.stdout),{id:request.id,state:'finished',sessionId:'cloud-session'});
+  assert.deepEqual(JSON.parse(list('writer-chat').stdout),[]);
   const [finished]=status();
   assert.equal(finished.state,'finished');
   assert.equal(finished.commit,commit);

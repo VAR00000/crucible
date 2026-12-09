@@ -12,6 +12,7 @@ export type TicketState=
   |{phase:'owner-hold';kind:OwnerHold['kind']}
   |{phase:'environmental-recheck'}
   |{phase:'integrating'}
+  |{phase:'waiting-repository'}
   |{phase:'final-review'}
   |{phase:'delivered'}
   |{phase:'completed'}

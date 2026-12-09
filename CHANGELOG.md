@@ -6,6 +6,15 @@
 - You can submit work from another shell when its PATH finds the same tools.
 - When launch settings prevent work from starting, the refusal and worker log show the differing settings with credentials redacted.
 - Doctor shows which launch settings differ from the running worker.
+- Setup status shows why chat delivery failed, and superagents can recover pending cloud writer requests with `crucible remote-run list`.
+- Cloud writers can run project tests and checks and use ordinary checkout reads and searches under the run guard.
+- Cloud writer briefs give checkout-ready check commands and instructions for returning the commits.
+- Cloud writer command logs stay outside the working tree so they do not block session completion.
+- Reporting a cloud writer session as started or finished prints only the request ID, state, and session ID.
+- Closing a goal releases its repository reservation.
+- A waiting delivery reclaims a reservation left by an ended goal.
+- Intake status and the dashboard show which goal holds a repository while delivery waits.
+- After two minutes of repository contention, delivery opens a Re-check hold naming the blocking goal, ticket and candidate.
 - The superagent walks you through adding a project in chat, resumes where you left off, and helps route your first request.
 - Setup status reports repository readiness, configured checks and project settings without printing credentials.
 - Setup status shows the settings it can read and identifies which checks, models, permissions, spending limits or tracker settings are invalid.

@@ -111,10 +111,14 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
   const make=async(name,enabled=true,review=false)=>{
     const id=randomUUID(),workspace=await git.create(project,id,join(root,'work-'+name),base);
     const author={id,directory:join(root,'dev-'+name),cwd:workspace.path,executable:process.execPath,args:['-e',''],
-      stdin:'Implement the fixture ticket.',timeoutMs:name==='timeout'?8_000:name==='late-finish'?250:invocationTimeouts(project).developer,
+      stdin:'Commit there and never push. Read C:/local/instruction-bundle.\n\nAssignment:\n'+JSON.stringify({
+        role:'developer',outcome:'Implement the fixture ticket.',acceptance:['The fixture contains cloud output.'],
+        checkScheduler:['serialized-check-cli.ts'],recoveryReader:'recovery-evidence-cli.ts',artifactDirectory:'C:/local/artifacts',
+      })+"\n\nBefore returning the role's JSON result",timeoutMs:name==='timeout'?8_000:name==='late-finish'?250:invocationTimeouts(project).developer,
       mvpGit:{branch:workspace.branch,base},agent:{role:'developer',name},
       ...(enabled?{remoteWriter:{project:project.id,goal:name,ticket:`fixture/${name}`,ticketLabel:name,
-        maxConcurrent:project.remoteWriters.maxConcurrent,...(name==='privacy-error'?{}:{tracker:project.tracker})}}:{})};
+        maxConcurrent:project.remoteWriters.maxConcurrent,checks:['npm test','npm run check'],
+        ...(name==='privacy-error'?{}:{tracker:project.tracker})}}:{})};
     const verifier={id:randomUUID(),directory:join(root,'verify-'+name),cwd:workspace.path,executable:process.execPath,
       args:['-e',`const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict');
       assert.equal(fs.readFileSync('change.txt','utf8'),'cloud');
@@ -151,6 +155,10 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
   try{
     const handle=await restarted.start();
     const started=start(await awaitRequest('restart'));
+    assert.match(started.brief,/Implement the fixture ticket/);
+    assert.match(started.brief,/The fixture contains cloud output/);
+    assert.match(started.brief,/\nnpm test\nnpm run check/);
+    assert.doesNotMatch(started.brief,/never push|C:\/local|checkScheduler|serialized-check|recovery-evidence/);
     await until(async()=>{
       const pending=(await handle.describe()).raw.pendingActivities?.find(item=>item.activityType?.name==='executeInvocation');
       return pending?.heartbeatDetails?.payloads?.some(payload=>{

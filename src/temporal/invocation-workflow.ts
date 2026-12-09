@@ -228,7 +228,7 @@ interface Review {checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'k
   narrowingDecision?:string|null;
   integrationTicket?:string;integrationGroup?:TicketIntegrationGroup;
   integrationMembers?:TicketIntegrationMember[];integrationTree?:string}
-interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number}
+interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number;retainedPublication?:true;blocker?:{goal?:string;ticket?:string;candidate?:string}}
 interface CheckObservation {mutation?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 interface ReconciliationReviewOrigin extends PassedCheckReview {
@@ -366,6 +366,7 @@ export interface TicketRun {
   preserveRecoveryInput:boolean;
   goalManaged:boolean;
   ticketState:TicketState;
+  repositoryWait?:string;
   narrowingRounds:number|undefined;
   scopedNarrowing:boolean;
   loop:LoopController | undefined;
@@ -560,7 +561,8 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   run.nestedChildren=new Map<string,Promise<ChildWorkflowHandle<typeof invocationProof>>>();
   run.nestedHeld=new Set<string>();
   run.unconfirmedNestedStop=false;
-  setHandler(defineQuery('activeWorkerViews'),()=>({invocation:run.activeView,children:[...run.nestedChildren.keys()]}));
+  setHandler(defineQuery('activeWorkerViews'),()=>({invocation:run.activeView,children:[...run.nestedChildren.keys()],
+    ...(run.repositoryWait?{phase:run.repositoryWait}:{})}));
   // Query state is reconstructed from the existing history. It adds no effect,
   // command, scheduler or second lifecycle authority to replayed workflows.
   setHandler(defineQuery('workflowReports'),()=>({revision:run.amendments.applied,controlRevision:run.controlRevision,
@@ -945,7 +947,8 @@ function developTicket(run:TicketRun,briefRevision:number,offerIntegration:Retur
     },run.transportRecovery,(prior,policy)=>{
       run.recordedSupersededAttempt=true;
       recordAttempt(run,prior,policy);
-    },offerIntegration,observeAttemptPhase.bind(undefined,run),run.costRepair||run.repairs);
+    },offerIntegration,observeAttemptPhase.bind(undefined,run),run.costRepair||run.repairs)
+    .finally(()=>{run.repositoryWait=undefined;});
 }
 
 function retainInvocationModels(run:TicketRun,result:InvocationOutcome){
@@ -1419,10 +1422,13 @@ function completedRepairHistory(run:TicketRun){
   return run.repairHistory.length?{repairHistory:{attempts:run.repairHistory,omitted:run.attemptSequence-run.repairHistory.length}}:{};
 }
 
-function observeAttemptPhase(run:TicketRun,phase:'checking'|'reviewing'|'integrating'|'final-review'){
+type AttemptPhase='checking'|'reviewing'|'integrating'|'final-review'|'waiting-repository';
+
+function observeAttemptPhase(run:TicketRun,phase:AttemptPhase,holder?:string){
   // A speculative check can still report while interruption recovery is pending.
   if(!run.awaitingInvocation||run.ticketState.phase==='owner-hold')return;
   if(phase==='checking'&&run.ticketState.phase==='environmental-recheck')return;
+  run.repositoryWait=phase==='waiting-repository'?`waiting for repository (held by ${holder})`:undefined;
   run.ticketState={phase};
 }
 
@@ -2494,7 +2500,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
   rejectedAttempt?:RejectedAttempt,observeStage?:ObserveStage,observeReview?:(review:PassedCheckReview,retainForChecks:boolean)=>void,
   transportRecovery?:TransportRecoveryControl,recordSupersededAttempt?:(outcome:InvocationOutcome,policy?:Policy)=>void,
   offerIntegration?:(member:Omit<TicketIntegrationMember,'key'|'workflowId'>)=>Promise<IntegratedDelivery|undefined>,
-  observeAttemptPhase?:(phase:'integrating'|'final-review')=>void,costRepair?:number):Promise<InvocationAttemptOutcome>{
+  observeAttemptPhase?:(phase:AttemptPhase,holder?:string)=>void,costRepair?:number):Promise<InvocationAttemptOutcome>{
   let invoked=false;
   let publishing:string|undefined;
   let openCheckWorkspace:{repo:Pick<Project,'repo'>;path:string;owner?:string}|undefined;
@@ -3390,6 +3396,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         // Keep those in the complete outcome, without duplicating them in this command.
         const {stdin:_authorPrompt,...owner}=invocation;
         let delivery:Delivery,deliveryDelay=1000;
+        let busyDeadline:number|undefined,repositoryReason:string|undefined;
         do{
           if(boundary)await boundary();
           const {execution:_authorExecution,contributions:_team,...evidence}=integrated;
@@ -3397,9 +3404,37 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           delivery=checkout||sourceMvp?await publication.deliverCandidate(owner,publicationReview,evidence,policy,verifier,sourceMvp,checkout):
             await publication.deliverCandidate(owner,publicationReview,evidence,policy,verifier);
           if(delivery.status==='busy'){
-            await sleep(deliveryDelay);
+            if(patched('bounded-repository-publication-wait')){
+              busyDeadline??=Date.now()+120_000;
+              const {goal,ticket='unknown',candidate:holderCandidate='unknown'}=delivery.blocker??{};
+              const reason=`${goal?'Goal '+goal:'An unidentified goal'} holds the repository for ticket ${ticket}, candidate ${holderCandidate}.`;
+              observeAttemptPhase?.('waiting-repository',goal??'unknown goal');
+              const remaining=busyDeadline-Date.now();
+              if(repositoryReason!==reason||remaining<=0)
+                observeStage?.('Waiting for repository',invocation,candidate,review.base,reason,
+                  undefined,new Date().toISOString());
+              repositoryReason=reason;
+              if(remaining<=0){
+                const resumeCondition='Once the blocking goal ends, choose Re-check to retry publication.';
+                observeStage?.('NeedsOwner',invocation,candidate,review.base,reason,undefined,new Date().toISOString());
+                const deadline=Date.now()+(review.ownerResponseTimeoutMs??
+                  (review.project?.holds?.ownerTimeoutHours??DEFAULT_OWNER_TIMEOUT_HOURS)*MILLISECONDS_PER_HOUR);
+                if(await awaitFinalReviewEvidence({reason,resumeCondition},deadline)==='expired')
+                  return {...integrated,delivery:{status:'unavailable',finding:reason}};
+                busyDeadline=undefined;
+                deliveryDelay=1000;
+              }else await sleep(Math.min(deliveryDelay,remaining));
+            }else await sleep(deliveryDelay);
             deliveryDelay=Math.min(deliveryDelay*2,600_000);
-          }else deliveryDelay=1000;
+          }else{
+            deliveryDelay=1000;
+            busyDeadline=undefined;
+            if(repositoryReason){
+              repositoryReason=undefined;
+              observeAttemptPhase?.('integrating');
+              observeStage?.('Integrating',invocation,candidate,review.base,undefined,undefined,new Date().toISOString());
+            }
+          }
           if(delivery.status==='recheck'&&checkPolicy){
             publishing=undefined;
             const index=delivery.index!;
@@ -3504,7 +3539,7 @@ function aggregateReviewBinding(prepared: Awaited<ReturnType<typeof prepareAggre
     ...(delivered?{delivered}:{}), ...(contractReport?{contractReport}:{}) };
 }
 
-export type AwaitFinalReviewEvidence=(waiting:AssignmentWait,deadline:number)=>Promise<'recheck'|'expired'>;
+export type AwaitFinalReviewEvidence=(waiting:Pick<AssignmentWait,'reason'|'resumeCondition'>,deadline:number)=>Promise<'recheck'|'expired'>;
 
 function underlyingFailureMessage(error:unknown):string{
   let cause=error;

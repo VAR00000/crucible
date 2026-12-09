@@ -305,7 +305,7 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
     try{const {status}=await client.workflow.getHandle(other.slice(0,other.lastIndexOf('/'))).describe();return status.name!=='RUNNING';}catch{return false;}
   }:undefined;
   const acquire=async()=>{
-    const request={repo:invocation.cwd,owner,ticket:dispatchTicket(workflowId),parallelism,stale};
+    const request={repo:invocation.cwd,owner,ticket:dispatchTicket(workflowId),parallelism,stale,client:client?.workflow};
     const remote=invocation.agent?.role==='developer'&&invocation.remoteWriter;
     const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
     if(remote&&state&&!existsSync(join(invocation.directory,remoteWriterFallbackFile)))try{

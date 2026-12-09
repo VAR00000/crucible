@@ -2,6 +2,7 @@ import type {Project} from '../project.ts';
 import type {TemporalRoute} from '../repository-ownership.ts';
 import type {Limits} from '../parallelism.ts';
 import type {PressurePause} from '../machine-probe.ts';
+import type {WorkflowClient} from '@temporalio/client';
 export interface SourceSlotExecution {
   workflowId:string;
   runId:string;
@@ -15,6 +16,7 @@ export interface SourceSlotWaiter {
   execution:SourceSlotExecution;
   attempt?:string;
   signal?:AbortSignal;
+  client?:WorkflowClient;
   isLive(execution:SourceSlotExecution):Promise<boolean>;
 }
 export interface SourceAdmission {

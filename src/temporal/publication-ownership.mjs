@@ -28,6 +28,20 @@ export function clearPublication(database, reservation) {
   }
 }
 
+export function recordPublicationOutcome(database, execution, outcome, reservation) {
+  if (!database.isTransaction) throw new Error('Publication outcome needs an ownership transaction');
+  database.exec('CREATE TABLE IF NOT EXISTS temporal_publication_outcomes (workflow_id TEXT NOT NULL, run_id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(workflow_id, run_id))');
+  database.prepare('INSERT OR IGNORE INTO temporal_publication_outcomes VALUES (?, ?, ?)')
+    .run(execution.workflowId, execution.runId, JSON.stringify(outcome));
+  clearPublication(database, reservation);
+}
+
+export function publicationGoalClosed(database, execution) {
+  return database.prepare("SELECT 1 FROM sqlite_schema WHERE name='temporal_publication_outcomes' AND type='table'").get() &&
+    database.prepare('SELECT 1 FROM temporal_publication_outcomes WHERE workflow_id=? AND run_id=?')
+      .get(execution.workflowId, execution.runId);
+}
+
 export function jointPublicationExpired(reservation) {
   if (reservation?.effect?.kind !== 'temporal-delivery' || !Number.isFinite(reservation.integration?.expiresAt)) return false;
   return reservation.integration.expiresAt <= Date.now() || isPublicationReservationOwner(reservation.owner) &&

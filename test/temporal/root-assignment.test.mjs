@@ -247,9 +247,9 @@ test('root preparation captures both qualified roles and preserves the reserved 
   }
   const first = await prepareGoalOutcome(manifest, plan[1], 'goal-work');
   const [goalAuthor, , goalReview] = first;
-  // The remote Developer uses the captured tracker policy to check the origin's visibility.
+  // The remote Developer gets the captured tracker policy and portable project checks.
   assert.deepEqual(goalAuthor.remoteWriter,{project:project.id,goal:intake.id,ticket:JSON.stringify([project.id,intake.id,'behavior']),
-    ticketLabel:'behavior',maxConcurrent:2,protectedPaths:undefined,tracker:{type:'none'}});
+    ticketLabel:'behavior',maxConcurrent:2,protectedPaths:undefined,tracker:{type:'none'},checks:['node --test']});
   assert.equal(goalReview.invocation.remoteWriter,undefined);
   if (process.platform === 'win32') {
     assert.equal(realpathSync.native(goalAuthor.cwd), join(physicalRoot, 'goal-work', 'work'));

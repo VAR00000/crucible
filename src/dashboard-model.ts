@@ -1092,14 +1092,17 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   };
   const decisionWait = (needs:NonNullable<OutcomeFacts['needs']>):OutcomeView => {
     const ci=needs.kind==='recheck'?all.at(-1)?.findLast(event=>event.ci):undefined;
+    const repositoryWait=needs.kind==='recheck'&&(last?.stage==='Waiting for repository'||
+      last?.stage==='NeedsOwner'&&facts.events.at(-2)?.stage==='Waiting for repository');
     const waitingForRunner=ci?.stage==='CI unavailable'&&ci.ci?.conclusion==='queued';
     const missingStep=needs.reason.startsWith(missingProjectCheckStep+'. ');
-    return {...base,state:'waiting',step:missingStep?missingProjectCheckStep:ci?'Waiting for your Re-check':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
+    return {...base,state:'waiting',step:missingStep?missingProjectCheckStep:repositoryWait||ci?'Waiting for your Re-check':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
       reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
       ...(needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
       ...(needs.autoApply?{autoApply:needs.autoApply}:{}),
       ...(needs.class?{holdClass:needs.class}:{}),...(needs.findings?.length?{holdFindings:needs.findings}:{}),
       next:missingStep?needs.reason.slice(missingProjectCheckStep.length+2):replacement?'Choose whether to close this ticket or run its original acceptance.':waitingForRunner?'Choose Re-check when a CI runner is available.':
+        repositoryWait?'Once the blocking goal ends, choose Re-check to retry publication.':
         needs.resumeCondition?'Re-check runs the final review again on the same candidate.':needs.kind==='recheck'?'Re-check runs its checks again on the same candidate; the tickets waiting for it continue in this goal.'
         :'Amend the ticket (the Orchestrator can split or narrow it); it then continues in this goal.'};
   };
@@ -1210,6 +1213,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     if(integration.state==='collecting'||integration.state==='withdrawing')
       return {...base,state:'waiting',step:integrationName,since:integration.startedAt,pipeline};
   }
+  if (last?.stage==='Waiting for repository') return {...base,state:'waiting',...now,pipeline,reason:last.detail};
   if (facts.activityWait) return {...base,state:'running',step:now.step+' · waiting for the Temporal worker',since:facts.activityWait,pipeline,tail:facts.tail};
   if (last?.stage==='Waiting') return {...base,state:'waiting',...now,pipeline,reason:last.detail,
     next:'Factory retries when the prerequisite changes.',tail:facts.tail};

@@ -153,7 +153,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
     store.registerProject(loadProject(file));
     goal=store.createIntake('remote-fixture','Write a fixture change.').id;
   }finally{store.close();}
-  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
   const status=()=>readSetupStatus(state,'remote-fixture',{localAppData:root});
   const read=async()=>(await status()).remoteWriters;
   assert.match((await read()).reason,/connected.*chat/i);
@@ -179,6 +179,16 @@ test('setup status requires a connected chat and a confirmed private origin for 
     assert.match(result.reason,new RegExp(visibility,'i'));
   }
   assert.deepEqual(calls().at(-1)?.args,['api','repos/acme/widgets','--hostname','github.com','--method','GET']);
+  const request=queue.requestRemoteWriter({project:'remote-fixture',goal,ticket:'fixture/1',attempt:1,
+    superagent:actor.name,runBranch:'crucible/run/1-1',repositoryUrl:'https://example.test/repo',brief:'Write the ticket'});
+  const claim=queue.reserveChatSend(actor.name,Date.now(),15_000)!;
+  assert.ok('event' in claim&&claim.event.id===request.id);
+  queue.settleChatSend(claim,'Chat send timed out or stopped.',Date.now()+60_000);
+  const deliveryFailure=await status();
+  assert.match(deliveryFailure.superagent.chat.reason,/Chat send timed out or stopped/);
+  assert.match(formatSetupStatus(deliveryFailure),/Chat send timed out or stopped/);
+  queue.reportRemoteWriter(request.id,{state:'failed',reason:'Fixture complete'},actor);
+  queue.connectSuperagentChat(actor,'replacement-chat');
   process.env.FAKE_TRACKER_FAIL='Fixture tracker unavailable';
   const unavailable=await read();
   assert.equal(unavailable.available,false);

@@ -22,15 +22,16 @@ async function scenario(t,mode){
       maxRepairRounds:mode.endsWith('deadline')||mode==='missing step'||fixtureFailure?2:mode==='conflict'?1:0}};
   const args=[owner,[],review,undefined,false,{instructions:[],applied:0},false,true];
   const encode=value=>codec.toPayload(value),decode=payload=>codec.fromPayload(payload);
+  let seconds=1;
   const activate=async jobs=>{
     const step=await workflow.activate(proto.coresdk.workflow_activation.WorkflowActivation.fromObject({
-      runId:info.runId,timestamp:{seconds:1},jobs}));
+      runId:info.runId,timestamp:{seconds},jobs}));
     assert.ok(step.successful,JSON.stringify(step.failed));
     return step.successful.commands;
   };
   let jobs=[{initializeWorkflow:{arguments:args.map(encode)}}],base='base',candidate='candidate',moved=false;
   const timers=[];
-  let busyAttempts=0,conflicted=false,lifecycle,repairInput,fixtureTimeout;
+  let conflicted=false,lifecycle,repairInput,fixtureTimeout,repositoryHold;
   const integrationCandidates=[];
   const completed=value=>({completed:{result:encode(value)}});
   const activities={
@@ -60,7 +61,7 @@ async function scenario(t,mode){
     prepareReconciledReview:()=>undefined,
     changedFailedCheckInputs:()=>mode==='integration fixture restored',
     deliverCandidate:()=>{
-      if(mode==='busy'&&busyAttempts++<12)return {status:'busy'};
+      if(mode==='busy'&&!repositoryHold)return {status:'busy',blocker:{goal:'goal-a',ticket:'A-1',candidate:'candidate-a'}};
       if(mode==='recheck')return {status:'recheck',index:1};
       if((mode==='moved'||mode==='conflict')&&!moved){moved=true;base='new-base';return {status:'moved',base};}
       return {status:'delivered',commit:candidate,base,policyHash:'policy'};
@@ -108,10 +109,25 @@ async function scenario(t,mode){
         if(Number(startToFireTimeout.seconds)===2)fixtureTimeout=seq;
         else jobs.push({fireTimer:{seq:fixtureTimeout}});
       }else if(command.cancelTimer&&fixtureFailure)continue;
+      else if((command.cancelTimer||command.updateResponse)&&mode==='busy')continue;
       else if(command.startTimer&&mode==='busy'){
-        timers.push(Number(command.startTimer.startToFireTimeout.seconds));
-        jobs.push({fireTimer:{seq:command.startTimer.seq}});
-      }else if(command.completeWorkflowExecution)return {...decode(command.completeWorkflowExecution.result),timers,lifecycle,repairInput,integrationCandidates};
+        if(seconds===121){
+          const [response]=await activate([{queryWorkflow:{queryId:'hold',queryType:'workflowReports'}}]);
+          repositoryHold=decode(response.respondToQuery.succeeded.response).needs;
+          assert.ok(repositoryHold,'publication should open a hold at the two-minute mark');
+          jobs.push({doUpdate:{id:'retry',protocolInstanceId:'retry',name:'recheck',input:[encode({hold:repositoryHold.id})],runValidator:true}});
+        }else{
+          if(!timers.length){
+            const [response]=await activate([{queryWorkflow:{queryId:'phase',queryType:'activeWorkerViews'}}]);
+            assert.equal(decode(response.respondToQuery.succeeded.response).phase,'waiting for repository (held by goal-a)');
+          }
+          const delay=Number(command.startTimer.startToFireTimeout.seconds);
+          timers.push(delay);
+          seconds+=delay;
+          jobs.push({fireTimer:{seq:command.startTimer.seq}});
+        }
+      }else if(command.completeWorkflowExecution)return {...decode(command.completeWorkflowExecution.result),timers,lifecycle,repairInput,integrationCandidates,
+        repositoryHold};
       else assert.fail('Unexpected command '+Object.keys(command));
     }
   }
@@ -138,9 +154,11 @@ for(const mode of ['restored','timeout'])test('an integration prerequisite goes 
   assert.deepEqual(result.repairKinds,{verifier:0,check:1,merge:0});
   assert.equal(result.delivery.status,'delivered');
 });
-test('busy publication backs off in the outcome workflow and caps its timer',async t=>{
+test('busy publication raises a recheck hold after two minutes',async t=>{
   const result=await scenario(t,'busy');
-  assert.deepEqual(result.timers,[1,2,4,8,16,32,64,128,256,512,600,600]);
+  assert.deepEqual(result.timers,[1,2,4,8,16,32,57]);
+  assert.equal(result.repositoryHold.kind,'recheck');
+  assert.match(result.repositoryHold.reason,/goal-a.*A-1.*candidate-a/);
   assert.equal(result.delivery.status,'delivered');
   assert.equal(result.repairHistory.attempts.length,1);
 });

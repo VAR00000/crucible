@@ -29,6 +29,11 @@ const goalPreparation=proxyActivities<{
 const ownerExpiry=proxyActivities<{
   settleExpiredOwnerHold(state:string,intake:string,key:string,reason:string):Promise<void>;
 }>({startToCloseTimeout:'30 seconds',scheduleToCloseTimeout:'30 seconds'});
+type GoalPublicationOutcome={status:'COMPLETED';result:Awaited<ReturnType<typeof runGoal>>}|
+  {status:'CANCELLED'|'FAILED';reason:string};
+const publicationOutcome=proxyActivities<{
+  recordGoalPublicationOutcome(manifest:GoalManifest,outcome:GoalPublicationOutcome):Promise<void>;
+}>({startToCloseTimeout:'15 seconds',scheduleToCloseTimeout:'2 minutes'});
 const integrationPreparation=proxyActivities<{prepareGoalIntegration:typeof prepareGoalIntegration}>({
   startToCloseTimeout:'2 minutes',scheduleToCloseTimeout:'2 minutes',retry:{maximumAttempts:1},cancellationType:'TRY_CANCEL'});
 const integrationSettlement=proxyActivities<{
@@ -59,6 +64,27 @@ function pendingControl({revision,paused,instructions}:PendingControl):PendingOu
 }
 
 export async function goalWorkflow(manifest:GoalManifest) {
+  let canPublish=false,retainedPublication=false;
+  const record=async (outcome:GoalPublicationOutcome)=>{
+    // Replay the earlier cleanup command where it was already recorded.
+    if(!(retainedPublication||canPublish&&workflowInfo().unsafe.isReplaying)||!patched('record-goal-publication-outcome'))return;
+    try{await CancellationScope.nonCancellable(()=>publicationOutcome.recordGoalPublicationOutcome(manifest,outcome));}
+    catch(error){
+      // The exact-run sweep can reclaim ownership after the goal closes.
+      if(!retainedPublication||!(error instanceof ActivityFailure))throw error;
+    }
+  };
+  let result:Awaited<ReturnType<typeof runGoal>>;
+  try{result=await runGoal(manifest,held=>{canPublish=true;retainedPublication||=held===true;});}
+  catch(error){
+    await record({status:isCancellation(error)?'CANCELLED':'FAILED',reason:error instanceof Error?error.message:String(error)});
+    throw error;
+  }
+  await record({status:'COMPLETED',result});
+  return result;
+}
+
+async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)=>void) {
   // Early versions recorded the patch at startup. Consume that marker in place
   // on replay and record a new marker only when a goal reaches affected work.
   const startedWithPendingWorkPatch=workflowInfo().unsafe.isReplaying&&patched('interruptible-pending-outcome-work');
@@ -348,6 +374,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         const prepared=await integrationPreparation.prepareGoalIntegration(manifest,members,identity,{developer:uuid4(),verifier:uuid4()});
         if('finding' in prepared){reason=prepared.finding;return;}
         const [owner,team,review]=prepared.args;
+        if(review?.deliver)observePublication();
         if(review)group.settlementDirectory=owner.directory;
         step={workflowId,keys:members.map(member=>member.key),files:prepared.files,conflicts:prepared.conflicts,state:'integrating',
           directory:owner.directory,startedAt:new Date().toISOString(),deadlineAt:new Date(group.expiresAt).toISOString()};
@@ -643,6 +670,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         if(pausedByUser)await condition(()=>!pausedByUser||!!stopped());
         if(stopped())return stopped()!;
         const workflowId=`${workflowInfo().workflowId}/outcome/${item.key}`;
+        if(args[2]?.deliver)observePublication();
         outcomeExecutions.set(item.key,workflowId);
         if(item!==finalChange&&args[2]?.ticket&&args[2].team&&args[2].deliver&&
           args[2].project&&!args[2].project.bootstrap&&!setup&&!args[2].checks?.length&&plan.length>1){
@@ -702,6 +730,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
         const verified=result.state==='completed'&&result.exitCode===0&&result.verification?.pass===true;
         const joint=published.get(item.key);
         const landed=result.delivery;
+        if(landed?.retainedPublication)observePublication(true);
         const jointDelivery=joint&&joint.candidate===result.verification?.candidate&&landed?.commit===joint.delivery.commit&&
           landed.base===joint.delivery.base&&landed.policyHash===joint.delivery.policyHash?joint:undefined;
         const delivered=verified&&!!result.verification?.candidate&&landed?.status==='delivered'&&

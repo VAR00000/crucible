@@ -2,12 +2,12 @@ import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {devNull} from 'node:os';
-import {join} from 'node:path';
+import {isAbsolute,join,relative,resolve} from 'node:path';
 import {GitDelivery, type Workspace} from './git.ts';
 import {insidePath, samePath} from './path-identity.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import type {Project} from './project.ts';
-import {remoteWriterLog} from './remote-writer-guard.ts';
+import {defaultRemoteWriterProtectedPaths} from './remote-writer-guard.ts';
 import {remoteWriterGuardScript} from './remote-writer-guard-bundle.ts';
 import {installedGit} from './windows-long-paths.ts';
 
@@ -15,6 +15,7 @@ const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const runBranch = /^crucible\/run\/[A-Za-z0-9][A-Za-z0-9-]*-[1-9]\d*$/;
 const guardFile = 'crucible-guard.mjs';
 const logName = 'admitted-commands.jsonl';
+const legacyRemoteWriterLog = '.crucible-run/' + logName;
 const temporaryDirectories = ['.claude', '.crucible-run'];
 export const remoteWriterFallbackFile='remote-writer-fallback.json';
 
@@ -36,6 +37,30 @@ type IntakeResult =
   | {status: 'rejected'; reason: string; paths: string[]; cleanupError?: string};
 
 export type RemoteWriterIntake = IntakeResult & {remoteBranchCleanup: 'succeeded' | 'failed'};
+
+const shellWord=(word:string)=>/^[a-zA-Z0-9_./:=,+@%~-]+$/.test(word)&&!word.startsWith('~')?
+  word:"'"+word.replaceAll("'","'\"'\"'")+"'";
+
+/** Render the captured project contract for a Bash checkout. Host-only commands stay with the Runner. */
+export function remoteWriterChecks(checks:readonly Pick<Project['checks'][number],'executable'|'args'>[], repo:string, cwd:string):string[] {
+  const portable=(word:string)=>{
+    if(isAbsolute(word)){
+      if(samePath(word,process.execPath))return 'node';
+      for(const root of [cwd,repo]){
+        if(samePath(root,word))return '.';
+        if(insidePath(root,word))return './'+relative(resolve(root),resolve(word)).replaceAll('\\','/');
+      }
+      return;
+    }
+    if(/^(?:[a-z]:|\\)|[\r\n\0]/i.test(word))return;
+    return word;
+  };
+  return checks.flatMap(({executable,args})=>{
+    const words=[executable,...args].map(portable);
+    if(!words[0]||words.some(word=>word===undefined))return [];
+    return [(words as string[]).map(shellWord).join(' ')];
+  });
+}
 
 function gitAt(cwd: string, commitDate?:string) {
   const executable = installedGit(cwd);
@@ -69,6 +94,7 @@ async function makeTree(git: RunGit, entries: Map<string, string>) {
 
 export async function prepareRemoteWriterRun(
   workspace: Workspace, ticket: string, attempt: number, allowedPaths: string[] | null = null, commitDate?:string,
+  checks:string[]=[], protectedPaths:string[]=[],
 ): Promise<RemoteWriterRun> {
   const branch = remoteWriterRunBranch(ticket, attempt);
   const scope = allowedPaths?.map(path => path.replace(/^\.\//, '').replace(/\/$/, '')) ?? null;
@@ -95,9 +121,8 @@ export async function prepareRemoteWriterRun(
   }]}]}};
   await replaceFiles('.claude', {
     'settings.json': JSON.stringify(settings, null, 2) + '\n',
-    [guardFile]: remoteWriterGuardScript(branch, scope),
+    [guardFile]: remoteWriterGuardScript(branch, scope, checks, normalizeProtectedPaths(protectedPaths)),
   }, ['settings.local.json']);
-  await replaceFiles('.crucible-run', {[logName]: ''});
   const tree = await makeTree(git, root);
   const guardCommit = text(await git(['-c', 'user.name=Crucible', '-c', 'user.email=guard@example.invalid', '-c', 'commit.gpgSign=false',
     'commit-tree', tree, '-p', workspace.base, '-m', 'Set up the remote writer guard']));
@@ -140,10 +165,8 @@ export async function discardRemoteWriterRun(workspace:Workspace,run:RemoteWrite
   finally{await git(['update-ref','-d',ref,run.guardCommit]);}
 }
 
-const defaultProtectedPaths = [
-  '.github/', '.gitlab-ci.yml', '.gitlab/', '.builds/', '.circleci/', 'azure-pipelines.yml',
-  '.buildkite/', 'Jenkinsfile', '.claude/', '.crucible-run/',
-];
+const normalizeProtectedPaths=(paths:string[])=>[...defaultRemoteWriterProtectedPaths,...paths]
+  .map(path=>path.replace(/\/$/,'').toLowerCase());
 
 function repositoryPath(path: string) {
   return !/[\\:\0]/.test(path) && path.split('/').every(part =>
@@ -169,7 +192,7 @@ async function findBlockedPaths(git: RunGit, commit: string, parent: string, pro
     const [beforeMode, mode, previous, blob] = entries[index]!.split(' ');
     const rawPath = entries[index + 1]!;
     const path = Buffer.from(rawPath, 'latin1').toString('utf8');
-    if (path === remoteWriterLog) {
+    if (path === legacyRemoteWriterLog) {
       if (beforeMode === ':100644' && mode === '100644') {
         const [before, after] = await Promise.all([git(['cat-file', 'blob', previous!]), git(['cat-file', 'blob', blob!])]);
         if (after.length > before.length && after.subarray(0, before.length).equals(before)) continue;
@@ -223,8 +246,7 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
   const git = gitAt(workspace.path);
   const ref = 'refs/heads/' + run.branch;
   const scratch = 'refs/crucible/intake/' + randomUUID();
-  const protectedPaths = [...defaultProtectedPaths, ...(project?.remoteWriterProtectedPaths ?? [])]
-    .map(path => path.replace(/\/$/, '').toLowerCase());
+  const protectedPaths = normalizeProtectedPaths(project?.remoteWriterProtectedPaths??[]);
   let tip: string | undefined;
   let result: IntakeResult;
   try {
@@ -273,7 +295,7 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
     if (blocked.size) throw new IntakeRejection('Remote writer changed prohibited paths', [...blocked].sort());
     const candidate = rewritten.get(tip)!;
 
-    const log = (await treeEntries(git, tip, {recursive: true, path: remoteWriterLog})).get(remoteWriterLog);
+    const log = (await treeEntries(git, tip, {recursive: true, path: legacyRemoteWriterLog})).get(legacyRemoteWriterLog);
     if (log?.startsWith('100644 blob ')) {
       const bytes = await git(['cat-file', 'blob', treeObject(log)]);
       await mkdir(invocationDirectory, {recursive: true});

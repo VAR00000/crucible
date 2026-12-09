@@ -99,14 +99,15 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
         .all({$project:project??null,$goals:JSON.stringify(goals),$identity:identity??null})
         .map(row=>({name:String(row.name),tool:String(row.tool),paused:!!row.paused}));
     }catch{/* Chat data can still be read from its own table. */}
-    let chats;
+    let chats,chatFailures;
     try{
       const exists=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get();
-      chats=new Map(exists?db.prepare('SELECT name,failure FROM watch_superagent_chats').all()
-        .map(row=>[String(row.name),row.failure===null?'connected' as const:'unreachable' as const]):[]);
+      const rows=exists?db.prepare('SELECT name,failure FROM watch_superagent_chats').all():[];
+      chats=new Map(rows.map(row=>[String(row.name),row.failure===null?'connected' as const:'unreachable' as const]));
+      chatFailures=new Map(rows.flatMap(row=>typeof row.failure==='string'?[[String(row.name),row.failure] as const]:[]));
     }catch{/* Registration data stays available if the chat table is unreadable. */}
-    return {registrations,chats};
-  })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>()};
+    return {registrations,chats,chatFailures};
+  })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>(),chatFailures:new Map<string,string>()};
 }
 
 export function readRemoteWriterRequests(state:string,scope:Partial<Pick<RemoteWriterInput,'project'|'goal'|'superagent'|'ticket'|'attempt'>>={},

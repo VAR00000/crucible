@@ -6,8 +6,10 @@ import type {Context} from '@temporalio/activity';
 import {GitDelivery,type Workspace} from '../git.ts';
 import type {Invocation} from '../herdr.ts';
 import {publishInvocationArtifact,readInvocationInput} from '../invocation-input.ts';
+import {suppliedAssignment} from '../invariant-verdict.ts';
 import {discardRemoteWriterRun,intakeRemoteWriter,prepareRemoteWriterRun,pushRemoteWriterRun,remoteWriterFallbackFile,type RemoteWriterRequest,
-  type RemoteWriterRun} from '../remote-writer.ts';
+  remoteWriterChecks,type RemoteWriterRun} from '../remote-writer.ts';
+import {configuredCheckCommand} from '../serialized-check.ts';
 import {FactoryStore} from '../store.ts';
 import {assertPrivateRemoteWriterOrigin,projectTracker} from '../tracker.ts';
 import {connectedRemoteWriterChat,readRemoteWriterRequests,WatchQueue} from '../watch-queue.ts';
@@ -159,14 +161,24 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     plan=retain(spec,'plan',plan);
     const ticket=scope.ticketLabel.replace(/[^A-Za-z0-9-]+/g,'-').replace(/^-+/,'').slice(0,48)||'ticket';
     const {workspace,remote,repositoryUrl}=plan;
-    run??=retain(spec,'guard',await prepareRemoteWriterRun(workspace,ticket,attempt(spec),spec.mvpAllowedPaths??null,plan.createdAt));
+    const checks=scope.checks??remoteWriterChecks((spec.mvpChecks??[]).flatMap(command=>configuredCheckCommand(command)??[]),
+      workspace.path,workspace.path);
+    run??=retain(spec,'guard',await prepareRemoteWriterRun(workspace,ticket,attempt(spec),spec.mvpAllowedPaths??null,
+      plan.createdAt,checks,scope.protectedPaths));
     if(superagent){
       assertActive();
       retain(spec,'push',true);
       await pushRemoteWriterRun(workspace,run,remote);
       assertActive();
-      const brief=`Work on ${run.branch} with its installed guard. Commit your source changes and return them with git push origin refs/heads/${run.branch}. The local Runner will perform checks and independent review.\n\n`+
-        (readInvocationInput(spec)||spec.agent?.task||scope.ticket);
+      const task=suppliedAssignment(readInvocationInput(spec));
+      const notes=[task?.context,task?.acceptance,task?.feedback].flat().filter((value):value is string=>typeof value==='string'&&!!value.trim());
+      const brief=[
+        `Work on ${run.branch} with its installed guard. Commit your source changes and return them with git push origin refs/heads/${run.branch}.`,
+        'Follow the repository instructions. Report the checks you ran and their results. The local Runner will perform delivery checks and independent review.',
+        typeof task?.outcome==='string'?task.outcome:spec.agent?.task||scope.ticket,
+        ...(notes.length?[notes.map(note=>'- '+note).join('\n')]:[]),
+        ...(checks.length?['Run these required checks in the checkout:\n'+checks.join('\n')]:[]),
+      ].join('\n\n');
       submitting=true;
       identify(withQueue(state,queue=>queue.requestRemoteWriter({project:scope.project,goal:scope.goal,ticket:scope.ticket,
         attempt:attempt(spec),invocation:spec.id,superagent,runBranch:run!.branch,repositoryUrl,brief})));

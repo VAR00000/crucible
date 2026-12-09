@@ -13,11 +13,12 @@ import {executeRemoteWriter,stopRemoteWriter,usesRemoteWriter} from './remote-wr
 import {closeSync,existsSync,openSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync,mkdirSync} from 'node:fs';
 import {classifyCaseFindings,ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../findings-ledger.ts';
 import {dirname,join} from 'node:path';
-import {stateLocation} from '../path-identity.ts';
+import {insidePath} from '../path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual} from 'node:util';
-import {clearPublication,jointPublicationExpired,publicationOwnership,reservePublication} from './publication-ownership.mjs';
+import {clearPublication,jointPublicationExpired,publicationGoalClosed,publicationOwnership,recordPublicationOutcome,reservePublication} from './publication-ownership.mjs';
+import {publicationGoal,sweepClosedPublication} from './publication-sweep.mjs';
 import {integrationMessageMs,ticketIntegrationAdmission} from './ticket-integration.ts';
 import {readGoal} from './goal-preparation.ts';
 import {GitDelivery,UncommittedChangesError} from '../git.ts';
@@ -701,8 +702,25 @@ async function publicationCommits(git,project,base,candidate){
   return commits?commits.split(/\s+/):[];
 }
 
+export async function recordGoalPublicationOutcome(manifest,outcome){
+  const {project,route,directory,intake}=readGoal(manifest),execution=Context.current().info.workflowExecution;
+  const common=realpathSync.native(await new GitDelivery().command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const database=join(common,'herdr-factory-owner.sqlite');
+  if(!existsSync(database))return;
+  using lock=new DatabaseSync(database);
+  lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
+  const retained=JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
+  if(!isDeepStrictEqual(retained?.admission==='temporal'?retained:retained?.route,route)){lock.exec('ROLLBACK');return;}
+  const {reservation}=publicationOwnership(retained,route);
+  const goal=reservation?.goal;
+  const own=reservation?.effect?.kind==='temporal-delivery'&&insidePath(directory,reservation.state)&&
+    (!goal||goal.intake===intake.id&&goal.workflowId===execution.workflowId&&goal.runId===execution.runId);
+  if(own)recordPublicationOutcome(lock,execution,outcome,reservation);
+  lock.exec('COMMIT');
+}
+
 export async function deliverCandidate(owner,review,outcome,policy,verifier,sourceMvp,checkout){
-  let lock;
+  let lock,readReservation,effect;
   const context=Context.current(),beat=()=>context.heartbeat({delivery:owner.id});
   let heartbeat=globalThis.setInterval(beat,1000);
   try{
@@ -715,14 +733,20 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(await common(owner.cwd)!==directory||await common(verifier.cwd)!==directory)throw Error('Delivery evidence belongs to another repository');
     const database=join(directory,'herdr-factory-owner.sqlite');
     const publication=publicationInvocation(owner,project,candidate,base,database);
-    const effect={kind:'temporal-delivery',invocation:owner.id,candidate,base,publication};
+    effect={kind:'temporal-delivery',invocation:owner.id,candidate,base,publication};
     // Reuse the repository ownership database as the local Git-effect mutex.
     // An existing runner record, including unreconciled ownership, remains authoritative.
     lock=new DatabaseSync(database);
     lock.exec('PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)');
     const retained=()=>JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
     const selected=()=>publicationOwnership(retained(),review.temporalRoute);
+    readReservation=()=>selected().reservation;
     let {reservation,route}=selected();
+    if(reservation){
+      await sweepClosedPublication(lock,context.client?.workflow,route?.state,context.cancellationSignal);
+      context.cancellationSignal.throwIfAborted();
+      ({reservation,route}=selected());
+    }
     if(!reservation||jointPublicationExpired(reservation)){
       lock.exec('BEGIN IMMEDIATE');
       ({reservation,route}=selected());
@@ -741,13 +765,16 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       }
       if(sealed||Date.now()>=group.expiresAt)return {status:'unavailable',finding:'The joint publication was withdrawn or expired.'};
     }
-    const prior=reservation&&review.priorOwners?.find(previous=>reservation.state===previous.directory&&
+    const priorOwner=reservation=>reservation&&review.priorOwners?.find(previous=>reservation.state===previous.directory&&
       isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:previous.id,candidate,base,
         publication:publicationInvocation(previous,project,candidate,base,database)}));
-    if(reservation&&!prior&&(reservation.state!==owner.directory||!isDeepStrictEqual(reservation.effect,effect))){
-      if(review.concurrentDelivery&&reservation.effect?.kind==='temporal-delivery')return {status:'busy'};
+    const competing=reservation=>reservation&&!priorOwner(reservation)&&
+      (reservation.state!==owner.directory||!isDeepStrictEqual(reservation.effect,effect));
+    if(competing(reservation)){
+      if(review.concurrentDelivery&&reservation.effect?.kind==='temporal-delivery')return busyPublication(reservation);
       throw Error('Repository is retained by existing factory ownership');
     }
+    const prior=priorOwner(reservation);
     if(!reservation&&review.concurrentDelivery){
       const actual=await git.target(project);
       if(actual!==base&&actual!==candidate)return {status:'moved',base:actual};
@@ -878,9 +905,13 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     // Commit uncertainty before spawning Git. A worker death must not release
     // publication authority while a native Git child could still be running.
     if(!reservation){
+      context.cancellationSignal.throwIfAborted();
+      const goal=review.ticket&&publicationGoal({state:owner.directory,route},review.ticket.key);
+      if(goal&&publicationGoalClosed(lock,goal))return {status:'unavailable',finding:'The publication goal has already ended.'};
       const identity=processIdentity(process.pid);
       if(group&&!identity)throw Error('Joint publication owner identity is unavailable');
       reservePublication(lock,{state:owner.directory,owner:{pid:process.pid,identity},effect,
+        ...(goal?{goal}:{}),
         ...(group?{integration:{...group,policyHash:current.policyHash}}:{})},route);
     }
     if(lock.isTransaction)lock.exec('COMMIT');
@@ -915,9 +946,23 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
   }catch(error){
     Context.current().cancellationSignal.throwIfAborted();
     if(error instanceof ApplicationFailure&&error.type==='TemporalPublicationEvidencePending')throw error;
-    if(review.concurrentDelivery&&error.errcode===5)return {status:'busy'};
-    return {status:'unavailable',finding:`Local delivery is unresolved: ${error.message}`};
+    if(lock?.isTransaction)lock.exec('ROLLBACK');
+    if(review.concurrentDelivery&&error.errcode===5){
+      try{return busyPublication(readReservation?.());}catch{return {status:'busy'};}
+    }
+    const unavailable={status:'unavailable',finding:`Local delivery is unresolved: ${error.message}`};
+    try{
+      const retained=readReservation?.();
+      if(retained?.state===owner.directory&&effect&&isDeepStrictEqual(retained.effect,effect))return {...unavailable,retainedPublication:true};
+    }catch{/* An uncertain reservation can be recovered by the closed-run sweep. */}
+    return unavailable;
   }finally{globalThis.clearInterval(heartbeat);if(lock){if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}}
+}
+
+function busyPublication(reservation){
+  if(reservation?.effect?.kind!=='temporal-delivery')return {status:'busy'};
+  const goal=reservation.goal??publicationGoal(reservation);
+  return {status:'busy',blocker:{goal:goal?.intake,ticket:goal?.ticket,candidate:reservation.effect.candidate}};
 }
 
 // The reconciliation is a retained native invocation, so Activity retry observes the same

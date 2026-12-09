@@ -163,6 +163,7 @@ export class ReadScope {
    }
   }catch{throw unverified(path,workspaceOnly);}
   if(workspaceOnly?!inside(this.workspace,real):!this.allowed(real))throw unverified(path,workspaceOnly);
+  if(ignoreGitMetadata&&gitMetadata(real))throw new ReadScopeError(path,'names Git metadata. Use a scoped Git command');
   if(kind==='git-path'){
    if(gitMetadata(real))throw new ReadScopeError(path,'names protected Git metadata');
    checkLinkCount(path,lstatSync(real,{throwIfNoEntry:false}));
@@ -194,12 +195,12 @@ export class ReadScope {
    for(const entry of readdirSync(directory,{withFileTypes:true})){
     if(++this.visited>100_000||Date.now()>this.deadline)
      throw new ReadScopeError(root,'has too many entries to verify for recursive reads. Choose a narrower directory');
+    if(ignoreGitMetadata&&entry.name.toLowerCase()==='.git')continue;
     const path=resolve(directory,entry.name);
     if(entry.isFile()){
      checkLinkCount(path,lstatSync(path));
      continue;
     }
-    if(ignoreGitMetadata&&entry.name.toLowerCase()==='.git')continue;
     let real:string;
     try{real=location(directory,path);}catch{throw unverified(path);}
     if(!this.allowed(real))throw unverified(path);
@@ -224,7 +225,7 @@ const searchOptions=new Set(['type','output_mode','-A','-B','-C','context','-i',
 const fileOptions=new Set(['view_range','offset','limit','start_line','end_line','line_start','line_end','depth','max_depth',
  'mode','indentation']);
 
-export function checkNativeFileRead(scope:ReadScope,name:string,args:Record<string,unknown>,cwd:string){
+export function checkNativeFileRead(scope:ReadScope,name:string,args:Record<string,unknown>,cwd:string,ignoreGitMetadata=false){
  const glob=name==='glob',search=['grep','grep_files','search'].includes(name);
  const pathKeys=search||glob?['path']:name==='list_dir'?['path','dir_path']:['path','file_path','filePath'];
  const keys=pathKeys.filter(key=>Object.hasOwn(args,key));
@@ -242,7 +243,7 @@ export function checkNativeFileRead(scope:ReadScope,name:string,args:Record<stri
    throw new ReadScopeError(typeof value==='string'?value:undefined,'uses an unsupported native read argument '+JSON.stringify(key));
  }
  if((glob||search)&&!Object.hasOwn(args,'pattern'))throw new ReadScopeError(undefined,'a native search or glob pattern');
- scope.target(cwd,typeof target==='string'?target:'.',glob||search||name==='view'||name==='list_dir'?'tree':'literal');
+ scope.target(cwd,typeof target==='string'?target:'.',glob||search||name==='view'||name==='list_dir'?'tree':'literal',ignoreGitMetadata);
 }
 
 /** Write targets may be new, but existing ancestors must stay inside the write grant. */

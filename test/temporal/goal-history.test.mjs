@@ -309,6 +309,38 @@ const update=(name,id,request)=>({doUpdate:{id,protocolInstanceId:id,name,input:
 const controlOutcome=(id,request)=>update('controlOutcome',id,request);
 const goalPause=(paused,expectedRevision)=>update('setAssignmentPaused','goal-'+expectedRevision,{paused,expectedRevision});
 
+for(const [name,retained,replaying] of [
+  ['an ordinary blocked outcome closes without a publication activity',false,false],
+  ['a retained publication records the goal outcome before closure',true,false],
+  ['an ordinary blocked outcome replays an already recorded publication activity',false,true],
+])test(name,async t=>{
+  const workflow=await execution(t),key='alpha';
+  const admission=scheduled(await begin(workflow,[key]),'acquireGoalSlot');
+  const prepare=scheduled(await workflow.activate([resolveActivity(admission.seq,true)]),'prepareGoalOutcome');
+  const child=(await workflow.activate([resolveActivity(prepare.seq,[{id:key},[],{deliver:true}])]))
+    .find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
+  await workflow.activate([started(child.seq,'child')]);
+  const reason='Target worktree is dirty';
+  const blocked={...outcome(key),delivery:{status:'unavailable',finding:reason,...(retained?{retainedPublication:true}:{})}};
+  const release=scheduled(await workflow.activate([finished(child.seq,blocked)]),'releaseGoalSlot');
+  const jobs=[resolveActivity(release.seq,undefined)];
+  if(replaying)jobs.push({notifyHasPatch:{patchId:'record-goal-publication-outcome'}});
+  const ending=await workflow.activate(jobs,{isReplaying:replaying});
+  const expected={key,workflowId:outcomeId(key),evidenceDirectory:key,status:'Blocked',reason};
+  if(!retained&&!replaying){
+    assert.deepEqual(completedGoal(ending),[expected]);
+    assert.ok(!ending.some(command=>command.setPatchMarker||command.scheduleActivity));
+    return;
+  }
+  assert.ok(!ending.some(command=>command.completeWorkflowExecution));
+  const record=scheduled(ending,'recordGoalPublicationOutcome');
+  const [captured,closed]=record.arguments.map(decode);
+  assert.deepEqual(captured,manifest);
+  assert.equal(closed.status,'COMPLETED');
+  assert.deepEqual(closed.result,[expected]);
+  assert.deepEqual(completedGoal(await workflow.activate([resolveActivity(record.seq,undefined)])),closed.result);
+});
+
 test('aggregate review receives a pending cancellation alongside remaining delivery evidence',async t=>{
   const workflow=await execution(t);
   const commands=await settleDeliveredGoal(workflow,plan('first','second','removed'),'removed');

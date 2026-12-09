@@ -158,6 +158,7 @@ const operands: Record<string, string[]> = {
   'superagent recheck': ['event','--reason','checked'],
   'superagent limits': ['fixture','--runs-per-day','4'],
   'superagent reset-session': ['fixture'],
+  'remote-run list': ['--as','fixture'],
   'remote-run started': ['request','--session','cloud-session','--as','fixture'],
   'remote-run finished': ['request','--as','fixture'],
   'remote-run failed': ['request','--reason','checked','--as','fixture'],
@@ -338,7 +339,7 @@ test('CLI preflights help and malformed arguments for every command in its usage
     .filter(command => !['--help', 'help', '-h'].includes(command)))];
   assert.ok(commands.includes('dashboard') && commands.includes('watch ack') && commands.includes('--version'));
   assert.ok(commands.includes('contract check') && commands.includes('setup status'));
-  for (const action of ['started','finished','failed','cancel-request']) assert.ok(commands.includes('remote-run '+action));
+  for (const action of ['list','started','finished','failed','cancel-request']) assert.ok(commands.includes('remote-run '+action));
   t.diagnostic('Command forms covered: ' + commands.length);
   for (const name of commands) await t.test(name, async () => {
     const command = name.split(' '), args = [...command, ...(operands[name] ?? [])];

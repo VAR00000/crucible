@@ -11,6 +11,7 @@ import { connectTemporalWorker } from './worker-connection.mjs';
 import { recoverRemoteCiExports } from './ci-activities.mjs';
 import { recoverPlanningTurns, watchPlanningTurns } from './planning-recovery.ts';
 import { recoverRecordedResults } from '../consistency-audit.ts';
+import { sweepWorkerPublications } from './publication-sweep.mjs';
 
 export async function runTemporalWorker({ address, namespace, taskQueue, identity, signal, onReady, store, state,
   superviseDashboard = true, recoverCiExports = recoverRemoteCiExports }) {
@@ -37,6 +38,8 @@ export async function runTemporalWorker({ address, namespace, taskQueue, identit
         waitForWorkerReady(connection, { ...binding, taskQueue: waitingTaskQueue(taskQueue) }, true)]);
       if (backgroundSignal.aborted) return;
       if (store) {
+        await sweepWorkerPublications(store,client,backgroundSignal);
+        if (backgroundSignal.aborted) return;
         await recoverPlanningTurns(store,client,binding,backgroundSignal);
         if (backgroundSignal.aborted) return;
         await recoverRecordedResults(store,client,binding,

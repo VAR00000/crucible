@@ -32,7 +32,8 @@ import { retainTemporalEvidenceReader, supplyTemporalEvidenceReader } from '../r
 import { FactoryStore, type Intake, type Job } from '../store.ts';
 import { refreshInferredNodeChecks } from '../startup.ts';
 import { boundTicketIdentity, openTracker, projectTracker, validatedTicketRef } from '../tracker.ts';
-import { bootstrapAcceptance, loadProject, projectFileCandidates } from '../project.ts';
+import { bootstrapAcceptance, loadProject, projectFileCandidates, requiredProjectChecks } from '../project.ts';
+import { remoteWriterChecks } from '../remote-writer.ts';
 import { TICKET_CHECK_TIMEOUT_MS, TICKET_CHECK_TOKEN_LIMIT, type TicketCheckPhase, type TicketNeedCheck, type TicketReplacement } from '../ticket-need.ts';
 import { ticketEvidencePath } from '../mvp-read-shell.ts';
 import type { TriageContext } from '../orchestrator-triage.ts';
@@ -392,7 +393,7 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
     const {limit,resumeLimit,stepDown,report}=ticketAdmission(project.parallelism,{tickets:active,agents:active,local:0},queued,
       route?.state?{state:stateLocation(route.state),project:project.id}:undefined);
     return {held,limit:held+limit,...(resumeLimit===undefined?{}:{resumeLimit:held+resumeLimit,stepDown,report})};
-  },{...waiter,execution,isLive:async execution=>{
+  },{...waiter,execution,client:client.workflow,isLive:async execution=>{
     if(waiter&&execution.workflowId===workflowExecution.workflowId&&execution.runId===workflowExecution.runId)return true;
     return isGoalRunLive(client,execution);
   }});
@@ -475,7 +476,8 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
       owner.remoteWriter={project:project.id,goal:ticket.intake,
         ticket:tracked&&boundTicketIdentity(tracked)||JSON.stringify([project.id,ticket.intake,ticket.key]),
         ticketLabel:tracked?.id??ticket.key,maxConcurrent:project.remoteWriters.maxConcurrent??4,
-        protectedPaths:project.remoteWriterProtectedPaths,tracker:projectTracker(project)};
+        protectedPaths:project.remoteWriterProtectedPaths,tracker:projectTracker(project),
+        checks:remoteWriterChecks(requiredProjectChecks(project,false),project.repo,owner.cwd)};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
     return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket,
       ...(initialLedgerView?{initialLedgerView}:{}),

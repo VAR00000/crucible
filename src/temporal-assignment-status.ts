@@ -231,16 +231,19 @@ async function recordedEvidenceOutcome(client:WorkflowClient,
 interface WorkerViews {
   invocation?: { id:string; directory:string };
   children: string[];
+  phase?: string;
 }
 
 export async function routedTemporalWorkerViews(client: WorkflowClient, store: FactoryStore, intake: string) {
   return temporalWorkerViews(client,await recordedTemporalAssignment(client,store,intake));
 }
 
-async function temporalWorkerViews(client: WorkflowClient, root:Awaited<ReturnType<typeof recordedTemporalAssignment>>) {
+async function temporalWorkerViews(client: WorkflowClient, root:Awaited<ReturnType<typeof recordedTemporalAssignment>>,
+  observePhase?:(phase:string)=>void) {
   const visit=async(node:typeof root):Promise<NonNullable<WorkerViews['invocation']>[]>=>{
     if(node.execution.status.name!=='RUNNING')return [];
     const view=await temporalReadbackRpc('Temporal QueryWorkflow (activeWorkerViews)',()=>node.handle.query<WorkerViews>('activeWorkerViews'));
+    if(view.phase)observePhase?.(view.phase);
     const descendants=await Promise.all(view.children.map(async workflowId=>{
       try{return await visit(await recordedChild(client,node.execution,workflowId));}
       catch(error){if(error instanceof WorkflowNotFoundError)return [];throw error;}
@@ -261,7 +264,7 @@ function historyCounters({ historyLength, historySize }: Pick<WorkflowExecutionD
 export async function routedAssignmentStatus(client: WorkflowClient, store: FactoryStore, intake: string, outcome?: string,
   onGoalRunning?: (running: boolean) => void):
   Promise<Awaited<ReturnType<typeof assignmentStatus>> & {
-    workers?: NonNullable<ReturnType<typeof liveWorkerModel>>[];outcome?:string;outcomeDispatch?:'pending';
+    workers?: NonNullable<ReturnType<typeof liveWorkerModel>>[];outcome?:string;outcomeDispatch?:'pending';phase?:string;
     actions?: {action:'retry';label:string;outcome:string}[];
   }> {
   const goal = await recordedTemporalAssignment(client, store, intake);
@@ -283,7 +286,8 @@ export async function routedAssignmentStatus(client: WorkflowClient, store: Fact
     if(node.execution.status.name!=='RUNNING'||!statusReadbackUnavailable(error)||store.runnerIsAlive())throw error;
     return {...assignmentSummary(node.execution),...(outcome?{outcome}:{})};
   }
-  const views = status.status === 'RUNNING' ? await temporalWorkerViews(client,node).catch(error=>{
+  const phases = new Set<string>();
+  const views = status.status === 'RUNNING' ? await temporalWorkerViews(client,node,phase=>phases.add(phase)).catch(error=>{
     if(error instanceof WorkflowNotFoundError||readbackUnavailable(error))return [];
     throw error;
   }) : [];
@@ -299,7 +303,8 @@ export async function routedAssignmentStatus(client: WorkflowClient, store: Fact
   const actions=receipts.flatMap(receipt=>
     receipt.status==='Blocked'&&!receipt.cancelled&&receipt.failureCode===CRUCIBLE_GUARD_DENIED&&bindings.some(binding=>binding.outcome===receipt.key)?
       [{action:'retry' as const,label:'Run again',outcome:receipt.key}]:[]);
-  return { ...status, ...(outcome?{outcome}:{}), ...(workers.length ? {workers} : {}), ...(actions.length?{actions}:{}) };
+  const phase=[...phases].sort()[0];
+  return { ...status, ...(outcome?{outcome}:{}), ...(phase?{phase}:{}), ...(workers.length ? {workers} : {}), ...(actions.length?{actions}:{}) };
 }
 
 function assignmentSummary(execution:WorkflowExecutionDescription) {

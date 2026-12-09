@@ -10,6 +10,7 @@ import {sampleMachine} from '../machine-probe.ts';
 import {notifySlotChange} from './goal-admission.ts';
 import {MachineLeases} from '../machine-leases.ts';
 import {machineLeasesEnabled} from '../machine-lease-settings.ts';
+import {sweepClosedPublication} from './publication-sweep.mjs';
 
 let state;
 
@@ -25,9 +26,10 @@ async function dispatchDatabase(repo){
 }
 
 /** Admits one invocation of `kind` for `ticket`, or says why it waits. `stale(owner)` clears rows of closed workflows. */
-export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,stale,maxRemote}){
+export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,stale,maxRemote,client}){
   const database=await dispatchDatabase(repo);
   try{
+    await sweepClosedPublication(database,client);
     if(stale){
       // Local admission does not wait on hosted workflows to validate its load.
       const rows=database.prepare("SELECT owner FROM dispatch_slots WHERE (kind='remote')=?").all(Number(kind==='remote'));

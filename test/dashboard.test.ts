@@ -3336,6 +3336,45 @@ test('goal facts read the planning policy and ticket labels from the same retain
   });
 });
 
+test('repository contention is visible in the dashboard and intake status before a re-check opens',async t=>{
+  const reason='Goal goal-a holds the repository for ticket A-1, candidate candidate-a.';
+  const waiting=event('Waiting for repository',1,'a/developer',{detail:reason});
+  const item=goalView(goal({outcomes:[outcome({events:[waiting]})]}),NOW).outcomes[0]!;
+  assert.equal(item.state,'waiting');
+  assert.equal(item.step,'Waiting for repository');
+  assert.equal(item.reason,reason);
+  const hold=goalView(goal({outcomes:[outcome({events:[waiting],needs:{kind:'recheck',id:'H1',reason}})]}),NOW).outcomes[0]!;
+  assert.equal(hold.needsOwner,'recheck');
+  assert.match(hold.next??'',/retry publication/i);
+
+  const repo=mkdtempSync(join(tmpdir(),'hf-waits-repo-'));
+  t.after(()=>rmSync(repo,{recursive:true,force:true}));
+  await new GitDelivery().command(repo,'init','-b','main');
+  const store=new FactoryStore(join(repo,'factory.sqlite'));
+  try{
+    const project={id:'p',repo,target:'main',checks:[]};
+    store.registerProject(project);
+    assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+    assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+    const draft=store.createIntake('p','Second goal',{project});
+    const intake=store.updateIntake(draft.id,draft.revision,{temporalAdmission:{workflowId:'goal-b',runId:'root',
+      taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0,workflowType:'goalWorkflow'}});
+    const childId='goal-b/outcome/B-1',phase='waiting for repository (held by goal-a)';
+    const client={options:{namespace:'default'},getHandle:(workflowId:string)=>{
+      const child=workflowId===childId;
+      return {
+        describe:async()=>({workflowId,taskQueue:'fixture',status:{name:'RUNNING'},...(child?
+          {runId:'child',type:'invocationProof',parentExecution:{workflowId:'goal-b',runId:'root'}}:
+          {runId:'root',type:'goalWorkflow',memo:{assignmentFingerprint:'fixture'}})}),
+        query:async(name:string)=>name==='activeWorkerViews'?(child?{children:[],phase}:{children:[childId]}):
+          name==='outcomeExecutions'?[{key:'B-1',workflowId:childId}]:{state:'dispatched',workflowId:childId,runId:'child'},
+      };
+    }} as unknown as Parameters<typeof routedAssignmentStatus>[0];
+    assert.equal((await routedAssignmentStatus(client,store,intake.id)).phase,phase);
+    assert.equal((await routedAssignmentStatus(client,store,intake.id,'B-1')).phase,phase);
+  }finally{store.close();}
+});
+
 test('configured CI is planned once and delivery requires its results and an observed merge',async t=>{
   const ci = {name:'Windows build',url:'https://github.com/example/project/actions/runs/42'};
   const other = {name:'Public build'};

@@ -39,12 +39,15 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   }catch{/* Project-wide registrations are still readable if goals are unavailable. */}
   let superagentSetup;
   try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
-  const {registrations,chats}=superagentSetup??{};
-  const agents=registrations?.map(({name,tool,paused})=>({name,tool,paused,chat:chats?chats.get(name)??'missing':'unknown'}));
+  const {registrations,chats,chatFailures}=superagentSetup??{};
+  const agents=registrations?.map(({name,tool,paused})=>({name,tool,paused,chat:chats?chats.get(name)??'missing':'unknown',
+    chatFailure:chatFailures?.get(name)}));
   const connected=agents?.some(agent=>agent.chat==='connected');
+  const chatFailure=agents?.find(agent=>agent.chatFailure)?.chatFailure;
   let remoteWriterStatus:ReturnType<typeof item>;
   if(!details.remoteWriters?.enabled)remoteWriterStatus=pending('remoteWriters','Remote writers are disabled for this project.');
-  else if(!connected)remoteWriterStatus=item('missing','Remote writers need a connected superagent chat.');
+  else if(!connected)remoteWriterStatus=item('missing','Remote writers need a connected superagent chat.'+
+    (chatFailure?' '+chatFailure:''));
   else {
     const urls=localProjectGit(path,'remote','get-url','--push','--all','origin')?.split(/\r?\n/);
     if(urls?.length!==1||!urls[0])remoteWriterStatus=item('missing','Remote writers need exactly one origin push URL.');
@@ -101,7 +104,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       pending('registration',registrations?'No superagent is registered for this project.':'The superagent registry could not be read.'),
       chat:connected?item('done','A registered superagent has a chat connection.'):
         registrations&&!chats?item('missing','Superagent chat connections could not be read.'):
-        pending('chat',agents?.some(agent=>agent.chat==='unreachable')?'The registered chat is unreachable.':
+        chatFailure?item('missing','Chat delivery failed. '+chatFailure):
+        pending('chat',
           registrations?'No registered superagent has a chat connection.':'Chat connection status is unavailable.'),
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
@@ -129,7 +133,8 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     line('Permissions',permissions),...(permissions.effective?['  '+JSON.stringify(permissions.effective)]:[]),
     line('Budgets',budgets),...(Object.keys(budgets.limits).length?['  '+JSON.stringify(budgets.limits)]:[]),
     line('Superagent registration',superagent.registration),line('Superagent chat',superagent.chat),
-    ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+(agent.paused?' · paused':'')),
+    ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+(agent.paused?' · paused':'')+
+      (agent.chatFailure?' · '+agent.chatFailure:'')),
     line('Remote writers',remoteWriters),'Intake workflow '+status.intakeWorkflow,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');

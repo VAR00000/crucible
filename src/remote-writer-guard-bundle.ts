@@ -9,7 +9,7 @@ const modules = [
 ];
 const decisionModules = ['decision', 'contracts', 'delegation-state', 'control-protocol'];
 
-export function remoteWriterGuardScript(branch: string, allowedPaths: string[] | null): string {
+export function remoteWriterGuardScript(branch: string, allowedPaths: string[] | null, checks: string[], protectedPaths: string[]): string {
   const source = import.meta.url.endsWith('.ts');
   const extension = source ? '.ts' : '.js';
   const installation = new URL(source ? '../' : '../../', import.meta.url);
@@ -48,7 +48,7 @@ try {
     },
   });
   const {runRemoteWriterGuard} = await import('./remote-writer-guard${extension}');
-  runRemoteWriterGuard(fileURLToPath(new URL('../', import.meta.url)), ${JSON.stringify(branch)}, ${JSON.stringify(allowedPaths)});
+  runRemoteWriterGuard(fileURLToPath(new URL('../', import.meta.url)), ...${JSON.stringify([branch, allowedPaths, checks, protectedPaths])});
 } catch (error) {
   console.error(String(error));
   process.exitCode = 2;

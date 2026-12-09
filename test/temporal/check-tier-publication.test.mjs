@@ -1,7 +1,7 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import fs,{existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
@@ -11,39 +11,51 @@ import {createInterface} from 'node:readline';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
 import {asyncLocalStorage} from '@temporalio/activity';
+import {Client} from '@temporalio/client';
 import {GitDelivery} from '../../src/git.ts';
+import {FactoryStore} from '../../src/store.ts';
 import {HerdrAdapter,readInvocationResult} from '../../src/herdr.ts';
 import {checkEnvironment,checkInputFiles} from '../../src/check-environment.ts';
 import {checkLocation,inCheckCheckout} from '../../src/check-stages.ts';
 import {temporalPublicationProcess} from '../../src/repository-ownership.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {reservePublication} from '../../src/temporal/publication-ownership.mjs';
+import {sweepClosedPublication} from '../../src/temporal/publication-sweep.mjs';
+import {acquireDispatchSlotWithSample} from '../../src/temporal/triage-activities.mjs';
+import {runTemporalWorker} from '../../src/temporal/worker-host.mjs';
 import {carryCheckReceipt,deliverCandidate,prepareCheckWorkspace,preparePolicy,readVerification,removeCheckWorkspace,
-  settleIntegrationPublication} from '../../src/temporal/activities.mjs';
+  recordGoalPublicationOutcome,settleIntegrationPublication} from '../../src/temporal/activities.mjs';
+import {service} from './service.mjs';
 
 const publicationWorker=fileURLToPath(new URL('../../src/temporal/publication-worker.mjs',import.meta.url));
 
-async function fixture(t,tier,legacy=false){
-  const root=mkdtempSync(join(tmpdir(),'tier-')),repo=join(root,'repo'),git=new GitDelivery();
+async function fixture(t,tier,legacy=false,existingRepo){
+  const root=mkdtempSync(join(tmpdir(),'tier-')),repo=existingRepo??join(root,'repo'),git=new GitDelivery();
   let checkout;
   t.after(async()=>{
-    try{if(checkout)await git.removeDetachedWorktree(repo,checkout.path,checkout.owner);}
+    try{if(checkout&&existsSync(repo))await git.removeDetachedWorktree(repo,checkout.path,checkout.owner);}
     finally{rmSync(root,{recursive:true,force:true});}
   });
-  mkdirSync(repo);
   const command=(cwd,...args)=>git.command(cwd,...args);
-  await command(repo,'init','-b','main');
-  await command(repo,'config','user.name','Fixture');
-  await command(repo,'config','user.email','fixture@example.invalid');
-  await command(repo,'commit','--allow-empty','-m','base');
+  if(!existingRepo){
+    mkdirSync(repo);
+    await command(repo,'init','-b','main');
+    await command(repo,'config','user.name','Fixture');
+    await command(repo,'config','user.email','fixture@example.invalid');
+    writeFileSync(join(repo,'tracked.txt'),'clean target');
+    await command(repo,'add','tracked.txt');
+    await command(repo,'commit','-m','base');
+  }
   const project={id:'test',repo,target:'main',timeouts:{check:15000},checks:[{name:'test',kind:'test',tier,executable:process.execPath,args:['verify.cjs'],
     ...(legacy?{}:{crossBaseInputs:{exclude:['logo.txt']}})}]};
-  const {base,path:cwd}=await git.create(project,'owner',join(root,'workspace'));
-  writeFileSync(join(cwd,'verify.cjs'),'// required check');
+  const id=existingRepo?'next-owner':'owner';
+  const {base,path:cwd}=await git.create(project,id,join(root,'workspace'));
+  writeFileSync(join(cwd,'verify.cjs'),`// required check for ${id}`);
   await command(cwd,'add','verify.cjs');await command(cwd,'commit','-m','candidate');
   const candidate=await git.candidate(cwd);
-  const owner={id:'owner',cwd,directory:join(root,'owner')};
+  const owner={id,cwd,directory:join(root,id)};
   const verifier={...owner,id:'verifier',directory:join(root,'verifier')};
   const policy=await preparePolicy(owner,candidate,base,project,true,'target');
   assert.ok(policy.policyHash,policy.finding);
@@ -89,8 +101,115 @@ async function fixture(t,tier,legacy=false){
   });
   const deliver=(details={},context={})=>asyncLocalStorage.run({info:{attempt:1},heartbeat(){},cancellationSignal:new AbortController().signal,...context},
     ()=>deliverCandidate(owner,{...review,...details},evidence,policy,verifier,undefined,checkout?.path));
-  return {owner,repo,checkout,evidence,review,receipt,deliver,base,candidate,policy,git,project,target:()=>git.target(project)};
+  return {root,owner,repo,checkout,evidence,review,receipt,deliver,base,candidate,policy,git,project,target:()=>git.target(project)};
 }
+
+test('a goal blocked by a dirty target releases publication so the next goal can deliver',async t=>{
+  const first=await fixture(t,'fast');
+  const second=await fixture(t,'fast',false,first.repo);
+  const execution={workflowId:'goal-a',runId:'run-a'};
+  const document=JSON.stringify({directory:first.root,project:first.project,intake:{id:'a'}});
+  const path=join(first.root,'goal.json');
+  writeFileSync(path,document);
+  const manifest={path,sha256:createHash('sha256').update(document).digest('hex')};
+  const tracked=join(first.repo,'tracked.txt');
+  writeFileSync(tracked,'dirty target');
+  const blocked=await first.deliver({ticket:{intake:'a',key:'A-1'}},{info:{attempt:1,workflowExecution:execution}});
+  assert.equal(blocked.status,'unavailable');
+  assert.equal(blocked.retainedPublication,true);
+  assert.match(blocked.finding,/Target worktree is dirty/);
+  assert.equal(await first.target(),first.base);
+  // The transient edit ends while A still holds the reservation.
+  writeFileSync(tracked,'clean target');
+  assert.equal((await second.deliver()).status,'busy');
+  const result=[{key:'A-1',status:'Blocked',reason:'Target worktree is dirty'}];
+  await asyncLocalStorage.run({info:{workflowExecution:execution}},()=>recordGoalPublicationOutcome(manifest,{status:'COMPLETED',result}));
+  using db=new DatabaseSync(join(first.repo,'.git','herdr-factory-owner.sqlite'));
+  assert.equal(db.prepare('SELECT document FROM ownership WHERE id=1').get(),undefined);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT document FROM temporal_publication_outcomes WHERE workflow_id=? AND run_id=?')
+    .get(execution.workflowId,execution.runId).document),{status:'COMPLETED',result});
+  assert.equal((await second.deliver()).status,'delivered');
+  assert.equal(await second.target(),second.candidate);
+});
+
+for(const replaced of [false,true])test(replaced?'the sweep preserves a reservation replaced during contention':
+  'the sweep releases a closed reservation after the publisher unlocks SQLite',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'publication-lock-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const filename=join(root,'ownership.sqlite');
+  using publisher=new DatabaseSync(filename);
+  using sweeper=new DatabaseSync(filename,{timeout:1000});
+  publisher.exec('CREATE TABLE ownership (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)');
+  const goal={workflowId:'closed-goal',runId:'closed-run',namespace:'fixture'};
+  const reservation={state:root,goal,effect:{kind:'temporal-delivery',invocation:'publisher'}};
+  reservePublication(publisher,reservation);
+  const replacement={...reservation,goal:{...goal,runId:'new-run'}};
+  publisher.exec('BEGIN IMMEDIATE');
+  if(replaced)publisher.prepare('UPDATE ownership SET document=? WHERE id=1').run(JSON.stringify(replacement));
+  const client={options:{namespace:goal.namespace},withDeadline:(_deadline,read)=>read(),getHandle:()=>({
+    describe:async()=>({...goal,status:{name:'COMPLETED'}})
+  })};
+  const unlock=delay(50).then(()=>publisher.exec('COMMIT'));
+  try{await Promise.all([unlock,sweepClosedPublication(sweeper,client)]);}
+  finally{await unlock;}
+  const retained=sweeper.prepare('SELECT document FROM ownership WHERE id=1').get();
+  assert.deepEqual(retained&&JSON.parse(retained.document),replaced?replacement:undefined);
+  assert.equal(sweeper.prepare('PRAGMA busy_timeout').get().timeout,1000);
+});
+
+for(const [trigger,closed] of [['dispatch','TERMINATED'],['startup','TIMED_OUT'],['delivery','TIMED_OUT']])test(`${trigger} reclaims the exact ${closed} goal`,{timeout:60_000},async t=>{
+  const f=await fixture(t,'fast');
+  const server=await service(f.root,{persistent:false});
+  let store;
+  try{
+    const client=new Client({connection:server.connection,namespace:server.namespace});
+    // The fixture goal is scheduled on a queue with no worker, so closure cannot run workflow cleanup.
+    const taskQueue=randomUUID(),workflowId=`goal-${randomUUID()}`;
+    const goal=await client.workflow.start('goalWorkflow',{workflowId,taskQueue,
+      workflowExecutionTimeout:closed==='TIMED_OUT'?'1 second':'30 seconds'});
+    const admission={workflowId,runId:goal.firstExecutionRunId,revision:0,namespace:server.namespace,address:server.address,taskQueue};
+    store=new FactoryStore(join(f.root,'factory.sqlite'));
+    store.registerProject(f.project);
+    assert.deepEqual(store.fenceDrainedRepository(f.repo,'fixture'),[]);
+    assert.deepEqual(store.selectTemporalRoute(f.repo,'fixture'),[]);
+    const draft=store.createIntake(f.project.id,'First goal',{project:f.project});
+    const route=store.temporalRouteForIntake(draft.id);
+    const intake=store.updateIntake(draft.id,draft.revision,{temporalAdmission:{...admission,routeAttempt:route.attempt}});
+    const assignment=join(f.root,'native',intake.id,'artifacts','temporal-0','assignment');
+    mkdirSync(assignment,{recursive:true});
+    writeFileSync(join(assignment,'outcome-key.txt'),'A-1');
+    using db=new DatabaseSync(join(f.repo,'.git','herdr-factory-owner.sqlite'));
+    const candidate='a'.repeat(40);
+    reservePublication(db,{state:join(assignment,'developer'),effect:{kind:'temporal-delivery',invocation:'first',candidate,base:f.base},
+      ...(trigger==='dispatch'?{}:{goal:{...admission,intake:intake.id,ticket:'A-1'}})},route);
+    if(closed==='TERMINATED'){
+      assert.deepEqual(await f.deliver({temporalRoute:route},{client}),{status:'busy',blocker:{goal:intake.id,ticket:'A-1',candidate}});
+      await goal.terminate();
+    }
+    await assert.rejects(client.withDeadline(Date.now()+10_000,()=>goal.result()),{name:'WorkflowFailedError'});
+    assert.equal((await goal.describe()).status.name,closed);
+
+    if(trigger==='dispatch'){
+      const sample={cores:4,totalMemory:16*2**30,freeMemory:10*2**30,cpu:0.2,at:Date.now()};
+      const slot=await asyncLocalStorage.run({client},()=>acquireDispatchSlotWithSample(f.owner,'next/author','next',false,()=>sample));
+      assert.equal(slot.admitted,true);
+    }else if(trigger==='startup'){
+      const stop=new AbortController();
+      await runTemporalWorker({address:server.address,namespace:server.namespace,taskQueue:randomUUID(),identity:randomUUID(),
+        store,signal:stop.signal,onReady:()=>stop.abort(),superviseDashboard:false,recoverCiExports:async()=>{}});
+    }
+    const assertReleased=()=>assert.deepEqual(JSON.parse(db.prepare('SELECT document FROM ownership WHERE id=1').get().document),route);
+    if(trigger!=='delivery')assertReleased();
+    const result=await f.deliver({temporalRoute:route,concurrentDelivery:false},trigger==='delivery'?{client}:{});
+    assert.equal(result.status,'delivered',JSON.stringify(result));
+    assert.equal(await f.target(),f.candidate);
+    assertReleased();
+    assert.deepEqual(JSON.parse(db.prepare('SELECT document FROM temporal_publication_outcomes WHERE workflow_id=? AND run_id=?')
+      .get(admission.workflowId,admission.runId).document),{status:closed});
+  }finally{
+    try{store?.close();}finally{await server.close();}
+  }
+});
 
 test('an interrupted joint publisher releases its reservation before individual delivery',async t=>{
   const {deliver,repo,base,candidate,target}=await fixture(t,'fast');
