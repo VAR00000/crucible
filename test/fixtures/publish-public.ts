@@ -49,12 +49,9 @@ elif [ "$1" = run ] && [ "$2" = list ]; then
 elif [ "$1" = run ] && [ "$2" = watch ]; then
   for file in "$FAKE_GH_LOG".ci.*.watched; do mv "$file" "\${file%.watched}" || exit; done
 elif [ "$1" = release ] && [ "$2" = view ]; then
-  if [ "$3" = --json ]; then
-    cat "$FAKE_GH_LOG.latest"
-  else
-    printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "$3"
-  fi
+  printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "$3"
 elif [ "$1" = release ] && [ "$2" = create ]; then
+  if [ -f "$FAKE_GH_LOG.release-failed" ]; then exit 1; fi
   git --git-dir "$FAKE_GH_REMOTE" rev-parse --verify "refs/tags/$3^{tag}"
 elif [ "$2" = checks ]; then
   if [ -f "$FAKE_GH_LOG.failed" ]; then exit 1; fi
@@ -136,15 +133,11 @@ class FakeGh {
       return 0;
     }
     if (args[0] == "release" && args[1] == "view") {
-      if (args[2] == "--json") {
-        if (!File.Exists(log + ".latest")) return 1;
-        Console.WriteLine(File.ReadAllText(log + ".latest"));
-        return 0;
-      }
       Console.WriteLine("{\\"tagName\\":\\"" + args[2] + "\\",\\"isDraft\\":false,\\"isPrerelease\\":true,\\"publishedAt\\":\\"2024-01-01T00:00:00Z\\"}");
       return 0;
     }
     if (args[0] == "release" && args[1] == "create") {
+      if (File.Exists(log + ".release-failed")) return 1;
       Git("rev-parse --verify refs/tags/" + args[2] + "^{tag}");
       return 0;
     }
@@ -190,8 +183,8 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
   const origin = '../remote';
   const log = join(root, 'gh.log');
   const smokeFile = join(root, 'release-smoke.jsonl');
-  const smokeDelivery = (commit:string, crucibleFaults=0) => appendFileSync(smokeFile, JSON.stringify({
-    commit, at:new Date().toISOString(), agents:{developer:'fixture'}, durationMs:10,
+  const smokeDelivery = (commit:string, crucibleFaults=0, at=new Date().toISOString()) => appendFileSync(smokeFile, JSON.stringify({
+    commit, at, agents:{developer:'fixture'}, durationMs:10,
     status:crucibleFaults?'failed':'delivered', crucibleFaults,
   })+'\n');
   const checks = (names:string[]) => writeFileSync(log+'.checks',JSON.stringify(names.map(name=>({name,bucket:'pass'}))));

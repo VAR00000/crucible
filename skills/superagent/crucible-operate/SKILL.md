@@ -11,7 +11,7 @@ For a registration or refresh in an owner-authorized session, follow [installati
 
 For guard refusals, use the dashboard or doctor counts by release. Report the denied command and rule for a verified Crucible fault. [Report a defect](../crucible-superagent/references/crucible-bugs.md)
 
-For releases, verify the recorded smoke delivery against the selected revision. Stable promotion needs delivery on the published canary and zero Crucible-fault stops there. Use the maintainer checkout's `docs/ENGINEERING.md` release procedure. The owner controls publication and overrides.
+For releases, verify smoke delivery for the selected private revision and follow the maintainer checkout's `docs/ENGINEERING.md` release procedure. The owner controls publication and canary smoke overrides.
 
 **Anticipate what the owner needs**\
 Before sending a plan or status update, start every step that does not depend on another now, in parallel, but only within the machine's capacity: heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once; check that the plan reaches the owner's actual goal. If a constraint blocks progress, propose a way around it in the same message. Put every rule you state into the relevant code, docs or this skill. Prepare what the owner will want to see, such as links, screenshots or a dashboard. Briefly say what you changed because of this check.

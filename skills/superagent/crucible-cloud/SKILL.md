@@ -11,7 +11,9 @@ For availability questions, run `crucible setup status [project] --json` and rep
 
 If chat delivery fails, run `crucible remote-run list --as <name>`. Each pending request includes its ID, repository, run branch, and writer brief.
 
-1. Use your Claude cloud session tools to create a session. Set the source repository to the requested repository, the source revision to the run branch, and the outcome branch to the same run branch. Use the complete writer brief as the prompt.
+Writer sessions run under the owner's account and appear in the owner's session list, but they are not conversations with the owner. The owner talks to you; you talk to the writers. Never ask the owner to answer a writer session.
+
+1. Use your Claude cloud session tools to create a session. Set the source repository to the requested repository, the source revision to the run branch, and the outcome branch to the same run branch. Use the complete writer brief as the prompt. Title it `Crucible writer: <project> <ticket>` and tag it `crucible-writer`, so the owner can tell it apart from their chats.
 2. Report the session ID as soon as the session starts. Use the request event ID for `<request-id>` and your registered superagent name for `<name>`.
    ```text
    crucible remote-run started <request-id> --session <id> [--url <url>] --as <name>
@@ -22,4 +24,6 @@ If chat delivery fails, run `crucible remote-run list --as <name>`. Each pending
    crucible remote-run failed <request-id> --reason <text> --as <name>
    ```
 
-On `remote-writer-cancelled`, stop the named hosted session. If the notice has only a request ID, stop any session you started or are starting for that request. If Crucible rejects a session report because the request was cancelled, stop the session.
+4. Archive the writer session as soon as you have reported `finished` or `failed`, so it leaves the owner's session list. Its work is on the run branch and in Crucible; the session itself is not needed afterwards.
+
+On `remote-writer-cancelled`, stop the named hosted session and archive it. If the notice has only a request ID, stop and archive any session you started or are starting for that request. If Crucible rejects a session report because the request was cancelled, stop and archive the session.

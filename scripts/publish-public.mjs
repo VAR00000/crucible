@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {parseChangelog} from '../src/changelog.ts';
 import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
-import {hasSmokeDelivery,recordReleaseSmoke,releaseSmoke} from '../src/release-smoke.ts';
+import {hasSmokeDelivery,recordReleaseSmoke} from '../src/release-smoke.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
 
@@ -239,7 +239,7 @@ function mergedRelease(git, ref, revision, entries, branch) {
   return merged;
 }
 
-function publish(settings, scratch, createScratch) {
+function publish(settings, scratch, createScratch, report) {
   const denylist = loadPublicDenylist({required:true});
   const canary = settings.channel === 'canary';
   const publicBranch = canary ? 'canary' : 'main';
@@ -253,9 +253,6 @@ function publish(settings, scratch, createScratch) {
   const commonDirectory = git => realpathSync(git(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
   const commit = source(['rev-parse', '--verify', '--end-of-options', settings.ref + '^{commit}']).trim();
   if (!ancestor(source, commit, main)) throw Error('The selected commit must be reachable from main.');
-  const smokeState = defaultStateDirectory();
-  if (!settings.stage && !hasSmokeDelivery(commit,smokeState) && !settings.overrideSmoke)
-    throw Error('No recorded smoke delivery for '+commit+'. Run the release smoke or pass --override-smoke with a reason.');
   const algorithm = source(['rev-parse', '--show-object-format']).trim();
   const tracked = treeEntries(source, commit);
   if (tracked.some(({path}) => path.split('/')[0].toUpperCase() === marker)) {
@@ -297,6 +294,19 @@ function publish(settings, scratch, createScratch) {
       throw Error('The public origin is configured as a working repository remote.');
     }
   }
+  report.readTags = () => {
+    const releases = target(['ls-remote','--tags','--refs','origin','refs/tags/v*']).trim().split(/\r?\n/)
+      .map(line=>releaseVersion(line.split('\t')[1]?.slice('refs/tags/'.length)??''))
+      .filter(Boolean).sort((a,b)=>compareReleaseVersions(b.version,a.version));
+    return {
+      stableTag: releases.find(release=>release.channel==='stable')?.tag ?? null,
+      canaryTag: releases.find(release=>release.channel==='canary')?.tag ?? null,
+    };
+  };
+  const smokeState = defaultStateDirectory();
+  if (!settings.stage && !hasSmokeDelivery(commit,smokeState) && !(canary && settings.overrideSmoke))
+    throw Error('No recorded smoke delivery for '+commit+'. Run the release smoke.'+
+      (canary ? ' For an authorized override, pass --override-smoke with a reason.' : ''));
   const head = target(['rev-parse', 'HEAD']).trim();
   const remoteTip = ref => target(['ls-remote','--heads','origin',ref]).trim().split(/\s/,1)[0];
   const remote = remoteTip(publicRef);
@@ -334,7 +344,7 @@ function publish(settings, scratch, createScratch) {
   const scan = createPublicScan(exported, exclusions, readBlob, denylist);
   const hits = scan.scanFiles(entries.map(entry => entry.path));
   hits.push(...scan.scanText('git-name', name), ...scan.scanText('git-email', email));
-  const urgentNote = settings.urgentCanary && 'Urgent canary, published a day early: '+settings.urgentCanary;
+  const urgentNote = settings.urgentCanary && 'Urgent canary: '+settings.urgentCanary;
   const sequenceNote = settings.canarySequence && 'Same-day canary: '+settings.canarySequence;
   const smokeNote = settings.overrideSmoke && 'Release smoke override: '+settings.overrideSmoke;
   if (settings.message) hits.push(...scan.scanText('release-message', settings.message));
@@ -356,9 +366,8 @@ function publish(settings, scratch, createScratch) {
   if (!canary && !parseChangelog(changelog).some(section=>section.version===version))
     throw Error('CHANGELOG.md must contain a complete section for '+version+' before publishing stable.');
   if (canary && (settings.merge || settings.tag)) changelogSection(changelog, version);
-  if (settings.stage) verifiedReleaseNotes(changelog);
-  const today = new Date().toISOString().slice(0,10);
-  const releaseDate = urgentNote ? new Date(Date.parse(today)+86_400_000).toISOString().slice(0,10) : today;
+  if (settings.stage || (!canary && (settings.merge || settings.tag))) verifiedReleaseNotes(changelog);
+  const releaseDate = new Date().toISOString().slice(0,10);
   const daily = date => date.replaceAll('-','');
   const tagFor = date => 'v'+version+(canary ? '-canary.'+daily(date) : '');
   const tagPrefix = 'refs/tags/';
@@ -370,39 +379,21 @@ function publish(settings, scratch, createScratch) {
       .trim().split(/\r?\n/).filter(Boolean).map(line=>line.split('\t').reverse())
       .filter(([ref])=>!canary || releaseVersion(ref.slice(tagPrefix.length).replace(/\^\{\}$/,''))?.day===day));
   }
-  function requireSequenceSupport() {
-    const info = run('gh',['release','view','--json','tagName,isDraft,isPrerelease,body',...repo],publicRoot,{allowFailure:true});
-    const latest = info && JSON.parse(info);
-    if (!latest || latest.isDraft !== false || latest.isPrerelease !== false ||
-        releaseVersion(latest.tagName ?? '')?.channel !== 'stable')
-      throw Error('Cannot verify sequenced canary support without a latest published stable release.');
-    // The publisher puts the snapshot's capability marker immediately after the release summary.
-    if (latest.body?.split(/\r?\n/)[1] !== sequenceMarker)
-      throw Error('The latest published stable release '+latest.tagName+' does not support sequenced canary tags.');
-  }
   function selectTag(date, merged) {
     const tag = tagFor(date);
     const listed = remoteTags(date);
     const refs = [...listed.keys()].filter(ref=>!ref.endsWith('^{}'));
     const existing = merged && refs.find(ref=>(listed.get(ref+'^{}')??listed.get(ref))===merged &&
       releaseVersion(ref.slice(tagPrefix.length))?.core===version);
-    if (sequenceNote) {
-      if (!refs.length) throw Error('--canary-sequence requires a canary for '+date+' on origin.');
-      if (existing === tagPrefix+tag) throw Error('The merged release already has canary tag '+tag+' on origin.');
-      requireSequenceSupport();
-      if (existing) return {tag:existing.slice(tagPrefix.length),exists:true};
-      let highest = 1n;
-      for (const ref of refs) {
-        const sequence = BigInt(releaseVersion(ref.slice(tagPrefix.length)).sequence ?? '1');
-        if (sequence > highest) highest = sequence;
-      }
-      return {tag:tag+'.'+(highest+1n),exists:false};
-    }
-    if (existing === tagPrefix+tag) return {tag,exists:true};
+    if (existing) return {tag:existing.slice(tagPrefix.length),exists:true};
     if (!refs.length) return {tag,exists:false};
-    if (!canary) throw Error('Public tag '+tag+' already exists on origin. Raise the version in package.json before publishing.');
-    const reasonHint = urgentNote ? '' : ' Use --canary-sequence with a one-line reason for an additional same-day canary.';
-    throw Error('Canary for '+date+' already exists on origin as '+(existing || refs[0]).slice(tagPrefix.length)+'.'+reasonHint);
+    if (!canary) throw Error('Public tag '+tag+' already exists on origin. Run npm version patch --no-git-tag-version, update CHANGELOG.md, and stage the new revision.');
+    let highest = 1n;
+    for (const ref of refs) {
+      const sequence = BigInt(releaseVersion(ref.slice(tagPrefix.length)).sequence ?? '1');
+      if (sequence > highest) highest = sequence;
+    }
+    return {tag:tag+'.'+(highest+1n),exists:false};
   }
   function existingCanaryTag(publicCommit) {
     const listed = target(['ls-remote','--tags','origin',tagPrefix+'v*-canary.*']);
@@ -428,46 +419,43 @@ function publish(settings, scratch, createScratch) {
       const [major,minor,patch] = previous?.version.split('.')??[];
       if (!patch || version!==major+'.'+minor+'.'+(BigInt(patch)+1n))
         throw Error('A hotfix must increment the current stable patch version.');
+    }
+    if (settings.dryRun) {
+      print('Would verify the release tree and hosted CI on the exact staged or published canary commit.');
       return;
     }
-    const pattern = 'refs/tags/v'+version+'-canary.*';
-    const tags = target(['ls-remote','--tags','origin',pattern]).trim().split(/\r?\n/).flatMap(line=>{
+    let ciError;
+    function verifyCandidate(candidate, subject) {
+      if (!holdsReleaseTree(history,candidate,entries)) return false;
+      verifyMarkerChain(source,history,candidate,false);
+      try { requireStagedCi(candidate,subject,false); }
+      catch (error) { ciError ??= error; return false; }
+      return true;
+    }
+    const next = remoteTip(nextRef);
+    if (next) {
+      const staged = releaseCommit(history,loadTip(nextRef,next),commit);
+      if (staged && verifyCandidate(staged,'staged commit')) return;
+    }
+    const pattern = tagPrefix+'v'+version+'-canary.*';
+    const tags = target(['ls-remote','--tags','--refs','origin',pattern]).trim().split(/\r?\n/);
+    for (const line of tags.filter(Boolean).reverse()) {
       const [id,ref] = line.split('\t');
-      const published = releaseVersion(ref?.replace('refs/tags/','').replace(/\^\{\}$/,'')??'');
-      return published?.channel==='canary' && published.core===version ? [{tag:published.tag,id,peeled:ref.endsWith('^{}')}] : [];
-    });
-    if (settings.dryRun && tags.length) {
-      print('Would verify the matching published canary tree and its release age before promotion.');
-      return;
+      const tag = releaseVersion(ref.slice(tagPrefix.length));
+      if (tag?.channel !== 'canary' || tag.core !== version) continue;
+      fetchHistory(ref);
+      if (history(['rev-parse','FETCH_HEAD']).trim() !== id) throw Error('Public tag '+tag.tag+' changed on origin. Retry the release.');
+      const candidate = history(['rev-parse','--verify','--quiet',id+'^{commit}'],{allowFailure:true})?.trim();
+      if (!candidate || publishedMarker(history,candidate)?.revision !== commit || !holdsReleaseTree(history,candidate,entries)) continue;
+      const info = run('gh',['release','view',tag.tag,...repo,'--json','tagName,isDraft,isPrerelease,publishedAt'],
+        publicRoot,{allowFailure:true});
+      if (!info) continue;
+      const release = JSON.parse(info);
+      if (release.tagName === tag.tag && release.isDraft === false && release.isPrerelease === true &&
+          Number.isFinite(Date.parse(release.publishedAt)) && verifyCandidate(candidate,'published canary')) return;
     }
-    let aged = false;
-    if (tags.length) {
-      fetchHistory('refs/heads/canary');
-      const tip = history(['rev-parse','FETCH_HEAD']).trim();
-      const commits = new Map(tags.sort((a,b)=>Number(a.peeled)-Number(b.peeled)).map(({tag,id})=>[tag,id]));
-      for (const [tag,id] of [...commits].reverse()) {
-        if (!matchesCanaryTree(tip,id)) continue;
-        const info = run('gh',['release','view',tag,...repo,'--json','tagName,isDraft,isPrerelease,publishedAt'],
-          publicRoot,{allowFailure:true});
-        if (!info) continue;
-        const release = JSON.parse(info);
-        const publishedAt = Date.parse(release.publishedAt);
-        if (release.tagName!==tag || release.isDraft!==false || release.isPrerelease!==true ||
-            !Number.isFinite(publishedAt) || Date.now()-publishedAt<86_400_000) continue;
-        aged = true;
-        const usage = releaseSmoke(smokeState,id).filter(entry=>Date.parse(entry.at)>=publishedAt);
-        if (settings.overrideSmoke || (usage.some(entry=>entry.status==='delivered') && usage.every(entry=>entry.crucibleFaults===0))) {
-          requireStagedCi(id,'published canary',false);
-          return;
-        }
-      }
-    }
-    if (aged) throw Error('Stable promotion requires a recorded delivery on the published canary with zero Crucible fault stops.');
-    throw Error('Stable promotion requires the same tree in a published canary at least one day old.');
-  }
-  function matchesCanaryTree(tip,id) {
-    return history(['cat-file','--batch-check=%(objecttype)'],{input:id+'\n'}).trim()==='commit' &&
-      ancestor(history,id,tip) && publishedMarker(history,id)?.revision===commit && holdsReleaseTree(history,id,entries);
+    if (ciError) throw ciError;
+    throw Error('Stable promotion requires the verified release tree on origin/next or in a published canary for '+version+'.');
   }
   function requireMergedCi(merged) {
     const listed = run('gh', ['run','list',...repo,'--workflow','ci.yml','--branch',publicBranch,'--commit',merged,
@@ -541,9 +529,11 @@ function publish(settings, scratch, createScratch) {
       git(['push', '--no-follow-tags', '--recurse-submodules=no',
         ...(advance ? ['--atomic','--force-with-lease='+publicRef+':'+remote] : []),
         'origin', ...(advance ? [merged+':'+publicRef] : []), tagRef + ':' + tagRef], {write: true});
+      if (!settings.dryRun) report.publishedTag = tag;
     }
     run('gh', ['release','create',tag,...repo,'--verify-tag','--title',title,'--notes',notes,
       ...(canary?['--prerelease','--latest=false']:['--latest'])],publicRoot,{write:true});
+    if (!settings.dryRun) report.publishedTag = tag;
     return {status:settings.dryRun?'planned':'released',tag,commit:merged,branch:publicBranch,channel:settings.channel,ciRun};
   }
   function checkPullRequest(pr) {
@@ -577,11 +567,11 @@ function publish(settings, scratch, createScratch) {
   const stagedTag = staged && existingCanaryTag(staged);
   if (stagedTag && (!settings.tag || stagedTag.core !== version))
     throw Error('The staged commit already has canary tag '+stagedTag.tag+' on origin.');
-  if (urgentNote && !remoteTags(today).size) throw Error('--urgent-canary requires a canary for '+today+' on origin.');
   if (canary && (settings.stage || staged || (settings.dryRun && next && !nextTip))) {
-    const base = remote || remoteTip(main);
-    const tip = loadTip(remote ? publicRef : main,base);
     if (settings.stage) {
+      // Without a canary branch, keep the staged history even after a stable squash merge.
+      const base = remote || next || remoteTip(main);
+      const tip = loadTip(remote ? publicRef : next ? nextRef : main,base);
       let parent = tip;
       if (nextTip && tip && !ancestor(read,nextTip,tip)) {
         if (!ancestor(read,tip,nextTip)) throw Error('origin/next and '+baseRef.slice('refs/heads/'.length)+' have diverged.');
@@ -604,12 +594,12 @@ function publish(settings, scratch, createScratch) {
       print('Would inspect origin/next for the selected revision before choosing the canary publication path.');
       return;
     }
+    const tip = remote && loadTip(publicRef,remote);
     if (settings.tag) {
       if (!remote || (tip && !ancestor(read,staged,tip)))
         throw Error('The staged release has not been merged into origin/'+publicBranch+'.');
       const day = stagedTag?.day;
       const date = day ? day.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3') : releaseDate;
-      if (urgentNote && date!==releaseDate) throw Error('The merged release is dated '+date+'. --urgent-canary requires '+releaseDate+'.');
       return publishTag(history,staged,date,{read,staged:true});
     }
     if (tip && !ancestor(read,tip,staged)) throw Error('origin/canary advanced past the staged commit or diverged from it.');
@@ -626,17 +616,17 @@ function publish(settings, scratch, createScratch) {
     const merged = ref ? mergedRelease(read,ref,commit,entries,publicBranch) : '<merged-commit>';
     if (ref) verifyMarkerChain(source,read,merged,false);
     const date = ref ? publishedMarker(read,merged).date : releaseDate;
-    if (urgentNote && date!==releaseDate) throw Error('The merged release is dated '+date+'. --urgent-canary requires '+releaseDate+'.');
+    if (!canary) selectTag(date,merged);
     requirePromotion();
     return publishTag(history, merged, date, {read});
   }
   assertClean(target, head, baseRef);
+  const planned = selectTag(releaseDate);
   const previous = verifyMarkerChain(source,target,head,settings.firstPublication);
   if (previous) {
     if (previous === commit) throw Error('That commit is already published.');
     if (!ancestor(source, previous, commit)) throw Error('The published commit must precede the selected release.');
   }
-  const planned = selectTag(releaseDate);
   const branch = 'release/'+(canary ? 'canary/'+planned.tag.split('-canary.')[1] : commit.slice(0,12));
   const baseTip = initialCanary ? remoteTip(main) : remote;
   if (head !== baseTip) throw Error('The public clone must be up-to-date with origin/'+baseRef.slice('refs/heads/'.length)+'.');
@@ -722,24 +712,31 @@ function publish(settings, scratch, createScratch) {
     }
     target(initialCanary ? ['switch','-c',publicBranch,head] : ['switch',publicBranch],{write:true});
     target(['merge', '--ff-only', tracking], {write: true});
-    publishTag(target, merged, releaseDate,{planned});
+    return publishTag(target, merged, releaseDate,{planned});
   }
 }
 
-let settings;
+let settings, result;
+const report = {};
 try {
   settings = options(process.argv.slice(2));
-  let result;
-  if (settings.dryRun) result = publish(settings,'<scratch>');
+  if (settings.dryRun) result = publish(settings,'<scratch>',undefined,report);
   else {
     const scratch = join(tmpdir(),'crucible-public-'+randomUUID());
     let created = false;
-    try { result = publish(settings,scratch,()=>{mkdirSync(scratch);created=true;}); }
+    try { result = publish(settings,scratch,()=>{mkdirSync(scratch);created=true;},report); }
     finally { if (created) rmSync(scratch,{recursive:true,force:true}); }
   }
-  if (settings.json) console.log(JSON.stringify(result));
 } catch (error) {
-  if (settings?.json) console.log(JSON.stringify({status:'error',message:error.message,ciRun:error.ciRun??null}));
+  if (settings?.json) result = {status:'error',message:error.message,ciRun:error.ciRun??null};
   else console.error(error.message);
   process.exitCode = 1;
 }
+let currentTags;
+try { currentTags = report.readTags?.(); }
+catch (error) { console.error('Could not read current public tags. '+error.message); }
+const summary = settings?.json ? console.error : console.log;
+summary('Published tag: '+(report.publishedTag ?? 'none'));
+summary('Current stable tag: '+(currentTags?.stableTag ?? (currentTags ? 'none' : 'unavailable')));
+summary('Current canary tag: '+(currentTags?.canaryTag ?? (currentTags ? 'none' : 'unavailable')));
+if (settings?.json) console.log(JSON.stringify({...result,...currentTags,publishedTag:report.publishedTag??null}));

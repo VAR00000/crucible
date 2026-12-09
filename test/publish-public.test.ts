@@ -5,6 +5,18 @@ import {dirname, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {changelogSection, denied, fakePr, fixture, git, tag, version} from './fixtures/publish-public.ts';
 
+test('publisher CLI preflight shows the release usage without invoking hosted tools', t => {
+  const f = fixture(t);
+  const result = f.publish('HEAD','--unknown');
+  assert.equal(result.status,1,result.stderr);
+  assert.match(result.stderr,/Usage: npm run publish-public/);
+  for (const flag of ['--stage','--merge','--tag','--urgent-canary','--canary-sequence']) {
+    assert.ok(result.stderr.includes(flag),result.stderr);
+  }
+  assert.match(result.stdout,/Published tag: none/);
+  assert.equal(existsSync(f.log),false);
+});
+
 test('canary and stable publication require delivery evidence for the selected revision', t => {
   const f = fixture(t,{smoke:false});
   f.put('README.md', 'candidate\n');
@@ -16,6 +28,9 @@ test('canary and stable publication require delivery evidence for the selected r
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /No recorded smoke delivery for/);
   }
+  const stableOverride = f.publish(revision,'--override-smoke','Owner authorized emergency release');
+  assert.equal(stableOverride.status,1,stableOverride.stderr);
+  assert.match(stableOverride.stderr,/No recorded smoke delivery for/);
   assert.equal(existsSync(f.log), false);
   const before = readFileSync(f.smokeFile,'utf8');
   const options = ['--channel','canary','--override-smoke','Owner authorized emergency release'];
@@ -208,15 +223,15 @@ test('staged publication leaves a concurrently moved canary tip intact', t => {
   assert.equal(git(f.bare, 'tag'), '');
 });
 
-test('urgent staged canary tags tomorrow and includes its reason in the release', t => {
+test('the legacy urgent flag adds a note to a same-day staged canary', t => {
   const f = stagedCandidate(t);
   git(f.bare, 'tag', tag+'-canary.20261231', f.base);
   f.ci('next', f.staged);
   const reason = 'Fix the startup regression';
   const result = f.publish(f.revision, '--channel', 'canary', '--urgent-canary', reason);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(git(f.bare, 'rev-parse', tag+'-canary.20270101^{commit}'), f.staged);
-  assert.match(readFileSync(f.log, 'utf8'), new RegExp('Urgent canary, published a day early: '+reason));
+  assert.equal(git(f.bare, 'rev-parse', tag+'-canary.20261231.2^{commit}'), f.staged);
+  assert.match(readFileSync(f.log, 'utf8'), new RegExp('Urgent canary: '+reason));
 });
 
 test('stable refuses a version without a changelog section', t => {
@@ -349,14 +364,16 @@ test('a canary proposal from public main prints the command to select canary', t
   assert.equal(existsSync(f.log), false);
 });
 
-test('publishes a canary without changing main and refuses another canary on the same UTC day', t => {
+test('publishes multiple canaries on one UTC day and reports the current tags', t => {
   const f = fixture(t);
+  f.setClock('2026-12-31T23:30:00Z');
+  f.prepareHotfix();
   const main = git(f.bare,'rev-parse','main');
   f.put('feature.txt','first\n');
   const first = f.commit('Improve a fixture');
   const result = f.publish(first,'--channel','canary','--merge');
   assert.equal(result.status,0,result.stderr);
-  const daily = git(f.bare,'tag','--list');
+  const daily = git(f.bare,'tag','--list','*-canary.*');
   assert.match(daily,/^v5\.4\.3-canary\.\d{8}$/);
   assert.equal(git(f.bare,'rev-parse',daily+'^{commit}'),git(f.bare,'rev-parse','canary'));
   assert.equal(git(f.bare,'rev-parse','main'),main);
@@ -365,10 +382,14 @@ test('publishes a canary without changing main and refuses another canary on the
     changelogSection+'\n--prerelease\n--latest=false\n'),calls);
   f.setVersion('5.4.4');
   f.put('CHANGELOG.md','# Changelog\n\n## 5.4.4\n\n'+changelogSection+'\n');
-  const duplicate = f.publish(f.commit('Try another build'),'--channel','canary','--merge');
-  assert.equal(duplicate.status,1,duplicate.stderr);
-  assert.match(duplicate.stderr,/Canary .*already exists/);
-  assert.ok(duplicate.stderr.includes(daily),duplicate.stderr);
+  const second = f.publish(f.commit('Publish another build'),'--channel','canary','--merge');
+  assert.equal(second.status,0,second.stderr);
+  const sequenced = 'v5.4.4-canary.20261231.2';
+  assert.equal(git(f.bare,'rev-parse',sequenced+'^{commit}'),git(f.bare,'rev-parse','canary'));
+  assert.equal(git(f.bare,'rev-parse','main'),main);
+  assert.ok(second.stdout.includes('Published tag: '+sequenced));
+  assert.ok(second.stdout.includes('Current stable tag: v5.4.2'));
+  assert.ok(second.stdout.includes('Current canary tag: '+sequenced));
 });
 
 test('sequenced canary dry-run plans the next suffix across cores and includes the reason', t => {
@@ -377,8 +398,6 @@ test('sequenced canary dry-run plans the next suffix across cores and includes t
   git(f.bare,'tag','v5.4.2-canary.20261231','main');
   git(f.bare,'tag','v5.4.2-canary.20261231.9','main');
   git(f.bare,'tag','v5.4.2-canary.20270101.20','main');
-  writeFileSync(f.log+'.latest',JSON.stringify({tagName:'v5.4.2',isDraft:false,isPrerelease:false,
-    body:'Crucible 5.4.2\n<!-- crucible-capabilities: canary-sequence -->\n\n## Changelog'}));
   f.put('feature.txt','restore upgrades\n');
   const next = f.commit('Restore canary upgrades');
   const before = git(f.bare,'show-ref');
@@ -388,27 +407,15 @@ test('sequenced canary dry-run plans the next suffix across cores and includes t
   assert.equal(missing.status,1,missing.stderr);
   assert.match(missing.stderr,/--canary-sequence.*one nonempty line/);
   const ordinary = f.publish(next,...options);
-  assert.equal(ordinary.status,1,ordinary.stderr);
-  assert.match(ordinary.stderr,/already exists.*--canary-sequence/);
+  assert.equal(ordinary.status,0,ordinary.stderr);
+  assert.match(ordinary.stdout,/gh release create v5\.4\.3-canary\.20261231\.10 /);
+  assert.match(ordinary.stdout,/Published tag: none/);
   const planned = f.publish(next,...options,'--canary-sequence',reason);
   assert.equal(planned.status,0,planned.stderr);
   assert.match(planned.stdout,/gh release create v5\.4\.3-canary\.20261231\.10 /);
   assert.ok(planned.stdout.includes(reason));
   assert.equal(git(f.bare,'show-ref'),before);
   assert.deepEqual(readdirSync(f.temporary),[]);
-});
-
-test('sequenced canary dry-run refuses until the latest published stable advertises parser support', t => {
-  const f = fixture(t);
-  f.setClock('2026-12-31T23:30:00Z');
-  git(f.bare,'tag','v5.4.2-canary.20261231','main');
-  writeFileSync(f.log+'.latest',JSON.stringify({tagName:'v5.4.2',isDraft:false,isPrerelease:false,body:'Crucible 5.4.2'}));
-  f.put('feature.txt','restore installs\n');
-  const rejected = f.publish(f.commit('Restore canary installs'),'--channel','canary','--merge','--dry-run',
-    '--first-publication','--canary-sequence','Fix a defect that stops canary installs');
-  assert.equal(rejected.status,1,rejected.stderr);
-  assert.match(rejected.stderr,/latest published stable.*v5\.4\.2.*does not support sequenced canary tags/i);
-  assert.doesNotMatch(rejected.stdout,/gh release create/);
 });
 
 test('stable release notes advertise sequence support from the selected snapshot', t => {
@@ -421,13 +428,11 @@ test('stable release notes advertise sequence support from the selected snapshot
   assert.ok(plan.stdout.includes('Crucible '+version+'\\n<!-- crucible-capabilities: canary-sequence -->\\n\\n'));
 });
 
-test('urgent canary requires a one-line reason, the canary channel and a tag for today on origin', t => {
+test('the legacy urgent flag accepts a scanned one-line reason even for the first canary', t => {
   const f = fixture(t);
   f.setClock('2026-12-31T23:30:00Z');
   f.put('feature.txt','urgent\n');
   const next = f.commit('Fix a fixture');
-  const tag = 'v5.4.3-canary.20261231';
-  git(f.target,'tag',tag,'main');
   const remote = git(f.bare,'show-ref');
   const stable = f.publish(next,'--dry-run','--urgent-canary','Fix a regression');
   assert.equal(stable.status,1,stable.stderr);
@@ -437,11 +442,10 @@ test('urgent canary requires a one-line reason, the canary channel and a tag for
     assert.equal(invalid.status,1,invalid.stderr);
     assert.match(invalid.stderr,/--urgent-canary.*one nonempty line/);
   }
-  const missing = f.publish(next,'--channel','canary','--urgent-canary','Fix a regression');
-  assert.equal(missing.status,1,missing.stderr);
-  assert.match(missing.stderr,/--urgent-canary requires a canary for 2026-12-31 on origin/);
+  const planned = f.publish(next,'--channel','canary','--merge','--dry-run','--urgent-canary','Fix a regression');
+  assert.equal(planned.status,0,planned.stderr);
+  assert.match(planned.stdout,/gh release create v5\.4\.3-canary\.20261231 /);
   assert.equal(git(f.bare,'show-ref'),remote);
-  git(f.bare,'tag',tag,'main');
   const rejected = f.publish(next,'--channel','canary','--urgent-canary','Fix '+denied,'--dry-run');
   assert.equal(rejected.status,1,rejected.stderr);
   assert.match(rejected.stderr,/release-notes.*private-denylist/);

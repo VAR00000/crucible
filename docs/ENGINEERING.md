@@ -122,22 +122,22 @@ Use this flow for stable and for canaries whose revision has not been staged.
 
 `--merge` can submit the merge once the PR gates pass. If the push run still needs to finish, resume with `--tag` once it succeeds.
 
-### Daily canary
+Each run reports the tag it published and the current stable and canary tags on origin.
+
+### Stage a candidate and publish a canary
 
 On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state.
 
 1. Right after activating an authorized candidate, preview the export with `npm run publish-public -- <revision> --public <clone> --stage --dry-run`. Review it for private information, then rerun without `--dry-run` to push to public `next` and print the public commit. Add `--first-publication` if the base has no `PUBLISHED` history. Staging records the source revision and staging date in `PUBLISHED`. Staging the same revision again returns the existing commit.
 2. Run the release smoke from the clean source revision. When the smoke and hosted CI pass, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI, fast-forwards `canary`, and creates the prerelease using that same public commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
 
-The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the release is excluded from Latest. Run canary on development machines and retain observations required for promotion.
-
-A second canary on the same UTC day is justified by a canary defect that stops deliveries, installs or upgrades. After today's canary is tagged on origin, add `--canary-sequence "<one-line reason>"` with `--channel canary` to publish the next sequence, such as `v1.4.0-canary.20261204.2`. The publisher includes the reason in the release notes and requires the latest published stable release to advertise support for sequenced tags. Repeat the flag and reason when retrying with `--tag`.
-
-`--urgent-canary "<one-line reason>"` with `--channel canary` remains available after today's canary is tagged on origin. It uses tomorrow's ordinary UTC slot. Repeat the flag when running `--tag` that day so the reason appears in the release notes. If CI passes after midnight UTC, use `--tag --message "Urgent canary, published a day early: <reason>"` to use the recorded date and include the reason.
+The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canaries use the next sequence automatically, starting at `.2`. Canary releases are excluded from Latest. The optional `--canary-sequence "<one-line reason>"` and `--urgent-canary "<one-line reason>"` flags add context to the release notes.
 
 ### Stable promotion
 
-Promote the exact canary revision after at least a day, a passing complete suite on that revision and green public CI. Run the release smoke again from the exact published canary checkout after it is tagged. The publisher requires a recorded delivery on that commit and zero recorded Crucible-fault stops there since publication. Include its version section with both headings in `CHANGELOG.md`. Promote to public `main` with tag `v<version>` and mark the GitHub release latest.
+Select a staged revision from `next` or any published canary of the selected version. Run the complete suite and verify a recorded smoke delivery for the selected private commit. The publisher scans the release and checks hosted CI on the exact staged or canary commit. Follow the pull request flow to land on public `main` and publish `v<version>` as Latest. Include both headings in the version's `CHANGELOG.md` section.
+
+If the stable tag already exists, run `npm version patch --no-git-tag-version` in the private checkout, update `CHANGELOG.md`, and commit and stage the bumped revision.
 
 ### Release smoke and guard replay
 
@@ -181,9 +181,9 @@ Run the smoke before publishing from the root of a clean candidate checkout on W
 
 4. After the smoke exits, whether it succeeds or fails, return to the Temporal terminal and press Ctrl+C to stop that instance.
 
-The smoke submits one small local goal on a throwaway repository and checks the Runner's delivery receipt, exact target commit and native hook evidence. It budgets five minutes for the goal and retains diagnostics in Temp. The selected state records the commit, agent settings, duration and result in `release-smoke.jsonl`. Use the same `CRUCIBLE_STATE` for the source smoke, canary smoke and publisher if you select a custom state.
+The smoke submits one small local goal on a throwaway repository and checks the Runner's delivery receipt, exact target commit and native hook evidence. It budgets five minutes for the goal and retains diagnostics in Temp. The selected state records the commit, agent settings, duration and result in `release-smoke.jsonl`. Use the same `CRUCIBLE_STATE` for the smoke and publisher if you select a custom state.
 
-Activation prints whether the selected commit has a recorded delivery. Staging on `next` can happen while smoke is pending. Canary publication and stable promotion require the record. An owner-authorized `--override-smoke "<one-line reason>"` is recorded in the ledger and included in release notes. The public CI and canary age checks still apply.
+Activation prints whether the selected commit has a recorded delivery. Staging on `next` can happen while smoke is pending. Canary publication and stable promotion require the record. For canaries, an owner-authorized `--override-smoke "<one-line reason>"` is recorded in the ledger and included in release notes. Public CI still applies.
 
 Run `node scripts/extract-guard-commands.mjs <run-artifacts> <private-corpus.json>` to merge supported Git shell shapes from retained hook records. Store the corpus outside all Git checkouts. The extractor preserves supported tools, policy modes, quoting, flags and command chains and replaces operands with fixture literals. Set `CRUCIBLE_GUARD_CORPUS` to its path when running `node test/run-tests.ts test/mvp-hook-cli.test.ts`; public CI replays the generic seed corpus.
 
