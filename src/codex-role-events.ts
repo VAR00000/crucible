@@ -1,9 +1,11 @@
+import type {ProviderUsage} from './provider-usage.ts';
 import type {CodexNotification} from './codex-connection.ts';
 import {codexResourceReads} from './codex-resource-reads.ts';
 import type {InstructionSnapshot} from './engineering-skills.ts';
 import type {CodexFamilyThread} from './codex-family.ts';
 import type {CodexResultReceipt} from './codex-receipts.ts';
 import {isAbsolute} from 'node:path';
+import type {TicketCheckTokenBudget} from './ticket-need-budget.ts';
 
 export class CodexRoleEvents {
  complete=false;
@@ -25,8 +27,11 @@ export class CodexRoleEvents {
  private nativeParents=new Map<string,string>();
  private resources?:ReturnType<typeof codexResourceReads>;
  private progressObserver?: (turn:string)=>void;
- constructor(thread:string,emit:(value:Record<string,unknown>)=>void,rulingReview=false){
+ private budget?:TicketCheckTokenBudget;
+ private usage?:ProviderUsage;
+ constructor(thread:string,emit:(value:Record<string,unknown>)=>void,rulingReview=false,budget?:TicketCheckTokenBudget,usage?:ProviderUsage){
   this.thread=thread;this.emit=emit;this.settled=new Promise(resolve=>{this.settle=resolve;});
+  this.budget=budget;this.usage=usage;
   if(rulingReview)this.reviewMessages=[];
  }
  observeResources(binding:{invocation:string;snapshot:InstructionSnapshot}):void{
@@ -49,6 +54,7 @@ export class CodexRoleEvents {
   if(this.published)return;
   if(!this.complete||this.error||!this.answer||!this.turn)throw Error('Codex role result is not ready for publication');
   const collected=receipts.filter(receipt=>receipt.state==='collected'),seen=new Set<string>();
+  this.budget?.finish();
   for(const receipt of receipts){
    if(receipt.state==='uncollected')throw Error('Codex child result still requires collection');
    if(receipt.state!=='collected')continue;
@@ -87,9 +93,10 @@ export class CodexRoleEvents {
   this.turn=undefined;this.answer=undefined;this.collectionNeeded=undefined;this.pending=[];
   this.settled=new Promise(resolve=>{this.settle=resolve;});return children;
  }
+ startUsage():void{this.usage?.beginCodex();}
  bindTurn(turn:string):void{
   if(!turn||this.previousTurns.has(turn)||this.turn&&this.turn!==turn)throw Error('Codex role turn identity has changed');
-  this.turn=turn;this.resources?.acknowledge(turn);const pending=this.pending;this.pending=[];
+  this.turn=turn;this.usage?.bindCodex(this.thread,turn);this.resources?.acknowledge(turn);const pending=this.pending;this.pending=[];
   for(const event of pending)this.accept(event);
  }
  accept(event:CodexNotification):void{
@@ -105,7 +112,16 @@ export class CodexRoleEvents {
     }
    }
   }
+  if(event.method==='thread/tokenUsage/updated'&&this.usage){
+   let id=params?.threadId;
+   const visited=new Set<string>();
+   while(typeof id==='string'&&id!==this.thread&&!visited.has(id)){
+    visited.add(id);id=this.nativeParents.get(id);
+   }
+   if(id===this.thread)this.usage.codex(params);
+  }
   if(params?.threadId!==this.thread)return;
+  if(event.method==='thread/tokenUsage/updated')this.budget?.observe(this.thread,params.tokenUsage?.total?.totalTokens);
   if(!this.published&&!this.error&&this.turn&&(this.complete||this.collectionNeeded)&&event.method==='turn/started'
    &&typeof params.turn?.id==='string'&&params.turn.id!==this.turn&&!this.previousTurns.has(params.turn.id)){
    this.complete=false;this.error='Native owner activity changed before result publication';this.settle();return;
@@ -134,7 +150,10 @@ export class CodexRoleEvents {
   if(!Array.isArray(item.receiverThreadIds)||!item.agentsStates)throw Error('Invalid Codex native child observation');
   for(const child of item.receiverThreadIds){
    if(typeof child!=='string'||!child||child===this.thread)throw Error('Invalid Codex native child identity');
-   if(['spawnAgent','sendInput','resumeAgent','followupTask','sendMessage'].includes(item.tool))this.children.add(child);
+   if(['spawnAgent','sendInput','resumeAgent','followupTask','sendMessage'].includes(item.tool)){
+    this.children.add(child);
+    if(!this.nativeParents.has(child))this.nativeParents.set(child,this.thread);
+   }
    if(!this.children.has(child))continue;
    const status=item.agentsStates[child]?.status;
    if(['interrupted','completed','errored','shutdown','notFound'].includes(status))this.children.delete(child);

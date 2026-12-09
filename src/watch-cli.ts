@@ -6,6 +6,8 @@ import {repositoryState} from './startup.ts';
 import type {WatchEvent,WatchKind} from './watch-events.ts';
 import {copyLegacyWatchQueue,WatchDetectorOffline,WatchQueue,type WatchWake} from './watch-queue.ts';
 import {prepareHookRegistration} from './watch-security.ts';
+import {reportOutput} from './report-output.ts';
+import type {SuperagentActor} from './superagent-queue.ts';
 
 export type WatchCommand='register'|'list'|'unregister'|'wait'|'ack';
 
@@ -22,8 +24,6 @@ function wakeMethod(fields:ReadonlyMap<string,string>,args?:string[]):WatchWake 
   return {method:'wait'};
 }
 
-const printEvent=(event:WatchEvent)=>writeFileSync(1,JSON.stringify(event)+'\n');
-
 async function approveProtection(notice:string,yes:boolean) {
   writeFileSync(2,notice+'\n');
   if(yes)return true;
@@ -36,12 +36,12 @@ async function approveProtection(notice:string,yes:boolean) {
   } finally {input.close();}
 }
 
-export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<string,string>,id?:string,commandArgs?:string[]) {
+export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<string,string>,id?:string,commandArgs?:string[],selectedState?:string,actor?:SuperagentActor) {
   const name=fields.get('name');
   const wake=command==='register'?wakeMethod(fields,commandArgs):undefined;
   const stateFlag=fields.get('state');
   const explicit=stateFlag??stateOverride();
-  const selected=explicit?resolve(explicit):await repositoryState(process.cwd(),defaultStateDirectory());
+  const selected=selectedState??(explicit?resolve(explicit):await repositoryState(process.cwd(),defaultStateDirectory()));
   let state=selected;
   if(wake&&wake.method!=='wait') {
     const prepared=await prepareHookRegistration(selected,notice=>approveProtection(notice,fields.has('yes')),copyLegacyWatchQueue);
@@ -52,7 +52,16 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
     if(prepared.retired)writeFileSync(2,`The old watcher directory was retained at '${prepared.retired}'.\n`);
   }
   const queue=new WatchQueue(state,{busyMs:25});
+  const output=reportOutput(state),printEvent=(event:WatchEvent)=>writeFileSync(1,output.json(event)+'\n');
   try {
+    if(!actor&&queue.superagents.hasSuperagents())
+      queue.superagents.record({superagent:'owner',action:'watch '+command,event:command==='ack'?id:undefined,result:'requested'});
+    if(command==='ack'&&!actor&&queue.superagents.markWarningHandled(id!)){
+      writeFileSync(1,'Warning marked handled.\n');
+      return;
+    }
+    if(name&&!actor&&(command==='ack'||command==='list')&&queue.superagents.requiresWatchCredential(name))
+      throw Error('Use --as with the installed superagent’s credential to read or acknowledge that registration.');
     switch(command) {
       case 'register': {
         const events=fields.get('events')?.split(',') as WatchKind[]|undefined;
@@ -61,14 +70,17 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
       }
       case 'list':
         if(name)while(queue.progress(name,printEvent)){/* Drain queued progress without waking. */}
-        else writeFileSync(1,JSON.stringify(queue.list())+'\n');
+        else writeFileSync(1,output.json(queue.list().filter(item=>!actor||item.name===actor.name))+'\n');
         break;
       case 'unregister':
         if(!queue.unregister(name!))throw Error('No watcher is registered as '+name+'.');
         break;
       case 'wait': {
         const seconds=fields.get('timeout'),timeoutMs=seconds===undefined?undefined:Number(seconds)*1000;
-        try {await queue.wait(name!,{timeoutMs,write:printEvent,detectorCheck:!fields.has('no-detector-check')});}
+        try {
+          const event=await queue.wait(name!,{timeoutMs,write:printEvent,detectorCheck:!fields.has('no-detector-check'),actor});
+          if(actor&&event)queue.superagents.record({superagent:actor.name,action:'watch wait',event:event.id,result:'delivered'});
+        }
         catch(error) {
           if(!(error instanceof WatchDetectorOffline))throw error;
           writeFileSync(2,error.message+'\n');
@@ -77,7 +89,10 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
         break;
       }
       case 'ack':
+        if(!name)throw Error('Use --name to acknowledge an owner request for one watcher.');
+        if(actor)queue.superagents.event(id!,actor);
         if(!queue.acknowledge(name!,id!))throw Error('No matching owner request is in this watcher’s scope.');
+        if(actor)queue.superagents.record({superagent:actor.name,action:'watch ack',event:id,result:'ok'});
         break;
     }
   } finally {queue.close();}

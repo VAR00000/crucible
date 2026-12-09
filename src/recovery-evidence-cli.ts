@@ -1,7 +1,3 @@
-// A sandboxed Codex role runs this read-only reader as another Windows user, and Git then refuses the factory's
-// repositories as of dubious ownership. Command-scope config (protected, unlike repository config) trusts them here only.
-const configCount=Number(process.env.GIT_CONFIG_COUNT??0);
-Object.assign(process.env,{GIT_CONFIG_COUNT:String(configCount+1),[`GIT_CONFIG_KEY_${configCount}`]:'safe.directory',[`GIT_CONFIG_VALUE_${configCount}`]:'*'});
 import {readRecoveryEvidence,recoveryReaderBinding,temporalEvidenceScope,temporalEvidenceLookup} from './recovery-evidence.ts';
 const [manifest,sha256,...args]=process.argv.slice(2);
 const temporal=args[0]==='--temporal';

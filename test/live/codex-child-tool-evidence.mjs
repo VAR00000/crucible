@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Replay retained native tool evidence without inference; original fixture failures stay failures.
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync,writeFileSync} from 'node:fs';
@@ -18,7 +19,7 @@ for(const id of ids){
  const observed=events.filter(event=>event.method==='turn/started'&&event.params.threadId===id).map(event=>event.params.turn.id);
  for(const turn of observed){
   const context=rows.findLast(row=>row.type==='turn_context'&&row.payload.turn_id===turn)?.payload;
-  assert.equal(context?.model,'gpt-6-luna');assert.equal(context.effort,'low');turns.push({thread:id,turn,model:context.model,reasoning:context.effort});
+  assert.equal(context?.model,testModel.modelId);assert.equal(context.effort,'low');turns.push({thread:id,turn,model:context.model,reasoning:context.effort});
  }
 }
 const calls=events.filter(event=>event.method==='item/completed'&&event.params.item?.type==='mcpToolCall'
@@ -35,6 +36,6 @@ const usageByThread=Object.fromEntries(ids.map(id=>[id,events.findLast(event=>ev
 const proof={root,session,lead,witness,turns,nativeNestedFactoryContext:true,intake:binding.intake,
  usageByThread,totalKnownTokens:Object.values(usageByThread).reduce((sum,usage)=>sum+(usage?.total.totalTokens??0),0),
  unknownUsageThreads:ids.filter(id=>!usageByThread[id]),sourcePreservation:'unverified',userConfigPreservation:'unverified',inference:false,
- scope:'Replay establishes native nested MCP tool inheritance and observed Luna/Low turns. Original probe failed on an active intermediate child; parent collection and application delivery are not qualified.'};
+ scope:'Replay establishes native nested MCP tool inheritance and observed test model/Low turns. Original probe failed on an active intermediate child; parent collection and application delivery are not qualified.'};
 writeFileSync(join(root,'reconciled-child-tool-evidence.json'),JSON.stringify(proof,null,2));
 console.log(JSON.stringify({root,nativeNestedFactoryContext:true,totalKnownTokens:proof.totalKnownTokens,modelTurns:turns.length,inference:false}));

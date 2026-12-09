@@ -1,12 +1,12 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
+import {executeFixture,fixtureProcessTimeoutMs} from './fixture-process.ts';
 import {writeCopilotMetadataGate} from './live/copilot-metadata-gate.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {processIdentity} from '../src/process-identity.ts';
@@ -23,16 +23,21 @@ test('metadata gate removes the initial prompt and rejects other prompt/entrypoi
  writeFileSync(supervisor,`
   import {attachWorkerJob} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
   import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
-  import {execFileSync} from 'node:child_process';
+  import {executeFixtureSync} from ${JSON.stringify(new URL('./fixture-process.ts',import.meta.url).href)};
   attachWorkerJob(process.argv[2],process.pid,processIdentity(process.pid));
-  try{execFileSync(${JSON.stringify(gate.command.executable)},[...${JSON.stringify(gate.command.args)},...JSON.parse(process.argv[3])],{windowsHide:true,timeout:4000,stdio:'pipe'});process.exit(0);}
-  catch{process.exit(1);}
+  try{executeFixtureSync(${JSON.stringify(gate.command.executable)},[...${JSON.stringify(gate.command.args)},...JSON.parse(process.argv[3])]);}
+  catch(error){console.error(error.message);process.exitCode=1;}
  `);
- const valid=['--model','gpt-6-luna','--reasoning-effort','high','--session-id',session,'--plugin-dir',root,'-i','This prompt must never reach the native CLI'];
+ const valid=['--model',testModel.modelId,'--reasoning-effort','high','--session-id',session,'--plugin-dir',root,'-i','This prompt must never reach the native CLI'];
  const probe=async(args:string[])=>{
   const id=randomUUID();let code=0;
-  try{await promisify(execFile)(process.execPath,[supervisor,id,JSON.stringify(args)],{windowsHide:true,timeout:7000});}
-  catch(error){code=Number((error as {code?:unknown}).code)||1;}
+  try{await executeFixture(process.execPath,[supervisor,id,JSON.stringify(args)]);}
+  catch(error){
+   const exit=(error as {code?:unknown}).code;
+   if(typeof exit!=='number')throw error;
+   code=exit;
+   if(args===valid)throw error;
+  }
   finally{assert.equal(inspectWorkerJob(id),-1,'The contained probe and all native descendants must stop');}
   return code;
  };
@@ -63,14 +68,13 @@ test('metadata planning admits its exact workspace and strips prompt and trust o
  const session=randomUUID(),directory=join(root,'gate'),native=join(root,'provider.mjs'),marker=join(root,'argv.json');
  writeFileSync(native,`import {writeFileSync,existsSync} from 'node:fs';
   writeFileSync(${JSON.stringify(marker)},JSON.stringify(process.argv.slice(2)));
-  const deadline=setTimeout(()=>process.exit(2),1800);
+  const deadline=setTimeout(()=>process.exit(2),${fixtureProcessTimeoutMs});
   const wait=setInterval(()=>{if(existsSync(${JSON.stringify(join(directory,'launch.json'))})){clearInterval(wait);clearTimeout(deadline);}},10);`);
  const gate=writeCopilotMetadataGate(directory,{executable:process.execPath,args:[native]},
   {session,reasoning:'low',planningWorkspace:workspace});
- const args=['--model','gpt-6-luna','--reasoning-effort','low','--session-id',session,'--plugin-dir',root];
+ const args=['--model',testModel.modelId,'--reasoning-effort','low','--session-id',session,'--plugin-dir',root];
  const prompt=['-i','This prompt must never reach the native CLI'];
- const probe=(cwd:string,flags:string[])=>promisify(execFile)(gate.command.executable,[...gate.command.args,...args,...flags,...prompt],
-  {cwd,windowsHide:true,timeout:3000});
+ const probe=(cwd:string,flags:string[])=>executeFixture(gate.command.executable,[...gate.command.args,...args,...flags,...prompt],{cwd});
  await assert.rejects(probe(other,['--trust-folder']));
  await assert.rejects(probe(workspace,[]));
  await assert.rejects(probe(workspace,['--trust-folder','--trust-folder']));
@@ -84,14 +88,14 @@ test('metadata Verifier preserves exactly the production tool exclusions',async(
  const directory=join(root,'gate'),native=join(root,'provider.mjs'),marker=join(root,'argv.json');
  writeFileSync(native,`import {writeFileSync,existsSync} from 'node:fs';
   writeFileSync(${JSON.stringify(marker)},JSON.stringify(process.argv.slice(2)));
-  const deadline=setTimeout(()=>process.exit(2),1800);
+  const deadline=setTimeout(()=>process.exit(2),${fixtureProcessTimeoutMs});
   const wait=setInterval(()=>{if(existsSync(${JSON.stringify(join(directory,'launch.json'))})){clearInterval(wait);clearTimeout(deadline);}},10);`);
  const session=randomUUID(),binding={session,reasoning:'low' as const,excludeReviewTools:true as const};
  const gate=writeCopilotMetadataGate(directory,{executable:process.execPath,args:[native]},binding);
- const args=['--model','gpt-6-luna','--reasoning-effort','low','--session-id',session,'--plugin-dir',root];
+ const args=['--model',testModel.modelId,'--reasoning-effort','low','--session-id',session,'--plugin-dir',root];
  const exact=['--excluded-tools','task','write_agent'];
- const probe=(flags:string[])=>promisify(execFile)(gate.command.executable,
-  [...gate.command.args,...args,...flags,'-i','This prompt must never reach the native CLI'],{windowsHide:true,timeout:7000});
+ const probe=(flags:string[])=>executeFixture(gate.command.executable,
+  [...gate.command.args,...args,...flags,'-i','This prompt must never reach the native CLI']);
  for(const flags of [[],exact.slice(0,-1),[...exact,'view'],[...exact,...exact]])await assert.rejects(probe(flags));
  assert.equal(existsSync(marker),false);
  await probe(exact);

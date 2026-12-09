@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Replay the controlled native child fixture without launching a provider or model.
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdirSync,mkdtempSync} from 'node:fs';
@@ -8,9 +9,9 @@ const lines=file=>readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(J
 
 export function qualifyChildEvidence(root){
  const directory=join(root,'invocation'),session=json(join(directory,'native-session.json')),family=json(join(directory,'native-family.json'));
- assert.equal(session.model,'gpt-6-luna');assert.equal(session.reasoning,'low');
+ assert.equal(session.model,testModel.modelId);assert.equal(session.reasoning,'low');
  assert.equal(family.root,session.session);assert.equal(family.threads.length,1);const child=family.threads[0];assert.equal(child.parent,session.session);
- assert.equal(child.model,'gpt-6-luna');assert.equal(child.reasoning,'low');
+ assert.equal(child.model,testModel.modelId);assert.equal(child.reasoning,'low');
  const events=lines(join(directory,'codex-events.jsonl')),childRows=lines(child.path),parentRows=lines(json(join(directory,'native-checkpoint.json')).path);
  const childHeader=childRows.find(row=>row.type==='session_meta').payload,parentHeader=parentRows.find(row=>row.type==='session_meta').payload;
  assert.equal(typeof parentHeader.model_provider,'string');assert.ok(parentHeader.model_provider);assert.equal(childHeader.model_provider,parentHeader.model_provider);
@@ -19,11 +20,11 @@ export function qualifyChildEvidence(root){
  assert.equal(typeof childHeader.agent_path,'string');assert.ok(childHeader.agent_path);
  const childTurn=events.findLast(event=>event.method==='turn/completed'&&event.params.threadId===child.id).params.turn;
  assert.equal(childTurn.status,'completed');
- const context=childRows.findLast(row=>row.type==='turn_context').payload;assert.equal(context.turn_id,childTurn.id);assert.equal(context.model,'gpt-6-luna');assert.equal(context.effort,'low');
+ const context=childRows.findLast(row=>row.type==='turn_context').payload;assert.equal(context.turn_id,childTurn.id);assert.equal(context.model,testModel.modelId);assert.equal(context.effort,'low');
  const childAnswer=childRows.findLast(row=>row.type==='response_item'&&row.payload.type==='message'&&row.payload.role==='assistant'&&row.payload.phase==='final_answer'&&row.metadata?.client_authored===false);
  assert.ok(childAnswer,'Retained native child final message is required');assert.equal(childAnswer.metadata.retained_source.complete,true);assert.equal(childAnswer.metadata.retained_source.id.turn_id,childTurn.id);
- assert.equal(childAnswer.payload.content.filter(item=>item.type==='output_text').map(item=>item.text).join(''),'child-luna-low-ok');
- const expected=`Message Type: FINAL_ANSWER\nTask name: /root\nSender: ${childHeader.agent_path}\nPayload:\nchild-luna-low-ok`;
+ assert.equal(childAnswer.payload.content.filter(item=>item.type==='output_text').map(item=>item.text).join(''),'child-model-low-ok');
+ const expected=`Message Type: FINAL_ANSWER\nTask name: /root\nSender: ${childHeader.agent_path}\nPayload:\nchild-model-low-ok`;
  const receiptIndex=parentRows.findIndex(row=>row.type==='response_item'&&row.payload.type==='agent_message'&&row.metadata?.client_authored===false
   &&row.payload.author===childHeader.agent_path&&row.payload.recipient==='/root'
   &&row.payload.internal_chat_message_metadata_passthrough?.content_item_metadata?.some(item=>item.provenance?.type==='tool'&&item.provenance.namespace==='collaboration')
@@ -57,7 +58,7 @@ export function rejectForgedChildEvidence(source){
   const parentFinal=parent.findLast(row=>row.type==='response_item'&&row.payload.type==='message'&&row.payload.role==='assistant'&&row.payload.phase==='final_answer');
   if(mode==='untrusted-message')delivery.metadata.client_authored=true;
   if(mode==='wrong-author')delivery.payload.author='/root/forged';
-  if(mode==='forged-content')delivery.payload.content[0].text='Untrusted wrapper with child-luna-low-ok';
+  if(mode==='forged-content')delivery.payload.content[0].text='Untrusted wrapper with child-model-low-ok';
   if(mode==='stale-time')delivery.timestamp='2026-01-01T00:00:00.000Z';
   if(mode==='wrong-child-turn')child.findLast(row=>row.type==='response_item'&&row.payload.type==='message'&&row.payload.role==='assistant').metadata.retained_source.id.turn_id='foreign-turn';
   if(mode==='wrong-child-provider')child.find(row=>row.type==='session_meta').payload.model_provider='forged-provider';

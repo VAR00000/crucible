@@ -4,6 +4,13 @@ export const expiredOwnerResponse = 'The owner response window expired. Start a 
 
 export interface HoldSettings { ownerTimeoutHours?: number }
 
+export interface RecheckRequest {
+  hold: string;
+  /** Reject before accepting an update whose ID must remain available for retry. */
+  rejectIfUnavailable?: true;
+}
+export type RecheckResult = {status:'recheck-requested'} | {status:'not-applicable';reason:string};
+
 export function parseHoldSettings(value: unknown): HoldSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('holds must be a JSON object');
   const { ownerTimeoutHours } = value as Record<string, unknown>;

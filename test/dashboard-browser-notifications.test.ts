@@ -1,0 +1,45 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {createECDH,randomBytes} from 'node:crypto';
+import {test} from 'node:test';
+import {base,browser,overflow,signIn,skip} from './dashboard-browser-fixture.ts';
+
+for(const width of [390,1440]){
+  test(`owner notification settings work at ${width}px`,async t=>{
+    if(skip())return t.skip(skip() as string);
+    const page=await browser!.newPage({viewport:{width,height:900}});
+    try{
+      const key=createECDH('prime256v1');
+      const endpoint='https://fcm.googleapis.com/fcm/send/fixture-'+width;
+      await page.addInitScript(subscription=>{
+        const push={endpoint:subscription.endpoint,toJSON:()=>subscription,unsubscribe:async()=>true};
+        Object.defineProperty(Notification,'permission',{get:()=>'granted'});
+        Object.defineProperty(ServiceWorkerRegistration.prototype,'pushManager',{get:()=>({subscribe:async()=>push,getSubscription:async()=>push})});
+      },{endpoint,keys:{p256dh:key.generateKeys().toString('base64url'),auth:randomBytes(16).toString('base64url')}});
+      const settings=page.getByRole('button',{name:'Notifications',exact:true});
+      await page.goto(base);
+      assert.equal(await settings.isVisible(),false,'the signed-out dashboard offers no notification settings');
+      await signIn(page);
+      await settings.click({timeout:5000});
+      const dialog=page.getByRole('dialog',{name:'Notifications'});
+      await dialog.getByRole('textbox',{name:'Device name'}).fill(`Fixture ${width}`);
+      await dialog.getByRole('button',{name:'Enable on this device'}).click({timeout:5000});
+      await dialog.getByRole('group',{name:`Fixture ${width}`}).waitFor();
+      assert.equal(await dialog.getByRole('checkbox').count(),5);
+      assert.equal(await dialog.getByRole('checkbox',{name:'Superagent escalations'}).isChecked(),true);
+      await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/notifications')&&response.request().method()==='POST'),
+        dialog.getByRole('checkbox',{name:'Warnings'}).uncheck()]);
+      await dialog.getByRole('button',{name:'Close',exact:true}).click();
+      await page.reload();
+      await settings.click();
+      const warnings=dialog.getByRole('checkbox',{name:'Warnings'});
+      await warnings.waitFor();
+      assert.equal(await warnings.isChecked(),false);
+      assert.equal(await overflow(page),0);
+      await dialog.getByRole('button',{name:'Remove device'}).click();
+      await dialog.getByRole('group',{name:`Fixture ${width}`}).waitFor({state:'detached'});
+      assert.equal(await dialog.getByRole('button',{name:'Enable on this device'}).isVisible(),true);
+      assert.ok(await page.evaluate(async()=>!!(await navigator.serviceWorker.getRegistration('/'))?.active));
+    } finally {await page.close();}
+  });
+}

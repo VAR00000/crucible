@@ -9,9 +9,15 @@ export interface Invocation {
   stdinArtifact?: { sha256: string };
   /** Approved Temporal issue receipts checked by the native worker before provider launch. */
   temporalIssueSources?: readonly import('./issues.ts').RetainedIssue[];
+  /** Approved architecture rules checked before a planning launch. */
+  planningArchitectureRules?: { files:import('./architecture.ts').ArchitectureRuleSnapshot; settings?:import('./architecture.ts').ArchitectureSettings };
   timeoutMs?: number;
   /** Bounds Temporal recovery for a final goal reviewer. */
-  finalReviewAttempt?:true|'single';
+  finalReviewAttempt?:'single';
+  /** A ticket scope or existing-target verification turn with scoped read tools. */
+  readOnlyTicketCheck?:true;
+  /** Stop this read-only turn when the provider reports this much token usage. */
+  ticketCheckTokenLimit?:number;
   /** Queue a required command on the Windows host before starting its deadline. */
   verificationSlot?: true;
   verificationClass?: 'short';
@@ -20,6 +26,7 @@ export interface Invocation {
   sharedCheck?: {key:string};
   waitForExclusiveCheck?: true;
   checkName?:string;
+  mutation?: {maxSurvivors:number;files:string[]};
   checkTier?: import('./check-budget.ts').CheckTier;
   checkAdmission?: {candidate:string;base:string;target?:import('./git.ts').GitProject};
   checkWorkspace?: 'clean' | 'developer';
@@ -29,6 +36,8 @@ export interface Invocation {
   /** Declarative component selection requires fresh integration execution. */
   affectedCheck?: true;
   agent?: {role:'developer'|'verifier';name:string;task?:string;parent?:string};
+  remoteWriter?: {project:string;goal:string;ticket:string;ticketLabel:string;maxConcurrent:number;protectedPaths?:string[];
+    tracker?:import('./tracker.ts').TrackerConfig;checks?:string[]};
   decisionRole?:import('./backend-config.ts').DecisionRole;
   nativeCopilot?: boolean;
   /** An attended Codex role can require its native viewer before its first turn. */
@@ -48,10 +57,12 @@ export interface Invocation {
   /** Optional caller-bound startup expectation, checked before any native model launch. */
   expectedCodebaseMemory?:import('./codebase-memory.ts').CodebaseMemoryExpectation;
   /** Bound at Runner reservation, never derived from model text. */
-  mvpMode?: 'change'|'review';
+  mvpMode?: 'change'|'review'|'answer';
   mvpAllowedPaths?: string[];
   mvpChecks?: string[];
   mvpArtifactDirectory?:string;
+  mvpGit?:import('./mvp-read-shell.ts').GitReadBinding;
+  mvpReadSources?:import('./mvp-read-scope.ts').ReadSources;
   mvpEvidenceReader?:import('./recovery-evidence.ts').RecoveryReaderBinding;
   verifierTransportPredecessor?:{id:string;directory:string;
     revision?:{candidate:string;base:string;target?:import('./git.ts').GitProject};
@@ -91,22 +102,43 @@ function lastInvocationOutput(directory:string) {
   }).sort((left,right)=>right.modifiedAt.localeCompare(left.modifiedAt))[0];
 }
 
+function commandAdmission(directory:string,verification:boolean) {
+  const path=join(directory,verification?'verification-started.json':'machine-admitted.json');
+  return existsSync(path)?JSON.parse(readFileSync(path,'utf8')):undefined;
+}
+
+export function invocationCostWait(invocation:Pick<Invocation,'id'|'directory'>):{waiting:true}|{waiting:false;deadlineAt:number|null}|undefined{
+  const path=join(invocation.directory,'cost-wait.json');
+  if(!existsSync(path))return;
+  const wait=JSON.parse(readFileSync(path,'utf8'));
+  if(wait.id!==invocation.id)throw Error('Cost wait identity mismatch');
+  if(wait.waiting===true||wait.waiting===false&&(wait.deadlineAt===null||Number.isFinite(wait.deadlineAt)))return wait;
+  throw Error('Invalid cost wait evidence');
+}
+
 export function invocationProgress(handle:Pick<Handle,'id'|'directory'>) {
   try{
     const started=JSON.parse(readFileSync(join(handle.directory,'started.json'),'utf8'));
-    const admittedPath=join(handle.directory,'verification-started.json');
-    const admitted=existsSync(admittedPath)?JSON.parse(readFileSync(admittedPath,'utf8')):undefined;
+    const admitted=commandAdmission(handle.directory,true)??commandAdmission(handle.directory,false);
     const elapsedMs=Date.now()-Date.parse(admitted?.startedAt??started.startedAt);
     if(started.id===handle.id&&Number.isFinite(elapsedMs)&&Number.isSafeInteger(started.timeoutMs)){
       if(admitted&&admitted.id!==handle.id)return;
-      if(!admitted&&started.timeoutMs>0&&started.deadlineAt===null)return;
+      if(!admitted&&(started.machineLeasePending||started.timeoutMs>0&&started.deadlineAt===null))return;
       return {elapsedMs,timeoutMs:started.timeoutMs,lastOutput:lastInvocationOutput(handle.directory)};
     }
   }catch{/* Invocation startup may still be pending. */}
 }
 
-function deadlineObservation(handle:Pick<Handle,'id'|'directory'>,path:string):Observation {
-  const record=JSON.parse(readFileSync(path,'utf8'));
+type InvocationDeadlineRecord = Pick<Observation,'verificationTiming'|'checkContention'> & {
+  id: string; timeoutMs: number; deadlineAt: number; timedOutAt: string;
+};
+
+function readInvocationRecord(path:string, optional:boolean):unknown {
+  if(!optional||existsSync(path))return JSON.parse(readFileSync(path,'utf8'));
+}
+
+function deadlineObservation(handle:Pick<Handle,'id'|'directory'>,path:string,
+  record=readInvocationRecord(path,false) as InvocationDeadlineRecord):Observation {
   if(record.id!==handle.id||!Number.isSafeInteger(record.timeoutMs)||record.timeoutMs<=0||
     !Number.isFinite(record.deadlineAt)||!Number.isFinite(Date.parse(record.timedOutAt)))throw Error('Invalid invocation deadline evidence');
   const elapsed=Date.parse(record.timedOutAt)-(record.deadlineAt-record.timeoutMs);
@@ -119,15 +151,19 @@ function deadlineObservation(handle:Pick<Handle,'id'|'directory'>,path:string):O
     ...(record.checkContention?{checkContention:record.checkContention}:{})};
 }
 
-export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, deadlineFile?:'deadline.json'|'deadline-observed.json'): Observation {
-  if(deadlineFile)return deadlineObservation(handle,join(handle.directory,deadlineFile));
+export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, deadlineFile?:'deadline.json'|'deadline-observed.json',
+  readRecord=readInvocationRecord): Observation {
+  if(deadlineFile){
+    const path=join(handle.directory,deadlineFile);
+    return deadlineObservation(handle,path,readRecord(path,false) as InvocationDeadlineRecord);
+  }
   for(const name of ['deadline.json','deadline-observed.json']){
     const path=join(handle.directory,name);
-    if(existsSync(path))return deadlineObservation(handle,path);
+    const deadline=readRecord(path,true) as InvocationDeadlineRecord|undefined;
+    if(deadline!==undefined)return deadlineObservation(handle,path,deadline);
   }
-  const resultPath = join(handle.directory, 'result.json');
-  if (!existsSync(resultPath)) return { state: 'interrupted' };
-  const result = JSON.parse(readFileSync(resultPath, 'utf8'));
+  const result = readRecord(join(handle.directory,'result.json'),true) as (Omit<Observation,'state'> & {id:string})|undefined;
+  if (result === undefined) return { state: 'interrupted' };
   if (result.id !== handle.id || !Number.isInteger(result.exitCode)) throw new Error('Invalid invocation completion record');
   return { state: 'completed', exitCode: result.exitCode,
     ...(result.checkContention?{checkContention:result.checkContention}:{}),
@@ -502,17 +538,17 @@ export class HerdrAdapter {
         const started = JSON.parse(readFileSync(startedPath, 'utf8'));
         if (started.id !== handle.id || manifest.id !== handle.id) throw new Error('Invocation identity mismatch');
         const timeout=manifest.timeoutMs??DEFAULT_COMMAND_TIMEOUT_MS;
-        const admitted = join(handle.directory, 'verification-started.json');
-        const commandStart = manifest.verificationSlot
-          ? (existsSync(admitted) ? JSON.parse(readFileSync(admitted, 'utf8')) : undefined)
-          : started;
-        if(commandStart && commandStart.id!==handle.id) throw Error('Verification start identity mismatch');
-        if (timeout>0&&commandStart&&Date.now() - Date.parse(commandStart.startedAt) >= timeout) {
+        const commandStart=commandAdmission(handle.directory,!!manifest.verificationSlot)??
+          (manifest.verificationSlot||started.machineLeasePending?undefined:started);
+        if(commandStart && commandStart.id!==handle.id) throw Error('Command admission identity mismatch');
+        const costWait=manifest.agent||manifest.backend||manifest.nativeCopilot?invocationCostWait(handle):undefined;
+        const deadlineAt=costWait?(costWait.waiting?null:costWait.deadlineAt):commandStart?Date.parse(commandStart.startedAt)+timeout:null;
+        if (timeout>0&&commandStart&&deadlineAt!==null&&Date.now()>=deadlineAt) {
           const timedOutAt=new Date().toISOString();
           const elapsed=Date.parse(timedOutAt)-Date.parse(commandStart.startedAt);
           const path=join(handle.directory,'deadline-observed.json');
           if(!existsSync(path))writeFileSync(path,JSON.stringify({id:handle.id,timeoutMs:timeout,
-            deadlineAt:Date.parse(commandStart.startedAt)+timeout,timedOutAt,
+            deadlineAt,timedOutAt,
             verificationTiming:manifest.verificationSlot?{...commandStart,runMs:elapsed}:undefined}));
           await this.stop(handle);
           return manifest.sharedCheck?readInvocationResult(handle):deadlineObservation(handle,path);

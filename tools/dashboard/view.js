@@ -50,7 +50,8 @@ const ownerWaiting = {label:'Waiting for you',icon:'!',tone:'attention'};
 export const detailsUnavailable = 'Details unavailable';
 const list = value => Array.isArray(value)?value:[];
 const text = (...values) => values.find(value=>typeof value==='string'&&value.trim());
-const trackerLabelOf = outcome => text(outcome?.ticket?.label);
+export const trackerLabelOf = outcome => text(outcome?.ticket?.label);
+const trackerIdentityOf = outcome => outcome.ticket?.identity || outcome.ticket?.url || trackerLabelOf(outcome);
 
 export function ticketLabel(outcome) {
   return text(trackerLabelOf(outcome),outcome?.title,outcome?.key) ?? '';
@@ -58,7 +59,12 @@ export function ticketLabel(outcome) {
 
 /** Tracker links explicitly listed on a request, or the selected ticket's own link. */
 export function trackerLinks(goal, outcome) {
-  if (outcome) return outcome.ticket ? [{...outcome.ticket,text:ticketLabel(outcome)}] : [];
+  if (outcome) {
+    const followUp = outcome.narrowed?.followUp;
+    return [...outcome.ticket?[{...outcome.ticket,text:ticketLabel(outcome)}]:[],
+      ...outcome.replacement?[{url:outcome.replacement,text:'Replacement #'+outcome.replacement.split('/').at(-1)}]:[],
+      ...followUp?[{label:'Follow-up',text:'Narrowed · Follow-up',title:followUp.outcome,url:followUp.url}]:[]];
+  }
   return list(goal.tickets).filter(Boolean).map(ticket=>({...ticket,text:ticket.label}));
 }
 
@@ -73,6 +79,8 @@ export function releaseFooter(release, versionLabel, updateAvailable, selectedCh
 
 /** The status every goal and outcome shows: a word, an icon that reads without colour, and a tone. */
 function baseStatus(item, needsYou) {
+  if (item.step==='Superseded') return {label:'Superseded',icon:'✓',tone:'done'};
+  if (item.step==='Report ready') return {label:'Report ready',icon:'–',tone:'quiet'};
   if ('key' in item) {
     const phase = phaseOf(item);
     if (['needs-owner','repairing','in-progress'].includes(phase)) return {icon:PHASES[phase].icon,label:PHASES[phase].word,tone:phase==='in-progress'?'waiting':'attention'};
@@ -85,33 +93,48 @@ function baseStatus(item, needsYou) {
     running:{label:'Running',icon:'●',tone:'live'},
     waiting:/provider limit/i.test(item.step??'') ? {label:'Provider limit',icon:'⏸',tone:'waiting'} :
       /^Paus/.test(item.step??'') ? {label:'Paused',icon:'⏸',tone:'waiting'} : waiting,
-    queued:{label:'Queued',icon:'○',tone:'quiet'},
+    queued:{label:item.inProgressElsewhere?'In progress elsewhere':'Queued',icon:'○',tone:'quiet'},
     // Never ran because a prerequisite stopped: calm, and distinct from a ticket that is blocked itself.
     held:{label:'Not started',icon:'◌',tone:'held'},
     blocked:{label:'Blocked',icon:'✕',tone:'blocked'},
-    delivered:{label:'Delivered',icon:'✓',tone:'done'},
+    delivered:{label:item.step==='Delivered (landed by hand)'?item.step:'Delivered',icon:'✓',tone:'done'},
     finished:{label:'No change',icon:'–',tone:'quiet'},
     stopped:{label:item.step==='Cancelled'?'Cancelled':'Stopped',icon:'■',tone:'quiet'},
   })[item.state] ?? {label:'Unknown',icon:'·',tone:'quiet'};
 }
 
-export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',waiting:'⏸',todo:''})[state] ?? '';
+export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',stopped:'■',waiting:'⏸',todo:''})[state] ?? '';
 
-/** Project grouping is fixed while the selected column orders tickets within each project. */
+/** Project grouping is fixed. Now defaults to running work ordered by its original start. */
 export function queueGroups(rows, projects, {search='',project='',status='',sort='updated',descending=false}={}) {
   const words = search.toLocaleLowerCase().trim().split(/\s+/);
   const groups = new Map(projects.filter(id=>!project||id===project).map(id=>[id,[]]));
   for (const row of rows) {
     const text = [row.ticket,row.title,row.projectName,row.status,row.role,row.activity].join(' ').toLocaleLowerCase();
-    if ((!status||row.status===status)&&words.every(word=>text.includes(word))) groups.get(row.project)?.push(row);
+    const matchesStatus = !status || (status.startsWith('@') ? row.bucket===status.slice(1) : row.status===status);
+    if (matchesStatus&&words.every(word=>text.includes(word))) groups.get(row.project)?.push(row);
   }
   const sortText = row => sort==='ticket' ? row.ticket||row.title : row[sort];
-  const compare = (a,b) => sort==='updated' ? (Date.parse(a.updated)||0)-(Date.parse(b.updated)||0)
-    : String(sortText(a)??'').localeCompare(String(sortText(b)??''),undefined,{numeric:true,sensitivity:'base'});
-  return [...groups].flatMap(([id,items])=>items.length ? [{id,rows:items.sort((a,b)=>(descending?-1:1)*compare(a,b))}] : []);
+  const compareText = (a,b) => String(a??'').localeCompare(String(b??''),undefined,{numeric:true,sensitivity:'base'});
+  const compareUpdated = (a,b) => (Date.parse(a.updated)||0)-(Date.parse(b.updated)||0);
+  const start = row => {
+    const at = Date.parse(row.startedAt);
+    return Number.isNaN(at) ? Infinity : at;
+  };
+  const compareRunning = (a,b) => {
+    if (!!a.running!==!!b.running) return a.running ? -1 : 1;
+    const order = a.running
+      ? start(a)-start(b) || compareText(a.ticketIdentity??a.ticket,b.ticketIdentity??b.ticket)
+      : compareUpdated(b,a);
+    return order || (a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
+  };
+  const compareColumn = sort==='updated' ? compareUpdated : (a,b) => compareText(sortText(a),sortText(b));
+  const compare = sort==='running' ? compareRunning : (a,b)=>(descending?-1:1)*compareColumn(a,b);
+  return [...groups].flatMap(([id,items])=>items.length ? [{id,rows:items.sort(compare)}] : []);
 }
 
 function appearanceFor(item, card) {
+  if (item.step==='Delivered (not verified)') return {label:item.step,icon:'–',tone:'quiet'};
   if (item.state==='running' && /^(Reviewing ruling|Orchestrator triage)/.test(item.step)) {
     return {label:item.step.startsWith('Reviewing ruling')?'Ruling review':'Preparing a ruling',icon:'●',tone:'live'};
   }
@@ -121,11 +144,18 @@ function appearanceFor(item, card) {
 }
 
 function statusFor(item={}, card) {
+  if(item.deliveryStartNeedsOwner){
+    const label=item.step;
+    return {label,icon:'!',tone:'attention',rowStatus:label,stepStatus:label,stepBadge:label,ownerStep:true,
+      currentText:label,graphIcon:'!',graphWord:label,liveRowStatus:label};
+  }
   const base = appearanceFor(item,card);
-  const owner = card?.attention===true;
+  const kind = card?.content?.kind;
+  const fault = kind ? kind==='crucible-fault' : item.step==='Crucible fault';
+  const owner = card?.attention===true&&!fault;
   const appearance = owner ? card.answered?waiting:item.state==='blocked'?base:ownerWaiting : base;
-  const label = owner ? (card.answered?'Waiting':'Needs you') : appearance.label;
-  const stepStatus = owner ? (card.answered?'Waiting':'Waiting for you') : text(item.step)??label;
+  const label = fault ? 'Crucible fault' : owner ? (card.answered?'Waiting':'Needs you') : appearance.label;
+  const stepStatus = fault ? label : owner ? (card.answered?'Waiting':'Waiting for you') : text(item.step)??label;
   const ownerStep = owner ? !card.answered : base===ownerWaiting || ['Plan ready','Your reply'].includes(label) ||
     (label==='Needs you'&&item.state!=='blocked');
   const ruling = ['Ruling review','Preparing a ruling'].includes(label);
@@ -141,7 +171,7 @@ function statusFor(item={}, card) {
   currentText = card?.content?.ruleCard?.summary[0] ?? currentText;
   const phase = 'key' in item ? phaseOf(item) : item.state==='waiting'?'external-wait':item.state==='planning'?'running':item.state;
   const graph = PHASES[phase]??PHASES.running;
-  const graphStatus = owner||card&&graph.word==='Needs you';
+  const graphStatus = owner||['Superseded','Report ready','Delivered (not verified)','Delivered (landed by hand)'].includes(item.step)||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
     graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
@@ -163,8 +193,8 @@ export function approvalRequester(goal) {
     item.approval.thread===approval.thread && item.approval.requestId===approval.requestId);
 }
 
-const needKinds = new Set(['question','re-check','approval','owner-decision','re-planning','blocked-after-repairs','blocked','external-wait']);
-export const goalWideActions = new Set(['pause','resume','cancel','start','discard','dismiss','open','reply']);
+const needKinds = new Set(['question','re-check','approval','owner-decision','re-planning','blocked-after-repairs','blocked','crucible-fault','external-wait','dependent-continuation']);
+export const goalWideActions = new Set(['pause','resume','cancel','start','discard','dismiss','open','reply','continue-dependants']);
 
 // Goal actions can still be used after the ticket leaves the plan.
 function keepsMissingTicketControl(item, goal, approval) {
@@ -237,9 +267,10 @@ export function ownerCases(goal={}) {
       raw.summary,ruleSummary.join('\n')) : undefined);
     const reply = (kind==='question'||!!raw.question)&&(!removed||list(goal.actions).includes('reply'))&&
       (!!question||controls.some(item=>item.action==='answer'));
-    const attention = raw.attention??goal.needsYou??false;
+    const attention = (raw.attention??goal.needsYou??false) || (goal.draft===true&&kind==='question');
     const shown = ruleCard ? [...ruleSummary,ruleSummary.join('\n')] : [summary];
-    const status = outcome ? outcomeStatus(outcome,{attention,answered}) : goalStatus(goal,{attention,answered});
+    const presentation = {attention,answered,content:{kind}};
+    const status = outcome ? outcomeStatus(outcome,presentation) : goalStatus(goal,presentation);
     return {goal,outcome,content:{...raw,kind,summary,ruleCard:ruleCard&&{...ruleCard,summary:ruleSummary}},
       approval,approvalControls:approvalControls(approval),answered,controls,question,reply,
       key:JSON.stringify([goal.id,ticketKey??'goal',raw.id??raw.kind??'unavailable']),
@@ -267,11 +298,11 @@ export function ticketStatusItem(goal, outcome) {
 }
 
 export const pipelineMarkers = {passed:['✓','Passed'],failed:['×','Rejected or failed'],running:['','Running'],owner:['!','Waiting for you'],
-  unreached:['','Not reached'],neutral:['·','Neutral']};
+  stopped:['■','Stopped'],unreached:['','Not reached'],neutral:['·','Neutral']};
 
 const noReason = /^(?:(?:rejected|failed|blocked|unavailable)[.!:]?|rejected:\s*no reason given[.!]?)$/i;
 function failureReason(step, item) {
-  const text = [step.verdict?.summary,...step.verdict?.points??[],...step.findings??[],step.note].find(line=>line?.trim()&&!noReason.test(line.trim()));
+  const text = [step.verdict?.summary,...step.verdict?.points??[],...step.findings??[],step.stopReason,step.note].find(line=>line?.trim()&&!noReason.test(line.trim()));
   return text?.trim().split(/\r?\n/,1)[0].replace(/^rejected:\s*/i,'') ||
     (step===item.pipeline?.findLast(other=>other.state==='failed') && item.reason) ||
     'No reason was recorded for this step.';
@@ -297,6 +328,7 @@ export function checkResults(item) {
     const where = run.phase==='integration'&&workspace?'integration, '+workspace:workspace||run.phase;
     return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   });
+  if(item.mutation)lines.push('mutation: '+item.mutation);
   return {lines,...(total?{total}:{})};
 }
 
@@ -309,8 +341,10 @@ export function workerOutput(item) {
 
 export function ticketFindings(item) {
   const steps = list(item.pipeline).toReversed();
+  const notes=list(item.followUps).map(note=>'Note: '+note);
   const lines = [...new Set([...list(item.findings),...steps.flatMap(step=>
-    [...list(step.findings),...list(step.verdict?.findings),...list(step.verdict?.followUps)])].filter(Boolean))].slice(0,3);
+    [...list(step.findings),...list(step.verdict?.findings),...list(step.verdict?.followUps)])].filter(line=>line&&!notes.includes(line)))].slice(0,3);
+  lines.push(...new Set(notes));
   if (lines.length) return {lines};
   const failed = steps.find(step=>step.state==='failed');
   if (failed) return {lines,empty:failureReason(failed,item)};
@@ -320,7 +354,7 @@ export function ticketFindings(item) {
   return {lines,empty};
 }
 
-const stepStates = new Set(['done','current','failed','waiting','todo']);
+const stepStates = new Set(['done','current','failed','stopped','waiting','todo']);
 const availableStep = step => typeof step?.name==='string'&&(step.gap||stepStates.has(step.state)) ? step
   : {name:detailsUnavailable,state:'unavailable'};
 
@@ -343,9 +377,14 @@ export function pipelineLanes(item={}, card) {
   let current = waitingForOwner
     ? reached.findLast(step=>step.owner&&step.state==='waiting')
     : currentLabel ? undefined
-    : isLive ? reached.findLast(step=>step.state==='current'&&(value.label!=='Ruling review'||step.name==='Ruling review'))
+    : item.step==='Waiting for CI' ? reached.findLast(step=>step.id?.startsWith('ci-'))
+    : isLive ? reached.findLast(step=>step.state==='current'&&(value.label!=='Ruling review'||step.name==='Ruling review')) ??
+      (value.label==='Preparing a ruling' ? reached.findLast(step=>step.name==='Orchestrator triage'&&step.triage) : undefined)
     : isDelivered ? reached.findLast(step=>['Merged','Final review'].includes(step.name)&&step.state==='done')
-    : item.state==='blocked' ? reached.findLast(step=>step.state==='failed') : undefined;
+    : item.state==='blocked' ? reached.findLast(step=>step.state==='failed')
+    : item.state==='stopped' ? reached.findLast(step=>step.state==='stopped'||step.state==='failed') : undefined;
+  if (!current&&/^CI (passed|failed|unavailable)$/.test(item.step??''))
+    current = reached.findLast(step=>step.id?.startsWith('ci-')&&step.state!=='current');
   if (!current) {
     const name = currentLabel ?? (waitingForOwner?value.label:value.label==='Ruling review'?'Ruling review':
       value.label==='Preparing a ruling'?'Orchestrator triage':isWaiting||isLive?value.stepStatus:value.label);
@@ -361,6 +400,16 @@ export function pipelineLanes(item={}, card) {
     if (value.label==='Preparing a ruling') future.unshift({name:'Ruling review',state:'todo'});
     steps.splice(pending<0?steps.length:pending,0,...future);
   }
+  const decisions=new Map();
+  for(const decision of list(item.decisions)){
+    const findings=list(decision.review?.overrules).map(item=>item.finding?.trim()).filter(Boolean);
+    const affected=steps.findLast(step=>step.state==='failed'&&step.at<=decision.at&&
+      [...list(step.findings),...list(step.verdict?.points),...list(step.verdict?.findings)].some(finding=>findings.includes(finding.trim())));
+    const hold=steps.findLast(step=>step.owner&&step.at<=decision.at&&(!step.end||decision.at<=step.end));
+    const ruling=steps.findLast(step=>step.name==='Orchestrator triage'&&step.at<=decision.at&&(!step.end||decision.at<=step.end));
+    const affectedStep=affected??hold??ruling;
+    if(affectedStep)decisions.set(affectedStep,[...decisions.get(affectedStep)??[],decision]);
+  }
   const lanes = [];
   let lane;
   for (const step of steps) {
@@ -375,13 +424,18 @@ export function pipelineLanes(item={}, card) {
     else if (rulingInProgress && lane?.label==='Ruling' && step.state==='todo') label = '';
     if (!lane||label!==lane.label) {lane = {label,steps:[]};lanes.push(lane);}
     const proposal = step.name==='Orchestrator triage'||/^(proposed:|prepared a proposal\b)/i.test(step.note??'');
-    const marker = step.state==='todo'?'unreached':step.state==='failed'?'failed'
-      : step===current&&waitingForOwner?'owner':step.state==='current'?'running'
+    const marker = step.state==='todo'?'unreached':step.state==='failed'?'failed':step.state==='stopped'?'stopped'
+      : step===current&&waitingForOwner?'owner':step.state==='current'&&!step.neutral?'running'
       : step.state==='done'&&!step.neutral&&!proposal?'passed':'neutral';
     const previous = lane.steps.at(-1);
-    lane.steps.push({...step,name:step===current&&(currentLabel||waitingForOwner)?currentLabel??value.label:step.name,marker,current:step===current,currentStatus:step===current?value.stepBadge:undefined,
+    const isCurrent = step===current||marker==='running';
+    const name = step===current&&(currentLabel||waitingForOwner)?currentLabel??value.label:repair?'Repair':step.name;
+    const badge = isCurrent ? value.stepBadge : marker==='running' ? 'Running' : undefined;
+    const status = marker==='running'&&step.name==='Verifier' ? 'Reviewing' : badge;
+    const currentStatus = status===name||step.state==='current'&&step.id?.startsWith('ci-') ? undefined : status;
+    lane.steps.push({...step,name,marker,current:isCurrent,currentStatus,
       connected:!!previous&&!previous.gap&&!step.gap&&previous.marker!=='unreached'&&marker!=='unreached',
-      reason:marker==='failed'?failureReason(step,item):undefined});
+      reason:marker==='failed'||marker==='stopped'?failureReason(step,item):undefined,decisions:decisions.get(step)});
   }
   return lanes;
 }
@@ -475,6 +529,8 @@ export function wrapLayers(layers, max, edges=[]) {
 /** Every phase reads without colour: its own icon and word (the page adds a border style). */
 export const PHASES = {
   delivered:{icon:'✓',word:'Delivered'},
+  open:{icon:'○',word:'Open'},
+  'tracker-queued':{icon:'○',word:'Queued'},
   running:{icon:'●',word:'Running'},
   repairing:{icon:'◐',word:'Repairing'},
   'in-progress':{icon:'◌',word:'In progress'},
@@ -519,9 +575,65 @@ export function ticketRuns(view, goal) {
 /** A ticket's phase, also for an outcome from before phases were recorded. */
 export const phaseOf = outcome => PHASES[outcome.phase] ? outcome.phase : fallbackPhase[outcome.state] ?? 'stopped';
 export const working = outcome => ['running','repairing'].includes(phaseOf(outcome));
+
+function ticketBucket(outcome, card, workerRecoveryNeedsOwner) {
+  const phase = phaseOf(outcome);
+  if (phase==='delivered') return outcome.step==='Superseded' ? 'queued' : 'delivered';
+  if (phase==='blocked') return 'needs';
+  if (['not-started','waits-for-ticket','stopped'].includes(phase)) return 'queued';
+  if (phase==='paused') return workerRecoveryNeedsOwner ? 'needs' : 'queued';
+  const active = workerRecoveryNeedsOwner ? 'needs' : 'running';
+  if (outcome.resumingAfterHold || card?.answered || outcome.approval?.answered) return active;
+  if (phase==='needs-owner' || outcome.needsOwner || card?.attention ||
+      outcome.approval || /waiting for your approval|waiting at a terminal prompt|^Waiting: Command approval needed\b/i.test(outcome.step)) return 'needs';
+  if (phase==='external-wait') {
+    return /^(Waiting for provider limit|Waiting for CI|Leaving joint integration)\b/i.test(outcome.step) ? active : 'queued';
+  }
+  return active;
+}
+
+/** One retained outcome per listed ticket, using the latest run's execution state. */
+export function dashboardTickets(view) {
+  const goals = [...list(view.running),...list(view.needsYou),...list(view.history)]
+    .sort((a,b)=>(Date.parse(b.startedAt??'')||0)-(Date.parse(a.startedAt??'')||0));
+  const tickets = new Map(), seenGoals = new Set();
+  for (const goal of goals) {
+    if (goal.draft || seenGoals.has(goal.id)) continue;
+    seenGoals.add(goal.id);
+    // The owner inbox also shows planning conversations and external prerequisite notices.
+    const cases = ownerCases(goal).filter(card=>!['question','external-wait','dependent-continuation'].includes(card.content.kind));
+    const goalHold = ['waiting','blocked'].includes(goal.state) ? outcomeCase(goal,undefined,cases) : undefined;
+    for (const outcome of list(goal.outcomes)) {
+      const identity = trackerIdentityOf(outcome) || [goal.id,outcome.key];
+      const key = JSON.stringify([goal.project,identity]);
+      if (tickets.has(key)) continue;
+      const card = outcomeCase(goal,outcome,cases);
+      tickets.set(key,{goal,outcome,bucket:ticketBucket(outcome,card?.attention ? card : goalHold,goal.workerRecoveryNeedsOwner)});
+    }
+  }
+  return [...tickets.values()];
+}
+
 const roleOf = step => /orchestrator|planning/i.test(step) ? 'Orchestrator' : /final review|verif|review/i.test(step) ? 'Verifier'
   : /check/i.test(step) ? 'Checks' : /merg|integrat/i.test(step) ? 'Merge' : /develop|repair/i.test(step) ? 'Developer' : '';
 const lower = text => text ? text[0].toLowerCase()+text.slice(1) : '';
+/** Summarize the event for the live row. The original remains in ticket details. */
+export function activitySummary(activity, currentRole='') {
+  const event = activity.text.replace(/^(Said|Says|Replied):\s*/i,'');
+  const candidate = /^Submitted candidate:? ([a-f0-9]{7,40})$/i.exec(event);
+  if (candidate) return 'submitted candidate '+candidate[1].slice(0,7);
+  const verdict = /^Returned a (passing|rejecting) verdict\b/i.exec(event);
+  if (verdict) return 'returned a '+verdict[1].toLowerCase()+' verdict';
+  if (activity.role==='Verifier') return 'reviewing';
+  if (activity.role==='Runner' || currentRole==='Checks' || /^(?:Running|Ran|Testing) .*\b(?:test|pytest|vitest|jest|check)\b/i.test(event))
+    return 'running checks';
+  if (/^(Said|Says|Replied):/i.test(activity.text)) return 'shared an update';
+  if (/^(?:Editing|Edited|Writing|Wrote)\b/i.test(event)) return 'editing files';
+  if (/^(?:Reading|Read|Searching|Searched|Finding)\b/i.test(event)) return 'inspecting files';
+  if (activity.role==='Orchestrator') return 'planning';
+  if (activity.role==='Developer') return 'working on the ticket';
+  return 'working';
+}
 /** What one live ticket does now, in a few words: "repair round 2", "reviewing", "check 2 of 3 running". */
 function doing(item,step='') {
   if (item.phase==='repairing') return 'repair round '+(item.rounds||1);
@@ -539,7 +651,8 @@ export function liveRows(goal) {
   if (goal.state==='planning' || !live.length) {
     const card = outcomeCase(goal,undefined,cases), value = goalStatus(goal,card);
     const phase = goal.state==='waiting' ? 'external-wait' : 'running';
-    return [{goal,ownerCase:card,ticket:'',title:goal.title,phase,value,
+    const tickets = list(goal.tickets);
+    return [{goal,ownerCase:card,ticket:tickets.map(ticket=>ticket.label).join(' '),title:tickets.length?tickets.map(ticket=>ticket.title).join(' · '):goal.title,phase,value,
       role:roleOf(value.stepStatus)||(goal.state==='planning'?'Orchestrator':''),
       doing:goal.state==='planning'?lower(value.stepStatus.replace(/^Orchestrator /,'')):doing(goal,value.stepStatus),
       since:goal.since??goal.startedAt,tail:goal.tail}];
@@ -557,29 +670,143 @@ export function liveRows(goal) {
       role:member.tail?.role??'Developer',doing:'contributing',since:lead.since,tail:member.tail,sub:true}))];
   });
 }
+export function queueRow(goal, outcome, live) {
+  const item = outcome ?? goal;
+  const card = goal.draft ? undefined : outcome ? outcomeCase(goal,outcome) : primaryOwnerCase(ownerCases(goal));
+  const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
+  const ticketIdentity = trackerLabelOf(outcome) ?? outcome?.key;
+  const ticket = live?.ticket ?? ticketLabel(outcome);
+  const startedAt = outcome?.pipeline?.find(step=>step.name==='Developer')?.at ?? goal.startedAt;
+  const tail = live?.tail ?? item.tail;
+  const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
+    : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
+  return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
+    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
+    role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
+    running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
+    active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
+    ...(live?.sub?{sub:true}:{})};
+}
+
+const nowSections = [
+  ['needs','Needs you','inbox','attention'],
+  ['running','Running','pulse','live'],
+  ['queued','Up next','wait','quiet'],
+  ['delivered','Delivered in the last 24 hours','check','done'],
+];
+
+export function nowBoard(snapshot,blocks,trackers=new Map(),now=Date.parse(snapshot.at)) {
+  const rows=nowRows(snapshot,blocks,trackers,now);
+  return nowSections.map(([id,label,glyph,tone])=>{
+    const items=rows.filter(row=>row.bucket===id);
+    if(id==='queued')items.sort(comparePriority);
+    if(id==='delivered')items.sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
+    return {id,label,glyph,tone,rows:items,count:items.length};
+  });
+}
+
+function nowRows(snapshot,blocks,trackers,now) {
+  const results=new Map();
+  const add=(row,bucket)=>{if(!results.has(row.id))results.set(row.id,{...row,bucket});};
+  const visible=new Set(blocks.map(block=>block.id));
+  const stalls=list(snapshot.stalls);
+  const stallIds=new Set(stalls.map(stall=>stall.id));
+  const stalled=(goal,outcome)=>stalls.some(stall=>stall.goal===goal.id&&stall.outcome===outcome?.key);
+  const running=(goal,outcome,live)=>{
+    const row=queueRow(goal,outcome,live);
+    const since=row.since??outcome?.since??goal.since??goal.startedAt;
+    add({...row,since,chip:stalled(goal,outcome)?{...row.chip,label:'Stuck',tone:'blocked'}:row.chip},'running');
+  };
+  for(const block of blocks)for(const card of block.attention){
+    if(card.answered||stallIds.has(card.content.id)||!(card.reply||card.controls.length||card.approvalControls.length))continue;
+    const {goal,outcome}=card;
+    // A planning question on a running goal has its own conversation. A ticket hold uses the ticket row.
+    const item=goal.openPlanningQuestion&&card.content.kind==='question'?undefined:outcome;
+    if(item?.state==='stopped')continue;
+    const row=queueRow(goal,item);
+    add({...row,ticket:row.ticket||(goal.tickets.length===1?goal.tickets[0].label:''),title:item?.title??goal.title},'needs');
+  }
+  const live=new Map();
+  for(const block of blocks)for(const goal of block.running){
+    const work=liveRows(goal).filter(row=>!row.sub);
+    live.set(goal.id,new Map(work.map(row=>[row.outcome?.key,row])));
+    if(goal.actions.includes('resume')){
+      const item=goal.outcomes.length===1?goal.outcomes[0]:undefined;
+      add({...queueRow(goal,item),chip:{label:'Paused',tone:'waiting'}},'needs');
+    }else if(goal.state==='planning'||!goal.outcomes.length||
+      goal.finalReview?.state==='running'&&!goal.outcomes.some(outcome=>/^Final review\b/i.test(outcome.step))){
+      running(goal,undefined,work.find(row=>!row.outcome));
+    }
+  }
+  const known=new Set();
+  for(const {goal,outcome,bucket} of dashboardTickets(snapshot)){
+    if(!visible.has(goal.project))continue;
+    const phase=phaseOf(outcome);
+    if(outcome.ticket)for(const identity of [outcome.ticket.identity,outcome.ticket.url].filter(Boolean))
+      known.add(JSON.stringify([goal.project,identity]));
+    if(bucket==='delivered'){
+      const updated=outcome.deliveredAt??outcome.since??goal.endedAt;
+      const age=now-Date.parse(updated??'');
+      if(age>=0&&age<=86400_000) add({...queueRow(goal,outcome),updated},'delivered');
+    }else if(goal.active&&(bucket==='running'||bucket==='queued'&&phase==='external-wait'||stalled(goal,outcome))&&phase!=='paused'){
+      running(goal,outcome,live.get(goal.id)?.get(outcome.key));
+    }else if(goal.active&&['not-started','waits-for-ticket'].includes(phase)&&!outcome.ticket?.closed){
+      add(queueRow(goal,outcome),'queued');
+    }
+  }
+  const byTicket=new Map([...results.values()].filter(row=>row.bucket==='queued'&&row.outcome?.ticket)
+    .map(row=>[JSON.stringify([row.project,trackerIdentityOf(row.outcome)]),row]));
+  for(const [project,queue] of trackers)for(const issue of list(queue?.issues)){
+    const key=JSON.stringify([project,issue.identity]);
+    const retained=byTicket.get(key)??byTicket.get(JSON.stringify([project,issue.url]));
+    if(retained){
+      retained.priority=issue.priority;
+      if(issue.inProgressElsewhere)retained.chip=outcomeStatus({...retained.outcome,inProgressElsewhere:true});
+    }
+    else if(!known.has(key)&&!known.has(JSON.stringify([project,issue.url]))) {
+      const outcome={key:issue.identity,ticket:issue,title:issue.title,state:'queued',step:'Up next',inProgressElsewhere:issue.inProgressElsewhere};
+      add({id:'tracker/'+key,project,ticket:issue.label,title:issue.title,url:issue.url,priority:issue.priority,updated:issue.updatedAt,
+        chip:outcomeStatus(outcome)},'queued');
+    }
+  }
+  return [...results.values()];
+}
+
+function comparePriority(a,b) {
+  if(!a.priority||!b.priority)return Number(!a.priority)-Number(!b.priority);
+  return a.priority[0]-b.priority[0]||
+    Math.sign(Number(BigInt(a.priority[1])-BigInt(b.priority[1])))||
+    Math.sign(Number(BigInt(a.priority[2])-BigInt(b.priority[2])));
+}
+
 /** The one figure a request's row shows: "4 of 8 delivered", "repairing, round 2", "blocked after 3 repairs". */
-export function figure(goal, now=Date.now()) {
+export function figure(goal, now=Date.now(), ticketsShown=false) {
+  if(goal.deliveryStartNeedsOwner)return goal.step;
   const outcomes = list(goal.outcomes);
   const single = outcomes.length===1 ? outcomes[0] : undefined;
   const rounds = single?.rounds ?? goal.rounds;
   const repairs = rounds+' repair'+(rounds===1?'':'s');
+  const superseded = outcomes.filter(item=>item.step==='Superseded').length;
+  const delivered = outcomes.filter(item=>item.state==='delivered').length-superseded;
+  const tally = superseded ? `${delivered} delivered, ${superseded} superseded` : `${delivered} of ${outcomes.length} delivered`;
+  const progress = text=>ticketsShown?tally+' · '+text:text;
   if (goal.state==='question') return list(goal.actions).includes('start') ? 'plan ready' : 'waits for your answer';
   if (goal.draft) return 'draft · '+ago(goal.since,now);
   // Between the checks and the merge a split request says where it is: "3 of 3 checked · final review running".
   const checked = outcomes.filter(item=>item.checked||item.state==='delivered').length;
-  if (outcomes.length>1 && goal.finalReview?.state==='running') return checked+' of '+outcomes.length+' checked · final review running';
-  if (outcomes.length>1 && goal.finalReview?.state==='rejected' && goal.active) return 'final review rejected'+(goal.finalReview.sendsBack?' · '+goal.finalReview.sendsBack+' goes back':'');
+  if (outcomes.length>1 && goal.finalReview?.state==='running') return progress(checked+' of '+outcomes.length+' checked · final review running');
+  if (outcomes.length>1 && goal.finalReview?.state==='rejected' && goal.active) return progress('final review rejected'+(goal.finalReview.sendsBack?' · '+goal.finalReview.sendsBack+' goes back':''));
   if (outcomes.length>1 && goal.active) {
     const merging = outcomes.filter(item=>item.pipeline?.some(step=>step.state==='current'&&/^Merging into/.test(step.name)) || /^Integrating/.test(item.step??''));
-    if (merging.length) return 'merging '+merging.map(ticketLabel).join(', ');
+    if (merging.length) return progress('merging '+merging.map(ticketLabel).join(', '));
+    if (ticketsShown) return tally;
     // Tickets that wait for another ticket, and which ones they wait for.
     const waits = outcomes.filter(item=>phaseOf(item)==='waits-for-ticket');
     const blockers = [...new Set(waits.flatMap(item=>(item.dependsOn??[]).map(key=>outcomes.find(other=>other.key===key))
       .filter(other=>other && other.state!=='delivered').map(ticketLabel)))];
-    const delivered = outcomes.filter(item=>item.state==='delivered').length+' of '+outcomes.length+' delivered';
-    return delivered+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
+    return tally+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
   }
-  if (outcomes.length>1 && goal.state!=='planning') return outcomes.filter(item=>item.state==='delivered').length+' of '+outcomes.length+' delivered';
+  if (outcomes.length>1 && goal.state!=='planning') return tally;
   if (goal.state==='planning') return 'planning';
   if (goal.state==='running') return single && phaseOf(single)==='repairing' ? 'repairing, round '+single.rounds : lower(single?outcomeStatus(single).stepStatus:goalStatus(goal).stepStatus);
   if (goal.state==='waiting') return lower(goalStatus(goal).stepStatus);
@@ -588,37 +815,51 @@ export function figure(goal, now=Date.now()) {
   return lower(goalStatus(goal).stepStatus)+' · '+ago(goal.endedAt??goal.since,now);
 }
 
-/** Every ticket of a project across all its requests, once: the run that delivered it, else its newest run, with its dependencies from that run's plan. */
-export function projectTickets(view, project) {
+/** Each ticket's newest retained run and its dependencies from that run's plan. */
+export function projectTickets(view, project, trackerQueue) {
   const goals = [...list(view.needsYou),...list(view.running),...list(view.history)].filter(goal=>goal.project===project&&Array.isArray(goal.outcomes)&&goal.outcomes.length)
     .filter((goal,index,all)=>all.findIndex(item=>item.id===goal.id)===index)
-    .sort((a,b)=>Date.parse(b.startedAt??'')-Date.parse(a.startedAt??''));
-  const labelIn = (goal, outcome) => trackerLabelOf(outcome) || goal.id+':'+outcome.key;
-  const byLabel = new Map();
+    .sort((a,b)=>(Date.parse(b.startedAt??'')||0)-(Date.parse(a.startedAt??'')||0));
+  const identityIn = (goal,outcome) => trackerIdentityOf(outcome) || goal.id+':'+outcome.key;
+  const byIdentity = new Map(), byKey = new Map();
+  const add = (identity,outcome,goal) => {
+    const label = trackerLabelOf(outcome) || identity;
+    const key = byKey.has(label) ? identity : label;
+    const entry = {key,outcome,goal,runs:goal?1:0,deps:[]};
+    byIdentity.set(identity,entry);
+    byKey.set(key,entry);
+    return entry;
+  };
   for (const goal of goals) for (const outcome of goal.outcomes) {
-    const key = labelIn(goal,outcome), entry = byLabel.get(key);
-    if (!entry) byLabel.set(key,{key,outcome,goal,runs:1});
-    else {
-      entry.runs++;
-      if (outcome.state==='delivered' && entry.outcome.state!=='delivered' &&
-          !(entry.goal.active&&(working(entry.outcome)||phaseOf(entry.outcome)==='needs-owner'))) Object.assign(entry,{outcome,goal});
-    }
+    const identity = identityIn(goal,outcome), entry = byIdentity.get(identity);
+    if (!entry) add(identity,outcome,goal);
+    else entry.runs++;
   }
-  const tickets = [...byLabel.values()];
-  for (const entry of tickets) entry.deps = (entry.outcome.dependsOn??[]).map(key=>entry.goal.outcomes.find(item=>item.key===key)).filter(Boolean).map(item=>labelIn(entry.goal,item));
-  // The latest state wins: a ticket closed in the tracker is delivered, and so is a parent a later request resolved.
-  const deliver = (entry, headline) => {entry.outcome = {...entry.outcome,state:'delivered',phase:'delivered',step:'Delivered',headline,
-    reason:undefined,next:undefined,waitsFor:undefined};};
-  for (const entry of tickets) if (entry.outcome.ticket?.closed && phaseOf(entry.outcome)!=='delivered') deliver(entry,'Closed in the tracker.');
-  for (const goal of goals) {
-    const entry = goal.parent && byLabel.get(goal.parent.label);
-    const resolved = goal.state==='delivered' || goal.outcomes.length>0 && goal.outcomes.every(item=>item.state==='delivered');
-    if (entry && resolved && phaseOf(entry.outcome)!=='delivered' && Date.parse(goal.startedAt??'')>=Date.parse(entry.goal.startedAt??''))
-      deliver(entry,'Resolved by the request “'+goal.title+'”'+(goal.endedAt?' ('+clock(goal.endedAt)+')':'')+'.');
+  const retained = [...byIdentity.values()];
+  for (const entry of retained) entry.deps = list(entry.outcome.dependsOn).flatMap(key=>{
+    const dependency = entry.goal.outcomes.find(item=>item.key===key);
+    const target = dependency && byIdentity.get(identityIn(entry.goal,dependency));
+    return target?[target.key]:[];
+  });
+  const requests = [...new Set(retained.map(entry=>entry.goal))].sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
+    .map((goal,index)=>({goal,tag:'R'+(index+1),tickets:retained.filter(entry=>entry.goal===goal)}));
+  for (const request of requests) for (const entry of request.tickets) entry.request = request.tag;
+  for (const {dependencies,...issue} of list(trackerQueue?.issues)) {
+    const entry = byIdentity.get(issue.identity);
+    if (!entry) add(issue.identity,{key:issue.identity,ticket:issue,title:issue.title,state:'queued',phase:'tracker-queued',
+      step:'Queued',rounds:0,pipeline:[],repairs:[]});
+    else if (phaseOf(entry.outcome)==='delivered'&&entry.outcome.step!=='Delivered (landed by hand)')
+      entry.outcome = {...entry.outcome,phase:'open',state:'queued',step:'Open',ticket:issue};
   }
+  for (const issue of list(trackerQueue?.issues)) {
+    const entry = byIdentity.get(issue.identity);
+    const declared = issue.dependencies.map(key=>byIdentity.get(key)?.key).filter(key=>key&&key!==entry.key);
+    entry.deps = [...new Set([...entry.deps,...declared])];
+  }
+  const tickets = [...byIdentity.values()];
   // A ticket that never started because of a prerequisite that a later run delivered names that, not the old blocker.
   const delivered = new Set(tickets.filter(entry=>phaseOf(entry.outcome)==='delivered').map(entry=>entry.key));
-  const and = keys => keys.map(key=>ticketLabel(byLabel.get(key)?.outcome)||key).join(' and ');
+  const and = keys => keys.map(key=>ticketLabel(byKey.get(key)?.outcome)||key).join(' and ');
   const were = keys => keys.length===1 ? ' was' : ' were';
   for (const entry of tickets) {
     if (!['not-started','waits-for-ticket'].includes(phaseOf(entry.outcome)) || !entry.deps.length) continue;
@@ -627,13 +868,12 @@ export function projectTickets(view, project) {
     if (!done.length) continue;
     entry.outcome = open.length
       ? {...entry.outcome,step:'Not started: waits for '+and(open),waitsFor:open,reason:undefined,
-        headline:'Not started: waits for '+and(open)+' ('+and(done)+were(done)+' delivered later).',next:'It starts when '+and(open)+(open.length===1?' is':' are')+' delivered.'}
+        headline:'Not started: waits for '+and(open)+' ('+and(done)+were(done)+' delivered later).',
+        next:entry.outcome.state==='held'?`After ${and(open)} ${open.length===1?'is':'are'} delivered, look for the continuation on the delivered rerun.`:entry.outcome.next}
       : {...entry.outcome,step:'Not run since '+and(done)+were(done)+' delivered',waitsFor:[],reason:undefined,
-        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests; this ticket has not run since.',next:'Run it again, or close it if it is done.'};
+        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests. This ticket has not run since.',
+        next:done.some(label=>byKey.get(label)?.goal?.dependentContinuation)?'Open the delivered rerun to continue the dependent tickets.':undefined};
   }
-  const requests = [...new Set(tickets.map(entry=>entry.goal))].sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
-    .map((goal,index)=>({goal,tag:'R'+(index+1),tickets:tickets.filter(entry=>entry.goal===goal)}));
-  for (const request of requests) for (const entry of request.tickets) entry.request = request.tag;
   return {tickets,requests};
 }
 const plural = (count, word) => count+' '+word+(count===1?'':'s');
@@ -650,26 +890,30 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
   const blocks = ids.map(id=>{
     const info = projects.find(project=>project.id===id);
     const running = runningGoals.filter(goal=>goal.project===id), needs = ownerGoals.filter(goal=>goal.project===id);
-    const attention = needs.flatMap(ownerCases).filter(card=>card.attention);
     const history = grouped.history.find(group=>group.project===id)?.goals ?? [], drafts = grouped.drafts.filter(goal=>goal.project===id);
+    const attention = [...needs,...drafts].flatMap(ownerCases).filter(card=>card.attention);
     const name = info?.name ?? [...running,...needs,...history][0]?.projectName ?? id;
     const {tickets} = projectTickets(view,id);
     const count = phase => tickets.filter(entry=>phaseOf(entry.outcome)===phase).length;
-    const live = tickets.filter(entry=>entry.goal.active&&working(entry.outcome)).length;
-    const waiting = tickets.filter(entry=>entry.goal.active&&['external-wait','paused'].includes(phaseOf(entry.outcome))).length;
+    const live = tickets.filter(entry=>entry.goal?.active&&working(entry.outcome)).length;
+    const current = running.flatMap(goal=>list(goal.outcomes).map(outcome=>({...outcome,key:goal.id+':'+outcome.key})));
+    const ticketKey = outcome => outcome.ticket?.url || outcome.key;
+    const inProgress = new Set(current.filter(outcome=>working(outcome)||phaseOf(outcome)==='in-progress').map(ticketKey));
+    const waiting = new Set(current.filter(outcome=>['external-wait','paused','waits-for-ticket'].includes(phaseOf(outcome))||outcome.state==='queued').map(ticketKey));
+    for (const key of inProgress) waiting.delete(key);
     const needsCount = attention.length;
-    const requests = running.filter(goal=>goal.split);
-    const request = requests.length===1?requests[0]:undefined;
+    const activeGoals = new Set([...running.map(goal=>goal.id),...attention.filter(card=>!card.goal.draft).map(card=>card.goal.id)]).size;
     const last = history[0];
-    const line = [live?live+' running':'',needsCount?needsCount+(needsCount===1?' needs':' need')+' you':'',waiting?waiting+' waiting':'',
-      request?.outcomes?.length?request.outcomes.filter(outcome=>phaseOf(outcome)==='delivered').length+' of '+request.outcomes.length+' in this request':'',
-      tickets.length?count('delivered')+' of '+plural(tickets.length,'ticket')+' delivered':'',
-      !running.length&&!needsCount?(last?'idle · last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'idle'):'',
-      live||waiting?info?.parallelism??'':'',
+    const line = [activeGoals?plural(activeGoals,'goal'):'idle',inProgress.size?plural(inProgress.size,'ticket')+' in progress':'',waiting.size?waiting.size+' waiting':'',
+      needsCount?needsCount+(needsCount===1?' needs':' need')+' you':activeGoals?'nothing needs you':'',
       [...running,...needs,...history,...drafts].some(goal=>goal.detailsUnavailable||!Array.isArray(goal.outcomes))?detailsUnavailable:''].filter(Boolean).join(' · ');
-    return {id,name,canStart:info?.canStart??false,orchestrator:info?.orchestrator,running,attention,history,drafts,line,needsCount,
+    const details = [
+      tickets.length?count('delivered')+' of '+plural(tickets.length,'ticket')+' delivered':'',
+      !activeGoals&&last?'last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'',
+      info?.parallelism].filter(Boolean).join(' · ');
+    return {id,name,canStart:info?.canStart??false,orchestrator:info?.orchestrator,warnings:info?.warnings??[],running,attention,history,drafts,line,details,needsCount,
       nowCount:live+running.filter(goal=>goal.state==='planning').length,
-      idle:!running.length&&!needsCount,archived:!!info?.archived,
+      idle:!activeGoals,archived:!!info?.archived,
       mark:(name??'').replace(/\(.*?\)/g,'').trim().split(/[-_\s.]+/).filter(Boolean).map(part=>part[0].toUpperCase()).join('').slice(0,2)||'?'};
   });
   return blocks.filter(block=>showArchived||!block.archived).sort((a,b)=>Number(a.idle)-Number(b.idle));
@@ -714,6 +958,18 @@ export function projectTicketReason(entry, holds, names) {
   return holds.get(entry.key)?.length ? 'holds up '+named(holds.get(entry.key)) : '';
 }
 
+export function machineLeaseRow(view) {
+  const leases=view?.machineLeases;
+  if(!leases)return [];
+  const item=(state,lease,date,reason)=>({
+    label:`${state} · ${lease.kind}${lease.exclusive?' (exclusive)':''} · ${lease.work?'Crucible ':''}PID ${lease.pid}${reason?' · '+reason:''}`,
+    since:date,
+  });
+  return [...leases.held.map(lease=>item('Held',lease,lease.acquiredAt)),
+    ...leases.waiting.map(lease=>item('Waiting',lease,lease.requestedAt,lease.waitReason)),
+    ...(leases.expired??[]).map(lease=>item('Expired',lease,lease.expiredAt,lease.expiryReason))];
+}
+
 export function dashboardSnapshot(snapshot) {
   for (const goal of dashboardGoals(snapshot)) {
     if (!Array.isArray(goal.outcomes)) Object.assign(goal,{outcomes:[],detailsUnavailable:true});
@@ -723,6 +979,45 @@ export function dashboardSnapshot(snapshot) {
 
 // ---------- the project graph: layered, ordered and routed so no edge passes a node or runs on another ----------
 export const GRAPH = {width:210,height:136,layerGap:116,gap:30,dummy:16,componentGap:56};
+
+/** Place the tracker queue below the retained graph in queue order. Its edges use the left margin, including dependencies back up the queue. */
+export function projectGraphLayout(items, portrait) {
+  const queue = items.filter(item=>item.queued);
+  const retained = graphLayout(items.filter(item=>!item.queued),GRAPH,portrait?'down':'across');
+  if (!queue.length) return retained;
+  const keys = new Set(queue.map(item=>item.key));
+  const connections = items.flatMap(item=>list(item.deps).filter(key=>keys.has(key)||item.queued)
+    .map(from=>({from,to:item.key})));
+  const gutter = connections.length ? Math.min(96,24+connections.length*6) : 0;
+  const nodes = retained.nodes.map(node=>({...node,x:node.x+gutter}));
+  const start = retained.height ? retained.height+GRAPH.componentGap : 0;
+  queue.forEach((item,index)=>nodes.push({item,key:item.key,x:gutter,y:start+index*(GRAPH.height+GRAPH.gap),w:GRAPH.width,h:GRAPH.height}));
+  const byKey = new Map(nodes.map(node=>[node.key,node]));
+  const edges = retained.edges.map(edge=>({...edge,offsetX:gutter}));
+  const port = (node,lane,inset) => {
+    const y = node.y+node.h/2+inset;
+    if (node.item.queued) return [[node.x-2,y],[lane,y]];
+    const x = node.x+node.w/2+inset, track = 10+inset/3;
+    if (portrait) return [[x,node.y+node.h+2],[x,node.y+node.h+track],[lane,node.y+node.h+track]];
+    const side = node.x+node.w+track, margin = retained.height+track;
+    return [[node.x+node.w+2,y],[side,y],[side,margin],[lane,margin]];
+  };
+  for (const [index,{from,to}] of connections.entries()) {
+    const a=byKey.get(from), b=byKey.get(to);
+    if (!a||!b||a===b) continue;
+    const fraction=(index+1)/(connections.length+1), lane=6+fraction*(gutter-12), inset=(fraction-.5)*24;
+    const points=[...port(a,lane,inset),...port(b,lane,inset).reverse()];
+    edges.push({from,to,points,d:rounded(points),head:arrowhead(points)});
+  }
+  return {nodes,edges,width:Math.max(retained.width+16,GRAPH.width)+gutter,height:nodes.at(-1).y+GRAPH.height};
+}
+
+function arrowhead(points) {
+  const [x,y]=points.at(-1), [beforeX,beforeY]=points.at(-2);
+  const dx=Math.sign(x-beforeX), dy=Math.sign(y-beforeY);
+  return `M${x-10*dx+5*dy} ${y-10*dy-5*dx}L${x} ${y}L${x-10*dx-5*dy} ${y-10*dy+5*dx}Z`;
+}
+
 /** A polyline with rounded corners. */
 function rounded(points) {
   let d = 'M'+points[0][0]+' '+points[0][1];
@@ -763,30 +1058,39 @@ export function graphLayout(items, size=GRAPH, direction='across') {
   const nodes = new Map(), edges = [];
   let top = 0, left = 0;
   for (const component of components) {
-    const layerOf = new Map(), visiting = new Set();
-    const depth = key => {
-      if (layerOf.has(key)) return layerOf.get(key);
-      visiting.add(key);let value = 0;
-      for (const dep of deps.get(key)) if (!visiting.has(dep)) value = Math.max(value,depth(dep)+1);
-      visiting.delete(key);layerOf.set(key,value);return value;
+    const visited = new Set(), finished = new Map();
+    const visit = key => {
+      if (visited.has(key)) return;
+      visited.add(key);
+      deps.get(key).forEach(visit);
+      finished.set(key,finished.size);
     };
-    component.forEach(item=>depth(item.key));
+    component.forEach(item=>visit(item.key));
+    // Orient routes in DFS finish order so even a cycle fits the layer channels. Keep the declared direction for arrowheads.
+    const links = [], routeDeps = new Map(component.map(item=>[item.key,[]]));
+    for (const item of component) for (const dep of deps.get(item.key)) {
+      const backwards = finished.get(dep)>finished.get(item.key);
+      const chain = backwards ? [item.key,dep] : [dep,item.key];
+      routeDeps.get(chain[1]).push(chain[0]);
+      links.push({from:dep,to:item.key,chain,backwards});
+    }
+    const layerOf = new Map();
+    for (const key of finished.keys()) layerOf.set(key,Math.max(0,...routeDeps.get(key).map(dep=>layerOf.get(dep)+1)));
     const layers = [], local = new Map();
     for (const item of [...component].sort((a,b)=>order(a)-order(b))) {
       (layers[layerOf.get(item.key)] ??= []).push(item.key);
       local.set(item.key,{key:item.key,item,dummy:false,layer:layerOf.get(item.key)});
     }
-    const links = [];
-    for (const item of component) for (const dep of deps.get(item.key)) {
-      const from = layerOf.get(dep), to = layerOf.get(item.key);
-      if (to<=from) continue; // the closing edge of a cycle is not drawn
-      const chain = [dep];
+    for (const link of links) {
+      const [start,end] = link.chain;
+      const from = layerOf.get(start), to = layerOf.get(end);
+      const chain = [start];
       for (let layer = from+1; layer<to; layer++) {
-        const key = '~'+dep+'>'+item.key+':'+layer;
+        const key = '~'+link.from+'>'+link.to+':'+layer;
         local.set(key,{key,dummy:true,layer});(layers[layer] ??= []).push(key);chain.push(key);
       }
-      chain.push(item.key);
-      links.push({from:dep,to:item.key,chain});
+      chain.push(end);
+      link.chain = chain;
     }
     const preds = new Map([...local.keys()].map(key=>[key,[]])), succs = new Map([...local.keys()].map(key=>[key,[]]));
     for (const link of links) for (let index = 1; index<link.chain.length; index++) {preds.get(link.chain[index]).push(link.chain[index-1]);succs.get(link.chain[index-1]).push(link.chain[index]);}
@@ -862,20 +1166,22 @@ export function graphLayout(items, size=GRAPH, direction='across') {
       const before = points[index-1], after = points[index+1];
       return !before || !after || !((before[0]===point[0]&&point[0]===after[0])||(before[1]===point[1]&&point[1]===after[1]));
     });
+    if (edge.backwards) corners.reverse();
     const [x,y] = corners.at(-1);
-    corners[corners.length-1] = [x-2,y];
-    Object.assign(edge,{points:corners,d:rounded(corners),head:'M'+(x-12)+' '+(y-5)+'L'+(x-2)+' '+y+'L'+(x-12)+' '+(y+5)+'Z'});
+    corners[corners.length-1] = [x+(edge.backwards?2:-2),y];
+    Object.assign(edge,{points:corners,d:rounded(corners),head:arrowhead(corners)});
     delete edge.chain;
+    delete edge.backwards;
   }
   const boxes = [...nodes.values()].filter(node=>!node.dummy).map(({key,x,y,w,h,item})=>({key,x,y,w,h,item}));
   return {nodes:boxes,edges,width:Math.max(0,...boxes.map(node=>node.x+node.w)),height:Math.max(0,...boxes.map(node=>node.y+node.h))};
 }
-/** A left-to-right layout turned to run top to bottom: x and y swap, ports move to the top and bottom, arrows point down. */
+/** Rotate the layout for portrait: x and y swap, and ports move to the top and bottom. */
 function turned(layout) {
   const nodes = layout.nodes.map(node=>({...node,x:node.y,y:node.x,w:node.h,h:node.w}));
   const edges = layout.edges.map(edge=>{
-    const points = edge.points.map(([x,y])=>[y,x]), [x,y] = points.at(-1);
-    return {...edge,points,d:rounded(points),head:'M'+(x-5)+' '+(y-10)+'L'+x+' '+y+'L'+(x+5)+' '+(y-10)+'Z'};
+    const points = edge.points.map(([x,y])=>[y,x]);
+    return {...edge,points,d:rounded(points),head:arrowhead(points)};
   });
   return {nodes,edges,width:layout.height,height:layout.width};
 }

@@ -71,7 +71,7 @@ test('legacy conversion skips invalid values and copies only validated watcher d
   const db=new DatabaseSync(target,{readOnly:true});
   try {
     const rows=db.prepare('SELECT document FROM watch_registrations').all();
-    assert.deepEqual(rows.map(row=>JSON.parse(String(row.document))),[{name:'reader',events:['needs-owner'],wake:{method:'wait'}}]);
+    assert.deepEqual(rows.map(row=>JSON.parse(String(row.document))),[{name:'reader',events:['needs-owner','escalation'],wake:{method:'wait'}}]);
     assert.deepEqual(db.prepare('SELECT seq FROM watch_events').all().map(row=>row.seq),[1]);
     assert.equal(db.prepare("SELECT value FROM watch_meta WHERE key='tail'").get()?.value,'5');
     assert.equal(db.prepare("SELECT key FROM watch_seen WHERE key='rejected-event'").get(),undefined);
@@ -237,6 +237,8 @@ test('Windows conversion leaves a late protected occupant alone and reports both
     return true;
   });
   assert.equal(readFileSync(database(directory),'utf8'),'protected occupant');
+  // The cleanup audit reads recognized stores before removing the fixture directory.
+  fs.renameSync(database(directory),join(watcher,'protected-occupant.txt'));
 });
 
 test('Windows conversion restores the original watcher when installation fails with the path free',async t=>{

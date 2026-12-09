@@ -1,3 +1,5 @@
+import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {registerHooks} from 'node:module';
@@ -69,7 +71,7 @@ test('startup prints no version notice while acceptance fixtures can still requi
  assert.throws(()=>assertQualifiedBackendVersion('codex','0.167.0'),/not been qualified/);
 });
 
-const codexBinding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+const codexBinding={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
 const decisionConfiguration:BackendConfiguration={version:1,roles:{
  orchestrator:codexBinding,developer:codexBinding,verifier:codexBinding,
  triage:{cli:'claude',model:'opus',reasoning:'high'},rulingReview:{cli:'claude',model:'sonnet',reasoning:'low'}

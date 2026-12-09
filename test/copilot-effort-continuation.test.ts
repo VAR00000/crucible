@@ -1,3 +1,5 @@
+import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -7,7 +9,7 @@ import {assertConfiguredLowContinuation,assertMetadataOnlySuffix,assertSettledLo
 const session=randomUUID(),checkpoint:CopilotContinuationCheckpoint={id:randomUUID(),provider:'copilot',session,
  path:'C:/isolated/copilot/session-state/'+session+'/events.jsonl',cwd:'C:/isolated/work'};
 const bootstrap:CopilotEffortEvent[]=[
- {type:'session.start',data:{sessionId:session,selectedModel:'gpt-6-luna',reasoningEffort:'low',context:{cwd:checkpoint.cwd}}},
+ {type:'session.start',data:{sessionId:session,selectedModel:testModel.modelId,reasoningEffort:'low',context:{cwd:checkpoint.cwd}}},
  {type:'user.message',data:{content:'Initial controlled assignment'}},
  {type:'assistant.turn_start',data:{turnId:'low-root'}},
  {type:'tool.execution_start',data:{toolName:'factory_read_startup_observe',toolCallId:'read-draft',turnId:'low-root'}},
@@ -40,22 +42,22 @@ test('settled incidental read failures do not invalidate a completed controlled 
 });
 
 test('no-prompt Low and High metadata stages bind the same checkpoint and contain zero new work',()=>{
- const suffix:CopilotEffortEvent[]=[{type:'session.model_change',data:{newModel:'gpt-6-luna',reasoningEffort:'low'}},{type:'assistant.idle',data:{}}];
- assert.doesNotThrow(()=>assertMetadataOnlySuffix(suffix,checkpoint,{session,choice:{modelId:'gpt-6-luna',reasoningEffort:'low'}},{modelId:'gpt-6-luna',reasoningEffort:'low'}));
- assert.doesNotThrow(()=>assertMetadataOnlySuffix([{type:'assistant.idle',data:{}}],checkpoint,{session,choice:{modelId:'gpt-6-luna',reasoningEffort:'high'}},{modelId:'gpt-6-luna',reasoningEffort:'high'}));
+ const suffix:CopilotEffortEvent[]=[{type:'session.model_change',data:{newModel:testModel.modelId,reasoningEffort:'low'}},{type:'assistant.idle',data:{}}];
+ assert.doesNotThrow(()=>assertMetadataOnlySuffix(suffix,checkpoint,{session,choice:{modelId:testModel.modelId,reasoningEffort:'low'}},{modelId:testModel.modelId,reasoningEffort:'low'}));
+ assert.doesNotThrow(()=>assertMetadataOnlySuffix([{type:'assistant.idle',data:{}}],checkpoint,{session,choice:{modelId:testModel.modelId,reasoningEffort:'high'}},{modelId:testModel.modelId,reasoningEffort:'high'}));
  for(const type of ['user.message','assistant.turn_start','tool.execution_start','subagent.started'])
-  assert.throws(()=>assertMetadataOnlySuffix([{type}],checkpoint,{session,choice:{modelId:'gpt-6-luna',reasoningEffort:'high'}},{modelId:'gpt-6-luna',reasoningEffort:'high'}),/execution/);
- assert.throws(()=>assertMetadataOnlySuffix([{type:'assistant.usage',data:{tokens:1}}],checkpoint,{session,choice:{modelId:'gpt-6-luna',reasoningEffort:'high'}},{modelId:'gpt-6-luna',reasoningEffort:'high'}),/execution/);
- assert.throws(()=>assertMetadataOnlySuffix(suffix,checkpoint,{session:randomUUID(),choice:{modelId:'gpt-6-luna',reasoningEffort:'low'}},{modelId:'gpt-6-luna',reasoningEffort:'low'}),/checkpoint session/);
- assert.throws(()=>assertMetadataOnlySuffix(suffix,checkpoint,{session,choice:{modelId:'gpt-6-luna',reasoningEffort:'medium'}} as never,{modelId:'gpt-6-luna',reasoningEffort:'medium'} as never),/invalid reasoning effort/);
- assert.throws(()=>assertMetadataOnlySuffix([] as CopilotEffortEvent[],checkpoint,{session,choice:{modelId:'gpt-6-luna',reasoningEffort:'high'}},{modelId:'gpt-6-sol',reasoningEffort:'high'}),/actual native choice/);
+  assert.throws(()=>assertMetadataOnlySuffix([{type}],checkpoint,{session,choice:{modelId:testModel.modelId,reasoningEffort:'high'}},{modelId:testModel.modelId,reasoningEffort:'high'}),/execution/);
+ assert.throws(()=>assertMetadataOnlySuffix([{type:'assistant.usage',data:{tokens:1}}],checkpoint,{session,choice:{modelId:testModel.modelId,reasoningEffort:'high'}},{modelId:testModel.modelId,reasoningEffort:'high'}),/execution/);
+ assert.throws(()=>assertMetadataOnlySuffix(suffix,checkpoint,{session:randomUUID(),choice:{modelId:testModel.modelId,reasoningEffort:'low'}},{modelId:testModel.modelId,reasoningEffort:'low'}),/checkpoint session/);
+ assert.throws(()=>assertMetadataOnlySuffix(suffix,checkpoint,{session,choice:{modelId:testModel.modelId,reasoningEffort:'medium'}} as never,{modelId:testModel.modelId,reasoningEffort:'medium'} as never),/invalid reasoning effort/);
+ assert.throws(()=>assertMetadataOnlySuffix([] as CopilotEffortEvent[],checkpoint,{session,choice:{modelId:testModel.modelId,reasoningEffort:'high'}},{modelId:'gpt-6-sol',reasoningEffort:'high'}),/actual native choice/);
 });
 
 test('history prefix and configured Low continuation must stay bound to the checkpoint',()=>{
  const prefix=Buffer.from(bootstrap.map(event=>JSON.stringify(event)).join('\n')+'\n');
  assert.doesNotThrow(()=>assertHistoryPrefix(prefix,Buffer.concat([prefix,Buffer.from('{"type":"assistant.idle","data":{}}\n')])));
  assert.throws(()=>assertHistoryPrefix(prefix,Buffer.from('replaced journal')),/history prefix changed/);
- const invocation={backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},nativeResume:{provider:'copilot',session,path:checkpoint.path}};
+ const invocation={backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'},nativeResume:{provider:'copilot',session,path:checkpoint.path}};
  const continuation:CopilotEffortEvent[]=[...bootstrap,{type:'user.message',data:{content:'Resumed assignment'}},{type:'assistant.turn_start',data:{turnId:'continued'}},
   {type:'tool.execution_start',data:{toolName:'factory_read_startup_observe',toolCallId:'held-read',turnId:'continued'}},
   {type:'tool.execution_complete',data:{toolCallId:'held-read',turnId:'continued',success:true}},{type:'assistant.turn_end',data:{turnId:'continued'}},
@@ -80,7 +82,7 @@ test('history prefix and configured Low continuation must stay bound to the chec
  assert.throws(()=>assertConfiguredLowContinuation(invocation,checkpoint,failedControlled,bootstrap.length),/controlled.*success/);
 
  assert.throws(()=>assertConfiguredLowContinuation(invocation,checkpoint,bootstrap,bootstrap.length),/post-checkpoint continuation turn/);
- assert.throws(()=>assertConfiguredLowContinuation({...invocation,backend:{...invocation.backend,reasoning:'high'}},checkpoint,continuation,bootstrap.length),/configured Luna\/Low/);
+ assert.throws(()=>assertConfiguredLowContinuation({...invocation,backend:{...invocation.backend,reasoning:'high'}},checkpoint,continuation,bootstrap.length),/configured test model\/Low/);
  assert.throws(()=>assertConfiguredLowContinuation({...invocation,nativeResume:{...invocation.nativeResume,session:randomUUID()}},checkpoint,continuation,bootstrap.length),/same native checkpoint/);
  assert.throws(()=>assertConfiguredLowContinuation(invocation,checkpoint,[...bootstrap,{type:'user.message',data:{content:'Resumed assignment'}},
   {type:'assistant.turn_start',data:{turnId:'continued'}},{type:'assistant.turn_end',data:{turnId:'continued'}}],bootstrap.length),/controlled read tool/);

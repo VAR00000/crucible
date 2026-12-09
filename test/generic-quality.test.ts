@@ -11,7 +11,7 @@ import {FactoryStore,type Job} from '../src/store.ts';
 import {prepareProject} from '../src/startup.ts';
 import {HerdrAdapter,type Invocation,type Handle,type Observation} from '../src/herdr.ts';
 import {loadProject,type Project} from '../src/project.ts';
-import {preparePolicy} from '../experiments/temporal/policy.mjs';
+import {preparePolicy} from '../src/temporal/policy.mjs';
 import {checkEnvironment,checkInputFiles} from '../src/check-environment.ts';
 
 const execute=promisify(execFile);

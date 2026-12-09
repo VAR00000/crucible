@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -7,6 +8,7 @@ import {homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {test,type TestContext} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {loadProject} from '../src/project.ts';
 import {acquireCodebaseMemoryIndexLease,assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,downloadPinnedArchive,nativeMcpStartupStatus,installedCodebaseMemory,windowsTar,observeCodebaseMemoryProject,prepareCodebaseMemory,updateCodebaseMemory,refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,retireCodebaseMemoryProject,codebaseMemoryCacheRoot,codebaseMemoryIndexLeasePath,codebaseMemoryRuntimeRoot} from '../src/codebase-memory.ts';
@@ -43,7 +45,7 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
  async function finish(){
   if(${!mismatch}){
    require('node:child_process').execFileSync('git',['commit','-qm','candidate','--allow-empty']);
-   const {deadlineAt}=JSON.parse(readFileSync(${JSON.stringify(join(directory,'started.json'))},'utf8'));
+   const {deadlineAt}=JSON.parse(readFileSync(${JSON.stringify(join(directory,'machine-admitted.json'))},'utf8'));
    await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadlineAt-Date.now()-4000)));
   }
   const events=[{type:'session.start',data:{sessionId:session,copilotVersion:'1.0.105',context:{cwd:process.cwd()}}},
@@ -54,13 +56,13 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
  }
  finish().catch(error=>{console.error(error);process.exitCode=1;});`);
  writeFileSync(manifest,JSON.stringify({id,directory,cwd:workspace,executable:process.execPath,args:[provider],stdin:'Complete the assignment.',
-  timeoutMs:mismatch?0:18000,nativeCopilot:true,backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
+  timeoutMs:mismatch?0:18000,nativeCopilot:true,backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'},
   agent:{role:'developer',name:'Fixture'},mvpMode:'change',instructions:captureInstructions(directory)}));
  const launch=async()=>{
   try{
    await promisify(execFile)(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{cwd:workspace,timeout:40000,windowsHide:true,
     env:{...process.env,LOCALAPPDATA:local,COPILOT_HOME:home,CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime'),
-     HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000'}});
+     HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000',CRUCIBLE_MACHINE_LEASES:'1'}});
   }catch(cause){
    const receipt=join(directory,'result.json');
    if(existsSync(receipt))throw new Error(readFileSync(receipt,'utf8'),{cause});
@@ -141,6 +143,8 @@ test('graph guidance tells workers to locate code with the Factory-built graph f
  const status={status:'ready' as const,version:'0.12.1',executable:'codebase-memory-mcp.exe',workspace:root};
  const indexed=codebaseMemoryGuidance(status,project,true);
  assert.match(indexed,/search_graph.*get_code_snippet.*trace_path.*callers and callees.*before.*rg.*cat.*line range/);
+ assert.match(indexed,/graph tools are absent, fail or return nothing useful, read current source directly[^.]*and continue. Missing graph tools are never a reason to stop, wait or stay unready./);
+ assert.doesNotMatch(indexed,/required|must/i,'the graph is a first step, not a precondition');
  assert.ok(indexed.includes(project));
  assert.doesNotMatch(indexed,/index_repository\(/,'workers never start indexing themselves');
  assert.match(codebaseMemoryGuidance(status,project,false),/may be missing or stale/);
@@ -369,20 +373,20 @@ test('off switch and pre-existing exported graph do not install, index or modify
  assert.equal(await import('node:fs').then(fs=>fs.readFileSync(graph,'utf8')),'authored');
 });
 
-test('pinned release setup falls back to source when response headers stall',async()=>{
- await assertBoundedSetupFailure(false);
+test('pinned release setup falls back to source when response headers stall',async t=>{
+ await assertBoundedSetupFailure(t,false);
 });
 
-test('pinned release setup falls back to source when the response body stalls after headers',async()=>{
- await assertBoundedSetupFailure(true);
+test('pinned release setup falls back to source when the response body stalls after headers',async t=>{
+ await assertBoundedSetupFailure(t,true);
 });
 
-test('archive download deadline aborts a response stalled before headers at the download boundary',async()=>{
- await assertBoundedDownloadAbort(false);
+test('archive download deadline aborts a response stalled before headers at the download boundary',async t=>{
+ await assertBoundedDownloadAbort(t,false);
 });
 
-test('archive download deadline aborts a response body stalled after headers at the download boundary',async()=>{
- await assertBoundedDownloadAbort(true);
+test('archive download deadline aborts a response body stalled after headers at the download boundary',async t=>{
+ await assertBoundedDownloadAbort(t,true);
 });
 
 test('an unreadable pinned executable is treated as unavailable and setup degrades without throwing',async()=>{
@@ -398,48 +402,64 @@ test('an unreadable pinned executable is treated as unavailable and setup degrad
  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
 
-async function assertBoundedSetupFailure(flushHeaders:boolean):Promise<void>{
- const serverStallMs=10_000;
- let connectionClosed=false,signalClosed!:()=>void;
- const disconnected=new Promise<void>(resolve=>signalClosed=resolve);
+const stalledDownloadTimeoutMs=30;
+
+async function withStalledResponse(t:TestContext,flushHeaders:boolean,run:(url:string)=>Promise<void>):Promise<void>{
+ const stalled=Promise.withResolvers<void>(),disconnected=Promise.withResolvers<void>();
  const server=createServer((_request,response)=>{
-  if(flushHeaders)response.flushHeaders();const delayed=setTimeout(()=>response.end('too late'),serverStallMs);
-  response.once('close',()=>{connectionClosed=true;clearTimeout(delayed);signalClosed();});
+  const delayed=setTimeout(()=>response.end('too late'),10_000);
+  response.once('close',()=>{clearTimeout(delayed);disconnected.resolve();});
+  if(flushHeaders)response.flushHeaders();
+  else stalled.resolve();
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
   const address=server.address();assert.ok(address&&typeof address!=='string');
-  const root=mkdtempSync(join(tmpdir(),'hf-codebase-memory-timeout-')),local=mkdtempSync(join(tmpdir(),'hf-codebase-memory-install-'));
-  const result=await prepareCodebaseMemory(root,true,{localAppData:local,releases:`http://127.0.0.1:${address.port}`,downloadTimeoutMs:30});
-  assert.equal(result.status,'degraded');assert.match(result.reason!,/timeout|abort|lookup failed/i);
-  await Promise.race([disconnected,new Promise<void>(resolve=>setTimeout(resolve,5000))]);
-  assert.equal(connectionClosed,true,'Timed-out client releases the owned HTTP connection');
+  const url=`http://127.0.0.1:${address.port}`;
+  if(flushHeaders){
+   const fetchResponse=globalThis.fetch;
+   t.mock.method(globalThis,'fetch',async (...args:Parameters<typeof fetch>)=>{
+    const response=await fetchResponse(...args);
+    if(new URL(response.url).origin===url)stalled.resolve();
+    return response;
+   });
+  }
+  const timeout=AbortSignal.timeout.bind(AbortSignal);
+  // Start the configured deadline once the request is at the stage under test.
+  t.mock.method(AbortSignal,'timeout',(ms:number)=>{
+   if(ms!==stalledDownloadTimeoutMs)return timeout(ms);
+   const controller=new AbortController();
+   void stalled.promise.then(()=>{
+    const signal=timeout(ms);
+    signal.addEventListener('abort',()=>controller.abort(signal.reason),{once:true});
+   });
+   return controller.signal;
+  });
+  await run(url);
+  assert.ok(await Promise.race([disconnected.promise.then(()=>true),delay(5000,false,{ref:false})]),
+   'The stalled response must close before server cleanup');
  }finally{
   server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));
  }
 }
 
-async function assertBoundedDownloadAbort(flushHeaders:boolean):Promise<void>{
- const serverStallMs=10_000,downloadTimeoutMs=30,maxDownloadMs=serverStallMs/2;
- let connectionClosed=false,signalClosed!:()=>void;
- const disconnected=new Promise<void>(resolve=>signalClosed=resolve),server=createServer((_request,response)=>{
-  if(flushHeaders)response.flushHeaders();const delayed=setTimeout(()=>response.end('too late'),serverStallMs);
-  response.once('close',()=>{connectionClosed=true;clearTimeout(delayed);signalClosed();});
+async function assertBoundedSetupFailure(t:TestContext,flushHeaders:boolean):Promise<void>{
+ const directory=mkdtempSync(join(tmpdir(),'hf-codebase-memory-timeout-'));
+ t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ await withStalledResponse(t,flushHeaders,async releases=>{
+  const root=join(directory,'source');mkdirSync(root);
+  const result=await prepareCodebaseMemory(root,true,{localAppData:join(directory,'install'),releases,downloadTimeoutMs:stalledDownloadTimeoutMs});
+  assert.equal(result.status,'degraded');
+  assert.match(result.reason!,flushHeaders?/timeout|abort|lookup failed/i:/timeout|abort/i);
  });
+}
+
+async function assertBoundedDownloadAbort(t:TestContext,flushHeaders:boolean):Promise<void>{
  const root=mkdtempSync(join(tmpdir(),'hf-codebase-memory-download-boundary-'));
- await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
- try{
-  const address=server.address();assert.ok(address&&typeof address!=='string');
-  const started=performance.now();
-  await assert.rejects(downloadPinnedArchive(`http://127.0.0.1:${address.port}`,join(root,'archive.tar.gz'),downloadTimeoutMs),/timeout|abort/i);
-  const downloadElapsedMs=performance.now()-started;
-  assert.ok(downloadElapsedMs<maxDownloadMs,
-   'The archive request itself must abort before the delayed response completes; this interval excludes executable discovery and hashing');
-  await Promise.race([disconnected,new Promise<void>(resolve=>setTimeout(resolve,5000))]);
-  assert.equal(connectionClosed,true,'The client abort closes the stalled server response before server cleanup');
- }finally{
-  server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});
- }
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ await withStalledResponse(t,flushHeaders,async url=>{
+  await assert.rejects(downloadPinnedArchive(url,join(root,'archive.tar.gz'),stalledDownloadTimeoutMs),/timeout|abort/i);
+ });
 }
 
 test('direct project listing uses the same Factory cache and runtime roots as the MCP server',async()=>{

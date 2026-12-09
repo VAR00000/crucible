@@ -1,0 +1,111 @@
+import {createHash} from 'node:crypto';
+import {closeSync,existsSync,fstatSync,openSync,readSync} from 'node:fs';
+import {join} from 'node:path';
+import {containsSuperagentToken,type Decision,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
+import type {WatchCandidate} from './watch-events.ts';
+import {WatchQueue} from './watch-queue.ts';
+
+export class SuperagentDecisionRefused extends Error {}
+
+function decisionKey(id:string,decision:Decision){
+  // The reason belongs in the audit. It does not change the ruling sent to the workflow.
+  const digest=createHash('sha256').update(JSON.stringify([decision.action,decision.answer??null,decision.decision])).digest('hex');
+  return `superagent-event-${id}-${digest}`;
+}
+
+export async function runSuperagentDecision(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,input:Decision,
+  apply:(key:string,decision:Decision,target:ReturnType<SuperagentQueue['event']>,fence:()=>void)=>Promise<void>,now=Date.now){
+  const attempt=superagents.beginDecision(id,actor,input,now());
+  if(!attempt)return {event:id,key:decisionKey(id,input),status:'already-handled'};
+  const {target,decision}=attempt;
+  const key=decisionKey(id,decision);
+  const fence=()=>superagents.assertAttempt(id,attempt.attempt,actor,decision.action,now());
+  try{
+    await apply(key,decision,target,fence);
+  }catch(error){
+    if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'failed',now(),error instanceof SuperagentDecisionRefused)&&actor)
+      superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
+    throw error;
+  }
+  if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'handled',now())){
+    if(actor)superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
+    throw Error('The event decision was superseded. Read a fresh brief.');
+  }
+  return {event:id,key,status:'handled'};
+}
+
+export function superagentText(value:string|undefined,label:string,token?:string,maxBytes=8192){
+  if(!value?.trim()||Buffer.byteLength(value)>maxBytes||/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value))
+    throw Error(`${label} must be plain text of 1–${maxBytes} bytes.`);
+  if(containsSuperagentToken(value)||token&&value.includes(token))throw Error(`${label} contains a superagent credential. Remove it before retrying.`);
+  return value;
+}
+
+export function readSuperagentDecision(path:string,token?:string){
+  const fd=openSync(path,'r');
+  let value:unknown;
+  try{
+    const cap=96*1024,stat=fstatSync(fd),bytes=Buffer.alloc(cap+1);
+    if(!stat.isFile()||stat.size>cap)throw Error('Use a regular decision JSON file up to 96 KiB.');
+    let length=0;
+    for(let read=0;length<bytes.length;length+=read){
+      read=readSync(fd,bytes,length,bytes.length-length,null);
+      if(!read)break;
+    }
+    if(length>cap)throw Error('Use a decision JSON file up to 96 KiB.');
+    try {value=JSON.parse(bytes.subarray(0,length).toString('utf8'));}
+    catch {throw Error('The decision file must contain valid JSON.');}
+  }finally{closeSync(fd);}
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Use a decision object with reason and either answer or decision.');
+  const fields=value as Record<string,unknown>;
+  if(Object.keys(fields).some(key=>!['answer','decision','reason'].includes(key))||typeof fields.reason!=='string'||
+    (typeof fields.answer==='string')===(typeof fields.decision==='string')||'answer' in fields&&typeof fields.answer!=='string'||
+    'decision' in fields&&typeof fields.decision!=='string')throw Error('Use a decision object with reason and either answer or decision.');
+  return {reason:superagentText(fields.reason,'The reason',token),
+    answer:typeof fields.answer==='string'?superagentText(fields.answer,'The answer ID',token,256):undefined,
+    decision:typeof fields.decision==='string'?superagentText(fields.decision,'The decision',token,64*1024):undefined};
+}
+
+function existingQueue<T>(state:string,use:(queue:WatchQueue)=>T):T|undefined {
+  if(!existsSync(join(state,'watcher','queue.sqlite')))return;
+  const queue=new WatchQueue(state,{busyMs:750});
+  try{return use(queue);}finally{queue.close();}
+}
+
+export function auditSuperagentCommand(state:string,superagent:string,action:string,event:string|undefined,reason:string|undefined,result='failed'){
+  try{
+    existingQueue(state,queue=>{
+      if(superagent!=='owner'||queue.superagents.hasSuperagents())queue.superagents.record({superagent,event,action,reason,result});
+    });
+  }catch{if(superagent!=='owner')console.error('Could not record a superagent action in the watcher queue.');}
+}
+
+/** Capture the event before submitting an owner action, so a detector refresh cannot hide the overridden claim. */
+export function recordOwnerHold(state:string,goal:string,outcome:string|undefined,hold:string|undefined,type?:WatchCandidate['holdType']){
+  let event:string|undefined;
+  try{event=existingQueue(state,queue=>{
+    const id=queue.superagents.ownerEvent(goal,outcome,hold,type);
+    if(id)queue.superagents.takeOver(id);
+    return id;
+  });}
+  catch{/* Existing owner commands still run when the watcher is unavailable. */}
+  return (action:string,decision?:string,reason?:string)=>{
+    try{
+      existingQueue(state,queue=>{
+        if(event)queue.superagents.ownerAnswered(event,action,decision,reason);
+        else if(queue.superagents.hasSuperagents())queue.superagents.record({superagent:'owner',action,decision,reason,goal,outcome,result:'ok'});
+      });
+    }catch{console.error('Could not record the owner’s action in the watcher queue.');}
+  };
+}
+
+export function recordWorkerApproval(state:string,goal:string,key:string,action:'approve'|'decline'){
+  const decision=action==='approve'?'Approved the worker request.':'Declined the worker request.';
+  try{
+    existingQueue(state,({superagents})=>{
+      const event=superagents.workerApprovalEvent(goal,key);
+      if(event)superagents.ownerAnswered(event,action,decision,undefined);
+      else if(superagents.hasSuperagents())superagents.record({superagent:'owner',action,decision,goal,result:'ok'});
+    });
+  }catch{console.error('Could not record the owner’s action in the watcher queue.');}
+}

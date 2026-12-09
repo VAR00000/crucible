@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,9 +8,9 @@ import { join } from 'node:path';
 import { modelFamily, parseBackendLayer, resolveBackendConfiguration, triageBindings } from '../src/backend-config.ts';
 import { GitDelivery } from '../src/git.ts';
 // @ts-expect-error The activities are plain JavaScript.
-import { observedRulingModel, prepareOrchestratorTriage } from '../experiments/temporal/triage-activities.mjs';
+import { observedRulingModel, prepareOrchestratorTriage } from '../src/temporal/triage-activities.mjs';
 
-const global = parseBackendLayer({ version: 1, default: { cli: 'codex', model: 'gpt-6.2-sol', reasoning: 'medium' },
+const global = parseBackendLayer({ version: 1, default: { cli: 'codex', model: testModel.modelId, reasoning: 'medium' },
   roles: { orchestrator: { model: 'gpt-6.2-astra' }, verifier: { model: 'gpt-6.2-astra' } } }, 'global');
 
 test('triage falls back to the orchestrator and ruling review to the verifier; each can be set like any role', () => {
@@ -26,7 +27,7 @@ test('triage falls back to the orchestrator and ruling review to the verifier; e
 test('a model family is its provider and model line: versions of one line are one family, different lines are not', () => {
   const codex = (model: string) => modelFamily({ cli: 'codex', model, reasoning: 'medium' });
   assert.equal(codex('gpt-6.2-astra'), codex('gpt-6.3-astra'), 'two versions of the astra line');
-  assert.notEqual(codex('gpt-6.2-sol'), codex('gpt-6.2-astra'), 'sol and astra are different lines');
+  assert.notEqual(codex(testModel.modelId), codex('gpt-6.2-astra'), 'sol and astra are different lines');
   assert.equal(modelFamily({ cli: 'claude', model: 'opus', reasoning: 'high' }), modelFamily({ cli: 'claude', model: 'claude-opus-5-5', reasoning: 'low' }));
   assert.notEqual(modelFamily({ cli: 'claude', model: 'claude-opus-5-5', reasoning: 'high' }), codex('gpt-6.2-astra'));
   assert.notEqual(modelFamily({ cli: 'claude', model: 'sonnet', reasoning: 'high' }), modelFamily({ cli: 'claude', model: 'opus', reasoning: 'high' }));
@@ -38,16 +39,16 @@ test('a rebound proposer and a reviewer using the same actual model family are n
   const spec={directory:root,id:'proposer',backend:{cli:'claude',model:'claude-haiku-5-5'}};
   const write=(name:string,value:unknown)=>writeFileSync(join(root,name+'.json'),JSON.stringify(value));
   assert.equal(observedRulingModel(spec),undefined,'configuration is not execution evidence');
-  write('backend-rebind',{version:1,id:spec.id,backend:{cli:'codex',model:'gpt-6-luna'},executable:'fixture',args:[]});
-  write('native-session',{id:spec.id,provider:'codex',session:'session',model:'gpt-6-luna'});
-  write('model-selection',{session:'session',modelId:'openai/gpt-6-luna'});
+  write('backend-rebind',{version:1,id:spec.id,backend:{cli:'codex',model:testModel.modelId},executable:'fixture',args:[]});
+  write('native-session',{id:spec.id,provider:'codex',session:'session',model:testModel.modelId});
+  write('model-selection',{session:'session',modelId:`openai/${testModel.modelId}`});
   assert.equal(observedRulingModel(spec),undefined,'launch and session selection are not evidence of the answering turn');
   const path=join(root,'rollout.jsonl');
   writeFileSync(path,[{type:'session_meta',payload:{id:'session'}},
-    {type:'turn_context',payload:{turn_id:'answer',model:'openai/gpt-6-luna'}}].map(row=>JSON.stringify(row)).join('\n'));
+    {type:'turn_context',payload:{turn_id:'answer',model:`openai/${testModel.modelId}`}}].map(row=>JSON.stringify(row)).join('\n'));
   write('native-checkpoint',{id:spec.id,provider:'codex',session:'session',path});
   write('native-receipts',{thread:'session',turn:'answer'});
-  assert.equal(observedRulingModel(spec),modelFamily({cli:'codex',model:'gpt-6.1-luna'}));
+  assert.equal(observedRulingModel(spec),modelFamily({cli:'codex',model:'gpt-6.1-sol'}));
   write('native-receipts',{thread:'different-session',turn:'answer'});
   assert.equal(observedRulingModel(spec),undefined,'a receipt from another invocation cannot clear a ruling');
 });

@@ -1,3 +1,5 @@
+import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {codexSessionModels} from '../src/codex-model.ts';
@@ -6,27 +8,27 @@ test('Codex model controls read native settings, paginate models and verify an e
  const calls:{method:string;params:Record<string,unknown>}[]= [];let effort='low';
  const api=codexSessionModels({async request<T>(method:string,params:Record<string,unknown>):Promise<T>{
   calls.push({method,params});
-  if(method==='thread/read')return {thread:{id:'owned',model:'gpt-6-luna',reasoningEffort:effort}} as T;
+  if(method==='thread/read')return {thread:{id:'owned',model:testModel.modelId,reasoningEffort:effort}} as T;
   if(method==='thread/settings/update'){effort=params.effort as string;return {} as T;}
   assert.equal(method,'model/list');
   return (params.cursor?{data:[{model:'other',supportedReasoningEfforts:[]}],nextCursor:null}:
-   {data:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'}]}],nextCursor:'next'}) as T;
+   {data:[{model:testModel.modelId,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'}]}],nextCursor:'next'}) as T;
  }},'owned',()=>{});
- assert.deepEqual(await api.getCurrent(),{modelId:'gpt-6-luna',reasoningEffort:'low'});
+ assert.deepEqual(await api.getCurrent(),{modelId:testModel.modelId,reasoningEffort:'low'});
  assert.deepEqual(await api.list({}),{list:[
-  {id:'gpt-6-luna',capabilities:{supports:{reasoning_effort:['low','medium']}}},
+  {id:testModel.modelId,capabilities:{supports:{reasoning_effort:['low','medium']}}},
   {id:'other',capabilities:{supports:{reasoning_effort:[]}}}
  ]});
- await api.switchTo({modelId:'gpt-6-luna',reasoningEffort:'medium'});
+ await api.switchTo({modelId:testModel.modelId,reasoningEffort:'medium'});
  assert.deepEqual(calls.slice(-2),[
-  {method:'thread/settings/update',params:{threadId:'owned',model:'gpt-6-luna',effort:'medium'}},
+  {method:'thread/settings/update',params:{threadId:'owned',model:testModel.modelId,effort:'medium'}},
   {method:'thread/read',params:{threadId:'owned',includeTurns:false}}
  ]);
 });
 
 test('Codex model changes cannot report success from an empty setter acknowledgment',async()=>{
  const api=codexSessionModels({async request<T>(method:string):Promise<T>{
-  return (method==='thread/read'?{thread:{id:'owned',model:'gpt-6-luna',reasoningEffort:'low'}}:{}) as T;
+  return (method==='thread/read'?{thread:{id:'owned',model:testModel.modelId,reasoningEffort:'low'}}:{}) as T;
  }},'owned',()=>{},30);
  await assert.rejects(api.switchTo({modelId:'other',reasoningEffort:'low'}),/not applied/);
 });
@@ -36,9 +38,9 @@ test('queued Codex settings are read until applied without resending the mutatio
  const api=codexSessionModels({async request<T>(method:string):Promise<T>{
   if(method==='thread/settings/update'){writes++;return {} as T;}
   assert.equal(method,'thread/read');reads++;
-  return {thread:{id:'owned',model:'gpt-6-luna',reasoningEffort:reads<3?'low':'medium'}} as T;
+  return {thread:{id:'owned',model:testModel.modelId,reasoningEffort:reads<3?'low':'medium'}} as T;
  }},'owned',()=>{});
- await api.switchTo({modelId:'gpt-6-luna',reasoningEffort:'medium'});
+ await api.switchTo({modelId:testModel.modelId,reasoningEffort:'medium'});
  assert.equal(writes,1);assert.equal(reads,3);
 });
 

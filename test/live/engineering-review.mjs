@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import {testModelPreferences,requireTestModelSupport,assertTestModelTree,assertTestLaunch,withTestDelegatePolicy} from './model-policy.ts';
 // Opt-in actual independent reviewer counterexamples; no developer is running.
 import assert from 'node:assert/strict';
@@ -13,7 +14,7 @@ await requireTestModelSupport();
 mkdirSync(resolve('.factory'),{recursive:true});
 const root=mkdtempSync(resolve('.factory/engineering-review-')),home=join(root,'copilot');mkdirSync(home);
 copyFileSync(join(process.env.USERPROFILE,'.copilot/config.json'),join(home,'config.json'));process.env.COPILOT_HOME=home;
-const git=new GitDelivery(),execution=new HerdrAdapter(),proof={root,model:'gpt-6-luna',reasoning:'low',cases:[]};
+const git=new GitDelivery(),execution=new HerdrAdapter(),proof={root,model:testModel.modelId,reasoning:'low',cases:[]};
 for(const axis of ['Spec','Standards']){
   const repo=join(root,axis);mkdirSync(repo);await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','factory@example.invalid');
   writeFileSync(join(repo,'CODING_STANDARDS.md'),'README headings must use sentence case. Uppercase headings such as CALCULATION are prohibited. Documentation-only changes require git diff --check; production coverage, mutation and test-first edits do not apply to prose.\n');

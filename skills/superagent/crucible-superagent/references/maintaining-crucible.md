@@ -1,0 +1,21 @@
+# Shipping a Crucible fix
+
+Only if you maintain the Crucible install. Crucible never builds itself: no Crucible run on its own repository. Read the `docs/` paths below in the maintainer checkout.
+
+Route worker isolation work to the restricted Windows worker identity ticket. See the worker read guard in `docs/SECURITY.md`.
+
+"Live" (the release running on the machine) and "published" (pushed to the repository other people read) are different states. Say which one you mean.
+
+1. **Worktree**, never the live install: `git -C <crucible checkout> worktree add -b <branch> ../crucible-<name> main`, then `npm ci` in it.
+2. **Delegate the coding** with a written brief: the live failure with numbers, what must hold afterwards, tests required, files it may touch, "do not commit". One model writes, a different one reviews.
+3. **Let the coder run what it writes.** Sandboxes block Temporal servers and browsers, and code written blind fails review after review. Run it unsandboxed with the limits in the brief every time: write only in the worktree and temp; never the live install, live state, Temporal, other repositories or global config; no push; stop only its own processes. Check for leftovers afterwards.
+4. **Run one heavy test at a time.** Use the shared `%LOCALAPPDATA%\Temp\crucible-heavy-test.lock` directory for browser tests, Temporal scenarios, and suites. Wait if it exists and remove it only if you created it. With leases enabled, plain harness runs share an account-local test lease table under Temp. Use the suite's `*-latest.json` pointer to find its completed report. See the development scratch section in `docs/CLEANUP.md`.
+5. **Independent review**, read-only: real defects with file:line and a concrete scenario, and a plain "fit to ship / do not ship". Passing unit tests prove little; expect the first review to find breakage the tests missed.
+6. **Run the checks yourself** using `npm run check`, the Temporal type check and the focused test files through the harness. Run the fast suite and the complete `npm test` for workflow or runtime changes on hosted CI. Run single files with `npm test -- <file>`. Hosted CI retries failures once and records recovered files in its job summary. For flakes or a blocked aggregate check, read the CI flake ledger in `docs/ENGINEERING.md`. Before upgrading over running work, export workflow histories with `temporal workflow show --output json`, then replay with `node scripts/replay-history.mjs <files>`. Keep the histories outside every repository.
+7. **Stop review ping-pong early.** If rounds keep finding new things, narrow the change to what fixes the live failure, put a risky feature behind a switch that is off by default, and move the rest to its own issue.
+8. **Try it on real data before it goes live.** Tests and reviewers use made-up data; a state written by earlier releases finds what they miss. Before activating a change to what the dashboard shows, run the new code as a read-only preview on a copy of the live state (`HF_DASHBOARD_PREVIEW=1`, a copied state directory, another port) and compare its lists with the live dashboard: Needs you, drafts, recent and history must match unless the change means to move something. Look at it at phone and at desktop width.
+9. **Activate only when nothing is running** and the human has authorized it: `npm run activate -- <branch>` in the install. Never right before a demo. The upgrade is performed by the release that is live *before* it, so a new tree must be safe under the old activation code; after a failed build check that both the worker and the dashboard are back.
+10. **Afterwards**: confirm dashboard and Temporal, push `main`, measure the fix on real work, remove merged worktrees and branches.
+11. **Publish** only with the owner's authorization. Review the dry-run export for private information, then stage to public `next` with `--stage` right after activating the candidate. Publish that revision with `--channel canary` when its hosted CI run is green and the real test delivery passed. For stable, review the public PR, wait for the required `ci` check and the owner's approval on `main`, then use `--tag --json` after the merged commit's push CI succeeds. See the release procedure in `docs/ENGINEERING.md`.
+
+Commits for delegated work say who wrote it.

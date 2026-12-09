@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
@@ -16,14 +17,14 @@ test('coding qualification distinguishes model roles from tool checks and reject
  const policy={executable,policyRoot:root};
  const tool:Invocation={id:'check',directory:root,cwd:root,executable:process.execPath,args:['--version']};
  assertCopilotCodingInvocation(tool,policy);
- const prefix=['--no-auto-update','--plugin-dir',join(root,'test-model-policy')],model=['--model','gpt-6-luna','--reasoning-effort','low'];
- const role:Invocation={...tool,executable,nativeCopilot:true,backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
+ const prefix=['--no-auto-update','--plugin-dir',join(root,'test-model-policy')],model=['--model',testModel.modelId,'--reasoning-effort','low'];
+ const role:Invocation={...tool,executable,nativeCopilot:true,backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'},
   backendCommand:{executable,args:prefix},args:[...prefix,...model]};
  assertCopilotCodingInvocation(role,policy);
  for(const patch of [
   {nativeCopilot:false}, {backend:undefined}, {backendCommand:undefined},
-  {backend:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'}},
-  {backend:{cli:'copilot' as const,model:'gpt-6-luna',reasoning:'high'}},
+  {backend:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'}},
+  {backend:{cli:'copilot' as const,model:testModel.modelId,reasoning:'high'}},
   {executable:process.execPath},
   {backendCommand:{executable,args:[]}},
   {args:model},
@@ -39,10 +40,10 @@ test('a pre-checkpoint exclusion requires a stopped real owner, exact canonical 
  t.after(()=>{assert.equal(dirname(resolve(root)),resolve(tmpdir()));rmSync(root,{recursive:true,force:true});});
  const path=join(home,'session-state',session,'events.jsonl'),id='22222222-2222-4222-8222-222222222222';
  const prefix=JSON.stringify({type:'session.start',timestamp:'2026-01-01T00:00:00.000Z',data:{sessionId:session,
-  selectedModel:'gpt-6-luna',reasoningEffort:'low',context:{cwd:root}}})+'\n';writeFileSync(path,prefix);
+  selectedModel:testModel.modelId,reasoningEffort:'low',context:{cwd:root}}})+'\n';writeFileSync(path,prefix);
  const policy={executable:process.execPath,policyRoot:root,home},args=['--no-auto-update','--plugin-dir',join(root,'test-model-policy')];
- const spec:Invocation={id,directory,cwd:root,executable:process.execPath,nativeCopilot:true,backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
-  backendCommand:{executable:process.execPath,args},args:[...args,'--model','gpt-6-luna','--reasoning-effort','low'],
+ const spec:Invocation={id,directory,cwd:root,executable:process.execPath,nativeCopilot:true,backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'},
+  backendCommand:{executable:process.execPath,args},args:[...args,'--model',testModel.modelId,'--reasoning-effort','low'],
   nativeResume:{provider:'copilot',session,path,invocation:session,directory:root}};
  writeFileSync(join(directory,'invocation.json'),JSON.stringify(spec));writeFileSync(join(directory,'stdout.log'),'');
  const proof={id,session,journalLength:Buffer.byteLength(prefix),journalHash:createHash('sha256').update(prefix).digest('hex')};

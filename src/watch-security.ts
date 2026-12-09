@@ -1,106 +1,16 @@
-import {execFile,execFileSync} from 'node:child_process';
+import {execFile,execFileSync,type ExecException} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lstatSync,mkdirSync,readdirSync,realpathSync,renameSync,rmdirSync,unlinkSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {basename,dirname,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {moveLegacyReleaseBackups} from './release.ts';
+import {replaceMask,WindowsJobBuildError,windowsPathAccess,withWindowsJobExecutable,writeMask} from './windows-job.ts';
+import {nativeAclOptions,nativeAclPath,readWindowsAccess,windowsAclRules} from './windows-acl.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
+export {windowsPathAccess};
 export const hookSecurityWarning='Watcher hooks are disabled. Check ownership and access on the watcher queue and its parent directories.';
-
-export const windowsPathAccess=String.raw`
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$private = @($sid, 'S-1-5-18', 'S-1-5-32-544')
-$privileged = $private + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
-$inherited = [int][Security.AccessControl.AceFlags]::Inherited
-$inheritOnly = [int][Security.AccessControl.AceFlags]::InheritOnly
-# Write data/append/EA/attributes, DELETE, DELETE_CHILD, WRITE_DAC, WRITE_OWNER, GENERIC_ALL and GENERIC_WRITE.
-$writeMask = 0x500D0156
-# DELETE_CHILD, WRITE_DAC, WRITE_OWNER and GENERIC_ALL allow control over the child or its parent's ACL.
-$replaceMask = 0x100C0040
-
-function Get-ReparseTag([string]$path) {
-  if (-not ('Crucible.PathMetadata' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-
-namespace Crucible {
-  public static class PathMetadata {
-    // WIN32_FIND_DATAW stores the reparse tag in dwReserved0.
-    [StructLayout(LayoutKind.Explicit, Size = 592)]
-    private struct FindData {
-      [FieldOffset(0)] public uint Attributes;
-      [FieldOffset(36)] public uint ReparseTag;
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    private static extern IntPtr FindFirstFileW(string path, out FindData data);
-
-    [DllImport("kernel32.dll")]
-    private static extern bool FindClose(IntPtr handle);
-
-    public static uint ReparseTag(string path) {
-      path = path.Replace('/', '\\');
-      if (!path.StartsWith(@"\\?\")) {
-        path = path.StartsWith(@"\\") ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
-      }
-      FindData data;
-      IntPtr handle = FindFirstFileW(path, out data);
-      if (handle == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
-      FindClose(handle);
-      return (data.Attributes & 0x400) != 0 ? data.ReparseTag : 0;
-    }
-  }
-}
-'@
-  }
-  return [Crucible.PathMetadata]::ReparseTag($path)
-}
-
-function Describe-Principal($principal) {
-  try { return ("{0} ({1})" -f $principal.Translate([Security.Principal.NTAccount]).Value, $principal.Value) }
-  catch { return $principal.Value }
-}
-
-function Read-PathAcl($path, $directory, $optional, $rejectHardLinks = $false, [switch]$AllowPlaceholders) {
-  $script:aclPath = $path
-  try {
-    $item = Get-Item -LiteralPath $path -Force
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-      if (!$AllowPlaceholders) { throw 'The path is a reparse point.' }
-      # IsReparseTagNameSurrogate is set on points that redirect the path.
-      if ((Get-ReparseTag $path) -band 0x20000000) { throw 'The path is a path-redirecting reparse point.' }
-    }
-    if ($item.PSIsContainer -ne $directory) { throw 'The path has the wrong file type.' }
-    if ($rejectHardLinks -and $item.LinkType -eq 'HardLink') { throw 'The file has multiple hard links.' }
-    $acl = Get-Acl -LiteralPath $path
-    return [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  } catch [System.Management.Automation.ItemNotFoundException] { if ($optional) { return }; throw }
-}
-
-function Assert-Owner($raw) {
-  if ($null -eq $raw.Owner) { throw 'The path has no owner.' }
-  if ($privileged -notcontains $raw.Owner.Value) { throw "The owner is $(Describe-Principal $raw.Owner), which is outside the trusted accounts." }
-}
-
-function Assert-Acl($raw, $mask, [switch]$ReplacingInheritance, [switch]$ChildTemplates) {
-  Assert-Owner $raw
-  if ($null -eq $raw.DiscretionaryAcl) { throw 'The path has no discretionary ACL.' }
-  foreach ($ace in $raw.DiscretionaryAcl) {
-    $flags = [int]$ace.AceFlags
-    if (!$ChildTemplates -and ($flags -band $inheritOnly)) { continue }
-    if ($ReplacingInheritance -and ($flags -band $inherited)) { continue }
-    if ($ace -isnot [Security.AccessControl.QualifiedAce]) { throw 'The ACL contains an unsupported access rule.' }
-    if ($ace.AceQualifier -ne 'AccessAllowed' -or ($ace.AccessMask -band $mask) -eq 0) { continue }
-    $principal = $ace.SecurityIdentifier
-    if ($privileged -contains $principal.Value) { continue }
-    if ($principal.Value -eq 'S-1-3-0' -and ($flags -band ($inherited -bor $inheritOnly))) { continue }
-    $access = if ($mask -eq $replaceMask) { 'replacement access through control over a child path or the directory permissions' } else { 'write access' }
-    throw ("A grant to {0} allows {1} (access mask 0x{2:X8})." -f (Describe-Principal $principal), $access, $ace.AccessMask)
-  }
-}
-`;
+export const watchCommandEntry=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./watch-command.ts':'./watch-command.js',import.meta.url));
 
 const script=`$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -130,20 +40,10 @@ function Assert-WatcherFiles($optionalDb, $legacy) {
   }
 }
 
-function New-WatcherAcl {
-  $acl = [Security.AccessControl.DirectorySecurity]::new()
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($value in $private) {
-    $account = [Security.Principal.SecurityIdentifier]::new($value)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-  }
-  return $acl
-}
-
 try {
   $script:aclPath = $dir
   if ($operation -eq 'create') {
-    [void][IO.Directory]::CreateDirectory($dir, (New-WatcherAcl))
+    [void][IO.Directory]::CreateDirectory($dir, (New-ProtectedDirectoryAcl))
     $raw = Read-PathAcl $dir $true $false
     if (!(Test-Protected $raw)) { throw 'The directory still inherits its ACL.' }
     Assert-Acl $raw $writeMask -ChildTemplates
@@ -155,7 +55,7 @@ try {
     $raw = Read-PathAcl $dir $true $true
     if ($null -eq $raw) {
       if ($operation -eq 'inspect') { return }
-      [void][IO.Directory]::CreateDirectory($dir, (New-WatcherAcl))
+      [void][IO.Directory]::CreateDirectory($dir, (New-ProtectedDirectoryAcl))
       $raw = Read-PathAcl $dir $true $false
     }
     Assert-Owner $raw
@@ -168,7 +68,10 @@ try {
 
   # Apply the child-replacement check to the state directory and every ancestor.
   for ($path = $state; $path; $path = Split-Path -LiteralPath $path) {
-    Assert-Acl (Read-PathAcl $path $true $false -AllowPlaceholders) $replaceMask
+    try { Assert-Acl (Read-PathAcl $path $true $false -AllowPlaceholders) $replaceMask }
+    catch {
+      throw "$($_.Exception.Message) Choose a state directory with trusted owners and permissions on its parent directories, or ask your administrator to secure this directory."
+    }
   }
 
   $raw = Read-PathAcl $dir $true ($operation -eq 'prepare')
@@ -184,23 +87,79 @@ try {
   exit 1
 }
 `;
-const argumentsForCheck=['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')];
+const argumentsForCheck=['-NoProfile','-NonInteractive','-OutputFormat','Text','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')];
 const powershell=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+// Cold Windows PowerShell startup can take several seconds before the ACL check runs.
+const aclTimeoutMs=60_000;
 type Operation='create'|'open'|'inspect'|'prepare'|'register'|'check';
 const options=(state:string,operation:Operation,directory='watcher')=>({
   env:windowsPowerShellEnvironment({...process.env,CRUCIBLE_WATCH_ACL_STATE:state,CRUCIBLE_WATCH_ACL_OPERATION:operation,
     CRUCIBLE_WATCH_ACL_DIRECTORY:directory}),
-  windowsHide:true,timeout:5000,encoding:'utf8' as const,
+  windowsHide:true,timeout:aclTimeoutMs,encoding:'utf8' as const,
 });
 
-function windowsError(state:string,operation:Operation,output?:string,directory='watcher') {
+function windowsError(path:string,operation:Operation,error:ExecException&{status?:number|null},
+  stdout=error.stdout?.toString(),stderr=error.stderr?.toString()) {
+  const refusal=stdout?.trim();
+  if(refusal?.startsWith('Watcher hooks are disabled at '))return refusal;
   const action=operation==='create'?'create a protected directory':'check watcher permissions';
-  return output?.trim()||`Could not ${action} at '${join(state,directory)}'.`;
+  const detail=error.code==='ETIMEDOUT'||error.killed&&error.code==null
+    ?`Windows PowerShell timed out after ${aclTimeoutMs/1000} seconds.`
+    :stderr?.trim()||refusal||(typeof error.code==='string'?error.message:
+      `Windows PowerShell exited (${error.status??error.code??error.signal??'unknown status'}).`);
+  return `Could not ${action} at '${path}'. ${detail}`;
 }
 
 function runWindowsAcl(state:string,operation:Operation,directory='watcher') {
   try {return execFileSync(powershell,argumentsForCheck,{...options(state,operation,directory),stdio:'pipe'}).trim();}
-  catch(error) {throw Error(windowsError(state,operation,(error as {stdout?:string}).stdout,directory));}
+  catch(error) {throw Error(windowsError(join(state,directory),operation,error as ExecException),{cause:error});}
+}
+
+type ReadOperation=Extract<Operation,'open'|'inspect'|'check'|'register'>;
+const refusal=(path:string,reason:string)=>`Watcher hooks are disabled at '${path}'. ${reason}`;
+
+// PowerShell remains the reference for permission rules and supplies refusals and ACL changes.
+function verifiedWindowsAccess(state:string,output:string,operation:ReadOperation):boolean|'create' {
+  const {User,Watcher,Ancestors,Files}=readWindowsAccess(state,output,(path,reason)=>{throw Error(refusal(path,reason));});
+  const {pathIsSafe,aclIsSafe}=windowsAclRules(User);
+  const directory=join(state,'watcher');
+  if(Watcher&&Watcher.Path!==directory)return false;
+  if(operation==='open'||operation==='inspect'){
+    if(Watcher===null)return Files.length===0?(operation==='inspect'?true:'create'):false;
+    const suffixes=['','-wal','-shm','-journal'];
+    return pathIsSafe(Watcher,true)&&Files.length===suffixes.length&&Files.every((file,index)=>file===null||
+      file.Path===join(directory,'queue.sqlite'+suffixes[index])&&pathIsSafe(file,false)&&file.Links===1);
+  }
+  const parents:string[]=[];
+  for(let path=state;;path=dirname(path)) {
+    parents.push(path);
+    if(dirname(path)===path)break;
+  }
+  return Ancestors.length===parents.length&&Ancestors.every((path,index)=>pathIsSafe(path,true,true)&&path.Path===parents[index]&&aclIsSafe(path,replaceMask))&&
+    pathIsSafe(Watcher,true)&&(operation!=='register'||Watcher.Protected)&&!!aclIsSafe(Watcher,writeMask,true)&&
+    Files.some(file=>file&&basename(file.Path).toLowerCase()==='queue.sqlite')&&
+    Files.every(file=>file===null||dirname(file.Path)===directory&&pathIsSafe(file,false)&&aclIsSafe(file,writeMask));
+}
+
+function nativeWatchArgs(state:string,operation:ReadOperation):string[]|undefined {
+  if(!nativeAclPath(state))return;
+  const full=operation==='check'||operation==='register';
+  return ['watch-acl',state,full?'full':'queue'];
+}
+
+function verifyWindowsAccess(state:string,operation:Exclude<ReadOperation,'check'>) {
+  let output:string|undefined;
+  try {
+    const args=nativeWatchArgs(state,operation);
+    if(args)output=withWindowsJobExecutable(path=>execFileSync(path,args,{...nativeAclOptions,stdio:'pipe'}));
+  } catch(error) {
+    if(error instanceof WindowsJobBuildError)throw error;
+    // Use the PowerShell check if native metadata is unavailable.
+  }
+  const verified=output===undefined?undefined:verifiedWindowsAccess(state,output,operation);
+  if(verified===true)return;
+  runWindowsAcl(state,operation);
+  if(verified===false)throw Error(refusal(state,'The native ACL check could not verify the watcher path.'));
 }
 
 function statePath(state:string) {
@@ -211,14 +170,14 @@ function statePath(state:string) {
 export function createWatchDirectory(state:string) {
   const path=statePath(state);
   if(process.platform!=='win32')mkdirSync(join(path,'watcher'),{recursive:true,mode:0o700});
-  else runWindowsAcl(path,'open');
+  else verifyWindowsAccess(path,'open');
   return path;
 }
 
 export function checkWatchQueueLocation(state:string) {
   if(process.platform!=='win32')return state;
   const path=realpathSync.native(state);
-  runWindowsAcl(path,'inspect');
+  verifyWindowsAccess(path,'inspect');
   return path;
 }
 
@@ -378,12 +337,26 @@ function privateUnix(state:string) {
 export function checkHookSecurity(state:string):string|undefined {
   try {
     if(process.platform!=='win32')return privateUnix(state);
-    runWindowsAcl(state,'register');
+    verifyWindowsAccess(state,'register');
   } catch(error) {return (error as Error).message;}
 }
 
 export async function inspectHookSecurity(state:string):Promise<string|undefined> {
   if(process.platform!=='win32')return checkHookSecurity(state);
+  let output:string|undefined;
+  try {
+    const args=nativeWatchArgs(state,'check');
+    if(args)output=await withWindowsJobExecutable(path=>new Promise<string|undefined>(resolve=>execFile(path,args,nativeAclOptions,
+      (error,stdout)=>resolve(error?undefined:stdout))));
+  } catch(error) {
+    if(error instanceof WindowsJobBuildError)return error.message;
+    // Use the PowerShell check if native metadata is unavailable.
+  }
+  let verified:boolean|'create'|undefined;
+  try {if(output!==undefined)verified=verifiedWindowsAccess(state,output,'check');}
+  catch(error) {return (error as Error).message;}
+  if(verified===true)return;
   return new Promise(resolve=>execFile(powershell,argumentsForCheck,options(state,'check'),
-    (error,stdout)=>resolve(error?windowsError(state,'check',stdout):undefined)));
+    (error,stdout,stderr)=>resolve(error?windowsError(join(state,'watcher'),'check',error,stdout,stderr):
+      verified===false?refusal(state,'The native ACL check could not verify the watcher path.'):undefined)));
 }

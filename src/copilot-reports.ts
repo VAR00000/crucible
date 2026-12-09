@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {FactoryStore,Intake,Job,NativeFrontend} from './store.ts';
 import type {NativeDelegationEvent} from './native-helpers.ts';
+import {costBudgetHold} from './temporal-evidence-signatures.ts';
 
 type Report=NonNullable<NonNullable<NativeFrontend['workflowReports']>['pending']>;
 export interface CopilotReportSession {
@@ -74,7 +75,7 @@ function updateReport(store:FactoryStore,id:string,report:Report,change:Partial<
 }
 
 export async function wakeCopilotReports(store:FactoryStore,id:string,session:CopilotReportSession,eligible:()=>boolean,
- extra: {key:string;payload:unknown;signature:string;event?:string}[]=[]):Promise<void>{
+ extra: {key:string;payload:unknown;signature:string;event?:string}[]=[],admit?:(prompt:string)=>void):Promise<void>{
  const initial=store.intake(id),native=initial.native,owner=native?.owner;
  if(!owner||owner.retiring||native?.session!==session.sessionId||native.backend?.cli==='codex')return;
  const workflow=native.workflowReports?.pending?.intake===id||!native.workflowReports?.pending
@@ -103,6 +104,8 @@ export async function wakeCopilotReports(store:FactoryStore,id:string,session:Co
   +JSON.stringify({intake:id,reports:reports.map(({signature,...report})=>report)});
  const report:Report={id:reportId,intake:id,session:session.sessionId,owner:owner.token,prompt,signatures,
   previousSignatures,workerHeads,status:'prepared'};
+ try{admit?.(prompt);}
+ catch(error){if((error as NodeJS.ErrnoException).code===costBudgetHold)return;throw error;}
  // Prepare durably before the RPC. An unknown outcome remains visible and is not retried after restart.
  try{store.updateIntake(id,initial.revision,{native:{...native,workflowReports:{seen:workflow?.seen??{},pending:report}}});}
  catch(error){if(error instanceof Error&&error.message==='Stale intake revision')return;throw error;}

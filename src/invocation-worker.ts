@@ -1,5 +1,7 @@
+import {workerUsage} from './invocation-cost.ts';
+import {mutationFailure} from './mutation-check.ts';
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
 import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './herdr.ts';
 import { GitDelivery } from './git.ts';
@@ -16,6 +18,7 @@ import {runClaudeWorker} from './claude-worker.ts';
 import {commandLaunch} from './windows-command.ts';
 import {applyBackendRebind} from './backend-rebind.ts';
 import {fallbackGitIdentity} from './git-identity.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {NativeWorkerJournal,nativeWorkerJournalPath,nativeWorkerPrompt} from './native-worker.ts';
 import {validBackendVersion} from './backend-preflight.ts';
 import {nativeModelPlugin} from './native-worker-model.ts';
@@ -28,6 +31,9 @@ import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuida
  codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
 import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory} from './codebase-memory-hooks.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
+import {holdMachineWork} from './machine-leases.ts';
+import {machineLeasesEnabled} from './machine-lease-settings.ts';
+import {TicketCheckTokenBudget} from './ticket-need-budget.ts';
 
 // A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
 const invocation = applyBackendRebind(JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Invocation);
@@ -45,18 +51,22 @@ const report=(state:string)=>{
   reportFactoryPane(app,state,invocation.agent?.name??'Factory worker',task);
 };
 report('working');
+const cost=workerUsage(invocation);
 function record(name: string, value: unknown): void {
   const temporary = join(invocation.directory, `${name}.tmp`);
   writeFileSync(temporary, JSON.stringify(value));
   renameSync(temporary, join(invocation.directory, `${name}.json`));
+  if(name==='model-selection')cost?.selection(value);
 }
 
 const stdout = openSync(join(invocation.directory, 'stdout.log'), 'wx');
 const stderr = openSync(join(invocation.directory, 'stderr.log'), 'wx');
 const timeoutMs = invocation.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
 const startedAt = new Date().toISOString();
-const deadlineAt = timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt) + timeoutMs;
-const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs, deadlineAt,
+const leasesEnabled=invocation.ticketCheckTokenLimit===undefined&&machineLeasesEnabled();
+let deadlineAt=leasesEnabled||timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt)+timeoutMs;
+const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs,
+  deadlineAt,...(leasesEnabled?{machineLeasePending:true}:{}),
   checkEnvironment:checkEnvironment() };
 record('started', started);
 let finishSharedCheck:ReturnType<typeof observeSharedCheck>|undefined;
@@ -78,6 +88,14 @@ async function admitInvocationStartup(): Promise<void> {
     jobScope: readWorkerJobScope() });
   // Cancellation and the wrapper compete before the command can access its worktree.
   if(!claimInvocationStartup(invocation,'launch'))throw Error('Invocation startup was cancelled');
+  if(invocation.readOnlyTicketCheck&&invocation.decisionRole&&invocation.ticketCheckTokenLimit===undefined)
+    throw Error('This retained ticket check has no isolated token budget');
+  const env=projectGitEnvironment();
+  for(const key of Object.keys(process.env)){
+    if(!Object.hasOwn(env,key))delete process.env[key];
+  }
+  if(env.GIT_TERMINAL_PROMPT==='0')process.env.GIT_TERMINAL_PROMPT='0';
+  if(invocation.ticketCheckTokenLimit!==undefined)Object.assign(process.env,{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'});
   await admitVerifierTransportStartup(invocation);
   if(invocation.agent){
     // Role workers commit candidates. Providers inherit a command-scoped identity when needed.
@@ -118,7 +136,21 @@ async function verifyCheckAdmission():Promise<void>{
  if(head!==binding.candidate||status||target!==binding.base&&target!==binding.candidate)
   throw Object.assign(Error('Required check inputs changed before command admission'),{code:OBSOLETE_CHECK_INPUT});
 }
-let deadline = commandDeadline(deadlineAt);
+let deadline=commandDeadline(deadlineAt);
+async function admitMachineWork(work:'agent'|'local'):Promise<void>{
+  const release=await holdMachineWork(work,invocation.id,message=>{
+    try{record('machine-lease-error',{id:invocation.id,message});}catch{/* Preserve the invocation result. */}
+  },message=>{
+    try{writeSync(stderr,message+'\n');}catch{/* Preserve the invocation result. */}
+  });
+  process.once('exit',release);
+  if(invocation.verificationSlot)return;
+  const at=Date.now();
+  deadlineAt=timeoutMs===0?null:at+timeoutMs;
+  // Observers may hold the initial process receipt open while the command waits for admission.
+  record('machine-admitted',{id:invocation.id,startedAt:new Date(at).toISOString(),deadlineAt});
+  deadline=commandDeadline(deadlineAt);
+}
 let verificationTiming: VerificationTiming | undefined;
 let checkInputs:string|undefined;
 let retryCheckInputs:string|undefined;
@@ -148,16 +180,30 @@ if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
   let failure:string|undefined,failureCode:string|undefined;
   try{
     await admitInvocationStartup();
+    if(leasesEnabled)await admitMachineWork('agent');
     const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
     invocation.stdin=roleInput();
     await prepareMemory();
     if(invocation.stdin!==undefined)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin,{flag:'wx'});
     assertTemporalIssueSources(invocation.temporalIssueSources, 'role launch');
-    await runNative(invocation,stdout,stderr,record);
+    const admitFollowUp=cost?.followUp&&((signal?:AbortSignal)=>{
+      const waiting=cost.followUp!(signal);
+      if(!waiting)return;
+      const remaining=deadlineAt===null?null:deadlineAt-Date.now();
+      clearTimeout(deadline);
+      record('cost-wait',{id:invocation.id,waiting:true});
+      return waiting.then(()=>{
+        deadlineAt=remaining===null?null:Date.now()+remaining;
+        record('cost-wait',{id:invocation.id,waiting:false,deadlineAt});
+        deadline=commandDeadline(deadlineAt);
+      });
+    });
+    await runNative(invocation,stdout,stderr,record,{usage:cost?.usage,admitFollowUp});
     clearTimeout(deadline);
     if(invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   }catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
   finally{clearTimeout(deadline);process.removeListener('SIGINT',ignoreInterrupt);closeSync(stdout);closeSync(stderr);}
+  try{cost?.finish();}catch(error){failure??=String(error);}
   const exitCode=failure?-1:0;
   record('result',{id:invocation.id,exitCode,failure,failureCode,...memoryUsage(),completedAt:new Date().toISOString()});
   report(failure?'idle':'done');process.exit(failure?1:0);
@@ -226,8 +272,11 @@ const observeCheck=()=>{
   if(key&&started.wrapperIdentity)finishSharedCheck=observeSharedCheck(key,
     {pid:process.pid,identity:started.wrapperIdentity,job:invocation.id});
 };
+const nativeBudget=invocation.nativeCopilot&&invocation.ticketCheckTokenLimit!==undefined
+  ?new TicketCheckTokenBudget(invocation.ticketCheckTokenLimit):undefined;
 try{
   await admitInvocationStartup();
+  if(leasesEnabled&&(invocation.agent||invocation.nativeCopilot)&&!invocation.verificationSlot)await admitMachineWork('agent');
   const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
   invocation.stdin=roleInput();
   if(invocation.stdin!==undefined){
@@ -242,16 +291,20 @@ try{
     if(resume?.required&&!resuming)throw Error('Required native Copilot resume journal is unavailable');
     if(resuming&&realpathSync.native(resume.path).toLowerCase()!==realpathSync.native(nativeWorkerJournalPath(session)).toLowerCase())throw Error('Native Copilot resume journal location changed');
     const prompt=nativeWorkerPrompt(invocation.directory);
-    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt});
+    cost?.copilot(session);
+    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt,budget:nativeBudget,usage:cost?.usage});
     if(resume?.required&&(!validBackendVersion(journal.sessionInfo?.version)||!journal.sessionInfo?.cwd||
       realpathSync.native(journal.sessionInfo.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase()))
       throw Error('Required native Copilot resume journal workspace or version is invalid');
     const mvp=prepareMvpHooks(invocation);
     const sessionName=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
     args=[...invocation.args,...(invocation.codebaseMemoryLaunchArgs??[]),
-      ...(invocation.agent?.role==='verifier'?['--excluded-tools','task','write_agent']:[]),
+      ...(invocation.agent?.role==='verifier'||nativeBudget?['--excluded-tools','task','write_agent']:[]),
       ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions),'--experimental','--session-id',session,
       ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];
+  }else if(invocation.mvpMode==='answer'&&!invocation.backend){
+    const mvp=prepareMvpHooks(invocation)!;
+    args=[...args,'--plugin-dir',mvp.plugin,'--add-dir',invocation.directory];
   }
   assertTemporalIssueSources(invocation.temporalIssueSources, 'role launch');
   if (invocation.verificationSlot) {
@@ -260,6 +313,7 @@ try{
     // Take the exclusive check first, so waiting for it never holds a machine slot.
     if (invocation.exclusiveCheck) await acquireExclusiveCheck(invocation.exclusiveCheck, invocation.id, invocation.waitForExclusiveCheck?0:timeoutMs);
     const slot = await acquireVerificationSlot(watcher?.owner, invocation.verificationClass);
+    if(leasesEnabled)await admitMachineWork('local');
     await captureCheckInputs();
     verificationRunStart = performance.now();
     const startedAt = new Date().toISOString();
@@ -267,8 +321,10 @@ try{
     record('verification-started', { id: invocation.id, ...verificationTiming,
       ...(checkInputs?{checkInputs}:{}), ...(retryCheckInputs?{retryCheckInputs}:{}) });
     deadline = commandDeadline(timeoutMs===0?null:Date.parse(startedAt) + timeoutMs);
-  }else if(invocation.checkAdmission){
-    await captureCheckInputs();
+  }else{
+    const localCommand=!invocation.agent&&!invocation.nativeCopilot;
+    if(leasesEnabled&&localCommand)await admitMachineWork('local');
+    if(invocation.checkAdmission&&(!leasesEnabled||localCommand))await captureCheckInputs();
   }
   observeCheck();
   // Agents and native sessions name executables; configured checks may name a Windows batch shim such as npm.
@@ -277,8 +333,10 @@ try{
   cwd: invocation.cwd, windowsHide: true, windowsVerbatimArguments: launch.windowsVerbatimArguments,
   ...(invocation.nativeCopilot?{stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))}:
     {stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
-      ...(invocation.checkAdmission?{env:{...process.env,HERDR_CHECK_BASE:invocation.checkAdmission.base,
-        HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}}:{})}),
+      ...(invocation.checkAdmission||invocation.mutation?{env:{...process.env,
+        ...(invocation.checkAdmission?{HERDR_CHECK_BASE:invocation.checkAdmission.base,
+          HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}:{}),
+        ...(invocation.mutation?{HERDR_MUTATION_FILES:JSON.stringify(invocation.mutation.files)}:{})}}:{})}),
 });}catch(error){
   try{finishSharedCheck?.(false);}catch{/* Report the command startup failure below. */}
   const failure=error as NodeJS.ErrnoException;
@@ -310,6 +368,7 @@ if(nativeJournal)process.on('SIGINT',ignoreInterrupt);
 const observeCompletion=()=>{
   const source=nativeJournal?.completionSource;
   if(!source)return;
+  nativeBudget?.finish();
   const info=nativeJournal.sessionInfo;
   if(!info?.cwd||realpathSync.native(info.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase())
     throw Error('Native completion workspace changed');
@@ -317,14 +376,14 @@ const observeCompletion=()=>{
 };
 const capture=nativeJournal?setInterval(()=>{
   if(closed)return;
-  try{captureJournal();}catch(error){failure=String(error);}
+  try{captureJournal();}catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
   if((!nativeJournal.complete&&!nativeJournal.error&&!failure)||exitRequested)return;
   if(!nativeJournal.error&&!failure){
     try{
       const staged=observeCompletion();
       if(!staged)return;
       record('native-completion',staged);
-    }catch(error){failure=String(error);}
+    }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }
   report('idle');
   // Cleanup must never paste into a native composer. Latch before the effect:
@@ -335,7 +394,11 @@ const capture=nativeJournal?setInterval(()=>{
       throw Error('Native child identity is unavailable or changed before shutdown');
     record('native-stop-request',{id:invocation.id,pid:child.pid,identity:ownedChildIdentity});
     if(!child.kill())throw Error('Owned native child stop was not accepted');
-  }catch(error){failure=String(error);record('native-stop-error',{id:invocation.id,error:failure});}
+  }catch(error){
+    const stopError=String(error);
+    failure??=nativeJournal.error??stopError;
+    record('native-stop-error',{id:invocation.id,error:stopError});
+  }
 },500):undefined;
 child.once('error', (error: NodeJS.ErrnoException) => { failure = error.message; failureCode = error.code; });
 record('child', {
@@ -346,13 +409,22 @@ child.once('close', async (exitCode, signal) => {
   if(nativeJournal){
     try{
       captureJournal('settled');
+      cost?.finish();
       failure??=nativeJournal.error??(!observeCompletion()?'Native worker exited before completing its assigned turn':undefined);
-    }catch(error){failure=String(error);}
+    }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }
   clearTimeout(deadline);
   if(nativeJournal&&!failure&&invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   closeSync(stdout);
   closeSync(stderr);
+  if(invocation.mutation&&exitCode===0&&!failure){
+    const report=join(invocation.directory,'stdout.log');
+    try{
+      failure=statSync(report).size>64*1024?'Mutation report exceeds 64 KiB.':
+        mutationFailure(readFileSync(report,'utf8'),invocation.mutation.maxSurvivors);
+    }catch(error){failure=`Could not read the mutation report: ${String(error)}`;}
+    if(failure)exitCode=1;
+  }
   const ownedCompletion=exitRequested&&nativeJournal?.complete&&!nativeJournal.error&&!failure;
   const completedCode=ownedCompletion?0:failure&&exitCode===0?-1:exitCode??-1;
   const checkContention=settleSharedCheck(completedCode!==0);

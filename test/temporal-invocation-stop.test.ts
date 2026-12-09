@@ -10,7 +10,7 @@ import { asyncLocalStorage, type Context } from '@temporalio/activity';
 import { HerdrAdapter, type Invocation } from '../src/herdr.ts';
 import { claimInvocationStartup } from '../src/invocation-startup.ts';
 
-const activitiesModule = '../experiments/temporal/activities.mjs';
+const activitiesModule = '../src/temporal/activities.mjs';
 
 for (const retained of [false, true]) {
   test(`Temporal stops an unstarted check ${retained ? 'with' : 'without'} a retained launch manifest`, async t => {

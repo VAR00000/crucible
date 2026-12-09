@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { LESSONS_FILE, lessonsOverCap, promoteLesson, readLessons } from '../src/lessons.ts';
 import { lessonInstruction } from '../src/findings-ledger.ts';
 import type { Project } from '../src/project.ts';
-import { preparePolicy } from '../experiments/temporal/policy.mjs';
+import { preparePolicy } from '../src/temporal/policy.mjs';
 
 const lessons = (count: number) => '# Lessons\n' + Array.from({ length: count - 1 }, (_, index) => `- Lesson ${index + 1} (#${index + 1})`).join('\n') + '\n';
 

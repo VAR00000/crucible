@@ -1,3 +1,4 @@
+import {testModel} from '../src/test-model.ts';
 import './require-harness.ts';
 import {mkdtempSync,writeFileSync,appendFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -15,7 +16,7 @@ export function codexInstructionFixture(suffix=''){
  execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(root,'factory.sqlite'));store.registerProject({id:'p',repo:root,target:'main',checks:[]});
  const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()};
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const,snapshot=captureInstructions(root);
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const,snapshot=captureInstructions(root);
  const intake=store.createNativeIntake('p',{session,owner,backend,suppliedInstructions:snapshot}),file=join(root,'rollout.jsonl'),binding=join(root,'binding.json');
  writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,backend,bootstrap:'fixture'}));
  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:session,cli_version:'0.167.0'}})+'\n');

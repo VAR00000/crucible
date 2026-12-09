@@ -2,9 +2,9 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
-import {writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {writeFileSync,readFileSync,existsSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,resolve,dirname} from 'node:path';
+import {join,resolve,dirname,delimiter} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -13,7 +13,22 @@ import {HerdrAdapter} from '../src/herdr.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {stateTaskQueue} from '../src/worker-queue.ts';
-import {nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchMismatch,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
+
+test('native worker launches carry experimental read enforcement and clear a stale setting',()=>{
+ const enforce={CRUCIBLE_READ_GUARD:'enforce'};
+ assert.equal(nativeChildEnvironment(enforce).CRUCIBLE_READ_GUARD,'enforce');
+ assert.equal(temporalNativeEnvironment(enforce).CRUCIBLE_READ_GUARD,'enforce');
+ assert.equal(temporalNativeEnvironment({}).CRUCIBLE_READ_GUARD,null);
+ assert.notEqual(nativeLaunchFingerprint(enforce),nativeLaunchFingerprint({}));
+ const previous=temporalNativeEnvironment();
+ try{
+  restoreTemporalNativeEnvironment(enforce);
+  assert.equal(process.env.CRUCIBLE_READ_GUARD,'enforce');
+  restoreTemporalNativeEnvironment({});
+  assert.equal(process.env.CRUCIBLE_READ_GUARD,undefined);
+ }finally{restoreTemporalNativeEnvironment(previous);}
+});
 import {canonicalPath} from '../src/path-identity.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
 import {core,fixture,hc,projectStartupFixture,until} from './native-launch-environment-fixture.ts';
@@ -151,7 +166,7 @@ test('interactive startup fences a Temporal Worker that runs with another native
  });
  await until(()=>{if(spawnError||closed)throw spawnError??Error('Worker fixture exited before claiming the state');return store.runnerIsAlive();});
  assert.equal(store.runnerOwner()!.nativeEnvironment,nativeLaunchFingerprint(other));
- const {replaceStaleTemporalWorker}=await import(new URL('../experiments/temporal/worker-startup.mjs',import.meta.url).href) as
+ const {replaceStaleTemporalWorker}=await import(new URL('../src/temporal/worker-startup.mjs',import.meta.url).href) as
   {replaceStaleTemporalWorker(store:FactoryStore,state:string):Promise<boolean>};
  const previous=temporalNativeEnvironment();
  t.after(()=>restoreTemporalNativeEnvironment(previous));
@@ -166,20 +181,60 @@ test('interactive startup fences a Temporal Worker that runs with another native
 function cleanupDirectory(root:string){assert.equal(dirname(resolve(root)),resolve(tmpdir()));rmSync(root,{recursive:true,force:true});}
 
 test('optional Temporal CLI preserves historical native fingerprints and binds explicit values',()=>{
- // Fixed vectors from the protocol-79 serializer, including its null fields and Windows key normalization.
+ // The historical fingerprint for callers without PATH stays compatible.
  assert.equal(nativeLaunchFingerprint({}),'2358a1984034fe470f68f5c2efd5f190ac47d4ef7fa85685ae97f158ef6a9508');
  const env={PaTh:'C:/bin',COPILOT_AUTO_UPDATE:'false'};
- assert.equal(nativeLaunchFingerprint(env),'d5e375278590056a639e973909f710c4685f5c531c3e2fdd836e2290ce3340e6');
+ assert.equal(nativeLaunchMismatch({nativeEnvironment:'d5e375278590056a639e973909f710c4685f5c531c3e2fdd836e2290ce3340e6'},env),undefined);
  const hashes=[undefined,'','C:/tools/temporal.exe','c:/tools/temporal.exe'].map(value=>nativeLaunchFingerprint({...env,temporal_cli:value}));
  assert.equal(new Set(hashes).size,4);
 });
 
+test('a hash-only worker must restart to compare its launch environment',()=>{
+ const owner={nativeEnvironment:nativeLaunchFingerprint({HERDR_FACTORY_COLOR:'always'})};
+ const caller={PaTh:'',HERDR_FACTORY_COLOR:'never',COPILOT_AUTO_UPDATE:'false',GITHUB_TOKEN:'secret'};
+ assert.equal(nativeLaunchMismatch(owner,caller),
+  'Restart the worker to compare launch environments. The current shell sets PATH, COPILOT_AUTO_UPDATE, HERDR_FACTORY_COLOR.');
+ assert.equal(nativeLaunchMismatch(owner,{}),
+  'Restart the worker to compare launch environments. The current shell sets none of the tracked launch variables.');
+});
+
+test('PATH compares the first resolved file for each native tool', {skip:process.platform!=='win32'},t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-path-'));
+ t.after(()=>cleanupDirectory(root));
+ const node=join(root,'Node'),git=join(root,'Git'),agents=join(root,'Agents'),shadow=join(root,'Shadow');
+ for(const directory of [node,git,agents,shadow])mkdirSync(directory);
+ for(const file of [join(node,'node.exe'),join(node,'npm.cmd'),join(git,'git.exe'),
+  join(agents,'codex.cmd'),join(agents,'claude.exe')])writeFileSync(file,'fixture');
+ const bash={Path:[git,agents,node].join(delimiter)};
+ const powershell={PATH:[node.toLowerCase(),git,agents,node].join(delimiter)};
+ assert.equal(nativeLaunchFingerprint(bash),nativeLaunchFingerprint(powershell));
+ for(const file of ['node.exe','git.exe','codex.cmd','claude.exe','npm.cmd']){
+  writeFileSync(join(shadow,file),'fixture');
+  const shadowLast=nativeLaunchFingerprint({PATH:[bash.Path,shadow].join(delimiter)});
+  assert.equal(nativeLaunchFingerprint(bash),shadowLast,file);
+  assert.notEqual(shadowLast,nativeLaunchFingerprint({PATH:[shadow,bash.Path].join(delimiter)}),file);
+  rmSync(join(shadow,file));
+ }
+ writeFileSync(join(agents,'codex.exe'),'fixture');
+ assert.notEqual(nativeLaunchFingerprint({...bash,PATHEXT:'.EXE;.CMD'}),
+  nativeLaunchFingerprint({...bash,PATHEXT:'.CMD;.EXE'}));
+});
+
+test('only opted-in machine leases change the native environment fingerprint',()=>{
+ const disabled={CRUCIBLE_MACHINE_LEASES:'0'},enabled={CRUCIBLE_MACHINE_LEASES:'1'};
+ assert.equal(nativeLaunchFingerprint(disabled),nativeLaunchFingerprint({}));
+ assert.notEqual(nativeLaunchFingerprint(enabled),nativeLaunchFingerprint({}));
+ assert.equal(temporalNativeEnvironment(disabled).CRUCIBLE_MACHINE_LEASES,null);
+ assert.equal(temporalNativeEnvironment(enabled).CRUCIBLE_MACHINE_LEASES,'1');
+});
+
 test('a retained worker restart restores the installation state and filters captured environment keys',()=>{
  const state=resolve('fixture-state');
- const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin'});
+ const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin',CRUCIBLE_MACHINE_LEASES:'1'});
  const child=nativeChildEnvironment({NODE_OPTIONS:'--no-warnings',PATH:'caller-bin'},
   {...capture,NODE_OPTIONS:'--trace-warnings',FIXTURE_SECRET:'discard this field'});
  assert.equal(child.CRUCIBLE_DEFAULT_STATE,state);
+ assert.equal(child.CRUCIBLE_MACHINE_LEASES,'1');
  assert.equal(child.PATH,'fixture-bin');
  assert.equal(child.NODE_OPTIONS,'--no-warnings');
  assert.equal(child.FIXTURE_SECRET,undefined);
@@ -224,15 +279,39 @@ test('native launch clears stale selectors and retains its captured environment 
  const relative='relative-native-home',expected=resolve(relative);
  writeFileSync(entry,`import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(output)},JSON.stringify({
   cleared:process.env.COPILOT_HOME===undefined,resolved:process.env.CODEX_HOME===${JSON.stringify(expected)},
+  machineLeasesCleared:process.env.CRUCIBLE_MACHINE_LEASES===undefined,
   executableSelectorsCleared:process.env.COPILOT_EXECUTABLE===undefined&&process.env.GH_EXECUTABLE===undefined}));`);
  const environment={PATH:process.env.PATH,CODEX_HOME:relative,GH_TOKEN:'SYNTHETIC_CALLER_CREDENTIAL'};
  writeNativeLaunch(file,entry,[],environment);const original=readFileSync(file,'utf8');
  assert.equal(original.includes('SYNTHETIC_CALLER_CREDENTIAL'),false);
- await execute(process.execPath,[file],{windowsHide:true,timeout:10000,env:{...process.env,COPILOT_HOME:'stale-service-home',CODEX_HOME:'stale-service-home',COPILOT_EXECUTABLE:'stale-copilot',GH_EXECUTABLE:'stale-gh'}});
- assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),{cleared:true,resolved:true,executableSelectorsCleared:true});
+ await execute(process.execPath,[file],{windowsHide:true,timeout:10000,env:{...process.env,COPILOT_HOME:'stale-service-home',
+  CODEX_HOME:'stale-service-home',COPILOT_EXECUTABLE:'stale-copilot',GH_EXECUTABLE:'stale-gh',CRUCIBLE_MACHINE_LEASES:'1'}});
+ assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),{cleared:true,resolved:true,machineLeasesCleared:true,executableSelectorsCleared:true});
  writeNativeLaunch(file,entry,[],{...environment,GH_TOKEN:'DIFFERENT_CREDENTIAL'});
  assert.throws(()=>writeNativeLaunch(file,entry,[],{...environment,COPILOT_HOME:f.home}),/Retained native launch environment changed/);
  assert.equal(readFileSync(file,'utf8'),original);
+});
+
+test('native launch preserves the worker provider profiles across a different launcher environment',async t=>{
+ const f=fixture(),entry=join(f.root,'profile-entry.mjs'),file=join(f.root,'profile-launch.mjs');
+ t.after(()=>cleanupDirectory(f.root));
+ const profiles=['CODEX_HOME','COPILOT_HOME','CLAUDE_CONFIG_DIR'];
+ writeFileSync(entry,`console.log(JSON.stringify(${JSON.stringify(profiles)}.map(name=>process.env[name]??null)));`);
+ const captured=Object.fromEntries(profiles.map(name=>[name,join(f.root,'worker '+name)]));
+ const other={...process.env,...Object.fromEntries(profiles.map(name=>[name,join(f.root,'service '+name)]))};
+ const options={windowsHide:true,timeout:10000,env:other};
+ writeNativeLaunch(file,entry,[],captured);
+ const observed=await execute(process.execPath,[file],options);
+ assert.deepEqual(JSON.parse(observed.stdout),Object.values(captured));
+ const defaultLaunch=writeNativeLaunch(join(f.root,'default-launch.mjs'),entry,[],{});
+ const defaults=await execute(process.execPath,[defaultLaunch],options);
+ assert.deepEqual(JSON.parse(defaults.stdout),[null,null,null]);
+ const historical=readFileSync(defaultLaunch,'utf8').replace('"CLAUDE_CONFIG_DIR":null,','').replace(',"PATHEXT":null','');
+ writeFileSync(defaultLaunch,historical);
+ writeNativeLaunch(defaultLaunch,entry,[],{});
+ assert.equal(readFileSync(defaultLaunch,'utf8'),historical);
+ assert.throws(()=>writeNativeLaunch(defaultLaunch,entry,[],{CLAUDE_CONFIG_DIR:captured.CLAUDE_CONFIG_DIR}),
+  /Retained native launch environment changed/);
 });
 
 test('native launch transports and fingerprints the caller Codebase Memory directories',async t=>{

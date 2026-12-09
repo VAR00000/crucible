@@ -7,6 +7,9 @@ try
 {
     using var manifest = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String("__MANIFEST__")));
     var config = manifest.RootElement;
+    var testModel = config.GetProperty("testModel");
+    var modelId = testModel.GetProperty("modelId").GetString();
+    var testEffort = testModel.GetProperty("reasoningEffort").GetString();
     var executable = config.GetProperty("native").GetProperty("executable").GetString()!;
     using (var input = File.OpenRead(executable))
         if (Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant() != config.GetProperty("sha256").GetString())
@@ -19,7 +22,7 @@ try
             if (positions.Length != 1 || positions[0] + 1 >= args.Length) throw new Exception("Missing or duplicate native UI option");
             return args[positions[0] + 1];
         }
-        if (Option("--model") != "gpt-6-luna") throw new Exception("Native UI test model must be Luna");
+        if (Option("--model") != modelId) throw new Exception("Native UI test model must match the fixture");
         var endpoint = new Uri(Option("--remote"));
         if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.Port <= 0)
             throw new Exception("Native UI test endpoint must be local");
@@ -44,7 +47,7 @@ try
             }
             else throw new Exception("Unexpected native UI option");
         }
-        if (efforts.Count != 1 || efforts[0] is not ("high" or "low")) throw new Exception("Unexpected native UI effort");
+        if (efforts.Count != 1 || (efforts[0] != "high" && efforts[0] != testEffort)) throw new Exception("Unexpected native UI effort");
         if (efforts[0] == "high")
         {
             var resume = Array.IndexOf(args, "resume");
@@ -75,10 +78,10 @@ try
             switch (pair[0])
             {
                 case "agents.default_subagent_model":
-                    if (value.RootElement.GetString() != "gpt-6-luna") throw new Exception("Native child model must be Luna");
+                    if (value.RootElement.GetString() != modelId) throw new Exception("Native child model must match the fixture");
                     break;
                 case "agents.default_subagent_reasoning_effort":
-                    if (value.RootElement.GetString() != "low") throw new Exception("Native child effort must be Low");
+                    if (value.RootElement.GetString() != testEffort) throw new Exception("Native child effort must be Low");
                     break;
                 case "model_catalog_json":
                     var path = value.RootElement.GetString();

@@ -1,5 +1,5 @@
 import type {CodexNotification} from './codex-connection.ts';
-import {CodexRpcError} from './codex-connection.ts';
+import {codexBudgetHeld,CodexRpcError} from './codex-connection.ts';
 import {randomUUID} from 'node:crypto';
 import type {openNativeFactory} from './native-tools.ts';
 import {captureNativeInput,syncNativeInput} from './native-journal.ts';
@@ -63,7 +63,7 @@ export function codexInputObserver(factory:ReturnType<typeof openNativeFactory>,
  const seen=new Set<string>(),completed=new Set<string>();
  let turn:string|undefined,successful:number|undefined,ready=continuation?.ready!==false,active=false,closed=false,resumed=false,generation=0,queued=Promise.resolve();
  let starting=false,reportFailed=false,failedReportId:string|undefined,checkedGuidanceGeneration:number|undefined;
- let refusedReportGeneration:number|undefined;
+ let refusedReportGeneration:number|undefined,budgetHeldPrompt:string|undefined;
  const canReport=()=>!closed&&ready&&!!continuation&&!active&&!starting&&successful===generation&&refusedReportGeneration!==generation;
  const context=(purpose?:'model')=>{
   const current=factory.context(purpose);
@@ -82,6 +82,7 @@ export function codexInputObserver(factory:ReturnType<typeof openNativeFactory>,
    await continuation.submit(prompt===nativeStopContinuation?factory.continuePlanning(intake):prompt);
   }).catch(error=>{
    if(error instanceof Error&&error.message===nativeGoalPausedMessage){starting=false;return;}
+   if(error instanceof CodexRpcError&&error.code===codexBudgetHeld){starting=false;budgetHeldPrompt=prompt;}
    continuation?.error(error);
   });
  };
@@ -128,7 +129,9 @@ export function codexInputObserver(factory:ReturnType<typeof openNativeFactory>,
     starting=false;return false;
    }
    catch(error){
-    if(error instanceof Error&&error.message===nativeGoalPausedMessage){starting=false;return false;}
+    if((error instanceof Error&&error.message===nativeGoalPausedMessage)||(error instanceof CodexRpcError&&error.code===codexBudgetHeld)){
+     starting=false;return false;
+    }
     // The pinned native servers refuse context-only startup without a write if a human turn wins the idle race.
     if(error instanceof CodexRpcError&&error.code===-32603&&
      error.message==='Codex RPC turn/start failed (-32603): failed to submit turn input: EmptyInput'){
@@ -149,6 +152,10 @@ export function codexInputObserver(factory:ReturnType<typeof openNativeFactory>,
    checkedGuidanceGeneration=expected;await action(eligible);
   });
   queued=work.then(()=>{},()=>{});return work;
+ },recheckPending(rechecked:()=>boolean):void{
+  if(!closed&&budgetHeldPrompt&&rechecked()){
+   const prompt=budgetHeldPrompt;budgetHeldPrompt=undefined;continuePending(prompt);
+  }
  },resumePending():void{
   if(resumed)return;resumed=true;const wasReady=ready;ready=true;
   if(!turn)continuePending(nativeBootstrap);

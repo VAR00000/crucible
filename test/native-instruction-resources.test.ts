@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,readFileSync,writeFileSync,cpSync,rmSync,symlinkSync} from 'node:fs';
@@ -20,8 +21,8 @@ function fixture(){
  execFileSync('git',['init','-b','main'],{cwd:state,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(state,'factory.sqlite'));store.registerProject({id:'p',repo:state,target:'main',checks:[]});
  const snapshot=captureInstructions(state),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
- const intake=store.createNativeIntake('p',{session,owner,suppliedInstructions:snapshot,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}});
- const binding=join(state,'binding.json');writeFileSync(binding,JSON.stringify({state,project:'p',intake:intake.id,session,...owner,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},bootstrap:'Read retained context.'}));
+ const intake=store.createNativeIntake('p',{session,owner,suppliedInstructions:snapshot,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}});
+ const binding=join(state,'binding.json');writeFileSync(binding,JSON.stringify({state,project:'p',intake:intake.id,session,...owner,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},bootstrap:'Read retained context.'}));
  const factory=openNativeFactory(binding),path=join(snapshot.directory,'skills/code-review/SKILL.md');
  return {state,store,factory,intake,snapshot,path,close(){factory.close();store.close();assert.equal(dirname(resolve(state)),resolve(tmpdir()));rmSync(state,{recursive:true,force:true});}};
 }

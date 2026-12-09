@@ -1,39 +1,67 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {captureInstructions,engineeringGuidance,nativeAgentPrompt} from '../src/engineering-skills.ts';
 import {validateIntakeReply,validatePlan} from '../src/planning.ts';
 
-test('all factory roles receive the same captured planning Stop Ladder alongside the full pinned skill',()=>{
+test('the Orchestrator roles and the Verifier profile receive the captured planning Stop Ladder alongside the full pinned skill',()=>{
   const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'hf-planning-sts-')));
   const policy=readFileSync(join(snapshot.directory,'roles/planning-scope.md'),'utf8');
   const skill=readFileSync(join(snapshot.directory,'vendor/stop-that-shit/skills/stop-that-shit/SKILL.md'),'utf8');
-  for(const role of ['intake','native','developer','verifier'] as const){
+  for(const role of ['verifier'] as const){
     const prompt=engineeringGuidance(role,snapshot).prompt;
     assert.ok(prompt.includes(policy),role+' must apply planning policy before publishing a plan');
     assert.ok(prompt.includes(skill),role+' must have complete Stop That Shit guidance');
   }
-  assert.ok(nativeAgentPrompt(snapshot).includes(policy),'Native foreground must receive planning policy');
+  // The Orchestrator profiles receive the plan-time scope rules in the planning contract's own wording, once.
+  const contract=readFileSync(join(snapshot.directory,'roles/planning.md'),'utf8');
+  const scope=contract.slice(contract.indexOf('## Scope\n'),contract.indexOf('\n## Notes and communication')).trim();
+  assert.match(scope,/Check the plan once:[\s\S]*traces to the request, an existing contract, an observed problem or a concrete material risk[\s\S]*Never drop a requested feature[\s\S]*Add no planning round, research, reviewer or approval to certify simplicity/);
+  for(const prompt of [nativeAgentPrompt(snapshot),engineeringGuidance('intake',snapshot,{embed:[]}).prompt]){
+    assert.equal(prompt.split(scope).length,2,'An Orchestrator profile carries the scope rules exactly once');
+    assert.ok(!prompt.includes(policy)&&!prompt.includes(skill));
+  }
+  // The Developer does not plan tickets: its contract carries the adapted scope rules and the pinned skill is an exact reference.
+  const developer=engineeringGuidance('developer',snapshot).prompt;
+  assert.ok(!developer.includes(policy)&&!developer.includes(skill));
+  assert.ok(developer.includes(join(snapshot.directory,'vendor/stop-that-shit/skills/stop-that-shit/SKILL.md').replaceAll('\\','/')));
+  const developerContract=readFileSync(join(snapshot.directory,'roles/developer.md'),'utf8');
+  assert.match(developerContract,/These rules adapt the pinned Stop That Shit skill/);
+  assert.match(developerContract,/only for an acceptance criterion, a supported behaviour, an observed defect or a material security, data-loss or correctness risk/);
+  assert.match(developerContract,/Inspect an existing protection before removing it/);
   assert.match(policy,/any.*Matt Pocock.*planning/i);
   assert.match(policy,/before.*(?:publish|delegate|submit)/i);
   assert.match(policy,/same.*(?:context|agent)/i);
 });
 
 test('planning keeps acceptance light and diagnoses repeated rejections before dispatch',()=>{
-  const planning=readFileSync(resolve('roles/planning-scope.md'),'utf8');
+  const planning=readFileSync(resolve('prompts/roles/planning-scope.md'),'utf8');
   for(const rule of [
     /handful of observable outcomes per ticket/,
     /Edge-case lists belong in design and tests/,
     /Many edge cases of one mechanism[\s\S]*model or a split/,
     /repeated rejections on the same rule or defect class/,
-    /narrow it, split it, or add a design step/,
-    /preserve every invariant[\s\S]*tell the owner once what changed/,
+    /diagnose before dispatching again/,
+    /Within delegated scope, revise the plan or add a design step/,
+    /Route any acceptance deferred from a running ticket through narrowing triage/,
+    /kept acceptance and tracker follow-up separate verifiable outcomes[\s\S]*preserve every invariant[\s\S]*tell the owner what ships later/,
   ])assert.match(planning,rule);
-  for(const name of ['orchestrator','native-orchestrator'])
-    assert.match(readFileSync(resolve(`roles/${name}.md`),'utf8'),/Stop Ladder diagnosis for repeated rejections/);
+  // Repeated rejections are the review loop's business: both Orchestrator paths receive its one description and no second procedure.
+  const running=readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8');
+  assert.match(running,/rejects only for a failed acceptance criterion, a regression, an ordinary-use defect or a broken recorded rule/);
+  assert.match(running,/repair, then focused repair[^\n]*one triage turn per ticket version[^\n]*a ruling, a narrowed ticket or a split[^\n]*waits for the owner[^\n]*two attempts before the next hold/);
+  assert.match(running,/environmental reason is re-checked once automatically\. A second failure waits for the owner's Re-check/);
+  assert.match(running,/The answer, a scope change and a Re-check are the owner's decisions, never yours/);
+  assert.match(running,/Never bypass a failed required check, a real defect, the independent review, an explicit pause or preserved user work/);
+  const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'hf-running-goal-')));
+  for(const prompt of [nativeAgentPrompt(snapshot),engineeringGuidance('intake',snapshot,{embed:[]}).prompt]){
+    assert.ok(prompt.includes(running.trim()));
+    assert.doesNotMatch(prompt,/Stop Ladder diagnosis|BLOCKER|SPECULATIVE|narrowing triage|Still needed\?/);
+  }
 });
 
 test('the controlled and native Orchestrators receive the plan JSON shapes up front',async()=>{
@@ -43,9 +71,9 @@ test('the controlled and native Orchestrators receive the plan JSON shapes up fr
     'inputs:[{input,accepted,otherwise}]',
     'team:[{slice,files:[…],acceptance:[…]}]',
   ];
-  for(const role of ['intake','native'] as const){
-    const prompt=engineeringGuidance(role).prompt;
-    for(const shape of shapes)assert.ok(prompt.includes(shape),role+' needs '+shape);
+  // One copy: the planning contract, whose sections the native Orchestrator receives.
+  for(const [role,prompt] of [['controlled',readFileSync(resolve('prompts/roles/planning.md'),'utf8')],['native',engineeringGuidance('native').prompt]] as const){
+    for(const shape of shapes)assert.equal(prompt.split(shape).length,2,role+' needs '+shape+' once');
     assert.match(prompt,/inputs.*only.*parses or validates external input/i);
   }
   for(const shape of shapes)assert.ok(JSON.stringify(planSchema).includes(JSON.stringify(shape).slice(1,-1)),shape);
@@ -82,7 +110,7 @@ test('a settled brief starts by itself only when the human asked for the work to
 });
 
 test('ordering and delivery are plan order and factory work, never acceptance criteria',()=>{
-  assert.match(readFileSync(resolve('roles/planning-scope.md'),'utf8'),
+  assert.match(readFileSync(resolve('prompts/roles/planning-scope.md'),'utf8'),
     /ordering such as "deliver first" or "nothing else starts before" is a dependency or plan order[\s\S]*never to acceptance/);
   const settled=(acceptance:string[])=>({message:'Settled.',notes:'n',ready:true,brief:{outcome:'Ship #18',acceptance,dependencies:[]}});
   for(const criterion of ['Deliver to main before starting another ticket.','Merged into main before other tickets start',
@@ -97,4 +125,32 @@ test('ordering and delivery are plan order and factory work, never acceptance cr
     'Deliver the report to the target directory','Integrate the parser into the main loop'])
     assert.doesNotThrow(()=>validateIntakeReply(settled([criterion]),false),criterion);
   assert.doesNotThrow(()=>validateIntakeReply({message:'Draft',notes:'n',ready:false},false));
+});
+
+test('a capture taken before the Orchestrator contracts keeps its original composition',()=>{
+  const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'hf-legacy-orchestrator-')));
+  const manifestPath=join(snapshot.directory,'instructions.json'),profilesPath=join(snapshot.directory,'profiles.json');
+  const profiles=JSON.parse(readFileSync(profilesPath,'utf8'));
+  for(const role of ['intake','native']){
+    delete profiles[role].ownRules;delete profiles[role].planning;
+    profiles[role].embedded=['grill-with-docs','grilling','domain-modeling','architecture'];
+    profiles[role].references=profiles[role].references.filter((name:string)=>!profiles[role].embedded.includes(name));
+  }
+  const content=JSON.stringify(profiles);writeFileSync(profilesPath,content);
+  const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
+  const manifest=JSON.parse(readFileSync(manifestPath,'utf8')) as {files:{path:string;sha256:string}[]};
+  manifest.files.find(file=>file.path==='profiles.json')!.sha256=sha(content);
+  writeFileSync(manifestPath,JSON.stringify(manifest));
+  const legacy={directory:snapshot.directory,revision:sha(JSON.stringify(manifest.files))};
+  const read=(path:string)=>readFileSync(join(legacy.directory,path),'utf8');
+  const native=nativeAgentPrompt(legacy),guidance=engineeringGuidance('intake',legacy,{embed:[]});
+  assert.ok(native.startsWith('Bundled intake workflow:\n'));
+  assert.ok(native.endsWith(read('roles/native-orchestrator.md')));
+  for(const prompt of [native,guidance.prompt]){
+    for(const path of ['roles/planning-scope.md','vendor/stop-that-shit/skills/stop-that-shit/SKILL.md','roles/engineering-intake.md','roles/execution-waits.md','roles/engineering-quality.md'])
+      assert.ok(prompt.includes(read(path)),path);
+    assert.match(prompt,/### grilling\nSource: /,'The methods stay embedded');
+  }
+  assert.ok(native.includes(read('roles/engineering-operations.md')));
+  assert.equal(guidance.contractFirst,undefined);
 });

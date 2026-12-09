@@ -2,14 +2,20 @@ import { createHash } from 'node:crypto';
 import type { FactoryStore, Job } from './store.ts';
 import {verifiedResult,type AssignmentResult} from './assignment-result.ts';
 import type {IssueReviewSource} from './issues.ts';
+import type {InvariantCoverage} from './contract-coverage.ts';
+import type {CiReceipt} from './ci-check.ts';
+import type {NarrowedTicket} from './orchestrator-triage.ts';
 
 export interface GoalReview {
   intake: string;
   fingerprint: string;
   original: { outcome: string; acceptance: string[] };
   parentTicketSource?: IssueReviewSource;
+  contractCoverage?: {summary:string;invariants?:InvariantCoverage[]};
+  superseded?:{outcome:string;acceptance:string[];replacement:string}[];
+  cancelled?:{outcome:string;reason?:string}[];
   outcomes: { id: string; outcome: string; acceptance: string[]; briefRevision: number; covers: number[];
-    dependencies: string[]; commit: string; context?: string;result?:AssignmentResult; ticketSource?:IssueReviewSource }[];
+    dependencies: string[]; commit: string; context?: string;result?:AssignmentResult; ticketSource?:IssueReviewSource; ciChecks?:CiReceipt[]; narrowed?:NarrowedTicket }[];
 }
 
 export function goalReview(store: FactoryStore, job: Job): GoalReview | undefined {

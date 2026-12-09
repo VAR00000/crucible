@@ -1,3 +1,5 @@
+import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {openCodexModelConnection} from '../src/codex-model-connection.ts';
@@ -6,14 +8,14 @@ import type {CodexConnection,CodexConnectionEnd} from '../src/codex-connection.t
 function fixture(){
  let binding={intake:'intake',session:'old',codexServer:{pid:1,identity:'1',endpoint:'ws://127.0.0.1:12345',token:'capability'}};
  const connection:CodexConnection={userAgent:'codex-test',ended:new Promise(()=>{}),
-  async request<T>(){return {thread:{id:'old',model:'gpt-6-luna',reasoningEffort:'low'}} as T;},
+  async request<T>(){return {thread:{id:'old',model:testModel.modelId,reasoningEffort:'low'}} as T;},
   notify(){},close(){}};
  return {binding:()=>binding,replace:()=>{binding={...binding,session:'new',intake:'new-intake'};},connection};
 }
 
 test('a coherent binding/store replacement while model RPC awaits fences the captured old session',async()=>{
  const f=fixture();
- f.connection.request=async<T>()=>{f.replace();return {thread:{id:'old',model:'gpt-6-luna',reasoningEffort:'low'}} as T;};
+ f.connection.request=async<T>()=>{f.replace();return {thread:{id:'old',model:testModel.modelId,reasoningEffort:'low'}} as T;};
  const api=openCodexModelConnection(f.binding,async()=>f.connection);
  try{await assert.rejects(api.models.getCurrent(),/conversation.*changed/);}finally{api.close();}
 });
@@ -37,7 +39,7 @@ test('failed initialization can be retried by a later tool request without repla
  const api=openCodexModelConnection(f.binding,async()=>{if(++attempts===1)throw Error('native connection unavailable');return f.connection;});
  try{
   await assert.rejects(api.models.getCurrent(),/unavailable/);
-  assert.deepEqual(await api.models.getCurrent(),{modelId:'gpt-6-luna',reasoningEffort:'low'});assert.equal(attempts,2);
+  assert.deepEqual(await api.models.getCurrent(),{modelId:testModel.modelId,reasoningEffort:'low'});assert.equal(attempts,2);
  }finally{api.close();}
 });
 
@@ -47,8 +49,8 @@ test('an ended observer is replaced on the next call without retrying an uncerta
   async request(){writes++;ended({reason:Error('disconnected')});throw Error('uncertain write');}};
  const api=openCodexModelConnection(f.binding,async()=>++attempts===1?first:f.connection);
  try{
-  await assert.rejects(api.models.switchTo({modelId:'gpt-6-luna',reasoningEffort:'low'}),/uncertain write/);
+  await assert.rejects(api.models.switchTo({modelId:testModel.modelId,reasoningEffort:'low'}),/uncertain write/);
   assert.equal(writes,1);assert.equal(attempts,1);
-  assert.deepEqual(await api.models.getCurrent(),{modelId:'gpt-6-luna',reasoningEffort:'low'});assert.equal(attempts,2);
+  assert.deepEqual(await api.models.getCurrent(),{modelId:testModel.modelId,reasoningEffort:'low'});assert.equal(attempts,2);
  }finally{api.close();}
 });

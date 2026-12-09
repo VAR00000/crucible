@@ -4,11 +4,11 @@ import {join,posix,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const suiteTest=/^(?:test\/[^/]+\.test\.ts|(?:experiments\/temporal\/test|deploy\/temporal)\/[^/]+\.test\.mjs)$/;
-const workflowChange=/^(?:experiments\/temporal\/(?!test\/)|deploy\/temporal\/(?!.*\.test\.))/;
-const workflowTests=/^experiments\/temporal\/test\/(?:[^/]*replay|invocation|recovery-persistence|orchestrator-triage-preparation)\.test\.mjs$/;
+const suiteTest=/^test\/(?:[^/]+\.test\.ts|temporal\/(?:deploy\/)?[^/]+\.test\.mjs)$/;
+const workflowChange=/^(?:src|deploy)\/temporal\//;
+const workflowTests=/^test\/temporal\/(?:[^/]*replay|invocation|recovery-persistence|orchestrator-triage-preparation)\.test\.mjs$/;
 const sharedInputs=/^(?:package(-lock)?\.json|(?:.*\/)?tsconfig[^/]*\.json|test\/.*\.py|[^/]*\.py)$/;
-const prose=/^(?:docs\/|roles\/)|\.md$/;
+const prose=/^(?:docs\/|prompts\/roles\/)|\.md$/;
 const code=/\.(?:[cm]?[jt]sx?|html)$/;
 const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
 
@@ -68,16 +68,26 @@ function main(args){
  if(dryRun)args=args.slice(1);
  const explicit=args[0]==='--';
  if(args.length&&!explicit)throw Error('Usage: npm run test:changed -- [--dry-run] [-- path ...]');
+ const candidate=git('rev-parse','HEAD')[0].trim();
+ const base=explicit?candidate:git('merge-base','main',candidate)[0].trim();
+ const local=explicit?[]:[
+  ...git('diff','--no-renames','--name-only','-z',candidate),
+  ...git('ls-files','--others','--exclude-standard','-z'),
+ ];
  const tracked=git('ls-files','--cached','--others','--exclude-standard','-z');
  const changed=explicit?args.slice(1).map(path=>path.replaceAll('\\','/')):[
-  ...git('diff','--no-renames','--name-only','-z','main...HEAD'),
-  ...git('diff','--no-renames','--name-only','-z','HEAD'),
-  ...git('ls-files','--others','--exclude-standard','-z'),
+  ...git('diff','--no-renames','--name-only','-z',base,candidate),
+  ...local,
  ];
  const paths=[...new Set(tracked)].filter(path=>existsSync(join(root,path)));
  const {selected,unmapped}=selectTests(paths,path=>readFileSync(join(root,path),'utf8'),changed);
+ const scope=explicit?' (explicit paths, current worktree)':local.length?' (includes local changes)':'';
+ console.log(`Affected tests for ${base}..${candidate}${scope}`);
  if(unmapped.length){
-  console.log(`Complete suite selected for shared or unmapped inputs: ${unmapped.join(', ')}`);
+  console.log('Complete suite selected because some inputs require broader coverage.');
+  for(const path of unmapped){
+   console.log(`  ${JSON.stringify(path)} — ${sharedInputs.test(path)?'shared input':'no mapped tests'}`);
+  }
   return dryRun?0:spawnSync(process.execPath,['test/run-tests.ts'],{cwd:root,stdio:'inherit'}).status??1;
  }
  const files=[...selected.keys()].sort();

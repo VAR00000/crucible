@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
@@ -11,7 +12,7 @@ export async function writeMetadataUiGate(directory:string,native:CliCommand){
  const root=resolve(directory),source=join(root,'source'),output=join(root,'bin'),receipts=join(root,'held');
  for(const path of [source,receipts])mkdirSync(path,{recursive:true});
  const digest=publicPolicyDigest;
- const manifest={native,sha256:digest(native.executable),receipts};
+ const manifest={testModel,native,sha256:digest(native.executable),receipts};
  const template=readFileSync(new URL(import.meta.url.endsWith('.ts')?'./metadata-ui-gate.cs':'../../../test/live/metadata-ui-gate.cs',import.meta.url),'utf8');
  writeFileSync(join(source,'Program.cs'),template.replace('__MANIFEST__',Buffer.from(JSON.stringify(manifest)).toString('base64')));
  const project=join(source,'codex.csproj');

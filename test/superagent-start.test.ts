@@ -1,0 +1,252 @@
+import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
+import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {test,type TestContext} from 'node:test';
+import {Context} from '@temporalio/activity';
+import {backendIntakeCommand} from '../src/backend-command.ts';
+import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
+import {dashboardCredentials,ownerKey} from '../src/dashboard-auth.ts';
+import {HerdrAdapter,type Invocation} from '../src/herdr.ts';
+import {loadProject} from '../src/project.ts';
+import {FactoryStore,type Intake} from '../src/store.ts';
+import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {fakeTrackerTools} from './fake-tracker.ts';
+import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
+
+function startFixture(t:TestContext,settings:Record<string,unknown>={}){
+  let opened:FactoryStore|undefined;
+  t.after(()=>opened?.close());
+  const {state,queue}=fixture(t),{repo,git}=fixtureGit(state),file=join(state,'factory.sqlite');
+  const config=join(repo,'crucible.json'),request=join(state,'request.txt'),brief=join(state,'brief.json'),dispatch=join(state,'dispatched.json');
+  const original={id:'sample',repo:'.',target:'main',checks:[{name:'check',executable:process.execPath,args:['-v']}],...settings};
+  const configure=(changes:Record<string,unknown>={})=>writeFileSync(config,JSON.stringify({...original,...changes}));
+  configure();
+  const store=opened=new FactoryStore(file);
+  store.registerProject(loadProject(config));
+  writeFileSync(request,'Use JSON.');
+  writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
+  const token='sa_'+randomBytes(32).toString('base64url'),name='lookout';
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  const tracker=fakeTrackerTools(state);
+  const run=cliDouble(state,{
+    './backend-model-inspection.ts':`export async function inspectBackendModels(){ throw Error('Unexpected provider probe'); }`,
+    './temporal-delegation.ts':`
+      import {writeFileSync} from 'node:fs';
+      import {openTickets} from ${JSON.stringify(new URL('../src/tickets.ts',import.meta.url).href)};
+      export async function processTemporalConsoleTurn(store,_state,id){
+        const intake=store.intake(id);
+        writeFileSync(${JSON.stringify(dispatch)},JSON.stringify(intake));
+        return store.updateIntake(id,intake.revision,{pending:false});
+      }
+      export async function delegateSelectedTemporalIntake(store,_state,id){
+        const result=await openTickets(store,id);
+        writeFileSync(${JSON.stringify(dispatch)},JSON.stringify(store.intake(id)));
+        return result;
+      }`,
+  },token,state,tracker.env);
+  const grant=()=>{
+    const result=run(['superagent','permissions',name,'--grant','start','--project',original.id]);
+    assert.equal(result.status,0,result.stderr);
+    return queue.superagents.get(name).startGrants![0]!;
+  };
+  const intake=['intake',config,request,'--json'],submit=['submit',config,brief];
+  const refuse=(args:string[],reason:RegExp)=>{
+    const result=run(args,name);
+    assert.equal(result.status,1,result.stderr||'The superagent start succeeded');
+    assert.match(result.stderr,reason);
+    return result;
+  };
+  return {state,queue,repo,git,store,original,configure,config,request,brief,dispatch,tracker,token,name,run,grant,intake,submit,refuse};
+}
+
+test('a project start grant binds the qualified native permission settings for every backend',t=>{
+  const codex={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
+  const claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'} as const;
+  const copilot={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const;
+  const roles={orchestrator:codex,developer:claude,verifier:copilot};
+  const f=startFixture(t,{backend:{roles},permissions:{yolo:false}}),project=loadProject(f.config);
+  const select=(native:Record<string,unknown>,claudeArgs:string[]=[],copilotArgs:string[]=[])=>{
+    const selected=f.store.requestSelection(project,{configuration:{version:1,roles},commands:{
+      codex:{executable:process.execPath,args:[],codexPermissions:{cwd:f.repo,fingerprint:codexPermissionFingerprint(native)}},
+      claude:{executable:process.execPath,args:claudeArgs},copilot:{executable:process.execPath,args:copilotArgs},
+    }});
+    f.store.completeSelection(selected.revision,project.id);
+  };
+  const readOnly={sandbox_mode:'read-only'},workspace={sandbox_mode:'workspace-write',sandbox_workspace_write:{network_access:false}};
+  select(readOnly);
+  const original=f.grant();
+  select(workspace);
+  f.refuse(f.submit,/worker permissions changed/i);
+  f.refuse(f.intake,/worker permissions changed/i);
+  assert.deepEqual(f.store.intakes(),[]);
+  assert.equal(existsSync(f.dispatch),false);
+  const approved=f.grant();
+  assert.notEqual(approved.permissionsHash,original.permissionsHash);
+  assert.equal(approved.checksHash,original.checksHash);
+  select({...workspace,sandbox_workspace_write:{network_access:true}});
+  f.refuse(f.submit,/worker permissions changed/i);
+  select(workspace,['--allowedTools','WebFetch']);
+  f.refuse(f.submit,/worker permissions changed/i);
+  select(workspace,[],['--allow-all-tools']);
+  f.refuse(f.submit,/worker permissions changed/i);
+  select(workspace);
+  const result=f.run(f.submit,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(f.store.intakes()[0]?.temporalBackend?.commands.codex?.codexPermissions?.fingerprint,codexPermissionFingerprint(workspace));
+});
+
+test('superagent start uses the registered project file and refuses caller copies',t=>{
+  const f=startFixture(t),copy=join(f.repo,'copy.json');
+  writeFileSync(copy,JSON.stringify(f.original));
+  f.grant();
+  f.configure({checks:[{...f.original.checks[0],args:['--help']}]});
+  f.refuse(['submit',copy,f.brief],/registered project file/i);
+  f.refuse(['intake',copy,f.request],/registered project file/i);
+  f.refuse(f.submit,/checks changed/i);
+  f.grant();
+  writeFileSync(copy,JSON.stringify({...JSON.parse(readFileSync(f.config,'utf8')),concurrency:1}));
+  f.refuse(['submit',copy,f.brief],/registered project file/i);
+  assert.deepEqual(f.store.intakes(),[]);
+  assert.equal(existsSync(f.dispatch),false);
+});
+
+test('a project start grant binds the effective tracker, architecture rules and triage auto-apply',t=>{
+  const f=startFixture(t,{architecture:{rules:'rules.md'}}),rule=join(f.repo,'rules.md');
+  writeFileSync(rule,'Keep the API stable.');
+  writeFileSync(join(f.repo,'other.md'),'Do not read this alternate rules file.');
+  f.git('remote','add','origin','https://github.com/acme/widgets.git');
+  const original=f.grant();
+  f.configure({tracker:{type:'github',repo:'other/widgets'}});
+  f.refuse(f.submit,/worker permissions changed/i);
+  f.configure({architecture:{rules:'other.md'}});
+  f.refuse(f.intake,/worker permissions changed/i);
+  f.configure({triage:{autoApply:true}});
+  f.refuse(f.submit,/worker permissions changed/i);
+  f.configure();
+  writeFileSync(rule,'A changed house rule.');
+  f.refuse(f.intake,/worker permissions changed/i);
+  writeFileSync(rule,'Keep the API stable.');
+  f.git('remote','set-url','origin','https://github.com/acme/other.git');
+  f.refuse(f.submit,/worker permissions changed/i);
+  f.git('remote','set-url','origin','https://github.com/acme/widgets.git');
+  const global=join(f.state,'crucible','config.json');
+  mkdirSync(join(f.state,'crucible'));
+  writeFileSync(global,JSON.stringify({version:1,triage:{autoApply:true}}));
+  f.refuse(f.submit,/worker permissions changed/i);
+  assert.deepEqual(f.store.intakes(),[]);
+  assert.deepEqual(f.tracker.calls(),[]);
+  assert.notEqual(f.grant().permissionsHash,original.permissionsHash);
+  const result=f.run(f.submit,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(f.store.intakes()[0]?.temporalProject?.tracker,{type:'github',repo:'acme/widgets'});
+  assert.deepEqual(f.store.intakes()[0]?.temporalProject?.triage,{autoApply:true});
+  assert.equal(f.tracker.calls().filter(call=>call.args.includes('create')).length,1);
+});
+
+test('superagent input containing a state credential is refused before retention or filing',t=>{
+  const f=startFixture(t,{tracker:{type:'github',repo:'acme/widgets'}});
+  const other='sa_'+randomBytes(32).toString('base64url');
+  f.queue.installSuperagent({name:'other',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(other),...limits});
+  const dashboard=ownerKey(dashboardCredentials(f.state,f.state)),native=randomUUID();
+  const credentials=[f.token,dashboard,native,other];
+  ensureTemporalRoute(f.store,loadProject(f.config));
+  const existing=f.store.createIntake(f.original.id,'Existing owner conversation');
+  f.store.updateIntake(existing.id,existing.revision,{native:{session:randomUUID(),owner:{pid:process.pid,identity:'1234',token:native}}});
+  f.grant();
+  for(const secret of credentials){
+    // Embed the credential within a word to exercise exact-value detection without token delimiters.
+    const pasted=`prefixsa_${secret}suffix`;
+    const brief={outcome:'Use JSON.',acceptance:[`The input is ${pasted}.`]};
+    // JSON escapes must be checked after decoding the submitted text.
+    const encoded=JSON.stringify(brief).replace(secret,'\\u'+secret.charCodeAt(0).toString(16).padStart(4,'0')+secret.slice(1));
+    writeFileSync(f.brief,encoded);
+    writeFileSync(f.request,`Use ${pasted}.`);
+    for(const args of [f.submit,f.intake]){
+      const {stdout,stderr}=f.refuse(args,/credential.*remove|remove.*credential/i);
+      assert.equal((stdout+stderr).includes(secret),false);
+    }
+    writeFileSync(f.brief,JSON.stringify({outcome:`Use ${pasted}.`,acceptance:['The response is JSON.']}));
+    f.refuse(f.submit,/credential.*remove|remove.*credential/i);
+  }
+  assert.deepEqual(f.store.intakes().map(item=>item.id),[existing.id]);
+  assert.deepEqual(f.tracker.calls(),[]);
+  assert.equal(existsSync(f.dispatch),false);
+  const audit=JSON.stringify(f.queue.superagents.log());
+  for(const secret of credentials)assert.equal(audit.includes(secret),false);
+});
+
+test('planning refuses edited, added and removed architecture rules after admission',async t=>{
+  const f=startFixture(t,{architecture:{rules:'project-rules.md'}});
+  const projectRule=join(f.repo,'project-rules.md'),globalRule=join(f.state,'crucible','architecture.md');
+  mkdirSync(join(f.state,'crucible'));
+  writeFileSync(projectRule,'Keep the API stable.');
+  f.grant();
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  const retained=f.store.intakes()[0]!;
+  const intake=f.store.updateIntake(retained.id,retained.revision,{pending:true});
+  const localAppData=process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA=f.state;
+  t.after(()=>{
+    if(localAppData===undefined)delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA=localAppData;
+  });
+  const {processConsoleTurn}=await import(new URL('../src/temporal/console-turn.mjs',import.meta.url).href) as {
+    processConsoleTurn(store:FactoryStore,state:string,id:string,signal:AbortSignal,ensureWorker:()=>Promise<never>):Promise<Intake>;
+  };
+  const startWorker=t.mock.fn(async()=>{throw Error('Unexpected planning Worker start');});
+  const plan=()=>processConsoleTurn(f.store,f.state,intake.id,new AbortController().signal,startWorker);
+  writeFileSync(projectRule,'Change the API.');
+  writeFileSync(globalRule,'Prefer compact JSON.');
+  const changed=await plan();
+  assert.equal(changed.pending,false);
+  assert.match(changed.lastError??'',/architecture house rules/i);
+  assert.match(changed.lastError??'',/changed[^\r\n]*project-rules\.md/i);
+  assert.match(changed.lastError??'',/added[^\r\n]*architecture\.md/i);
+  unlinkSync(globalRule);
+  unlinkSync(projectRule);
+  f.store.updateIntake(intake.id,changed.revision,{pending:true});
+  const removed=await plan();
+  assert.match(removed.lastError??'',/removed[^\r\n]*project-rules\.md/i);
+  assert.equal(startWorker.mock.callCount(),0);
+  assert.equal(f.store.intake(intake.id).temporalTurnInvocation,undefined);
+  writeFileSync(projectRule,'Keep the API stable.');
+  f.store.updateIntake(intake.id,removed.revision,{pending:true});
+  await assert.rejects(plan(),/Unexpected planning Worker start/);
+  assert.equal(startWorker.mock.callCount(),1);
+});
+
+test('a reserved planning turn refuses rule changes while it waits for execution',async t=>{
+  const f=startFixture(t,{architecture:{rules:'project-rules.md'}}),rule=join(f.repo,'project-rules.md');
+  writeFileSync(rule,'Keep the API stable.');
+  f.grant();
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  const intake=f.store.intakes()[0]!,project=intake.temporalProject!,backend=intake.temporalBackend!;
+  const command=backendIntakeCommand(backend.configuration,backend.commands,backend.frozenPermissions);
+  const id=randomUUID();
+  const invocation={id,cwd:f.repo,directory:join(f.state,id),...command(intake,project)};
+  assert.deepEqual(invocation.mvpReadSources?.files?.map(file=>file.toLowerCase()),[rule.toLowerCase()]);
+  writeFileSync(rule,'Change the API.');
+  t.mock.method(Context,'current',()=>({info:{workflowType:'intakeTurnWorkflow'},cancellationSignal:new AbortController().signal,heartbeat(){}}));
+  t.mock.method(HerdrAdapter.prototype,'launch',async(_invocation:Invocation,beforeStart?:()=>void|Promise<void>)=>{
+    await beforeStart?.();
+    throw Error('Unexpected planning launch');
+  });
+  const {executeInvocation}=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href) as {
+    executeInvocation(invocation:Invocation):Promise<{state:string;failure?:string}>;
+  };
+  const observed=await executeInvocation(invocation);
+  assert.equal(observed.state,'unavailable');
+  assert.match(observed.failure??'',/changed[^\r\n]*project-rules\.md/i);
+});
+
+test('the reference identifies the run-time settings outside the superagent start snapshot',()=>{
+  const reference=readFileSync(new URL('../docs/REFERENCE.md',import.meta.url),'utf8');
+  assert.ok(/legacy Copilot model and (?:reasoning )?effort[^\n]*global owner-response timeout[^\n]*run time[^\n]*outside the (?:start )?snapshot/i.test(reference),
+    'Document that these three settings are resolved at run time, outside the snapshot.');
+});

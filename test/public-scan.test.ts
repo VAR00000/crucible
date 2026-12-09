@@ -8,6 +8,7 @@ import {performance} from 'node:perf_hooks';
 import {test, type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {gzipSync} from 'node:zlib';
+import {createPublicScan} from '../scripts/public-scan.mjs';
 
 const script = fileURLToPath(new URL('../scripts/public-scan.mjs', import.meta.url));
 
@@ -59,6 +60,46 @@ test('reports generic hits in tracked text, binary and file names', t => {
   assert.match(result.stdout, /private deny-list was not found/i);
 });
 
+test('reports home directory paths ending at the username', t => {
+  const f = fixture(t);
+  const paths = [
+    'C:' + '/users/' + 'Dev Smith',
+    'c:' + String.raw`\Users\x`,
+    'Z:' + String.raw`\Users\Dev Smith`,
+    '/home/' + '.alice',
+    '/Users/' + 'Alice',
+    '/home/' + 'Dev Smith',
+    'PATH=/usr/bin:' + '/home/' + '.alice',
+    ';C:' + String.raw`\Users\Dev Smith`,
+  ];
+  const endings = ['', '"', "'"];
+  for (const [index, path] of paths.entries()) {
+    f.write(`home-${index}.txt`, endings.map(ending => path + ending).reverse().join('\n'));
+  }
+  f.write('ordinary.txt', ['/users/' + '${id}', '/home-page', '/HOME/' + 'x',
+    'Users', '/c/Users/' + 'someone', 'C://' + 'Users/someone',
+    '/home/' + '"', '/Users/' + '\\someone', 'X:' + '/Users\\someone'].join('\n'));
+  const result = f.scan();
+  assert.equal(result.status, 1, result.stderr);
+  for (const index of paths.keys()) {
+    for (const line of endings.keys()) assert.ok(result.stderr.includes(`home-${index}.txt:${line+1}: user-path`), result.stderr);
+  }
+  assert.doesNotMatch(result.stderr, /ordinary\.txt/);
+});
+
+test('reports a blank deny-list and still runs generic rules for local scans', t => {
+  const f = fixture(t);
+  writeFileSync(f.denylist, ' \r\n\t\n');
+  f.write('public.txt', 'Public notes\n');
+  const clean = f.scan();
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /private deny-list is empty.*generic rules only/i);
+  f.write('private.txt', 'someone@'+'example.biz');
+  const hit = f.scan();
+  assert.equal(hit.status, 1, hit.stderr);
+  assert.match(hit.stderr, /private\.txt:1: email/);
+});
+
 test('applies a case-insensitive external deny-list and path-specific exceptions', t => {
   const f = fixture(t);
   const phrase = 'mock-internal-label';
@@ -79,6 +120,21 @@ test('applies a case-insensitive external deny-list and path-specific exceptions
   assert.match(result.stderr, /\.txt:1: private-denylist \(filename\)/);
 });
 
+test('public CI enforces private terms in vendor files and despite allow-list exceptions', () => {
+  const phrase='fixture-private-label';
+  const files=new Map([
+    ['public-scan-allowlist.json',JSON.stringify([{path:'note.txt',pattern:phrase,reason:'Publisher exception'}])],
+    ['vendor/note.txt',phrase],['note.txt',phrase],
+  ]);
+  const read=(path:string)=>{
+    const text=files.get(path);
+    return text===undefined?undefined:{bytes:Buffer.from(text)};
+  };
+  const paths=['vendor/note.txt','note.txt'];
+  assert.deepEqual(createPublicScan('.',[],read,[phrase]).scanFiles(paths),[]);
+  assert.deepEqual(createPublicScan('.',[],read,[phrase],{strictPrivate:true}).scanFiles(paths).map(hit=>hit.path),paths);
+});
+
 test('decodes gzip and Temporal payloads, including base64 metadata', t => {
   const f = fixture(t);
   const encode = (text: string) => Buffer.from(text).toString('base64');
@@ -97,23 +153,27 @@ test('decodes gzip and Temporal payloads, including base64 metadata', t => {
   assert.match(result.stderr, /history\.json:1: user-path \(base64 /);
 });
 
-test('accepts generic identities and preserves vendor attribution while checking vendor secrets', t => {
+test('accepts example emails and preserves vendor attribution while checking vendor secrets', t => {
   const f = fixture(t);
   f.mkdir('vendor');
+  f.mkdir('skills');
+  f.mkdir('skills/third-party');
   f.write('examples.txt', [
-    'C:'+String.raw`\Users\dev\fixture`, '/home/dev/fixture', '/Users/user/fixture',
     ...['example.com','example.org','foo.invalid','foo.test','localhost','users.noreply.github.com']
       .map(domain => 'person@'+domain),
   ].join('\n'));
   f.write('vendor/LICENSE', 'Attribution: upstream@'+'example.biz');
+  f.write('skills/third-party/LICENSE', 'Attribution: upstream@'+'example.biz');
   const started = performance.now();
   const clean = f.scan();
   assert.equal(clean.status, 0, clean.stderr);
   assert.ok(performance.now()-started < 5000);
   f.write('vendor/secret.txt', 'gh'+'o_'+ 'a'.repeat(36));
+  f.write('skills/third-party/secret.txt', 'gh'+'o_'+ 'a'.repeat(36));
   const hit = f.scan();
   assert.equal(hit.status, 1);
   assert.match(hit.stderr, /vendor\/secret\.txt:1: github-token/);
+  assert.match(hit.stderr, /skills\/third-party\/secret\.txt:1: github-token/);
 });
 
 test('skips private files and reports references in published files', t => {

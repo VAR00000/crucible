@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import type {Job} from './store.ts';
-import type { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from './temporal-evidence-signatures.ts';
+import type { CRUCIBLE_GUARD_DENIED, TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from './temporal-evidence-signatures.ts';
+import type {TicketNeedCheck,TicketSatisfaction} from './ticket-need.ts';
+import type {NarrowedTicket} from './orchestrator-triage.ts';
 
 export interface AssignmentResult {
   summary:string;findings:string[];evidence:string[];
@@ -15,14 +17,26 @@ export type AssignmentResultReference = Pick<AssignmentResult, 'candidate' | 'br
 
 export interface GoalOutcomeReceipt {
   key: string;
-  status: 'Delivered'|'Completed'|'Blocked';
+  status: 'Delivered'|'Completed'|'Blocked'|'Superseded'|'Cancelled';
+  cancelled?:true;
+  narrowed?:NarrowedTicket;
   workflowId?: string;
   evidenceDirectory?: string;
+  secondOpinion?:string;
+  followUps?:string[];
+  satisfaction?:TicketSatisfaction;
+  replacement?:string;
+  needChecks?:TicketNeedCheck[];
+  /** Joint delivery retains the ticket’s original verdict alongside the commit that landed. */
+  deliveredCommit?:string;
+  /** The commits in the published range, retained independently of its base. */
+  deliveredCommits?:string[];
+  verifiedCandidate?:string;
   blockedBy?: string[];
   unconfirmedVerifierStop?: true;
-  failureCode?: typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE;
+  failureCode?: typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof CRUCIBLE_GUARD_DENIED;
   waiting?:{reason:string;resumeCondition:string};
-  /** Why a Blocked outcome stopped, in its own words: the first finding or failure, naming the contribution it concerns. */
+  /** Why the outcome stopped, with the first finding or failure for a blocked outcome. */
   reason?:string;
 }
 

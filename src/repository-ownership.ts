@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,7 +22,7 @@ function commonDirectory(repo: string, allowUninitialized: true): string | undef
 function commonDirectory(repo: string, allowUninitialized = false): string | undefined {
   try {
     return canonicalPath(execFileSync(installedGit(repo), ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-      { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' } }).trim());
+      { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], env: projectGitEnvironment(process.env,{LC_ALL:'C'}) }).trim());
   } catch (error) {
     const failure = error as { status?: number; stderr?: string };
     // Store-only intake may precede Git setup. Other lookup failures still block admission.
@@ -63,8 +64,9 @@ function temporalStartClaim(intake: string, admission: TemporalAdmission): Tempo
   return { intake, workflowId, revision, workflowType, address, namespace, taskQueue, fingerprint };
 }
 
-export function temporalPublicationProcess(owner: Pick<Invocation, 'id' | 'directory'>) {
-  return { id: `${owner.id}-publication`, directory: `${owner.directory}-publication` };
+export function temporalPublicationProcess(owner: Pick<Invocation, 'id' | 'directory'>, retry = 0) {
+  const suffix = retry ? `-publication-${retry}` : '-publication';
+  return { id: owner.id + suffix, directory: owner.directory + suffix };
 }
 
 export type UnlaunchedTemporalPublication = ReturnType<typeof temporalPublicationProcess> & { status: 'not-launched'; scope: string };

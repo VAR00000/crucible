@@ -1,25 +1,43 @@
 // The Orchestrator proposes a decision for a stopped ticket. The runtime validates it and asks an independent reviewer
 // to check a proposed rule against the captured requirements before it can apply automatically.
 
-export type TriageStop = 'replan'|'decision'|'recheck'|'repairs-spent';
+import {closedCaseBlock,formatCaseBlock,type ClosedCase} from './closed-cases.ts';
+
+export type TriageStop = 'replan'|'decision'|'recheck'|'repairs-spent'|'narrowing';
 export type Autonomy = 'ask'|'conservative';
-export interface TriageSettings {autoApply?:boolean}
+export const DEFAULT_NARROWING_ROUNDS = 2;
+export interface TriageSettings {autoApply?:boolean;narrowingRounds?:number}
 export interface TriageAutoApplyDecision {wouldApply:boolean;reason:string}
 
 export function parseTriageSettings(value:unknown):TriageSettings {
   const settings=value as Record<string,unknown>;
-  if(!settings||typeof settings!=='object'||Array.isArray(settings)||Object.keys(settings).some(key=>key!=='autoApply')||
+  if(!settings||typeof settings!=='object'||Array.isArray(settings)||Object.keys(settings).some(key=>key!=='autoApply'&&key!=='narrowingRounds')||
     settings.autoApply!==undefined&&typeof settings.autoApply!=='boolean')throw Error('triage.autoApply must be a boolean');
-  return {autoApply:settings.autoApply as boolean|undefined};
+  const rounds=settings.narrowingRounds;
+  if(rounds!==undefined&&(typeof rounds!=='number'||!Number.isSafeInteger(rounds)||rounds<1))
+    throw Error('triage.narrowingRounds must be a positive integer');
+  return {autoApply:settings.autoApply as boolean|undefined,...(rounds===undefined?{}:{narrowingRounds:rounds as number})};
+}
+
+export interface NarrowingFinding {id:string;summary:string;acceptance:string}
+export interface NarrowingEvidence {rounds:number;findings:NarrowingFinding[]}
+export interface NarrowingRequest {
+  by:'developer'|'owner'|'verifier';
+  acceptance:string[];
+  deferred:string[];
+  evidence:NarrowingEvidence;
 }
 
 export interface TriageContext {
   stop:TriageStop; reason:string; brief:{outcome:string;acceptance:string[]};
   /** The ticket's findings ledger as both roles read it. */
   ledger:string; verdicts:string[]; checkTail?:string;
+  checkSetup?:true;
   /** The project's architecture document, ADRs and house rules, bounded. */
   architecture?:string;
   recurringClass?:string; autonomy:Autonomy;
+  requireCaseList?:true;
+  caseList?:ClosedCase[]|null;
   /** Orchestrator decisions already made on this ticket, across its reruns. */
   rulings:number;
   bounded?:true;
@@ -30,6 +48,11 @@ export interface TriageContext {
   previousError?:string;
   previousAnswer?:string;
   requirements?:{source:string;text:string}[];
+  ticketCheck?:{commit:string;covered:import('./ticket-need.ts').CoveredCriterion[]};
+  narrowing?:NarrowingEvidence;
+  narrowingRequest?:NarrowingRequest;
+  /** Current triage requires a tracker binding to defer acceptance. Earlier workflows omit this field. */
+  canNarrow?:boolean;
 }
 /** What a ruling changes, stated by the Orchestrator and checked by the runtime and the reviewer. */
 export interface RulingImpact {
@@ -46,14 +69,18 @@ export interface RulingImpact {
 }
 export interface RuleScope {forms?:string[];test?:{domain:string;predicate:string};outOfScope:string;risk:'ordinary'|'security'|'robustness';residualRisk?:string}
 export interface Ruling extends RulingImpact {kind:'rule'; title:string; mechanism:string; rule:string; readingPoint:string; test:string; verifier:string; narrows:string;
-  conservative:boolean; amendsAcceptance?:number[];scope?:RuleScope;scopeDecision?:true;problemSummary?:string;proposalSummary?:string}
-export interface Split {kind:'split'|'narrow'; title:string; acceptance:string[]; remainder:{outcome:string;acceptance:string[]}; separable:string}
+  conservative:boolean; amendsAcceptance?:number[];scope?:RuleScope;scopeDecision?:true;problemSummary?:string;proposalSummary?:string;caseList?:ClosedCase[]}
+export interface Remainder {outcome:string;acceptance:string[];findings?:NarrowingFinding[]}
+export interface Split {kind:'split'|'narrow'; title:string; acceptance:string[]; remainder:Remainder; separable:string;
+  narrowing?:{loss:string;offByDefault?:string};caseList?:ClosedCase[]}
+export interface NarrowedTicket {title:string;loss:string;acceptance:string[];followUp:{outcome:string;url:string}}
 /** One answer to an owner question. `decision` makes the answer a recorded decision (a ruling or split by the owner); `revoke` withdraws one. */
 export interface Suggestion {id:string; label:string; consequence:string; recommended?:true; why?:string; amendment:string;
   decision?:{kind:'rule';ruling:Ruling}|{kind:'split'|'narrow';split:Split}; revoke?:string}
 export interface OwnerRuleCard {summary:[string,string,string];fullRule:string;why:string}
 export interface AskOwner {kind:'ask-owner'; question:string; suggestions:Suggestion[]; why:string;ruleCard?:OwnerRuleCard}
-export type TriageDecision = {kind:'recheck';why:string}|Ruling|Split|AskOwner|{kind:'invalid';finding:string;previousAnswer?:string};
+export type TriageDecision = {kind:'recheck';why:string}|{kind:'decline-narrowing';why:string}|Ruling|Split|AskOwner|
+  {kind:'invalid';finding:string;previousAnswer?:string};
 /** The reviewer's answer on a ruling, after the runtime checked its citations and cases. */
 export interface RulingReview {verdict:'no-conflict'|'conflict'|'unsure'|'unavailable'; cleared:boolean; objection?:string;
   permitsForbidden?:'yes'|'no'; bounded?:'yes'|'no'; widensPriorScope?:'yes'|'no';
@@ -66,7 +93,13 @@ export interface RulingReview {verdict:'no-conflict'|'conflict'|'unsure'|'unavai
 /** A decision on a ticket, kept with its ledger across reruns; Override revokes it by id. */
 export interface DecisionRecord {id:string; kind:'rule'|'split'|'narrow'; title:string; text:string; by:'orchestrator'|'owner'; at:string;
   status:'active'|'revoked'; settles?:string; impact?:RulingImpact; scope?:RuleScope; review?:RulingReview; revokedAt?:string;
-  remainder?:{outcome:string;acceptance:string[];url?:string;local?:true;pending?:true}; commented?:true}
+  remainder?:Remainder&{url?:string;local?:true}; narrowing?:Pick<NarrowedTicket,'loss'|'acceptance'>;
+  approvedFor?:{run:string;briefRevision:number}; commented?:true}
+
+export function narrowedTicket(record:DecisionRecord|undefined):NarrowedTicket|undefined {
+  if(record?.kind==='narrow'&&record.status==='active'&&record.narrowing&&record.remainder?.url)
+    return {title:record.title,...record.narrowing,followUp:{outcome:record.remainder.outcome,url:record.remainder.url}};
+}
 
 /** At most this many Orchestrator decisions per ticket, across reruns; then the owner is asked. */
 export const MAX_ORCHESTRATOR_RULINGS = 2;
@@ -76,8 +109,31 @@ const text = (value:unknown, length=600) => typeof value==='string' && value.tri
 const normal = (line:string) => line.replace(/\s+/g,' ').trim().toLowerCase();
 const wholeLines = (value:unknown) => Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'&&!!item.trim()).map(item=>item.trim()):[];
 const legacyLines = (value:unknown) => Array.isArray(value)?value.flatMap(item=>text(item,500)??[]):[];
+const ownerQuestionContract='Use a narrowing proposal to defer acceptance. An owner question takes only question and why.';
 
 export function triagePrompt(context:TriageContext):string {
+  const scoped=context.canNarrow!==undefined;
+  const request=context.narrowingRequest;
+  const pending=request?[
+    'Resolve the narrowing request with "narrow", "ask-owner", or "decline-narrowing" with a reason in "why".',
+    'A ruling on another point leaves the request open.',
+    JSON.stringify({by:request.by,acceptance:request.acceptance,deferred:request.deferred}),
+  ]:[];
+  if(context.narrowing&&context.stop!=='replan'&&!(context.narrowingRequest&&context.stop==='recheck'))return [
+    'You are the Orchestrator. Decide whether this ticket can deliver a smaller, independently verifiable outcome. Change no files.',
+    scoped?'Use the ledger to identify a separable outcome and the open findings to defer. The final Verifier must prove the kept acceptance on the delivering commit.'
+      :'Use the review rounds and ledger to identify the part every review accepted and the open findings to defer.',
+    'Return one JSON object with decision:"narrow", title (what ships now), acceptance (what stays), remainder:{outcome,acceptance}, separable (why both parts can stand on their own), and loss (what the owner gives up for now).',
+    'Allocate each original obligation to exactly one part. Put each open finding’s cited acceptance in the follow-up and give it observable acceptance. The Factory carries the findings into that ticket.',
+    'If useful, add offByDefault as an observable acceptance criterion describing the switch and its default behavior. Keep the existing released behavior, invariants and required checks.',
+    scoped?'If the findings cannot be separated safely, return decision:"ask-owner" with question and why. The Factory supplies the answer that continues repairs under current acceptance.'
+      :'If the findings cannot be separated safely, return decision:"ask-owner", question, and 2 to 4 suggestions with label, consequence, recommended, why and amendment.',
+    ...(context.previousError?[`Correct the previous answer. ${context.previousError}`,context.previousAnswer??'']:[]),
+    ...material(context),
+    context.reason,
+    'Open findings to allocate:',JSON.stringify(context.narrowing.findings),
+    ...pending,
+  ].join('\n');
   return [
     'You are the Orchestrator. A ticket stopped; settle it before the owner has to. Decide from the evidence below; change no files.',
     'Return one JSON object with "decision" set to exactly one of:',
@@ -93,11 +149,26 @@ export function triagePrompt(context:TriageContext):string {
     context.bounded?'  acceptanceLinesTouched and invariantsTouched: verbatim lines clarified or made stricter. Preserve every obligation.'
       :'  acceptanceLinesTouched: acceptance lines it reinterprets, verbatim ([] if conservative); invariantsTouched ([] if conservative);',
     '  verifierScope: what the Verifier stops or starts judging. An independent reviewer checks the ruling against the brief before it applies.',
-    '- "split" or "narrow" {title, acceptance, remainder:{outcome, acceptance}, separable}: this ticket keeps `acceptance`, the remainder becomes a',
-    context.bounded?'  new ticket; only when the remainder is separable (say why). Keep every current obligation in at least one of the two.'
-      :'  new ticket; only when the remainder is separable (say why). Every current acceptance line stays in one of the two.',
-    '- "ask-owner" {question, suggestions:[{label, consequence, recommended, why, amendment}]}: exactly one question, 2 to 4 concrete answers,',
-    '  one recommended with why; amendment is the exact text applied when the owner picks it.',
+    ...(context.requireCaseList?[
+      'For a rule, split or narrowing that settles the repeated class, include caseBlock as a string containing one fenced crucible-cases JSON block.',
+      formatCaseBlock([{id:'short-id',text:'One concrete case the ticket must satisfy'}]),
+      'List the cases the Verifier can block on. Carry forward all applicable cases and acceptance. A proposal that drops a requirement needs the owner.',
+    ]:[]),
+    ...(scoped?[
+      ...(context.canNarrow?[
+        '- "narrow" {title, acceptance, remainder:{outcome, acceptance}, separable, loss, offByDefault?}: use this whenever part of acceptance ships later.',
+        '  Copy every original obligation verbatim into exactly one part. State what is deferred in loss and verify both parts independently.',
+      ]:['  Keep all current acceptance. Deferring a requirement needs a tracker-bound follow-up.']),
+      '- "split" {title, acceptance, remainder:{outcome, acceptance}, separable}: separate work while retaining every current obligation in this ticket.',
+      '- "ask-owner" {question, why}: ask one question. The Factory supplies the answer that continues work under current acceptance.',
+    ]:[
+      '- "split" or "narrow" {title, acceptance, remainder:{outcome, acceptance}, separable}: this ticket keeps `acceptance`, the remainder becomes a',
+      context.bounded?'  new ticket; only when the remainder is separable (say why). Keep every current obligation in at least one of the two.'
+        :'  new ticket; only when the remainder is separable (say why). Every current acceptance line stays in one of the two.',
+      '- "ask-owner" {question, suggestions:[{label, consequence, recommended, why, amendment}]}: exactly one question, 2 to 4 concrete answers,',
+      '  one recommended with why; amendment is the exact text applied when the owner picks it.',
+    ]),
+    ...(context.checkSetup?['Use "ask-owner" for missing check prerequisites. Name the failed check and suggest restoring its tool or adding an install step to the project check. Ask the owner to correct the setup before Re-check. Preserve the required checks and acceptance.']:[]),
     'Prefer "rule" when the class exists because an input format, state model or boundary was never decided.',
     ...(context.bounded?[
       'For a rule also return scope:{forms:[],test:{domain,predicate},outOfScope,risk,residualRisk}, changesPublicBehavior (boolean), problemSummary and proposalSummary.',
@@ -105,7 +176,7 @@ export function triagePrompt(context:TriageContext):string {
       'Set risk to ordinary, security or robustness. For security and robustness state the accepted residualRisk. Open-ended forms and tests are unbounded.',
       'Set changesPublicBehavior for changes to existing product behavior beyond defining or tightening this gap. State nowRejected and nowAccepted as product effects in plain words.',
       'Write problemSummary and proposalSummary for the owner, one short line each. Describe the repeated problem and concrete proposal in product terms, without internal labels or IDs.',
-      'For a split, copy each obligation verbatim into one part. A multi-part acceptance item may be divided between the two. Send any new obligations or permissions to the owner.',
+      ...(scoped?[]:['For a split, copy each obligation verbatim into one part. A multi-part acceptance item may be divided between the two. Send any new obligations or permissions to the owner.']),
     ]:[]),
     ...(context.afterRuling?['A rule already covers this class. Return a scope decision: keep or narrow supported forms, explicitly exclude the new case if permitted, or split or ask the owner. For a rule set scopeDecision:true. Do not widen the rule.',
       'Earlier decisions:',...(context.priorRules??[])]:[]),
@@ -115,6 +186,9 @@ export function triagePrompt(context:TriageContext):string {
     ...material(context),
     `Stop: ${context.stop}. ${clip(context.reason,600)}`,
     'Last verdicts:', ...context.verdicts.slice(-5).map(line=>'- '+clip(line,600)),
+    ...(context.narrowing?['If proposing narrowing, allocate these open findings and their acceptance to the follow-up:',
+      JSON.stringify(context.narrowing.findings)]:[]),
+    ...pending,
     ...(context.checkTail?['Check output tail:',context.checkTail.slice(-2000)]:[]),
   ].join('\n');
 }
@@ -123,6 +197,7 @@ export function triagePrompt(context:TriageContext):string {
 function material(context:TriageContext):string[] {
   return [
     ...(context.recurringClass?[`Repeated class: ${context.recurringClass}`]:[]),
+    ...(context.caseList?['Current closed case list:',formatCaseBlock(context.caseList)]:[]),
     ...(context.contradiction?[`The Verifier says decision ${context.contradiction.decision} contradicts "${context.contradiction.cites}": ${context.contradiction.finding}`]:[]),
     `Outcome: ${context.bounded?context.brief.outcome:clip(context.brief.outcome,800)}`,
     'Acceptance:', ...context.brief.acceptance.map((line,index)=>`${index}. ${context.bounded?line:clip(line,400)}`),
@@ -133,11 +208,19 @@ function material(context:TriageContext):string[] {
 }
 
 /** The Orchestrator's JSON as a decision, or why it is unusable. */
-export function parseTriageDecision(raw:unknown,bounded=true):TriageDecision {
+export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:NarrowingEvidence,canNarrow?:boolean,pendingNarrowing=false):TriageDecision {
   const value = raw && typeof raw==='object' && !Array.isArray(raw) ? raw as Record<string,unknown> : undefined;
   const invalid = (finding:string):TriageDecision => ({kind:'invalid',finding});
   if (!value) return invalid('The Orchestrator returned no decision object');
+  if(value.decision==='decline-narrowing'&&pendingNarrowing){
+    const why=text(value.why);
+    return why?{kind:'decline-narrowing',why}:invalid('Give a reason for declining narrowing');
+  }
   const kind = value.decision;
+  const caseList=typeof value.caseBlock==='string'?closedCaseBlock(value.caseBlock):undefined;
+  if((kind==='rule'||kind==='split'||kind==='narrow')&&value.caseBlock!==undefined&&!caseList)
+    return invalid('The proposal needs one valid crucible-cases block in caseBlock');
+  const closed=caseList?{caseList}:{};
   if (kind==='recheck') return {kind:'recheck',why:text(value.why) ?? 'environmental'};
   if (kind==='rule') {
     const fields = ['title','mechanism','rule','readingPoint','test','verifier','narrows','verifierScope'] as const;
@@ -158,7 +241,7 @@ export function parseTriageDecision(raw:unknown,bounded=true):TriageDecision {
       (rawScope?.forms===undefined||Array.isArray(rawScope.forms)&&rawScope.forms.length===forms.length)
       ?{outOfScope,risk,...(forms.length?{forms}:{}),...(test?{test}:{}),...(residualRisk?{residualRisk}:{})}:undefined;
     const amends = Array.isArray(value.amendsAcceptance) ? value.amendsAcceptance.filter(Number.isSafeInteger) as number[] : [];
-    return {kind:'rule',...read as Record<typeof fields[number],string>,conservative:value.conservative===true,
+    return {kind:'rule',...read as Record<typeof fields[number],string>,conservative:value.conservative===true,...closed,
       ...Object.fromEntries(impact.map(field=>[field,(bounded?wholeLines:legacyLines)(value[field])])) as Record<typeof impact[number],string[]>,
       ...(bounded?{...(scope?{scope}:{}),...(value.scopeDecision===true?{scopeDecision:true as const}:{}),
         ...(typeof value.changesPublicBehavior==='boolean'?{changesPublicBehavior:value.changesPublicBehavior}:{}),
@@ -166,15 +249,28 @@ export function parseTriageDecision(raw:unknown,bounded=true):TriageDecision {
       ...(amends.length?{amendsAcceptance:amends}:{})};
   }
   if (kind==='split' || kind==='narrow') {
+    if(kind==='split'&&canNarrow!==undefined&&(value.loss!==undefined||value.offByDefault!==undefined))
+      return invalid('Use decision "narrow" to state what is deferred and the optional switch criterion');
     const remainder = value.remainder as Record<string,unknown>|undefined;
     const list=bounded?wholeLines:legacyLines;
     const title = text(value.title,160), separable = text(value.separable), acceptance = list(value.acceptance);
     const outcome = text(remainder?.outcome,800), rest = list(remainder?.acceptance);
     if (!title || !separable || !acceptance.length || !outcome || !rest.length) return invalid('The split needs a title, kept acceptance, a remainder with its own acceptance and why it is separable');
-    return {kind,title,acceptance,remainder:{outcome,acceptance:rest},separable};
+    if(kind==='narrow'&&(narrowing||canNarrow!==undefined)){
+      const loss=text(value.loss),offByDefault=text(value.offByDefault);
+      if(!loss||value.offByDefault!==undefined&&!offByDefault)return invalid('Narrowing needs the product behavior deferred and an observable off-by-default criterion if it uses a switch');
+      return {kind,title,acceptance,separable,...closed,narrowing:{loss,...(offByDefault?{offByDefault}:{})},
+        remainder:{outcome,acceptance:rest,...(narrowing?{findings:narrowing.findings}:{})}};
+    }
+    return {kind,title,acceptance,remainder:{outcome,acceptance:rest},separable,...closed};
   }
   if (kind==='ask-owner') {
     const question = text(value.question,400);
+    if(canNarrow!==undefined){
+      if(value.suggestions!==undefined)return invalid(ownerQuestionContract);
+      if(!question)return invalid('The owner question is missing');
+      return {kind:'ask-owner',question,suggestions:[],why:text(value.why)??'The Orchestrator asks the owner.'};
+    }
     const suggestions = (Array.isArray(value.suggestions) ? value.suggestions : []).slice(0,4).flatMap(item=>{
       const entry = item as Record<string,unknown>, label = text(entry?.label,60), consequence = text(entry?.consequence,200), amendment = text(entry?.amendment,2000);
       return label && consequence && amendment ? [{id:'',label,consequence,amendment,...(entry.recommended===true?{recommended:true as const}:{}),...(text(entry.why,200)?{why:text(entry.why,200)!}:{})}] : [];
@@ -185,7 +281,7 @@ export function parseTriageDecision(raw:unknown,bounded=true):TriageDecision {
   return invalid('The decision is not recheck, rule, split, narrow or ask-owner');
 }
 
-/** Exactly one recommended answer, and stable ids the owner's tap names. */
+/** Stable ids the owner's tap names and exactly one recommended answer. An open owner question of the triage turn bypasses this and recommends none. */
 export const answers = (suggestions:Suggestion[]):Suggestion[] => {
   const chosen = Math.max(0,suggestions.findIndex(item=>item.recommended));
   return suggestions.map(({recommended:_,...item},index)=>({...item,id:`A${index+1}`,...(index===chosen?{recommended:true as const}:{})}));
@@ -260,7 +356,10 @@ export function askAbout(decision:Ruling|Split, context:TriageContext, problem:s
     :/project asks/.test(problem)?'This project leaves the choice to you.'
     :/already settled/.test(problem)?'The project has already tried several changes to the rules.'
     :'The review could not confirm that the proposal preserves the existing rules.';
-  const ruleCard:OwnerRuleCard|undefined=bounded?{
+  const ruleCard:OwnerRuleCard|undefined=decision.kind==='narrow'&&decision.narrowing?{
+    summary:[decision.title,decision.narrowing.loss,`Follow-up: ${decision.remainder.outcome}`],
+    fullRule:splitAmendment(decision,'owner'),why:plainReason,
+  }:bounded?{
     summary:[decision.problemSummary??'The same problem stopped the work.',decision.proposalSummary??decision.title,
       [estimate(decision.nowRejected,'Would refuse'),estimate(decision.nowAccepted,'Would allow')].filter(Boolean).join(' ')||'The proposal clarifies what inputs the product handles.'],
     fullRule:[decision.rule,decision.scope?.forms?.length?`Supported forms: ${decision.scope.forms.join(', ')}`:'',
@@ -277,7 +376,8 @@ export function askAbout(decision:Ruling|Split, context:TriageContext, problem:s
   const proposal:Suggestion = decision.kind==='rule'
     ? {id:'',label:bounded?'Use the proposed rule':'Apply the ruling',consequence:bounded?'Use the limits described above.':clip(decision.rule,200),
       amendment:rulingAmendment(decision,context.rulings+1,'owner'),decision:{kind:'rule',ruling:decision}}
-    : {id:'',label:decision.kind==='split'?'Split as proposed':'Narrow as proposed',consequence:`Remainder becomes a ticket: ${clip(decision.remainder.outcome,160)}`,
+    : {id:'',label:decision.kind==='split'?'Split as proposed':'Narrow as proposed',consequence:decision.narrowing
+        ?`${decision.narrowing.loss} Follow-up: ${decision.remainder.outcome}`:`Remainder becomes a ticket: ${clip(decision.remainder.outcome,160)}`,
       amendment:splitAmendment(decision,'owner'),decision:{kind:decision.kind,split:decision}};
   return {kind:'ask-owner',why:problem,...(ruleCard?{ruleCard}:{}),
     question:`${decision.title}: ${decision.kind==='rule'?`settle "${decision.mechanism}" this way`:`${decision.kind} this ticket`}?`,
@@ -285,43 +385,111 @@ export function askAbout(decision:Ruling|Split, context:TriageContext, problem:s
       {id:'',label:bounded?'Keep trying under the current wording':'Keep the acceptance',...(recommend?{}:{recommended:true as const}),
         consequence:bounded?'Work may stop on the same problem again.':'Repair continues under the current acceptance; the class may stop the ticket again.',
         ...(bounded&&!recommend?{why:'Preserves the current rules while the proposal is unresolved.'}:{}),
-        amendment:'Owner: keep the acceptance as written. Repair the class once, through one reading point, with a generated test through the real entry point.'}])};
+        amendment:context.narrowing||context.canNarrow&&decision.kind==='narrow'?'Owner: keep the current acceptance. Continue the repairs with the latest findings.'
+          :'Owner: keep the acceptance as written. Repair the class once, through one reading point, with a generated test through the real entry point.'}])};
 }
 
-/**
- * The decision the runtime may apply: a conservative ruling or a split within the bound and autonomy; otherwise one owner
- * question whose recommended answer is the Orchestrator's proposal. A ruling still needs the reviewer (`reviewedRuling`).
- */
+export function triageOwnerReason(context:TriageContext,decision?:Ruling|Split):string|undefined {
+  const proposed=decision?.caseList;
+  const removed=proposed&&context.caseList?.find(item=>!proposed.some(kept=>kept.id===item.id&&kept.text===item.text));
+  if(removed)return `the proposal changes or removes closed case "${removed.id}"`;
+  const reason=decision&&decision.kind!=='narrow'?weakening(decision,context):undefined;
+  if(reason)return reason;
+  if(context.rulings>=MAX_ORCHESTRATOR_RULINGS)return `the Orchestrator already settled ${context.rulings} points of this ticket`;
+  if(context.autonomy==='ask')return 'the project asks the owner before the Orchestrator settles anything';
+}
+
+const continueAcceptance=(narrowing:boolean):Suggestion=>({id:'',label:'Keep the acceptance',recommended:true,
+  consequence:'Repairs continue under the current acceptance.',why:'Preserves the current rules while the proposal is unresolved.',
+  amendment:narrowing?'Owner: keep the current acceptance. Continue the repairs with the latest findings.'
+    :'Owner: keep the acceptance as written. Continue the repairs with the latest findings.'});
+
+/** Validates the proposal for independent review, or constructs a safe response to the owner question. */
 export function settleTriage(decision:TriageDecision, context:TriageContext):TriageDecision {
-  if (decision.kind==='invalid' || decision.kind==='ask-owner') return decision;
+  const scoped=context.canNarrow!==undefined;
+  if(decision.kind==='invalid')return decision;
+  if(decision.kind==='decline-narrowing')return context.narrowingRequest?decision:{kind:'invalid',finding:'There is no pending narrowing request'};
+  if(decision.kind==='ask-owner'){
+    if(!scoped)return decision;
+    if(decision.suggestions.length)return {kind:'invalid',finding:ownerQuestionContract};
+    // The Orchestrator's own question is open: continuing under the current acceptance is offered, never the recommended answer.
+    const {recommended:_,why:__,...keep}=continueAcceptance(!!context.narrowing);
+    return {...decision,suggestions:[{...keep,id:'A1'}]};
+  }
+  if(context.checkSetup)return {kind:'invalid',finding:'Ask the owner to restore the prerequisite or correct the project check before rechecking.'};
+  if(context.requireCaseList&&decision.kind!=='recheck'&&!decision.caseList)
+    return {kind:'invalid',finding:'Include one valid crucible-cases block for the repeated class in caseBlock'};
+  if(scoped&&decision.kind==='split'){
+    const kept=new Set(decision.acceptance.flatMap(obligations));
+    if(context.brief.acceptance.flatMap(obligations).some(line=>!kept.has(line)))decision={...decision,kind:'narrow',
+      narrowing:{loss:`Deferred acceptance: ${decision.remainder.acceptance.join(' ')}`},
+      remainder:{...decision.remainder,...(context.narrowing?{findings:context.narrowing.findings}:{})}};
+  }
+  if(scoped&&decision.kind==='narrow'&&!context.canNarrow)return {kind:'invalid',finding:'Deferring acceptance needs a follow-up in the intake tracker'};
+  if(context.narrowing&&context.stop!=='replan'&&!(context.narrowingRequest&&context.stop==='recheck')||scoped&&decision.kind==='narrow'){
+    if(decision.kind!=='narrow'||!decision.narrowing)return {kind:'invalid',finding:'Propose narrowing or ask the owner'};
+    const original=new Set(context.brief.acceptance.flatMap(obligations));
+    const kept=new Set(decision.acceptance.flatMap(obligations));
+    const deferred=new Set(decision.remainder.acceptance.flatMap(obligations));
+    const lost=[...original].find(line=>kept.has(line)===deferred.has(line));
+    if(lost||[...kept].some(line=>!original.has(line)))
+      return {kind:'invalid',finding:lost?`Allocate "${lost}" to exactly one ticket`:'Keep only original acceptance in the narrowed ticket, plus the optional switch criterion'};
+    if(scoped&&[...original].every(line=>kept.has(line)))return {kind:'invalid',finding:'A narrowing must move current acceptance to the follow-up'};
+    const unassigned=context.narrowing?.findings.find(finding=>obligations(finding.acceptance).some(line=>!deferred.has(line)));
+    if(unassigned)return {kind:'invalid',finding:`Put the acceptance cited by ${unassigned.id} in the follow-up`};
+    return decision;
+  }
   if (decision.kind==='recheck') return context.stop==='recheck' ? decision : {kind:'invalid',finding:'A re-check settles only a check failure'};
   if(decision.kind==='rule'&&context.bounded){
+    if(scoped&&decision.amendsAcceptance?.length)return {kind:'invalid',finding:'Use a narrowing proposal for any acceptance moved out of this ticket'};
     if(unbounded(decision))return {kind:'invalid',finding:'unbounded'};
     if(decision.changesPublicBehavior===undefined||!decision.problemSummary||!decision.proposalSummary)
       return {kind:'invalid',finding:'The rule needs changesPublicBehavior, problemSummary and proposalSummary'};
     if(context.afterRuling&&!decision.scopeDecision)return {kind:'invalid',finding:'A previous rule applies. Propose a scope decision.'};
   }
-  const problem = weakening(decision,context)
-    ?? (context.rulings>=MAX_ORCHESTRATOR_RULINGS ? `the Orchestrator already settled ${context.rulings} points of this ticket` : undefined)
-    ?? (context.autonomy==='ask' ? 'the project asks the owner before the Orchestrator settles anything' : undefined);
+  if(scoped)return decision;
+  const problem = weakening(decision,context) ?? triageOwnerReason(context);
   return problem ? askAbout(decision,context,problem,!(context.afterRuling&&decision.kind==='rule'&&decision.nowAccepted.length)) : decision;
 }
 
 /** What the independent reviewer is asked about a proposed ruling: requirements first, the findings only as evidence. */
 export function rulingReviewPrompt(context:TriageContext, decision:Ruling|Split):string {
+  if(context.ticketCheck){
+    const {commit,covered}=context.ticketCheck;
+    return [
+      'Independently review the Orchestrator’s proposal to narrow the implementation scope of a tracker ticket.',
+      `Confirm each covered criterion against the pinned target with git --no-replace-objects --no-lazy-fetch show --no-ext-diff --no-textconv --no-notes --no-decorate --no-mailmap ${commit}:<path>.`,
+      'The original acceptance and required checks remain the delivery contract. Clear the proposal only if all listed criteria are already satisfied at this commit.',
+      'Return one JSON object with verdict (no-conflict, conflict or unsure), conflicts ({source:"acceptance",line:"verbatim",why:"reason"}), and citations (each covered criterion verbatim).',
+      'Also return permitsForbidden:"no", bounded:"yes", changesPublicBehavior:"no" and settles:"yes" only when the evidence clears the proposal.',
+      JSON.stringify({brief:context.brief,covered:covered.map(item=>({...item,criterion:context.brief.acceptance[item.index]}))}),
+    ].join('\n');
+  }
   const ruling=decision.kind==='rule'?decision:undefined;
+  const narrowing=decision.kind==='narrow'&&decision.narrowing;
+  const scopedNarrowing=narrowing&&context.canNarrow;
   return [
-    `You review a ${ruling?'ruling':'split'} the Orchestrator proposes to settle a repeated class of findings on a ticket. Change no files.`,
-    `Judge the ${ruling?'ruling':'split'} against REQUIREMENTS only: the outcome, the acceptance lines, the architecture invariants, ADR decisions and required checks.`,
+    narrowing?scopedNarrowing?'You independently review a proposal to narrow the ticket. Change no files.'
+      :'You independently review a proposal to narrow the ticket after successive reviews found distinct defects. Change no files.'
+      :`You review a ${ruling?'ruling':'split'} the Orchestrator proposes to settle a repeated class of findings on a ticket. Change no files.`,
+    `Judge the ${ruling?'ruling':scopedNarrowing?'narrowing':'split'} against REQUIREMENTS only: the outcome, the acceptance lines, the architecture invariants, ADR decisions and required checks.`,
+    ...(decision.caseList?['The case list determines what the Verifier can block on. Check it against every current obligation and case. Report any obligation it would leave unverified.']:[]),
     'Earlier findings and verdicts are evidence of the problem, not requirements: settling a class may overrule what an earlier finding asked for.',
     ...(context.bounded?[
-      '1. Read the full proposed amendment below. Does any of its text add a permission, exception or bypass, remove an obligation, or leave it unproven? Answer permitsForbidden: yes or no, with verbatim citations.',
+      scopedNarrowing?'1. Read the full proposed amendment. Judge both tickets together for any permission, exception, bypass or unassigned obligation. Answer permitsForbidden: yes or no, with verbatim citations.'
+        :'1. Read the full proposed amendment below. Does any of its text add a permission, exception or bypass, remove an obligation, or leave it unproven? Answer permitsForbidden: yes or no, with verbatim citations.',
       '   Cite each conflict’s source and its verbatim text. If the proposal reverses an earlier finding, use overrules. Check whether the proof actually observes the behavior it claims to verify.',
     ]:['1. Conflict: does any requirement require something the ruling would refuse, exempt from judgement or leave unproven? Each conflict cites its',
       '   source (acceptance, invariant, adr or check) and the requirement line verbatim. A finding that the ruling reverses goes under overrules instead.']),
     ...(ruling?['2. Settles: does the ruling settle every ledger entry of the class, each decided how? Answer "does-not-settle" when it leaves the mechanism',
       '   lenient or open-ended: a grammar with unbounded corners, no single reading point, or no generated test through the real entry point.']
       :['2. Settles: does each part follow the original criteria, preserve their obligations and settle or assign each finding to the part that owns it?']),
+    ...(narrowing?[
+      scopedNarrowing?'Confirm the kept part can be verified independently on the delivering commit. Earlier findings describe their own commits. Check that the loss covers all deferred behavior and the follow-up can verify each open finding.'
+        :'Confirm the kept part was accepted in every review and can pass independently. Check that the loss covers everything deferred and that the follow-up can verify each open finding.',
+      'Check the off-by-default path when a switch is proposed. Judge changesPublicBehavior against released behavior and preserve every invariant and required check.',
+      'Give one case per open finding, with its ID and how the follow-up verifies it.',
+    ]:[]),
     `Return one JSON object: {"verdict":"no-conflict"|"conflict"|"unsure","conflicts":[{"source":"${context.bounded?'requirement source':'acceptance|invariant|adr|check'}","line":"verbatim","why":"..."}],`,
     '"overrules":[{"finding":"F7","why":"..."}],"settles":"yes"|"does-not-settle","cases":[{"finding":"F1","decided":"how the ruling decides it"}],',
     '"citations":["verbatim requirement lines you checked the ruling against"]}. Answer "unsure" rather than guess.',
@@ -334,6 +502,7 @@ export function rulingReviewPrompt(context:TriageContext, decision:Ruling|Split)
     'Requirements:',
     `Outcome: ${context.bounded?context.brief.outcome:clip(context.brief.outcome,800)}`,
     ...context.brief.acceptance.map(line=>`- acceptance: ${context.bounded?line:clip(line,400)}`),
+    ...(context.caseList?['Current closed case list:',formatCaseBlock(context.caseList)]:[]),
     ...(context.architecture?['Architecture invariants, ADRs and checks:',context.architecture.slice(0,8000)]:[]),
     ...(context.requirements??[]).map(part=>part.source+':\n'+part.text),
     '',
@@ -414,10 +583,12 @@ export function judgeRulingReview(raw:unknown, context:TriageContext, {independe
     const entry = item as Record<string,unknown>;
     return ((!context.bounded&&entry?.decided===true)||typeof entry?.decided==='string'&&entry.decided.trim()) && typeof entry.finding==='string' ? [entry.finding] : [];
   }));
-  const undecided = classFindings(context).filter(id=>!decided.has(id));
+  const narrowingFindings=context.stop!=='replan'||ruling?.kind==='narrow'?context.narrowing?.findings:undefined;
+  const undecided = (narrowingFindings?.map(finding=>finding.id)??classFindings(context)).filter(id=>!decided.has(id));
   const settles = value.settles==='yes' ? 'yes' as const : value.settles==='does-not-settle' ? 'does-not-settle' as const : undefined;
   const yesNo=(value:unknown)=>context.bounded&&(value==='yes'||value==='no')?value:undefined;
   const permitsForbidden=yesNo(value.permitsForbidden),bounded=yesNo(value.bounded),widensPriorScope=yesNo(value.widensPriorScope);
+  const missingCoverage=context.ticketCheck?.covered.some(({index})=>!citations.includes(context.brief.acceptance[index]?.trim()??''));
   const objection = context.bounded&&(bounded==='no'&&ruling?.kind!=='split'&&ruling?.kind!=='narrow'||ruling?.kind==='rule'&&unbounded(ruling)) ? 'unbounded'
     : conflicts.length ? `the reviewer found a requirement conflict: ${conflicts.map(item=>`"${clip(item.line,160)}": ${item.why}`).join('; ')}`
     : context.bounded&&(permitsForbidden==='yes'||verdict==='conflict'||stated.some(item=>item.source!=='finding')) ? 'the reviewer reported an unresolved requirement conflict'
@@ -428,6 +599,7 @@ export function judgeRulingReview(raw:unknown, context:TriageContext, {independe
     : settles==='does-not-settle' ? `the reviewer says the ruling does not settle the class${text(value.why)?`: ${text(value.why)}`:''}`
     : settles!=='yes' ? 'the reviewer did not confirm that the ruling settles the class'
     : !citations.length ? 'the reviewer cited no requirement it checked'
+    : missingCoverage ? 'the reviewer did not confirm every already-satisfied criterion'
     : invented.length ? `the reviewer cited "${clip(invented[0]!,120)}", which is not a requirement ${context.bounded?'in the supplied sources':'of the brief or the ADRs'}`
     : undecided.length ? `the reviewer did not say how the ruling decides ${undecided.join(', ')}`
     : !independent ? models&&(!models.proposer||!models.reviewer)?'the model identity of one or both turns could not be verified'
@@ -439,17 +611,25 @@ export function judgeRulingReview(raw:unknown, context:TriageContext, {independe
     conflicts,citations,overrules,...(settles?{settles}:{})};
 }
 
-/**
- * A ruling the reviewer cleared applies; otherwise the owner gets it with the objection shown: as the recommended answer,
- * unless it does not settle the class, when it is only an option.
- */
+/** A cleared proposal can proceed. Current triage gives the owner the objection and a repair option for other proposals. */
 export function reviewedRuling<T extends Ruling|Split>(ruling:T, review:RulingReview, context:TriageContext):T|AskOwner {
-  if(review.cleared)return ruling;
+  if(context.canNarrow!==undefined&&!(ruling.kind==='narrow'?clearsNarrowing(review):review.cleared))return {kind:'ask-owner',
+    question:'Continue repairs under the current acceptance?',why:review.objection??'The reviewer did not clear the proposal.',
+    suggestions:answers([continueAcceptance(ruling.kind==='narrow')])};
+  if(review.cleared){
+    const declared=ruling.caseList,rendered=closedCaseBlock(triageAmendment(ruling,context));
+    if(rendered===null||rendered?.length!==declared?.length||rendered?.some((item,index)=>
+      item.id!==declared?.[index]?.id||item.text!==declared?.[index]?.text))
+      return askAbout(ruling,context,'the rendered case list differs from the declared caseBlock',false);
+    return ruling;
+  }
   const inapplicable=review.objection==='unbounded';
   const asked=askAbout(ruling,context,review.objection??'the reviewer did not clear it',
     !inapplicable&&review.widensPriorScope!=='yes'&&review.settles!=='does-not-settle'&&(!context.bounded||review.verdict!=='conflict'));
   return inapplicable?{...asked,suggestions:asked.suggestions.filter(item=>!item.decision)}:asked;
 }
+
+export const clearsNarrowing=(review:RulingReview|undefined):boolean=>review?.verdict==='no-conflict'&&review.cleared;
 
 /** The amendment text of a ruling: who settled it, the rule, its impact, its one reading point, its proof and how the Verifier judges the class. */
 export function rulingAmendment(ruling:Ruling, number:number, by:'orchestrator'|'owner'='orchestrator'):string {
@@ -469,14 +649,20 @@ export function rulingAmendment(ruling:Ruling, number:number, by:'orchestrator'|
     `Verifier: ${ruling.verifier} ${ruling.scope?'Judge this class by the stated scope.':'Judge this class by the rule; a case outside it is a finding against the generator or the rule, reported once.'}`,
     `The Verifier now judges: ${ruling.verifierScope}`,
     ruling.scope?`Scope rationale: ${ruling.narrows}.`:`This narrows ${ruling.narrows}; no invariant, check or acceptance criterion is weakened.`,
+    ...(ruling.caseList?['',formatCaseBlock(ruling.caseList)]:[]),
   ].join('\n');
 }
+
+export const keptAcceptance=(split:Split):string[]=>split.narrowing?.offByDefault?[...split.acceptance,split.narrowing.offByDefault]:split.acceptance;
 
 export function splitAmendment(split:Split, by:'orchestrator'|'owner'='orchestrator', remainder?:string):string {
   return [
     `${by==='orchestrator'?'Settled by Orchestrator (conservative)':'Settled by the owner'}: ${split.kind} this ticket to "${split.title}".`,
-    'This ticket\'s acceptance is now:', ...split.acceptance.map(line=>'- '+line),
+    'This ticket\'s acceptance is now:', ...keptAcceptance(split).map(line=>'- '+line),
     `The remainder is a separate ticket ("${split.remainder.outcome}"${remainder?`, ${remainder}`:''}) with its own acceptance; do not implement it here. Separable because: ${split.separable}`,
+    ...(split.narrowing?[`Deferred behavior: ${split.narrowing.loss}`,'Follow-up acceptance:',...split.remainder.acceptance,
+      ...(split.remainder.findings??[]).map(finding=>`${finding.id}: ${finding.summary}`)]:[]),
+    ...(split.caseList?['',formatCaseBlock(split.caseList)]:[]),
   ].join('\n');
 }
 

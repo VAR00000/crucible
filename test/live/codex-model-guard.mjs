@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Real pinned native validation with canned local Responses events. No model inference.
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
@@ -42,8 +43,8 @@ const catalog=join(root,'models.json'),unrestricted=process.argv.includes('--unr
 writeFileSync(catalog,JSON.stringify(unrestricted?{models:cache.models}:restrictTestCatalog(cache)));
 const calls=[
  {call_id:'guard-model',model:'gpt-6.1-sol',reasoning_effort:'medium',task_name:'model'},
- {call_id:'guard-effort',model:'gpt-6-luna',reasoning_effort:'high',task_name:'effort'},
- {call_id:'guard-control',model:'gpt-6-luna',reasoning_effort:'low',task_name:'control'},
+ {call_id:'guard-effort',model:testModel.modelId,reasoning_effort:'high',task_name:'effort'},
+ {call_id:'guard-control',model:testModel.modelId,reasoning_effort:'low',task_name:'control'},
 ];
 const observed={requests:[],outputs:[],threads:[],tools:[],modelInferenceCalls:0};let mockFailure,connection,native,failure;
 const deadline=setTimeout(()=>{console.error(JSON.stringify({root,failed:'Model-free guard probe exceeded its transaction deadline'}));process.exit(2);},30_000);
@@ -53,7 +54,7 @@ const mock=createServer(async(request,response)=>{
   const chunks=[];let size=0;for await(const chunk of request){size+=chunk.length;assert.ok(size<16*1024*1024);chunks.push(chunk);}
   const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
   observed.requests.push({model:body.model,effort:body.reasoning?.effort,keys:Object.keys(body),inputTypes:body.input?.map(item=>item.type)});
-  assert.equal(body.model,'gpt-6-luna');assert.equal(body.reasoning?.effort,'low');assert.ok(observed.requests.length<=2,'Unexpected native request; never forward it');
+  assert.equal(body.model,testModel.modelId);assert.equal(body.reasoning?.effort,'low');assert.ok(observed.requests.length<=2,'Unexpected native request; never forward it');
   const events=[{type:'response.created',response:{id:'mock-'+observed.requests.length}}];
   if(observed.requests.length===1){
    const tools=body.tools??body.input.find(item=>item.type==='additional_tools')?.tools;
@@ -78,7 +79,7 @@ try{
  await new Promise(resolve=>mock.listen(0,'127.0.0.1',resolve));const address=mock.address();assert.ok(address&&typeof address!=='string');
  const token=randomBytes(32).toString('base64url'),hash=createHash('sha256').update(token).digest('hex');
  native=spawn(findCliExecutable('codex'),['-c','model_catalog_json='+JSON.stringify(catalog),
-  '-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"',
+  '-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"',
   '-c','model_provider="herdr_factory_mock"','-c',`model_providers.herdr_factory_mock={name="Factory local canned responses",base_url="http://127.0.0.1:${address.port}/v1",wire_api="responses",requires_openai_auth=false}`,
   'app-server','--listen','ws://127.0.0.1:0','--ws-auth','capability-token','--ws-token-sha256',hash],{cwd:repo,stdio:['ignore','pipe','pipe'],windowsHide:true});
  ownership.server={pid:native.pid,identity:processIdentity(native.pid)};writeFileSync(join(root,'ownership.json'),JSON.stringify(ownership));native.stdout.resume();
@@ -90,14 +91,14 @@ try{
   if(event.method==='turn/completed')finished(event.params.turn);
  }});
  if(!unrestricted)await verifyNativeTestPolicy(connection,repo,catalog);
- const started=await connection.request('thread/start',{model:'gpt-6-luna',cwd:repo,config:{model_reasoning_effort:'low'},ephemeral:true,historyMode:'legacy',allowProviderModelFallback:false});
- assert.equal(started.thread.cliVersion,'0.166.0');assert.equal(started.model,'gpt-6-luna');assert.equal(started.reasoningEffort,'low');
- await connection.request('turn/start',{threadId:started.thread.id,input:[{type:'text',text:'Run only the local canned child-preparation validation.'}],model:'gpt-6-luna',effort:'low'});
+ const started=await connection.request('thread/start',{model:testModel.modelId,cwd:repo,config:{model_reasoning_effort:'low'},ephemeral:true,historyMode:'legacy',allowProviderModelFallback:false});
+ assert.equal(started.thread.cliVersion,'0.166.0');assert.equal(started.model,testModel.modelId);assert.equal(started.reasoningEffort,'low');
+ await connection.request('turn/start',{threadId:started.thread.id,input:[{type:'text',text:'Run only the local canned child-preparation validation.'}],model:testModel.modelId,effort:'low'});
  const turn=await completion;if(mockFailure)throw mockFailure;assert.equal(turn.status,'completed');
  assert.equal(observed.requests.length,2);assert.deepEqual(observed.threads,[started.thread.id],'No actual child may be created, even in the unrestricted RED control');
  assert.match(observed.outputs.find(item=>item.call==='guard-model').output,/Unknown model.*gpt-6\.1-sol/i);
  assert.match(observed.outputs.find(item=>item.call==='guard-effort').output,/reasoning effort.*high.*not supported|unsupported.*high|does not support.*high/i);
- assert.match(observed.outputs.find(item=>item.call==='guard-control').output,/unknown agent_type.*factory_guard_unknown_role/i,'Luna/Low must pass model validation and reach role validation');
+ assert.match(observed.outputs.find(item=>item.call==='guard-control').output,/unknown agent_type.*factory_guard_unknown_role/i,'test model/Low must pass model validation and reach role validation');
  assert.equal(configHash(),before);
 }catch(error){
  failure=error;

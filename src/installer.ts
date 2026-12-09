@@ -1,15 +1,17 @@
 import {randomBytes, randomUUID} from 'node:crypto';
-import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {homedir} from 'node:os';
-import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {backup, DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual, parseArgs} from 'node:util';
+import {projectContractStatus} from './contract-cli.ts';
 import {projectSteeringNotice} from './architecture.ts';
+import {projectSetupConfiguration,projectSetupFindings,projectSetupFiles} from './project-setup-findings.ts';
 import {formatWhatsNew,readChangelog,releaseNotes} from './changelog.ts';
-import {CLI_BACKENDS, parseBackendLayer, repositoryProjectFile, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
+import {CLI_BACKENDS, parseBackendLayer, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
 import {dashboardCredentials, dashboardRecordFile, parseDashboardConfig} from './dashboard-auth.ts';
-import {readDashboardRecord} from './dashboard-launch.ts';
+import {inspectDashboardRuntimes,readDashboardRecord} from './dashboard-launch.ts';
+import {registeredProjects} from './dashboard-project.ts';
 import {dashboardTask, type DashboardTaskResult} from './dashboard-task.ts';
 import {canonicalPath, distributionRoot, inside, installationFile, installationStateTask, knownInstallationStates, pathKey, readInstallation, registerInstallation,
   samePath, temporalAddressKey,
@@ -22,16 +24,31 @@ import {parsePermissions} from './permissions.ts';
 import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
 import {parseParallelism} from './project.ts';
+import {projectCheckWarnings} from './project-check-warnings.ts';
+import {selectProject} from './project-selection.ts';
+import {repositoryState} from './startup.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
+import {stateMigrationListingWarnings} from './state-migration.ts';
 import {FactoryStore} from './store.ts';
+import {ciBranch} from './ci-check.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
-import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,
-  recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,releaseDatabaseManifest,releaseDatabasePaths,type ReleaseBackup} from './release.ts';
+import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
+  recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {releaseVersion,type ReleaseChannel} from './release-version.ts';
-import {inspectWatchQueue} from './watch-queue.ts';
-import {lastWorkerExit,workerEvents} from './worker-log.ts';
+import {inspectOwnerNotifications} from './owner-notifications.ts';
+import {inspectWatchSuperagents,inspectWatchQueue,WatchQueue} from './watch-queue.ts';
+import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from './superagent-install.ts';
+import {nativeOwnerTokens,reportOutput} from './report-output.ts';
+import {superagentDefaults} from './superagent-queue.ts';
+import {lastWorkerExit,readWorkerLog} from './worker-log.ts';
+import {nativeLaunchMismatch} from './native-launch-environment.ts';
+import {MachineLeases,machineLeasePath} from './machine-leases.ts';
+import {machineLeasesEnabled} from './machine-lease-settings.ts';
+import {readGuardMode} from './mvp-read-guard-mode.ts';
+import {guardDenialsByRelease} from './mvp-guard-denial.ts';
+import {describeTestServices} from './test-leftovers.ts';
 
 const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'), 'utf8'));
 const releaseRepository = publicRepository();
@@ -43,7 +60,6 @@ const temporalAlternative = ' You can also choose an existing Temporal server.';
 const confirm = (reply: string) => /^(y|yes)$/i.test(reply.trim());
 const backupStamp = () => `${new Date().toISOString().replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`;
 const ownerMarker = (state: string) => join(state, '.crucible-install-owner.json');
-const skill = 'crucible-superagent';
 const help = [
   'Usage: crucible setup [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
   '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
@@ -78,6 +94,9 @@ function options(args: string[]) {
 interface Destination {root: string; state: string; config: string; prefix: string}
 interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string}
 const row = (name: string, ok: boolean, note: string, required = true): Row => ({name, ok, note, required});
+const errorDetail = (error:unknown):string => error instanceof Error ? error.message||error.name : String(error);
+const failedCheck = (name:string,error:unknown,required=true):Row =>
+  ({...row(name,false,errorDetail(error),required),warning:required?undefined:true});
 const rowStatus = ({info, ok, required, warning}: Row) => info ? 'INFO' : ok ? 'PASS' : required ? 'FAIL' : warning ? 'WARN' : 'SKIP';
 function table(system: InstallerSystem, title: string, rows: Row[]): boolean {
   system.print(title + '\nStatus | Requirement | Result');
@@ -168,37 +187,43 @@ function atLeast(actual: string, floor: string): boolean {
 }
 
 function baseRows(system: InstallerSystem, profile: Installation, bundled = profile.answers.Q3.mode === 'bundled', skipProbes = false): Row[] {
-  const git = system.run('git', ['--version']).ok;
-  const longPaths = windowsLongPathWarning(system.platform, (exe, args) => {
-    const target = exe === 'git' && existsSync(profile.root) ? profile.root : undefined;
-    const result = system.run(exe, args, target);
-    return result.ok ? result.text : undefined;
-  });
+  const probe=(name:string,run:()=>boolean,success:string,missing:string,required=true)=>{
+    try{return run()?row(name,true,success,required):row(name,false,missing,required);}
+    catch(error){return failedCheck(name,error,required);}
+  };
+  let longPaths:Row;
+  try{
+    const warning=windowsLongPathWarning(system.platform,(exe,args)=>{
+      const target=exe==='git'&&existsSync(profile.root)?profile.root:undefined;
+      const result=system.run(exe,args,target);
+      return result.ok?result.text:undefined;
+    });
+    longPaths=row('Git and Windows long paths',!warning,warning??'Both enabled.');
+  }catch(error){longPaths=failedCheck('Git and Windows long paths',error);}
   const node = atLeast(system.nodeVersion, String(manifest.engines.node).replace(/^>=\s*/, ''));
   const windows = system.windowsBuild >= 19045;
   const base = [
     row('Windows version', windows, windows ? `Build ${system.windowsBuild}.` : 'Use Windows 10 22H2 or newer. Run winver to check.'),
     row('Node.js', node, node ? system.nodeVersion : `Install Node.js ${manifest.engines.node} and reopen the terminal.`),
-    row('Git', git, git ? 'Installed.' : 'Install Git for Windows and reopen the terminal.'),
-    row('Git and Windows long paths', !longPaths, longPaths ?? 'Both enabled.'),
+    probe('Git',()=>system.run('git',['--version']).ok,'Installed.','Install Git for Windows and reopen the terminal.'),
+    longPaths,
   ];
   if (skipProbes) return [...base, row('Docker, Compose, Herdr and GitHub probes', false,
     'These checks require live tools and services.', false)];
-  const docker = system.run('docker', ['--version']).ok;
-  const compose = system.run('docker', ['compose', 'version']).ok;
-  const engine = system.run('docker', ['info']).ok;
-  const hc = system.run('hc', ['--version']).ok;
-  const running = hc && system.run('hc', ['ls', '--json']).ok;
-  const gh = system.run('gh', ['--version']).ok;
-  const ghAuth = gh && system.run('gh', ['auth', 'status', '--hostname', 'github.com']).ok;
+  const docker=probe('Docker',()=>system.run('docker',['--version']).ok,'Installed.',
+    'Install Docker Desktop on a supported Windows client, or use Docker Engine in WSL2 with a Windows Docker CLI and DOCKER_HOST.'+temporalAlternative,bundled);
+  const compose=probe('Docker Compose',()=>system.run('docker',['compose','version']).ok,'Compose is available.',
+    'Install Docker Compose v2 for the Windows CLI with support for inline configs.'+temporalAlternative,bundled);
+  const engine=probe('Docker engine',()=>system.run('docker',['info']).ok,'Running.',dockerEngineFix+temporalAlternative,bundled);
+  const hc=probe('Herdr',()=>system.run('hc',['--version']).ok,'Installed.',
+    'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.');
+  const running=probe('Herdr connection',()=>hc.ok&&system.run('hc',['ls','--json']).ok,'Running.',
+    'Start Herdr and confirm hc ls --json works.');
+  const gh=probe('GitHub CLI',()=>system.run('gh',['--version']).ok,'Installed.','Install GitHub CLI and reopen the terminal.',!!profile.answers.Q11);
+  const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
+    'Signed in.','Run gh auth login --hostname github.com.',!!profile.answers.Q11);
   return [...base,
-    row('Docker', docker, docker ? 'Installed.' : 'Install Docker Desktop on a supported Windows client, or use Docker Engine in WSL2 with a Windows Docker CLI and DOCKER_HOST.' + temporalAlternative, bundled),
-    row('Docker Compose', compose, compose ? 'Compose is available.' : 'Install Docker Compose v2 for the Windows CLI with support for inline configs.' + temporalAlternative, bundled),
-    row('Docker engine', engine, engine ? 'Running.' : dockerEngineFix + temporalAlternative, bundled),
-    row('Herdr', hc, hc ? 'Installed.' : 'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.'),
-    row('Herdr connection', running, running ? 'Running.' : 'Start Herdr and confirm hc ls --json works.'),
-    row('GitHub CLI', gh, gh ? 'Installed.' : 'Install GitHub CLI and reopen the terminal.', !!profile.answers.Q11),
-    row('GitHub sign-in', ghAuth, ghAuth ? 'Signed in.' : 'Run gh auth login --hostname github.com.', !!profile.answers.Q11),
+    docker,compose,engine,hc,running,gh,ghAuth,
   ];
 }
 
@@ -215,7 +240,9 @@ async function portRows(system: InstallerSystem, profile: Installation, installe
   ];
   return Promise.all(ports.map(async ([name, port, required], index) => {
     if (!required) return row(`${name} ${port}`, false, 'An existing Temporal server was selected.', false);
-    const busy = await system.portBusy(port);
+    let busy:boolean;
+    try{busy=await system.portBusy(port);}
+    catch(error){return failedCheck(`${name} ${port}`,error,required);}
     const running = index === 2 ? matchesDashboard(health, profile) : installed;
     const ok = !busy || running;
     return row(`${name} ${port}`, ok, busy ? running ? 'Expected service is using this port.' :
@@ -254,7 +281,7 @@ function applyCurrent(config: Record<string, unknown>, saved: InstallAnswers): I
 
 function configuration(previous: Record<string, unknown>, answers: InstallAnswers): Record<string, unknown> {
   const previousAccess = parseDashboardConfig(previous.dashboard);
-  // Keep additional origins and logins when the operator accepts the displayed existing defaults.
+  // Keep additional origins and logins when the owner accepts the displayed existing defaults.
   const sameAccess = answers.Q9.origin === previousAccess.origins[0] &&
     isDeepStrictEqual(answers.Q9.logins ?? [], previousAccess.tailscaleUsers);
   return {...previous, version: 1, default: answers.Q4, roles: answers.Q5,
@@ -426,34 +453,67 @@ async function startTemporal(system: InstallerSystem, profile: Installation): Pr
   return true;
 }
 
-function operatorSkillRow(system: InstallerSystem, profile: Installation): Row {
-  const source = join(profile.root,'skills',skill);
-  if (!existsSync(join(source,'SKILL.md'))) return row('Operator skill',false,'This release has no bundled operator skill.',false);
-  const user = system.env.USERPROFILE??homedir();
-  const copies = [join(system.env.CLAUDE_CONFIG_DIR??join(user,'.claude'),'skills',skill),
-    join(user,'.agents','skills',skill)].filter(path=>existsSync(join(path,'SKILL.md')));
-  const files = readdirSync(source,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile())
-    .map(entry=>relative(source,join(entry.parentPath,entry.name)));
-  const done = copies.length>0 && copies.every(copy=>files.every(file=>{
-    try { return readFileSync(join(source,file)).equals(readFileSync(join(copy,file))); }
-    catch { return false; }
-  }));
-  return {...row('Operator skill',done,done?'Done. Operator skill copies match this release.' :
-    copies.length?'Not done. Refresh the installed copies from skills/crucible-superagent.' :
-      'Not done. If an agent operates Crucible, give it the bundled crucible-superagent skill.',false),warning:!!copies.length||undefined};
+function superagentSkillRow(system: InstallerSystem, profile: Installation, fix: boolean): Row {
+  const name='Superagent skill';
+  let copies: ReturnType<typeof checkSuperagentSkills>;
+  try { copies=checkSuperagentSkills(profile.root,system.env,fix); }
+  catch(error) { return {...row(name,false,`Could not read the bundled superagent skill. ${(error as Error).message}`,false),warning:true}; }
+  if(!copies)return row(name,false,'This release has no bundled superagent skill.',false);
+  if(!copies.length)return row(name,false,'If an agent operates Crucible, install the bundled Crucible skills.',false);
+  const done=copies.every(copy=>copy.status==='current'||copy.status==='updated');
+  const notes=copies.flatMap(copy=>{
+    const {skill,status}=copy;
+    const replace=`Run crucible superagent refresh-skill --tool ${copy.tool} to replace it and keep a sibling backup.`;
+    switch(status){
+      case 'current': return [];
+      case 'updated': return [skillUpdateMessage(skill,copy.backup)];
+      case 'missing': return [`${skill} is missing. Run crucible doctor --fix to install it.`];
+      case 'stale': return [`${skill} matches its recorded release and is stale. Run crucible doctor --fix to refresh it.`];
+      case 'modified': return [`${skill} has local edits. Kept the owner's copy. ${replace}`];
+      case 'unrecorded': return [`${skill} has no recorded installation hash. Kept the existing copy. ${replace}`];
+      case 'error': return [`Could not ${fix?'refresh':'inspect'} the superagent skill at ${skill}. ${copy.detail}`];
+    }
+  });
+  return {...row(name,done,notes.join(' ')||'Superagent skill copies match this release.',false),warning:!done||undefined};
 }
 
 async function doctor(system: InstallerSystem, profile: Installation, opts: Pick<Options,'fix'|'deep'|'json'|'offline'> = {}): Promise<number> {
   let configValid = false;
+  let driftDeclined = false;
   let bindings: Record<string, BackendBinding> = {};
   const rows = baseRows(system, profile, undefined, opts.offline);
+  const check=async <T>(name:string,run:()=>T|Promise<T>,fallback:T,required=true):Promise<T>=>{
+    try{return await run();}
+    catch(error){rows.push(failedCheck(name,error,required));return fallback;}
+  };
+  for(const warning of await check('State migration',()=>stateMigrationListingWarnings(system.env.LOCALAPPDATA!),[],false))
+    rows.push({...row('State migration',false,warning,false),warning:true});
+  let mode:ReturnType<typeof readGuardMode>|undefined;
+  try{mode=readGuardMode(system.env);rows.push(row('Read guard',true,mode,false));}
+  catch(error){rows.push(failedCheck('Read guard',error));}
+  let releases:ReturnType<typeof guardDenialsByRelease>=[];
+  try{
+    releases=guardDenialsByRelease([profile.state],readReleaseHistory(profile.state));
+  }catch(error){rows.push(failedCheck('Guard history',error,false));}
+  for(const release of releases)rows.push(row('Guard history',true,
+    `${release.version??'Unknown version'} (${release.release}): ${release.observed} observed, ${release.enforced} enforced.`,false));
+  if(system.platform==='win32')try{
+    rows.push(row('Windows helper',true,system.nativeHelper(profile.root)));
+  }catch(error){
+    rows.push(row('Windows helper',false,(error as Error).message));
+  }
   const report = (details: Record<string,unknown> = {}) => {
     if (!opts.json) return table(system, 'Crucible doctor', rows) ? 0 : 1;
-    const ok = rows.every(item => item.ok || !item.required);
-    system.print(JSON.stringify({ok, state: profile.state, ...details, rows,
+    let ownerTokens:string[]|undefined;
+    try{ownerTokens=nativeOwnerTokens(profile.state);}
+    catch(error){rows.push(failedCheck('Report credential redaction',error));}
+    const output=reportOutput(undefined,{ownerTokens});
+    const ok=rows.every(item => item.ok || !item.required);
+    system.print(output.json({ok, state: profile.state, ...details, readGuard:{mode,releases},rows,
       checks: rows.map(entry => ({name: entry.name, status: rowStatus(entry), detail: entry.note, required: entry.required}))}));
     return ok ? 0 : 1;
   };
+  let configurationFailure:unknown;
   try {
     const config = readJson(profile.config);
     const layer = parseBackendLayer(config, 'global');
@@ -465,69 +525,199 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     if (defaults) {
       parseParallelism(defaults.parallelism);
       parseTrackerConfig(defaults.tracker);
-      if (typeof defaults.codebaseMemory !== 'boolean' || ![1, 2, 3].includes(defaults.review?.firstPassVerifiers)) throw Error();
+      if (typeof defaults.codebaseMemory !== 'boolean' || ![1, 2, 3].includes(defaults.review?.firstPassVerifiers))
+        throw Error('Invalid project defaults for codebase memory or first-pass Verifiers.');
     }
     const resolved = resolveBackendConfiguration(config.default || config.roles ? layer : undefined, undefined).configuration;
     bindings = resolved ? {...resolved.roles, ...triageBindings(resolved)} : effectiveRoles(profile.answers);
     if (defaults?.tracker.type === 'github' && !profile.answers.Q11)
       for (const entry of rows.filter(item => item.name.startsWith('GitHub'))) entry.required = true;
     configValid = true;
-  } catch { /* The same fix covers missing or invalid configuration without printing any contents. */ }
-  const writable = stateWritable(profile.state);
-  rows.push(row('Configuration', configValid, configValid ? profile.config : `Run setup or repair ${profile.config}.`));
+  } catch(error) { configurationFailure=error; }
+  const writable = await check('State writable',()=>stateWritable(profile.state),false);
+  const configNote=configurationFailure instanceof SyntaxError?'The configuration contains invalid JSON.':
+    configurationFailure!==undefined?errorDetail(configurationFailure):'The configuration is invalid.';
+  rows.push(row('Configuration',configValid,configValid?profile.config:`${configNote} Run setup or repair ${profile.config}.`));
   rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
+  const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
+  let knownStates=[profile.state];
+  try{
+    knownStates=[...new Set([...knownStates,...knownInstallationStates(profile.root)])];
+    for(const note of inspectDashboardRuntimes(system.env.LOCALAPPDATA!,knownStates))
+      rows.push({...row('Dashboard runtime',false,note,false),warning:true});
+  }catch(error){
+    rows.push({...row('Dashboard runtime',false,`Could not inspect runtime folders. ${(error as Error).message}`,false),warning:true});
+  }
+  for(const state of knownStates){
+    const database=join(state,'factory.sqlite');
+    if(!existsSync(database))continue;
+    const env={...process.env,...system.env};
+    try{
+      const store=new FactoryStore(database,{readOnly:true});
+      try{
+        const owner=store.runnerIsAlive()?store.runnerOwner():undefined;
+        const mismatch=owner&&await check('Worker launch environment',()=>nativeLaunchMismatch(owner,system.env),undefined,false);
+        if(mismatch)rows.push({...row('Worker launch environment',false,state+' — '+mismatch,false),warning:true});
+        const {auditConsistency}=await import('./consistency-audit.ts');
+        const {findings,unavailable}=await auditConsistency(store,{address:profile.answers.Q3.address,env,offline:opts.offline});
+        for(const note of unavailable)rows.push({...row('Consistency audit',false,note,false),warning:true});
+        const repairs=findings.filter(finding=>finding.repair);
+        let approved=false;
+        if(opts.fix&&repairs.length){
+          const prompt=repairs.map(finding=>finding.line).join('\n')+'\nApply these consistency repairs? [no]';
+          approved=confirm(await system.ask(prompt).catch(()=>''));
+          driftDeclined||=!approved&&samePath(state,profile.state);
+        }
+        for(const finding of findings){
+          let repaired=false,note=finding.line;
+          if(approved&&finding.repair)try{
+            repaired=await finding.repair();
+            note+=repaired?' Repaired.':' The record changed before repair.';
+          }catch(error){note+=' Repair failed. '+errorDetail(error);}
+          rows.push({...row('Consistency audit',repaired,note,false),warning:repaired?undefined:true});
+        }
+      }finally{store.close();}
+    }catch(error){rows.push(failedCheck('Consistency audit',error,false));}
+    try{
+      const store=new FactoryStore(database,{readOnly:!opts.fix||opts.offline});
+      try{
+        for(const {request,destination} of store.pendingCiBranches()){
+          if(request.check.export)continue;
+          rows.push({...row('Remote CI cleanup',false,`Temporary branch ${ciBranch(request.check,request.identity)} on ${destination.repository} `+
+            `(saved Git remote ${request.check.remote}) `+
+            'is awaiting removal. The repository owner can remove it.',false),warning:true});
+        }
+        if(!opts.offline)for(const note of await system.inspectCiExports(
+          store,!!opts.fix,AbortSignal.timeout(60_000),env,false,{preserveEnded:true})){
+          rows.push({...row('Remote CI cleanup',false,note,false),warning:true});
+        }
+      }finally{store.close();}
+    }catch(error){
+      rows.push({...row('Remote CI cleanup',false,`Could not inspect pending removals in ${state}. ${(error as Error).message}`,false),warning:true});
+    }
+  }
+  try{
+    const notes:string[]=[];
+    const leftovers=describeTestServices(await system.testLeftovers(note=>notes.push(note)));
+    if(leftovers.length)notes.unshift(leftovers.join(', ')+'. From a Crucible checkout run node test/run-tests.ts --reap.');
+    if(notes.length)rows.push({...row('Leftover test services',false,notes.join(' '),false),warning:true});
+  }catch(error){
+    rows.push({...row('Leftover test services',false,`Could not inspect test services. ${(error as Error).message}`,false),warning:true});
+  }
+  let notifications:ReturnType<typeof inspectOwnerNotifications>|null=null;
+  let notificationError:string|undefined;
+  try{notifications=inspectOwnerNotifications(credentials);}catch(error){notificationError=String(error);}
+  const delivery=notifications?.lastDelivery;
+  const devices=notifications?.devices??[];
+  const deviceNames=devices.length?` (${devices.map(device=>device.label).join(', ')})`:'';
+  const dropped=notifications?.dropped?` Dropped ${notifications.dropped} expired wakes.`:'';
+  const detail=notifications?`${devices.length} subscribed ${devices.length===1?'device':'devices'}${deviceNames}. Last delivery ${delivery?
+    `${delivery.status}${delivery.code?` (HTTP ${delivery.code})`:''} at ${delivery.at}`:'has not run yet'}.${dropped}`:
+    `Notification settings are unreadable.${notificationError?' '+notificationError:''}`;
+  rows.push({...row('Owner notifications',!!notifications&&(!delivery||delivery.status==='accepted'),detail,false),warning:delivery||!notifications?true:undefined});
+  if(machineLeasesEnabled(system.env))try{
+    const table=new MachineLeases(machineLeasePath({...process.env,...system.env}));
+    const {held,waiting}=table.list();
+    rows.push(row('Machine leases',true,`${held.length} held, ${waiting.length} waiting in ${table.path}. Run crucible lease list for owners.`));
+  }catch(error){rows.push(row('Machine leases',false,`Shared table unavailable. ${(error as Error).message}`));}
+  let superagentHealth: {configured:number;listening:number;activeGoals:boolean}|undefined;
+  try{
+    const {superagents,active}=inspectWatchSuperagents(profile.state);
+    const listening=superagents.filter(superagent=>superagent.listening).length;
+    let activeGoals=active;
+    if(superagents.length&&!listening&&!opts.offline){
+      try{activeGoals=(await system.active(profile,[profile.state])).length>0;}
+      catch{/* Use the last detector snapshot when Temporal is unavailable. */}
+    }
+    const required=superagents.length>0&&activeGoals,ok=!required||listening>0;
+    superagentHealth={configured:superagents.length,listening,activeGoals};
+    rows.push({...row('Superagent listeners',ok,!superagents.length?'No superagents configured.':listening
+      ?`${listening} of ${superagents.length} listening.`:activeGoals
+        ?'Goals are running. Resume a superagent listener or send a heartbeat. See the Superagent page.'
+        :'No superagents listening. No active goals were found.',required),check:'superagent-listeners',warning:superagents.length>0&&!listening||undefined});
+  }catch(error){rows.push({...failedCheck('Superagent listeners',error,false),check:'superagent-listeners'});}
+  rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
+  const projectRoot = await check('Project Git checkout',()=>system.run('git',['rev-parse','--show-toplevel']),{ok:false,text:''});
+  const projectContext=projectRoot.ok&&projectRoot.text?await check('Contract coverage',async()=>{
+    const state=stateOverride(system.env)??await repositoryState(projectRoot.text,profile.state);
+    return {state,selection:selectProject(state,registeredProjects(state),projectRoot.text)};
+  },undefined,false):undefined;
+  const projectFile=projectContext?.selection.file;
+  if(projectFile){
+    try{
+      const config=readJson(projectFile);
+      const project=projectSetupConfiguration(projectFile,config);
+      const findings=projectSetupFindings(project,await projectSetupFiles(project.repo,system.env));
+      for(const finding of findings)rows.push({...row('Project setup',false,finding.line,false),warning:true});
+    }catch{/* The project configuration command reports malformed files. */}
+    await check('Project check dependencies',()=>{
+      for(const warning of projectCheckWarnings(projectFile,readJson(projectFile)))
+        rows.push({...row('Project check dependencies',false,warning,false),warning:true});
+    },undefined,false);
+  }
+  if (projectContext) {
+    await check('Contract coverage',()=>{
+      const {summary}=projectContractStatus(projectContext.state,projectContext.selection);
+      rows.push({...row('Contract coverage',true,summary,false),info:true});
+    },undefined,false);
+  }
   if (opts.offline) {
     rows.push(row('Runtime checks', false,
       'Temporal, agent sign-in and model support, workers, dashboards and command links require a provisioned installation.', false));
-    return report();
+    return report({notifications,superagents:superagentHealth});
   }
-  const linked = system.linked(profile.prefix);
-  const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
   const configuredPort = profile.answers.Q9.port;
   let dashboardPort = readDashboardRecord(credentials)?.port ?? configuredPort;
   let [health, temporal, found] = await Promise.all([
-    system.health(dashboardPort), system.temporal(profile.answers.Q3),
-    Promise.all([...new Set(Object.values(bindings).map(binding => binding.cli))].map(async cli => [cli, await system.catalog(cli)] as const)),
+    check('Dashboard health',()=>system.health(dashboardPort),undefined),
+    check('Temporal connection',()=>system.temporal(profile.answers.Q3),{reachable:false,namespace:false}),
+    Promise.all([...new Set(Object.values(bindings).map(binding => binding.cli))].map(async cli =>
+      [cli,await check(`${cli} catalog`,()=>system.catalog(cli),{present:false,signedIn:false,models:[]})] as const)),
   ]);
   if (dashboardPort!==configuredPort&&!matchesDashboard(health,profile)) {
-    const configuredHealth = await system.health(configuredPort);
+    const configuredHealth = await check('Configured dashboard health',()=>system.health(configuredPort),undefined);
     if (matchesDashboard(configuredHealth,profile)) {
       dashboardPort = configuredPort;
       health = configuredHealth;
     }
   }
-  rows.push(...await portRows(system, profile, temporal.reachable, health, dashboardPort));
+  rows.push(...await portRows(system,profile,temporal.reachable,health,dashboardPort));
   rows.push(row('Temporal server', temporal.reachable, temporal.reachable ? profile.answers.Q3.address :
     'Start the selected server or verify its address and firewall settings.'));
   rows.push(row('Temporal namespace', temporal.namespace, temporal.namespace ? profile.answers.Q3.namespace :
     `Start the bundled service or ask the server owner to create namespace ${profile.answers.Q3.namespace}.`));
   const backend = backendRows(bindings, Object.fromEntries(found));
   rows.push(...backend);
-  let worker:ReturnType<InstallerSystem['worker']> = {running: false, canStart: false};
-  try { worker = system.worker(profile); } catch { /* Report only. */ }
+  const worker=await check('Worker inspection',()=>system.worker(profile),{running:false,canStart:false});
   const canStart = worker.canStart && temporal.namespace && configValid && writable && backend.every(item => item.ok) &&
     rows.filter(item => item.name.startsWith('Herdr')).every(item => item.ok);
   let fixed = true;
-  if (opts.fix && canStart && !worker.running && worker.intake) {
-    try { fixed = await system.fixWorker(profile, true); } catch { fixed = false; }
+  if (opts.fix && !driftDeclined && canStart && !worker.running && worker.intake) {
+    fixed=await check('Worker repair',()=>system.fixWorker(profile,true),false);
   }
   rows.push(row('Worker', worker.running || canStart&&fixed, worker.detail ?? (worker.running ? 'The matching worker is running.' : canStart ?
     !fixed ? 'The worker could not start. Inspect worker.log and the selected project route.' :
-    opts.fix&&worker.intake ? 'Started the worker for the selected state.' : 'Ready to start at intake. A new state needs its first project route.' :
+    opts.fix&&!driftDeclined&&worker.intake ? 'Started the worker for the selected state.' : 'Ready to start at intake. A new state needs its first project route.' :
     'Verify the worker build, installed dependencies and Temporal.')));
-  const lastExit=lastWorkerExit(workerEvents(profile.state));
-  rows.push(row('Worker log',!!lastExit,lastExit??'No worker exit is recorded.',false));
+  const workerLog=readWorkerLog(profile.state);
+  const lastExit=lastWorkerExit(workerLog.events);
+  rows.push(workerLog.reason
+    ? {...row('Worker log',false,'worker log unreadable: '+workerLog.reason,false),warning:true}
+    : row('Worker log',!!lastExit,lastExit??'No worker exit is recorded.',false));
   const serving = !!health && samePath(health.state, profile.state);
   const match = matchesDashboard(health, profile);
-  const link = commandLinksMatch(system, profile, linked);
+  const link = await check('Both command links',()=>commandLinksMatch(system,profile),undefined);
   if (opts.fix && !existsSync(installationFile(profile.root)) && link && configValid && writable &&
       checkoutPresent(profile.root) && existsSync(join(profile.state, 'factory.sqlite'))) {
-    verifyLocations(profile);
-    const answers = applyCurrent(savedConfig(profile), profile.answers);
-    profile = {...profile, answers: {...answers, Q15: true, Q9: {...answers.Q9, port: dashboardPort}},
-      dashboardInstance: match ? health?.instance : undefined};
-    saveProfile(profile, true);
-    registerInstallation(system.env.LOCALAPPDATA!, profile.root);
+    await check('Installation profile repair',()=>{
+      verifyLocations(profile);
+      const answers = applyCurrent(savedConfig(profile), profile.answers);
+      const updated = {...profile, answers: {...answers, Q15: true, Q9: {...answers.Q9, port: dashboardPort}},
+        dashboardInstance: match ? health?.instance : undefined};
+      saveProfile(updated, true);
+      profile = updated;
+      registerInstallation(system.env.LOCALAPPDATA!, profile.root);
+    },undefined);
   }
   const started = !!profile.dashboardInstance || existsSync(dashboardRecordFile(credentials)) ||
     existsSync(join(profile.state,'dashboard','dashboard.log'));
@@ -535,7 +725,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   rows.push({...row('Dashboard', serving, match ? url : serving ? `Another installation is serving this state at ${url}.` :
     `No dashboard is serving this state. Run crucible dashboard --no-open --state "${profile.state}".`, started), warning: true});
   const repairStates = opts.fix && profile.answers.Q15 !== false && existsSync(installationFile(profile.root))
-    ? await system.knownStates(profile) : [];
+    ? await check('Installation states',()=>system.knownStates(profile),[]) : [];
   const autostartChecks = autostartStates(profile, repairStates).map(state => {
     const {required, note, ...result} = inspectAutostart(system, profile, !!opts.fix, state);
     const label = samePath(state, profile.state) ? 'Dashboard autostart' : `Dashboard autostart (${state})`;
@@ -548,10 +738,9 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     ? formatVersion(version,release?.commit,release?.activatedAt) : 'Installed version unavailable.',false));
   const channel = release?.channel??profile.channel??'stable';
   rows.push(row('Release channel',true,channel,false));
-  const notice = readInstallation(profile.root) || release?.channel ?
-    await system.releaseNotice(profile.root,version,channel,profile.checkForUpdates!==false) :
-    {status:'unavailable'} as const;
-  rows.push(notice.status==='available' ?
+  const notice = await check('Release updates',()=>readInstallation(profile.root) || release?.channel
+    ? system.releaseNotice(profile.root,version,channel,profile.checkForUpdates!==false) : {status:'unavailable'} as const,undefined);
+  if(notice)rows.push(notice.status==='available' ?
     {...row('Release updates',true,'Update available · '+notice.version+'. Run crucible update --check.',false),
       availableVersion:notice.version,info:true} :
     row('Release updates',notice.status==='current',({
@@ -560,14 +749,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       unavailable:'No release check is available for this channel today.',
       checking:'A release check is in progress.',
     })[notice.status],false));
-  const checks = new Set(releaseNotes(readChangelog(profile.root)??readChangelog()??[],version,'0.0.0',true).sections
-    .flatMap(section=>section.actions.map(action=>action.check)));
-  if (checks.has('operator-skill')) rows.push({...operatorSkillRow(system,profile),check:'operator-skill'});
-  let watchers:{names:string[];detector:boolean}|undefined;
-  try{watchers=inspectWatchQueue(profile.state);}catch{/* Diagnostics leave an unreadable queue untouched. */}
+  const checks = await check('CHANGELOG.md',()=>new Set(releaseNotes(readChangelog(profile.root)??readChangelog()??[],
+    version,'0.0.0',true).sections.flatMap(section=>section.actions.map(action=>action.check))),undefined);
+  const watchers=await check('Watchers',()=>inspectWatchQueue(profile.state),undefined,false);
   const names=watchers?.names;
-  rows.push(row('Watchers',!!names,names?`${names.length} registration(s)${names.length?' · '+names.join(', '):''}`:'Watcher queue unavailable.',false));
-  if (checks.has('watcher-registration'))
+  if(names)rows.push(row('Watchers',true,`${names.length} registration(s)${names.length?' · '+names.join(', '):''}`,false));
+  if (checks?.has('watcher-registration'))
     rows.push({...row('Watcher registration',!!names?.length,names?.length ? 'Done. A watcher is registered.' :
       names ? 'Not done. Use crucible watch register if you want wake-ups.' : 'The watcher queue could not be checked.',false),
       check:'watcher-registration'});
@@ -575,18 +762,19 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   rows.push({...row('Watcher detector',detector,detector?'Running in the dashboard.' :
     serving?'Offline for this state. No recent detector heartbeat.':'Offline for this state. Watcher events are not being detected.',
     false), warning: true});
-  rows.push(row('Both command links', link, link ? profile.prefix : 'Link this installation with setup. For separate installations use the printed full command path.'));
-  const projectRoot = system.run('git', ['rev-parse', '--show-toplevel']);
-  if (projectRoot.ok && projectRoot.text && repositoryProjectFile(projectRoot.text)) {
-    const missing = projectSteeringNotice(projectRoot.text);
-    rows.push(checks.has('steering-documents') ?
-      {...row('Project steering documents',!missing,missing?'Not done. '+missing:'Done. All steering documents are present.',false),
-        warning:true,check:'steering-documents'} :
-      {...row('Project steering documents',true,missing??'All steering documents are present.'),info:true});
+  if(link!==undefined)rows.push(row('Both command links', link, link ? profile.prefix : 'Link this installation with setup. For separate installations use the printed full command path.'));
+  if (projectFile) {
+    await check('Project steering documents',()=>{
+      const missing = projectSteeringNotice(projectRoot.text);
+      rows.push(checks?.has('steering-documents') ?
+        {...row('Project steering documents',!missing,missing?'Not done. '+missing:'Done. All steering documents are present.',false),
+          warning:true,check:'steering-documents'} :
+        {...row('Project steering documents',true,missing??'All steering documents are present.'),info:true});
+    },undefined,false);
   }
   if (opts.deep) {
     for (const [role, binding] of Object.entries(bindings)) {
-      const verified = backend.every(item => item.ok) && await system.deep(binding);
+      const verified = backend.every(item => item.ok) && await check(`${role} inference`,()=>system.deep(binding),false);
       rows.push(row(`${role} inference`, verified, verified ? 'The configured agent answered.' :
         'Verify the model, effort and provider account, then retry doctor --deep.'));
     }
@@ -594,6 +782,8 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   return report({
     dashboard: serving ? {status: 'serving', url, root: health?.root} : {status: 'offline', port: dashboardPort},
     autostart: autostartChecks[0],
+    notifications,
+    superagents:superagentHealth,
   });
 }
 
@@ -639,6 +829,7 @@ function checkBackupSpace(system: InstallerSystem, states: string[]): string[] {
 
 async function refreshUpdatedInstallation(system: InstallerSystem, profile: Installation, states: string[], repairLink: boolean, channel?: ReleaseChannel) {
   if (repairLink) repairMovedCommandLink(system, profile);
+  refreshInstalledSuperagentSkills(profile.root,system.env,system.print);
   const installed = readInstallation(profile.root, {acceptMoved: true});
   if (!installed) return;
   const health = await system.health(installed.answers.Q9.port);
@@ -660,7 +851,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
   const installationStates = (forUpdate = false) => namedStates(profile, system,
     [stateOverride(system.env) ?? profile.state, ...(opts.state ?? [])], forUpdate);
   const output = system.print;
-  const report = (data: object, text: string) => output(opts.json ? JSON.stringify(data, null, 2) : text);
+  const report = (data: object, text: string) => output(opts.json ? reportOutput().json(data,2) : text);
   if (opts['list-states']) {
     const states = await installationStates();
     report({states}, states.join('\n'));
@@ -743,6 +934,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
       checkReleaseLocations(profile.root, states);
       const stamp = backupStamp();
       const sources = checkBackupSpace(system, states);
+      const schemas = new Map<string,string>();
       for (const state of states) moveLegacyReleaseBackups(state);
       for (const source of sources) {
         const destination = releaseBackupPath(source, stamp);
@@ -753,12 +945,13 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
           backups.push(destination);
           await backup(database, destination);
         } finally { database.close(); }
+        schemas.set(pathKey(source), releaseDatabaseSchema(destination,{copied:true}));
         system.print(`Database backup ${destination}`);
       }
-      const present = new Set(sources.map(pathKey));
       databaseBackup = {from: before, stamp, files: states.flatMap(releaseDatabasePaths).map(file => {
         const path = pathKey(file);
-        return {path, present: present.has(path)};
+        const schema = schemas.get(path);
+        return schema === undefined ? {path, present: false} : {path, present: true, schema};
       })};
       return databaseBackup;
     }, {expectedHead:before, previousChannel, previousVersion, channel, version,
@@ -778,7 +971,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     throw error;
   }
   const release=recorded ? activeRelease(profile.state,profile.state) : recordInstalledRelease(profile.state,
-    {version,channel,updatedFrom:previousVersion,commit:next,databases:releaseDatabaseManifest(states),databaseBackup,
+    {version,channel,updatedFrom:previousVersion,commit:next,databases:()=>activatedReleaseDatabaseManifest(profile.root,states,system.env),databaseBackup,
       now:()=>new Date(),print:system.print,changes:prior=>{
     const log=system.run('git',['log','-10','--format=%s',(prior?.commit??before)+'..'+next],profile.root);
     return log.ok?log.text.split(/\r?\n/).filter(Boolean):[];
@@ -971,7 +1164,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       : previous?.dashboardTask ? 'Would remove the dashboard autostart task.' : 'Dashboard autostart disabled.');
     if (answers.Q9.open) system.print('Would open the dashboard in the browser.');
     if (answers.Q13) system.print(`Would initialize ${answers.Q13} with detected checks.`);
-    if (answers.Q14) system.print('Would copy the operator skill to Claude Code.');
+    if (answers.Q14) system.print(`Would copy the superagent skill and register its identity for ${answers.Q4.cli}.`);
     system.print('Would run doctor and print the installation hand-over.');
     return 0;
   }
@@ -1031,35 +1224,37 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
         profile = configureDashboardTask(system, profile, !!answers.Q15, true, state).profile;
     } catch (error) { system.print((error as Error).message); }
   }
+  const source = superagentSkillSource(profile.root);
+  if (answers.Q14) {
+    try{
+      const queue=new WatchQueue(profile.state,{busyMs:750}),name='superagent';
+      try{
+        await queue.requirePrivateSuperagentQueue();
+        const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
+        system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
+          (installed.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
+      }finally{queue.close();}
+    }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
+  }
   const version=readPackageVersion(profile.root);
   const release=recordInstalledRelease(profile.state,{version,commit:releaseCommit,now:()=>new Date(),
-    databases:releaseDatabaseManifest([profile.state,...knownInstallationStates(profile.root)]),print:system.print,changes:()=>[]});
+    databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
   const checked = await doctor(system, profile);
   if (checked) return checked;
   if (answers.Q13) {
     if (!existsSync(answers.Q13)) throw Error('Choose an existing repository directory for the first project.');
     const root = command(system, 'git', ['rev-parse', '--show-toplevel'], 'Run setup again with the path to an existing Git repository.', answers.Q13);
     if (!root || !samePath(root, answers.Q13)) throw Error('Choose the top-level folder of the first Git repository.');
-    await system.initProject(profile, answers.Q13);
+    await system.initProject(profile, answers.Q13,
+      interactive&&process.stdin.isTTY&&process.stdout.isTTY?question=>system.ask(question):undefined);
     system.print('First-start checklist\n• Checks install their own dependencies and need no outside service.\n' +
       '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
       `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
   }
-  const source = join(profile.root, 'skills', skill);
-  if (answers.Q14) {
-    const folder = system.env.CLAUDE_CONFIG_DIR ?? join(system.env.USERPROFILE ?? homedir(), '.claude');
-    const target = join(folder, 'skills', skill);
-    if (existsSync(target)) system.print(`Existing skill kept at ${target}. Review it before replacing it with ${source}.`);
-    else {
-      mkdirSync(dirname(target), {recursive: true});
-      cpSync(source, target, {recursive: true, errorOnExist: true, force: false});
-      system.print(`Copied the operator skill to ${target}.`);
-    }
-  }
   system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
     `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
     `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
-    `Operator skill: ${source}`);
+    `Superagent skill: ${source}`);
   if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
   if (answers.Q9.open && profile.dashboardInstance) system.openDashboard(profile);
   return 0;
@@ -1067,15 +1262,21 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
 
 export async function installer(args: string[], overrides: Partial<InstallerSystem> = {}): Promise<number> {
   const system = createInstallerSystem(overrides);
-  if (system.platform !== 'win32') { system.print(WINDOWS_ONLY); return 1; }
+  if (system.platform !== 'win32') {
+    system.print(args[0]==='doctor'&&args.includes('--json')?reportOutput().json({ok:false,status:'error',error:WINDOWS_ONLY,
+      checks:[{name:'Windows version',status:'FAIL',detail:WINDOWS_ONLY,required:true}]}):WINDOWS_ONLY);
+    return 1;
+  }
   let input: ReturnType<typeof createInterface> | undefined;
   let lines: AsyncIterator<string> | undefined;
   const output = system.print;
   let json = false;
+  let doctorCheck:string|undefined;
   if (!overrides.ask && process.stdin.isTTY) system.ask = async prompt => {
     input ??= createInterface({input: process.stdin, crlfDelay: Infinity});
     lines ??= input[Symbol.asyncIterator]();
-    system.print(prompt);
+    if(json)console.error(prompt);
+    else system.print(prompt);
     const reply = await lines.next();
     if (reply.done) throw Error('Input closed. Run again to finish the installation.');
     return reply.value;
@@ -1084,21 +1285,28 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
     const opts = options(args);
     if (opts.help) { system.print(help); return 0; }
     json = !!opts.json;
+    if(opts.command==='doctor')doctorCheck='Installation selection';
     const paths = destination(system, opts);
     if (opts.command === 'setup') return await setup(system, paths, opts);
+    if(doctorCheck)doctorCheck='Installation profile';
     const profile = profileFor(system, paths, opts.command === 'update');
-    if (opts.command === 'doctor') return await doctor(system, profile, opts);
+    if (opts.command === 'doctor') {
+      doctorCheck='Doctor report';
+      return await doctor(system, profile, opts);
+    }
     if (opts.command === 'uninstall' && !checkoutPresent(profile.root) && !readInstallation(profile.root))
       throw Error('Choose the installation checkout with CRUCIBLE_INSTALL_ROOT.');
     return await (opts.command === 'update' ? update(system, profile, opts) : uninstall(system, profile, opts));
   } catch (error) {
-    const message = (error as Error).message;
+    const message = errorDetail(error);
     // Filesystem errors can include contents in diagnostics from other tools. Report the operation and its fix.
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = (error as NodeJS.ErrnoException|null)?.code;
     const detail = code && ['EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'ENOSPC', 'EBUSY'].includes(code)
       ? `Could not access a required file (${code}). Check the selected paths, permissions and free space, then retry.`
       : code?.startsWith('ERR_PARSE_ARGS_') ? message + '\n' + help : message;
-    output(json ? JSON.stringify({ok:false, status:'error', error:detail}) : detail);
+    const checks=doctorCheck?[{name:doctorCheck,status:'FAIL',detail,required:true}]:undefined;
+    output(json ? reportOutput().json({ok:false,status:'error',error:detail,checks}) :
+      doctorCheck?`Crucible doctor\nFAIL | ${doctorCheck} | ${detail}`:detail);
     return 1;
   } finally { input?.close(); }
 }

@@ -29,7 +29,7 @@ test('the Codex repair tool commits only the model-supplied README on the grante
   writeFileSync(join(workspace.path, 'README.md'), original);
   await git.command(workspace.path, 'commit', '-am', 'failed draft');
   const failed = await git.candidate(workspace.path), grant = join(root, 'grant.json');
-  const tool = fileURLToPath(new URL('../experiments/temporal/test/codex-repair-tool.mjs', import.meta.url));
+  const tool = fileURLToPath(new URL('./temporal/codex-repair-tool.mjs', import.meta.url));
   const child = spawn(process.execPath, [tool, workspace.path, base, grant], { cwd: workspace.path, windowsHide: true, stdio: 'pipe' });
   const protocol = client(child);
   const stop = once(child, 'exit');

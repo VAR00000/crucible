@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noEmit": true, "skipLibCheck": true, "allowJs": true },
+  "exclude": [],
+  "include": ["workflows.ts", "worker-readiness.ts", "assignment-client.ts", "root-assignment.ts", "goal-preparation.ts", "planning-recovery.ts", "intake-turn-client.ts",
+    "../../test/temporal/store-recovery.test.mjs", "../../test/temporal/store-recovery-workflows.mjs", "../../test/temporal/deterministic-gates.test.mjs",
+    "../../test/temporal/check-tier-workflow.test.mjs", "../../test/temporal/check-tiers-case.mjs",
+    "../../test/temporal/derived-artifact-path.test.mjs", "../../test/temporal/remote-ci.test.mjs", "../../test/temporal/ticket-need.test.mjs"]
+}

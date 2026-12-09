@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
@@ -19,6 +19,7 @@ import {verificationPolicyHash} from '../src/verification-policy.ts';
 import {serializedCheck} from '../src/serialized-check.ts';
 import {FactoryStore,type Job} from '../src/store.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from '../src/temporal-evidence-signatures.ts';
+import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 
 const execute=promisify(execFile);
@@ -35,9 +36,12 @@ test('Temporal requires fresh integration for an affected check registered throu
   });
   mkdirSync(repo);
   mkdirSync(install);
+  mkdirSync(join(install,'scripts'));
+  copyFileSync(resolve('scripts/windows-job.cs'),join(install,'scripts','windows-job.cs'));
   symlinkSync(resolve('node_modules'),join(install,'node_modules'),'junction');
   writeFileSync(join(install,'package.json'),'{"type":"module"}');
   await execute(process.execPath,[resolve('node_modules/typescript/bin/tsc'),'--outDir',join(install,'dist')]);
+  copyBuiltWindowsJob(install);
 
   const config=join(repo,'herdr-factory.json'),brief=join(root,'brief.json');
   const script='affected-check-cli.js';
@@ -69,7 +73,7 @@ test('Temporal requires fresh integration for an affected check registered throu
   await git.command(repo,'add','README.md');
   await git.command(repo,'commit','-m','Update documentation');
   const candidate=await git.command(repo,'rev-parse','HEAD'),policyHash=verificationPolicyHash(project);
-  const activities=await import(new URL('../experiments/temporal/activities.mjs',import.meta.url).href);
+  const activities=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
   const policy=await activities.preparePolicy({id:randomUUID(),directory:join(root,'candidate'),cwd:repo},
     candidate,base,project,undefined,'workspace');
   assert.equal(policy.finding,undefined);
@@ -154,7 +158,7 @@ test('Temporal retries a declarative check when its selected executable is resto
   const observed=await run(failed);
   assert.equal(observed.state,'completed');
   assert.notEqual(observed.exitCode,0);
-  const activity=await import(new URL('../experiments/temporal/activities.mjs',import.meta.url).href);
+  const activity=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
   const receipt={candidate,base,policyHash,invocation:failed.id,directory:failed.directory,...observed};
   assert.equal(await activity.changedFailedCheckInputs(failed,receipt,fresh),false);
   copyFileSync(process.execPath,executable);
@@ -223,10 +227,15 @@ if __name__ == "__main__":
       mkdirSync(spec.directory,{recursive:true});
       const manifest=join(spec.directory,'invocation.json');
       writeFileSync(manifest,JSON.stringify(spec));
-      const workerExit=await execute(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{timeout:30000})
-        .then(()=>0,(error:NodeJS.ErrnoException)=>error.code);
-      const {exitCode}=JSON.parse(readFileSync(join(spec.directory,'result.json'),'utf8'));
-      assert.equal(workerExit,exitCode);
+      const worker=await execute(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{timeout:30000})
+        .then(({stdout,stderr})=>({code:0,signal:null,killed:false,stdout,stderr}),error=>({
+          code:error.code??null,signal:error.signal??null,killed:error.killed??false,
+          stdout:error.stdout??'',stderr:error.stderr??'',error:error.message,
+        }));
+      const result=join(spec.directory,'result.json');
+      assert.ok(existsSync(result),`Worker did not write ${result}. ${JSON.stringify(worker)}`);
+      const {exitCode}=JSON.parse(readFileSync(result,'utf8'));
+      assert.equal(worker.code,exitCode,JSON.stringify(worker));
       const stdout=readFileSync(join(spec.directory,'stdout.log'),'utf8');
       const stderr=readFileSync(join(spec.directory,'stderr.log'),'utf8');
       executions.push({exitCode,stdout,stderr});
@@ -243,7 +252,7 @@ if __name__ == "__main__":
       assert.equal(hasPassingCheckReceipt(spec),!affected&&exitCode===0);
       assert.equal(hasPassingCheckReceipt(spec,affected),exitCode===0);
     }
-    assert.equal(executions[0]?.exitCode,0);
+    assert.equal(executions[0]?.exitCode,0,JSON.stringify(executions[0]));
     assert.match(executions[0]!.stderr,/test_contract/);
     const affected=executions[1]!;
     assert.equal(affected.exitCode,0,affected.stderr);
@@ -295,15 +304,25 @@ test('an affected check never blocks an unmapped change: it runs its default com
   const docs=await commit();
   const api={paths:['api/'],executable:'node',args:['api.test.js']},web={paths:['web/'],executable:'node',args:['web.test.js']};
   const commands=(configuration:object,from:string,to:string)=>
-    planAffectedCheck(repo,JSON.stringify(configuration),from,to).map(({executable,args})=>[executable,...args]);
+    planAffectedCheck(repo,JSON.stringify(configuration),from,to).commands.map(({executable,args})=>[executable,...args]);
   assert.deepEqual(commands({components:[api,web]},base,docs),[['node','api.test.js'],['node','web.test.js']],
     'Without a default, an unmapped path runs every component');
   const fallback={components:[api,web],default:[{executable:'node',args:['--test']}]};
   assert.deepEqual(parseAffectedCheck(fallback).default,[{executable:'node',args:['--test']}]);
   assert.deepEqual(commands(fallback,base,docs),[['node','--test']],'A docs-only change runs the configured default');
+  const version={executable:process.execPath,args:['--version']};
+  const config={components:[{paths:['api/'],...version}]};
+  const log=(configuration:object,candidate:string,from=base)=>execute(process.execPath,
+    [resolve('src/affected-check-cli.ts'),JSON.stringify(configuration)],
+    {cwd:repo,env:{...process.env,HERDR_CHECK_BASE:from,HERDR_CHECK_CANDIDATE:candidate}}).then(result=>result.stdout);
+  const all=await log(config,docs);
+  assert.ok(all.includes(`${base}..${docs}`),all);
+  assert.match(all,/Unmapped paths.*"README\.md".*running every component because no default is configured/);
+  assert.match(await log({...config,default:[version]},docs),/Unmapped paths.*"README\.md".*running the configured default/);
   writeFileSync(join(repo,'api/a.js'),'2');
   const mixed=await commit();
   assert.deepEqual(commands(fallback,docs,mixed),[['node','api.test.js']],'Mapped changes keep their narrow selection');
+  assert.doesNotMatch(await log(config,mixed,docs),/Unmapped paths/);
   writeFileSync(join(repo,'web/w.js'),'2');writeFileSync(join(repo,'NOTES.md'),'n');
   const both=await commit();
   assert.deepEqual(commands(fallback,mixed,both),[['node','web.test.js'],['node','--test']]);

@@ -6,15 +6,16 @@ import {pathToFileURL} from 'node:url';
 import type {ModelPreferences} from '../../src/copilot-session.ts';
 import type {Invocation} from '../../src/herdr.ts';
 import type {AgentCommand,IntakeCommand} from '../../src/role-command.ts';
+import {testModel} from '../../src/test-model.ts';
 
-export const testModel={modelId:'gpt-6-luna',reasoningEffort:'low'} as const;
+export {testModel};
 export function installedVersion(output:string){return /Copilot CLI (\d+\.\d+\.\d+)/.exec(output)?.[1];}
 export function testModelPreferences():ModelPreferences{
   return Object.fromEntries(['orchestrator','developer','verifier'].map(role=>[role,{...testModel}]));
 }
 export function assertTestPreferences(preferences:ModelPreferences|undefined){
   for(const role of ['orchestrator','developer','verifier'] as const)
-    assert.deepEqual(preferences?.[role],testModel,'Inference tests require explicit Luna/Low for every role; preserve legacy fixtures and create a fresh test instead');
+    assert.deepEqual(preferences?.[role],testModel,'Inference tests require explicit test model/Low for every role; preserve legacy fixtures and create a fresh test instead');
 }
 type DelegateSettings={agents?:Record<string,Record<string,unknown>>;[key:string]:unknown};
 type DelegateSession={rpc:{agent:{list:(options:{includeBuiltInAgents:boolean})=>Promise<{agents:{id:string;name:string}[]}>};
@@ -26,16 +27,16 @@ export async function configureTestDelegates(session:DelegateSession){
   const descriptors=await session.rpc.tools.getBuiltinDescriptors();
   const types=descriptors.tools.find(tool=>tool.name==='task')?.inputSchema?.properties?.agent_type?.enum??[];
   const identifiers=new Set([...types,...agents.flatMap(agent=>[agent.id,agent.name])]);
-  assert.ok(identifiers.size,'Native agent discovery is empty; cannot enforce Luna/Low before delegation');
+  assert.ok(identifiers.size,'Native agent discovery is empty; cannot enforce test model/Low before delegation');
   const original=(await session.rpc.tools.getSubagentSettings()).subagents??{};
   const settings:DelegateSettings={...original,agents:{...original.agents}};
   for(const key of identifiers){
-    assert.ok(key,'Native agent lacks an identifier; cannot enforce Luna/Low');
+    assert.ok(key,'Native agent lacks an identifier; cannot enforce test model/Low');
     settings.agents![key]={...settings.agents![key],model:testModel.modelId,modelPolicy:'required',effortLevel:testModel.reasoningEffort};
   }
   await session.rpc.tools.updateSubagentSettings({subagents:settings});
   assert.deepEqual((await session.rpc.tools.getSubagentSettings()).subagents,settings,
-    'Native session did not retain explicit Luna/Low delegate settings');
+    'Native session did not retain explicit test model/Low delegate settings');
   return [...identifiers];
 }
 export async function testDelegateToolPolicy(session:DelegateSession,input:{toolName:string;toolArgs:unknown}){
@@ -44,10 +45,10 @@ export async function testDelegateToolPolicy(session:DelegateSession,input:{tool
     assert.ok(input.toolArgs&&typeof input.toolArgs==='object','Missing native task arguments');
     const args=input.toolArgs as Record<string,unknown>;
     const identifiers=await configureTestDelegates(session);
-    assert.ok(typeof args.agent_type==='string'&&identifiers.includes(args.agent_type),'Native task type is not configured for Luna/Low');
+    assert.ok(typeof args.agent_type==='string'&&identifiers.includes(args.agent_type),'Native task type is not configured for test model/Low');
     return {modifiedArgs:{...args,model:testModel.modelId,reasoning_effort:testModel.reasoningEffort}};
   }catch(error){
-    return {permissionDecision:'deny' as const,permissionDecisionReason:'Inference-test Luna/Low policy: '+String(error)};
+    return {permissionDecision:'deny' as const,permissionDecisionReason:'Inference-test test model/Low policy: '+String(error)};
   }
 }
 export function testDelegatePlugin(directory:string){
@@ -105,26 +106,26 @@ export function testIntakeCommand(command:IntakeCommand,directory:string):Intake
 export function assertTestLaunch(args:string[]){
   for(const [flag,expected] of [['--model',testModel.modelId],['--reasoning-effort',testModel.reasoningEffort]]){
     const positions=args.flatMap((arg,index)=>arg===flag?[index]:[]);
-    assert.ok(positions.length===1&&args[positions[0]!+1]===expected,'Inference tests require explicit Luna/Low; inherited or conflicting launch settings are unsupported');
+    assert.ok(positions.length===1&&args[positions[0]!+1]===expected,'Inference tests require explicit test model/Low; inherited or conflicting launch settings are unsupported');
   }
 }
 type NativeEvent={type:string;agentId?:string;data?:Record<string,unknown>};
 export function assertTestModelEvents(events:NativeEvent[]){
   const starts=events.filter(event=>event.type==='session.start'&&!event.agentId);
-  assert.ok(starts.length,'Missing actual native session evidence for Luna/Low');
+  assert.ok(starts.length,'Missing actual native session evidence for test model/Low');
   for(const event of [...starts,...events.filter(event=>event.type==='session.model_change'&&!event.agentId)]){
     const model=event.type==='session.start'?event.data?.selectedModel:event.data?.newModel;
     assert.ok(model===testModel.modelId&&event.data?.reasoningEffort===testModel.reasoningEffort,
-      'Installed Copilot did not retain Luna/Low; no fallback model or reasoning level is allowed');
+      'Installed Copilot did not retain test model/Low; no fallback model or reasoning level is allowed');
   }
   const configured=events.filter(event=>event.type==='subagent.configured');
   for(const event of configured){
     assert.ok(event.data?.model===testModel.modelId&&event.data?.reasoningEffort===testModel.reasoningEffort,
-      'Native delegate did not resolve to Luna/Low; no child-model fallback is allowed');
+      'Native delegate did not resolve to test model/Low; no child-model fallback is allowed');
   }
   for(const event of events.filter(event=>event.type==='subagent.started')){
     assert.ok(event.agentId&&configured.some(item=>item.agentId===event.agentId),
-      'Missing resolved native delegate model/reasoning evidence for Luna/Low');
+      'Missing resolved native delegate model/reasoning evidence for test model/Low');
   }
 }
 export function assertTestJournal(file:string){
@@ -184,15 +185,15 @@ async function checkSupport(){
   const requested=process.env.COPILOT_EXECUTABLE??'copilot.exe';
   const executable=isAbsolute(requested)?requested:execFileSync('where.exe',[requested],{encoding:'utf8',windowsHide:true}).trim().split(/\r?\n/)[0]!;
   const version=installedVersion(execFileSync(executable,['--version'],{encoding:'utf8',windowsHide:true}));
-  assert.ok(version,'Cannot identify installed Copilot CLI for Luna/Low capability check');
+  assert.ok(version,'Cannot identify installed Copilot CLI for test model/Low capability check');
   const sdk=process.env.COPILOT_SDK_PATH??join(process.env.LOCALAPPDATA!,'copilot/pkg/win32-x64',version,'copilot-sdk');
-  assert.ok(existsSync(join(sdk,'index.js')),'Installed Copilot SDK unavailable; cannot verify Luna/Low support');
+  assert.ok(existsSync(join(sdk,'index.js')),'Installed Copilot SDK unavailable; cannot verify test model/Low support');
   const {CopilotClient}=await import(pathToFileURL(join(sdk,'index.js')).href);
   const client=new CopilotClient({connection:{kind:'stdio',path:executable}});
   try{
     await client.start();
     const model=(await client.listModels()).find((item:{id:string})=>item.id===testModel.modelId);
-    assert.ok(model?.supportedReasoningEfforts?.includes('low')&&model.policy?.state!=='disabled',
-      'Installed Copilot does not expose enabled Luna/Low; inference test cannot run and will not fall back');
+    assert.ok(model?.supportedReasoningEfforts?.includes(testModel.reasoningEffort)&&model.policy?.state!=='disabled',
+      'Installed Copilot does not expose enabled test model/Low; inference test cannot run and will not fall back');
   }finally{await client.stop();}
 }

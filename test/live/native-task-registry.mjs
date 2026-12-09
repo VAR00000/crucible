@@ -39,7 +39,7 @@ else{
     try{
       session=await joinSession({tools:[]});
       const configured=await configureTestDelegates(session);
-      if(!configured.includes('general-purpose'))throw Error('Native registry witness type is unavailable for explicit Luna/Low');
+      if(!configured.includes('general-purpose'))throw Error('Native registry witness type is unavailable for explicit test model/Low');
       unsubscribe=session.on(event=>{if(event.agentId&&event.type.startsWith('subagent.'))lifecycle.push({type:event.type,agent:event.agentId,id:event.id,timestamp:event.timestamp});});
       const wait=async predicate=>{for(;;){const value=await predicate();if(value)return value;await setTimeout(100);}};
       const started=await session.rpc.tasks.startAgent({agentType:'general-purpose',model:testModel.modelId,name:'Registry witness',prompt:'Read README.md using a command, preserve source and return REGISTRY_READY. Do not delegate.'});
@@ -81,7 +81,7 @@ else{
 }
 console.log(JSON.stringify({root:control.root,invocation:control.id}));
 assertTestLaunch(control.invocation.args);
-assert.equal(control.delegatePolicy,1,'Retained registry fixture lacks pre-dispatch Luna/Low setup; preserve it and create a fresh test');
+assert.equal(control.delegatePolicy,1,'Retained registry fixture lacks pre-dispatch test model/Low setup; preserve it and create a fresh test');
 const handle=await adapter.launch(control.invocation);let observed;
 do{observed=await adapter.observe(handle);if(observed.state==='running')await setTimeout(1000);}while(observed.state==='running');
 writeFileSync(join(control.root,'observation.json'),JSON.stringify(observed,null,2));

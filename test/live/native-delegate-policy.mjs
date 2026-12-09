@@ -78,7 +78,7 @@ writeFileSync(ownerEntry,`import {spawnSync} from 'node:child_process';
   import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)};
   const identity=processIdentity(process.pid);attachWorkerJob(${JSON.stringify(id)},process.pid,identity);
   writeFileSync(${JSON.stringify(join(root,'owner.json'))},JSON.stringify({pid:process.pid,identity,job:${JSON.stringify(id)}}));
-  const result=spawnSync(${JSON.stringify(executable)},['--no-auto-update','--session-id',${JSON.stringify(id)},'--model','gpt-6-luna',
+  const result=spawnSync(${JSON.stringify(executable)},['--no-auto-update','--session-id',${JSON.stringify(id)},'--model','${testModel.modelId}',
     '--reasoning-effort','low','--experimental',...${JSON.stringify(permissionArgs)},'--plugin-dir',${JSON.stringify(plugin)},...${JSON.stringify(policyArgs)},
     ...${JSON.stringify(observerArgs)}],
     {stdio:'inherit'});
@@ -111,7 +111,7 @@ try{
       }
       await setTimeout(100);
     }
-    assert.deepEqual(workerModel,testModel,'Native worker observer did not return fresh Luna/Low settings in the guarded session');
+    assert.deepEqual(workerModel,testModel,'Native worker observer did not return fresh test model/Low settings in the guarded session');
   }
 }catch(error){
   writeFileSync(join(root,'failure.json'),JSON.stringify({root,version,permissionProfile:factoryPermissions?'accepted-factory':'native-default',error:String(error)}));

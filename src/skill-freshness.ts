@@ -8,6 +8,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {processIdentity} from './process-identity.ts';
 import {factoryHome} from './state-home.ts';
+import {pocockSkillsDirectory} from './engineering-skills.ts';
 
 export type SkillSnapshot={revision:string;files:Record<string,Record<string,string>>;catalog:string[];roots?:Record<string,string>};
 export type SkillFreshnessInput={pin:string;selected:Record<string,Record<string,string>>;baseline:SkillSnapshot;latest:SkillSnapshot;provenance?:Record<string,string>;latestProvenance?:Record<string,string>};
@@ -144,16 +145,16 @@ export function selectedSkillFiles(manifestPath:string,bundleRoot:string):Record
    const paths=new Set<string>();
   selected[name]={};for(const item of entries){const entry=item as {path:string;blob:string};if(!entry.path||entry.path.includes('..')||entry.path.includes('\\')||!/^[a-f0-9]{40}$/i.test(entry.blob))throw new LocalBundleError(`Invalid local skill source mapping: ${name}`);
     if(entry.path.split('/').some(part=>!part||part==='.'||part==='..')||paths.has(entry.path))throw new LocalBundleError(`Invalid or duplicate local skill path: ${name}/${entry.path}`);paths.add(entry.path);
-   const path=join(bundleRoot,'vendor/matt-pocock/.github/skills',name,entry.path);let content:string;
+   const path=join(bundleRoot,pocockSkillsDirectory,name,entry.path);let content:string;
    try{content=readFileSync(path,'utf8').replaceAll('\r\n','\n');}catch(error){throw new LocalBundleError(`Locally invalid pinned skill file: ${name}/${entry.path} (${String(error)})`);}
    const bytes=Buffer.from(content);
    const actual=createSha1('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');if(actual!==entry.blob)throw new LocalBundleError(`Locally invalid pinned skill file: ${name}/${entry.path}`);
    selected[name]![entry.path]=entry.blob;}
  }
- let licenseText:string;try{licenseText=readFileSync(join(bundleRoot,'vendor/matt-pocock/LICENSE'),'utf8').replaceAll('\r\n','\n');}catch(error){throw new LocalBundleError('Locally invalid pinned Matt Pocock license: '+String(error));}
+ let licenseText:string;try{licenseText=readFileSync(join(bundleRoot,pocockSkillsDirectory,'LICENSE'),'utf8').replaceAll('\r\n','\n');}catch(error){throw new LocalBundleError('Locally invalid pinned Matt Pocock license: '+String(error));}
  const licenseBytes=Buffer.from(licenseText);
  if(!manifest.license||createSha1('sha1').update(`blob ${licenseBytes.length}\0`).update(licenseBytes).digest('hex')!==manifest.license)throw new LocalBundleError('Locally invalid pinned Matt Pocock license');
- let attribution:string;try{attribution=readFileSync(join(bundleRoot,'vendor/matt-pocock/README.md'),'utf8').replaceAll('\r\n','\n');}catch(error){throw new LocalBundleError('Locally invalid Matt Pocock attribution: '+String(error));}
+ let attribution:string;try{attribution=readFileSync(join(bundleRoot,pocockSkillsDirectory,'README.md'),'utf8').replaceAll('\r\n','\n');}catch(error){throw new LocalBundleError('Locally invalid Matt Pocock attribution: '+String(error));}
  const attributionBytes=Buffer.from(attribution);if(!manifest.readme||createSha1('sha1').update(`blob ${attributionBytes.length}\0`).update(attributionBytes).digest('hex')!==manifest.readme)throw new LocalBundleError('Locally invalid Matt Pocock attribution');
  return selected;
 }
@@ -161,7 +162,7 @@ export function selectedSkillFiles(manifestPath:string,bundleRoot:string):Record
 type NoticeKind={kind:'availability';status:'unavailable'|'local-invalid'}|{kind:'change';changeSet:string};
 type State={bundle:string;completedCheckToken?:string;lastSuccess?:SkillFreshnessReport;lastAvailability?:string;availabilityNotice?:string;notifiedAvailability?:string;notifiedChangeSet?:string;notifiedChangeSets?:string[];noticeRetryAfter?:number;noticeRetryIdentity?:string;pendingNotice?:{token:string;kind:NoticeKind;createdAt:number;message:string};report?:SkillFreshnessReport};
 export async function runSkillFreshness(stateDirectory:string,root:string,now=()=>new Date(),fetcher?:SkillFreshnessApi):Promise<SkillFreshnessReport>{
- const manifestPath=join(root,'vendor/matt-pocock/bundle.json');mkdirSync(stateDirectory,{recursive:true});
+ const manifestPath=join(root,pocockSkillsDirectory,'bundle.json');mkdirSync(stateDirectory,{recursive:true});
  const requestedIdentity=skillBundleIdentity(root)??sha('missing local Matt Pocock bundle manifest'),file=join(stateDirectory,'freshness.json');
  const ownerAtEntry=readCheckOwner(stateDirectory),stateAtEntry=readState(file),overlappingOwner=ownerAtEntry?.bundleIdentity===requestedIdentity&&stateAtEntry.completedCheckToken!==ownerAtEntry.token?ownerAtEntry:undefined;
  const lock=acquireStateLock(stateDirectory);
@@ -310,15 +311,15 @@ export function retainedSkillFreshness(factoryState:string,identity=currentSkill
   lastSuccessAgeMs:lastSuccess?Math.max(0,Date.now()-Date.parse(lastSuccess.checkedAt)):undefined};
 }
 export function skillBundleIdentity(root:string):string|undefined{
- const manifestPath=join(root,'vendor/matt-pocock/bundle.json');let raw:string;
+ const manifestPath=join(root,pocockSkillsDirectory,'bundle.json');let raw:string;
  try{raw=readFileSync(manifestPath,'utf8');}catch{return sha('missing local Matt Pocock bundle manifest');}
  let manifest:{skills?:Record<string,{path:string;blob:string}[]>};try{const parsed=JSON.parse(raw);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return sha(raw);manifest=parsed as typeof manifest;}catch{return sha(raw);}
  const observed:{path:string;identity:string}[]=[];
  for(const [skill,entries] of Object.entries(manifest.skills??{}))for(const entry of Array.isArray(entries)?entries:[]){
   if(!/^[^./\\]+$/.test(skill)||typeof entry?.path!=='string'||entry.path.includes('\\')||entry.path.split('/').some(part=>!part||part==='.'||part==='..')){observed.push({path:`${skill}/<invalid>`,identity:'invalid'});continue;}
-  const path=join(root,'vendor/matt-pocock/.github/skills',skill,entry.path);try{observed.push({path:`${skill}/${entry.path}`,identity:sha(readFileSync(path))});}catch{observed.push({path:`${skill}/${entry.path}`,identity:'missing'});}
+  const path=join(root,pocockSkillsDirectory,skill,entry.path);try{observed.push({path:`${skill}/${entry.path}`,identity:sha(readFileSync(path))});}catch{observed.push({path:`${skill}/${entry.path}`,identity:'missing'});}
  }
- for(const file of ['LICENSE','README.md']){const path=join(root,'vendor/matt-pocock',file);try{observed.push({path:file,identity:sha(readFileSync(path))});}catch{observed.push({path:file,identity:'missing'});}}
+ for(const file of ['LICENSE','README.md']){const path=join(root,pocockSkillsDirectory,file);try{observed.push({path:file,identity:sha(readFileSync(path))});}catch{observed.push({path:file,identity:'missing'});}}
  return sha(JSON.stringify({manifest:raw,observed:observed.sort((a,b)=>a.path.localeCompare(b.path,'en'))}));
 }
 export function currentSkillBundleIdentity():string|undefined{return skillBundleIdentity(installedRoot);}

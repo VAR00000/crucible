@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {assertNoCopilotModelWork} from './copilot-effort-evidence.ts';
 
@@ -19,7 +20,7 @@ export function assertSettledLowBootstrap(events:CopilotEffortEvent[],checkpoint
  assert.ok(checkpoint.id&&checkpoint.provider==='copilot'&&checkpoint.session&&checkpoint.path&&checkpoint.cwd,'Incomplete Copilot checkpoint');
  assertSession(events,checkpoint.session);
  const start=events.find(event=>event.type==='session.start'&&!event.agentId)!;
- assert.deepEqual({model:start.data?.selectedModel,effort:start.data?.reasoningEffort},{model:'gpt-6-luna',effort:'low'},'Bootstrap root must be configured Luna/Low');
+ assert.deepEqual({model:start.data?.selectedModel,effort:start.data?.reasoningEffort},{model:testModel.modelId,effort:'low'},'Bootstrap root must be configured test model/Low');
  assert.equal(start.data?.context?.cwd,checkpoint.cwd,'Bootstrap root workspace changed');
  const turns=events.filter(event=>!event.agentId&&event.type==='assistant.turn_start');
  assert.ok(turns.length>=1,'Expected a completed Low root turn');
@@ -43,7 +44,7 @@ export function assertMetadataOnlySuffix(events:CopilotEffortEvent[],checkpoint:
  expected:{session:string;choice:Choice},actualChoice:Choice):void{
  assert.equal(expected.session,checkpoint.session,'Metadata session must reopen the exact checkpoint session');
  assert.ok(['low','high'].includes(expected.choice.reasoningEffort),'Metadata stage has an invalid reasoning effort');
- assert.deepEqual(expected.choice,{modelId:'gpt-6-luna',reasoningEffort:expected.choice.reasoningEffort},'Metadata stage must bind the exact Luna tuple');
+ assert.deepEqual(expected.choice,{modelId:testModel.modelId,reasoningEffort:expected.choice.reasoningEffort},'Metadata stage must bind the exact test model tuple');
  assert.deepEqual(actualChoice,expected.choice,'Metadata stage actual native choice differs from the expected tuple');
  assertNoCopilotModelWork(events);
  for(const event of events){
@@ -65,7 +66,7 @@ export function assertHistoryPrefix(before:Buffer,after:Buffer):void{
 
 /** Require Runner's real configured Low native resume to execute its continuation read. */
 export function assertConfiguredLowContinuation(invocation:any,checkpoint:CopilotContinuationCheckpoint,events:CopilotEffortEvent[],checkpointEventCount:number):void{
- assert.deepEqual(invocation.backend,{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},'Continuation must use configured Luna/Low');
+ assert.deepEqual(invocation.backend,{cli:'copilot',model:testModel.modelId,reasoning:'low'},'Continuation must use configured test model/Low');
  assert.equal(invocation.nativeResume?.provider,'copilot');
  assert.equal(invocation.nativeResume?.session,checkpoint.session,'Continuation must resume the same native checkpoint');
  assert.equal(invocation.nativeResume?.path,checkpoint.path,'Continuation checkpoint path changed');

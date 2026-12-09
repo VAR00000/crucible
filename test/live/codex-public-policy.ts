@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,readFileSync,writeFileSync,readdirSync,openSync,readSync,closeSync,realpathSync} from 'node:fs';
 import {join,resolve,relative,isAbsolute} from 'node:path';
@@ -48,7 +49,8 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
  const selected=nativeLaunchEnvironment(environment),bridgePaths=Object.fromEntries(['HERDR_CORE_PATH','HERDR_APP_PATH'].flatMap(name=>{
   const path=selected[name];return path===null?[]:[[name,{path,sha256:hash(path!)}]];
  }));
- const sourcePaths=['codebase-memory.ts','native-launch-environment.ts','invocation-worker.ts','herdr.ts','codex-worker.ts','mvp-hook.ts','mvp-native-hooks.ts',
+ const sourcePaths=['codebase-memory.ts','native-launch-environment.ts','invocation-worker.ts','herdr.ts','codex-worker.ts',
+  'mvp-hook.ts','mvp-hook-cli.ts','mvp-native-hooks.ts','mvp-read-scope.ts','mvp-read-shell.ts','serialized-check.ts',
   ...(metadataOnly?['codex-session.ts','codex-ui.ts']:[])]
   .map(name=>fileURLToPath(new URL('../../src/'+name,import.meta.url)));
  if(remoteGrant?.sourceTool)sourcePaths.push(realpathSync.native(remoteGrant.sourceTool));
@@ -65,14 +67,21 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
   assert.equal(realpathSync.native(native.executable),native.executable,'Guarded native executable must be canonical');
   boundMemory={...resolved,executableSha256:hash(resolved.executable)};
  }
- const manifest={executable:native.executable,executableHash:hash(native.executable),fixedArgs:native.args,catalog:policy.catalog,catalogHash:policy.sha256,metadataOnly,
+ const manifest={testModel,executable:native.executable,executableHash:hash(native.executable),fixedArgs:native.args,catalog:policy.catalog,catalogHash:policy.sha256,metadataOnly,
   remoteGrant:remoteGrant?{...remoteGrant,configHash:hash(join(remoteGrant.home,'config.toml'))}:undefined,
   bridgePaths,sourceFiles,codebaseMemory:boundMemory,
-  policyArgs:[...nativeTestPolicyArgs(policy.catalog),'-c','model="gpt-6-luna"','-c','model_reasoning_effort="low"']};
+  policyArgs:[...nativeTestPolicyArgs(policy.catalog),'-c',`model="${testModel.modelId}"`,'-c',`model_reasoning_effort="${testModel.reasoningEffort}"`]};
  const template=new URL(import.meta.url.endsWith('.ts')?'./codex-public-policy.cs':'../../../test/live/codex-public-policy.cs',import.meta.url);
  writeFileSync(join(source,'Program.cs'),readFileSync(template,'utf8').replace('__MANIFEST__',Buffer.from(JSON.stringify(manifest)).toString('base64')));
  const project=join(source,'codex.csproj');writeFileSync(project,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>codex</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>');
- await promisify(execFile)('dotnet',['build',project,'--nologo','--verbosity','quiet','--disable-build-servers','-o',output],{windowsHide:true,timeout:120000,maxBuffer:2*1024*1024});
+ // The launcher needs only the local SDK. Feed discovery and workload checks make its build host-dependent.
+ const restore=join(source,'NuGet.Config');
+ writeFileSync(restore,'<configuration><packageSources><clear /></packageSources></configuration>');
+ await promisify(execFile)('dotnet',['build',project,'--nologo','--verbosity','quiet','--disable-build-servers',
+  '-p:RestoreConfigFile='+restore,'-p:DisableImplicitLibraryPacksFolder=true','-p:NuGetAudit=false','-o',output],{cwd:source,
+  env:{...process.env,DOTNET_CLI_HOME:join(root,'dotnet-home'),NUGET_PACKAGES:join(root,'nuget-packages'),
+   DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true'},
+  windowsHide:true,timeout:120000,maxBuffer:2*1024*1024});
  const validator={executable:join(output,'codex.exe'),args:[]};
  const guarded={command:direct?{executable:native.executable,args:[...nativeTestPolicyArgs(policy.catalog)]}:validator,
   ...(direct?{validator}:{}),files:readdirSync(output).map(name=>({path:join(output,name),sha256:hash(join(output,name))})),

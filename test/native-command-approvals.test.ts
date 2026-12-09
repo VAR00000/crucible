@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -20,17 +21,22 @@ async function fixture(){
  const candidate=await git.command(repo,'rev-parse','HEAD');await git.command(repo,'switch','main');
  const workspace=await git.create({repo,target:'main'},'owned',join(root,'worker'),base),directory=join(root,'invocation');mkdirSync(directory);
  const invocation:Invocation={id:'owned-invocation',directory,cwd:workspace.path,executable:'codex',args:[],
-  backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},agent:{role:'developer',name:'Developer'},mvpMode:'change',
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},agent:{role:'developer',name:'Developer'},mvpMode:'change',
   routineApproval:{job:'owned',generation:1,workspace,repository:repo,target:'main',commits:[candidate]}};
  writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
  writeFileSync(join(directory,'native-session.json'),JSON.stringify({id:invocation.id,session:'thread'}));
  const record=(name:string,value:unknown)=>writeFileSync(join(directory,name+'.json'),JSON.stringify(value));
- const handler=()=>{const value=new NativeCommandApprovals(invocation,record);value.bindThread('thread');
+ const profiles=Array.from({length:4},(_,index)=>join(root,'profile-'+index+'.ps1'));
+ const handler=()=>{const value=new NativeCommandApprovals(invocation,record,{startupProfiles:async (shell,cwd)=>{
+  assert.equal(shell,join(process.env.WINDIR!,'System32','WindowsPowerShell','v1.0','powershell.exe'));
+  assert.equal(cwd,workspace.path);
+  return profiles;
+ }});value.bindThread('thread');
   value.observe({method:'turn/started',params:{threadId:'thread',turn:{id:'turn'}}});return value;};
  const command='git merge --ff-only '+candidate;
  const request=(id='request',override:Record<string,unknown>={})=>({id,method:'item/commandExecution/requestApproval',
   params:{threadId:'thread',turnId:'turn',itemId:'item',command,cwd:workspace.path,availableDecisions:['accept','decline','cancel'],...override}});
- return {root,repo,git,base,candidate,workspace,directory,invocation,record,handler,request,command,close:()=>rmSync(root,{recursive:true,force:true})};
+ return {root,repo,git,base,candidate,workspace,directory,invocation,record,handler,request,command,profiles,close:()=>rmSync(root,{recursive:true,force:true})};
 }
 
 async function withUpstream(f:Awaited<ReturnType<typeof fixture>>,branch='main'){
@@ -113,19 +119,21 @@ test('the exact Windows PowerShell envelope preserves a one-time scoped Git appr
  }finally{f.close();}
 });
 
-for(const mode of ['compound display','different action','extra argument','other executable','remote environment'] as const)
+for(const mode of ['compound display','different action','extra argument','other executable','remote environment','startup profile'] as const)
 test('PowerShell approval rejects '+mode,async()=>{
  const f=await fixture();
  const shell=join(process.env.WINDIR!,'System32','WindowsPowerShell','v1.0','powershell.exe');
  const request={kind:'command',environmentId:'local',command:JSON.stringify(shell)+" -Command '"+f.command+"'",
   commandActions:[{type:'unknown',command:f.command}],proposedExecpolicyAmendment:[shell,'-Command',f.command]};
  try{
+  if(mode==='startup profile')writeFileSync(f.profiles[0]!,'# A startup profile is present');
   const overrides={
    'compound display':{command:request.command+'; git status'},
    'different action':{commandActions:[{type:'unknown',command:f.command+'; git status'}]},
    'extra argument':{proposedExecpolicyAmendment:[shell,'-Command',f.command,'extra']},
    'other executable':{proposedExecpolicyAmendment:[join(f.root,'powershell.exe'),'-Command',f.command]},
    'remote environment':{environmentId:'remote'},
+   'startup profile':{},
   };
   assert.equal(await f.handler().handle(f.request('rejected',{...request,...overrides[mode]})),DEFER_CODEX_SERVER_REQUEST);
  }finally{f.close();}

@@ -1,3 +1,5 @@
+import {codexForegroundSessionCost} from './codex-foreground-cost.ts';
+import {foregroundCodexUsage,foregroundCostRechecked,foregroundHasCostLimits} from './invocation-cost.ts';
 import {restoreTemporalWorker} from './temporal-delegation.ts';
 import type {FactoryStore,NativeFrontend} from './store.ts';
 import type {Project} from './project.ts';
@@ -94,6 +96,7 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
  let session:Awaited<ReturnType<typeof openCodexSession>>|undefined,factory:ReturnType<typeof openNativeFactory>|undefined,observer:ReturnType<typeof codexInputObserver>|undefined;
  let delegation:ReturnType<typeof codexDelegationObserver>|undefined;const pendingDelegation:CodexNotification[]=[];
  let instructions:ReturnType<typeof codexInstructionObserver>|undefined,instructionError:string|undefined;
+ let cost:ReturnType<typeof codexForegroundSessionCost>|undefined;
  const ignoreInterrupt=()=>{};
  const reporting=new AbortController();
  const title=factoryPaneTitle('Orchestrator',basename(project.repo));
@@ -126,9 +129,23 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
  const ownedInputs=new Set<string>();
  process.on('SIGINT',ignoreInterrupt);
    const memory=await prepareCodebaseMemory(project.repo,project.codebaseMemory!==false);record('codebase-memory',memory);
+  let selectedModel=backend.model,selectedEffort=backend.reasoning;
+  const enforce=foregroundHasCostLimits(project,intake);
+  cost=codexForegroundSessionCost(enforce,(params,busy)=>{
+   if(!factory)throw Error('Native Codex foreground is not ready to admit a turn');
+   const {intake}=enforce?factory.context('model'):factory.boundContext();
+   return foregroundCodexUsage(store,intake,typeof params.model==='string'?params.model:selectedModel,
+    typeof params.effort==='string'?params.effort:selectedEffort,busy,!enforce);
+  },()=>binding.initializing?undefined:binding.session);
   session=await openCodexSession({id:job,command:codexFrontendCommand(command,bindingFile,process.env,memory),cwd:project.repo,directory,factoryPane:{role:'Orchestrator',title},
-   continueAfterNotificationError:true,
-   binding:backend,prompt:prompt+'\n\n'+codebaseMemoryGuidance(memory),instructions:suppliedInstructions,record,session:resuming?native.session:undefined,resumePath:resuming?previous!.codexSession!.path:undefined,
+   continueAfterNotificationError:true,foregroundCost:cost.foregroundCost,
+   binding:backend,prompt:prompt+'\n\n'+codebaseMemoryGuidance(memory),instructions:suppliedInstructions,record:(name,value)=>{
+    record(name,value);
+    if(name==='native-session'){
+     const selected=value as {model?:string;reasoning?:string};
+     selectedModel=selected.model??selectedModel;selectedEffort=selected.reasoning??selectedEffort;
+    }
+   },session:resuming?native.session:undefined,resumePath:resuming?previous!.codexSession!.path:undefined,
    diagnostics:data=>appendFileSync(join(directory,'stderr.log'),data),
    serverReady:server=>{binding={...binding,codexServer:server};publish();},
    threadReady:thread=>{
@@ -152,6 +169,7 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
    },contextReady:source=>{
     instructions=codexInstructionObserver(factory!,source);observeInstructions();
    },notification:event=>{
+    cost?.notification?.(event);
     const memoryStatus=codebaseMemoryRuntimeStatus(event);if(memoryStatus)record('codebase-memory-runtime',{provider:'codex',workspace:project.repo,...memoryStatus});
     observer?.accept(event);
     observeInstructions(event);
@@ -186,7 +204,10 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
     }
    }
   },true);
-  void observeCodexFactory(factory!,{signal:reporting.signal,refreshInstructions:()=>observeInstructions(),refreshGuidance,
+  void observeCodexFactory(factory!,{signal:reporting.signal,refreshInstructions:()=>{
+   observeInstructions();
+   if(enforce)observer!.recheckPending(()=>foregroundCostRechecked(store,factory!.context().intake.id));
+   },refreshGuidance,
    reportReady:()=>observer!.canReport(),
    report:(...args)=>observer!.report(...args),
    logTemporal:message=>new Promise<void>((resolve,reject)=>{
@@ -197,6 +218,7 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
  }finally{
   reporting.abort();
   instructions?.close();delegation?.close();observer?.close();session?.close();factory?.close();process.removeListener('SIGINT',ignoreInterrupt);
+  cost?.close();
   for(const current of store.intakes().filter(item=>item.native?.owner?.token===owner.token))
    // The entrypoint exits immediately after return. Keep this PID fenced until
    // its kill-on-close job has stopped every descendant; never release early.

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -10,7 +11,7 @@ import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
 import {codexRoleCommand} from '../src/codex-worker.ts';
 
 test('an authenticated worker can proceed while its viewer is still opening',async()=>{
- const binding={cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'};
+ const binding={cli:'codex' as const,model:testModel.modelId,reasoning:'low'};
  const actual={modelId:binding.model,reasoningEffort:binding.reasoning};
  const viewer=Promise.withResolvers<void>(),failure=Promise.withResolvers<unknown>();
  let started=false;
@@ -26,9 +27,9 @@ test('an authenticated worker can proceed while its viewer is still opening',asy
 test('a normal Codex launch rejects effective permissions broader than its workspace configuration', async () => {
   const connection = { request: async <T>(method: string) => method === 'config/read'
     ? { config: { approval_policy: 'on-request', sandbox_mode: 'read-only' } } as T
-    : { thread: { id: 'native-role', cliVersion: '0.166.0' }, model: 'gpt-6-luna', reasoningEffort: 'low',
+    : { thread: { id: 'native-role', cliVersion: '0.166.0' }, model: testModel.modelId, reasoningEffort: 'low',
       approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } } as T };
-  await assert.rejects(prepareCodexThread(connection, { binding: { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' },
+  await assert.rejects(prepareCodexThread(connection, { binding: { cli: 'codex', model: testModel.modelId, reasoning: 'low' },
     cwd: 'C:/worktree', prompt: 'Metadata only', command: { executable: 'codex.exe', args: [] } }), /qualified permission settings/);
 });
 
@@ -38,7 +39,7 @@ test('a resumed Codex launch rejects a changed permission binding before reopeni
     assert.equal(method, 'config/read');
     return { config } as T;
   } };
-  await assert.rejects(prepareCodexThread(connection, { binding: { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' },
+  await assert.rejects(prepareCodexThread(connection, { binding: { cli: 'codex', model: testModel.modelId, reasoning: 'low' },
     cwd: 'C:/worktree', prompt: 'Metadata only', session: 'retained-role',
     command: { executable: 'codex.exe', args: [], codexPermissions: {
       cwd: 'C:/project', fingerprint: codexPermissionFingerprint({ ...config, approval_policy: 'never' }),
@@ -48,9 +49,9 @@ test('a resumed Codex launch rejects a changed permission binding before reopeni
 test('a matching custom profile name cannot authorize an unrestricted normal launch', async () => {
   const connection = { request: async <T>(method: string) => method === 'config/read'
     ? { config: { default_permissions: 'routine' } } as T
-    : { thread: { id: 'native-role', cliVersion: '0.166.0' }, model: 'gpt-6-luna', reasoningEffort: 'low',
+    : { thread: { id: 'native-role', cliVersion: '0.166.0' }, model: testModel.modelId, reasoningEffort: 'low',
       approvalPolicy: 'on-request', sandbox: { type: 'dangerFullAccess' }, activePermissionProfile: { id: 'routine' } } as T };
-  await assert.rejects(prepareCodexThread(connection, { binding: { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' },
+  await assert.rejects(prepareCodexThread(connection, { binding: { cli: 'codex', model: testModel.modelId, reasoning: 'low' },
     cwd: 'C:/worktree', prompt: 'Metadata only', command: { executable: 'codex.exe', args: [] } }), /qualified permission settings/);
 });
 
@@ -97,9 +98,9 @@ test('authorized fresh workers select an allowed workspace profile without chang
   calls.push({method,params});
   if(method==='config/read')return {config:{sandbox_mode:null,default_permissions:null},origins:{}} as T;
   if(method==='permissionProfile/list')return {data:[{id:':workspace',allowed:true}],nextCursor:null} as T;
-  return {thread:{id:'thread',cliVersion:'0.167.0'},model:'gpt-6-luna',reasoningEffort:'low',approvalPolicy:'on-request',activePermissionProfile:{id:':workspace'},sandbox:{type:'workspaceWrite'}} as T;
+  return {thread:{id:'thread',cliVersion:'0.167.0'},model:testModel.modelId,reasoningEffort:'low',approvalPolicy:'on-request',activePermissionProfile:{id:':workspace'},sandbox:{type:'workspaceWrite'}} as T;
  }};
- await prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd,prompt:'Delegated coding and checks.',workspace:true});
+ await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd,prompt:'Delegated coding and checks.',workspace:true});
  const launch=calls.find(call=>call.method==='thread/start')!;
  assert.equal(launch.params.permissions,':workspace');
  assert.deepEqual(launch.params.config.projects,{[win32.resolve(cwd).toLowerCase()]:{trust_level:'trusted'}});
@@ -119,12 +120,12 @@ for(const override of [false,true])test(`an external worker worktree preserves s
  const connection={request:async<T>(method:string,params:Record<string,unknown>):Promise<T>=>{
   if(method==='config/read')return {config:{projects:{[repo]:{trust_level:'untrusted'}}},origins:{}} as T;
   if(method==='permissionProfile/list')return {data:[{id:':workspace',allowed:true}]} as T;
-  launch=params;return {thread:{id:'thread',cliVersion:'0.167.0'},model:'gpt-6-luna',reasoningEffort:'low'} as T;
+  launch=params;return {thread:{id:'thread',cliVersion:'0.167.0'},model:testModel.modelId,reasoningEffort:'low'} as T;
  }};
  const previous=process.env.GIT_DIR;
  try{
   if(override)process.env.GIT_DIR=join(foreign,'.git');
-  await prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd:workspace,prompt:'Assigned coding.',workspace:true});
+  await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd:workspace,prompt:'Assigned coding.',workspace:true});
  }finally{if(previous===undefined)delete process.env.GIT_DIR;else process.env.GIT_DIR=previous;}
  assert.ok(launch);assert.equal(Object.hasOwn(launch,'permissions'),false);assert.deepEqual(launch.config,{model_reasoning_effort:'low'});
 });
@@ -136,9 +137,9 @@ for(const policy of ['sandbox','profile','untrusted','extended-path','resumed','
    default_permissions:policy==='profile'?':read-only':null,
    projects:policy==='untrusted'?{'C:/Project':{trust_level:'untrusted'}}:policy==='extended-path'?{'\\\\?\\C:\\Project':{trust_level:'untrusted'}}:{}},origins:{}} as T;
   if(method==='permissionProfile/list')return {data:[{id:':workspace',allowed:policy!=='denied'}]} as T;
-  launch=params;return {thread:{id:'thread',cliVersion:'0.167.0'},model:'gpt-6-luna',reasoningEffort:'low'} as T;
+  launch=params;return {thread:{id:'thread',cliVersion:'0.167.0'},model:testModel.modelId,reasoningEffort:'low'} as T;
  }};
- await prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd:'C:/Project/worker',prompt:'Assigned work.',workspace:true,...(policy==='resumed'?{session:'thread'}:{})});
+ await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd:'C:/Project/worker',prompt:'Assigned work.',workspace:true,...(policy==='resumed'?{session:'thread'}:{})});
  assert.ok(launch);assert.equal(Object.hasOwn(launch,'permissions'),false);
  assert.deepEqual(launch.config,{model_reasoning_effort:'low'});
 });
@@ -164,9 +165,9 @@ for(const resumed of [false,true])test(`native ${resumed?'resumed':'fresh'} Code
  const calls:{method:string;params:Record<string,unknown>}[]=[];
  const connection={request:async<T>(method:string,params:Record<string,unknown>):Promise<T>=>{
   calls.push({method,params});
-  return {thread:{id:'native-thread',cliVersion:'0.167.0',path:'C:/native/thread.jsonl'},model:'gpt-6-luna',reasoningEffort:'low'} as T;
+  return {thread:{id:'native-thread',cliVersion:'0.167.0',path:'C:/native/thread.jsonl'},model:testModel.modelId,reasoningEffort:'low'} as T;
  }};
- const prepared=await prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd:'C:/project',
+ const prepared=await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd:'C:/project',
   prompt:'Current factory assignment: preserve dirty edits and verify the exact candidate.',...(resumed?{session:'native-thread'}:{})});
  assert.equal(prepared.thread.id,'native-thread');assert.equal(calls.length,1);
  assert.equal(calls[0]!.method,resumed?'thread/resume':'thread/start');
@@ -181,9 +182,9 @@ for(const fault of ['version','model','effort','session','uncertain'])test(`nati
  const connection={request:async<T>():Promise<T>=>{
   attempts++;if(fault==='uncertain')throw Error('Uncertain native startup acknowledgment');
   return {thread:{id:fault==='session'?'foreign':'native-thread',cliVersion:fault==='version'?'unsupported':'0.167.0'},
-   model:fault==='model'?'another-model':'gpt-6-luna',reasoningEffort:fault==='effort'?'high':'low'} as T;
+   model:fault==='model'?'another-model':testModel.modelId,reasoningEffort:fault==='effort'?'high':'low'} as T;
  }};
- await assert.rejects(prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd:'C:/project',
+ await assert.rejects(prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd:'C:/project',
   prompt:'Current assigned instructions.',session:'native-thread'}),/binding|identity|acknowledgment/);
  assert.equal(attempts,1);
 });
@@ -197,10 +198,10 @@ test('a sandboxed worker with project network hosts gets the workspace profile p
    calls.push({method,params});
    if(method==='config/read')return {config:{sandbox_mode:null,default_permissions:null},origins:{}} as T;
    if(method==='permissionProfile/list')return {data:[{id:':workspace',allowed:true}],nextCursor:null} as T;
-   return {thread:{id:'thread',cliVersion:'0.172.0'},model:'gpt-6-luna',reasoningEffort:'low',approvalPolicy:'on-request',
+   return {thread:{id:'thread',cliVersion:'0.172.0'},model:testModel.modelId,reasoningEffort:'low',approvalPolicy:'on-request',
     activePermissionProfile:{id:CODEX_NETWORK_PROFILE,extends:':workspace'},sandbox:{type:'workspaceWrite',networkAccess:true}} as T;
   }};
-  await prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd,prompt:'Install dependencies.',workspace:true,
+  await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd,prompt:'Install dependencies.',workspace:true,
    command:{executable:'codex.exe',args:[],network:['pypi.org','files.pythonhosted.org']}});
   const launch=calls.find(call=>call.method==='thread/start')!;
   assert.equal(launch.params.permissions,CODEX_NETWORK_PROFILE);
@@ -208,7 +209,7 @@ test('a sandboxed worker with project network hosts gets the workspace profile p
   assert.deepEqual(launch.params.config.permissions[CODEX_NETWORK_PROFILE],{extends:':workspace',network:{enabled:true,domains:{'pypi.org':'allow','files.pythonhosted.org':'allow'}}});
   // Through the worker's real adapter: the captured hosts reach the session.
   calls.length=0;
-  const invocation={id:'i',directory:cwd,cwd,executable:'codex.exe',args:[],backend:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'},
+  const invocation={id:'i',directory:cwd,cwd,executable:'codex.exe',args:[],backend:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'},
    backendCommand:{executable:'codex.exe',args:[],network:['pypi.org'],approvalWaitMinutes:5}};
   const adapted=codexRoleCommand(invocation);
   assert.deepEqual([adapted.network,adapted.approvalWaitMinutes],[['pypi.org'],5]);
@@ -218,9 +219,9 @@ test('a sandboxed worker with project network hosts gets the workspace profile p
   const elevated={request:async<T>(method:string,params:Record<string,unknown>):Promise<T>=>{
    calls.push({method,params});
    if(method==='config/read')return {config:{sandbox_mode:null,default_permissions:null},origins:{}} as T;
-   return {thread:{id:'thread',cliVersion:'0.172.0'},model:'gpt-6-luna',reasoningEffort:'low',approvalPolicy:'never',sandbox:{type:'dangerFullAccess'}} as T;
+   return {thread:{id:'thread',cliVersion:'0.172.0'},model:testModel.modelId,reasoningEffort:'low',approvalPolicy:'never',sandbox:{type:'dangerFullAccess'}} as T;
   }};
-  await prepareCodexThread(elevated,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd,prompt:'Install dependencies.',workspace:true,yolo:true,
+  await prepareCodexThread(elevated,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd,prompt:'Install dependencies.',workspace:true,yolo:true,
    command:{executable:'codex.exe',args:['--yolo'],network:['pypi.org']}});
   const start=calls.find(call=>call.method==='thread/start');
   assert.ok(start,'the elevated thread started');

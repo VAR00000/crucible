@@ -1,3 +1,4 @@
+export const codexBudgetHeld=-32001;
 export interface CodexNotification {method:string;params:unknown}
 /** An observer must leave approvals to the native interactive client. */
 export const DEFER_CODEX_SERVER_REQUEST=Symbol('defer native Codex server request');

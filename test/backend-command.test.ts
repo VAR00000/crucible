@@ -108,6 +108,19 @@ test('admitted commands bind the goal; only Codex follows the admitted yolo sett
  }finally{f.store.close();}
 });
 
+test('a superagent grant pins the legacy Copilot command for planning and workers',()=>{
+ const f=fixture();try{
+  const intake=f.store.createIntake(f.project.id,'Describe the export contract.');
+  const developer=backendAgentCommand(undefined,f.commands,true,true)('developer',f.job,f.project);
+  const planner=backendIntakeCommand(undefined,f.commands,true)(intake,f.project);
+  for(const command of [developer,planner]){
+   assert.equal(command.executable,f.commands.copilot.executable);
+   assert.equal(command.args[0],f.commands.copilot.args[0]);
+   assert.ok(command.args.includes('--yolo'));
+  }
+ }finally{f.store.close();}
+});
+
 test('codebase memory provider arguments bind the MCP server to the requesting worktree without editing user config',()=>{
  const root='C:\\workers\\job-a',otherRoot='C:\\workers\\job-b';
  const executable='C:\\Users\\worker\\AppData\\Local\\Programs\\codebase-memory-mcp\\0.12.1\\codebase-memory-mcp.exe';

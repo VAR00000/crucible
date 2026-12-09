@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -85,8 +86,12 @@ test('the invocation worker withholds a role when a retained Temporal issue chan
     assert.match(result.failure, /failed validation for role launch/);
     writeFileSync(file, original);
     const approved = stage('approved');
-    await execute(process.execPath, [worker, approved.manifest], { timeout: 20_000 });
+    await execute(process.execPath, [worker, approved.manifest],
+      {env:{...process.env,CRUCIBLE_MACHINE_LEASES:'0'},timeout:20_000});
     assert.equal(readFileSync(marker, 'utf8'), 'launched');
+    const started = JSON.parse(readFileSync(join(approved.directory,'started.json'),'utf8'));
+    assert.equal(started.deadlineAt,Date.parse(started.startedAt)+approved.invocation.timeoutMs!);
+    assert.equal(existsSync(join(approved.directory,'machine-admitted.json')),false);
     writeFileSync(file, 'Changed after completion');
     const adapter = new HerdrAdapter();
     lookupAdapter(adapter, async args => {
@@ -656,6 +661,7 @@ for(const mode of ['final','malformed','background','unnamed','large-tail','late
       }
     },50);`);
   const handle=await adapter.launch({id,directory,cwd:directory,executable:process.execPath,args:[script],stdin:'Complete retained assignment',
+    instructions:captureInstructions(directory),
     nativeCopilot:true,codebaseMemory:false,...(mode==='unnamed'?{}:{agent:{role:'developer',name:'Developer · native-fixture'}})} as any);
   try{
     await setTimeout(800);
@@ -735,18 +741,21 @@ test('a native reader holding the initial process record cannot interrupt comman
       while(!(Test-Path -LiteralPath (Join-Path $directory 'reader-release')) -and [DateTime]::UtcNow -lt $end){[Threading.Thread]::Sleep(10)}
     }finally{$stream.Dispose()}`);
   const reader=promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-File',script,directory],{windowsHide:true,timeout:15000});
-  const adapter=new HerdrAdapter();let handle:Awaited<ReturnType<HerdrAdapter['launch']>>|undefined;
+  const adapter=new HerdrAdapter(undefined,{...process.env,CRUCIBLE_MACHINE_LEASES:'1'});let handle:Awaited<ReturnType<HerdrAdapter['launch']>>|undefined;
   const until=async(predicate:()=>boolean)=>{const end=Date.now()+10000;while(!predicate()&&Date.now()<end)await setTimeout(10);assert.ok(predicate());};
   try{
     await until(()=>existsSync(join(directory,'reader-ready')));
     handle=await adapter.launch({id:crypto.randomUUID(),directory,cwd:directory,executable:process.execPath,
       args:['-e','setTimeout(()=>{console.log("completion-under-reader");process.exit(7)},50)']});
     await until(()=>existsSync(join(directory,'reader-locked')));
-    assert.equal(JSON.parse(readFileSync(join(directory,'started.json'),'utf8')).childPid,undefined,'The reader holds the initial wrapper record');
+    const receipt=readFileSync(join(directory,'started.json'),'utf8');
+    assert.equal(JSON.parse(receipt).childPid,undefined,'The reader holds the initial wrapper record');
     let observed=await adapter.observe(handle);const end=Date.now()+8000;
     while(observed.state==='running'&&Date.now()<end){await setTimeout(25);observed=await adapter.observe(handle);}
     assert.equal(observed.state,'completed');assert.equal(observed.exitCode,7);
     assert.match(readFileSync(join(directory,'stdout.log'),'utf8'),/completion-under-reader/);
+    assert.equal(readFileSync(join(directory,'started.json'),'utf8'),receipt);
+    assert.equal(JSON.parse(readFileSync(join(directory,'machine-admitted.json'),'utf8')).id,handle.id);
   }finally{writeFileSync(join(directory,'reader-release'),'release');await reader;if(handle)await adapter.stop(handle);}
 });
 

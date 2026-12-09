@@ -9,7 +9,7 @@ Put `crucible.json` at the repository root. Discovery prefers it over `herdr-fac
 | Check field | Value and effect |
 | --- | --- |
 | `name` | Display name. It identifies an exclusive check within the repository. |
-| `kind` | `"test"` (default) runs a command. `"affected"` selects commands from changed paths. |
+| `kind` | `"test"` (default) runs a command. `"affected"` selects commands from changed paths. `"ci"` requires a [remote pipeline result](#remote-ci-checks). |
 | `executable` and `args` | Program and string argument array for an ordinary check. |
 | `tier` | `"fast"` (default) runs at candidate verification. `"full"` runs at integration. |
 | `exclusive` | Set `true` when checks need a shared port, database or device. Runs of the same named project check take turns. Configured full-tier checks and agent evidence commands for them already share this queue. |
@@ -19,7 +19,11 @@ Put `crucible.json` at the repository root. Discovery prefers it over `herdr-fac
 | `verificationClass` | `"short"` assigns an ordinary command to the Windows short-check slot. |
 | `crossBaseInputs` | `{"exclude":["exact/repo-relative/path"]}` declares inputs for receipt reuse across a change of base. |
 
-`checks` must be nonempty outside bootstrap. Declare coverage, mutation or other measurements as commands if the project requires them. The old `quality` block is rejected.
+An empty or omitted `checks` array starts a goal with a setup ticket. Configure ordinary measurements such as coverage as commands.
+
+Set the optional top-level `mutation` object with `executable`, `args`, and optionally `timeoutMs` and `maxSurvivors` (default 0). The command receives the committed repository-relative changed paths as a JSON array in `HERDR_MUTATION_FILES`, including both paths for a rename. Exit zero and write one JSON array of surviving mutant descriptions to stdout (up to 64 KiB). Write other diagnostics to stderr. Crucible rejects malformed reports, failed commands and counts above the threshold. The ticket shows `mutation: not configured` when the check is absent.
+
+Checks do not install dependencies automatically. With `cleanChecks` enabled, declare installation in `checks` or use a command that prepares its own environment each time it runs. `crucible init` and `crucible config` warn when they see a Node or Python project with no recognizable install step. Both accept `--json` and report this under `warnings`.
 
 | Repository marker | Inferred checks if no project settings supply them |
 | --- | --- |
@@ -32,14 +36,82 @@ Put `crucible.json` at the repository root. Discovery prefers it over `herdr-fac
 
 Declare commands explicitly for ambiguous projects and Node projects using a different package manager. Explicit project checks take precedence. The runtime can refresh automatically inferred npm checks when the manifest changes. See the [Python example](../examples/project.python.json) and [C# example](../examples/project.csharp.json).
 
+### Project contracts
+
+`crucible contract check [project] [--json]` reads `.factory/contract.yaml`. Run it from the repository, or supply a registered project ID, repository directory, or project config path.
+
+Each of the three YAML lists may be empty. Every entry includes `stage` and `ticket` to identify where it was introduced. Use a string for the stage and a string or positive integer for the ticket.
+
+| List | Entry fields |
+| --- | --- |
+| `api` | `name`, `kind`, and a one-line `signature` |
+| `invariants` | `id` such as `INV-1`, `text`, and `kind`. Use `method` for `checkable` entries (`code-inspection`, `grep`, `file-structure`, `lint-rule`, or `import-contract`) and `test_tag` for `testable` entries. |
+| `ambiguities` | `question`, `decision`, `confidence` (`low`, `medium`, or `high`), and a list of strings under `alternatives` |
+
+Coverage uses the latest goal in the selected Factory state. Name a configured check after its invariant ID to match its retained receipt. For tagged tests, the command reads a `test-results.json` array in the goal's retained artifact directory. Each record has a `tags` string array and a `status` of `not-run`, `passed`, or `failed`. A configured check or recorded test tag without a pass is pending. An invariant without its corresponding check or test tag evidence is missing.
+
+### Remote CI checks
+
+Add a `ci` entry alongside at least one local command in the project's `checks` array. The entry authorizes Crucible to use the named Git remote and branch prefix for CI. For GitHub Actions, configure the workflow to run on `push` to that prefix, for example `crucible/ci/**`. Use the workflow's filename under `.github/workflows` or its numeric ID as a string.
+
+```json
+{
+  "checks": [
+    { "name": "Unit tests", "executable": "node", "args": ["--test"] },
+    {
+      "kind": "ci",
+      "name": "GitHub build",
+      "provider": "github-actions",
+      "remote": "origin",
+      "branchPrefix": "crucible/ci",
+      "workflow": "build.yml",
+      "timeoutMs": 1800000
+    }
+  ]
+}
+```
+
+The named remote must have one GitHub push URL. Give the worker Git credentials that can create and delete temporary branches and whose pushes trigger workflows. For private repositories, supply `GH_TOKEN` or `GITHUB_TOKEN` with Actions read access in the worker environment. Keep credentials out of the config and remote URL.
+
+Goal admission requires a current Temporal worker for projects with CI checks. After the local candidate checks pass, a named-remote check pushes the exact candidate to `<branchPrefix>/<unique ID>` and waits durably for its matching push run. Each configured check gets one temporary branch per attempt. A source repair with a new commit needs its own passing run. The Verifier receives the passing CI results. Internal contributions skip CI.
+
+**Waiting for CI** links to the run when available. `timeoutMs` is a positive wait in milliseconds, up to 24 hours, with a default of one hour. For named remotes, the polling window starts after the candidate push succeeds. The configured owner timeout bounds publication and polling together. Crucible retries an unavailable service within the polling window. If the run is still queued at the deadline, Crucible waits for Re-check on the same candidate. A failed run or a pipeline that started and exceeded the deadline sends evidence to the Developer for repair.
+
+Crucible retains the conclusion, run URL, failed jobs and bounded, redacted log tails. It retries failed tracker comments with that evidence. Crucible records unconfirmed branch removals and retries them on a later CI attempt only when the Git remote name, push URL and branch prefix match the saved values. Entries with changed settings stay pending. `crucible doctor --offline` lists the saved remote, repository and branch name for manual removal by the repository owner. The repository owner controls remote merges and auto-merge settings.
+
+#### CI on a scrubbed public copy
+
+Use `export` in a CI check when the source repository and its public copy are separate. The Runner omits the committed `.publish-exclude` and applies its exclusions outside `.github/`. Keep the required private deny-list outside every repository at `~/.crucible/public-denylist.txt` or the worker's `CRUCIBLE_PUBLIC_DENYLIST` path.
+
+```json
+{
+  "kind": "ci",
+  "name": "Public GitHub build",
+  "provider": "github-actions",
+  "branchPrefix": "crucible/ci",
+  "workflow": "ci.yml",
+  "export": {
+    "repository": "VAR00000/crucible",
+    "base": "main",
+    "author": "Crucible CI <ci@example.invalid>"
+  }
+}
+```
+
+The Runner copies `.github/` from the locally verified base and scans the resulting tree. The CI receipt reports dropped candidate changes under `.github/`. The Runner creates one scrubbed commit on the public base tip, pushes it using the machine's Git credentials, matches the Actions run to that commit, and deletes the temporary branch afterwards. One worker at a time holds the destination lock through that sequence.
+
+Reserve the configured branch prefix for temporary exports. The Runner sweeps those branches at worker startup, before a push, and when an attempt finishes. `crucible doctor` lists leftover branches under configured prefixes, and `crucible doctor --fix` sweeps them under the same lock. Export mode uses the public repository directly. A builder's configured `selfTarget` requires export mode for CI.
+
 ## Global CLI backend selection
 
 Use `%LOCALAPPDATA%\crucible\config.json` to set a default and per-role overrides. The CLI names are `copilot`, `codex` and `claude`. Install and sign in to each selected CLI. Use model and reasoning values supported by that CLI and account. Without backend settings Crucible uses its built-in Copilot default.
 
+The built-in Copilot defaults and the setup recommendations for Codex and Copilot prefer `gpt-6.2-sol` for Developer and `gpt-6.2-astra` for Verifier, both at `medium` effort. Explicit settings take precedence. Model-backed tests and live acceptance use the [release smoke model and effort](ENGINEERING.md#release-smoke-and-guard-replay).
+
 ```json
 {
   "version": 1,
-  "default": { "cli": "codex", "model": "gpt-6-luna", "reasoning": "low" },
+  "default": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
   "roles": {
     "rulingReview": { "cli": "claude", "model": "claude-haiku-5-5", "reasoning": "low" }
   }
@@ -64,9 +136,30 @@ Run `crucible config` in the target repository to see the effective bindings and
 
 Both files accept `permissions`. Project fields override global fields individually. `--yolo` and `--no-yolo` override `yolo` for a launch. Recovery retains the policy for a pending turn.
 
+The read guard observes by default. It records would-be refusals for native file tools, shell commands and Codebase Memory in each invocation's guard events and lets the calls proceed. Ticket details show observations. The dashboard and `crucible doctor` show retained observations and denials by release. A stopped delivery with verified guard evidence shows a Crucible fault with the denied command and rule. Write restrictions and approval requirements still apply.
+
+To try experimental enforcement, set `$env:CRUCIBLE_READ_GUARD = 'enforce'` in the environment that launches Crucible and its worker. Unset it or use `observe` to restore observation. Enforcement rejects reads of regular files with multiple hard links and gives the same denial for an outside path whether it exists or is missing. Git history reads require a captured branch and use the assigned checkout and object store. Commits must be reachable from the assigned branch or its reserved base, or from the project target during intake.
+
+| Read grant | Purpose |
+| --- | --- |
+| Assigned worktree | Developers and Verifiers inspect the assigned source. Triage and ruling review inspect the same checkout read-only. |
+| Project checkout | Background intake, coordination, triage and ruling review inspect the project read-only. |
+| Captured instruction bundle | Each guarded turn reads the role guidance and skills it received. |
+| Invocation directory, installed runtime, role prompts, skills and bound executables | Each guarded turn can inspect its transcript and installed resources and run the supplied read helpers. |
+| Retained issue files and house rules supplied to intake | The Orchestrator can resolve requirements from the named sources. |
+| Listed job worktrees and the retained coordination directory | The Orchestrator can inspect the assignments and evidence for the coordination request. |
+| Ticket owner's invocation directory | Triage and ruling review can inspect the retained evidence for that ticket. |
+| Assigned retained evidence | Developers and Verifiers can retrieve it through the bounded evidence reader. |
+
+The provider opens the path after the hook checks it. Project checks execute code that can read anything the worker's Windows identity can read. The Developer write-scope guard protects against accidental out-of-worktree writes in shell commands, and admitted project tests run with the worker's host permissions. The separate restricted Windows worker identity ticket tracks OS-level isolation. [Security notes](SECURITY.md#worker-read-guard)
+
+`git add -A` stages worktree changes, including hard-linked files. `git stash list` and `git branch -vv` can show names from sibling worktrees of the same repository.
+
+For recursive searches, use a source directory as the root. `rg --no-ignore` can search a whole checkout while excluding hidden Git metadata when used without `--hidden` or glob filters.
+
 | Field | Default | Effect |
 | --- | --- | --- |
-| `yolo` | `true` | Unrestricted mode. Set `false` for Codex's native sandbox and prompts. Copilot and Claude workers use their unattended modes. |
+| `yolo` | `true` | Unrestricted native provider mode. Set `false` for Codex's native sandbox and prompts. Copilot and Claude workers use their unattended modes. |
 | `network` | empty list | Hostnames allowed by the sandboxed Codex worker policy. |
 | `approvalWaitMinutes` | `30` | Time a supported approval can wait for the owner before it is declined. |
 
@@ -74,25 +167,59 @@ Supported approval requests offer **Approve** and **Decline** in the dashboard. 
 
 ### New repositories and bootstrap
 
-Run `crucible init` at a target repository root or pass a new directory. It creates Git on `main` if needed and uses the current branch in an existing repository. It writes `crucible.json` and adds starter `AGENTS.md` if absent. It commits the setup files using your Git identity. It refuses a subdirectory of another repository and Crucible's own source.
+Run `crucible init` at a target repository root or pass a new directory. It creates Git on `main` if needed and uses the current branch in an existing repository. It writes `crucible.json` and adds starter `AGENTS.md` if absent. It commits the setup files using your Git identity. It refuses a subdirectory of another repository.
 
-Use one `--check "<name>=<command line>"` per explicit check. Without those flags, `init` infers checks when possible. An empty repository or one with only placeholder files can start with `"bootstrap": true` and `"checks": []`. The first delivery must commit the real checks and remove `bootstrap`. Delivery verifies against that committed policy.
+Crucible refuses Factory clones by default. A separate builder installation can set `selfTarget` to one absolute clone path in its global `config.json` (`CRUCIBLE_CONFIG` when set). `crucible config` shows the configured path. The builder's running checkout and its linked worktrees are always ineligible as project roots. An eligible Factory clone and its Git metadata must be outside the builder's checkout and state directory. Crucible uses its own ticket worktrees for assignments bound to the named clone.
+
+The guard prevents accidental targeting of the live installation, with deeper deliberate constructions inside the clone's Git metadata and malicious workers outside its threat model.
+
+Use one `--check "<name>=<command line>"` per explicit check. Without those flags, `init` infers checks when possible. An empty repository or one with only placeholder files can start with `"bootstrap": true` and `"checks": []`. The setup ticket commits the real checks and removes `bootstrap`. Feature tickets wait for setup delivery and use the checks from its delivered commit.
 
 `--force` rewrites existing setup and converts `herdr-factory.json` to `crucible.json`. `--github` requests creation and a push through `gh`. It defaults to private and accepts an optional owner and repository name. Without it, initialization is local.
 
 ## Repair rounds, re-checks and the findings ledger
 
-`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. `maxRepairRounds` defaults to 5. The budget charges a Verifier rejection or a source change made in response to a failed check. Merge failures have a separate bound. A material amendment renews the allowance. The dashboard keeps lifetime counts by cause.
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the shared candidate gate and Verifier rejection limit (N, default 5).
+
+| Rung | When it applies |
+|---|---|
+| Repair | The first rejection sends findings to the Developer. |
+| Focused repair | From the second rejection, or earlier when recurring findings, a rebuttal, or check evidence supplies focused guidance. |
+| Triage | At rejection N−2, or earlier for repeated findings, a rejection after a ruling, an undefined term, a Developer ruling request, or new in-scope defects. One Orchestrator turn per rejection and brief revision considers all applicable signals. It can answer with a split or narrowing, using any narrowing evidence from the ledger. An applied ruling preserves the remaining rounds. A required check can be triaged once per candidate. |
+| Environmental re-check | After source review, the first environmental check failure on a candidate retries automatically using the retained Developer result. Retrying locally after a busy peer clears uses that allowance. A changed candidate starts a new allowance. |
+| Environmental owner hold | After source review, a second environmental failure on the same candidate opens a Re-check hold with the required check and its observed evidence. Neither failure consumes a Developer repair round. An explicit Re-check grants a fresh attempt. |
+| Owner hold | At rejection N, when triage needs the owner or cannot proceed, or when the evidence requires a direct owner decision. If narrowing qualifies after the triage turn is used, the hold shows the option and its findings. An approved scope change applies before the next Developer attempt. Other owner answers allow two Developer attempts before the next hold. |
+| End | The owner deadline expires or the rounds run out without an eligible owner. A contribution sends its hold to the parent. |
+
+An accepted split or narrowing starts a new brief and resets the ladder. The dashboard keeps lifetime repair counts by cause.
 
 The Developer receives actionable findings and check failure evidence. Crucible retains findings and decisions with the ticket. The ledger gives findings stable IDs and tracks repeats and resolved findings across runs of the ticket. A Developer rebuttal can get a fresh assessment of the same candidate. Matching evidence can carry forward when the runtime verifies that it still applies.
 
-For eligible holds, the Orchestrator can request a re-check, propose a conservative ruling, split the ticket or ask the owner. A proposed ruling goes through independent review. With automatic application enabled, `autonomy: "conservative"` allows validated conservative decisions and `autonomy: "ask"` asks the owner about proposed decisions. When the dashboard offers **Override**, it revokes the recorded decision and asks how to continue.
+For eligible holds, the Orchestrator can request a re-check, propose a conservative ruling, split or narrow the ticket, or ask the owner. Rulings, splits and narrowing proposals go through independent review. With automatic application enabled, `autonomy: "conservative"` allows validated conservative decisions and `autonomy: "ask"` asks the owner about proposed decisions. When the dashboard offers **Override**, it revokes the recorded decision and asks how to continue.
+
+For a tracker-bound ticket, `triage.narrowingRounds` sets how many successive reviews must find distinct defects within current acceptance before triage considers narrowing. It defaults to 2. Set a positive integer in global `config.json` or override it in the project's `crucible.json`. Narrowing uses inline findings with a named mechanism and a verbatim acceptance citation. Repeated mechanisms and undefined terms go through ruling triage. The owner can request early consideration with `crucible narrow --intake <intake-id> <outcome>` while the ticket is running. It takes effect on the next eligible rejection.
+
+Triage treats any deferral of current acceptance as narrowing. A proposal states what ships, what the request gives up and the follow-up's acceptance. An optional switch adds an off-by-default delivery criterion. The independent reviewer must clear the proposal before **Narrow as proposed** is offered. If review is unavailable or objects, the owner sees why and can continue repairs under the current acceptance.
+
+Unless `triage.autoApply` is enabled, the owner approves the proposal for the current run and brief revision. A rerun starts from its own brief. Crucible files the tracker follow-up with the open findings before applying the cut. Filing retries look up the exact decision marker and reuse the follow-up. Delivery requires a final Verifier pass on the delivered commit with evidence for each remaining criterion. The original issue and goal receipt link the follow-up. The dashboard shows **Narrowed**, the follow-up link and completed Verifier review rounds.
+
+**Known limits.** Two overlapping split retries, a change of the filing account, or a badly skewed worker clock can still produce a second remainder ticket. The owner can close the duplicate.
 
 Set the boolean `triage.autoApply` in the global `config.json` or override it in the project `crucible.json`. It defaults to `false` because independent reviews found that a proposal could clear despite changing a requirement. [Issue 593](https://github.com/VAR00000/crucible/issues/593)
 
-A check that ran and failed after a passed review can run once more on the same candidate and base before it goes back to the Developer. Repeated failure on unchanged source can leave the ticket held for **Re-check**. Fix the prerequisite and choose that action to rerun the necessary checks on the retained candidate. **Run again** asks the Orchestrator to start a new run of a stopped ticket. Availability depends on ticket state.
+A missing prerequisite in a candidate check goes back to the Developer even if it is restored during the wait. The wait uses the check's configured timeout, or the default check timeout when the command has no deadline. A check that ran and failed after a passed review can run once more on the same candidate and base before it goes back to the Developer. Repeated failure on unchanged source can leave the ticket held for **Re-check**. Restore the prerequisite, then choose **Re-check** to rerun the recorded command on the retained candidate. **Run again** starts a new request for a ticket whose run has stopped.
 
 `holds.ownerTimeoutHours` defaults to 168 hours (seven days) and can be set in the global `config.json` or overridden in the project `crucible.json`. When the owner hold expires, the outcome ends Blocked with its blocker and dependent reasons preserved, and Crucible comments on the tracker ticket with instructions for starting another attempt.
+
+## Overlapping tickets
+
+A goal can run several joint integrations as tickets become ready. Each group uses verified candidates from the same Git base, overlapping changed paths, and one captured check policy. Collection waits up to 15 seconds for active siblings. Known overlaps in the plan use ticket dependencies, and the dashboard names the shared files while those tickets wait.
+
+One Developer resolves a prepared merge in an isolated worktree using each ticket’s patch, brief, acceptance and tests. A Verifier reviews the resolutions against those tickets. The Runner executes their shared captured check policy on the merged candidate. It publishes the verified merge once and records the same delivered commit with each ticket’s own verdict and acceptance. The dashboard shows the group and any conflicted files on each ticket.
+
+Pausing, cancelling or withdrawing a ticket before publication removes its offer. The remaining tickets can form a group or continue individually. A resumed ticket can offer its verified candidate again and gets a group decision or clearance to proceed alone.
+
+Each group has up to 30 minutes for preparation, review, checks and publication. After an interruption or a delayed reply, the Runner checks the target branch before releasing tickets for individual delivery. If the merge or a commit containing every member candidate is on the target, each ticket settles once with that shared commit. Tickets wait for the result if settlement needs a retry. The dashboard shows the wait deadline and any fallback reason.
 
 ## Tickets and intake route
 
@@ -101,12 +228,37 @@ A check that ran and failed after a passed review can run once more on the same 
 | `tracker: {"type":"github","repo":"acme/widgets"}` | Use GitHub issues via `gh`. `repo` can be inferred from GitHub `origin`. |
 | `tracker: {"type":"azure-devops","organization":"https://dev.azure.com/acme","project":"Shop"}` | Use work items through `az boards`. Requires the Azure DevOps CLI extension and Azure sign-in. `workItemType` defaults to `Issue` and `closedState` to `Done`. `areaPath` is optional. |
 | `tracker: {"type":"none"}` | Keep ticket bindings local. If omitted, Crucible tries to infer GitHub or Azure DevOps from `origin`. |
-| `intake.workflow` | `suggest` (default) proposes one route when applicable. `skip` goes straight to scope. `auto` applies a route without asking which one to use. |
+| `intake.workflow` | `suggest` (default) proposes one route when applicable. `skip` settles the brief directly without a suggestion or scope line. `auto` applies a route without asking which one to use. |
 | `architecture.rules` | Repository-relative path to project house rules. Defaults to `.factory/architecture.md`. The global `%LOCALAPPDATA%\crucible\architecture.md` is also read when present. |
+
+Before delegation, the owner's latest message can select `skip` for that turn. Use a separate clause such as “start the work without further questions,” “proceed without confirmation,” “go ahead without asking for confirmation,” “no need to confirm,” “no need to ask for confirmation,” or “no confirmation needed.” The Orchestrator then starts with stated assumptions and asks only when it cannot write an outcome at all.
 
 File intake can read GitHub issue URLs through `gh`. The plan can bind an outcome to an existing issue or create a ticket through the configured tracker. Tracker failures are reported with the binding. Local delivery can continue.
 
-On delivery, Crucible comments and tries to close the bound issue or work item. It ticks verified checkboxes when a GitHub issue's acceptance list matches the recorded plan in order. Changed or dropped criteria stay unchecked and the delivery comment gives the reason. If the checklist cannot be matched, the comment lists the acceptance results. Blocked and Cancelled outcomes are commented and left open. See [intake methods](SKILL-WORKFLOW.md#intake-one-suggested-route-then-a-ticket).
+When delegation retries a pending ticket filing, Crucible looks for its exact marker in the tracker before creating a ticket. Checking goal status retries pending settlements. For finished goals, it also retries failed tracker closes. A settlement retry looks for the original comment before posting.
+
+By default, each ticket needs a closed case list in its local brief before dispatch. Set `planning.requireCaseBlock` to `false` in the project configuration to make case lists optional. The Orchestrator derives it from the request and acceptance, including for tracker issues bound to the goal. The block stays in the local brief. Use a fenced block with the info string `crucible-cases` and JSON with a nonempty `cases` array. Each case has a unique whitespace-free ID and single-line observable acceptance text.
+
+```crucible-cases
+{"cases":[{"id":"empty","text":"An empty export contains only its header."}]}
+```
+
+If scope needs clarification, the Orchestrator asks one question for the ticket under **Needs you**. Answer there or use `crucible intake <project.json> <answers.txt> <intake-id>`. The Orchestrator uses the answer to write the cases and start requested work. If it still cannot write a valid case list, the ticket returns to **Needs you** for a dispatch or discard decision. To approve dispatch without cases, choose **Dispatch as is** on the question or use `crucible delegate <intake-id> <revision> --dispatch-as-is`. The ticket timeline records the owner's override.
+
+**Still needed?** is the first step of an existing tracker ticket's pipeline. The Orchestrator checks at planning and again before dispatch, ahead of the Developer slot. It reads Git objects at the pinned target commit from a temporary detached worktree with no files checked out. It also reads earlier delivery evidence and links from the ticket description.
+
+Each probe and ruling review turn has a hard 60-second deadline. The Runner enforces the 32,000-token cap on input and output usage as the provider reports it, so a probe can overshoot by one delayed report. Missing usage evidence leaves the check inconclusive.
+
+- **Still needed** dispatches the original acceptance. A failed, timed-out, or unrecorded check appears as inconclusive and also dispatches the original acceptance.
+- **Already satisfied** requires the independent Verifier to cite observed content for every acceptance item and the project's required checks to pass on that commit. For an existing ticket, Crucible comments with the evidence and asks the owner whether to close it or run it anyway. Crucible re-reads the target immediately before closing. A target move, missing evidence, failed check, or expired answer window sends the ticket to normal dispatch.
+- **Partly done** sends the covered criteria and their evidence through independent ruling review. With conservative automatic rulings enabled, the Developer receives the remaining criteria. The delivery review still checks the original acceptance. The pipeline records which criteria were covered and why.
+- **Superseded** links to the replacing ticket and asks the owner whether to close this ticket or run its original scope. Crucible needs the owner's answer before closing it. An expired question returns the ticket to dispatch.
+
+On delivery, Crucible comments and tries to close the bound issue or work item. It only ticks criteria verified by the final passing review for that delivery. The comment says when that review lacks per-criterion results or when criteria were changed, dropped, or repeated. Crucible edits only a GitHub body or Azure DevOps Acceptance Criteria field it wrote at planning and can still match to its original content, ignoring checkbox states. For an owner-written or edited checklist, the delivery comment records the review results. A GitHub binding must match the configured repository. Blocked and Cancelled outcomes are commented and left open. See [intake methods](SKILL-WORKFLOW.md#choose-how-intake-starts).
+
+GitHub has a known race between Crucible's final read and write. Crucible compares the issue body and update timestamp immediately before editing, but a change made after that read can still be overwritten. Azure DevOps tests the work item revision in the same JSON Patch as the acceptance update. [Azure DevOps work item update API](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/update?view=azure-devops-rest-7.1)
+
+Run `crucible backfill-acceptance` to preview checkbox updates on previously delivered and closed tickets in open projects. Backfill needs the exact retained verdict identified by a delivery receipt. Add `--apply` to check the boxes or post the results on a conflict. Crucible rechecks that the project is open before writing and records at most one conflict comment attempt per issue.
 
 ## Commands
 
@@ -115,33 +267,44 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | Command | Details |
 | --- | --- |
 | `chat` and `init` | `--yolo` or `--no-yolo` applies to the launch. `init` also writes an explicit permission setting to the project file. |
-| `intake` | Give it a project file and a text file. Supply the returned intake ID to reply while the conversation is unassigned. `--json` writes the reply document to stdout. |
+| `intake` | Give it a project file and a text file. Supply the returned intake ID to reply while the conversation is unassigned. `--as <name>` opens a fresh intake with a project `start` grant. `--json` writes the reply document to stdout. |
 | `delegate` | Give it the ready intake ID and its reviewed planning revision. |
-| `submit` | Give it a JSON brief with an `outcome` string and an `acceptance` array of observable criteria. Temporal submission rejects legacy job dependencies. |
+| `submit` | Give it a JSON brief with an `outcome` string and an `acceptance` array of observable criteria. `--as <name>` requires a project `start` grant. Temporal submission rejects legacy job dependencies. |
 | `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. |
 | `status` | Read the active release and the list of goals. |
 | `status --intake <intake-id> [outcome]` | Inspect a retained goal or one outcome. |
 | `version [--json]` or `--version [--json]` | Print the active version, channel, commit and activation time. |
 | `update [<version>] [--channel canary\|stable] [--check] [--json]` | Check or install the latest published release for the installation's channel, or select a specific version. |
 | `whatsnew [--since <version>] [--json]` | Read release notes and post-update actions. |
-| `doctor [--fix] [--json]` | Report installation health, dashboard autostart, release channel, update availability and checkable release actions. `--fix` makes repairs. |
+| `doctor [--fix] [--json]` | Report installation health, dashboard autostart, owner notifications, release channel, update availability and checkable release actions. `--fix` makes repairs. |
+| `superagent install\|list\|remove\|permissions` | Manage local superagent identities, registrations, credentials and grants. See [Operating Crucible](#operating-crucible). |
+| `superagent refresh-skill --tool <tool>` | Replace the tool's installed skill with the current bundle and keep a sibling backup. |
+| `superagent claim\|brief\|answer\|recheck\|release\|complete` | Handle one watcher event by ID. |
+| `superagent heartbeat\|note\|log` | Report listening, retain a handover note, or read the action log. |
+| `superagent limits\|reset-session` | Read or change automatic wake limits and reset the standing session. |
+| `schedule add\|list\|remove` | Manage timed reminders for local watcher registrations. |
 | `discard <intake-id>` | Close an unanswered plan or a settled conversation before delivery starts. |
 | `dismiss <intake-id>` | Remove finished work from Needs you while retaining its history. |
 | `run --intake <intake-id>` | Restore the worker for the retained admission or issued planning turn. |
+| `lease acquire\|release\|run\|list` | Coordinate heavy work with [experimental machine leases](#machine-leases). |
 | `pause` or `resume` with `--intake <intake-id> <control-revision> <request-id> [outcome]` | Control the whole goal or the named outcome. Use the current control revision and a stable request ID. |
 | `cancel --intake <intake-id> [outcome]` | Withdraw a goal or named outcome. |
 | `recheck --intake <intake-id> [<outcome>]` | Re-check the current hold. Supply the outcome for a ticket hold. Omit it for a standalone final review hold. |
+| `land <goal> <base>..<tip> [--outcome <key>]` | Record a hand landing already on main or the project's target branch. Use `--in-progress` in place of the range to mark external work in Up next. The owner or a scoped superagent with the `answer` permission can record either. |
+| `narrow --intake <intake-id> <outcome>` | Ask the Orchestrator to consider narrowing at the next eligible Verifier rejection. |
 | `amend --intake <intake-id> <control-revision> <request-id> <message.txt> [outcome]` | Apply revised instructions at the current control revision. |
 | `conversation [intake-id]` and `config [project.json]` | Read retained conversations or effective configuration. |
 | `dashboard`, `open <intake-id>`, and `project archive\|unarchive <project-id>` | Open the dashboard, open worker views in Herdr, or hide and restore idle projects. |
 | `dashboard --ensure [--json]` | Start a missing dashboard when its Temporal namespace is reachable. Print the loopback address when ready. |
+| `notify test [--state <directory>] [--json]` | Send a test notification to each subscribed device. |
+| `notify escalate <event-id> [--state <directory>] [--json]` | Send a manual escalation as owner, even while the dashboard is down. A superagent can queue a claimed hold's escalation with `--as <name> --reason <text>`. |
 | `cleanup [project.json]` and `release [project.json]` | Reclaim eligible worktrees or release a repository's state binding. |
 | `promote-lesson [project.json] <line-or-text>` | Promote a recorded lesson from the project's `.factory/lessons.md` into global architecture rules. |
 | `setup`, `uninstall` | Set up or remove an installation, its command links and its dashboard autostart tasks. Follow the [installation runbook](INSTALL.md). |
 
 `status`, `version`, `whatsnew`, `update --check`, `config`, `conversation`, `doctor` without `--fix`, and the watcher commands leave the worker, dashboard and Temporal lifecycle alone. The watcher commands use their own durable queue. [Installation runbook](INSTALL.md)
 
-A ticket that has exhausted its repair allowance waits in its goal. Its dependents stay queued. Use Re-check when review passed and the required checks failed, or use `amend` to apply an owner ruling and run another round. Use `cancel --intake <intake-id>` to withdraw the goal.
+A ticket that has exhausted its repair allowance waits in its goal. Its dependents stay queued. A required check that repeatedly fails on the same candidate is triaged with its name, exit code and last output line. **Re-check** or `crucible recheck --intake <intake-id> <outcome>` reruns the recorded check commands on the retained candidate. Restore any missing tools or dependencies before rechecking. If a command is wrong, fix `crucible.json` in the project, commit it, then cancel and start the request again. Once the held ticket delivers, its dependents can proceed. If the original goal has already closed, wait for the rerun to deliver, then use **Start work** to request delivery of the dependent tickets by their tracker links. Use `amend` to apply an owner ruling and run another round. Use `cancel --intake <intake-id>` to withdraw the goal.
 
 ### Final review
 
@@ -189,6 +352,18 @@ Put the HTTPS origin Tailscale shows and your Tailscale login in the global conf
 
 Open the origin from a device signed in with that login. The dashboard trusts the identity header from a loopback proxy on a configured origin. Local processes can supply this header, so this setup trusts the host. Without an allowed login, pass the configured origin to `crucible dashboard --origin` and open the printed link. The allow-list controls Tailscale identity access separately from browser sessions.
 
+### Owner notifications
+
+Open the dashboard at its configured HTTPS address and install it as a web app. On iOS and iPadOS 16.4 or later, use **Add to Home Screen** and open the app from its icon. Sign in there, open **Notifications**, and choose **Enable on this device** to grant permission. The panel lets you switch needs-you, warnings, goal-ended, idle, and superagent escalations on or off for each device, or remove a device. [WebKit’s Home Screen requirements](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
+
+Crucible sends encrypted Web Push directly to the browser’s push service using VAPID keys generated in the dashboard’s private credential directory. The payload is a fixed sentence and a link to the dashboard. Wakes start arriving after device enrollment. Each device gets queued holds and escalations ahead of routine wakes, with newer events first within each priority. Queued wakes expire after five minutes. Accepted wakes are deduplicated for seven days, and failed sends can be retried with the same event ID. The dashboard spaces send attempts ten seconds apart. Removing a device deletes its subscription and queued wakes. The browser’s push service can expire subscriptions, which Crucible removes after HTTP 404 or 410.
+
+Run `crucible notify test` to try every device regardless of its event switches. Tests have a separate ten-second cooldown. `crucible doctor --json` includes `notifications.devices`, `notifications.lastDelivery`, and the cumulative number of expired wakes in `notifications.dropped`. An `accepted` result means the browser’s push service accepted the request. `expired`, `failed`, and `unconfirmed` describe expired endpoints, delivery errors, and attempts without an observed result.
+
+When a superagent is listening for a new hold in its scope, the hold appears under **Needs you** and skips the initial device wake. A live claim shows **Superagent handling**. The dashboard sends an escalation to subscribed devices if a pick-up or handling deadline is missed, or if the claimant runs `crucible notify escalate <event-id> --as <name> --reason <text>`.
+
+The owner can send a manual escalation with `crucible notify escalate <event-id>`, including while the dashboard is down. Reuse the watcher event ID to deduplicate against automatic delivery. For an occurrence without a watcher event, provide a stable ID using letters, digits, dots, underscores, colons, or hyphens. Rate-limited wakes enter the dashboard queue. `notify` uses the repository’s state binding when run inside a registered project. Pass `--state` to select a state explicitly. Owner `notify` commands report subscribed devices, sent, failed, queued, skipped, and dropped wakes. `--json` returns those counts or an error with `status` and `message`. A failed send exits 1.
+
 ### Watching runs
 
 The supervised dashboard records watcher events from its regular goal-state refresh. Subscriptions, unread events, and acknowledgements persist in `watcher/queue.sqlite` across dashboard restarts and activations. Consumed events are kept for up to seven days within the latest 256 events. Open holds and events still needed by a registration are retained. The audit log rotates at 256 KiB and keeps one previous file, `watcher.log.1`.
@@ -199,10 +374,13 @@ crucible watch list
 crucible watch unregister --name <name>
 crucible watch wait --name <name> [--timeout <seconds>] [--no-detector-check]
 crucible watch ack --name <name> <event-id-or-hold>
+crucible watch ack <warning-event-id>
 crucible watch list --name <name> --progress
 ```
 
 Use the same `--state <directory>` as the dashboard for a custom state. A new registration receives the matching holds open in the latest confirmed snapshot, then follows new events. Project and goal filters match those IDs. Global warnings and idle events go to unscoped registrations. Acknowledging a hold skips its pending wake for that name. If multiple holds share an ID, use the event ID. The owner still answers the request through the normal dashboard or CLI action.
+
+The owner can select **Mark handled** on a warning or run `crucible watch ack <warning-event-id>`. This closes the warning and its escalation for every watcher and records who closed it and when. A related request in Needs you keeps its own response.
 
 Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `project`, `goal`, `ticket`, and a one-line `reason`. The project and goal fields contain IDs and the ticket field contains a label such as `#17`. An inapplicable field is `null`. Reasons use fixed wording.
 
@@ -210,11 +388,14 @@ Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `pr
 | --- | --- |
 | `needs-owner` | A new hold, planning question, or permission request appears in Needs you. |
 | `banner` | A new dashboard warning appears, including worker, Temporal, and refresh failures. |
-| `goal-ended` | The dashboard observes a terminal result, supplied in `state`. When the dashboard can no longer read the history of a previously active goal, its state is `unknown`. |
+| `goal-ended` | The dashboard observes a terminal result, supplied in `state`. A run that completed with a report or with unconfirmed delivery has state `completed`. When the dashboard can no longer read the history of a previously active goal, its state is `unknown`. |
 | `idle` | The dashboard confirms that no active goals remain after observing active work. |
+| `escalation` | The superagent records an event that needs the owner's attention. |
 | `progress` | A ticket is delivered. Opt in with `--events`, then drain progress as JSON lines with `watch list --name <name> --progress`. Progress never wakes a registration. |
+| `scheduled` | The supervised dashboard fires a reminder for its named registration. The event also carries `schedule`, `scheduledAt` and an optional `note`. |
+| `escalation` | A superagent misses an event deadline or reaches a wake limit. The event carries `superagent` and `relatedEvent` so the owner can inspect the original event. |
 
-Each registration has one wake method. The default event selection includes all four waking kinds. Use `--wake wait`, `--wake command`, or `--wake webhook` to name the method explicitly when registering.
+Each registration has one wake method. Ordinary watcher registrations default to all event kinds except `progress`. Use `--wake wait`, `--wake command`, or `--wake webhook` to name the method explicitly when registering.
 
 - **Wait.** Run `crucible watch wait --name my-agent` as a background command. An unknown name registers with defaults. A queued event returns immediately as one JSON line. A failed write leaves that event available with the same ID. With an empty queue, a detector heartbeat older than 15 seconds or absent produces one stderr line and exit code 3. Use `--no-detector-check` to wait without a heartbeat. The optional timeout exits successfully with empty stdout when no event arrives.
 - **Command.** Add `--command "<cmd>"` to `register` for a shell line. To launch a native executable directly, put `--command <executable> -- <arg> [args...]` last. The hook runs in the registration's working directory, receives one JSON line on stdin, and has 15 seconds to exit successfully. By default, `watcher.log` records exit code, duration, and byte counts. Add `--log-output` before any executable arguments to include a redacted first line of up to 160 characters per stream.
@@ -227,6 +408,80 @@ Hooks run with the owner's permissions. On Windows, Crucible resolves junctions 
 The current user, SYSTEM, Administrators, and TrustedInstaller are trusted owners and grant recipients. The state directory and its ancestors can grant ordinary Modify access to other accounts. Crucible refuses grants that control a child path or the directory's permissions (`DELETE_CHILD`, `WRITE_DAC`, `WRITE_OWNER`, or `GENERIC_ALL`) and any write grant to other accounts on `watcher/` or its files.
 
 A refused registration reports the affected path and the owner or grant that failed the check. The dashboard warns about disabled hooks while a hook is registered. Wait registrations still work.
+
+### Operating Crucible
+
+Run `crucible superagent install <name> --tool codex --project '<project id>'` as the owner. Choose the tool and scope for the listener. Setup installs `superagent` by default and adopts a registration already using that name. The existing `watch wait` command works without credentials. Install prints the skill location and the path to the owner-only token file outside the repository.
+
+Setup and `superagent install` record the bundled file hash in the installed copy. `superagent install` accepts a copy that matches the bundle or the last installed hash. Use `--keep-skill` to register the superagent and leave its skills folder untouched. Install and refresh keep a sibling backup when replacing a copy and print its path. `crucible update`, activation and `crucible doctor --fix` refresh older copies whose files still match the recorded hash. Doctor names copies with local edits or no recorded hash. To replace one explicitly, run `crucible superagent refresh-skill --tool <tool>` from the owner terminal.
+
+`superagent remove <name>` revokes the token, removes the notebook, releases claims and cleans up the unchanged skill copy if it has no other users. It removes registrations and schedules created with a new identity. An adopted registration keeps its scope, delivery position, acknowledgements and schedules. The action history remains available to the owner.
+
+For manual listening, set `CRUCIBLE_SUPERAGENT_TOKEN` to the contents of the token file. Give each separate session its own `CRUCIBLE_SUPERAGENT_RUN` UUID and reuse it across its commands. Automatic wakes receive these values in their environment. Superagent commands use `--as <name>`. Crucible refuses owner commands when it finds a wake environment marker or Windows wake membership evidence. Choose `--project`, `--goal` and `--events` at install to narrow the registration. Select the same state for the listener, its schedules and its commands.
+
+The initial grants are `status`, `reports` (including `conversation` and `superagent brief`), `watch`, `answer`, `recheck`, `restart` and `note`. The watcher grant covers reading the superagent's own registration, managing its claims and completing reminders. `restart` uses `run --intake` to restore the Factory worker. The owner can inspect permissions with `crucible superagent permissions <name>` and change them with `--grant <comma-list>` or `--revoke <comma-list>`. Optional grants cover `cancel`, `discard`, `dismiss`, `pause`, `resume`, `schedule` and `start`. Delegating a retained draft, publication, other identities, worker prompts, splits that file a remainder, narrowing approval and decision revocation require the owner. A refusal names the missing grant and shows the grant command when it applies.
+
+Grant `start` from the owner terminal with `crucible superagent permissions <name> --grant start --project '<project id>'`. Choose a registered project with configured checks that the listener can see. The grant records SHA-256 hashes of the check configuration and worker policy. The policy includes effective permissions and qualified backend commands, including Codex's native sandbox settings, plus the ticket destination, architecture house rules and effective triage auto-apply setting.
+
+Pass the registered project file path to `submit --as <name>` or fresh `intake --as <name>`. Crucible reads the registered configuration at admission and retains the matched policy with the request. Permission flags and intake replies or retries require the owner. If checks or policy changed, review the changes and run the printed re-approval command. Use `--revoke start --project '<project id>'` to revoke the grant for that project.
+
+Before planning launches, Crucible checks the available architecture house-rule files and their SHA-256 hashes against the start snapshot. If a file was added, removed or changed, planning refuses to start and names the affected paths. Restore the approved files to retry the retained intake, or review the changes and re-approve a new request.
+
+Crucible resolves the legacy Copilot model and reasoning effort when preparing the invocation and reads the global owner-response timeout when preparing an outcome that inherits it. These settings are resolved at run time and fall outside the start snapshot.
+
+The permission listing and the **Superagent** page show approved projects. `crucible superagent list --json` includes their snapshots. The action log records grants, revocations, admissions and refusals.
+
+Superagent intake and submission refuse text containing the token of any registered superagent or an owner credential from the selected state before retaining the request or filing a ticket. Conversation reports redact recognized credentials from displayed text. Other pasted secrets may appear in conversation reports.
+
+#### Connect the owner's Claude Code chat
+
+Name the running Claude Code session. In that chat's environment, load the installed superagent credential and select the watcher state as above. Run `crucible superagent connect --session "<session name>" --as <superagent>`. Each identity has one connected chat. Connecting a different session sends a replacement notice to the previous chat.
+
+Crucible sends the registration's events into the connected chat as peer messages. Each starts with `Crucible:` and includes `event <id>`, the event kind, project, goal, ticket, reason, and the `superagent claim` and `superagent answer` commands. Replacement notices also carry an ID. Delivery is at-least-once. If the worker exits after sending and before recording confirmation in the watcher queue, it can send the same message again. The chat can recognize duplicates by their event IDs. A hold resolved by another listener before delivery is skipped. Claim the event by its existing pick-up deadline to avoid an owner phone escalation.
+
+The default sender runs a short headless `claude -p --allowedTools SendMessage` call. Sender and receiver must be in the same Claude Code permission-mode class unless the receiving chat allows cross-session inbound messages. If a send fails or is held, the **Superagent** page shows `chat unreachable: <reason>`. Crucible retries with increasing delays and the existing listener paths remain available.
+
+To override the sender, set `"superagentChatCommand": {"executable": "<native executable>", "args": []}` in the global `config.json` or the file selected by `CRUCIBLE_CONFIG`. Crucible appends the session name and full message as two arguments. The command must exit zero and emit Claude Code stream JSON showing exactly one `SendMessage` call with the session name in `to` and the full message in `message`, followed by its successful tool result and a final result with `is_error: false` and `result: "CRUCIBLE_MESSAGE_DELIVERED"`.
+
+#### Handle events
+
+1. Use the event ID from a connected chat or an automatic wake, or take an event from `crucible watch wait --name <name> --as <name>`. Claim it with `crucible superagent claim <event> --as <name>`, then read `crucible superagent brief <event> --as <name> --json`. The brief gives the goal, ticket and its reviews in order, findings, proposal, cause of the hold, waiting tickets, earlier owner decisions in the same project and finding class, steering paths, available commands and recent personal notes.
+2. Use `crucible superagent answer <event> <decision.json> --as <name>` with `{"answer":"<offered ID>","reason":"<evidence>"}` for a ticket hold. Crucible checks the offered text against the live ticket. Use `{"decision":"<full text>","reason":"<evidence>"}` for a planning reply. If that reply settles the brief, the owner starts the draft. The owner also takes questions that need their terminal. For evidence now available on the same candidate, use `crucible superagent recheck <event> --reason <text> --as <name>`. Retry the decision shown in a fresh brief's `pendingDecision` using the same inputs. Expiry abandons the claimant's saved intent in the audit and lets the owner or a new claimant choose an answer for a hold that remains open.
+3. Use `crucible superagent complete <event> --reason <text> --as <name>` for processed reminders, warnings and run notices. Use `crucible superagent release <event> [--as <name>]` to hand back a claim. The owner can replace a claimant's answer while the hold is open. The action log records the override, and a retry of the same ruling uses the same update ID after a crash. `watch ack` acknowledges watcher receipt and the Superagent page tracks completion.
+4. `crucible superagent note <text> --as <name>` appends a private superagent notebook entry. Each brief includes the latest 32 entries, newest first. `crucible superagent log [--as <name>] [--json]` shows the most recent 256 actions within a 512 KiB budget, with actor, time, event, action, result, full decision and stated reason. A superagent sees its own entries. The owner sees all entries and can open a ticket's **Superagent decision** directly from the dashboard.
+
+Any authenticated command refreshes liveness. A wake reports liveness when the agent opens its session. `watch wait --as <name>` refreshes while waiting and at event delivery. `crucible superagent heartbeat --as <name> --json` prints the name, last heartbeat and listening status. Heartbeats from the claimant session renew a live lease and move its handling deadline forward. Defaults are ten minutes for pick-up, sixty minutes for handling and two minutes each for the lease and listening window. Set them at install with `--pickup-seconds`, `--handling-seconds`, `--lease-seconds` and `--listening-seconds`. When a deadline passes, the dashboard marks the event **Unhandled** and records an `escalation`. Registrations that receive `needs-owner` get escalations in the same scope. The hold keeps its own owner response deadline. Use `crucible watch register --name owner-alerts --events escalation` for a dedicated escalation registration.
+
+The **Superagent** page uses the same queue as the CLI. Both layouts show the detector heartbeat, listeners and scope, latest wake result, standing session, limits, permissions, deadlines, schedules, claims and activity. Sign in as owner to pause or resume a listener or schedule, release a claim, change permissions or limits, reset a standing session, or remove a superagent. `doctor --json` reports `superagents.configured`, `superagents.listening` and `superagents.activeGoals`. **Superagent listeners** fails when goals are running and every configured superagent is offline or paused.
+
+Superagent and schedule commands accept `--json`. Install returns the identity and paths, list commands return arrays, permissions returns the grants, and mutations return a receipt. Superagent credentials are separate from dashboard sign-in.
+
+#### Automatic superagent waking
+
+```powershell
+crucible superagent install lookout --tool codex --project '<project id>' --launcher auto --launcher-cwd '<directory>' --daily-check -- --skip-git-repo-check
+crucible superagent limits lookout --min-interval-seconds 60 --runs-per-hour 6 --runs-per-day 24 --max-run-seconds 900
+crucible superagent reset-session lookout
+```
+
+For Codex and Claude Code, `--launcher auto` resolves the native executable during install. An absolute local executable path also works. The installation records that executable, the working directory, and any fixed arguments after `--`. Choose a working directory and harness permissions appropriate to the owner's approved commands. For Claude Code, omit the Codex-specific argument shown above. The dashboard uses the protected watcher hook path and a small environment with Windows and tool paths, the selected state, and the superagent identity. It sends fixed prompt text and the event ID on stdin.
+
+The dashboard starts at most one run per superagent. An active run can take more events with an authenticated `watch wait --timeout 0`. Pending events wait durably for the next run. The defaults are a 60-second minimum interval, six runs per rolling hour, 24 per rolling day, and 15 minutes per run. Set them at install or use `superagent limits` or the Superagent page. The minimum interval pauses waking until it elapses. An hourly or daily cap, a run beyond its maximum duration or three consecutive launcher failures pause waking until the owner resumes it. The original event stays available and the dashboard queues an escalation.
+
+Crucible resumes the recorded session. A launcher that confirms the session is unavailable gets one fresh attempt within the same wake budget. Resetting the session clears the saved ID for the next wake. Other launch failures retain the prior ID and retry within the limits.
+
+An owner-provided launcher for Copilot or another compatible harness uses `--launcher <absolute executable> --launcher-protocol`. It reads the prompt on stdin and resumes the UUID in `CRUCIBLE_SUPERAGENT_SESSION` when present. On opening a session it writes a JSON line of the form `{"session":"<uuid>"}` to stdout. Exit 75 before reporting a session signals that the requested session is unavailable. Exit 0 after reporting the session signals success. Other output stays out of the watcher and action logs.
+
+#### Schedules
+
+```powershell
+crucible schedule add daily-health --name lookout --cron '0 9 * * *' --note 'Review Factory health.'
+crucible schedule add check-results --name lookout --at '2027-01-15T16:30:00Z' --note 'Review the latest outcome.'
+crucible schedule list --json
+crucible schedule remove check-results
+```
+
+The schedule name is distinct from the watcher name. Use five numeric cron fields in UTC, allowing wildcards, lists, ranges and steps, or an ISO 8601 timestamp with a UTC offset. The supervised dashboard emits one event per due entry. After downtime it emits one catch-up reminder and advances recurring schedules to the next future time. Once-only entries remain listed with a last run time until removed. Pausing an entry holds its next due time. Install with `--daily-check` to add a 09:00 UTC reminder. A superagent can list its own schedules and can add or remove them with the `schedule` grant. Entries name a local wait or superagent registration and can carry a plain-text note.
 
 ### Temporal setup
 
@@ -244,7 +499,7 @@ Manually resetting a goal workflow in Temporal is unsupported because slot grant
 
 ### Release channels
 
-Stable uses published `v<major>.<minor>.<patch>` releases from public `main`. Canary follows prereleases tagged `v<next>-canary.<yyyymmdd>` from public `canary`. Setup selects stable without an extra question. `update --channel canary|stable` records the selected channel after activation. For specific releases, pass the version with or without the `v` prefix. A prerelease tag requires the canary channel.
+Stable uses published `v<major>.<minor>.<patch>` releases from public `main`. Canary follows prereleases from public `canary` in core version, UTC date and sequence order. A daily tag such as `v1.4.0-canary.20261204` has sequence 1. Further canaries on the same UTC day receive the next sequence automatically, such as `v1.4.0-canary.20261204.2`. Setup selects stable without an extra question. `update --channel canary|stable` records the selected channel after activation. For specific releases, pass the version with or without the `v` prefix. A prerelease tag requires the canary channel.
 
 `update --check` prints the installed and target versions or says the installation is current. The JSON plan includes `status`, `currentVersion`, `currentChannel`, `version`, `channel` and `tag`. An actual update prints the version transition before fetching and reports the activation, backups and release notes. The JSON result includes `backups` and `whatsNew`. [Update procedure](INSTALL.md#update)
 
@@ -254,7 +509,7 @@ Automatic checks are shared by doctor and the dashboard. They make at most one u
 
 ### Activation and migration
 
-`npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Drain goals and close Orchestrators first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. `--force` leaves busy workers and open Orchestrators running. A release with an older worker protocol requires drained goals and resolved starts, including with `--force`, because versions share the state task queue. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
+`npm run activate -- main` activates the checked-out release from a clean Windows installation on `main`. A locally available fast-forward commit or branch can also advance `main`. Finish or cancel all goals and resolve unconfirmed starts first. Use `--state <directory>` for each custom state the script needs to inspect, even when its processes are closed. Close Orchestrators before activation, or use `--force` to leave them open during a fast-forward to a release with a compatible worker protocol. Orchestrator sessions keep their loaded code until reopened. On a failed activation the script attempts to restore the previous release and installation directories.
 
 Activation restarts the idle workers and dashboards it stopped and starts the default dashboard. Rollback restores the previous checkout, dependencies and build, then attempts to restart the stopped workers and dashboards. If a restart fails, use the printed recovery command. Use [`crucible update`](INSTALL.md#update) for backups and restart handling when the previous release runs the activator.
 
@@ -262,7 +517,9 @@ Direct activation from an older release stops idle workers and restarts the defa
 
 The installation state records releases in `releases.json` after activation, with a UTC date identifier such as `2026.12.01` or `2026.12.01.2`, the full commit, activation time, previous identifier and recent changes. Published updates also record the installed version and channel.
 
-Channel switches use the same clean-checkout, idle-state and backup checks as other updates. Each activation records schema fingerprints for the Factory database and watcher queue in each known state. Update backs up both databases wherever they exist and records the release they came from. A downgrade checks the fingerprints recorded for the target release. For a stable release without fingerprints, update requires its upgrade backup. Matching schemas keep the current databases. Restoring the backup after a schema change requires confirmation and discards database work done since the upgrade.
+Activation reports the target commit's recorded smoke delivery. See the [release smoke and guard replay procedure](ENGINEERING.md#release-smoke-and-guard-replay).
+
+Channel switches use the same clean-checkout, idle-state and backup checks as other updates. Each activation records schema fingerprints for the Factory database and watcher queue in each known state. Update backs up both databases wherever they exist and records the release they came from. A downgrade checks the fingerprints recorded for the target release. Returning to stable uses the verified upgrade backup when fingerprints are missing or a schema changed. The backup must match any recorded fingerprints. Matching schemas keep the current databases. Restoring the backup requires confirmation and discards database work done since the upgrade.
 
 An interactive start can move the old state home when it is idle. The migration leaves a junction to preserve paths. `npm run migrate-state` performs the migration on demand. `npm run link-cli` replaces the old same-checkout link and verifies the current command and its deprecated alias. Keep the junction. See [cleanup](CLEANUP.md).
 
@@ -274,11 +531,11 @@ An interactive start can move the old state home when it is idle. The migration 
 
 ## Local verification
 
-The captured project contract sets the required delivery checks. The Developer supplies focused author evidence and commits a candidate. A Verifier assesses the candidate against acceptance and project rules. The runtime alone executes required delivery checks and retains the results and revision bindings.
+The captured project contract sets the required delivery checks. The Developer supplies focused author evidence and commits a candidate. The Runner executes the required delivery checks and retains the results and revision bindings. The Verifier receives passing results and assesses acceptance and design where the checks leave questions open. The ticket retains suggestions for converting mechanical findings into checks.
 
 | Stage | Runtime requirement |
 | --- | --- |
-| Candidate | Runs fast checks, which can overlap independent source review. |
+| Candidate | Runs required fast, full and remote CI checks before independent source review. A failed or unexecutable command uses the ticket’s review allowance and sends the Developer its diagnostic. |
 | Integration | Reconciles the current target and verifies the resulting candidate. Runs full checks and any fast checks that need fresh execution. Matching fast-check receipts can be reused. |
 | Delivery | Records the observed update to the local target. Tracked edits or file collisions in a checked-out target can block it. |
 
@@ -286,7 +543,50 @@ The captured project contract sets the required delivery checks. The Developer s
 
 `timeouts` accepts `developer`, `verifier` and `check` in milliseconds. Roles default to no deadline and checks to one hour. Use `0` to remove a deadline. `checkBudget.fastSeconds` and `checkBudget.fullSeconds` default to 120 and 600. These budgets produce warnings. The dashboard can also show that a check failed and then passed on the same candidate and base.
 
-`concurrency` is an optional positive model capacity. Interactive Orchestrator startup needs capacity for at least two. `parallelism` defaults to `"auto"` and sizes admissions from machine capacity. An object with positive `maxParallelTickets`, `maxAgentsPerTicket` or `maxLocalJobs` overrides the corresponding bounds. The scheduler can hold new starts under sustained pressure.
+`concurrency` is an optional positive model capacity. Interactive Orchestrator startup needs capacity for at least two. `parallelism` defaults to `"auto"` and sizes admissions from machine capacity. An object with positive integer `maxParallelTickets`, `maxAgentsPerTicket` or `maxLocalJobs` sets the corresponding project bounds. The scheduler holds new starts after 60 seconds of continuous pressure.
+
+### Agent cost budgets
+
+Set `costBudgets` in the global `config.json` or the project's `crucible.json`. A project setting overrides the corresponding global default.
+
+- `goal` limits total spend for a goal, including its planning and repair turns.
+- `projectDay` limits spend for the project each UTC day. `machineDay` limits all projects on the machine each UTC day and belongs in the global file.
+- Each limit accepts `tokens`, `usd`, or both. `roleShares` assigns a fraction of the goal limit to each listed role. For example, `"roleShares": {"verifier": 0.4}` caps Verifier spend at 40% of the goal limit.
+- To use `usd`, add global `costBudgets.prices` entries by provider and reported model. Each entry gives `input`, `output` and `cached` rates in USD per million tokens, with `cacheCreation` for providers that bill cache writes separately. Crucible includes no prices.
+
+For example, `"costBudgets": {"goal": {"tokens": 200000}, "projectDay": {"tokens": 800000}}` sets token limits for a project. `crucible status --json` shows recorded spend and counts invocations with unknown usage or cost. Daily totals use the UTC day each turn starts, including follow-ups. Running turns can finish after a limit is reached. Raise the applicable limit and run `crucible recheck --intake <intake-id>` to release the held work, or cancel the goal. Reopen a foreground Codex session after adding its first spending limit so it starts with admission enabled.
+
+### Machine leases
+
+Machine leases are experimental and off by default. Set `CRUCIBLE_MACHINE_LEASES=1` in the environment that starts each participating CLI, worker, dashboard, or test run.
+
+Crucible installs, workers and commands wrapped with `crucible lease run` under one Windows account share `%LOCALAPPDATA%\Crucible-Leases\machine-leases.sqlite` outside their state directories. First use creates the directory with inheritance disabled and Full Control for the owning account alone. Crucible checks permissions on the directory, table and SQLite sidecars. `crucible doctor` reports the location and permission failures.
+
+```powershell
+$env:CRUCIBLE_MACHINE_LEASES = '1'
+crucible lease run --kind suite --exclusive -- npm run test:fast
+crucible lease run --kind build --max-wait 120 -- npm run build
+crucible lease list --json
+```
+
+| Command | Result |
+| --- | --- |
+| `lease acquire --kind <suite\|scenario\|browser\|agent\|build> [--exclusive] [--urgent] [--max-wait <seconds>] [--max-duration <seconds>] [--owner-pid <pid>] [--json]` | Prints the lease ID or JSON receipt for a short reservation. The calling process owns the lease by default. |
+| `lease release <id> [--owner-pid <pid> \| --stale] [--json]` | Releases a reservation using its acquire binding. `--stale` lets the Windows account owner override a stale process-bound lease. |
+| `lease run --kind <kind> [--exclusive] [--urgent] [--max-wait <seconds>] -- <command> [args...]` | Runs one command in a Windows Job Object and returns its exit code. The contained worker still holds the lease if the invoking CLI exits first. |
+| `lease list [--json]` | Shows held, stale, and recently expired leases with their PIDs, kinds, and times. The waiting list orders urgent requests first. Within each priority, exclusive requests come first. |
+
+`lease acquire` waits up to four hours by default. `lease run` waits for admission by default and accepts an explicit `--max-wait` limit. Use `0` for one admission attempt. Requests default to normal priority. Use `--urgent` for owner-directed priority. Urgent requests have first claim on admission and running leases keep their slots.
+
+PowerShell and callers that invoke `cmd /c call crucible.cmd` own reservations made through that shim. When a batch build calls the shim, the build's `cmd.exe` process owns the reservation, even if its launcher exits. An explicit `--owner-pid` must identify the caller or one of its live descendants.
+
+The default lease age limits are four hours for a suite or agent, two hours for a build, one hour for a scenario, and 30 minutes for a browser. A reservation expires when the holder exits, reaches its maximum duration, or misses its renewal window of one minute or a quarter of that duration, whichever is shorter. Contained workers, checks and test suites renew their process-bound leases while they run. If a live holder goes a full age limit without renewing, `lease list` shows it as stale with the time and lease ID. It still blocks admission. The account owner can free the lease while the holder is still running with `crucible lease release <id> --stale`. If the holder renews first, the lease becomes ineligible for override.
+
+An exclusive request lets running workers, checks and suites finish and holds new heavy starts of the same or lower priority while it waits. A held exclusive lease blocks all other starts. A nested exclusive request from contained work or from a descendant of a worker with a legacy lease fails before joining the queue. Start that command from an unleased shell. If ancestry for a held legacy worker lease is unavailable, the request fails with the holding PID. Interactive and Orchestrator sessions run without machine leases. Workers and tests report what blocks admission and when the wait began. The command timeout starts after admission, including when a suite child waits for SQLite to check its parent lease. Ordinary external leases share the local-job bound with Crucible checks. The bound defaults to half the logical cores, rounded down, with a minimum of one.
+
+With the experiment enabled, set `parallelism.stepDownAfterSeconds` to a positive integer to pause the newest ready ticket in the queue while another ticket runs. The setting adds to the initial 60-second pressure window, so a value of 120 steps down after three minutes. The dashboard shows one pressure pause per repository. The pause lasts at least 60 seconds. After 60 seconds at or below 85% CPU, with at least 2 GiB free memory and no slow-check pressure, the paused ticket has first claim on an available slot. Running tickets and owner pauses keep their existing controls.
+
+With leases enabled, full and fast test suites take exclusive leases. Focused Temporal scenarios and browser files take ordinary leases, and focused unit files run directly through the harness. Plain harness runs wait up to four hours for admission and share `%LOCALAPPDATA%\Temp\Crucible-Test-Leases\machine-leases.sqlite`. Set `CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY` to that directory when using `lease list` or overriding a stale plain harness lease. Set it to another absolute Temp path to share a chosen isolated table across commands. Use `crucible lease run` to share a compatible lease with the account's Factory. Tests inside the harness use disposable lease tables.
 
 ### Windows verification admission
 
@@ -297,6 +597,8 @@ Fast ordinary checks can declare exact repository-relative paths under `crossBas
 ### Project-owned affected checks
 
 Git-aware commands receive `HERDR_CHECK_BASE` and `HERDR_CHECK_CANDIDATE`. A declarative `affected` check selects `components` by their `paths` and runs each selected `executable` with its `args`. Directory paths end in `/`. File paths are exact. A rename selects both paths, a deletion its old path, and `sharedPaths` select every component. Unmapped changes run the optional `default` commands in addition to matched components. Without `default`, every component runs. Keep always-required checks as separate entries.
+
+The retained check output records the base and candidate commits, planned commands, and any unmapped paths that triggered a fallback. It states whether the configured default or every component was selected.
 
 #### Python example
 

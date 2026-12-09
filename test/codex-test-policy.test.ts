@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {restrictTestCatalog,verifyNativeTestPolicy,guardNativeTestLaunch,guardNativeTestInvocation} from './live/codex-test-policy.ts';
@@ -13,11 +14,11 @@ import {assertConfiguredModelFreeCommand} from './live/codex-python-delivery-pol
 test('isolated test catalog excludes other models, higher effort and cache account metadata',()=>{
  const cache={identity:{account:'must never leave the cache'},models:[
   {slug:'gpt-6.1-sol',supported_reasoning_levels:[{effort:'low'}]},
-  {slug:'gpt-6-luna',default_reasoning_level:'medium',supported_reasoning_levels:[
+  {slug:testModel.modelId,default_reasoning_level:'medium',supported_reasoning_levels:[
    {effort:'low',description:'Fast'},{effort:'medium',description:'More reasoning'}],base_instructions:'Native instructions',multi_agent_version:'v2'},
  ]};
  const before=JSON.stringify(cache),catalog=restrictTestCatalog(cache);
- assert.deepEqual(catalog,{models:[{slug:'gpt-6-luna',default_reasoning_level:'low',supported_reasoning_levels:[
+ assert.deepEqual(catalog,{models:[{slug:testModel.modelId,default_reasoning_level:'low',supported_reasoning_levels:[
   {effort:'low',description:'Fast'}],base_instructions:'Native instructions',multi_agent_version:'v2'}]});
  assert.equal(JSON.stringify(cache),before,'Do not modify the user cache');
 });
@@ -26,11 +27,11 @@ test('a workspace-only custom role blocks dispatch at the actual launch boundary
  const root=mkdtempSync(join(tmpdir(),'hf-test-policy-')),catalog=join(root,'catalog.json');writeFileSync(catalog,'native catalog');
  const policy={catalog,sha256:createHash('sha256').update('native catalog').digest('hex')};
  let launched=false,checked='';
- const invocation={id:'owner',directory:root,cwd:join(root,'state/work/owner'),executable:'node',args:[],backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},
-  backendCommand:{executable:'codex.exe',args:['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"','-c','model_catalog_json='+JSON.stringify(catalog)]}} as const;
+ const invocation={id:'owner',directory:root,cwd:join(root,'state/work/owner'),executable:'node',args:[],backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},
+  backendCommand:{executable:'codex.exe',args:['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"','-c','model_catalog_json='+JSON.stringify(catalog)]}} as const;
  const probe=async(cwd:string)=>{
   checked=cwd;
-  await verifyNativeTestPolicy({async request<T>():Promise<T>{return {config:{model_catalog_json:catalog,agents:{default_subagent_model:'gpt-6-luna',default_subagent_reasoning_effort:'low',
+  await verifyNativeTestPolicy({async request<T>():Promise<T>{return {config:{model_catalog_json:catalog,agents:{default_subagent_model:testModel.modelId,default_subagent_reasoning_effort:'low',
    ...(cwd===invocation.cwd?{reviewer:{config_file:'workspace-only.toml'}}:{})}}} as T;}},cwd,catalog);
  };
  await assert.rejects(guardNativeTestLaunch({...invocation,args:[],backendCommand:{...invocation.backendCommand,args:[...invocation.backendCommand.args]}},policy,probe,async()=>{launched=true;}),/custom native agent role/i);
@@ -39,8 +40,8 @@ test('a workspace-only custom role blocks dispatch at the actual launch boundary
 
 test('test preflight rejects a native role file that can override child models after catalog validation',async()=>{
  const connection={async request<T>(method:string):Promise<T>{
-  return (method==='model/list'?{data:[{model:'gpt-6-luna',defaultReasoningEffort:'low',supportedReasoningEfforts:[{reasoningEffort:'low'}]}],nextCursor:null}
-   :{config:{model_catalog_json:'catalog.json',agents:{default_subagent_model:'gpt-6-luna',default_subagent_reasoning_effort:'low',
+  return (method==='model/list'?{data:[{model:testModel.modelId,defaultReasoningEffort:'low',supportedReasoningEfforts:[{reasoningEffort:'low'}]}],nextCursor:null}
+   :{config:{model_catalog_json:'catalog.json',agents:{default_subagent_model:testModel.modelId,default_subagent_reasoning_effort:'low',
     reviewer:{config_file:'personal-reviewer.toml'}}}}) as T;
  }};
  await assert.rejects(verifyNativeTestPolicy(connection,'repo','catalog.json'),/custom native agent role.*reviewer/i);
@@ -48,8 +49,8 @@ test('test preflight rejects a native role file that can override child models a
 
 test('single-turn preflight requires native delegation to be disabled',async()=>{
  const connection={async request<T>(method:string):Promise<T>{
-  return (method==='model/list'?{data:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]}
-   :{config:{model_catalog_json:'catalog.json',agents:{default_subagent_model:'gpt-6-luna',default_subagent_reasoning_effort:'low'},
+  return (method==='model/list'?{data:[{model:testModel.modelId,supportedReasoningEfforts:[{reasoningEffort:'low'}]}]}
+   :{config:{model_catalog_json:'catalog.json',agents:{default_subagent_model:testModel.modelId,default_subagent_reasoning_effort:'low'},
     features:{multi_agent:true}}}) as T;
  }};
  await verifyNativeTestPolicy(connection,'repo','catalog.json');
@@ -73,16 +74,16 @@ test('a configured model-free check is admitted through the guarded invocation w
  assert.match(result,/^v\d+/);assert.equal(probes,0);assert.equal(authorized,1);
 });
 
-for(const cache of [{}, {models:[]}, {models:[{slug:'gpt-6-luna'}]},
- {models:[{slug:'gpt-6-luna',supported_reasoning_levels:[{effort:'high'}]}]},
- {models:[{slug:'gpt-6-luna'},{slug:'gpt-6-luna'}]}])test('unavailable or ambiguous native metadata cannot prepare a test catalog',()=>{
+for(const cache of [{}, {models:[]}, {models:[{slug:testModel.modelId}]},
+ {models:[{slug:testModel.modelId,supported_reasoning_levels:[{effort:'high'}]}]},
+ {models:[{slug:testModel.modelId},{slug:testModel.modelId}]}])test('unavailable or ambiguous native metadata cannot prepare a test catalog',()=>{
  assert.throws(()=>restrictTestCatalog(cache),/unavailable|exactly one|explicitly support low/);
 });
 
 for(const fault of ['none','catalog-path','model-default','effort-default','extra-model','higher-effort','next-page'])test(`effective native test policy: ${fault}`,async()=>{
  const config={model_catalog_json:fault==='catalog-path'?'other.json':'catalog.json',agents:{
-  default_subagent_model:fault==='model-default'?'gpt-6.1-sol':'gpt-6-luna',default_subagent_reasoning_effort:fault==='effort-default'?'high':'low'}};
- const catalog={data:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'},
+  default_subagent_model:fault==='model-default'?'gpt-6.1-sol':testModel.modelId,default_subagent_reasoning_effort:fault==='effort-default'?'high':'low'}};
+ const catalog={data:[{model:testModel.modelId,supportedReasoningEfforts:[{reasoningEffort:'low'},
   ...(fault==='higher-effort'?[{reasoningEffort:'high'}]:[])]},...(fault==='extra-model'?[{model:'gpt-6.1-sol',supportedReasoningEfforts:[]}]:[])],
   nextCursor:fault==='next-page'?'more':null};
  const connection={async request<T>(method:string):Promise<T>{return (method==='config/read'?{config}:catalog) as T;}};

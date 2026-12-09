@@ -1,0 +1,9 @@
+{
+  "name": "herdr-temporal-proof",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --project tsconfig.json",
+    "test": "npm --prefix ../.. run test -- --test-concurrency=1 \"test/temporal/*.test.mjs\""
+  }
+}

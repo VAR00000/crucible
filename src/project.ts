@@ -1,3 +1,4 @@
+import {parseCostBudgets} from './cost-budget.ts';
 import type { GitProject } from './git.ts';
 import type { Invocation } from './herdr.ts';
 import { createHash } from 'node:crypto';
@@ -13,6 +14,7 @@ import {parseCheckBudget,type CheckBudget,type CheckTier} from './check-budget.t
 import {parsePermissions,type Permissions} from './permissions.ts';
 import {parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings,type HoldSettings} from './owner-hold.ts';
+import {parseCiCheck,type CiCheck} from './ci-check.ts';
 
 export interface CheckCommand {
   name: string;
@@ -28,6 +30,7 @@ export interface CheckCommand {
   exclusive?: boolean;
   /** fast (default): unit tests, lints, architecture checks a Developer runs while working; full: slower integration tests. */
   tier?: CheckTier;
+  mutation?: {maxSurvivors:number};
 }
 type CheckDeclaration=Omit<CheckCommand,'kind'> & {kind:'test'} |
   Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
@@ -45,6 +48,11 @@ export interface Project extends GitProject {
   checkSource?: 'configured';
   upstream?: { remote: string; branch: string };
   checks: CheckCommand[];
+  ciChecks?: CiCheck[];
+  /** Enabling hosted writers authorizes exporting run branches to this project's private origin. */
+  remoteWriters?: {enabled?:boolean;maxConcurrent?:number};
+  remoteWriterProtectedPaths?: string[];
+  stall?: StallSettings;
   /** Binds automatically detected commands so later explicit edits remain authoritative. */
   inferredChecks?: {source:'npm-scripts';fingerprint:string};
   concurrency?: number;
@@ -62,6 +70,7 @@ export interface Project extends GitProject {
   intake?:{workflow:IntakeWorkflow};
   /** The project's architecture house-rules file (default .factory/architecture.md). */
   architecture?:ArchitectureSettings;
+  planning?:{requireCaseBlock?:boolean};
   /** Per-tier time budget for a delivery's checks (default fast 120 s, full 600 s); going over is a warning, never a block. */
   checkBudget?:CheckBudget;
   /** Defaults on. Run required checks in a detached checkout of the candidate. */
@@ -71,7 +80,7 @@ export interface Project extends GitProject {
   /** Worker permissions (yolo, network hosts, approval wait); resolved with the global file by permissions.ts. */
   permissions?:Permissions;
   /** firstPassVerifiers (default 1): independent Verifier passes on the first review, findings unioned. */
-  review?:{firstPassVerifiers?:number};
+  review?:{firstPassVerifiers?:number;allowPartialVerifiers?:boolean};
   /** With triage auto-apply enabled, conservative allows validated decisions and ask still requires the owner. */
   autonomy?:'ask'|'conservative';
   triage?:TriageSettings;
@@ -79,25 +88,38 @@ export interface Project extends GitProject {
   /** auto (default): the scheduler sizes itself from the machine; explicit caps bound it. */
   parallelism?:Parallelism;
 }
-export interface ParallelismCaps {maxParallelTickets?:number;maxAgentsPerTicket?:number;maxLocalJobs?:number}
+
+export const stallDefaults={ciMinutes:20,resourceMinutes:30,activityMinutes:45};
+export type StallSettings=Partial<Record<keyof typeof stallDefaults,number>>;
+
+function parseStallSettings(value:unknown):StallSettings {
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('stall must be an object');
+  for(const [key,minutes] of Object.entries(value)){
+    if(!Object.hasOwn(stallDefaults,key))throw Error(`Unknown stall setting ${key}`);
+    if(!Number.isSafeInteger(minutes)||minutes<=0)throw Error(`stall.${key} must be a positive safe integer in minutes`);
+  }
+  return value;
+}
+export interface ParallelismCaps {maxParallelTickets?:number;maxAgentsPerTicket?:number;maxLocalJobs?:number;stepDownAfterSeconds?:number}
 export type Parallelism='auto'|ParallelismCaps;
 
 export function parseParallelism(value:unknown):Parallelism{
   if(value==='auto')return value;
   const caps=value as Record<string,unknown>;
-  const keys=['maxParallelTickets','maxAgentsPerTicket','maxLocalJobs'];
+  const keys=['maxParallelTickets','maxAgentsPerTicket','maxLocalJobs','stepDownAfterSeconds'];
   if(!caps||typeof caps!=='object'||Array.isArray(caps)||Object.keys(caps).some(key=>!keys.includes(key))||
     Object.values(caps).some(cap=>!Number.isSafeInteger(cap)||(cap as number)<1))
-    throw new Error('parallelism must be "auto" or {"maxParallelTickets":N,"maxAgentsPerTicket":N,"maxLocalJobs":N} with positive integers');
+    throw new Error('parallelism must be "auto" or an object with positive integer maxParallelTickets, maxAgentsPerTicket, maxLocalJobs or stepDownAfterSeconds');
   return caps as ParallelismCaps;
 }
 export type IntakeWorkflow='suggest'|'skip'|'auto';
 
 export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directory' | 'cwd'>,
-  checks: CheckCommand[], timeoutMs: number, verificationSlot?: true, checkAdmission?:Invocation['checkAdmission'], policyHash?:string, repo?:string): Invocation[] {
+  checks: CheckCommand[], timeoutMs: number, verificationSlot?: true, checkAdmission?:Invocation['checkAdmission'], policyHash?:string, repo?:string, changedFiles:string[]=[]): Invocation[] {
   return checks.map((check, index) => ({ id: `${author.id}-check-${index}`, directory: join(author.directory, `check-${index}`),
     cwd: author.cwd, executable: check.executable, args: check.args, timeoutMs: checkBudget(check, timeoutMs),
     checkName:check.name,checkTier:check.tier??'fast',
+    ...(check.mutation?{mutation:{...check.mutation,files:changedFiles}}:{}),
     ...(verificationSlot ? { verificationSlot, ...shortCheckAdmission(check) } : {}),...(checkAdmission?{checkAdmission}:{}),
     ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,check.name)}:{}),
     ...(repo?{sharedCheck:{key:exclusiveCheckKey(repo,check.name)}}:{}),
@@ -137,24 +159,33 @@ export const projectFileCandidates=(repo:string)=>[join(repo,PROJECT_FILE),join(
 /** The name of the repository's root project file: herdr-factory.json while only that exists, else crucible.json. */
 export const projectFileName=(repo:string)=>!existsSync(join(repo,PROJECT_FILE))&&existsSync(join(repo,LEGACY_PROJECT_FILE))?LEGACY_PROJECT_FILE:PROJECT_FILE;
 
+/** In a bootstrap repository every assignment also declares the project's checks, which its delivery then runs. */
+export function bootstrapAcceptance(project:Pick<Project,'bootstrap'|'repo'>,acceptance:string[]):string[]{
+  if(!project.bootstrap)return acceptance;
+  const criterion=projectFileName(project.repo)+' declares under `checks` the real commands that build and test '+
+    'this project, each as {"name": "...", "executable": "...", "args": ["..."]} run from the repository root without a shell; '+
+    "they pass on the candidate, they actually run the project's tests (not vacuous), and the `bootstrap` field is removed. "+
+    'Where the stack supports them, include type checking, linting and tests. Ignore generated caches and build output in Git.';
+  return acceptance.includes(criterion)?acceptance:[...acceptance,criterion];
+}
+
 /** Every project is defined by its check commands; a project without one cannot be delivered. */
 export const missingChecks='Declare at least one command under `checks` in the project config (crucible.json).';
 
 export const bootstrapWithChecks='Remove `bootstrap` from the project config (crucible.json): it is only for a repository whose `checks` are still empty.';
 
-/** Reads a project config; `text` lets a caller validate a committed revision of the file instead of the checkout. */
-export function loadProject(filename: string, text = readFileSync(filename, 'utf8')): Project {
-  const value = JSON.parse(text);
-  if (!value || typeof value.id !== 'string' || !value.id.trim()
-    || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
-  if (value.quality !== undefined)
-    throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
+/** Reads a project config or committed revision. Init can inspect empty checks for its setup report. */
+export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mutation?:unknown},
+  {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}){
   if (value.bootstrap !== undefined && value.bootstrap !== true) throw new Error('bootstrap must be true or absent');
-  if (!Array.isArray(value.checks) || !value.checks.length && !value.bootstrap) throw new Error(missingChecks);
-  if (value.bootstrap && value.checks.length) throw new Error(bootstrapWithChecks);
-  const checks=value.checks.map((declared:CheckDeclaration):CheckCommand=>{
+  const declaredChecks=value.checks;
+  if (!Array.isArray(declaredChecks) || !declaredChecks.length && !value.bootstrap && !allowEmptyChecks) throw new Error(missingChecks);
+  if (value.bootstrap && declaredChecks.length) throw new Error(bootstrapWithChecks);
+  const ciChecks:CiCheck[]=[];
+  const checks:CheckCommand[]=declaredChecks.flatMap((declared:CheckDeclaration|CiCheck):CheckCommand[]=>{
     // An ordinary command is the default kind.
     const check=declared&&typeof declared==='object'&&!('kind' in declared)?{...(declared as object),kind:'test'} as CheckDeclaration:declared;
+    if(check?.kind==='ci'){ciChecks.push(parseCiCheck(check));return [];}
     if (!check || typeof check.name !== 'string'
       || (check.runOnIntegration !== undefined && typeof check.runOnIntegration !== 'boolean')
       || (check.runOnContribution !== undefined && typeof check.runOnContribution !== 'boolean')
@@ -166,14 +197,50 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     }
     if(check.kind==='affected'){
       const {name,timeoutMs,runOnIntegration,runOnContribution,tier,exclusive}=check;
-      return {name,kind:'affected',executable:process.execPath,args:[affectedCheckCli,JSON.stringify(parseAffectedCheck(check))],...(tier?{tier}:{}),...(exclusive?{exclusive}:{}),
+      return [{name,kind:'affected',executable:process.execPath,args:[affectedCheckCli,JSON.stringify(parseAffectedCheck(check))],...(tier?{tier}:{}),...(exclusive?{exclusive}:{}),
         ...(timeoutMs===undefined?{}:{timeoutMs}),...(runOnIntegration===undefined?{}:{runOnIntegration}),
-        ...(runOnContribution===undefined?{}:{runOnContribution})};
+        ...(runOnContribution===undefined?{}:{runOnContribution})}];
     }
     if(check.kind!=='test'||typeof check.executable!=='string'||!Array.isArray(check.args)||
       check.args.some((arg:unknown)=>typeof arg!=='string'))throw Error('Invalid project check command');
-    return Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand;
+    return [Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand];
   });
+  if(ciChecks.length&&!checks.length)throw Error('A CI check requires at least one local check');
+  const bootstrap=value.bootstrap===true;
+  if(value.mutation!==undefined){
+    const mutation=value.mutation as {executable?:unknown;args?:unknown;timeoutMs?:number;maxSurvivors?:number};
+    if(!mutation||typeof mutation!=='object'||Array.isArray(mutation)||
+      Object.keys(mutation).some(key=>!['executable','args','timeoutMs','maxSurvivors'].includes(key))||
+      typeof mutation.executable!=='string'||!mutation.executable.trim()||
+      !Array.isArray(mutation.args)||mutation.args.some((arg:unknown)=>typeof arg!=='string')||
+      mutation.maxSurvivors!==undefined&&(!Number.isSafeInteger(mutation.maxSurvivors)||mutation.maxSurvivors<0))
+      throw Error('mutation needs an executable, args, and an optional non-negative maxSurvivors');
+    // Keep an invalid empty checks list empty in the setup report.
+    if(declaredChecks.length||bootstrap)checks.push({name:'mutation',kind:'test',executable:mutation.executable,args:mutation.args,
+      timeoutMs:mutation.timeoutMs,mutation:{maxSurvivors:mutation.maxSurvivors??0}});
+  }
+  return {checks,ciChecks,bootstrap};
+}
+
+type ProjectOptions=Partial<Pick<Project,'concurrency'|'codebaseMemory'|'cleanChecks'|'cleanup'|'review'|'autonomy'|
+  'parallelism'|'maxRepairRounds'|'intake'|'planning'|'architecture'|'holds'|'stall'>>&
+  {quality?:unknown;remoteWriterProtectedPaths?:unknown;remoteWriters?:unknown};
+
+export function parseProjectOptions(value:ProjectOptions){
+  if (value.quality !== undefined)
+    throw new Error('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
+  const remoteWriters = value.remoteWriters as Project['remoteWriters'];
+  if(remoteWriters!==undefined&&(!remoteWriters||typeof remoteWriters!=='object'||Array.isArray(remoteWriters)||
+    Object.keys(remoteWriters).some(key=>key!=='enabled'&&key!=='maxConcurrent')||
+    remoteWriters.enabled!==undefined&&typeof remoteWriters.enabled!=='boolean'||
+    remoteWriters.maxConcurrent!==undefined&&(!Number.isSafeInteger(remoteWriters.maxConcurrent)||remoteWriters.maxConcurrent<1)))
+    throw Error('remoteWriters accepts a boolean enabled and a positive integer maxConcurrent');
+  const protectedPaths: unknown = value.remoteWriterProtectedPaths;
+  if (protectedPaths !== undefined && (!Array.isArray(protectedPaths) || protectedPaths.some(path =>
+    typeof path !== 'string' || /[\\:\0]/.test(path) ||
+    path.replace(/\/$/, '').split('/').some(part => !part || /[. ]$/.test(part))))) {
+    throw Error('remoteWriterProtectedPaths must be an array of repository-relative paths');
+  }
   if (value.concurrency !== undefined && (!Number.isSafeInteger(value.concurrency) || value.concurrency < 1)) {
     throw new Error('Concurrency must be a positive integer');
   }
@@ -184,28 +251,54 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     value.cleanup.retainDays!==undefined&&(!Number.isSafeInteger(value.cleanup.retainDays)||value.cleanup.retainDays<0)))
     throw new Error('cleanup.retainDays must be a non-negative integer');
   if(value.review!==undefined&&(!value.review||typeof value.review!=='object'||Array.isArray(value.review)||
-    Object.keys(value.review).some((key:string)=>key!=='firstPassVerifiers')||
+    Object.keys(value.review).some((key:string)=>key!=='firstPassVerifiers'&&key!=='allowPartialVerifiers')||
     value.review.firstPassVerifiers!==undefined&&(!Number.isSafeInteger(value.review.firstPassVerifiers)||value.review.firstPassVerifiers<1||value.review.firstPassVerifiers>3)))
     throw new Error('review must be {"firstPassVerifiers":1} with 1 to 3 passes');
+  if(value.review?.allowPartialVerifiers!==undefined&&typeof value.review.allowPartialVerifiers!=='boolean')
+    throw new Error('review.allowPartialVerifiers must be a boolean');
   if(value.autonomy!==undefined&&value.autonomy!=='ask'&&value.autonomy!=='conservative')throw new Error('autonomy must be "ask" or "conservative"');
   const parallelism=value.parallelism===undefined?undefined:parseParallelism(value.parallelism);
   if(value.maxRepairRounds!==undefined&&(!Number.isSafeInteger(value.maxRepairRounds)||value.maxRepairRounds<1))throw new Error('maxRepairRounds must be a positive integer');
   if(value.intake!==undefined&&(!value.intake||typeof value.intake!=='object'||!['suggest','skip','auto'].includes(value.intake.workflow)))
     throw new Error('intake.workflow must be "suggest", "skip" or "auto"');
-  const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
+  const planning=value.planning as Project['planning'];
+  if(planning!==undefined&&(!planning||typeof planning!=='object'||Array.isArray(planning)||
+    Object.keys(planning).some(key=>key!=='requireCaseBlock')||
+    planning.requireCaseBlock!==undefined&&typeof planning.requireCaseBlock!=='boolean'))
+    throw new Error('planning.requireCaseBlock must be a boolean');
   const architecture=value.architecture===undefined?undefined:parseArchitectureSettings(value.architecture);
-  const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
+  const stall=value.stall===undefined?undefined:parseStallSettings(value.stall);
+  return {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths:protectedPaths as string[]|undefined};
+}
+
+export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string,
+  {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}): Project {
+  const value = JSON.parse(text);
+  if (!value || typeof value.id !== 'string' || !value.id.trim()
+    || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new Error('Invalid project configuration');
+  const {checks,ciChecks,bootstrap}=parseProjectChecks(value,{allowEmptyChecks});
+  const {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths}=parseProjectOptions(value);
+  const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
+  const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
+  if(value.costBudgets!==undefined)parseCostBudgets(value.costBudgets,'project');
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
-    concurrency: value.concurrency, timeouts: value.timeouts, ...(value.bootstrap ? { bootstrap: true as const } : {}),
+    concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
+    ...(ciChecks.length?{ciChecks}:{}),
+    ...(remoteWriters===undefined?{}:{remoteWriters:{enabled:remoteWriters.enabled??false,maxConcurrent:remoteWriters.maxConcurrent??4}}),
+    ...(protectedPaths===undefined?{}:{remoteWriterProtectedPaths:protectedPaths}),
+    ...(stall?{stall}:{}),...(planning?{planning}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),
     ...(value.cleanup?.retainDays===undefined?{}:{cleanup:{retainDays:value.cleanup.retainDays as number}}),
-    ...(value.review?.firstPassVerifiers!==undefined?{review:{firstPassVerifiers:value.review.firstPassVerifiers as number}}:{}),
+    ...(value.review?.firstPassVerifiers!==undefined||value.review?.allowPartialVerifiers!==undefined?{review:{
+      ...(value.review.firstPassVerifiers===undefined?{}:{firstPassVerifiers:value.review.firstPassVerifiers as number}),
+      ...(value.review.allowPartialVerifiers===undefined?{}:{allowPartialVerifiers:value.review.allowPartialVerifiers as boolean}),
+    }}:{}),
     ...(tracker?{tracker}:{}),...(architecture?{architecture}:{}),...(timeBudget?{checkBudget:timeBudget}:{}),...(permissions?{permissions}:{}),...(value.intake?{intake:{workflow:value.intake.workflow as IntakeWorkflow}}:{}),
     ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}) };
-  assertNotFactoryRepository(project.repo);
+  assertNotFactoryRepository(project.repo,undefined,false,state);
   const timeouts = invocationTimeouts(project);
   for (const check of project.checks) checkBudget(check, timeouts.check);
   return project;

@@ -9,6 +9,7 @@ import {parsePermissions,resolvePermissions} from '../src/permissions.ts';
 import {describeBackendConfiguration,readBackendConfiguration} from '../src/backend-config.ts';
 import {initRepository} from '../src/init.ts';
 import {loadProject} from '../src/project.ts';
+import {projectGitEnvironment} from '../src/project-git-environment.ts';
 
 function fixture(global?:object,project?:object){
  const root=mkdtempSync(join(tmpdir(),'hf-permissions-'));
@@ -36,6 +37,7 @@ test('yolo is on by default and a project setting wins over the global file, a f
   const described=describeBackendConfiguration(f.root,f.file);
   assert.deepEqual(described.permissions.yolo,{value:true,from:'project'});
   assert.deepEqual(described.permissions.approvalWaitMinutes,{value:10,from:'global'});
+  execFileSync('git',['init','-q','-b','main'],{cwd:f.root,env:projectGitEnvironment(),windowsHide:true});
   assert.deepEqual(loadProject(f.file).permissions,{yolo:true,network:['pypi.org','files.pythonhosted.org']});
  }finally{f.close();}
 });
@@ -51,13 +53,13 @@ test('invalid permissions are rejected with the field that is wrong',()=>{
 test('init records the yolo permission it was given',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-permissions-init-'));
  try{
-  const config=join(root,'gitconfig');writeFileSync(config,'[user]\n\tname = Init Test\n\temail = init@example.invalid\n');
-  const env={...process.env,GIT_CONFIG_GLOBAL:config,GIT_CONFIG_NOSYSTEM:'1'};
+  writeFileSync(join(root,'.gitconfig'),'[user]\n\tname = Init Test\n\temail = init@example.invalid\n');
+  const env={...projectGitEnvironment(),HOME:root,XDG_CONFIG_HOME:root};
   for(const [name,yolo] of [['on',true],['off',false]] as const){
    const repo=join(root,name);
    await initRepository({directory:repo,env,yolo});
    assert.deepEqual(JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).permissions,{yolo},name);
-   assert.match(execFileSync('git',['log','--oneline'],{cwd:repo,env,encoding:'utf8'}),/Configure Crucible/);
+   assert.equal(execFileSync('git',['log','-1','--format=%s'],{cwd:repo,env,encoding:'utf8'}).trim(),'Crucible setup: Repository');
   }
  }finally{rmSync(root,{recursive:true,force:true});}
 });

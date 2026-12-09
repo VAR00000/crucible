@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawn} from 'node:child_process';
@@ -22,7 +23,7 @@ async function owned(store:FactoryStore,state:string,projectId:string,cli:CliBac
  writeFileSync(join(repo,'README.md'),'baseline\n');await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
  writeFileSync(join(repo,'human-notes.txt'),'Unfinished human notes\n');
  const project={id:projectId,repo,target:'main',checks:[]};store.registerProject(project);
- const job=randomUUID(),token=randomUUID(),session=randomUUID(),backend={cli,model:'gpt-6-luna',reasoning:'low'} as const;
+ const job=randomUUID(),token=randomUUID(),session=randomUUID(),backend={cli,model:testModel.modelId,reasoning:'low'} as const;
  const intake=store.createNativeIntake(projectId,{session,backend}),directory=join(state,'native',intake.id);mkdirSync(directory,{recursive:true});
  const script=join(state,job+'.mjs'),ready=join(directory,'ready.json');
  writeFileSync(script,`

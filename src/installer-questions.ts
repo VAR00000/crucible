@@ -7,6 +7,7 @@ import {parseDashboardConfig} from './dashboard-auth.ts';
 import {distributionRoot, type DashboardSettings, type InstallAnswers, type TemporalSettings} from './installation-profile.ts';
 import {parseParallelism} from './project.ts';
 import {parseTrackerConfig} from './tracker.ts';
+import {workerModelDefaults} from './copilot-session.ts';
 
 type QuestionId = keyof InstallAnswers;
 const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15'];
@@ -31,7 +32,6 @@ const productModels: Record<CliBackend, {general: string[]; roles?: Partial<Reco
   codex: {general: ['gpt-6.2-sol', 'gpt-6.1-sol'], roles: {verifier: codexReview, rulingReview: codexReview}},
   claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], roles: {developer: claudeOpus, rulingReview: claudeOpus}},
 };
-const fixtureFamilies = new Set(['copilot:luna', 'codex:luna', 'claude:haiku']);
 
 function yaml(text: string, label: string): unknown {
   try { return parse(text, {maxAliasCount: 0}); }
@@ -64,14 +64,16 @@ export function readAnswers(file: string, questions: Question[]): Partial<Record
 
 function preferred(cli: CliBackend, catalogs?: Catalogs, role: Role = 'orchestrator'): BackendBinding | undefined {
   const {general, roles} = productModels[cli];
-  const preferences = [...roles?.[role] ?? [], ...general];
+  const worker = cli !== 'claude' && (role === 'developer' || role === 'verifier') ? workerModelDefaults[role] : undefined;
+  const preferences = [...(worker ? [worker.model] : []), ...roles?.[role] ?? [], ...general];
   const efforts = role === 'orchestrator' || role === 'triage' ? ['medium', 'high', 'xhigh', 'max', 'low'] :
     ['high', 'xhigh', 'max', 'medium', 'low'];
+  if (worker) efforts.unshift(worker.reasoning);
   const reasoning = efforts[0]!;
   if (!catalogs) return {cli, model: preferences[0]!, reasoning};
   const catalog = catalogs[cli];
   if (!catalog.present || !catalog.signedIn) return;
-  const models = catalog.models.filter(model => model.reasoning.length && !fixtureFamilies.has(modelFamily({cli, model: model.id})));
+  const models = catalog.models.filter(model => model.reasoning.length && modelFamily({cli, model: model.id}) !== 'claude:haiku');
   const model = preferences.map(id => models.find(item => item.id === id)).find(Boolean) ??
     models.find(item => item.reasoning.includes(reasoning)) ?? models[0];
   if (model) return {cli, model: model.id, reasoning: efforts.find(effort => model.reasoning.includes(effort)) ?? model.reasoning[0]!};
@@ -262,7 +264,8 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
         return tracker.repo;
       }); break;
       case 'Q13': result.Q13 = await pick(q, q.default, value => value === null || value === 'skip' ? null : path(value)); break;
-      case 'Q14': result.Q14 = await pick(q, q.default, flag); break;
+      case 'Q14': result.Q14 = await pick(q, q.default, flag, supplied.Q14,
+        q.ask.replace('{tool}', result.Q4?.cli ?? 'the selected agent tool')); break;
       case 'Q15': result.Q15 = await pick(q, saved ?? q.default, flag); break;
     }
   }

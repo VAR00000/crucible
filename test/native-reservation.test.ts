@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -45,7 +46,7 @@ test('simultaneous foreground startups reserve only one live owner through the S
 
 test('a delayed launcher cannot reserve after a pending or committed newer startup, even with identical tuples',()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-native-reservation-')),store=new FactoryStore(join(root,'factory.sqlite'));
- const project={id:'p',repo:root,target:'main',checks:[]},binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const project={id:'p',repo:root,target:'main',checks:[]},binding={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  const backend={configuration:{version:1 as const,roles:{orchestrator:binding,developer:binding,verifier:binding}},commands:{codex:{executable:'qualified',args:[]}}};
  try{
   const first=store.requestSelection(project,backend);store.completeSelection(first.revision,project.id);

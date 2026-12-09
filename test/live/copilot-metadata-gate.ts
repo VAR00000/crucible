@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import {mkdirSync,realpathSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import type {CliCommand} from '../../src/cli-runtime.ts';
@@ -48,7 +49,7 @@ export function writeCopilotMetadataGate(directory:string,native:CliCommand,bind
   assert.equal(trustFolder,planningWorkspace!==undefined,'Planning metadata is missing its prepared trust flag');
   assert.equal(reviewToolsExcluded,binding.excludeReviewTools===true,'Verifier metadata is missing its tool exclusions');
   const one=name=>{const values=options.get(name);assert.equal(values?.length,1,'Missing or duplicate '+name);return values[0];};
-  assert.equal(one('--model'),'gpt-6-luna');assert.equal(one('--reasoning-effort'),binding.reasoning);
+  assert.equal(one('--model'),'${testModel.modelId}');assert.equal(one('--reasoning-effort'),binding.reasoning);
   assert.equal(one('--session-id'),binding.session,'Metadata reopen must use the exact retained checkpoint session');
   const promptSha256=createHash('sha256').update(one('-i')).digest('hex');
   assert.ok(options.get('--plugin-dir')?.length,'Metadata prompt fence must be supplied');
@@ -56,7 +57,7 @@ export function writeCopilotMetadataGate(directory:string,native:CliCommand,bind
   const child=spawn(native.executable,[...native.args,...forward],{stdio:'inherit',windowsHide:true});
   const record=()=>{const value={wrapperPid:process.pid,wrapperIdentity:processIdentity(process.pid),
    nativePid:child.pid,nativeIdentity:processIdentity(child.pid),session:one('--session-id'),initialPromptRemoved:true,promptSha256,
-   model:'gpt-6-luna',reasoning:one('--reasoning-effort')};
+   model:'${testModel.modelId}',reasoning:one('--reasoning-effort')};
    assert.ok(value.nativeIdentity);writeFileSync(receipt+'.tmp',JSON.stringify(value));renameSync(receipt+'.tmp',receipt);};
   child.once('spawn',record);child.once('error',error=>{console.error(String(error));process.exitCode=1;});
   child.once('exit',code=>{process.exitCode=code??1;});

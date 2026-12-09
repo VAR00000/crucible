@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Model-free audit/replay of the original native refresh attempt.
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,appendFileSync} from 'node:fs';
@@ -30,7 +31,7 @@ const events=readFileSync(join(original,'codex-events.jsonl'),'utf8').trim().spl
 const starts=events.filter(event=>event.method==='turn/started'&&event.params.threadId===binding.session);assert.equal(starts.length,2);
 const finals=starts.map(event=>{
  const id=event.params.turn.id,context=records.findLast(({row})=>row.type==='turn_context'&&row.payload.turn_id===id)?.row.payload;
- assert.equal(context?.model,'gpt-6-luna');assert.equal(context.effort,'low');
+ assert.equal(context?.model,testModel.modelId);assert.equal(context.effort,'low');
  const completed=events.findLast(event=>event.method==='turn/completed'&&event.params.threadId===binding.session&&event.params.turn.id===id);
  assert.equal(completed?.params.turn.status,'completed');
  const final=records.findLast(({row})=>row.type==='response_item'&&row.payload.role==='assistant'&&row.payload.phase==='final_answer'

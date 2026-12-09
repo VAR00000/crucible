@@ -18,9 +18,11 @@ export async function inspectActivationPort(port:number,inspect:()=>Installation
   if(!Number.isInteger(port)||port<1||port>65535)throw Error(`Invalid dashboard port ${port}.`);
   const sockets=listeners().filter(item=>item.port===port);
   const rejectListener=({pid}:{pid:number},cause?:unknown):never=>{
+    const message=`Dashboard port ${port} is held by PID ${pid}, whose checkout could not be verified.`;
+    if(cause!==undefined)throw Error(`${message} ${cause instanceof Error?cause.message:String(cause)}`,{cause});
     let command;
     try{command=listenerCommand(pid);}catch{/* The PID still identifies the listener for the owner. */}
-    throw Error(`Dashboard port ${port} is held by PID ${pid}, whose checkout could not be verified. Close it before activating. Command line: ${command || '(unavailable)'}`,{cause});
+    throw Error(`${message} Close it before activating. Command line: ${command || '(unavailable)'}`);
   };
   let processes;
   try{processes=inspect();}

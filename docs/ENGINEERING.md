@@ -11,13 +11,15 @@
 | Verifier | Review the exact candidate against acceptance and project standards. Return concrete findings with source or evidence references. |
 | Runtime | Execute required project checks, retain results and confirm the update to the local target. |
 
-For changed behavior, the Developer uses the adapted `implement` and `tdd` methods. Choose a public interface, observe the expected failure before editing when possible, and implement the smallest passing slice. Retain the command, tested revision and observed output. The Verifier reads those records. A failing run on the pre-fix commit or with only the fix reverted can establish RED after the edit. Other deliberate breaks establish that a check can detect the fault. The RED-first order comes from the role instructions and generated `AGENTS.md`. The runtime gates on independent review and required check results. Existing behavior can be verified in place. [Implementation skill](../roles/skills/implement/SKILL.md) · [TDD skill](../roles/skills/tdd/SKILL.md)
+For changed behavior, the Developer uses the adapted `implement` and `tdd` methods. Choose a public interface, observe the expected failure before editing when possible, and implement the smallest passing slice. Retain the command, tested revision and observed output. The Verifier reads those records. A failing run on the pre-fix commit or with only the fix reverted can establish RED after the edit. Other deliberate breaks establish that a check can detect the fault. The RED-first order comes from the role instructions and generated `AGENTS.md`. The runtime gates on independent review and required check results. Existing behavior can be verified in place. [Implementation skill](../skills/worker/implement/SKILL.md) · [TDD skill](../skills/worker/tdd/SKILL.md)
 
-The Verifier applies the adapted `code-review` method, assessing standards and scope in the same review. The project can configure several independent first passes. The runtime combines findings and returns required repairs to the Developer. For a team, the assembled candidate gets its own review and required evidence. See [skill routing](SKILLS.md#developer-and-verifier-routing).
+The Verifier applies the adapted `code-review` method, assessing standards and scope in the same review. The project can configure several independent first passes. The runtime combines findings and returns required repairs to the Developer. For a team, the assembled candidate gets its own review and required evidence. See [skill routing](skills.md#developer-and-verifier-routing).
+
+For version comparisons, use the [seeded Crucible A/B eval](../scripts/eval/README.md).
 
 ## Architecture and invariants
 
-An invariant is a numbered project rule that must keep holding as the code changes. It can cover a public contract, a state transition or a guarantee shared by several modules. Record it under `## Invariants` in the root `ARCHITECTURE.md`. The architecture skill asks for a real caller, a breaking example and the check and tier that would catch it, or a reason to rely on review. ADRs in `docs/adr/` explain consequential decisions. The architecture method also reads house rules from `architecture.rules` or `.factory/architecture.md`, then the owner's global architecture rules when present. [Architecture skill](../roles/skills/architecture/SKILL.md) · [Architecture reader](../src/architecture.ts)
+An invariant is a numbered project rule that must keep holding as the code changes. It can cover a public contract, a state transition or a guarantee shared by several modules. Record it under `## Invariants` in the root `ARCHITECTURE.md`. The architecture skill asks for a real caller, a breaking example and the check and tier that would catch it, or a reason to rely on review. ADRs in `docs/adr/` explain consequential decisions. The architecture method also reads house rules from `architecture.rules` or `.factory/architecture.md`, then the owner's global architecture rules when present. [Architecture skill](../skills/worker/architecture/SKILL.md) · [Architecture reader](../src/architecture.ts)
 
 ### From the record to the assignment
 
@@ -30,7 +32,7 @@ The parser accepts a level-two or level-three `Invariants` heading, including a 
 
 Both the Developer and Verifier get an `architecture` field built from the assignment worktree. It contains the paths to `ARCHITECTURE.md` and the ADR directory when present, and an `invariants` array of `{index, rule}` entries. Short rules are inlined in full. Longer entries keep their number and title, plus a pointer to the complete Markdown. Each numbered rule remains listed. Both roles are instructed to read the source. [Assignment prompt](../src/copilot.ts)
 
-If intake and the owner agree a new or updated architecture, the Orchestrator attaches the complete documents to the brief or foundation outcome. The runtime seeds those files before the Developer starts and passes the seeded commit and paths as `agreedDocuments`. The Developer builds from that text. The Verifier compares the candidate with the seeded commit and flags unauthorized changes to rules, formulas or decisions. [Document seeding](../experiments/temporal/root-assignment.ts)
+If intake and the owner agree a new or updated architecture, the Orchestrator attaches the complete documents to the brief or foundation outcome. The runtime seeds those files before the Developer starts and passes the seeded commit and paths as `agreedDocuments`. The Developer builds from that text. The Verifier compares the candidate with the seeded commit and flags unauthorized changes to rules, formulas or decisions. [Document seeding](../src/temporal/root-assignment.ts)
 
 ### What review and the runtime check
 
@@ -41,7 +43,7 @@ If intake and the owner agree a new or updated architecture, the Orchestrator at
 | Verifier | Trace a real production caller for each supplied rule and try another route or repeat an operation against existing state. Report `held`, `violated` or `changed` with code evidence. Flag a broken decision or a weakened or bypassed check. Assess a new check's sensitivity from retained evidence. |
 | Runtime | Reject a missing invariant report or any `violated` status even if the verdict says `pass: true`. A `changed` status needs the index in `changesDecision` and a changed path at `ARCHITECTURE.md` or under `docs/adr/` in the candidate diff. The runtime uses the seeded commit as the comparison base when present. The Verifier judges the meaning of the change. |
 
-Built-in invariant enforcement uses the rules supplied in the Verifier's assignment. The runtime reads the reported statuses and checks any required record path in Git. Executable architecture checks come from the project's configured `checks`. A project can include architecture lints, invariant tests or tagged test selections in those commands. [Verdict handling](../src/invariant-verdict.ts) · [Runtime assessment](../experiments/temporal/activities.mjs) · [Worked invariant example](SKILL-WORKFLOW.md#follow-an-invariant-from-intake-to-repair)
+Built-in invariant enforcement uses the rules supplied in the Verifier's assignment. The runtime reads the reported statuses and checks any required record path in Git. Executable architecture checks come from the project's configured `checks`. A project can include architecture lints, invariant tests or tagged test selections in those commands. [Verdict handling](../src/invariant-verdict.ts) · [Runtime assessment](../src/temporal/activities.mjs) · [Worked invariant example](SKILL-WORKFLOW.md#follow-an-invariant-from-intake-to-repair)
 
 ## Project guidance and repair history
 
@@ -52,7 +54,7 @@ Built-in invariant enforcement uses the rules supplied in the Verifier's assignm
 | Findings ledger | The runtime keeps findings and rulings in Factory state by bound tracker URL, or by intake and outcome for local tickets. Repair prompts give the Developer and Verifier a bounded history. Triage reads the ledger. A second rejection in the same classified mechanism asks for a class-wide fix. A third can stop source repair for replanning. A Verifier can reopen a settled point by citing the acceptance line or invariant the ruling contradicts. |
 | `.factory/lessons.md` | Controlled intake points to this file when present. Worker prompts include its first 40 lines. Repair guidance asks for at most two actionable one-line lessons when a pattern or ruling generalizes. The Verifier reviews lessons for accuracy and usefulness. The runtime rejects a changed lessons file over 40 lines. |
 
-[Project memory guidance](../roles/project-memory.md) · [Init template](../src/init.ts) · [Findings ledger](../src/findings-ledger.ts) · [Lessons](../src/lessons.ts)
+[Project memory guidance](../prompts/roles/project-memory.md) · [Init template](../src/init.ts) · [Findings ledger](../src/findings-ledger.ts) · [Lessons](../src/lessons.ts)
 
 ## Project quality
 
@@ -61,27 +63,130 @@ The captured `checks` are the project's delivery policy. Coverage, mutation test
 Mark slower integration commands `full` and focused commands `fast`. The runtime checks the candidate and makes sure the candidate that reaches the target still has valid evidence. See [project checks](REFERENCE.md#project-checks) and [local verification](REFERENCE.md#local-verification).
 
 Export a Temporal history with `temporal workflow show --workflow-id <id> --output json` and save it outside the repository.
-Run `node scripts/replay-history.mjs <history.json> [...]` to replay the files using the current worker workflows.
+Run `node scripts/replay-history.mjs <history.json> [...]` with the worker version that recorded the histories to check determinism.
 Each file reports its workflow type, event count and replay result. Any failure sets a nonzero exit code.
+
+## Manual suite gates
+
+When maintaining Crucible by hand, `npm run test:fast` gates every change. It runs the tests that need no Temporal server.
+
+Run the complete `npm test` before merging to `main` when the change touches workflow or runtime paths (`deploy/temporal/`, `src/` other than `src/dashboard*.ts`, `scripts/`, `package.json`). Run the complete suite at least once before an activation that follows several merged changes. A docs-, dashboard- or prompt-only change (`docs/`, `prompts/roles/`, `tools/dashboard/`, `src/dashboard*.ts`, Markdown) may be activated on `test:fast` plus its own focused or browser tests.
+
+The suites run files in bounded parallel pools. Files that hold a machine-wide resource run alone. Run one test command at a time. Require passing `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit`.
 
 ## Continuous integration
 
-GitHub Actions runs on public pull requests and canary pushes. On Windows with Node 24, it runs the public scan, both type checks, the fast suite and six full-suite shards. The shards use the checksum-verified Temporal CLI 1.10.0. A separate job previews setup and runs offline doctor against temporary state. Tests report skips for missing Docker, Herdr Core and signed-in agents. Failed tests produce uploaded reports. Require passing CI before a manual merge and local evidence before activation.
+Use `npm run test:changed -- --dry-run` to preview the affected test files or see which paths require the complete suite. The output records the merge base with `main` and the candidate `HEAD`, and flags local changes when present. Explicit paths use the current worktree with `HEAD` as both revisions. Keep the output with focused verification evidence.
+
+A dry run over the 30 most recent first-parent merges on `main` at `1d862a5c` compared each merge with its first parent and read files from that merge's tree. The complete suite was selected for 8 of 30 ranges (26.7%). The median was 301 files among narrowed selections and 324 across all ranges when fallbacks counted the full suite at that revision. Some sampled trees predate the Temporal test move. The dry run used the current selector and counted the historical test locations for full-suite fallbacks.
+
+GitHub Actions runs on public pull requests and pushes to `main`, `canary` and `next`. On Windows with Node 24, it runs the public scan, both type checks, 16 full-suite shards, setup and upgrade checks. The full suite includes every fast test and uses the checksum-verified Temporal CLI 1.10.0. Manual dispatch also runs the fast suite with one to five repetitions. The aggregate `ci` check requires check, suite, install and upgrade to succeed. Failed tests and upgrades upload their logs.
+
+### CI flakes
+
+Hosted CI runs each failed file once more, alone, after the shard's other files. If the retry passes, the job summary and `test-flakes-*` artifact record the file, failing tests, first error and both attempt durations. A second failure fails the shard. To opt in locally, add `--retry-failed` to `node test/run-tests.ts`.
+
+From the repository root, an authenticated maintainer runs `node scripts/refresh-ci-flakes.mjs` to read public CI artifacts with `gh`, print the ranked list, and update `test/ci-flakes.json` for review and commit. It counts each file and test once per workflow run, including across job reruns, in the seven days since run creation. Refresh the ledger before relying on its counts.
+
+The aggregate `ci` job fails when the committed ledger records a file in three or more distinct runs in the past seven days. The file is exempt for a change that touches it or its source. Use exact repository-relative source paths in the ledger's `sources` map when coverage does not follow the default `test/<stem>.test.*` to `src/<stem>.{ts,mjs}` convention. Fix the file while keeping it in the suite.
+
+### Shard timing
+
+The last six-shard run took about 18 minutes. The fast job took 1,111 seconds, the shards took 236 to 543 seconds, and upgrade took 700 seconds. The new targets are about five minutes overall, four minutes for the slowest shard and three minutes for upgrade. Confirm them from hosted job and run durations after the change.
+
+`test/ci-test-durations.json` records per-file seconds from hosted CI. The publisher and goal-history tests were split after a 485-second shard, so their weights divide the observed totals until the next run measures the new files. The harness assigns files timed at 180 seconds or longer their own shard while slots are available. When a green run finishes, download its `suite-timings-*` artifacts into one directory and refresh the table. The script requires exactly one timing for each full-suite file.
+
+```powershell
+gh run download <run-id> --repo VAR00000/crucible --pattern 'suite-timings-*' --dir <report-directory>
+node scripts/refresh-ci-test-durations.mjs <report-directory>
+```
+
+Configure the public `main` and `canary` rulesets to require the GitHub Actions check named `ci`. Keep the owner's approval required on `main`. Require passing public CI before promotion and local verification before activation.
+
+The `upgrade` job installs the latest stable tag with temporary state and command links. The stable setup reuses its bootstrap dependency install, and both transitions use the runner npm cache and run their own build. Setup uses fixture readiness for Herdr, Temporal and signed-in agents. The real dashboard is started and checked for listener readiness by setup and activation. The installed updater switches to a runner-local canary tag at the exact CI commit and back to the public stable tag, approving a verified SQLite backup restore if needed. The job checks `version` and `doctor` at each stage and compares the final database fingerprints with those from the initial installation. Its log includes timings for npm, setup, dashboard readiness and both activations.
 
 ## Publishing releases
 
 Publish snapshots from private `main` to a separate public repository. Keep private terms in `CRUCIBLE_PUBLIC_DENYLIST` or `~/.crucible/public-denylist.txt`. Both channels apply `.publish-exclude` and scan their trees, history fixtures and release notes. Keep reports from canary machines redacted when filing public issues.
 
-Use a clean clone of the public repository named in `package.json` and configure a local Git name and email. HTTPS and SSH URLs for the same repository are accepted. Pass `--first-publication` to start a branch's `PUBLISHED` history. Start the first canary from current public `main`. Preview the commands with `npm run publish-public -- <revision> --public <clone> --channel <stable-or-canary> --dry-run`. The preview scans the local committed blobs without fetching objects, writing files or calling GitHub CLI. Publication without `--merge` or `--tag` opens a pull request. `--merge` waits for required checks and tags the result. It verifies the canary pull request still targets `canary`, then squash-merges it on a protected branch or fast-forwards the unchanged canary tip where direct pushes are allowed. Stable merges use squash. `--tag` verifies an already merged pull request before tagging. `PUBLISHED` records the private revision and UTC build date.
+Use a clean clone of the public repository named in `package.json` with a local Git name and email. Every stable and canary release includes the version's `CHANGELOG.md` section under `## Changelog`.
 
-### Daily canary
+### Pull request publication
 
-On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state. Publish to public `canary`. The daily tag is `v<next>-canary.<yyyymmdd>` in UTC and the GitHub release is a prerelease. Run canary on development machines and retain observations required for promotion.
+Use this flow for stable and for canaries whose revision has not been staged.
 
-Configure required checks named `complete-suite`, `clean-install` and `stable-upgrade` on public canary pull requests. The complete-suite check aggregates the shards. For the upgrade job, set up the previous released stable on a disposable Windows runner. Stage a temporary stable tag with the exact candidate tree and the previous stable as its parent. Use process-local Git `url.<scratch remote>.insteadOf` to route the installation's public repository URL to that remote. Run `crucible update v<candidate>` with the previous installation's command, then verify the candidate version, state, backups and dashboard. Keep the candidate tag and test state local to the job.
+1. Select the authorized revision from private `main` and apply the channel gates below. Switch the public clone to current `canary` for a canary or current `main` for stable. Start the first canary on current public `main` and pass `--first-publication` to start a branch's `PUBLISHED` history.
+2. Run `npm run publish-public -- <revision> --public <clone> --channel <stable-or-canary> --dry-run` from the working repository. Review the export, then run the same command without `--dry-run` to open the public pull request. `PUBLISHED` records the source revision and the assigned UTC date.
+3. Wait for the PR's `ci` check, obtain the owner's approval on `main`, and squash-merge the PR. Then wait for the `CI` push run on the merged commit on `canary` or `main` to succeed.
+4. Run the publication command for the same revision and channel with `--tag` to create the tag and release. `--tag --json` reports the public commit, tag and CI run. A missing or non-green push run blocks tagging. The publisher identifies the commit and any matching run so you can resolve it and retry `--tag`.
+
+`--merge` can submit the merge once the PR gates pass. If the push run still needs to finish, resume with `--tag` once it succeeds.
+
+Each run reports the tag it published and the current stable and canary tags on origin.
+
+### Stage a candidate and publish a canary
+
+On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state.
+
+1. Right after activating an authorized candidate, preview the export with `npm run publish-public -- <revision> --public <clone> --stage --dry-run`. Review it for private information, then rerun without `--dry-run` to push to public `next` and print the public commit. Add `--first-publication` if the base has no `PUBLISHED` history. Staging records the source revision and staging date in `PUBLISHED`. Staging the same revision again returns the existing commit.
+2. Run the release smoke from the clean source revision. When the smoke and hosted CI pass, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI, fast-forwards `canary`, and creates the prerelease using that same public commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
+
+The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canaries use the next sequence automatically, starting at `.2`. Canary releases are excluded from Latest. The optional `--canary-sequence "<one-line reason>"` and `--urgent-canary "<one-line reason>"` flags add context to the release notes.
 
 ### Stable promotion
 
-Promote the exact canary revision after at least a day running on the development machine without a new defect, a passing complete suite on that revision and green public canary checks. Include its version section with both headings in `CHANGELOG.md`. The publisher verifies the matching published canary tree and age. Promote to public `main` with tag `v<version>` and mark the GitHub release latest.
+Select a staged revision from `next` or any published canary of the selected version. Run the complete suite and verify a recorded smoke delivery for the selected private commit. The publisher scans the release and checks hosted CI on the exact staged or canary commit. Follow the pull request flow to land on public `main` and publish `v<version>` as Latest. Include both headings in the version's `CHANGELOG.md` section.
+
+If the stable tag already exists, run `npm version patch --no-git-tag-version` in the private checkout, update `CHANGELOG.md`, and commit and stage the bumped revision.
+
+### Release smoke and guard replay
+
+Run the smoke before publishing from the root of a clean candidate checkout on Windows, with the checkout's dependencies installed and the agent CLIs selected by the profile installed and signed in.
+
+1. If `.factory/temporal-tools/cli/temporal.exe` is missing, install the repository's Windows Temporal CLI from PowerShell.
+
+   ```powershell
+   npm run update -- temporal-cli
+   ```
+
+2. Choose two distinct free ports, one for Temporal RPC and one for the UI. Exclude `7233` and `8233`. If `7234` and `8234` are free, run this command in the foreground and leave its terminal open.
+
+   ```powershell
+   & .\.factory\temporal-tools\cli\temporal.exe server start-dev --ip 127.0.0.1 --port 7234 --ui-port 8234
+   ```
+
+3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. Use `gpt-6.2-sol` with Codex or Copilot and `claude-haiku-5-5` with Claude for smoke and live acceptance. Set reasoning effort to `low` for every role and descendant.
+
+   ```json
+   {
+     "version": 1,
+     "roles": {
+       "orchestrator": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "developer": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "verifier": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "triage": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+       "rulingReview": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" }
+     },
+     "permissions": { "yolo": false, "network": [] }
+   }
+   ```
+
+   Once Temporal is ready, open a second PowerShell terminal at the candidate checkout root. Replace the profile placeholder with the absolute path to the saved JSON and use the RPC port from `--port` in `HERDR_TEMPORAL_ADDRESS`.
+
+   ```powershell
+   $env:CRUCIBLE_CONFIG = '<absolute path to the smoke profile>'
+   $env:HERDR_TEMPORAL_ADDRESS = '127.0.0.1:7234'
+   node scripts/release-smoke.mjs
+   ```
+
+4. After the smoke exits, whether it succeeds or fails, return to the Temporal terminal and press Ctrl+C to stop that instance.
+
+The smoke submits one small local goal on a throwaway repository and checks the Runner's delivery receipt, exact target commit and native hook evidence. It budgets five minutes for the goal and retains diagnostics in Temp. The selected state records the commit, agent settings, duration and result in `release-smoke.jsonl`. Use the same `CRUCIBLE_STATE` for the smoke and publisher if you select a custom state.
+
+Activation prints whether the selected commit has a recorded delivery. Staging on `next` can happen while smoke is pending. Canary publication and stable promotion require the record. For canaries, an owner-authorized `--override-smoke "<one-line reason>"` is recorded in the ledger and included in release notes. Public CI still applies.
+
+Run `node scripts/extract-guard-commands.mjs <run-artifacts> <private-corpus.json>` to merge supported Git shell shapes from retained hook records. Store the corpus outside all Git checkouts. The extractor preserves supported tools, policy modes, quoting, flags and command chains and replaces operands with fixture literals. Set `CRUCIBLE_GUARD_CORPUS` to its path when running `node test/run-tests.ts test/mvp-hook-cli.test.ts`; public CI replays the generic seed corpus.
+
+Ship new read restrictions in observe mode for a full canary cycle. Review the dashboard and Doctor counts and replay the retained corpus before using `CRUCIBLE_READ_GUARD=enforce` in the worker environment.
 
 Use `--hotfix install|data-loss|security` for an authorized stable patch that fixes an installation or upgrade failure, possible data loss or a security defect. Keep the changelog and required checks for hotfixes.

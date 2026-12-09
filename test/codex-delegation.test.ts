@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
@@ -17,8 +18,8 @@ function fixture(family:{id:string;parentThreadId:string;status:{type:string}}[]
  execFileSync('git',['init','-b','main'],{cwd:repo,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(state,'factory.sqlite'));store.registerProject({id:'p',repo,target:'main',checks:[]});
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session='root';
- const intake=store.createNativeIntake('p',{session,owner,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}}),binding=join(state,'binding.json');
- writeFileSync(binding,JSON.stringify({state,project:'p',intake:intake.id,session,...owner,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},bootstrap:'Load context.'}));
+ const intake=store.createNativeIntake('p',{session,owner,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}}),binding=join(state,'binding.json');
+ writeFileSync(binding,JSON.stringify({state,project:'p',intake:intake.id,session,...owner,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},bootstrap:'Load context.'}));
  const factory=openNativeFactory(binding),observer=codexDelegationObserver(factory,session,{async request<T>(method:string,params:Record<string,unknown>):Promise<T>{
   if(method==='thread/read'){const child=family.find(child=>child.id===params.threadId)!;return {thread:{...child,turns:initial[child.id]??[]}} as T;}
   return {data:params.archived?[]:family,nextCursor:null} as T;

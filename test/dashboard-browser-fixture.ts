@@ -14,6 +14,7 @@ import type {Browser,Page} from 'playwright-core';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 import {dashboardCredentials,ownerCookie,ownerLink,ownerOrigin} from '../src/dashboard-auth.ts';
 import {type DashboardView} from '../src/dashboard-model.ts';
+import type {ProjectTrackerQueue} from '../src/dashboard-tracker.ts';
 
 export const root = fileURLToPath(new URL('../',import.meta.url));
 export const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-browser-'));
@@ -27,14 +28,21 @@ const instance=randomUUID();
 export let browser:Browser|undefined, base = '';
 let server:ChildProcess|undefined, key = '', cookieName = '', unavailable = '';
 let serverClosed:Promise<unknown[]>|undefined;
+let engine:'chromium'|'webkit'='chromium';
+export function useWebKit() {engine='webkit';}
 
 before(async()=>{
-  let chromium;
-  try {({chromium} = await import('playwright-core'));} catch {unavailable = 'playwright-core is not installed';return;}
-  for (const channel of [undefined,'msedge','chrome']) {
-    try {browser = await chromium.launch({channel});break;} catch {/* Try the next installed browser. */}
+  let playwright;
+  try {playwright = await import('playwright-core');} catch {unavailable = 'playwright-core is not installed';return;}
+  for (const channel of engine==='webkit'?[undefined]:[undefined,'msedge','chrome']) {
+    try {browser = await playwright[engine].launch({channel});break;} catch (error) {
+      if(engine==='webkit'){
+        if(existsSync(playwright.webkit.executablePath()))throw error;
+        unavailable='Playwright WebKit is not installed';
+      }
+    }
   }
-  if (!browser) {unavailable = 'Playwright could not launch Chromium, Microsoft Edge or Google Chrome';return;}
+  if (!browser) {unavailable ||= 'Playwright could not launch Chromium, Microsoft Edge or Google Chrome';return;}
   use('idle');
   server = spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--fixture',fixture,'--port','0','--launch-id',instance],
     {cwd:root,stdio:['ignore','pipe','inherit'],env:{...process.env,LOCALAPPDATA:directory}});
@@ -59,23 +67,43 @@ export async function recordedAction(kind:string) {
   for (let attempt=0; attempt<100 && recorded().at(-1)?.kind!==kind; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
 }
 export const recorded = () => existsSync(actions) ? readFileSync(actions,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)) : [];
-export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;errors?:string[];snapshot?:DashboardView;fixedTime?:boolean}={}):Promise<Page> {
+export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;
+  errors?:string[];snapshot?:DashboardView;fixedTime?:boolean;deviceScaleFactor?:number;
+  trackerQueue?:ProjectTrackerQueue|((project:string)=>Promise<ProjectTrackerQueue>)}={}):Promise<Page> {
   use(state);
   if (options.snapshot) writeFileSync(fixture,JSON.stringify(options.snapshot));
   const width = options.width??1016;
   const page = await browser!.newPage({viewport:{width,height:options.height??900},colorScheme:options.dark?'dark':'light',
-    ...(options.mobile?{isMobile:true,hasTouch:true}:{})});
+    deviceScaleFactor:options.deviceScaleFactor,...(options.mobile?{isMobile:true,hasTouch:true}:{})});
+  page.setDefaultTimeout(8_000);
+  const trackerQueue=options.trackerQueue;
+  if(trackerQueue)await page.route('**/api/project-tracker?*',async route=>{
+    const project=new URL(route.request().url()).searchParams.get('project')!;
+    const queue=typeof trackerQueue==='function'?await trackerQueue(project):trackerQueue;
+    await route.fulfill({json:queue});
+  });
   if (options.errors) {
     page.on('pageerror',error=>options.errors!.push(error.message));
     page.on('console',message=>{if (message.type()==='error') options.errors!.push(message.text());});
+    if(engine==='webkit'){
+      await page.exposeFunction('recordCspViolation',(message:string)=>options.errors!.push(message));
+      await page.addInitScript(()=>document.addEventListener('securitypolicyviolation',event=>{
+        (window as unknown as {recordCspViolation(message:string):void})
+          .recordCspViolation(event.effectiveDirective+' blocked '+event.blockedURI+' at '+event.lineNumber);
+      }));
+    }
   }
   await page.clock.install({time:now});
   if (options.fixedTime) await page.clock.setFixedTime(now);
-  await signIn(page);
+  try {await signIn(page);}
+  catch(error) {
+    if(options.errors?.length) throw Error(options.errors.join('\n'),{cause:error});
+    throw error;
+  }
   if (options.path) await page.goto(base+options.path);
   // The shell is there at once; the page is ready when the first snapshot replaced it.
   await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
-  await page.locator(width>=1024?'#desktop .desk-heading':options.path?.startsWith('/projects')?'#project-view > *':'.panel:not([hidden]) > *').first().waitFor();
+  await page.locator('#desktop .desk-heading, #superagent-title, #whats-new-title').first().waitFor();
   return page;
 }
 export const fixtureLink=()=>ownerLink(base,key,instance);
@@ -105,17 +133,18 @@ export async function shot(page:Page,name:string) {
   await page.screenshot({path:join(shots,name+'.png')});
 }
 export const skip = () => unavailable ? unavailable : false;
-export async function tab(page:Page,name:'Now'|'Needs you') {
-  await page.getByRole('tab',{name:new RegExp('^'+name)}).click();
-  await page.locator('.panel:not([hidden]) > *').first().waitFor();
+export async function tab(page:Page,name:'Now'|'Needs you'|'History'|'Drafts'|'Projects') {
+  await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:new RegExp('^'+name)}).click();
+  await page.getByRole('heading',{name,level:1,exact:true}).waitFor();
 }
-/** Opens a request's detail from its line (in History when asked) and returns the sheet's body. */
+/** Opens a request or ticket from the specified queue. */
 export async function detail(page:Page,text:string|RegExp,where:'Now'|'Needs you'|'History'='Now') {
-  await tab(page,where==='History'?'Now':where);
-  const scope = where==='History' ? page.locator('.panel:not([hidden]) details.fold',{has:page.locator(':scope > summary',{hasText:'History'})}) : page.locator('.panel:not([hidden])');
-  if (where==='History') for (const fold of await scope.all()) await fold.evaluate(node=>{(node as HTMLDetailsElement).open = true;});
-  await scope.locator('.row-line',{hasText:text}).first().click();
-  await page.locator('#sheet:not([hidden]) .sheet-detail').waitFor();
+  await tab(page,where);
+  const choice = where==='Needs you'
+    ? page.locator('.desk-case',{has:page.getByRole('heading',{name:text,level:3})}).getByRole('button',{name:/^View (ticket|goal)$/})
+    : page.locator('.desk-ticket',{hasText:text});
+  await choice.first().click();
+  await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
   return page.locator('#sheet-body');
 }
 /** Picks an action from a More menu. */

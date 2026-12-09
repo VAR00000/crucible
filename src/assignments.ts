@@ -12,8 +12,7 @@ export function contributionInterface(effect:Brief['effect']){
   submit:'When useful durable work fits your current outcome and acceptance, return the request envelope as your final role JSON. Otherwise perform your own assignment directly. The Runner creates requested children after accepting the reply and retains their owner. This yields work; it does not claim completed acceptance.',
   requestExample:{candidate,assignments:[{key:'unique-contribution-key',outcome:'One bounded independently checkable outcome',
    acceptance:['Observed evidence required from this contribution'],dependencies:[]}]},
-  waitExample:{candidate,collect:true},
-  collection:'Use waitExample only while contributors remain unfinished. On continuation, inspect contributions and relatedOutcomes, collect returned evidence, and submit the assembled candidate or report when ready. Preserve explicit pauses and cancellations; reuse existing children instead of duplicating them.',
+  collection:'The Runner resumes you when the contributors have finished. On continuation, inspect contributions and relatedOutcomes, collect returned evidence, and submit the assembled candidate or report when ready. Preserve explicit pauses and cancellations; reuse existing children instead of duplicating them.',
   sourceOwnership:'Children use their isolated worktrees and return independently verified commits, possibly unchanged, for the owner to assemble.'};
 }
 

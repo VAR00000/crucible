@@ -13,9 +13,9 @@ import {dashboardCredentials,legacyDashboardCredentials} from '../src/dashboard-
 import {factoryHome,StateHomeConflict,stateIdentity} from '../src/state-home.ts';
 import {migrateStateHome,startupStateHome,stateMigrationChecks,type StateMigrationChecks} from '../src/state-migration.ts';
 import type {Project} from '../src/project.ts';
-const queueModule:string='../experiments/temporal/worker-queue.mjs';
+const queueModule:string='../src/temporal/worker-queue.mjs';
 const {factoryTaskQueue}=await import(queueModule) as {factoryTaskQueue(state:string):string};
-const evidenceModule:string='../experiments/temporal/evidence-references.mjs';
+const evidenceModule:string='../src/temporal/evidence-references.mjs';
 const {evidenceReferences}=await import(evidenceModule) as {evidenceReferences(identity:object,outcome:object,options:object):unknown};
 
 const git=(cwd:string,...args:string[])=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid',...args],

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -35,11 +36,19 @@ async function withClaudeHome<T>(config:string,action:()=>T|Promise<T>,extra:Rec
  finally{keys.forEach((key,index)=>{if(saved[index]===undefined)delete process.env[key];else process.env[key]=saved[index];});}
 }
 
-async function run(f:ReturnType<typeof fixture>,scenario='complete',sleep?:(ms:number)=>Promise<void>){
+async function run(f:ReturnType<typeof fixture>,scenario='complete',sleep?:(ms:number)=>Promise<void>,admitFollowUp?:()=>void){
  const stdout=openSync(join(f.invocation.directory,'stdout.log'),'w'),stderr=openSync(join(f.invocation.directory,'stderr.log'),'w');
- try{await withClaudeHome(f.config,()=>runClaudeWorker(f.invocation,stdout,stderr,f.record,{sleep}),{FAKE_CLAUDE_SCENARIO:scenario,FAKE_CLAUDE_ARGS:f.argsFile});}
+ try{await withClaudeHome(f.config,()=>runClaudeWorker(f.invocation,stdout,stderr,f.record,{sleep,admitFollowUp}),{FAKE_CLAUDE_SCENARIO:scenario,FAKE_CLAUDE_ARGS:f.argsFile});}
  finally{closeSync(stdout);closeSync(stderr);}
 }
+
+test('a ticket probe stops the Claude process while it is still generating past the token budget',async()=>{
+ const f=fixture('verifier');
+ const invocation={...f.invocation,readOnlyTicketCheck:true as const,ticketCheckTokenLimit:32};
+ await assert.rejects(run({...f,invocation},'probe-budget'),/token budget/i);
+ assert.equal(existsSync(f.argsFile+'.continued'),false);
+ assert.equal(f.records.has('claude-completion'),false);
+});
 
 test('a Claude worker completes only on the final result after background tasks settle and keeps the role contract',async()=>{
  const f=fixture();
@@ -127,7 +136,7 @@ test('stream normalization rejects foreign sessions and alias matching never cro
  assert.equal(claudeModelMatches('opus','claude-opus-5-5'),true);
  assert.equal(claudeModelMatches('opus','claude-sonnet-5-5'),false);
  assert.equal(claudeModelMatches('claude-opus-5-5','claude-opus-5-5'),true);
- assert.equal(claudeModelMatches('gpt-6-luna','claude-gpt-6-luna-x'),false);
+ assert.equal(claudeModelMatches(testModel.modelId,`claude-${testModel.modelId}-x`),false);
 });
 
 test('a final answer without the JSON result gets one reminder in the same session',async()=>{
@@ -138,6 +147,17 @@ test('a final answer without the JSON result gets one reminder in the same sessi
  const second=JSON.parse(readFileSync(f.argsFile,'utf8'));
  assert.equal(second.args[second.args.indexOf('--resume')+1],f.invocation.id,'the reminder resumes the role session');
  assert.match(second.stdin,/only that JSON object/);
+});
+
+test('a Claude format reminder waits for spend admission before spawning a second process',async()=>{
+ const f=fixture();
+ let admissions=0;
+ await assert.rejects(run(f,'prose',undefined,()=>{
+  admissions++;throw Error('Budget limit reached');
+ }),/Budget limit reached/);
+ const launched=JSON.parse(readFileSync(f.argsFile,'utf8'));
+ assert.equal(launched.args.includes('--resume'),false);
+ assert.equal(admissions,1);
 });
 
 test('a verdict that skips a supplied invariant gets one reminder for the complete invariants list',async()=>{

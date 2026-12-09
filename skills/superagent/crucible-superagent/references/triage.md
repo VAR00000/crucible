@@ -1,0 +1,47 @@
+# When a watcher wakes you: triage
+
+## 1. Read before acting
+
+From `crucible superagent brief <event> --as <name> --json`:
+- Use `holdType` and the goal and ticket to identify what is waiting.
+- Read `proposal.suggestions` and `whyNotApplied` before applying a proposed ruling.
+- Read all `reviews` and `findings` in order. The pattern across rounds tells you what kind of problem it is.
+
+## 2. Classify
+
+| Pattern across rounds | Class | Action |
+| --- | --- | --- |
+| Successive reviews find distinct, reproducible defects within acceptance | Narrowing | Look for a part that can pass independently on the delivering commit. Check the kept scope, what users lose and the follow-up acceptance. |
+| Same *kind* of finding, a new example each round; Developer patched the example | Undefined term / format | Decide the rule, bounded. Check the Orchestrator's proposed ruling: if it is a simple decidable rule, apply it. |
+| Same security/robustness class, ever more exotic cases | Unbounded class | Scope decision: what must hold, closed list checked, accepted residual risk, "judge only by these". **Reject any ruling that says "any/every representation"**; it makes things worse. |
+| "endpoint busy", "address in use", budget exceeded only when two tickets run | Machine contention | Report the contention. With the owner's approval, set `exclusive: true` for a check that owns a shared resource. |
+| The held check reports a missing command or package in a clean checkout | Check setup | Read `crucible config --json` in an authorized owner context and check its dependency warnings. Re-check once the prerequisite is restored. If the command needs a correction, get approval, then commit the correction and restart the request in the authorized context. |
+| Verifier demands evidence nobody can produce (live CI, original-source proof, provider vintages) | Unattainable evidence | Owner decision on what counts as met locally. Fix the brief for next time. |
+| Findings about behaviour the ticket never asked for; a new lint rule each round | Scope creep / arms race | "Outside acceptance: follow-up ticket." End the arms race with a closed list of agreed rules. |
+| Worker waits on a permission / network prompt | Permission | **Not yours.** Tell the human exactly what is asked. |
+| Orchestrator asks a product question | Question | Answer from documents and the owner's earlier choices; otherwise ask the human. |
+
+## 3. Decide who answers
+
+When a separable part could ship independently and further repairs would delay it, get the owner's approval and run `crucible narrow --intake <intake-id> <outcome>` in the authorized owner context while repair is active. The next eligible rejection brings the request to triage, even below `triage.narrowingRounds`. Send any proposed acceptance deferral to the owner through this path. **Narrow as proposed** appears after independent clearance. The owner approves it for the current brief unless the project authorizes automatic application. Read the objection when review cannot clear it. At delivery, verify the **Narrowed** link and the final Verifier's evidence for each kept criterion on the delivered commit.
+
+- Covered by documents, earlier owner answers, or it only *tightens or clarifies* without changing the product → you answer, and report it.
+- Changes what the product does or how it reads to users (style rules, what gets rejected, what gets shown) and nothing settles it → the human. Give your recommendation and the cost of waiting (which tickets are stuck behind it).
+- The owner said this project runs "without you" → never answer for them; recommend.
+
+## 4. Choose an answer
+
+Select an offered ticket answer by ID and give the reason from the event evidence. Before using a proposed ruling, check its decidable rule, scope, residual risk and "Now refused" list. For a different ruling, recommend a bounded scope to the owner with the affected requirement, observable test and product consequences.
+
+## 5. After answering
+
+- Confirm it resumed (`step` changes from "Waiting for your decision").
+- Leave a note and take the next queued event or end this wake.
+- If the same class returns after a ruling, reread the cited requirement and bring the owner a tighter scope recommendation.
+- Prepare a defect report when Crucible should have settled or routed the issue sooner. [Reporting Crucible defects](crucible-bugs.md)
+
+## Timing rules of thumb
+
+- Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is not applied without the owner unless `triage.autoApply` is on. Each extra round costs 15–30 minutes.
+- One ticket at nine rounds means the brief was wrong. Fix the *next* brief, not just this ticket.
+- A stuck ticket blocks its dependents. Always tell the human what is waiting behind a pending decision.

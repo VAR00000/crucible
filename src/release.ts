@@ -2,12 +2,13 @@ import {execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,rmdirSync,rmSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {basename,dirname,isAbsolute,join,relative,sep} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import {pathToFileURL} from 'node:url';
 import {canonicalPath,distributionRoot,inside,knownInstallationStates,pathKey,samePath} from './installation-profile.ts';
 import {factoryHome} from './state-home.ts';
 import {installedGit} from './windows-long-paths.ts';
 import {activationInProgress} from './worker-ownership.ts';
-import type {ReleaseChannel} from './release-version.ts';
+import {openReadOnlyDatabase} from './sqlite-read-only.ts';
+import {releaseVersion,type ReleaseChannel} from './release-version.ts';
 
 export interface Release {
   id:string;
@@ -26,12 +27,12 @@ interface ReleaseDatabase {path:string; schema:string}
 export interface ReleaseBackup {
   from:string;
   stamp:string;
-  files:{path:string; present:boolean}[];
+  files:{path:string; present:boolean; schema?:string}[];
 }
 
 const backupStampPattern = /^(\d{4}-\d{2}-\d{2}T)(\d{2})-(\d{2})-(\d{2})(\.\d{3}Z)-[a-f0-9]{8}$/;
 const backupPrefix = (file:string) => `${basename(file,'.sqlite')}-before-`;
-export const releaseDatabasePaths = (state:string) => [join(state,'factory.sqlite'),join(state,'watcher','queue.sqlite')];
+export const releaseDatabasePaths = (state:string) => [join(state,'factory.sqlite'),join(state,'watcher','queue.sqlite')] as const;
 export const releaseBackupDirectory = (state:string) => join(state,'backups');
 export function releaseBackupPath(file:string,stamp:string):string {
   const directory = dirname(file);
@@ -113,17 +114,36 @@ export function legacyReleaseBackup(from:Release,to:Release,states:string[]):Rel
   return snapshot;
 }
 
-export function releaseDatabaseSchema(file:string):string {
-  using database = new DatabaseSync(file,{readOnly:true});
+export function releaseDatabaseSchema(file:string,{checkIntegrity=false,copied=false}={}):string {
+  using database = openReadOnlyDatabase(file,copied);
+  if (checkIntegrity && (database.prepare('PRAGMA page_count').get()?.page_count === 0 ||
+      database.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok'))
+    throw Error('SQLite integrity check failed for '+file+'.');
   const schema = database.prepare(`SELECT type, name, tbl_name, sql FROM main.sqlite_schema
     WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY type, name`).all();
   return createHash('sha256').update(JSON.stringify(schema)).digest('hex');
 }
 
-export function releaseDatabaseManifest(states:readonly string[]):ReleaseDatabase[] {
+export function releaseDatabaseManifest(states:readonly string[],initialize?:(file:string)=>void):ReleaseDatabase[] {
   const files = new Map(states.flatMap(releaseDatabasePaths).filter(file=>statSync(file,{throwIfNoEntry:false}))
     .map(file=>[pathKey(file),file]));
-  return [...files].sort(([a],[b])=>a.localeCompare(b)).map(([path,file])=>({path,schema:releaseDatabaseSchema(file)}));
+  return [...files].sort(([a],[b])=>a.localeCompare(b)).map(([path,file])=>{
+    initialize?.(file);
+    return {path,schema:releaseDatabaseSchema(file)};
+  });
+}
+
+export function activatedReleaseDatabaseManifest(root:string,states:readonly string[],env=process.env):ReleaseDatabase[] {
+  const module = join(root,'src','release-database-recording.ts');
+  // The activator may still have the departing release's migrations loaded after the checkout changes.
+  if (existsSync(module)) {
+    const output = execFileSync(process.execPath,['--input-type=module','--eval',`
+      const {initializedReleaseDatabaseManifest} = await import(process.argv[1]);
+      console.log(JSON.stringify(initializedReleaseDatabaseManifest(process.argv.slice(2))));
+    `,'--',pathToFileURL(module).href,...states],{cwd:root,env,encoding:'utf8',windowsHide:true,timeout:60_000});
+    return JSON.parse(output);
+  }
+  return releaseDatabaseManifest(states);
 }
 
 export function readPackageVersion(root=distributionRoot):string|undefined{
@@ -158,7 +178,8 @@ export function formatVersion(version:string|undefined,commit?:string,activatedA
     const utc=new Date(timestamp).toISOString().slice(0,16).replace('T',' ');
     details.push('activated '+utc+' UTC');
   }
-  return 'Crucible'+(version?' '+version:'')+(details.length?' ('+details.join(', ')+')':'');
+  const label=version && (releaseVersion(version)?.version ?? version);
+  return 'Crucible'+(label?' '+label:'')+(details.length?' ('+details.join(', ')+')':'');
 }
 
 export const releaseFile=(state:string)=>join(state,'releases.json');
@@ -169,7 +190,8 @@ const historyFile=(state:string)=>existsSync(recoveredFile(state))?recoveredFile
 function validBackup(backup:ReleaseBackup|null):boolean {
   return typeof backup?.from==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(backup.from)
     && typeof backup.stamp==='string' && backupStampPattern.test(backup.stamp)
-    && Array.isArray(backup.files) && backup.files.every(file=>typeof file?.path==='string' && typeof file.present==='boolean');
+    && Array.isArray(backup.files) && backup.files.every(file=>typeof file?.path==='string' && typeof file.present==='boolean'
+      && (file.schema===undefined || typeof file.schema==='string' && /^[a-f0-9]{64}$/.test(file.schema)));
 }
 
 function readHistory(file:string):Release[]{
@@ -224,7 +246,7 @@ function preserveHistory(file:string):string|undefined{
 /** Callers hold the state directory's activation lock. History failures never affect a running release. */
 export function recordRelease(state:string,{version,channel,updatedFrom,commit,now,changes,databases,databaseBackup,once=false,print=console.warn}:{
   version?:string; channel?:ReleaseChannel; updatedFrom?:string; commit:string; now:()=>Date; changes:(prior?:Release)=>string[];
-  databases?:ReleaseDatabase[]; databaseBackup?:ReleaseBackup; once?:boolean; print?:(line:string)=>void;
+  databases?:ReleaseDatabase[]|(()=>ReleaseDatabase[]); databaseBackup?:ReleaseBackup; once?:boolean; print?:(line:string)=>void;
 }):Release|undefined{
   let notice:string|undefined;
   try{
@@ -242,12 +264,13 @@ export function recordRelease(state:string,{version,channel,updatedFrom,commit,n
       }
     }
     const prior=history.at(-1);
+    const manifest=()=>typeof databases==='function'?databases():databases;
     let release:Release;
     if(once&&prior?.commit===commit){
       if ((!version||prior.version) && (!channel||prior.channel===channel) && (!databases||prior.databases) &&
           (!databaseBackup||prior.databaseBackup)) return prior;
       release={...prior,version:version??prior.version,channel:channel??prior.channel,updatedFrom:updatedFrom??prior.updatedFrom,
-        databases:prior.databases??databases,databaseBackup:prior.databaseBackup??databaseBackup};
+        databases:prior.databases??manifest(),databaseBackup:prior.databaseBackup??databaseBackup};
       history[history.length-1]=release;
     }else{
       const activatedAt=now().toISOString(),day=activatedAt.slice(0,10).replaceAll('-','.');
@@ -255,7 +278,7 @@ export function recordRelease(state:string,{version,channel,updatedFrom,commit,n
       let id=day;
       for(let number=2;used.has(id);number++)id=day+'.'+number;
       release={id,version,channel:channel??prior?.channel,updatedFrom,commit,activatedAt,previous:prior?.id??null,
-        changes:changes(prior),databases,databaseBackup};
+        changes:changes(prior),databases:manifest(),databaseBackup};
       history.push(release);
     }
     try{writeReleaseHistory(file,history);}
@@ -309,7 +332,7 @@ export function recordStartedRelease(root:string,state:string,print:(line:string
     commit=git('rev-parse','HEAD');
   }catch{return true;}
   const release=recordInstalledRelease(home,{version:readPackageVersion(root),commit,print,
-    databases:releaseDatabaseManifest([home,...knownInstallationStates(root)]),now:()=>{
+    databases:()=>activatedReleaseDatabaseManifest(root,[home,...knownInstallationStates(root)]),now:()=>{
     try{
       const reflog=git('reflog','-1','--date=iso-strict','--format=%gD%x09%gs','HEAD');
       const activated=/^HEAD@\{([^}]+)\}\tmerge .*: Fast-forward$/.exec(reflog);

@@ -8,6 +8,9 @@ try
 {
     using var manifest = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String("__MANIFEST__")));
     var config = manifest.RootElement;
+    var testModel = config.GetProperty("testModel");
+    var modelId = testModel.GetProperty("modelId").GetString();
+    var testEffort = testModel.GetProperty("reasoningEffort").GetString();
     static string Digest(string path)
     {
         using var stream = File.OpenRead(path);
@@ -122,14 +125,15 @@ try
                     if (!same) throw new Exception("Codebase Memory path differs from the prepared workspace/cache binding");
                 }
             }
-            else if (key is not "mcp_servers.herdr_factory.command" and not "mcp_servers.herdr_factory.args")
+            // The Verifier disables native delegation with this exact literal.
+            else if (setting != "features.multi_agent=false" && key is not "mcp_servers.herdr_factory.command" and not "mcp_servers.herdr_factory.args")
                 throw new Exception("Unqualified native configuration override");
         }
         string? model = null;
         if (argument is "-m" or "--model") model = ++index < args.Length ? args[index] : throw new Exception("Missing model value");
         else if (argument.StartsWith("--model=")) model = argument[8..];
         else if (argument.StartsWith("-m") && argument.Length > 2) model = argument[2..].TrimStart('=');
-        if (model is not null && model != "gpt-6-luna") throw new Exception("Conflicting root model override");
+        if (model is not null && model != modelId) throw new Exception("Conflicting root model override");
     }
     if (codebaseMemory.ValueKind == JsonValueKind.Object && seenCodebaseMemoryFields.Count > 0
         && !new[] { "executable", "args", "workspace", "startupTimeout", "tools", "cache", "runtime" }.All(seenCodebaseMemoryFields.Contains))
@@ -161,7 +165,7 @@ try
                 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0
                 || args[2] != "--remote-auth-token-env" || args[3] != "HERDR_FACTORY_CODEX_WORKER_TOKEN"
                 || string.IsNullOrEmpty(Environment.GetEnvironmentVariable(args[3]))
-                || args[4] != "--model" || args[5] != "gpt-6-luna" || args[6] != "-c" || args[7] != "model_reasoning_effort=\"low\""
+                || args[4] != "--model" || args[5] != modelId || args[6] != "-c" || args[7] != $"model_reasoning_effort=\"{testEffort}\""
                 || args[8] != "-c" || !args[9].StartsWith("tui.status_line=", StringComparison.Ordinal)
                 || args[10] != "--no-alt-screen" || args[11] != "resume" || !Guid.TryParseExact(args[12], "D", out _))
                 throw new Exception("Metadata remote client arguments do not match the guarded Codex continuation");

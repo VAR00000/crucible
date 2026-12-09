@@ -1,0 +1,476 @@
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
+import { dashboardListeners as readDashboardListeners, DEFAULT_PORT, ensureDashboard } from '../src/dashboard-launch.ts';
+import { processIdentity } from '../src/process-identity.ts';
+import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../src/store.ts';
+import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/installation-processes.ts';
+import { captureWorkerRuntime, restartInstallationWorker } from '../src/activation-worker.ts';
+import { applyInstallationEnvironment, knownInstallationStates, pathKey, readInstallation } from '../src/installation-profile.ts';
+import { stopOwnedProcess } from '../src/windows-job.ts';
+import { installedGit } from '../src/windows-long-paths.ts';
+import { factoryHome, stateOverride } from '../src/state-home.ts';
+import { recordMissingWorkerExit, workerLogger } from '../src/worker-log.ts';
+import { workerStartCommand } from '../src/worker-supervision.ts';
+import { activationMarker, lockInstallationStartup } from '../src/worker-ownership.ts';
+import { checkReleaseLocations, formatVersion, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
+  readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/release.ts';
+import { compareReleaseVersions, releaseVersion } from '../src/release-version.ts';
+
+const installation = fileURLToPath(new URL('../', import.meta.url));
+const releaseBranch = 'main';
+const key = path => {
+  const full = existsSync(path) ? realpathSync.native(path) : resolve(path);
+  return process.platform === 'win32' ? full.toLowerCase() : full;
+};
+
+function run(executable, args, options) {
+  const result = spawnSync(executable, args, { windowsHide: true, encoding: 'utf8', ...options });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function checked(result, command) {
+  if (result.status !== 0) throw Error(result.stderr?.trim() || command + ' exited with ' + (result.status ?? result.signal));
+  return result.stdout?.trim() ?? '';
+}
+
+export { installationProcesses };
+
+export function inspectInstallation(root, defaultState, pid) {
+  return installationProcesses(root, inspectWindowsProcesses(pid), { defaultState });
+}
+
+export async function runningGoals(states, temporal = () => import('@temporalio/client'), { ownerHolds = true, uncertainStarts = false } = {}) {
+  const groups = new Map();
+  for (const state of states) {
+    const file = join(state, 'factory.sqlite');
+    if (!existsSync(file)) continue;
+    const store = new FactoryStore(file, { readOnly: true });
+    try {
+      for (const intake of store.intakes()) {
+        for (const work of [intake.temporalAdmission, intake.temporalTurn, ...(intake.temporalTurnHistory ?? [])]) {
+          if (!work?.workflowId || (!work.runId && work.startIssued === false)) continue;
+          const endpoint = JSON.stringify([work.address ?? '127.0.0.1:7233', work.namespace]);
+          if (!groups.has(endpoint)) groups.set(endpoint, new Map());
+          const tickets=ownerHolds&&work.workflowType==='goalWorkflow'?store.tickets(intake.id)
+            .flatMap(binding=>binding.ticket&&!binding.settlement?.closed?[{key:binding.outcome,url:binding.ticket.url}]:[]):[];
+          groups.get(endpoint).set(JSON.stringify([state, work.workflowId, work.runId]),
+            { ...work, state, intake:intake.id, title:intake.brief?.outcome, tickets });
+        }
+      }
+    } finally { store.close(); }
+  }
+  const goals = [];
+  if (!groups.size) return goals;
+  const { Client, Connection, WorkflowNotFoundError } = await temporal();
+  for (const [endpoint, group] of groups) {
+    const [address, namespace] = JSON.parse(endpoint);
+    const connection = Connection.lazy({ address, connectTimeout: 5_000 });
+    try {
+      const client = new Client({ connection, namespace }).workflow;
+      const records = [...group.values()];
+      for (let offset = 0; offset < records.length; offset += 12) {
+        await connection.withDeadline(Date.now() + 5_000, () => Promise.all(records.slice(offset, offset + 12)
+          .map(async ({ state, workflowId, runId, intake, title, tickets, workflowType, startIssued }) => {
+            try {
+              // Describe is authoritative even before a just-started execution appears in visibility.
+              const handle=client.getHandle(workflowId,runId);
+              const execution=await handle.describe();
+              if(execution.closeTime)return;
+              let blockedTickets=[];
+              if(tickets.length){
+                const outcomes=await handle.query('outcomeExecutions');
+                const held=await Promise.all(tickets.map(async ticket=>{
+                  const child=outcomes.find(outcome=>outcome.key===ticket.key);
+                  if(!child)return;
+                  try{
+                    const report=await client.getHandle(child.workflowId).query('workflowReports');
+                    if(report?.needs)return ticket;
+                  }catch(error){if(!(error instanceof WorkflowNotFoundError))throw error;}
+                }));
+                blockedTickets=held.filter(Boolean);
+              }
+              goals.push({state,workflowId,runId:execution.runId,...(workflowType?{workflowType}:{}),
+                ...(title?{title}:{}),...(blockedTickets.length?{intake,blockedTickets}:{})});
+            } catch (error) {
+              if (!(error instanceof WorkflowNotFoundError)) throw error;
+              if(uncertainStarts&&workflowType==='goalWorkflow'&&startIssued&&!runId)
+                goals.push({state,workflowId,workflowType});
+            }
+          })));
+      }
+    } catch (error) { throw Error('Could not verify running goals in ' + namespace + ' at ' + address, { cause: error }); }
+    finally { await connection.close(); }
+  }
+  return goals;
+}
+
+export function smokeTest(root) {
+  const project = mkdtempSync(join(tmpdir(), 'hf-activation-smoke-'));
+  try {
+    const cli = join(root, 'dist', 'src', 'cli.js');
+    const options = { cwd: project, env: { ...process.env, LOCALAPPDATA: project, HERDR_FACTORY_DASHBOARD: 'off' }, timeout: 15_000 };
+    checked(run('git', ['init', '-q', '-b', releaseBranch], options), 'git init');
+    writeFileSync(join(project, 'crucible.json'), '{"permissions":{"yolo":false}}');
+    const config = JSON.parse(checked(run(process.execPath, [cli, 'config'], options), 'config'));
+    if (config.permissions?.yolo?.from !== 'project' || config.permissions.yolo.value !== false)
+      throw Error('config did not load the temporary project');
+    // Reproduce the clone identity in scratch so a broken guard cannot change the install.
+    mkdirSync(join(project, 'src'));
+    copyFileSync(join(root, 'package.json'), join(project, 'package.json'));
+    copyFileSync(join(root, 'src', 'cli.ts'), join(project, 'src', 'cli.ts'));
+    const refusal = run(process.execPath, [cli, 'init', project], options);
+    if (refusal.status !== 1 || !refusal.stderr.includes('Crucible does not develop itself'))
+      throw Error('The installed CLI did not refuse a Factory repository');
+  } finally { rmSync(project, { recursive: true, force: true }); }
+}
+
+async function startDashboard(state, expectedPort) {
+  const file = join(state, 'factory.sqlite');
+  if (!existsSync(file)) {
+    mkdirSync(state, { recursive: true });
+    new FactoryStore(file).close();
+  }
+  // An explicit start returns only once this checkout's own dashboard, running the current code, owns the
+  // listener; a dashboard recorded by another checkout is never stopped.
+  const result = await ensureDashboard(state, { force: true, expectedPort });
+  if (!result) throw Error(expectedPort === undefined ? 'No dashboard port is available' : `Dashboard port ${expectedPort} is unavailable`);
+  return result.url;
+}
+
+function cleanRelease(git) {
+  if (checked(git(['status', '--porcelain']), 'git status')) throw Error('The checkout is dirty.');
+  if (checked(git(['branch', '--show-current']), 'git branch') !== releaseBranch)
+    throw Error('The checkout must be on release branch main.');
+  return checked(git(['rev-parse', 'HEAD']), 'git rev-parse HEAD');
+}
+
+export const restartsWorkers = true;
+export const supportsBeforeStop = true;
+export const supportsReleaseSelection = true;
+
+function checkStateCompatibility(defaultState, next, states, channel) {
+  const history = readReleaseHistory(defaultState);
+  const target = history.findLast(release=>release.commit===next);
+  const current = new Map(releaseDatabaseManifest(states).map(({path,schema})=>[path,schema]));
+  if (target?.databases || channel !== 'stable') {
+    const expected = new Map(target?.databases?.map(({path,schema})=>[path,schema]));
+    for (const [path,schema] of current) {
+      if (expected.get(path) !== schema)
+        throw Error('A state migration or missing schema record prevents this downgrade for '+path+'.');
+    }
+    return [];
+  }
+
+  const index = history.findLastIndex((release,index)=>release.commit!==next &&
+    (release.databaseBackup?.from===next || history[index-1]?.commit===next));
+  const departure = history[index], prior = history[index-1];
+  const snapshot = departure?.databaseBackup ?? (departure && prior?.commit===next ? legacyReleaseBackup(prior,departure,states) : undefined);
+  if (snapshot?.from !== next || !snapshot.files.some(file=>file.present))
+    throw Error('Cannot downgrade to this stable release. It has no recorded schemas and no verified upgrade backup.');
+  const backedUp = new Map(snapshot.files.map(({path,present})=>[path,present]));
+  const restore = [];
+  let changed = false;
+  for (const path of states.flatMap(releaseDatabasePaths)) {
+    const id = pathKey(path), schema = current.get(id);
+    const present = backedUp.get(id);
+    if (present === undefined && schema === undefined) continue;
+    const saved = releaseBackupPath(path,snapshot.stamp);
+    const backup = present ? saved : undefined;
+    if (present === undefined || (backup && !lstatSync(backup,{throwIfNoEntry:false})?.isFile()))
+      throw Error('Cannot downgrade. There is no verified upgrade backup for '+path+'.');
+    const savedSchema = backup ? releaseDatabaseSchema(backup) : undefined;
+    changed ||= savedSchema !== schema;
+    if (backup || schema !== undefined) restore.push({path,backup,savedSchema,backupDirectory:dirname(saved)});
+  }
+  return changed ? restore : [];
+}
+
+export async function activate(root, target, {
+  force = false, defaultState = process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA ?? '.'), states = [],
+  dashboardPort = DEFAULT_PORT,
+  git = args => run(installedGit(root), args, { cwd: root, timeout: 30_000, env: {...process.env, GIT_OPTIONAL_LOCKS: '0'} }),
+  inspect = () => {
+    const processes = inspectInstallation(root, defaultState);
+    checkReleaseLocations(root,processes.map(process=>process.state));
+    return processes.map(captureWorkerRuntime);
+  }, running = runningGoals,
+  dashboardListeners = readDashboardListeners, listenerCommand, probePort,
+  checkCredentials = checkActivationCredentials, beforeStop, selection,
+  stop = ({ pid, identity }) => stopOwnedProcess(pid, identity),
+  restartWorker = process => restartInstallationWorker(root, process),
+  npm = (args, cwd) => {
+    const executable = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    checked(run(process.execPath, [executable, '--prefix', cwd, ...args], { cwd, stdio: 'inherit' }), 'npm ' + args.join(' '));
+  },
+  smoke = () => smokeTest(root), dashboard = startDashboard, print = console.log, now = () => new Date(),
+} = {}) {
+  const selectedStates = [defaultState,...states];
+  checkReleaseLocations(root,[...selectedStates,...legacyCheckoutStates(root)]);
+  const previous = cleanRelease(git);
+  if (selection && selection.expectedHead !== previous) throw Error('The installed release changed during update. Retry update.');
+  const next = checked(git(['rev-parse', '--verify', '--end-of-options', target + '^{commit}']), 'git rev-parse target');
+  const switching = selection && selection.previousChannel !== selection.channel;
+  const goingBack = selection?.previousVersion && releaseVersion(selection.previousVersion) &&
+    compareReleaseVersions(selection.version, selection.previousVersion) < 0;
+  if ((switching || goingBack) && force) throw Error('Drain running goals and close Orchestrators before switching or downgrading.');
+  const ancestry = git(['merge-base', '--is-ancestor', previous, next]);
+  const changingHistory = ancestry.status === 1 && switching;
+  if (ancestry.status === 1 && !changingHistory) throw Error('The target is not a fast-forward from main.');
+  if (!changingHistory) checked(ancestry, 'git merge-base');
+
+  let processes = await inspectActivationPort(dashboardPort, inspect, {listeners:dashboardListeners, listenerCommand, probePort});
+  checkReleaseLocations(root,processes.map(process=>process.state));
+  checkCredentials(defaultState, processes);
+  const factory = join(root, '.factory');
+  mkdirSync(factory, { recursive: true });
+  if (key(factory) !== join(key(root), '.factory')) throw Error('Activation scratch must be inside this checkout.');
+  const lock = activationMarker(root);
+  const startupGate = await lockInstallationStartup(root);
+  const stateLock = releaseLock(defaultState);
+  let heldStateLock = false;
+  try {
+    mkdirSync(defaultState, { recursive: true });
+    mkdirSync(stateLock);
+    heldStateLock = true;
+    const identity = processIdentity(process.pid);
+    if (!identity) throw Error('Could not verify the activating process identity.');
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, identity }), { flag: 'wx' });
+  }
+  catch (error) {
+    try { if (heldStateLock) rmdirSync(stateLock); }
+    finally { startupGate.close(); }
+    if (error.code === 'EEXIST')
+      throw Error('An activation is already in progress or needs recovery at ' + (heldStateLock ? lock : stateLock));
+    throw error;
+  }
+  const backups = [], databaseScratch = [], stoppedDashboards = new Map(), stoppedWorkers = [];
+  let scratch, step, mergeAttempted = false, keepBackups = false, keepLock = false, address, installed, failure, knownStates, databaseBackup;
+  const recoveryPaths = () => [scratch,...databaseScratch].join('\n');
+  const save = (path, backup) => {
+    const existed = existsSync(path);
+    if (existed) renameSync(path, backup);
+    backups.push({path,backup,existed});
+  };
+  try {
+    // Close the admission race between the initial inventory and the activation marker.
+    processes = inspect();
+    const candidates = [...selectedStates,...legacyCheckoutStates(root),...processes.map(process => process.state)];
+    checkReleaseLocations(root,candidates);
+    knownStates = [...new Map(candidates.map(state => [key(state), state])).values()];
+    const protocolSource = next === previous ? undefined : git(['show', next + ':src/store.ts']);
+    const targetProtocol = next === previous ? TEMPORAL_WORKER_PROTOCOL :
+      (protocolSource?.status === 0 ? /^export const TEMPORAL_WORKER_PROTOCOL\s*=\s*(\d+)\s*;/m.exec(protocolSource.stdout)?.[1] : undefined);
+    const olderProtocol = Number(targetProtocol ?? 0) < TEMPORAL_WORKER_PROTOCOL;
+    const goals = await running(knownStates, undefined, {ownerHolds:!force&&!olderProtocol,uncertainStarts:olderProtocol});
+    for (const goal of goals) print(goal.runId ? 'Running goal ' + goal.workflowId + ' (' + goal.runId + ') in ' + goal.state :
+      'Unconfirmed goal start ' + goal.workflowId + ' in ' + goal.state);
+    if (olderProtocol && goals.some(goal=>goal.workflowType==='goalWorkflow'))
+      throw Error(`Cannot activate worker protocol ${targetProtocol??'unknown'} while there are running goals or unconfirmed goal starts. Drain them before activation.`);
+    if (goals.length && !force) {
+      const blocked=goals.flatMap(goal=>(goal.blockedTickets??[]).map(ticket=>
+        `Goal ${goal.title?`"${goal.title}" (${goal.workflowId})`:goal.workflowId} is waiting on ${ticket.url}. Answer or Re-check it, or close the goal with \`crucible cancel --intake ${goal.intake} --state "${goal.state}"\`.`));
+      throw Error(blocked.length?blocked.join('\n'):'Wait for running goals to finish before activating or pass --force.');
+    }
+    const foregrounds = processes.filter(process => process.kind === 'orchestrator');
+    const name = process => process.name + ' (PID ' + process.pid + ')';
+    if (foregrounds.length && olderProtocol && force)
+      throw Error('Close ' + foregrounds.map(name).join(', ') + ' before activating an older worker protocol.');
+    if (foregrounds.length && !force) throw Error('Close ' + foregrounds.map(name).join(', ') + ' before activating or pass --force.');
+    for (const process of foregrounds) print('Warning: ' + name(process) + ' keeps the old code until reopened.');
+    const busy = new Set(goals.map(goal => key(goal.state)));
+    if (cleanRelease(git) !== previous) throw Error('The checkout changed during activation preflight.');
+    checkReleaseLocations(root,knownStates);
+    for (const state of knownStates) moveLegacyReleaseBackups(state);
+    const restoreApproved = goingBack && checkStateCompatibility(defaultState,next,knownStates,selection.channel).length > 0;
+    if (restoreApproved) {
+      const notice = 'Returning to stable requires restoring the upgrade backup. Work done since the upgrade will be lost.';
+      if (!await selection.confirmRestore?.(notice+' Restore the backup and continue? [no]'))
+        throw Error('Downgrade cancelled. '+notice);
+    }
+    const snapshot = await beforeStop?.();
+    checkReleaseLocations(root,knownStates);
+    if (snapshot?.from === previous) databaseBackup = snapshot;
+    scratch = mkdtempSync(join(factory, 'activate-'));
+    step = 'process stop';
+    for (const process of processes) {
+      if (process.kind === 'orchestrator' || (process.kind === 'worker' && busy.has(key(process.state)))) continue;
+      const file=join(process.state,'factory.sqlite');
+      const worker=process.kind==='worker';
+      if (worker && !workerLogger(process.state)('stop-request',{pid:process.pid,identity:process.identity,reason:'activation'}))
+        throw Error('Could not record the Factory worker stop request for ' + process.state);
+      const outcome = stop(process);
+      if (outcome === 'foreign') throw Error('PID ' + process.pid + ' changed during preflight.');
+      if (worker && existsSync(file)) {
+        try {
+          const store=new FactoryStore(file,{readOnly:true});
+          try {
+            const owner=store.runnerOwner();
+            if(owner?.pid===process.pid && owner.identity===process.identity) await recordMissingWorkerExit(process.state,owner);
+          } finally {store.close();}
+        } catch(error) {print('Warning: could not read the stopped worker exit. '+error.message);}
+      }
+      if (process.kind === 'dashboard' && outcome !== 'absent') stoppedDashboards.set(key(process.state),process.state);
+      if (process.kind === 'worker' && outcome !== 'absent') stoppedWorkers.push(process);
+    }
+    if (goingBack) {
+      step = 'state compatibility check';
+      const restore = checkStateCompatibility(defaultState,next,knownStates,selection.channel);
+      if (restore.length && !restoreApproved) throw Error('The state changed during activation. Retry downgrade to review the backup.');
+      step = 'database restore';
+      for (const {path,backup,savedSchema,backupDirectory} of restore) {
+        mkdirSync(backupDirectory,{recursive:true});
+        const directory = mkdtempSync(join(backupDirectory,'restore-'));
+        databaseScratch.push(directory);
+        const restored = join(directory,'restored.sqlite');
+        if (backup) {
+          copyFileSync(backup, restored);
+          if (releaseDatabaseSchema(restored) !== savedSchema) throw Error('The saved database schema for '+path+' changed during the restore.');
+        }
+        for (const suffix of ['', '-wal', '-shm', '-journal']) save(path+suffix,join(directory,'previous.sqlite'+suffix));
+        if (backup) renameSync(restored,path);
+      }
+    }
+
+    step = changingHistory ? 'git channel switch' : 'git fast-forward';
+    mergeAttempted = true;
+    if (changingHistory) checked(git(['checkout', '--no-overwrite-ignore', '-B', releaseBranch, next]), 'git checkout');
+    else checked(git(['merge', '--ff-only', next]), 'git merge');
+    if (cleanRelease(git) !== next) throw Error('The checkout did not reach the selected release.');
+
+    step = 'npm install';
+    const staging = join(scratch, 'staging');
+    mkdirSync(staging);
+    for (const file of ['package.json', 'package-lock.json', '.npmrc']) {
+      if (file !== '.npmrc' || existsSync(join(root, file))) copyFileSync(join(root, file), join(staging, file));
+    }
+    const lockfile = readFileSync(join(root, 'package-lock.json'));
+    npm(['ci'], staging);
+    if (!lockfile.equals(readFileSync(join(staging, 'package-lock.json'))) ||
+        !lockfile.equals(readFileSync(join(root, 'package-lock.json')))) throw Error('The lockfile changed during dependency installation.');
+    save(join(root,'node_modules'),join(scratch,'node_modules'));
+    renameSync(join(staging, 'node_modules'), join(root, 'node_modules'));
+    step = 'npm run build';
+    save(join(root,'dist'),join(scratch,'dist'));
+    npm(['run', 'build'], root);
+    step = 'smoke test';
+    smoke();
+    step = 'dashboard';
+    address = await dashboard(defaultState, dashboardPort);
+    step = undefined;
+  } catch (error) {
+    if (!step) throw error;
+    failure = step + ' failed. ' + error.message;
+    try {
+      if (mergeAttempted) {
+        const head = cleanRelease(git);
+        if (head !== previous && head !== next) throw Error('The release branch moved during activation.');
+        if (head !== previous) {
+          if (changingHistory) checked(git(['checkout', '--no-overwrite-ignore', '-B', releaseBranch, previous]), 'git checkout');
+          else checked(git(['reset', '--keep', previous]), 'git reset --keep');
+        }
+        if (cleanRelease(git) !== previous) throw Error('The previous release could not be verified.');
+      }
+      for (const { path, backup, existed } of backups.reverse()) {
+        if (existsSync(path)) renameSync(path, backup + '.failed');
+        if (existed) renameSync(backup, path);
+      }
+    } catch (rollback) {
+      keepBackups = true;
+      keepLock = true;
+      throw Object.assign(Error(failure + ' Rollback needs attention at ' + recoveryPaths() + '. ' + rollback.message, {cause:rollback}),
+        {recoveryRequired:true});
+    }
+  } finally {
+    try { if (!keepLock) unlinkSync(lock); }
+    finally { startupGate.close(); }
+    if (!keepLock && !scratch) rmdirSync(stateLock);
+  }
+  try {
+    const restartErrors = [];
+    for (const stoppedWorker of stoppedWorkers) {
+      try { await restartWorker(stoppedWorker); }
+      catch (restart) { restartErrors.push(workerRestartFailure(root, stoppedWorker, restart)); }
+    }
+    const restarted = stoppedWorkers.length - restartErrors.length;
+    for (const [stateKey,state] of stoppedDashboards) {
+      if (!failure && stateKey === key(defaultState)) continue;
+      try { await dashboard(state); }
+      catch (restart) {
+        restartErrors.push(`The ${failure ? 'previous dashboard' : 'dashboard'} in ${state} could not restart. ${restart.message}`);
+      }
+    }
+    if (failure) {
+      print(`Activation failed. The previous release was preserved. Restarted ${restarted} stopped worker(s).`);
+      failure += ' The previous release was preserved. If a worker is still down, use a retained intake for its state and run ' +
+        workerStartCommand('<directory>') + '.';
+    } else {
+      const version=selection?.version ?? readPackageVersion(root);
+      let databases;
+      try { databases = releaseDatabaseManifest(knownStates); }
+      catch (error) { restartErrors.push('The installed database schemas could not be recorded. '+error.message); }
+      const release = recordRelease(defaultState, {version, channel:selection?.channel, updatedFrom:selection?.previousVersion, databases,databaseBackup,
+        commit:next, now, print, changes:prior=>{
+        for (const base of new Set([prior?.commit, previous].filter(Boolean))) {
+          try {
+            const subjects = checked(git(['log', '-10', '--format=%s', base + '..' + next]), 'git log');
+            return subjects.split(/\r?\n/).filter(Boolean);
+          } catch { /* The prior release may be from another checkout. */ }
+        }
+        return [];
+      }});
+      installed = formatVersion(version, next, release?.activatedAt);
+      if (selection && !release) restartErrors.push('The installed release channel could not be recorded. Retry update after repairing release history.');
+    }
+    if (restartErrors.length) {
+      keepBackups = true;
+      throw Object.assign(Error([failure ?? `${installed} is installed.`, ...restartErrors,
+        `Activation recovery files are retained at ${recoveryPaths()}.`].join('\n')), {recoveryRequired:true});
+    }
+    if (failure) throw Error(failure);
+    print('Activated ' + installed);
+    print('Dashboard ' + address);
+  } finally {
+    try {
+      if (!keepBackups) {
+        for (const directory of [scratch,...databaseScratch]) {
+          if (!directory) continue;
+          try { rmSync(directory, { recursive: true, force: true }); }
+          catch (error) { print('Warning: activation scratch remains at ' + directory + '. ' + error.message); }
+        }
+      }
+    }
+    finally {
+      try { rmdirSync(stateLock); }
+      catch(error) { print('Warning: release history lock remains at ' + stateLock + '. ' + error.message); }
+    }
+  }
+}
+
+if (process.argv[1] && key(process.argv[1]) === key(fileURLToPath(import.meta.url))) {
+  try {
+    const { values, positionals: [target, ...surplus] } = parseArgs({
+      allowPositionals: true, options: { force: { type: 'boolean' }, state: { type: 'string', multiple: true } },
+    });
+    const profile = readInstallation(installation);
+    const states = [...knownInstallationStates(installation), ...(stateOverride() ? [resolve(stateOverride())] : [])];
+    for (const state of values.state ?? []) states.push(resolve(state));
+    if (!target || surplus.length) throw Error('Usage: npm run activate -- <commit-or-branch> [--force] [--state <directory>]...');
+    if (process.platform !== 'win32' || key(process.cwd()) !== key(installation))
+      throw Error('Run activation from the Windows installation checkout.');
+    if (profile) {
+      applyInstallationEnvironment(profile);
+      const {checkUpdateCommandLinks,createInstallerSystem} = await import('../src/installer-system.ts');
+      checkUpdateCommandLinks(createInstallerSystem({}), profile);
+    }
+    await activate(installation, target, { force: values.force, states, dashboardPort: profile?.answers.Q9.port });
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

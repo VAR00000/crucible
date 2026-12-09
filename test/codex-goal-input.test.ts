@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,appendFileSync,renameSync,truncateSync,linkSync,readFileSync} from 'node:fs';
@@ -12,7 +13,7 @@ function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-codex-goal-')),store=new FactoryStore(join(root,'factory.sqlite'));
  store.registerProject({id:'p',repo:root,target:'main',checks:[]});
  const session=randomUUID(),path=join(root,'rollout.jsonl');
- const intake=store.createNativeIntake('p',{session,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},codexSession:{id:session,path}});
+ const intake=store.createNativeIntake('p',{session,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},codexSession:{id:session,path}});
  writeFileSync(path,JSON.stringify({type:'session_meta',payload:{id:session,cli_version:'0.167.0'}})+'\n');
  captureNativeInput(store,intake.id,nativeBootstrap);
  const row=(text:string,id=randomUUID())=>({type:'response_item',metadata:{client_authored:false,user_input_order:0},payload:{type:'message',id,role:'user',

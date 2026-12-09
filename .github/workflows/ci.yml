@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [canary]
+    branches: [main, canary, next, 'crucible/ci/**']
   workflow_dispatch:
     inputs:
       repeat:
@@ -16,6 +16,7 @@ permissions:
   contents: read
 
 concurrency:
+  # Each temporary CI branch has its own concurrency group.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
@@ -37,10 +38,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npx --no-install tsc -p experiments/temporal/tsconfig.json --noEmit
+      - run: npx --no-install tsc -p src/temporal/tsconfig.json --noEmit
 
   fast:
-    if: github.repository == 'VAR00000/crucible'
+    if: github.repository == 'VAR00000/crucible' && github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -59,14 +60,26 @@ jobs:
           node-version: '>=24.12.0 <25'
           cache: npm
       - run: npm ci
+      - run: npm run build
+      - name: Select profile-local test scratch
+        run: |
+          "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - run: npm run test:fast
+        id: tests
         env:
-          TEMP: ${{ runner.temp }}
+          TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
+          CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: test-flakes-fast-${{ matrix.attempt }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flakes.json
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: fast-suite-failures-${{ matrix.attempt }}
-          path: ${{ runner.temp }}/herdr-factory-tests/reports/fast-suite-latest.log
+          path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/fast-suite-latest.log
           overwrite: true
 
   suite:
@@ -75,7 +88,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - name: Enable long paths on the disposable runner
         run: |
@@ -89,21 +102,39 @@ jobs:
           node-version: '>=24.12.0 <25'
           cache: npm
       - run: npm ci
+      - run: npm run build
       - name: Prepare the Temporal CLI
         env:
-          # Match the native fixture version documented in experiments/temporal/README.md.
+          # Match the native fixture version documented in src/temporal/README.md.
           HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
         run: npm run update -- temporal-cli
+      - name: Select profile-local test scratch
+        run: |
+          "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
       - name: Run full suite shard
+        id: tests
         env:
-          TEMP: ${{ runner.temp }}
+          TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
+          CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
           SUITE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: node test/run-tests.ts --shard $env:SUITE_SHARD
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: test-flakes-suite-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flakes.json
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: suite-failures-${{ matrix.shard }}
-          path: ${{ runner.temp }}/herdr-factory-tests/reports/full-suite-shard-*-latest.log
+          path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest.log
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: suite-timings-${{ matrix.shard }}
+          path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest-file-seconds.json
+          if-no-files-found: error
           overwrite: true
 
   install:
@@ -122,9 +153,10 @@ jobs:
           node-version: '>=24.12.0 <25'
           cache: npm
       - run: npm ci
+      - run: npm run build
       - name: Preview setup and diagnose temporary state
         run: |
-          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'crucible-install')
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Temp\crucible-install')
           $env:LOCALAPPDATA = $fixture.FullName
           $env:CRUCIBLE_INSTALL_STATE = Join-Path $fixture.FullName 'state'
           $env:CRUCIBLE_INSTALL_PREFIX = Join-Path $fixture.FullName 'commands'
@@ -133,5 +165,63 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path -LiteralPath $env:CRUCIBLE_INSTALL_STATE) { throw 'Dry-run setup created state' }
           New-Item -ItemType Directory -Path $env:CRUCIBLE_INSTALL_STATE | Out-Null
-          Copy-Item -LiteralPath test/fixtures/ci-install-config.json -Destination $env:CRUCIBLE_INSTALL_CONFIG
+          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { config } from './test/fixtures/ci-install-config.ts'; writeFileSync(process.env.CRUCIBLE_INSTALL_CONFIG, JSON.stringify(config));"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/crucible.mjs doctor --offline --install $env:GITHUB_WORKSPACE
+
+  upgrade:
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: windows-latest
+    env:
+      npm_config_prefer_offline: 'true'
+      npm_config_audit: 'false'
+      npm_config_fund: 'false'
+    steps:
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - name: Install, upgrade and return to stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node test/fixtures/ci-release-upgrade.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-upgrade.log')
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: upgrade-failures
+          path: ${{ runner.temp }}/crucible-upgrade.log
+          overwrite: true
+
+  ci:
+    name: ci
+    if: ${{ always() && github.repository == 'VAR00000/crucible' }}
+    needs: [check, suite, install, upgrade]
+    runs-on: windows-latest
+    steps:
+      - name: Require each CI job to succeed
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          $failedJobs = @((ConvertFrom-Json $env:CI_NEEDS).PSObject.Properties |
+            Where-Object { $_.Value.result -ne 'success' } |
+            ForEach-Object { "$($_.Name) ($($_.Value.result))" })
+          if ($failedJobs.Count) { throw "Required CI jobs did not succeed. $($failedJobs -join ', ')" }
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+      - name: Enforce the weekly flake limit
+        run: node scripts/check-ci-flakes.mjs

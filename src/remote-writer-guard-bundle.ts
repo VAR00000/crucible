@@ -1,0 +1,57 @@
+import {readFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+
+// Embed the same scoped reader, Git command validator and path decision used by the local guard.
+const modules = [
+  'remote-writer-guard', 'mvp-read-scope', 'mvp-read-shell', 'path-identity', 'project-git-environment',
+  'windows-long-paths', 'helper-executable', 'engineering-skills', 'remove-owned-directory', 'windows-job',
+  'check-environment', 'temporal-fixture-path', 'workspace-tools', 'affected-checks',
+];
+const decisionModules = ['decision', 'contracts', 'delegation-state', 'control-protocol'];
+
+export function remoteWriterGuardScript(branch: string, allowedPaths: string[] | null, checks: string[], protectedPaths: string[]): string {
+  const source = import.meta.url.endsWith('.ts');
+  const extension = source ? '.ts' : '.js';
+  const installation = new URL(source ? '../' : '../../', import.meta.url);
+  const read = (url: URL) => readFileSync(url, 'utf8').replaceAll('\r\n', '\n');
+  const sources = Object.fromEntries([
+    ...modules.map(name => {
+      const file = name + extension;
+      const code = read(new URL(file, import.meta.url));
+      return [file, source ? stripTypeScriptTypes(code) : code];
+    }),
+    ...decisionModules.map(name => {
+      const file = name + '.cjs';
+      return ['policy/' + file, read(new URL('skills/third-party/stop-that-shit/src/' + file, installation))];
+    }),
+  ]);
+
+  return `import {fileURLToPath} from 'node:url';
+const files = ${JSON.stringify(sources)};
+const modules = new URL('./crucible-guard/', import.meta.url);
+const embedded = url => url.startsWith(modules.href) ? url.slice(modules.href.length) : '';
+try {
+  const {registerHooks} = await import('node:module');
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier.startsWith('.') && (context.parentURL === import.meta.url || embedded(context.parentURL ?? ''))) {
+        const url = new URL(specifier, context.parentURL === import.meta.url ? modules : context.parentURL).href;
+        if (!Object.hasOwn(files, embedded(url))) throw Error('Guard module is missing');
+        return {url, shortCircuit: true};
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      const file = embedded(url);
+      if (!file) return next(url, context);
+      return {format: file.endsWith('.cjs') ? 'commonjs' : 'module', source: files[file], shortCircuit: true};
+    },
+  });
+  const {runRemoteWriterGuard} = await import('./remote-writer-guard${extension}');
+  runRemoteWriterGuard(fileURLToPath(new URL('../', import.meta.url)), ...${JSON.stringify([branch, allowedPaths, checks, protectedPaths])});
+} catch (error) {
+  console.error(String(error));
+  process.exitCode = 2;
+}
+`;
+}

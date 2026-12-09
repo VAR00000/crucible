@@ -9,7 +9,7 @@ if(!paths.length){
 }else{
   const logger=new DefaultLogger('ERROR');
   Runtime.install({logger});
-  const workflowsPath=fileURLToPath(new URL('../experiments/temporal/workflows.ts',import.meta.url));
+  const workflowsPath=fileURLToPath(new URL('../src/temporal/workflows.ts',import.meta.url));
   let bundle;
   for(const path of paths){
     let summary=path;

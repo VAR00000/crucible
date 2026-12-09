@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Opt-in native Windows protocol/TUI qualification. This fixture never starts a model turn.
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
@@ -51,7 +52,7 @@ try{
  const executableIndex=process.argv.indexOf('--executable');
  const token=randomBytes(32).toString('base64url'),hash=createHash('sha256').update(token).digest('hex'),executable=executableIndex<0?findCliExecutable('codex'):resolve(process.argv[executableIndex+1]);
  const environment=process.argv.includes('--server-temp')?codexSessionEnvironment(root):process.env;
- const server=spawn(executable,[...(testPolicy?nativeTestPolicyArgs(testPolicy,withoutDelegation):childDefaults?['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"']:[]),'app-server','--listen','ws://127.0.0.1:0','--ws-auth','capability-token','--ws-token-sha256',hash],
+ const server=spawn(executable,[...(testPolicy?nativeTestPolicyArgs(testPolicy,withoutDelegation):childDefaults?['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"']:[]),'app-server','--listen','ws://127.0.0.1:0','--ws-auth','capability-token','--ws-token-sha256',hash],
   {cwd:repo,stdio:['ignore','pipe','pipe'],windowsHide:true,env:environment});
  ownership.server={pid:server.pid,identity:processIdentity(server.pid)};writeFileSync(join(root,'ownership.json'),JSON.stringify(ownership));
  server.stdout.resume();
@@ -67,7 +68,7 @@ try{
   if(event.method==='turn/started')turnsStarted++;
   appendFileSync(join(root,'notifications.jsonl'),JSON.stringify({method:event.method,threadId:event.params?.threadId??event.params?.thread?.id})+'\n');
  }});
- if(testPolicy){await verifyNativeTestPolicy(connection,policyCwd,testPolicy,withoutDelegation);writeFileSync(join(root,'test-model-policy.json'),JSON.stringify({catalog:testPolicy,cwd:policyCwd,model:'gpt-6-luna',reasoning:'low',delegation:withoutDelegation?false:undefined,scope:'Effective native catalog/default/role preflight; no inference.'}));}
+ if(testPolicy){await verifyNativeTestPolicy(connection,policyCwd,testPolicy,withoutDelegation);writeFileSync(join(root,'test-model-policy.json'),JSON.stringify({catalog:testPolicy,cwd:policyCwd,model:testModel.modelId,reasoning:'low',delegation:withoutDelegation?false:undefined,scope:'Effective native catalog/default/role preflight; no inference.'}));}
  const skillRootIndex=process.argv.indexOf('--skill-root'),skillSnapshotIndex=process.argv.indexOf('--skill-snapshot');let skillCatalog;
  assert.ok(skillRootIndex<0||skillSnapshotIndex<0,'Choose raw discovery or captured-snapshot qualification');
  if(skillSnapshotIndex>=0){
@@ -88,15 +89,15 @@ try{
  if(childDefaults){
   const effective=await connection.request('config/read',{cwd:repo,includeLayers:false});
   observedChildDefaults={model:effective.config.agents?.default_subagent_model,reasoning:effective.config.agents?.default_subagent_reasoning_effort};
-  assert.deepEqual(observedChildDefaults,{model:'gpt-6-luna',reasoning:'low'},'Native effective child defaults must be explicit before test inference');
+  assert.deepEqual(observedChildDefaults,{model:testModel.modelId,reasoning:'low'},'Native effective child defaults must be explicit before test inference');
   writeFileSync(join(root,'child-defaults.json'),JSON.stringify(observedChildDefaults));
  }
  const catalog=await connection.request('model/list',{limit:100,includeHidden:true});
- const selected=catalog.data.find(model=>model.model==='gpt-6-luna');
+ const selected=catalog.data.find(model=>model.model===testModel.modelId);
  assert.ok(selected?.supportedReasoningEfforts.some(effort=>effort.reasoningEffort==='low'));
  assert.ok(typeof selected.displayName==='string'&&selected.displayName.trim());
- const started=nativeGuidance?await prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd:repo,prompt:nativeGuidance,workspace:process.argv.includes('--workspace'),command:{executable,args:[]}})
-  :await connection.request('thread/start',{model:'gpt-6-luna',cwd:repo,
+ const started=nativeGuidance?await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd:repo,prompt:nativeGuidance,workspace:process.argv.includes('--workspace'),command:{executable,args:[]}})
+  :await connection.request('thread/start',{model:testModel.modelId,cwd:repo,
    config:{model_reasoning_effort:'low'},ephemeral:!materialize,historyMode:'legacy',allowProviderModelFallback:false});
  thread=started.thread.id;
  if(process.argv.includes('--steer-rejection')){
@@ -106,7 +107,7 @@ try{
   writeFileSync(join(root,'steer-rejection.json'),JSON.stringify(failure));
  }
  assert.equal(started.thread.cliVersion,'0.166.0','This transport proof is pinned to the inspected Windows protocol');
- assert.equal(started.model,'gpt-6-luna');assert.equal(started.reasoningEffort,'low');
+ assert.equal(started.model,testModel.modelId);assert.equal(started.reasoningEffort,'low');
  let workerModelObservation;
  if(process.argv.includes('--worker-model-observation')){
   assert.ok(!tui&&!testPolicy,'This metadata-only settings probe requires the native catalog and no TUI/model turn');
@@ -134,8 +135,8 @@ try{
    await wait('low');
    const request=randomUUID();requestWorkerModelRead(root,thread,request);await wait('low',request);
    const models=codexSessionModels(connection,thread,()=>lifetime.signal.throwIfAborted());
-   await models.switchTo({modelId:'gpt-6-luna',reasoningEffort:'high'});await wait('high');
-   await models.switchTo({modelId:'gpt-6-luna',reasoningEffort:'low'});await wait('low');
+   await models.switchTo({modelId:testModel.modelId,reasoningEffort:'high'});await wait('high');
+   await models.switchTo({modelId:testModel.modelId,reasoningEffort:'low'});await wait('low');
    assert.deepEqual(observations.filter(item=>item.name==='model-selection').map(item=>item.value.reasoningEffort),['low','low','high','low']);
   }finally{lifetime.abort();await observing;}
   workerModelObservation={session:thread,observations,modelTurnsStarted:turnsStarted,
@@ -167,7 +168,7 @@ try{
  if(tui)assert.equal(hooks.needsReview.length,0,'Codex requires native hook review before TUI launch; existing approvals remain unchanged');
  let checkpointRetained=false;
  if(materialize){
-  const checkpoint=`Factory-owned transport qualification checkpoint. Goal: verify native TUI attachment using local /status only. Repository: ${repo}. Baseline: ${base}. Expected binding: Codex gpt-6-luna with low reasoning. Model inference, source edits and implementation are not authorized by this fixture. This is factory developer context, not a new human request.`;
+  const checkpoint=`Factory-owned transport qualification checkpoint. Goal: verify native TUI attachment using local /status only. Repository: ${repo}. Baseline: ${base}. Expected binding: Codex ${testModel.modelId} with low reasoning. Model inference, source edits and implementation are not authorized by this fixture. This is factory developer context, not a new human request.`;
   await connection.request('thread/inject_items',{threadId:thread,items:[{type:'message',role:'developer',content:[{type:'input_text',text:checkpoint}]}]});
   assert.ok(started.thread.path&&existsSync(started.thread.path),'Factory checkpoint must materialize the native history before TUI resume');
   const contains=value=>typeof value==='string'?value===checkpoint:Array.isArray(value)?value.some(contains)
@@ -184,7 +185,7 @@ try{
    if(process.argv.includes('--resume-guidance')){
    const original=readFileSync(started.thread.path),next=nativeGuidance+' Updated current assignment.';
    await connection.request('thread/unsubscribe',{threadId:thread});
-   const resumed=await prepareCodexThread(connection,{binding:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},cwd:repo,prompt:next,session:thread});
+   const resumed=await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd:repo,prompt:next,session:thread});
    assert.equal(realpathSync.native(resumed.thread.path),realpathSync.native(started.thread.path));
    await connection.request('thread/inject_items',{threadId:thread,items:[{type:'message',role:'developer',content:[{type:'input_text',text:'Factory resume persistence checkpoint. No inference or source changes are authorized.'}]}]});
    const current=readFileSync(resumed.thread.path);assert.ok(current.subarray(0,original.length).equals(original),'Resume must preserve the original native history prefix');
@@ -206,8 +207,8 @@ try{
   const subject=resolve(process.argv[inspectIndex+1]),proof=JSON.parse(readFileSync(join(subject,'proof.json'),'utf8'));
   assert.equal(proof.childProbe,true);assert.equal(proof.family.root,proof.session);
   if(process.argv.includes('--receipt-check')){
-   const resumed=await connection.request('thread/resume',{threadId:proof.session,model:'gpt-6-luna',config:{model_reasoning_effort:'low'},excludeTurns:true});
-   assert.equal(resumed.thread.id,proof.session);assert.equal(resumed.model,'gpt-6-luna');assert.equal(resumed.reasoningEffort,'low');
+   const resumed=await connection.request('thread/resume',{threadId:proof.session,model:testModel.modelId,config:{model_reasoning_effort:'low'},excludeTurns:true});
+   assert.equal(resumed.thread.id,proof.session);assert.equal(resumed.model,testModel.modelId);assert.equal(resumed.reasoningEffort,'low');
   }
   const ids=[proof.session,...proof.family.threads.map(child=>{assert.equal(child.parent,proof.session);return child.id;})],inspected=[];
   for(const threadId of ids){
@@ -228,9 +229,9 @@ try{
   const events=readFileSync(join(subject,'native-events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   const original=events.find(event=>event.method==='thread/started')?.params.thread;
   assert.ok(original?.id&&original.path,'The original native root identity and rollout must be retained');
-  const resumed=await connection.request('thread/resume',{threadId:original.id,model:'gpt-6-luna',config:{model_reasoning_effort:'low'},excludeTurns:true});
+  const resumed=await connection.request('thread/resume',{threadId:original.id,model:testModel.modelId,config:{model_reasoning_effort:'low'},excludeTurns:true});
   assert.equal(resumed.thread.id,original.id);assert.equal(realpathSync.native(resumed.thread.path),realpathSync.native(original.path));
-  assert.equal(resumed.model,'gpt-6-luna');assert.equal(resumed.reasoningEffort,'low');
+  assert.equal(resumed.model,testModel.modelId);assert.equal(resumed.reasoningEffort,'low');
   const nativeFamily=await readCodexFamily(connection,original.id);assert.equal(nativeFamily.threads.length,2);assert.deepEqual(nativeFamily.outstanding,[]);
   assert.ok(nativeFamily.threads.some(child=>child.parent!==original.id),'A nested descendant is required');
   const {thread:owner}=await connection.request('thread/read',{threadId:original.id,includeTurns:true});
@@ -249,7 +250,7 @@ try{
  let observedTui;
  if(tui){
   const ui=spawn(executable,['--remote',endpoint,'--remote-auth-token-env','HERDR_FACTORY_CODEX_TRANSPORT_TOKEN',
-   '--model','gpt-6-luna','-c','model_reasoning_effort="low"','--no-alt-screen','resume',thread],
+   '--model',testModel.modelId,'-c','model_reasoning_effort="low"','--no-alt-screen','resume',thread],
    {cwd:repo,stdio:'inherit',windowsHide:true,env:{...process.env,HERDR_FACTORY_CODEX_TRANSPORT_TOKEN:token}});
   ownership.tui={pid:ui.pid,identity:processIdentity(ui.pid)};writeFileSync(join(root,'ownership.json'),JSON.stringify(ownership));
   const uiExit=new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('close',resolve);});
@@ -297,7 +298,7 @@ try{
   assert.equal(processIdentity(ui.pid),ownership.tui.identity);ui.kill();await uiExit;
  }
  const read=await connection.request('thread/read',{threadId:thread,includeTurns:tui});
- assert.equal(read.thread.id,thread);assert.equal(read.thread.model,'gpt-6-luna');assert.equal(read.thread.reasoningEffort,'low');
+ assert.equal(read.thread.id,thread);assert.equal(read.thread.model,testModel.modelId);assert.equal(read.thread.reasoningEffort,'low');
  assert.equal(read.thread.turns.length,0);assert.equal(turnsStarted,0,'Transport qualification must not consume model inference');
  assert.equal((await native(['rev-parse','HEAD'])).stdout.trim(),base);assert.equal((await native(['status','--porcelain'])).stdout.trim(),'');
  assert.equal(configHash(),originalConfig,'User provider configuration changed during qualification');

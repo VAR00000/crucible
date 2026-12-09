@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
@@ -15,7 +16,7 @@ function fixture(){
  execFileSync('git',['init','-b','main'],{cwd:repo,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(root,'factory.sqlite')),project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  const intake=store.createNativeIntake(project.id,{session,owner,backend}),binding=join(root,'binding.json');
  writeFileSync(binding,JSON.stringify({state:root,project:project.id,intake:intake.id,session,...owner,backend,bootstrap:'Load factory context.'}));
  const factory=openNativeFactory(binding);
@@ -39,7 +40,7 @@ test('a Codex frontend never imports human intent from a Copilot journal with th
 test('an old provider binding is fenced even when its session, process and owner token still match',async()=>{
  const f=fixture();try{
   const original=f.factory.binding();
-  writeFileSync(f.binding,JSON.stringify({...original,backend:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'}}));
+  writeFileSync(f.binding,JSON.stringify({...original,backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'}}));
   const result=await f.factory.tools.find(tool=>tool.name==='factory-context')!.handler({});
   assert.equal(result.resultType,'failure');assert.match(result.textResultForLlm,/backend|provider/i);
  }finally{f.close();}

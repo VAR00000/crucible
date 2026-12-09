@@ -1,6 +1,7 @@
 {
   "name": "crucible",
-  "version": "1.3.0",
+  "version": "1.4.0",
+  "crucibleReleaseCapabilities": ["canary-sequence"],
   "private": false,
   "license": "MIT",
   "repository": {
@@ -15,12 +16,14 @@
     "scripts/crucible.mjs",
     "scripts/herdr-factory.mjs",
     "scripts/install-environment.mjs",
+    "scripts/public-scan.mjs",
     "scripts/windows-job.cs",
     "dist/src/",
+    "!dist/src/temporal/",
     "dist/release.json",
     "CHANGELOG.md",
     "docs/install-questions.yaml",
-    "skills/"
+    "skills/superagent/"
   ],
   "type": "module",
   "bin": {
@@ -31,7 +34,7 @@
     "node": ">=24.12"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/build-windows-job.mjs",
     "prepare": "node -e \"if (require('node:fs').existsSync('scripts/prepare.mjs')) import('./scripts/prepare.mjs')\"",
     "setup": "node scripts/crucible.mjs setup",
     "factory": "node src/cli.ts",
@@ -66,7 +69,7 @@
   },
   "herdrFactoryCheckInputs": [
     {
-      "testPathPrefix": "experiments/temporal/test/",
+      "testPathPrefix": "test/temporal/",
       "path": ".factory/temporal-tools/cli/temporal.exe",
       "environment": "TEMPORAL_CLI",
       "delivery": true
@@ -74,6 +77,8 @@
   ],
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/web-push": "3.6.4",
+    "@types/ws": "^8.18.2",
     "playwright-core": "^1.65.1",
     "typescript": "^7.0.2"
   },
@@ -84,6 +89,9 @@
     "@temporalio/proto": "^1.27.0",
     "@temporalio/worker": "^1.27.0",
     "@temporalio/workflow": "^1.27.0",
+    "jsonc-parser": "3.3.1",
+    "web-push": "4.0.0",
+    "ws": "^8.23.1",
     "yaml": "^2.9.1"
   }
 }

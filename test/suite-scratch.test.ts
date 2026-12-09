@@ -7,9 +7,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {processIdentity} from '../src/process-identity.ts';
+import {inspectTestLeftovers} from '../src/test-leftovers.ts';
 import {reapStoppedSuites,reportLimit} from './suite-scratch.ts';
 
 const later=()=>Date.now()+2*86400_000;
+const absentPid=0x7fffffff;
+const testIdentity=processIdentity(process.pid)!;
 
 function fixture(t:TestContext,ownerless=false,liveWrapper=false){
  const base=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'hf-reap-')));
@@ -19,11 +22,13 @@ function fixture(t:TestContext,ownerless=false,liveWrapper=false){
  const reports=join(base,'reports'),report=join(reports,`${randomUUID()}.log`);
  fs.mkdirSync(tmp,{recursive:true});
  fs.mkdirSync(reports);
- if(!ownerless)fs.writeFileSync(owner,JSON.stringify({version:1,id,pid:process.pid,identity:'0'}));
- fs.writeFileSync(start,'suite worker binding');
- const wrapperIdentity=liveWrapper?processIdentity(process.pid):'0';
- fs.writeFileSync(receipt,JSON.stringify({id:randomUUID(),wrapperPid:process.pid,wrapperIdentity}));
- fs.writeFileSync(binding,JSON.stringify({owner:'suite worker binding'}));
+ if(!ownerless){
+  const gate=id+'|'+absentPid+'|'+testIdentity;
+  fs.writeFileSync(owner,JSON.stringify({version:1,id,pid:absentPid,identity:testIdentity}));
+  fs.writeFileSync(start,gate);
+  fs.writeFileSync(receipt,JSON.stringify({id:randomUUID(),wrapperPid:liveWrapper?process.pid:absentPid,wrapperIdentity:testIdentity}));
+  fs.writeFileSync(binding,JSON.stringify({owner:gate}));
+ }
  fs.writeFileSync(output,'suite output');
  fs.writeFileSync(report,'previous suite output');
  return {base,root,tmp,owner,start,receipt,binding,output,reports,report};
@@ -41,7 +46,6 @@ for(const [method,entry,ownerless] of [
  ['readdirSync','tmp',true],
  ['readFileSync','start'],
  ['readFileSync','receipt'],
- ['readFileSync','receipt',true],
  ['readFileSync','binding'],
  ['statSync','output'],
  ['lstatSync','reports'],
@@ -78,34 +82,51 @@ for(const [method,entry,ownerless] of [
 
 test('reap reports a permission error reading an existing owner file',async t=>{
  const {base,root,owner}=fixture(t),read=fs.readFileSync;
+ const warnings=t.mock.method(console,'warn',()=>{});
  const mock=t.mock.method(fs,'readFileSync',(path:unknown,...args:unknown[])=>{
   if(path===owner)throw Object.assign(Error('Owner file access denied'),{code:'EACCES'});
   return Reflect.apply(read,fs,[path,...args]);
  });
  syncBuiltinESMExports();
- try{await assert.rejects(reapStoppedSuites(base,later()),{code:'EACCES'});}
+ try{await reapStoppedSuites(base,later());}
  finally{mock.mock.restore();syncBuiltinESMExports();}
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/Owner file access denied/);
  assert.equal(fs.existsSync(root),true);
 });
 
 test('reap reports an owner path the filesystem cannot read as a file',async t=>{
  const {base,root,owner}=fixture(t);
+ const warnings=t.mock.method(console,'warn',()=>{});
  fs.unlinkSync(owner);
  fs.mkdirSync(owner);
- await assert.rejects(reapStoppedSuites(base,later()),{code:'EISDIR'});
+ await reapStoppedSuites(base,later());
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/owner\.json/);
  assert.equal(fs.existsSync(root),true);
 });
 
 test('reap reports malformed owner JSON',async t=>{
  const {base,root,owner}=fixture(t);
+ const warnings=t.mock.method(console,'warn',()=>{});
  fs.writeFileSync(owner,'{');
- await assert.rejects(reapStoppedSuites(base,later()),SyntaxError);
+ await reapStoppedSuites(base,later());
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/owner\.json/);
  assert.equal(fs.existsSync(root),true);
 });
 
 test('reap reports an invalid owner record',async t=>{
  const {base,root,owner}=fixture(t);
+ const warnings=t.mock.method(console,'warn',()=>{});
  fs.writeFileSync(owner,'{}');
- await assert.rejects(reapStoppedSuites(base,later()),/Invalid test scratch owner/);
+ await reapStoppedSuites(base,later());
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/owner\.json/);
  assert.equal(fs.existsSync(root),true);
+});
+
+test('doctor inspection reports a truncated owner and continues scanning',async t=>{
+ const bad=fixture(t),next=fixture(t),notes:string[]=[];
+ fs.writeFileSync(bad.owner,'{');
+ fs.writeFileSync(next.owner,'{}');
+ assert.deepEqual(await inspectTestLeftovers([bad.base,next.base],(note:string)=>notes.push(note)),[]);
+ assert.ok(notes.some(note=>note.includes(bad.root)&&note.includes('owner.json')));
+ assert.ok(notes.some(note=>note.includes(next.root)&&note.includes('owner.json')));
 });

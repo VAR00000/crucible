@@ -1,0 +1,5 @@
+# Keep the Windows Factory independent
+
+Use an independent Windows Factory with its own execution and persistence so a shared legacy engine cannot dictate its lifecycle. Reuse portable methods and guidance, and use [Herdr](../../src/herdr.ts) for native process and pane integration. Keep the human-facing conversation separate from background execution and make the [dashboard](../../src/dashboard.ts) a view and control surface over retained state.
+
+On reopen, the [native foreground](../../src/native-journal.ts) recovers any unfinished captured human turn. The running Copilot foreground refreshes guidance only after checking that the session is idle and has no active delegates. It reloads in place and verifies that the selected agent, model and reasoning effort are preserved. [Factory context](../../src/native-tools.ts) exposes the loaded revision after [native session evidence](../../src/native-helpers.ts) confirms it. Until then, the loaded revision is unknown. [Guidance refresh](../../src/native-instruction-refresh.ts).

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
@@ -32,6 +33,8 @@ async function fixture(){
   development:[{candidate:base,invocation:'prior-owner',directory,summary:'Retained author result',evidence:['Detailed historical observation '.repeat(3000)],assumptions:[]}]});
  return {root,repo,directory,log,store,project,job};
 }
+process.env.CRUCIBLE_READ_GUARD='enforce';
+
 const taskOf=(prompt:string)=>JSON.parse(prompt.split('\n\nAssignment:\n')[1]!.split('\n\nBefore returning')[0]!);
 test('recovery handoff is concise while current authority and complete evidence remain available',async t=>{
  const f=await fixture();try{
@@ -43,7 +46,7 @@ test('recovery handoff is concise while current authority and complete evidence 
   const binding=command.mvpEvidenceReader!;let offset=0,parts:Buffer[]=[];
   while(true){const read=readRecoveryEvidence(binding,{id:'assignment',offset,limit:16384});assert.ok(read.kind==='slice');parts.push(Buffer.from(read.base64,'base64'));if(read.eof)break;assert.ok(read.nextCommand);offset=read.nextOffset;}
   const original=JSON.parse(Buffer.concat(parts).toString('utf8'));assert.equal(original.development[0].evidence[0],f.job.development![0]!.evidence[0]);assert.deepEqual(original.acceptance,f.job.acceptance);assert.equal(original.controls.controlRevision,4);
-  for(const resource of ['roles/developer.md','roles/engineering-developer.md','roles/planning-scope.md','roles/engineering-delegation.md','roles/project-memory.md','roles/engineering-quality.md','vendor/stop-that-shit/skills/stop-that-shit/SKILL.md','skills/implement/SKILL.md','skills/tdd/SKILL.md']){
+  for(const resource of ['roles/developer.md','roles/engineering-developer.md','roles/engineering-delegation.md','vendor/stop-that-shit/skills/stop-that-shit/SKILL.md','skills/implement/SKILL.md','skills/tdd/SKILL.md']){
    const full=readInstructionResource(f.job.instructions!,resource);assert.equal(full.content,readFileSync(full.path,'utf8'));assert.ok(prompt.replaceAll('\\','/').includes(full.path.replaceAll('\\','/')));
   }
   assert.ok(readFileSync(f.log).length>15*1024*1024);assert.equal(await new GitDelivery().command(f.repo,'status','--porcelain'),'');
@@ -75,7 +78,7 @@ test('real tool-only reader commands work under both read-only provider guards w
   const search=JSON.parse((await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',task.recoveryReader.findRoleResults],{windowsHide:true,timeout:15000})).stdout);assert.equal(search.matches.length,1);
   assert.equal(isEvidenceReadCommand(binding,binding.commandPrefix+" 'e30='"),false);
   assert.equal(isEvidenceReadCommand(binding,evidenceReadCommand(binding,{id:'assignment'}).replace(binding.sha256,'0'.repeat(64))),false);
-  const settings={version:1 as const,roles:{orchestrator:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'},developer:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'},verifier:{cli:'codex' as const,model:'gpt-6-luna',reasoning:'low'}}};
+  const settings={version:1 as const,roles:{orchestrator:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'},developer:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'},verifier:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'}}};
   const codex=backendAgentCommand(settings,{codex:{executable:'unlaunched-model',args:[]}})('verifier',f.job,f.project);assert.ok(codex.mvpEvidenceReader);assert.ok(isEvidenceReadCommand(codex.mvpEvidenceReader,task.recoveryReader.tail));
  }finally{f.store.close();}
 });

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
+import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
@@ -41,6 +41,21 @@ test('the shared What’s new page renders each release as an article with its c
 
 const now = Date.parse('2026-11-27T14:00:00Z');
 const before = (minutes:number) => new Date(now-minutes*60_000).toISOString();
+test('a project summary counts only the current goals and tickets',()=>{
+  const snapshot = fixtureStates(now)['phone-run']!;
+  const block = projectBlocks(snapshot,now)[0]!;
+  assert.equal(block.line,'1 goal · 2 tickets in progress · 3 waiting · nothing needs you');
+  assert.equal(block.details,'11 of 16 tickets delivered · Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)');
+  const current = snapshot.running[0]!;
+  assert.equal(figure(current,now),'0 of 5 delivered · 3 waiting for #101, #102');
+  assert.equal(figure(current,now,true),'0 of 5 delivered');
+  const [checking,handedOff] = liveRows(current);
+  assert.equal(activitySummary(checking!.tail!,checking!.role),'reviewing');
+  assert.equal(activitySummary(handedOff!.tail!,handedOff!.role),'submitted candidate d26c6c4');
+  assert.equal(activitySummary({role:'Runner',text:'Running npm test'}),'running checks');
+  assert.equal(projectBlocks(fixtureStates(now)['two-holds']!,now)[0]!.line,'1 goal · 1 ticket in progress · 2 need you');
+});
+
 const goal = (id:string,project:string,extra:Partial<GoalView>={}):GoalView => ({id,project,projectName:project.toUpperCase(),title:id,tickets:[],
   state:'delivered',step:'Delivered',rounds:0,pipeline:[],outcomes:[],active:false,needsYou:false,actions:[],endedAt:before(30),...extra});
 
@@ -104,7 +119,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
   await t.test('runs are labelled separately and their total uses unrounded times',()=>{
     assert.deepEqual(checkResults(ticket!),{
-      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s'],total:'47 s',
+      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured'],total:'47 s',
     });
   });
   await t.test('a passed review can have a finding or follow-up',()=>{
@@ -113,7 +128,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   await t.test('a delivery with missing role logs explains their absence',async()=>{
     const missing = mkdtempSync(join(tmpdir(),'hf-dashboard-detail-missing-'));
     try {
-      const request = goalView(await deliveredDetailFacts(missing,now,false),now);
+      const request = goalView(await deliveredDetailFacts(missing,now,{keepOutput:false}),now);
       assert.deepEqual(workerOutput(request.outcomes[0]!),[
         {role:'Developer',text:'Output was not kept after delivery.'},
         {role:'Verifier',text:'Output was not kept after delivery.'},
@@ -122,6 +137,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
 });
 
+type MatrixKind = Exclude<NeedKind,'dependent-continuation'>;
 const kindFacts = {
   question:{},
   're-check':{needs:{kind:'recheck',reason:'The full check failed.'}},
@@ -130,12 +146,13 @@ const kindFacts = {
   're-planning':{needs:{kind:'replan',reason:'Re-plan this ticket.'}},
   'blocked-after-repairs':{receipt:{status:'Blocked'},repairs:[{round:1,cause:'Check',findings:['A check failed.']}]},
   blocked:{receipt:{status:'Blocked'}},
+  'crucible-fault':{receipt:{status:'Blocked',failureCode:'CRUCIBLE_GUARD_DENIED',reason:'The guard denied git commit.'}},
   'external-wait':{needs:null,events:[{stage:'NeedsOwner',directory:'a/developer',at:before(2)}]},
-} satisfies Record<NeedKind,Partial<OutcomeFacts>>;
-const needKinds = Object.keys(kindFacts) as NeedKind[];
+} satisfies Record<MatrixKind,Partial<OutcomeFacts>>;
+const needKinds = Object.keys(kindFacts) as MatrixKind[];
 const context = {at:before(0),state:'fixture',build:'test',temporalUi:'',health:{temporal:'up',worker:'up'},projects:[]} as const;
 
-function matrixSnapshot(kind:NeedKind,labelled:boolean,company:'alone'|'sibling'|'same ticket',answered:boolean,firstAnswered=answered) {
+function matrixSnapshot(kind:MatrixKind,labelled:boolean,company:'alone'|'sibling'|'same ticket',answered:boolean,firstAnswered=answered) {
   const outcome = (key:string,label?:string):OutcomeFacts => ({key,title:'Ticket '+key,dependencies:[],repairs:[],
     ...(label?{ticket:{label,title:'Tracker title '+key,url:'https://example.test/'+key}}:{}),
     events:[{stage:'Working',directory:key+'/developer',at:before(5)}]});
@@ -151,7 +168,7 @@ function matrixSnapshot(kind:NeedKind,labelled:boolean,company:'alone'|'sibling'
   return dashboardView([goalView(facts,now)],{...context,projects:[]});
 }
 
-test('Needs you contract covers all 192 combinations from goal facts',async t=>{
+test('Needs you contract covers combinations from goal facts',async t=>{
   for (const kind of needKinds) for (const labelled of [false,true]) {
     for (const company of ['alone','sibling','same ticket'] as const) {
       for (const removed of [false,true]) for (const answered of [false,true]) {
@@ -174,7 +191,9 @@ test('Needs you contract covers all 192 combinations from goal facts',async t=>{
             assert.equal(card.key,JSON.stringify(['g',need.outcome??'goal',need.id??need.kind]));
             assert.equal(card.label,label);
             assert.equal(card.notice,missing?'This ticket is no longer in the plan':undefined);
-            if (attention) assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
+            if (need.kind==='crucible-fault') assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
+              ['Crucible fault','Crucible fault','Crucible fault']);
+            else if (attention) assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
               need.answered?['Waiting','Waiting','Waiting']:['Needs you','Needs you','Waiting for you']);
             else {
               assert.doesNotMatch([card.rowStatus,card.chipStatus,card.stepStatus].join(' '),/Needs you|Waiting for you/);
@@ -273,6 +292,23 @@ test('pipeline lanes preserve step results through pauses and select one current
   assert.equal(steps.find(step=>step.name==='Developer')?.marker,'neutral');
 });
 
+test('running pipeline rows show status without repeating the row name',()=>{
+  const selfLabelled = [
+    {state:'planning',step:'Orchestrator planning',name:'Planning'},
+    {state:'running',step:'Reviewing ruling',name:'Ruling review'},
+  ] as const;
+  for (const {state,step,name} of selfLabelled) {
+    const rows = pipelineLanes({state,step,pipeline:[{name,state:'current'}]}).flatMap(lane=>lane.steps);
+    assert.deepEqual(rows.filter(row=>row.current).map(row=>[row.name,row.marker,row.currentStatus]),[[name,'running',undefined]]);
+  }
+  const rows = pipelineLanes({state:'running',step:'Developer working',pipeline:[
+    {name:'Orchestrator triage',state:'current'}, {name:'Developer',state:'current'},
+  ]}).flatMap(lane=>lane.steps);
+  assert.deepEqual(rows.map(row=>[row.name,row.current,row.currentStatus]),[
+    ['Orchestrator triage',true,'Running'], ['Developer',true,'Running'],
+  ]);
+});
+
 test('approval chips and current steps use the same answer state',()=>{
   for (const answered of ['accept','decline',undefined] as const) {
     const item:OutcomeView = {key:'capture',title:'Capture',state:'waiting',step:'Developer waiting for your approval',rounds:0,repairs:[],
@@ -326,6 +362,22 @@ test('queue filtering and sorting retain project groups and do not mutate rows',
   assert.deepEqual(queueGroups(rows,['a','b'],{project:'b',sort:'updated',descending:true}).map(group=>group.rows.map(row=>row.id)),[['two','four']]);
   assert.deepEqual(queueGroups(rows,['a','b'],{search:'reviewing'}).map(group=>group.rows.map(row=>row.id)),[['one']]);
   assert.deepEqual(rows.map(row=>row.id),['one','two','three','four']);
+});
+
+test('default Now order uses running state, start time, ticket number and row identity',()=>{
+  const row = {project:'a',title:'Report',status:'Running',role:'Developer',activity:'Editing',running:true};
+  const rows = [
+    {...row,id:'z/#2',ticket:'#2',startedAt:before(5),updated:before(1)},
+    {...row,id:'a/#10',ticket:'#10',startedAt:before(5),updated:before(2)},
+    {...row,id:'a/#2',ticket:'#2',startedAt:before(5),updated:before(3)},
+    {...row,id:'a/#20',ticket:'#20',startedAt:before(7),updated:before(4)},
+    {...row,id:'missing-start',ticket:'#1',updated:before(1)},
+    {...row,id:'waiting',ticket:'#1',startedAt:before(8),updated:before(0),running:false,status:'Waiting'},
+  ];
+  const order = (items:typeof rows) => queueGroups(items,['a'],{sort:'running',descending:true})[0]!.rows.map(item=>item.id);
+  const expected = ['a/#20','a/#2','z/#2','a/#10','missing-start','waiting'];
+  assert.deepEqual(order(rows),expected);
+  assert.deepEqual(order(rows.toReversed()),expected);
 });
 
 test('durations and times read as a person says them',()=>{
@@ -464,8 +516,11 @@ function routingProblems(layout:Layout, down=false) {
     const points = edge.points;
     const from = boxes.find(box=>box.key===edge.from)!, to = boxes.find(box=>box.key===edge.to)!;
     const [sx,sy] = points[0]!, [x,y] = points.at(-1)!;
-    if (down ? sy!==from.y+from.h || sx<=from.x || sx>=from.x+from.w : sx!==from.x+from.w || sy<=from.y || sy>=from.y+from.h) problems.push(edge.from+'>'+edge.to+' does not leave from its source\'s far side');
-    if (down ? Math.abs(y-(to.y-2))>0.01 || x<=to.x || x>=to.x+to.w : Math.abs(x-(to.x-2))>0.01 || y<=to.y || y>=to.y+to.h) problems.push(edge.from+'>'+edge.to+' does not end at its target\'s near side');
+    const forward = down ? from.y<to.y : from.x<to.x;
+    const sourceSide = down ? from.y+(forward?from.h:0) : from.x+(forward?from.w:0);
+    const targetSide = down ? to.y+(forward?-2:to.h+2) : to.x+(forward?-2:to.w+2);
+    if (down ? sy!==sourceSide || sx<=from.x || sx>=from.x+from.w : sx!==sourceSide || sy<=from.y || sy>=from.y+from.h) problems.push(edge.from+'>'+edge.to+' does not leave from the source side facing the target');
+    if (down ? Math.abs(y-targetSide)>0.01 || x<=to.x || x>=to.x+to.w : Math.abs(x-targetSide)>0.01 || y<=to.y || y>=to.y+to.h) problems.push(edge.from+'>'+edge.to+' does not end at the target side facing the source');
     for (let index = 1; index<points.length; index++) {
       const [x1,y1] = points[index-1]!, [x2,y2] = points[index]!;
       if (x1!==x2 && y1!==y2) problems.push(edge.from+'>'+edge.to+' has a slanted segment');
@@ -516,8 +571,15 @@ test('the project graph puts each ticket one column after its deepest prerequisi
   // Unrelated work stacks below; the busy component comes first.
   const stacked = graphLayout([{key:'old'},{key:'new',busy:true},{key:'next',deps:['new']}]);
   assert.ok(stacked.nodes.find(node=>node.key==='new')!.y<stacked.nodes.find(node=>node.key==='old')!.y);
-  // A cycle does not hang the layout; its closing edge is left out.
-  assert.equal(graphLayout([{key:'x',deps:['y']},{key:'y',deps:['x']}]).edges.length,1);
+});
+
+test('the project graph routes cycle edges to their targets without overlapping other edges',()=>{
+  const cycle = [{key:'x',deps:['y']},{key:'y',deps:['z','x']},{key:'z',deps:['x']}];
+  for (const portrait of [false,true]) {
+    const layout = graphLayout(cycle,GRAPH,portrait?'down':'across');
+    assert.equal(layout.edges.length,4);
+    assert.deepEqual(routingProblems(layout,portrait),[]);
+  }
 });
 
 test('project graph edges leave and enter through their own ports, bend in their own channels, and never pass a node or run on another edge',()=>{
@@ -572,7 +634,7 @@ test('the main page reads one row per live ticket, one figure per request and on
     running:[split],needsYou:[],drafts:[],history:[goal('h','ledger-lab',{startedAt:before(300),outcomes:[outcome('z',{ticket:{label:'#5',url:'',title:''},state:'delivered',phase:'delivered'})]})]};
   const blocks = projectBlocks(view,now);
   assert.deepEqual(blocks.map(block=>[block.id,block.mark,block.line]),[
-    ['ledger-lab','LL','1 running · 2 of 4 tickets delivered'],['ledger-web','LW','idle']]);
+    ['ledger-lab','LL','1 goal · 1 ticket in progress · 1 waiting · nothing needs you'],['ledger-web','LW','idle']]);
   const {tickets,requests} = projectTickets(view,'ledger-lab');
   assert.deepEqual(tickets.map(entry=>[entry.key,entry.deps,entry.request]),[['#19',[],'R2'],['#26',[],'R2'],['#21',['#26'],'R2'],['#5',[],'R1']]);
   assert.equal(requests.length,2);
@@ -606,15 +668,15 @@ test('the project graph shows every ticket\'s latest state across requests and n
     outcome('activities','16','held',{dependsOn:['decision'],waitsFor:['#13'],step:'Not started: waits for #13',headline:'Not started: waits for #13, which is blocked. Nothing is wrong with this ticket.'}),
     outcome('budgets','17','delivered'),outcome('map','12','held',{dependsOn:['decision','activities'],waitsFor:['#13'],step:'Not started: waits for #13',
       headline:'Not started: waits for #13, which is blocked. Nothing is wrong with this ticket.',next:'It starts when #13 is run again.'})]});
-  // The next request delivers #13, #14 and #17. The last delivers #27 and #16 and resolves parent #12.
+  // The next request delivers #13, #14 and #17. The last delivers #27 and #16 and names parent #12.
   const later = goal('archived-next','ledger-lab',{startedAt:before(600),outcomes:[outcome('decision','13','delivered'),outcome('accounting','14','delivered'),outcome('map','17','delivered')]});
   const last = goal('current','ledger-lab',{startedAt:before(120),parent:link('12'),title:'Deliver #27 and #16, then resolve parent #12',
     outcomes:[outcome('budget','27','delivered'),outcome('activities','16','delivered')]});
   const {tickets} = projectTickets({running:[],needsYou:[],history:[last,later,old]},'ledger-lab');
   const state = (label:string) => tickets.find(entry=>entry.key===label)!;
   assert.deepEqual(['#13','#14','#16','#17','#27'].map(label=>phaseOf(state(label).outcome)),['delivered','delivered','delivered','delivered','delivered'],'a later delivery supersedes an earlier stop');
-  assert.equal(phaseOf(state('#12').outcome),'delivered','the parent a later request resolved is delivered');
-  assert.match(state('#12').outcome.headline!,/^Resolved by the request “Deliver #27 and #16, then resolve parent #12”/);
+  assert.equal(phaseOf(state('#12').outcome),'not-started','the parent has no delivery evidence of its own');
+  assert.equal(state('#12').outcome.step,'Not run since #13 and #16 were delivered');
   assert.doesNotMatch(JSON.stringify(state('#12').outcome),/which is blocked|run again/,'no stale blocker');
   // Without the request that delivered #16 and resolved #12: #12 waits for #16 only, and #16 names #13 as delivered, not blocked.
   const without = projectTickets({running:[],needsYou:[],history:[later,old]},'ledger-lab').tickets;

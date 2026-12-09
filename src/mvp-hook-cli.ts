@@ -1,9 +1,10 @@
-import {readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {appendFileSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
 import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
-import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
+import {guardCommandShape} from './guard-command-corpus.ts';
+import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
 
 const provider=process.argv[2],path=process.argv[3];
 if(provider!=='copilot'&&provider!=='codex'&&provider!=='claude')throw Error('Unsupported factory hook host');
@@ -46,11 +47,35 @@ try{
    });
   }else if(memory&&(provider==='copilot'||provider==='claude'))response=await upstreamCodebaseMemoryContext(memory,provider,event,payload);
  }else{
-  const decision=evaluateMvpHook(policy,provider,payload);
+  let decision=evaluateMvpHook(policy,provider,payload,path);
+  if(decision.readDenial||!decision.allowed)try{
+   const called=nativeHookToolCall(payload)?.command,at=new Date().toISOString();
+   const tool=payload.tool_name??payload.toolName;
+   const command=called&&called.length<=4096?called:undefined;
+   appendFileSync(join(directory,'events.jsonl'),JSON.stringify({
+    type:decision.readDenial?'tool.read_denied':'tool.guard_denied',at,invocation:policy.invocation,provider,
+    role:policy.role??({change:'developer',review:'verifier',answer:'orchestrator'} as const)[policy.mode],
+    tool,toolUseId:payload.tool_use_id??payload.toolCallId,observed:decision.allowed,
+    rule:decision.readDenial?.rule??decision.classification??'INVOCATION_SCOPE',path:decision.readDenial?.path,
+    reason:decision.reason,buildStep:decision.buildStep,command:command??called?.slice(0,4096)??tool,
+   })+'\n');
+   if(!decision.allowed&&policy.mode==='change'&&decision.reason&&command)
+    decision={...decision,reason:decision.reason+'\nGuard denial record '+JSON.stringify({command,at})};
+  }catch(error){process.stderr.write('Could not record the guard event: '+String(error)+'\n');}
   response=mvpHookResponse(provider,decision);
   if(decision.allowed){
-   try{recordCodebaseMemoryUsage(directory,payload);}catch(error){process.stderr.write(String(error)+'\n');}
    if(memory&&provider!=='copilot')response=await upstreamCodebaseMemoryContext(memory,provider,'PreToolUse',payload);
+   const call=nativeHookToolCall(payload);
+   if(call?.command&&policy.mode==='change'){
+    // Persist the admitted call before the hook lets the shell run it.
+    const row={mode:policy.mode,tool:call.name,cwd:'.',command:call.command};
+    appendFileSync(join(directory,'admitted-commands.jsonl'),JSON.stringify(row)+'\n');
+   }else if(call?.command&&(payload.cwd===undefined||typeof payload.cwd==='string'&&samePath(payload.cwd,policy.cwd))&&
+    (call.args.workdir===undefined||typeof call.args.workdir==='string'&&samePath(call.args.workdir,policy.cwd)))try{
+    const shape=guardCommandShape(policy.mode,call.name,call.command);
+    if(shape)appendFileSync(join(directory,'admitted-commands.jsonl'),JSON.stringify(shape)+'\n');
+   }catch(error){process.stderr.write('Could not retain the guard command shape: '+String(error)+'\n');}
+   try{recordCodebaseMemoryUsage(directory,payload);}catch(error){process.stderr.write(String(error)+'\n');}
   }
  }
  if(response)process.stdout.write(JSON.stringify(response)+'\n');

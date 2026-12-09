@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
@@ -11,7 +12,7 @@ test('completed-report foreground rejects an unqualified tuple or executable bef
  const root=mkdtempSync(join(tmpdir(),'hf-foreground-policy-')),executable=join(root,'qualified.exe'),foreign=join(root,'foreign.exe');
  t.after(()=>{assert.equal(dirname(resolve(root)),resolve(tmpdir()));rmSync(root,{recursive:true,force:true});});
  writeFileSync(executable,'qualified');writeFileSync(foreign,'foreign');
- const policy={executable,policyRoot:root},binding={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const;
+ const policy={executable,policyRoot:root},binding={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const;
  const selection:BackendSelection={configuration:{version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},
   commands:{copilot:{executable,args:['--no-auto-update','--plugin-dir',join(root,'test-model-policy')]}}};
  assertCompletedCopilotSelection(selection,policy);
