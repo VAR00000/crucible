@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
@@ -16,7 +17,7 @@ test('paused source tool denies a revoked grant and descendants before touching 
  writeFileSync(join(sdk,'extension.mjs'),`
   export async function joinSession(config){
    globalThis.fixtureConfig=config;
-   return {sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'gpt-6-luna',reasoningEffort:'low'})}},getEvents:async()=>[],on:()=>{}};
+   return {sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'${testModel.modelId}',reasoningEffort:'low'})}},getEvents:async()=>[],on:()=>{}};
   }
  `);
  const grant=join(root,'grant.json'),control=join(root,'control.json'),receipt=join(root,'source'),source=join(root,'README.md');
@@ -56,7 +57,7 @@ for(const [phase,effort,allowed] of [
  writeFileSync(join(sdk,'extension.mjs'),`
   import assert from 'node:assert/strict';import {writeFileSync} from 'node:fs';
   export async function joinSession(config){
-   const session={sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'gpt-6-luna',reasoningEffort:${JSON.stringify(effort)}})}},getEvents:async()=>[],on:()=>()=>{}};
+   const session={sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'${testModel.modelId}',reasoningEffort:${JSON.stringify(effort)}})}},getEvents:async()=>[],on:()=>()=>{}};
    setImmediate(async()=>{try{
     const result=await config.hooks.onUserPromptSubmitted({}, {sessionId:'owned'});
     assert.equal(result.decision,${JSON.stringify(allowed?undefined:'block')});
@@ -122,7 +123,7 @@ test('continuation observation tool returns after its bound draft read',async()=
  writeFileSync(join(root,'draft.txt'),'Retained fixture draft.\n');
  writeFileSync(join(sdk,'extension.mjs'),`
   export async function joinSession(config){
-   const session={sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'gpt-6-luna',reasoningEffort:'low'})}},getEvents:async()=>[],on:()=>()=>{}};
+   const session={sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'${testModel.modelId}',reasoningEffort:'low'})}},getEvents:async()=>[],on:()=>()=>{}};
    globalThis.fixtureConfig=config;return session;
   }
  `);
@@ -153,7 +154,7 @@ test('metadata polling preserves the initial choice and records fresh native rea
  writeFileSync(join(sdk,'package.json'),JSON.stringify({type:'module',exports:{'./extension':'./extension.mjs'}}));
  writeFileSync(join(sdk,'extension.mjs'),`
   let reads=0;
-  export async function joinSession(){return {sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'gpt-6-luna',reasoningEffort:++reads===1?'low':'high'})}},getEvents:async()=>[],on:()=>()=>{}};}
+  export async function joinSession(){return {sessionId:'owned',rpc:{model:{getCurrent:async()=>({modelId:'${testModel.modelId}',reasoningEffort:++reads===1?'low':'high'})}},getEvents:async()=>[],on:()=>()=>{}};}
  `);
  const plugin=copilotEffortPlugin(root,'metadata',root),entry=join(plugin,'com.github.copilot/extensions/effort-probe/extension.mjs');
  const driver=join(root,'observe.mjs');writeFileSync(driver,`await import(${JSON.stringify(pathToFileURL(entry).href)});await new Promise(resolve=>setTimeout(resolve,750));`);

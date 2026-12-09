@@ -111,13 +111,16 @@ public static class CheckoutProcessDirectory {
 
 export function inspectWindowsProcesses(pid?: number, checkout = false): ProcessRow[] {
   if (pid !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) throw Error('Invalid PID for process inspection.');
-  const filter = pid === undefined ? '' : ` -Filter 'ProcessId = ${pid}'`;
+  // Managed installation processes run as Node. Any executable can use a checkout as its working directory.
+  const filter = pid !== undefined ? ` -Filter 'ProcessId = ${pid}'` :
+    checkout ? '' : ` -Filter "Name = 'node.exe'"`;
+  const properties = 'ProcessId,CreationDate,CommandLine' + (checkout ? ',ExecutablePath' : '');
   const command = [
     "$ErrorActionPreference = 'Stop'",
     '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
     checkout ? currentDirectoryReader : '',
     // The idle and system kernel processes have no user-mode working directory, image or command line.
-    `Get-CimInstance Win32_Process${filter} | ${checkout ?
+    `Get-CimInstance Win32_Process${filter} -Property ${properties} | ${checkout ?
       'Where-Object { $_.ProcessId -notin @(0,4,$PID) }' : 'Where-Object CommandLine'} | ForEach-Object {`,
     '  $row = @{pid=$_.ProcessId; created=\'\'; commandLine=$_.CommandLine}',
     '  if ($_.CreationDate) { $row.created=$_.CreationDate.ToUniversalTime().Ticks.ToString() }',
@@ -127,9 +130,18 @@ export function inspectWindowsProcesses(pid?: number, checkout = false): Process
   ].join('\n');
   const system = process.arch === 'ia32' && process.env.PROCESSOR_ARCHITEW6432 ? 'Sysnative' : 'System32';
   const powershell = join(process.env.SystemRoot!, system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
-    {env: windowsPowerShellEnvironment(), timeout: 15_000, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
-  if (result.status !== 0) throw Error('Could not inspect running Windows processes. Verify access before changing the checkout.');
+  const timeout = 45_000;
+  const query = () => spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
+    {env: windowsPowerShellEnvironment(), timeout, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
+  const timedOut = (error?: NodeJS.ErrnoException) => error?.code === 'ETIMEDOUT';
+  let result = query();
+  if (timedOut(result.error)) {
+    result = query();
+    if (timedOut(result.error))
+      throw Error(`Windows process inventory timed out after ${timeout / 1000} s on both attempts.`, {cause: result.error});
+  }
+  if (result.error || result.status !== 0)
+    throw Error('Could not inspect running Windows processes. Verify access before changing the checkout.', {cause: result.error});
   const output = result.stdout.trim();
   return output ? [JSON.parse(output)].flat() : [];
 }
@@ -202,7 +214,7 @@ export function installationProcesses(root: string, rows: ProcessRow[], {default
   const matchesEntry = (path: string, name: string) =>
     samePath(path, join(root, 'src', name + '.ts')) || samePath(path, join(root, 'dist', 'src', name + '.js'));
   const commandShims = ['crucible.mjs', 'herdr-factory.mjs'].map(name => join(root, 'scripts', name));
-  const worker = join(root, 'experiments', 'temporal', 'run-worker.mjs');
+  const workers = ['src/temporal', 'experiments/temporal'].map(directory => join(root, directory, 'run-worker.mjs'));
   for (const row of rows) {
     const words = commandWords(row.commandLine ?? '');
     if (!['node.exe', 'node'].includes(basename(words.shift() ?? '').toLowerCase())) continue;
@@ -216,7 +228,7 @@ export function installationProcesses(root: string, rows: ProcessRow[], {default
     const launcherState = launch ? dirname(entry) : undefined;
     const stateFlag = args.includes('--state') ? args[args.indexOf('--state') + 1] : undefined;
     let match: Omit<InstallationProcess, 'pid' | 'identity'> | undefined;
-    if (samePath(path, worker) && isAbsolute(args[0] ?? '') && (!launcherState || samePath(args[0]!, launcherState))) {
+    if (workers.some(worker => samePath(path, worker)) && isAbsolute(args[0] ?? '') && (!launcherState || samePath(args[0]!, launcherState))) {
       match = {kind: 'worker', state: args[0]!, workerArgs: args, environment: launch?.environment};
     } else if (matchesEntry(path, 'dashboard') && !args.includes('--fixture')) {
       match = {kind: 'dashboard', state: stateFlag ?? defaultState};

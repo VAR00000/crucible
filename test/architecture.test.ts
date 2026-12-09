@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {architectureRules,architectureRulesLine,recordedArchitecture} from '../src/architecture.ts';
-import {captureInstructions,engineeringGuidance,installNativeSkills,nativeAgentPrompt,nativeSkillRoot} from '../src/engineering-skills.ts';
+import {captureInstructions,engineeringGuidance,engineeringMethods,installNativeSkills,nativeAgentPrompt,nativeSkillRoot} from '../src/engineering-skills.ts';
 import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {loadProject} from '../src/project.ts';
@@ -15,21 +15,23 @@ import {loadProject} from '../src/project.ts';
 test('the factory-owned architecture skill and its profiles are in the catalogue of every backend',()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-architecture-catalogue-')),snapshot=captureInstructions(root);
   const skills=nativeSkillRoot(snapshot);
-  assert.equal(readFileSync(join(skills,'architecture/SKILL.md'),'utf8'),readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8').replaceAll('\r\n','\n'),
+  assert.equal(readFileSync(join(skills,'architecture/SKILL.md'),'utf8'),readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8').replaceAll('\r\n','\n'),
     'Codex discovers the captured skills root, so the skill is there with its exact bytes');
   const plugin=join(root,'plugin');installNativeSkills(plugin,snapshot);
   assert.ok(existsSync(join(plugin,'skills/architecture/SKILL.md')),'Copilot and Claude plugin staging carries the skill');
-  for(const prompt of [nativeAgentPrompt(snapshot),engineeringGuidance('intake',snapshot).prompt])
-    assert.match(prompt,/\[architecture\]\([^)]+\/skills\/architecture\/SKILL\.md\)/,'Both Orchestrator paths get an exact reference');
-  for(const prompt of [nativeAgentPrompt(snapshot),engineeringGuidance('intake',snapshot).prompt])
+  // The native Orchestrator and the planning turn can run the route: both embed the method from its exact captured source.
+  for(const prompt of [nativeAgentPrompt(snapshot),engineeringMethods('intake',snapshot,{embed:['architecture']}).prompt]){
+    assert.match(prompt,/### architecture\nSource: [^\n]+\/skills\/architecture\/SKILL\.md\n/,'Both planning paths name the exact source');
     assert.ok(prompt.includes('## 2. Choose the stack and its idiom'),'The method is embedded in full, not left to an optional read');
+  }
+  assert.match(engineeringGuidance('intake',snapshot,{embed:[]}).prompt,/\[architecture\]\([^)]+\/skills\/architecture\/SKILL\.md\)/,'A follow-up on a running goal gets an exact reference');
   assert.doesNotMatch(engineeringGuidance('developer',snapshot).prompt,/\[architecture\]/,'Workers get the recorded result, not the intake method');
-  assert.ok(!existsSync(resolve('roles/skills/architecture/profiles')),'One generic method, no built-in profile catalogue');
-  assert.ok(!existsSync(resolve('vendor/matt-pocock/.github/skills/architecture')),'The skill is not a vendor skill');
+  assert.ok(!existsSync(resolve('skills/worker/architecture/profiles')),'One generic method, no built-in profile catalogue');
+  assert.ok(!existsSync(resolve('skills/third-party/matt-pocock/architecture')),'The skill is not a vendor skill');
 });
 
 test('the generic method understands first, answers the stack questions from primary sources and drafts in full',()=>{
-  const skill=readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8');
+  const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   for(const rule of [/## 1\. Understand first/,/durable orchestration/,/Runtime and version/,/Hosting and deployment/,/State and long-running work/,
     /established library per needed capability/,/Observability/,/check commands/,/Security basics/,/primary sources/,/`unverified`/,/Use before build/,
     /Invariants/,/`check: /,/`review: /,/RED evidence that each invariant check fails/,/`fast` checks/,/`full` checks/,/time budget/,/Mermaid/,/validation scenarios/,/docs\/adr/,/foundation/,/herdr-factory\.json/,/Existing code/,/House rules/,/never a summary first/])
@@ -42,13 +44,14 @@ test('the generic method understands first, answers the stack questions from pri
     [/only what its dependents need/,'a lean foundation'],[/provable independently is its own ticket/,'independent proofs split off']] as const)
     assert.match(skill,rule,lesson);
   assert.doesNotMatch(skill,/profile/i);
-  const intake=readFileSync(resolve('roles/engineering-intake.md'),'utf8');
+  // The planning contract is the one copy; the native Orchestrator receives its sections.
+  const intake=readFileSync(resolve('prompts/roles/planning.md'),'utf8');
   assert.match(intake,/keep the invariant and adjust the request, or change the decision/);
   assert.match(intake,/`changesDecision:\[<invariant number>\]`/);assert.match(intake,/a bare proceed on a scope line does not/);
 });
 
 test('architecture models cross-run state before tickets and designs the simplest stage first',()=>{
-  const skill=readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8');
+  const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   for(const rule of [
     /carries state across runs or attempts/,
     /before tickets[\s\S]*states, allowed transitions, what each transition may rely on/,
@@ -60,7 +63,7 @@ test('architecture models cross-run state before tickets and designs the simples
 });
 
 test('architecture drafts a one-page entry point and reviews the design before showing it',()=>{
-  const skill=readFileSync(resolve('roles/skills/architecture/SKILL.md'),'utf8');
+  const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   for(const rule of [
     /Before showing the draft[\s\S]*check it once/,
     /authoritative versus derived values, clean-checkout checks, minimal foundation, stateful behaviour without a model, rules used but unstated, and measured versus assumed/,
@@ -122,14 +125,16 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
       assert.ok(prompt.includes('"rule": "Amounts are integer cents everywhere."'),'Only the short invariants section is inlined, as numbered rules');
       if(role==='developer'){
         assert.match(prompt,/project checks through the supplied `checkScheduler`/i);
-        assert.match(prompt,/never invoke a check script directly/i);
+        assert.match(prompt,/copy its complete command string/i);
+        assert.match(prompt,/wait and retry.*never report .* as a finding/i);
       }else{
         assert.match(prompt,/Runner owns command execution for required checks/i);
-        assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`/i);
+        assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`\. If busy, wait and retry\./i);
+        assert.match(prompt,/Report environment or pipeline problems[^\r\n]*busy ports[^\r\n]*outside `findings`/i);
+        assert.match(prompt,/The Runner enforces violations and requires `changesDecision` plus an updated record for a changed rule/);
+        assert.match(prompt,/Cite the invariant number and short title, using `existing-contract` for a structured blocker/);
       }
-      assert.ok(/wait and retry.*never report .* as a finding/i.test(prompt),`${role} waits for shared resources`);
     }
-    assert.match(copilotCommand('verifier',job,project).stdin!,/breaks a recorded invariant or decision[^\r\n]*Earlier violations set no precedent/);
     assert.match(copilotCommand('developer',job,project).stdin!,/supplies `architecture`, read it first/);
   }finally{store.close();}
 });

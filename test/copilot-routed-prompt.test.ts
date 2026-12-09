@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -12,8 +13,8 @@ test('routed Copilot admits only one exact grant after fresh root and delegate r
  const directory=mkdtempSync(join(tmpdir(),'hf-routed-prompt-'));
  const session=randomUUID(),prompt='Read the exact fixture assignment';
  const binding={session,grant:join(directory,'grant.json'),ready:join(directory,'ready.json')};
- const expected={model:'gpt-6-luna',effortLevel:'low',modelPolicy:'required'};
- const choice=async()=>({modelId:'gpt-6-luna',reasoningEffort:'low'});
+ const expected={model:testModel.modelId,effortLevel:'low',modelPolicy:'required'};
+ const choice=async()=>({modelId:testModel.modelId,reasoningEffort:'low'});
  const agents=async()=>({'general-purpose':expected});
  const admit=(input=prompt,active=session,root=choice,delegates=agents)=>admitRoutedCopilotPrompt(binding,active,input,root,delegates);
  const sha256=createHash('sha256').update(prompt).digest('hex');
@@ -25,7 +26,7 @@ test('routed Copilot admits only one exact grant after fresh root and delegate r
  writeFileSync(binding.ready,JSON.stringify({session,agents:['general-purpose']}));
  assert.equal(await admit('different'),false);
  assert.equal(await admit(prompt,randomUUID()),false);
- assert.equal(await admit(prompt,session,async()=>({modelId:'gpt-6-luna',reasoningEffort:'high'})),false);
+ assert.equal(await admit(prompt,session,async()=>({modelId:testModel.modelId,reasoningEffort:'high'})),false);
  assert.equal(await admit(prompt,session,choice,async()=>({'general-purpose':{...expected,modelPolicy:'preferred'}})),false);
  assert.equal(await admit(prompt,session,choice,async()=>({'general-purpose':expected,unexpected:{...expected,effortLevel:'high'}})),false);
  assert.equal(await admit(prompt,session,async()=>{unlinkSync(binding.grant);return choice();}),false,
@@ -38,16 +39,16 @@ test('routed Copilot admits only one exact grant after fresh root and delegate r
 
 test('live model observation accepts pending child configuration and final audit requires it',()=>{
  const agentId=randomUUID();
- const root={type:'session.start',data:{selectedModel:'gpt-6-luna',reasoningEffort:'low'}};
- const start={type:'subagent.started',agentId,data:{model:'gpt-6-luna'}};
+ const root={type:'session.start',data:{selectedModel:testModel.modelId,reasoningEffort:'low'}};
+ const start={type:'subagent.started',agentId,data:{model:testModel.modelId}};
  assert.throws(()=>assertTestModelEvents([root,start]),/Missing resolved native delegate/);
  assert.doesNotThrow(()=>assertRoutedCopilotModelProgress([root,start]));
  assert.throws(()=>assertRoutedCopilotModelProgress([root,start,{type:'assistant.turn_start',agentId,data:{}}]),/before configuration/);
  assert.throws(()=>assertRoutedCopilotModelProgress([root,{...start,data:{model:'other'}}]));
- const configured={type:'subagent.configured',agentId,data:{model:'gpt-6-luna',reasoningEffort:'low'}};
+ const configured={type:'subagent.configured',agentId,data:{model:testModel.modelId,reasoningEffort:'low'}};
  assert.throws(()=>assertRoutedCopilotModelProgress([root,start,{type:'assistant.turn_start',agentId,data:{}},configured]),/before configuration/);
  assert.doesNotThrow(()=>assertRoutedCopilotModelProgress([root,start,configured]));
- assert.throws(()=>assertRoutedCopilotModelProgress([root,start,{...configured,data:{model:'gpt-6-luna',reasoningEffort:'high'}}]));
+ assert.throws(()=>assertRoutedCopilotModelProgress([root,start,{...configured,data:{model:testModel.modelId,reasoningEffort:'high'}}]));
 });
 
 test('a granted root can admit only its exact configured general-purpose witness', () => {
@@ -59,8 +60,8 @@ test('a granted root can admit only its exact configured general-purpose witness
  writeFileSync(binding.grant,JSON.stringify(root));
  const input={sessionId:child,agentId:child,agentType:'general-purpose',parentAgentId:session,cwd:directory,prompt:'Read README.md'};
  const events=[{type:'tool.execution_start',data:{toolName:'task',toolCallId:call,arguments:{agent_type:'general-purpose'}}},
-  {type:'subagent.started',agentId:child,data:{toolCallId:call,agentType:'general-purpose',model:'gpt-6-luna'}},
-  {type:'subagent.configured',agentId:child,data:{model:'gpt-6-luna',reasoningEffort:'low'}}];
+  {type:'subagent.started',agentId:child,data:{toolCallId:call,agentType:'general-purpose',model:testModel.modelId}},
+  {type:'subagent.configured',agentId:child,data:{model:testModel.modelId,reasoningEffort:'low'}}];
  assert.equal(claimRoutedCopilotWitness(binding,session,input,events),false);
  writeFileSync(binding.grant+'.claimed',JSON.stringify(root));
  assert.equal(claimRoutedCopilotWitness(binding,session,{...input,parentAgentId:randomUUID()},events),false);
@@ -92,8 +93,8 @@ test('a routed source review admits only one exact Standards and one exact Spec 
   const agentId=randomUUID(),toolCallId=randomUUID();
   const input={sessionId:agentId,agentId,agentType:'general-purpose',parentAgentId:session,cwd:directory,prompt:review.prefix+prompt};
   const events=[{type:'tool.execution_start',data:{toolName:'task',toolCallId,arguments:{agent_type:'general-purpose',prompt,mode}}},
-   {type:'subagent.started',agentId,data:{toolCallId,agentType:'general-purpose',model:'gpt-6-luna'}},
-   {type:'subagent.configured',agentId,data:{model:'gpt-6-luna',reasoningEffort:'low'}}];
+   {type:'subagent.started',agentId,data:{toolCallId,agentType:'general-purpose',model:testModel.modelId}},
+   {type:'subagent.configured',agentId,data:{model:testModel.modelId,reasoningEffort:'low'}}];
   return {input,events,toolCallId};
  };
  const standards=task(review.prompts.standards),spec=task(review.prompts.spec);

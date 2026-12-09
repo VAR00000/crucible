@@ -1,4 +1,5 @@
 import {execFileSync} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {existsSync,lstatSync,mkdirSync,readFileSync,realpathSync,renameSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {processIdentity} from './process-identity.ts';
 import {join,resolve,sep} from 'node:path';
@@ -25,7 +26,7 @@ export interface StateMigrationResult {
 
 const pathKey=(path:string)=>process.platform==='win32'?resolve(path).toLowerCase():resolve(path);
 const under=(path:string,root:string)=>pathKey(path)===pathKey(root)||pathKey(path).startsWith(pathKey(root)+sep);
-const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true,timeout:30_000,stdio:['ignore','pipe','pipe']});
+const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:30_000,stdio:['ignore','pipe','pipe']});
 
 /** Repositories registered in a state, read before it moves. */
 function registeredRepositories(state:string):string[]{
@@ -40,11 +41,15 @@ function registeredRepositories(state:string):string[]{
 }
 
 /** Linked worktrees of each registered repository that Git still names under one of the old roots, relative to that root. */
-function stateWorktrees(store:string,roots:string[]):{repo:string;paths:string[]}[]{
+function stateWorktrees(store:string,roots:string[],listingWarnings:string[]):{repo:string;paths:string[]}[]{
  const found:{repo:string;paths:string[]}[]=[];
  for(const repo of registeredRepositories(store)){
   let listing:string;
-  try{listing=git(repo,'worktree','list','--porcelain');}catch{continue;}
+  try{listing=git(repo,'worktree','list','--porcelain');}
+  catch(error){
+   listingWarnings.push(`git worktree list in ${repo} failed; the next migration run will retry it (${String(error)})`);
+   continue;
+  }
   const paths=listing.split(/\r?\n/).filter(line=>line.startsWith('worktree ')).map(line=>resolve(line.slice(9))).flatMap(path=>{
    const root=roots.find(root=>under(path,root));
    return root&&pathKey(path)!==pathKey(root)?[path.slice(resolve(root).length+1)]:[];
@@ -54,7 +59,7 @@ function stateWorktrees(store:string,roots:string[]):{repo:string;paths:string[]
  return found;
 }
 
-interface MigrationMarker {legacy:string;from:string;migratedAt?:string;complete?:boolean}
+interface MigrationMarker {legacy:string;from:string;migratedAt?:string;complete?:boolean;worktreeListingWarnings?:string[]}
 function readMarker(directory:string):MigrationMarker|undefined{
  try{
   const value=JSON.parse(readFileSync(join(directory,STATE_IDENTITY_FILE),'utf8'));
@@ -64,6 +69,12 @@ function readMarker(directory:string):MigrationMarker|undefined{
 const writeMarker=(directory:string,marker:MigrationMarker)=>
  writeFileSync(join(directory,STATE_IDENTITY_FILE),JSON.stringify(marker,null,2)+'\n');
 const lstat=(path:string)=>{try{return lstatSync(path);}catch{return undefined;}};
+
+export function stateMigrationListingWarnings(localAppData:string):string[]{
+ const marker=readMarker(join(localAppData,STATE_DIRECTORY));
+ return !marker?.complete&&Array.isArray(marker?.worktreeListingWarnings)
+  ?marker.worktreeListingWarnings.filter(warning=>typeof warning==='string'):[];
+}
 
 /**
  * Moves %LOCALAPPDATA%\herdr-factory to %LOCALAPPDATA%\crucible once, on the first start that finds only the old one.
@@ -169,8 +180,11 @@ async function moveHome(localAppData:string,checks:StateMigrationChecks,{
 
 /** After the junction exists: repair worktree registrations, rename the credential directory, mark the move complete. */
 function finish(localAppData:string,current:string,legacy:string,marker:MigrationMarker,rename:(from:string,to:string)=>void,warnings:string[]):StateMigrationResult{
+ const listingWarnings:string[]=[];
+ const worktrees=stateWorktrees(current,[marker.from,marker.legacy],listingWarnings);
+ warnings.push(...listingWarnings);
  let incomplete=false;
- for(const {repo,paths} of stateWorktrees(current,[marker.from,marker.legacy])){
+ for(const {repo,paths} of worktrees){
   const moved=paths.map(path=>join(current,path)).filter(path=>existsSync(path));
   if(!moved.length)continue;
   try{git(repo,'worktree','repair',...moved);}
@@ -182,7 +196,8 @@ function finish(localAppData:string,current:string,legacy:string,marker:Migratio
   try{rename(oldCredentials,target);}
   catch(error){warnings.push(`The dashboard credential directory stays at ${oldCredentials} (${String(error)}); it is still read there.`);}
  }
- if(!incomplete)writeMarker(current,{...marker,complete:true});
+ writeMarker(current,{...marker,complete:!incomplete&&!listingWarnings.length,
+  worktreeListingWarnings:listingWarnings.length?listingWarnings:undefined});
  return {status:'migrated',state:current,warnings};
 }
 

@@ -7,9 +7,20 @@ import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
 import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData} from '../src/dashboard-data.ts';
+import {GitDelivery} from '../src/git.ts';
 import type {Project} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {terminalEvents} from '../src/temporal-workflow-reports.ts';
+
+export const longRequestTitle = 'Validate the checksum for the example import and report failures for the record '.padEnd(200,'x');
+
+export const narrowingReply = {
+  decision:'narrow',title:'Keep integer totals',separable:'Import rounding can ship separately.',
+  acceptance:['Keep totals in integer cents.','Keep the current export format.'],
+  offByDefault:'Leave the new rounding switch off by default.',
+  loss:'New rounding rules are deferred.',
+  remainder:{outcome:'Add import rounding',acceptance:['Apply the new rounding rules to imports.']},
+};
 
 /** The dashboard announces its port after listening and initializing its owner key. */
 export async function dashboardFixturePort(child:ChildProcess):Promise<number> {
@@ -21,12 +32,20 @@ export async function dashboardFixturePort(child:ChildProcess):Promise<number> {
   throw Error('Dashboard fixture closed stdout before announcing its listening port');
 }
 
-/** A finished child result whose integration gate reused both fast check receipts. */
-export async function deliveredDetailFacts(state:string,now:number,keepOutput=true):Promise<GoalFacts> {
+/** A finished child result with reused check receipts by default. */
+export async function deliveredDetailFacts(state:string,now:number,{keepOutput=true,recordTriageAndIntegration=false,
+  triageReply={decision:'decline-narrowing',why:'The rounding fix fits the existing acceptance.'},
+}:{keepOutput?:boolean;recordTriageAndIntegration?:boolean;triageReply?:Record<string,unknown>}={}):Promise<GoalFacts> {
   const at = (seconds:number) => new Date(now-seconds*1000).toISOString();
   const title = 'Keep the report totals stable';
-  const candidate = 'a'.repeat(40);
-  const project:Project = {id:'fixture-toolkit',repo:state,target:'main',checks:['npm run check','npm test'].map(name=>
+  const git=new GitDelivery(),repo=join(state,'repo');
+  mkdirSync(repo);
+  await git.command(repo,'init','-b','main');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','--allow-empty','-m','Base');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','--allow-empty','-m','Delivery fixture');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  const project:Project = {id:'fixture-toolkit',repo,target:'main',checks:['npm run check','npm test'].map(name=>
     ({name,kind:'test',executable:'npm',args:name.split(' ').slice(1),tier:'fast'}))};
   const store = new FactoryStore(join(state,'factory.sqlite'));
   try {
@@ -51,18 +70,32 @@ export async function deliveredDetailFacts(state:string,now:number,keepOutput=tr
         summary:'The acceptance criterion holds. The build and test checks are still pending with the Runner.',
         criteria:[{met:true,note:'Totals remain in integer cents.'}],findings:[],followUps:['Consider covering a very large ledger.']})));
     }
-    const checks = project.checks.map(({name},index)=>{
-      const directory = join(developer,'check-'+index), invocation = 'check-'+index;
+    const recordChecks = (integration:boolean) => project.checks.map(({name},index)=>{
+      const invocation = 'check-'+index+(integration?'-integration':'');
+      const directory = join(developer,invocation);
       const checkWorkspace = index ? 'clean' as const : undefined;
-      const verificationTiming = index ? {queuedAt:at(39),startedAt:at(34),runMs:16_400} : {queuedAt:at(72),startedAt:at(70),runMs:30_400};
+      const verificationTiming = integration
+        ? index ? {queuedAt:at(14),startedAt:at(14),runMs:3_100} : {queuedAt:at(17),startedAt:at(17),runMs:2_100}
+        : index ? {queuedAt:at(39),startedAt:at(34),runMs:16_400} : {queuedAt:at(72),startedAt:at(70),runMs:30_400};
       mkdirSync(directory);
       write(directory,'invocation.json',{id:invocation,checkName:name,checkTier:'fast',checkWorkspace,checkAdmission:{candidate,base:'base'}});
       write(directory,'started.json',{id:invocation,startedAt:verificationTiming.queuedAt});
       write(directory,'result.json',{id:invocation,exitCode:0,verificationTiming});
       return {invocation,directory,name,tier:'fast' as const,state:'completed',exitCode:0,checkWorkspace,verificationTiming};
     });
+    const checks = recordChecks(false);
+    const integrationChecks = recordTriageAndIntegration ? recordChecks(true) : checks.map(check=>({...check,reusedFrom:check.invocation}));
     const events = terminalEvents({directory:developer,verification:{status:'passed',directory:verifier,candidate},checks,
-      integrationChecks:checks.map(check=>({...check,reusedFrom:check.invocation})),delivery:{status:'delivered',commit:candidate}});
+      integrationChecks,delivery:{status:'delivered',commit:candidate,base}});
+    if (recordTriageAndIntegration) {
+      const directory = join(artifacts,'developer-triage-1'), invocation = 'triage';
+      mkdirSync(directory);
+      write(directory,'started.json',{id:invocation,startedAt:at(102)});
+      write(directory,'result.json',{id:invocation,exitCode:0,completedAt:at(74)});
+      write(directory,'stdout.log',message(JSON.stringify(triageReply)));
+      events.splice(events.findIndex(event=>event.stage==='Verified'),0,{stage:'Triage',sequence:0,revision:0,invocation,directory});
+      events.forEach((event,index)=>{event.sequence=index+1;});
+    }
     const reports = join(state,'dashboard');
     mkdirSync(reports);
     write(reports,'retained-reports.json',{reports:{'finished-run':{at:at(0),value:{runId:'finished-run',status:'COMPLETED',
@@ -76,7 +109,8 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   const at = (minutes:number) => new Date(now-minutes*60_000).toISOString();
   const ticket = (id:string,title:string,closed=false) => ({label:'#'+id,url:'https://github.com/example-owner/fixture-toolkit/issues/'+id,title,...(closed?{closed}:{})});
   const event = (stage:string,minutes:number,directory='w/developer',extra:Partial<TimedEvent>={}):TimedEvent => ({stage,directory,at:at(minutes),...extra});
-  const outcome = (extra:Partial<OutcomeFacts>):OutcomeFacts => ({key:'outcome',title:'',dependencies:[],events:[],repairs:[],...extra});
+  const outcome = (extra:Partial<OutcomeFacts>):OutcomeFacts => ({key:'outcome',title:'',dependencies:[],events:[],repairs:[],
+    ...(extra.receipt?.status==='Delivered'?{deliveryMatch:'exact'}:{}),...extra});
   const passed = (summary:string,criteria:string[]) => verdictView({pass:true,summary,criteria:criteria.map(note=>({met:true,note})),
     followUps:['A negative net below one cent prints -0.00; no criterion covers it.'],findings:[],
     evidence:['Method applied: code-review (pinned 4ae2317d, instruction revision 93ef90c7). I read the exact diff 582a9c7..2074000.','I did not run any checks. The Runner owns npm test and npm run check.']})!;
@@ -86,10 +120,11 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     pending:false,noWork:false,turns:[],tickets:[],admitted:true,status:'RUNNING',outcomes:[],...extra});
   const delivered = (id:string,number:string,title:string,minutes:number,took:number,rounds=0) => {
     const start = minutes+took;
+    const finalVerifier = rounds ? 'w/verifier-repair-1' : 'w/verifier';
     const events = [event('Working',start-1),event('Submitted',start-took*0.55),event('Verifying',start-took*0.55,'w/verifier'),
       ...(rounds?[event('Rejected',start-took*0.45,'w/verifier',{verdict:rejected("README sample duplicates the 'Mean transaction' row, so it does not match the report.")}),event('Working',start-took*0.44,'w/developer-repair-1'),
-        event('Submitted',start-took*0.3,'w/developer-repair-1'),event('Verifying',start-took*0.3,'w/verifier-repair-1')]:[]),
-      event('Verified',minutes+3,'w/verifier',{verdict:passed('Passed: all three acceptance criteria hold and the README matches the report.',['Row placed right after Expense spread','258.48 = 2843.25 / 11, matches the golden file','0.00 with no transactions, covered by a new test'])}),event('Checking',minutes+2.5,'w/check',{check:{phase:'candidate',position:1,total:2,startedAt:at(minutes+2.4)}}),
+        event('Submitted',start-took*0.3,'w/developer-repair-1'),event('Verifying',start-took*0.3,finalVerifier)]:[]),
+      event('Verified',minutes+3,finalVerifier,{verdict:passed('Passed: all three acceptance criteria hold and the README matches the report.',['Row placed right after Expense spread','258.48 = 2843.25 / 11, matches the golden file','0.00 with no transactions, covered by a new test'])}),event('Checking',minutes+2.5,'w/check',{check:{phase:'candidate',position:1,total:2,startedAt:at(minutes+2.4)}}),
       event('CheckPassed',minutes+1.5,'w/check',{check:{phase:'candidate',position:1,total:2}}),
       event('Checking',minutes+1.4,'w/check',{check:{phase:'candidate',position:2,total:2,startedAt:at(minutes+1.3)}}),
       event('CheckPassed',minutes+0.5,'w/check',{check:{phase:'candidate',position:2,total:2}}),event('Delivered',minutes,'w/developer',{candidate:'dc1717e5f6'})];
@@ -113,6 +148,12 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     turns:[{at:at(9),end:at(6.2)}],temporal:'http://localhost:8233/namespaces/default/workflows/goal/run',
     outcomes:[outcome({title:'Add --version option to the CLI',ticket:ticket('8','Add --version option to the CLI'),
       events:[event('Working',5.5)],tail,temporal:'http://localhost:8233/x'})]});
+  const reviewTicket = ticket('53','Keep the export header stable');
+  const parallelReview = goal({id:'parallel-review',title:reviewTicket.title,tickets:[reviewTicket],startedAt:at(6),ticketsAt:at(6),
+    outcomes:[outcome({title:reviewTicket.title,ticket:reviewTicket,events:[event('Working',5),event('Submitted',4),
+      event('Verifying',3,'w/verifier'),event('Verifying',2.5,'w/verifier-pass-2'),event('Verified',2,'w/verifier'),
+      event('Checking',1,'w/check',{check:{phase:'candidate',tier:'fast',checkWorkspace:'clean',position:1,total:1,startedAt:at(1)}})],
+      tail:{role:'Verifier',text:'Running git diff',at:at(0.5)}})]});
   const repair = goal({id:'r2',title:'Summary statistics use integer cents',tickets:[ticket('17','Summary statistics use integer cents')],startedAt:at(14),ticketsAt:at(14),
     turns:[{at:at(16),end:at(14.5)}],outcomes:[outcome({title:'Summary statistics use integer cents',ticket:ticket('17','Summary statistics use integer cents'),
       events:[event('Working',13),event('Submitted',8),event('Verifying',8,'w/verifier'),event('Rejected',4,'w/verifier',{verdict:verdictView({pass:true,summary:'Passed: floats only appear at formatting time.',
@@ -233,13 +274,13 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       event('Rejected',from-8,prefix+'/verifier'+suffix,{verdict:verdicts[index]})];
   });
   const cappedRepairs = evidences.slice(0,5).map((evidence,index)=>({round:index+1,cause:'Verifier' as const,at:at(110-index*9-8),findings:[rule(evidence),'P1 — '+evidence]}));
-  const capped = (extra:Partial<OutcomeFacts>={}) => outcome({title:'Deliver the Registry adapter and operator capture command',ticket:ticket('6','Deliver the Registry adapter and operator capture command'),
+  const capped = (extra:Partial<OutcomeFacts>={}) => outcome({title:'Deliver the Registry adapter and owner capture command',ticket:ticket('6','Deliver the Registry adapter and owner capture command'),
     acceptance:['Constructed fixtures are labelled','Availability is proven for every decision','The fast check runs offline'],
     events:cappedEvents(110),repairs:cappedRepairs,
     receipt:{status:'Blocked',reason:rule(evidences[5]!)+' (Stopped after 5 repair rounds)'},
     stop:{status:'rejected',findings:["Stopped after 5 repair rounds; the Verifier's last findings follow.",rule(evidences[5]!),'P1 — '+evidences[5]],
       resumeCondition:'Amend the accepted requirement or repair the candidate, then resume.'},...extra});
-  const repairCap = goal({id:'rc1',title:'Deliver the Registry adapter and operator capture command',tickets:[ticket('6','Deliver the Registry adapter and operator capture command')],
+  const repairCap = goal({id:'rc1',title:'Deliver the Registry adapter and owner capture command',tickets:[ticket('6','Deliver the Registry adapter and owner capture command')],
     status:'COMPLETED',startedAt:at(111),closedAt:at(57),ticketsAt:at(111),turns:[{at:at(114),end:at(111.5)}],outcomes:[capped()]});
   // One request split into five tickets: #30 first, #31 and #32 in parallel after it, #33 after both, #34 last.
   const tree = [['base','30','Dataset foundation',[]],['registry','31','Registry adapter',['base']],['feed','32','Feed rates adapter',['base']],
@@ -279,27 +320,28 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   // Both tickets checked and the goal's final review running: the second ticket waits for it before it merges.
   const tiered = (stage:string,minutes:number,position:number,total:number,tier:'fast'|'full',phase:'candidate'|'integration',started?:number) =>
     event(stage,minutes,'fr/b/check-'+tier,{check:{phase,tier,name:tier,position,total,checkWorkspace:'clean',...(started!==undefined?{startedAt:at(started)}:{})}});
-  const finalReview = goal({id:'fr1',title:'Budgets and activities on the report',tickets:[ticket('27','Budget column'),ticket('16','Activities report')],
+  const activitiesTicket = ticket('76','Activities report');
+  const finalReview = goal({id:'fr1',title:'Budgets and activities on the report',tickets:[ticket('27','Budget column'),activitiesTicket],
     startedAt:at(120),ticketsAt:at(118),turns:[{at:at(125),end:at(120.5)}],
     aggregateReview:{directory:'fr/review/verifier',at:at(2),tail:{role:'Verifier',text:'Reading src/report/activities.py',at:at(0.3)}},
     outcomes:[outcome({key:'budget',title:'Budget column',ticket:ticket('27','Budget column',true),receipt:{status:'Delivered'},events:done(40,'fr/a')}),
-      outcome({key:'activities',title:'Activities report',ticket:ticket('16','Activities report'),dependencies:[],events:[event('Working',40,'fr/b/developer'),
+      outcome({key:'activities',title:activitiesTicket.title,ticket:activitiesTicket,dependencies:[],events:[event('Working',40,'fr/b/developer'),
         event('Submitted',27,'fr/b/developer'),event('Verifying',27,'fr/b/verifier'),event('Verified',22,'fr/b/verifier',{verdict:passed('Passed: the activities report is complete.',['Complete'])}),
         tiered('Checking',21,1,1,'fast','candidate',21),tiered('CheckPassed',19.8,1,1,'fast','candidate'),tiered('Checking',19.7,2,2,'full','integration',19.7),tiered('CheckPassed',17,2,2,'full','integration')]})]});
   // Earlier runs of the same tickets: a blocked run and a cancelled one fold under the newest.
   const earlierBlocked = {...splitBlocked,id:'s3-old',superseded:true,startedAt:at(600),closedAt:at(540),turns:[{at:at(605),end:at(600.5)}]};
   const earlierCancelled = {...splitGoal('s3-cancel',[child(0),child(1),child(2),child(3),child(4)]),status:'CANCELLED',startedAt:at(500),closedAt:at(490),turns:[{at:at(505),end:at(500.5)}]};
   // A ticket waiting for something outside the Factory, distinct from a prerequisite that is running or stopped.
-  const external = goal({id:'x1',title:'Validated dataset from the operator capture',tickets:[ticket('9','Validated dataset from the operator capture')],startedAt:at(30),ticketsAt:at(30),
-    turns:[{at:at(32),end:at(30.5)}],outcomes:[outcome({title:'Validated dataset from the operator capture',ticket:ticket('9','Validated dataset from the operator capture'),
-      events:[event('Working',29),event('Waiting',12,'w/developer',{detail:"Waiting for the operator's capture of the Registry dataset (run ledger-lab capture on the operator machine)"})]})]});
+  const external = goal({id:'x1',title:'Validated dataset from the owner capture',tickets:[ticket('9','Validated dataset from the owner capture')],startedAt:at(30),ticketsAt:at(30),
+    turns:[{at:at(32),end:at(30.5)}],outcomes:[outcome({title:'Validated dataset from the owner capture',ticket:ticket('9','Validated dataset from the owner capture'),
+      events:[event('Working',29),event('Waiting',12,'w/developer',{detail:"Waiting for the owner's capture of the Registry dataset (run ledger-lab capture on the owner's machine)"})]})]});
   // A request drawn as a graph: a diamond (#40 before #41 and #42, #45 after both) and every phase at once.
   const graphTicket = (key:string,number:string,title:string,dependencies:string[],extra:Partial<OutcomeFacts>={}) =>
     outcome({key,title,ticket:ticket(number,title),dependencies,acceptance:['The '+title.toLowerCase()+' works as agreed'],...extra});
   const graphOutcomes = [
     graphTicket('base','40','Dataset foundation with pinned versions',[],{events:done(150,'g7/base'),receipt:{status:'Delivered'},commit:{sha:'ab12cd34ef'},repairs:[cappedRepairs[0]!]}),
-    graphTicket('capture','44','Operator capture of the Registry dataset',[],{events:[event('Working',60,'g7/capture/developer'),
-      event('Waiting',20,'g7/capture/developer',{detail:"Waiting for the operator's capture of the Registry dataset (run ledger-lab capture on the operator machine)"})]}),
+    graphTicket('capture','44','Owner capture of the Registry dataset',[],{events:[event('Working',60,'g7/capture/developer'),
+      event('Waiting',20,'g7/capture/developer',{detail:"Waiting for the owner's capture of the Registry dataset (run ledger-lab capture on the owner's machine)"})]}),
     graphTicket('registry','41','Registry adapter with availability proven for every decision',['base'],{events:[event('Working',70,'g7/registry/developer'),event('Submitted',60,'g7/registry/developer'),
       event('Verifying',60,'g7/registry/verifier'),event('Rejected',55,'g7/registry/verifier',{verdict:verdicts[0]}),event('Working',54,'g7/registry/developer-repair-1'),
       event('Submitted',40,'g7/registry/developer-repair-1'),event('Verifying',40,'g7/registry/verifier-repair-1'),event('Rejected',35,'g7/registry/verifier-repair-1',{verdict:verdicts[1]}),
@@ -307,7 +349,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     graphTicket('feed','42','Feed rates adapter',['base'],{events:done(90,'g7/feed'),receipt:{status:'Delivered'},commit:{sha:'cd34ef56ab'}}),
     graphTicket('fx','43','FX rates for every trading day',['base'],{...capped(),key:'fx',ticket:ticket('43','FX rates for every trading day'),title:'FX rates for every trading day',
       dependencies:['base'],events:cappedEvents(120,'g7/fx')}),
-    graphTicket('docs','47','Operator guide for the data path',['base'],{events:[event('Working',12,'g7/docs/developer')]}),
+    graphTicket('docs','47','Owner guide for the data path',['base'],{events:[event('Working',12,'g7/docs/developer')]}),
     graphTicket('coverage','45','Validated dataset and coverage report',['registry','feed']),
     graphTicket('report','46','Coverage report on the dashboard',['coverage','fx'],{receipt:{status:'Blocked',blockedBy:['fx'],reason:'Waits for fx, which is blocked.'}}),
   ];
@@ -326,8 +368,8 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       criteria:[{met:true},{met:pass},{met:true}],findings:pass?[]:['capture() can commit twice for one key.'],evidence:['Read the diff'],
       invariants:recorded.map(item=>({index:item.index,status:statuses[item.index]??'held',
         evidence:statuses[item.index]==='violated'?'store.py:156 commits the receipt in a second transaction after the result.':statuses[item.index]==='changed'?'workflow.py now reads the wall clock for the cutoff.':heldEvidence[item.index-1]}))},false,recorded)!;
-    return goal({id,title:'Operator capture command',tickets:[ticket('12','Operator capture command')],startedAt:at(30),ticketsAt:at(30),turns:[{at:at(32),end:at(30.5)}],
-      outcomes:[outcome({title:'Operator capture command',ticket:ticket('12','Operator capture command'),acceptance:['capture writes one receipt per run','Replays are idempotent','Runs offline'],
+    return goal({id,title:'Owner capture command',tickets:[ticket('12','Owner capture command')],startedAt:at(30),ticketsAt:at(30),turns:[{at:at(32),end:at(30.5)}],
+      outcomes:[outcome({title:'Owner capture command',ticket:ticket('12','Owner capture command'),acceptance:['capture writes one receipt per run','Replays are idempotent','Runs offline'],
         events:[event('Working',29,id+'/developer'),event('Submitted',14,id+'/developer'),event('Verifying',14,id+'/verifier'),
           ...(pass?[event('Verified',6,id+'/verifier',{verdict}),event('Checking',5,id+'/check',{check:{phase:'candidate',position:1,total:2,startedAt:at(5)}})]
             :[event('Rejected',6,id+'/verifier',{verdict}),event('Working',5.5,id+'/developer-repair-1')])],
@@ -391,7 +433,21 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     tickets:reviewTickets,aggregatePassed:false,outcomes:reviewTickets.map((item,index)=>outcome({
       key:String(index+1),title:item.title,ticket:item,receipt:{status:'Delivered'},events:[event('Delivered',2)],
       ...(index===4?{finalReview:{at:at(2),end:at(1),verdict:rejected('The reports use different totals.')}}:{})}))});
+  const phoneTickets = ['Schedule the hourly report','Build the report pages','Connect the report data','Add the export action','Document the report']
+    .map((title,index)=>ticket(String(101+index),title));
+  const phoneRun = goal({id:'phone-run',title:'Prepare the reporting repository',startedAt:at(8),tickets:phoneTickets,
+    outcomes:phoneTickets.map((item,index)=>outcome({key:item.label,title:item.title,ticket:item,
+      dependencies:index>=2?phoneTickets.slice(0,2).map(item=>item.label):[],
+      events:index===0?[event('Working',7),event('Checking',1,'w/check',{check:{name:'fast check',tier:'fast',checkWorkspace:'clean',
+        phase:'candidate',position:1,total:1,startedAt:at(1)}})]
+        :index===1?[event('Working',6),event('Submitted',0.2),event('Verifying',0.1,'w/verifier')]:[],
+      tail:index===0?{role:'Verifier',text:"Running Get-ChildItem -LiteralPath 'C:\\fixture\\native\\work'",at:at(0.2)}
+        :index===1?{role:'Developer',text:'Said: Submitted candidate d26c6c4',at:at(0.15)}:undefined}))});
   return {
+    'phone-run':dashboardView(views([phoneRun,...Array.from({length:11},(_,index)=>
+      delivered('phone-earlier-'+index,String(201+index),'Earlier report change '+(index+1),90+index,6))]),
+      context([{id:'fixture-toolkit',name:'fixture-toolkit',canStart:true,
+        parallelism:'Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)'}])),
     'phone-hold':dashboardView(views([phoneHold]),context()),
     'phone-hold-after-replan':dashboardView(views([{...phoneHold,outcomes:phoneHold.outcomes.slice(0,1)}]),context()),
     'two-holds':dashboardView(views([twoHolds]),context()),
@@ -406,6 +462,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     'check-repair':dashboardView(views([checkRepair,...history]),context()),
     'multi-done':dashboardView(views([multiDone,...history]),context()),
     running:dashboardView(views([{...running,permission:'yolo'},...history]),context()),
+    'parallel-review':dashboardView(views([parallelReview]),context()),
     approval:dashboardView(views([approval,...history]),context()),
     'mixed-approval':dashboardView(views([{...approval,permission:'mixed',outcomes:approval.outcomes.map(item=>({...item,
       approval:{...item.approval!,command:'"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe" -Command "Invoke-WebRequest https://example.invalid/"',

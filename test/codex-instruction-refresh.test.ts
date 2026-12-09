@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {cpSync,existsSync,mkdtempSync,mkdirSync,readdirSync,readFileSync,writeFileSync,appendFileSync} from 'node:fs';
@@ -17,13 +18,13 @@ for(const mode of ['idle','loaded','unchanged','root-active','child-active','hum
 test(`Codex idle guidance supply preserves execution and uncertainty: ${mode}`,async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-refresh-')),install=join(root,'install'),state=join(root,'state');
  mkdirSync(install);mkdirSync(state);execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
- for(const folder of ['src','roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+ for(const folder of ['src','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
  const {captureInstructions}=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
  const {codexInstructionRefresh}=await import(pathToFileURL(join(install,'src/codex-instruction-refresh.ts')).href);
  const old=captureInstructions(state),store=new FactoryStore(join(state,'factory.sqlite'));let factory:ReturnType<typeof openNativeFactory>|undefined;
  try{
   store.registerProject({id:'p',repo:root,target:'main',checks:[]});
-  const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const session=randomUUID(),owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
   const intake=store.createNativeIntake('p',{session,owner,backend,suppliedInstructions:old,loadedInstructions:{revision:old.revision,session,owner:owner.token,event:'old',observed:{id:'old',timestamp:'2026-11-06T00:00:00Z'}}});
   const job=store.accept({project:'p',outcome:'Retain paused implementation',acceptance:['Preserve source'],dependencies:[]});
   const paused=store.update(job.id,job.revision,'pause',{phase:'Paused',instructions:old});
@@ -50,7 +51,7 @@ test(`Codex idle guidance supply preserves execution and uncertainty: ${mode}`,a
    assert.equal(reply.resultType,'success');
   }
   const humanBefore=store.intake(intake.id);
-  const role=join(install,'roles/native-orchestrator.md');
+  const role=join(install,'prompts/roles/native-orchestrator.md');
   if(mode!=='unchanged')writeFileSync(role,readFileSync(role,'utf8')+'\nUpdated isolated guidance.\n');
   if(mode==='tampered')writeFileSync(join(old.directory,'roles/native-orchestrator.md'),'Tampered captured instructions.');
   let eligible=true,appends=0,skillRoot='';const methods:string[]=[];

@@ -8,11 +8,11 @@ import {join} from 'node:path';
 import {fallbackGitIdentity} from '../src/git-identity.ts';
 
 function repository(){
- const root=mkdtempSync(join(tmpdir(),'hf-git-identity-')),empty=join(root,'empty.gitconfig');writeFileSync(empty,'');
+ const root=mkdtempSync(join(tmpdir(),'hf-git-identity-'));writeFileSync(join(root,'.gitconfig'),'[user]\n\tuseConfigOnly = true\n');
  execFileSync('git',['init','-q',join(root,'repo')],{windowsHide:true});
  // Isolate from the machine's real git configuration in both directions.
- const env:NodeJS.ProcessEnv={...process.env,GIT_CONFIG_GLOBAL:empty,GIT_CONFIG_NOSYSTEM:'1'};
- for(const key of ['EMAIL','GIT_AUTHOR_NAME','GIT_AUTHOR_EMAIL','GIT_COMMITTER_NAME','GIT_COMMITTER_EMAIL'])delete env[key];
+ const env:NodeJS.ProcessEnv={...process.env,HOME:root,XDG_CONFIG_HOME:root};
+ for(const key of Object.keys(env))if(/^GIT_|^EMAIL$/i.test(key))delete env[key];
  return {cwd:join(root,'repo'),env};
 }
 

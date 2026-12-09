@@ -1,3 +1,4 @@
+import {withoutCaseBlocks} from './closed-cases.ts';
 import {posix} from 'node:path';
 import {factoryObligation,factoryObligationFinding} from './factory-obligation.ts';
 import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSpec } from './store.ts';
@@ -19,9 +20,9 @@ export function isGoAhead(message:string|undefined):boolean{
 }
 
 // Both native tools and the runner enforce one reply format before retaining it.
-type IntakeReply={
+export type IntakeReply={
   message:string; notes:string; ready:boolean; start:boolean; ownerPending?:boolean;
-  brief:Intake['brief']; plan:Intake['plan']; validation?:2|3;
+  brief:Intake['brief']; plan:Intake['plan']; validation?:2|3; caseQuestion?:string;
 };
 /**
  * Use the recorded validation version when reading a retained reply. Version 3 accepts the current submission shapes.
@@ -46,7 +47,8 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   const documents=validDocuments(returnedBrief?.documents),changesDecision=validChangesDecision(returnedBrief?.changesDecision);
   const briefInputs=validInputs(returnedBrief?.inputs);
   const brief=returnedBrief?{outcome:returnedBrief.outcome,acceptance:returnedBrief.acceptance,dependencies:returnedBrief.dependencies,...(ticket?{ticket}:{}),...(documents?{documents}:{}),...(changesDecision?{changesDecision}:{}),...(briefInputs?{inputs:briefInputs}:{})}:undefined;
-  if(ready&&(!brief||typeof brief.outcome!=='string'||!brief.outcome.trim()
+  const caseQuestion=version===3&&typeof result.caseQuestion==='string'&&!ready?result.caseQuestion:undefined;
+  if((ready||caseQuestion)&&(!brief||typeof brief.outcome!=='string'||!brief.outcome.trim()
     ||!Array.isArray(brief.acceptance)||!brief.acceptance.length||brief.acceptance.some(item=>typeof item!=='string'||!item.trim())
     ||!Array.isArray(brief.dependencies)||brief.dependencies.some(item=>typeof item!=='string')))
     throw Error('Settled intake needs an outcome, acceptance and dependencies');
@@ -56,22 +58,25 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   if(keyed!==undefined){
     validatePlan(keyed,brief?.acceptance??[]);
     for(const item of keyed){
+      if(Object.hasOwn(item,'gateSetup'))throw Error('Crucible assigns the project check setup ticket.');
       validTicket(item.ticket);validDocuments(item.documents);validChangesDecision(item.changesDecision);
       if(version===2)validTeam(item.team);
     }
   }
   // Only newly returned plans are checked; retained plans keep their recorded criteria.
-  if(ready){
+  if(ready||caseQuestion){
     const obligation=[...brief?.acceptance??[],...(keyed??[]).flatMap(item=>item.acceptance)].find(factoryObligation);
     if(obligation!==undefined)throw Error(factoryObligationFinding(obligation));
   }
   if(version===1)return {message,notes,ready,start,brief,plan:keyed,...owner};
   const planned=plan===undefined?undefined:reasonedDependencies(plan,version);
-  if(ready){
+  if(ready||caseQuestion){
     // Only newly returned work is held to the input rule; a planned goal is checked per ticket, a single brief as itself.
     for(const item of planned??(brief?[{key:'brief',...brief}]:[]))requireInputForms(item);
   }
-  return {message,notes,ready,start,brief,plan:planned,validation:version,...owner};
+  if(caseQuestion&&!(planned?.some(item=>item.key===caseQuestion)??caseQuestion==='outcome'))
+    throw Error('caseQuestion must name a ticket in the retained draft');
+  return {message,notes,ready,start,brief,plan:planned,validation:version,...owner,...(caseQuestion?{caseQuestion}:{})};
 }
 
 const ARTIFACT=/\b(code|files?|modules?|functions?|schemas?|apis?|interfaces?|tables?|migrations?|outputs?|data|metadata|fields?|types?|parsers?|index(?:es)?|models?|formats?|artifacts?|manifests?|fixtures?|exports?|components?|endpoints?|configs?|configuration|templates?|assets?|dimensions?|captions?|alt text|records?|columns?|urls?|csv|json|xml|yaml|html)\b|[\w/\\-]+\.[a-z][\w-]*\b/i;
@@ -227,7 +232,7 @@ export function validatePlan(plan: PlannedOutcome[] | undefined, acceptance: str
     }
     // An identical outcome is not an independently deliverable second job.
     // Keep different outcomes sharing one aggregate criterion valid.
-    const outcome = item.outcome.trim().replace(/\s+/g, ' ').toLowerCase();
+    const outcome = withoutCaseBlocks(item.outcome).trim().replace(/\s+/g, ' ').toLowerCase();
     if (outcomes.has(outcome)) throw Error('Plan contains duplicate outcomes; keep the work in one cohesive assignment');
     outcomes.add(outcome);
     keys.add(item.key); for (const index of item.covers) covered.add(index);

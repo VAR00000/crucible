@@ -5,8 +5,28 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {NativeWorkerJournal} from '../src/native-worker.ts';
+import {TicketCheckTokenBudget} from '../src/ticket-need-budget.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+
+test('the Copilot probe journal enforces cumulative usage before accepting a final answer',()=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-probe-journal-')),previous=process.env.COPILOT_HOME,session='probe';
+  const directory=join(home,'session-state',session);mkdirSync(directory,{recursive:true});
+  const output=openSync(join(home,'captured.jsonl'),'w');process.env.COPILOT_HOME=home;
+  const journal=new NativeWorkerJournal(session,output,{budget:new TicketCheckTokenBudget(32)});
+  const event=(type:string,data:Record<string,unknown>={})=>{
+    appendFileSync(join(directory,'events.jsonl'),JSON.stringify({type,data})+'\n');journal.capture();
+  };
+  const usage=(id:string)=>event('session.usage_record',{usage:{apiCallId:id,inputTokens:10,cacheReadTokens:3,outputTokens:4}});
+  try{
+    event('session.start',{sessionId:session});event('user.message',{content:'Check the ticket'});
+    usage('one');usage('one');
+    assert.throws(()=>usage('two'),/token budget/);
+    assert.equal(journal.complete,false);
+  }finally{
+    closeSync(output);if(previous===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=previous;
+  }
+});
 
 for(const directParent of [false,true])test(`resumed and nested delegates retain the worker with ${directParent?'native parent identity':'tool-call parent correlation'}`,()=>{
   const home=mkdtempSync(join(tmpdir(),'hf-worker-journal-')),previous=process.env.COPILOT_HOME;

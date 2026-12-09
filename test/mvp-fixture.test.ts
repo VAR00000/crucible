@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -60,7 +61,7 @@ test('decoration stays out of child Node processes and developer/native commands
  const command={executable:process.execPath,args:['-e','throw Error("must not execute")']};
  assert.equal(fixtureMvpCommand('developer',job(),command),command);
  assert.throws(()=>fixtureMvpCommand('verifier',job(),{...command,nativeCopilot:true}),/model-free Node verifier/);
- assert.throws(()=>fixtureMvpCommand('verifier',job(),{...command,backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'}}),/model-free Node verifier/);
+ assert.throws(()=>fixtureMvpCommand('verifier',job(),{...command,backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}}),/model-free Node verifier/);
 });
 
 test('forked verifier tools do not inherit the private preload or its binding',async()=>{

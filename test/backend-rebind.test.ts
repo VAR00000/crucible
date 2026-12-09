@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -17,7 +18,7 @@ const claude:BackendSelection={configuration:{version:1,roles:{
 
 function codexRole(role:'developer'|'verifier',extra:Partial<Invocation>={}):Invocation{
  return {id:randomUUID(),directory:mkdtempSync(join(tmpdir(),'hf-rebind-')),cwd:'C:/work',executable:'C:/codex.exe',args:['--yolo'],stdin:'BRIEF',
-  backend:{cli:'codex',model:'gpt-6.2-sol',reasoning:'medium'},backendCommand:{executable:'C:/codex.exe',args:['--yolo']},
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'medium'},backendCommand:{executable:'C:/codex.exe',args:['--yolo']},
   agent:{role,name:role},...extra} as Invocation;
 }
 
@@ -34,7 +35,7 @@ test('captured Codex work is rebound to the selected Claude role without changin
   const manifest=JSON.stringify(spec);
   const rebind=recordBackendRebind(spec,claude)!;
   assert.deepEqual(rebind.backend,claude.configuration!.roles[role]);
-  assert.deepEqual(rebind.from,{cli:'codex',model:'gpt-6.2-sol',reasoning:'medium'});
+  assert.deepEqual(rebind.from,{cli:'codex',model:testModel.modelId,reasoning:'medium'});
   const launched=applyBackendRebind(spec);
   assert.equal(launched.executable,'C:/claude.exe');assert.equal(launched.stdin,'BRIEF');assert.equal(launched.id,spec.id);
   assert.deepEqual(launched.args,['--model',rebind.backend.model,'--effort','high','--permission-mode','bypassPermissions']);
@@ -70,7 +71,7 @@ test('a launched invocation keeps the binding it started with and Claude resume 
 test('the active launch rebinds only invocations of its own repository',async()=>{
  const {execFileSync}=await import('node:child_process');
  const {FactoryStore}=await import('../src/store.ts');
- const activities:string='../experiments/temporal/activities.mjs';
+ const activities:string='../src/temporal/activities.mjs';
  const {currentBackendSelection}=await import(activities) as {currentBackendSelection:(invocation:{cwd:string})=>Promise<BackendSelection|undefined>};
  const root=mkdtempSync(join(tmpdir(),'hf-rebind-scope-')),repos=['active','other'].map(name=>join(root,name));
  for(const repo of repos){execFileSync('git',['init','-q','-b','main',repo],{windowsHide:true});}
@@ -88,7 +89,7 @@ test('the active launch rebinds only invocations of its own repository',async()=
 
 test('rebinding keeps the permissions the work was admitted with, in both directions, and the dashboard shows what launched',async()=>{
  const codex=(args:string[]):BackendSelection=>({configuration:{version:1,roles:{
-  orchestrator:{cli:'codex',model:'gpt-6.2-sol',reasoning:'medium'},developer:{cli:'codex',model:'gpt-6.2-sol',reasoning:'medium'},verifier:{cli:'codex',model:'gpt-6.2-sol',reasoning:'medium'}}},
+  orchestrator:{cli:'codex',model:testModel.modelId,reasoning:'medium'},developer:{cli:'codex',model:testModel.modelId,reasoning:'medium'},verifier:{cli:'codex',model:testModel.modelId,reasoning:'medium'}}},
   commands:{codex:{executable:'C:/new/codex.exe',args}}});
  const {launchedMode}=await import('../src/dashboard-data.ts');
  // submit --no-yolo while the active selection is elevated: the new executable, never --yolo.

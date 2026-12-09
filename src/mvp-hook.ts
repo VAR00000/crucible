@@ -1,18 +1,28 @@
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {join,win32,posix,resolve,isAbsolute} from 'node:path';
+import {basename,dirname,join,resolve,isAbsolute} from 'node:path';
 import {samePath} from './path-identity.ts';
-import {instructionRoot,type InstructionSnapshot} from './engineering-skills.ts';
+import {capturedGuardSource,instructionRoot,type InstructionSnapshot} from './engineering-skills.ts';
 import {isEvidenceReadCommand,type RecoveryReaderBinding} from './recovery-evidence.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,type CodebaseMemoryExpectation} from './codebase-memory.ts';
+import {checkNativeFileRead,isNativeFileRead,ReadScope,ReadScopeError,type ReadGrants,writeTargetInside} from './mvp-read-scope.ts';
+import {checkShellRead,EarlierPackageWriteError,enforcedShellScope,isShellTool,ProjectCheckExecutionError,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
+import {checkScopedPowerShell} from './mvp-write-powershell.ts';
+import {configuredCheckCommand,isSerializedCheckCommand} from './serialized-check.ts';
+import {deniedNpmBuildStep} from './npm-check-steps.ts';
+import {projectCheckStepHold} from './project-check-step.ts';
+import {readGuardMode} from './mvp-read-guard-mode.ts';
 
 export type MvpGuardMode='change'|'review'|'answer';
 export type HookProvider='copilot'|'codex'|'claude';
 export interface MvpHookPolicy {
  version:1; invocation:string; mode:MvpGuardMode; cwd:string;
+ role?:string;
  snapshot:InstructionSnapshot;
  allowedPaths:string[]|null;
  checks?:string[];artifactDirectory?:string;codeOnlyReview?:true;
+ readGrants?:ReadGrants;
+ git?:GitReadBinding;
  evidenceReader?:RecoveryReaderBinding;
  refreshCodebaseMemory?:true;
  codebaseMemory?:(CodebaseMemoryExpectation&{server:string})&{project:string;providerArgs:string[]};
@@ -20,6 +30,14 @@ export interface MvpHookPolicy {
 const nonblank=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0;
 const denied=(reason:string)=>({allowed:false,reason});
 type Analysis={mutability:'read'|'write'|'delegate'|'control'|'unknown';hashIntent?:boolean;dependencyIntent?:boolean;affectedPaths?:string[];analysisReason?:string};
+interface HookDecision{allowed:boolean;reason?:string;classification?:string;readDenial?:{rule:string;path?:string};buildStep?:string}
+const codexAgentControls=['list_agents','send_input','resume_agent','followup_task','send_message'];
+const nativeAgentControls:Record<HookProvider,Set<string>>={
+ codex:new Set([...codexAgentControls,...['list_agents','followup_task','send_message'].map(name=>'collaboration'+name),
+  'multi_agent_v1send_input','multi_agent_v1resume_agent']),
+ copilot:new Set(['read_agent','list_agents']),
+ claude:new Set(['TodoWrite','TaskUpdate','TaskGet','TaskList','TaskOutput','TaskStop']),
+};
 
 /** Split `a; b && c || d | e` into its commands; quotes are respected and a lone `&` (background) is refused. */
 export function shellSegments(script:string):string[]|undefined{
@@ -40,128 +58,19 @@ export function shellSegments(script:string):string[]|undefined{
  return segments.every(segment=>segment.trim())?segments.map(segment=>segment.trim()):undefined;
 }
 
-/** Static read-only shell commands, composed with `;`, `&&`, `||` or pipes when every part is one. */
-function reviewShellRead(script:string,cwd:string):boolean{
- // Expansion, redirection and multi-line scripts never qualify; neither do Git external diff drivers or ripgrep preprocessors.
- if(/[><\u0060$\r\n]/.test(script))return false;
- const segments=shellSegments(script);
- return !!segments&&segments.every(segment=>reviewShellCommand(segment,cwd));
-}
-
-/** `cd` into, or `git -C`, the assigned workspace itself changes nothing. */
-function ownWorkspace(path:string,cwd:string):boolean{
- const p=win32.isAbsolute(cwd)?win32:posix;
- return p.resolve(cwd,path).toLowerCase()===p.resolve(cwd).toLowerCase();
-}
-
-function reviewShellCommand(script:string,cwd:string):boolean{
- const tokenPattern=/'[^']*'|"[^"]*"|[^\s'"]+/g,tokens:string[]=[];
- let cursor=0;
- for(const match of script.matchAll(tokenPattern)){
-  if(script.slice(cursor,match.index).trim())return false;
-  const token=match[0];tokens.push(/^['"]/.test(token)?token.slice(1,-1):token);
-  cursor=match.index!+token.length;
- }
- if(script.slice(cursor).trim()||!tokens.length)return false;
-  const command=tokens.shift()!.toLowerCase();
- if(command==='cd')return tokens.length===1&&ownWorkspace(tokens[0]!,cwd);
- const path=(value:string)=>/^[a-z0-9_./\\:][a-z0-9_ ./\\:\-]*$/i.test(value);
- if(command==='git'){
-  if(tokens[0]==='-C'&&tokens[1]&&ownWorkspace(tokens[1],cwd))tokens.splice(0,2);
-  if(tokens[0]==='--no-pager')tokens.shift();
-  if(tokens[0]==='--no-replace-objects'&&tokens[1]==='diff')tokens.shift();
-  const operation=tokens.shift();
-  if(operation==='rev-parse')return tokens.every(token=>/^(?:HEAD|--short|--abbrev-ref|--show-toplevel|[a-f0-9]{7,64})$/.test(token));
-  if(operation==='status')return tokens.every(token=>['--short','-s','--porcelain','--branch','-b','-sb'].includes(token));
-  if(operation==='ls-files'||operation==='blame')return tokens.every(token=>!token.startsWith('--output')&&(token.startsWith('-')||path(token)));
-  if(!operation||!['diff','show','log'].includes(operation))return false;
-  if(operation!=='log'&&(!tokens.includes('--no-ext-diff')||!tokens.includes('--no-textconv')))return false;
-  const options=new Set(operation==='log'?['--oneline','--no-decorate','--no-ext-diff','--no-textconv']:
-   ['--no-ext-diff','--no-textconv','--stat','--name-only','--name-status','--numstat','--summary','--check','--oneline']);
-  if(operation==='diff')options.add('--ignore-submodules=none');
-  const ref=String.raw`(?:HEAD|[a-f0-9]{7,64})(?:[~^][0-9]*)*`;
-  const revision=new RegExp(`^${ref}(?:\\.\\.\\.?${ref})?$`,'i');
-  let paths=false;
-  return tokens.every(token=>{
-   if(token==='--'&&!paths){paths=true;return true;}
-   return paths?path(token):options.has(token)||revision.test(token)
-    ||/^(?:-[0-9]+|--max-count=[0-9]+|--stat|--name-only|--name-status|--(?:format|pretty)=[^\s]*)$/.test(token);
-  });
- }
- if(command==='rg'){
-  const flags=new Set(['-n','--line-number','-i','--ignore-case','-F','--fixed-strings','-l','--files-with-matches',
-   '--files','--hidden','--no-ignore','--no-heading','--heading','--count','-c','-S','--smart-case']);
-  const values=new Set(['-g','--glob','--iglob','-t','--type','-T','--type-not','-m','--max-count','-A','-B','-C',
-   '--after-context','--before-context','--context']);
-  let pattern=tokens.includes('--files'),positional=false;
-  for(let index=0;index<tokens.length;index++){
-   const token=tokens[index]!;
-   if(token==='--'&&!positional){positional=true;continue;}
-   if(!positional&&token.startsWith('-')){
-    if(flags.has(token))continue;
-    if(values.has(token)&&tokens[index+1]&&!tokens[index+1]!.startsWith('-')){index++;continue;}
-    return false;
-   }
-   if(!pattern){pattern=true;continue;}
-   if(!path(token))return false;
-  }
-  return pattern;
- }
- // Plain text readers: none of these options writes files or runs other programs.
- if(['cat','head','tail','wc','ls','sort','uniq','grep','pwd','echo','dir','type'].includes(command))
-  return command!=='sort'||!tokens.some(token=>/^(?:-o|--output)/.test(token));
- if(command==='sed')return tokens.length>=2&&tokens[0]==='-n'&&/^[0-9]+(?:,[0-9]+)?p$/.test(tokens[1]!)&&tokens.slice(2).every(path);
- if(command==='find')return !tokens.some(token=>/^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/.test(token));
- return false;
-}
-
-function reviewRead(name:string,command:unknown,policy:MvpHookPolicy,graphRead:boolean):boolean{
- if(graphRead||['view','grep','glob','read','mcp__herdr_factory__factory-read_instructions',
-   'mcp__herdr_factory__factory_read_instructions'].includes(name))return true;
- // Codex identifies native shell calls as Bash in the hook payload, including on Windows.
- if(!['powershell','pwsh','powershell_command','Bash','bash','exec_command','shell_command'].includes(name)||
-   typeof command!=='string')return false;
- if(isEvidenceReadCommand(policy.evidenceReader,command))return true;
- const script=command.trim();
- if(reviewShellRead(script,policy.cwd))return true;
- const path = String.raw`(?:'[a-z0-9_ ./\\:\-]+'|"[a-z0-9_ ./\\:\-]+"|[a-z0-9_./\\:][a-z0-9_./\\:\-]*)`;
- return new RegExp(`^(?:Get-Content (?:-LiteralPath )?${path}(?:\\s*,\\s*${path})*(?: -TotalCount [1-9][0-9]*)?|Get-ChildItem -Name (?:-LiteralPath )?${path})$`,'i').test(script);
-}
-
 function copilotAnalysis(name:string,args:Record<string,unknown>,cwd:string,upstream:(name:string,args:any,cwd:string)=>Analysis):Analysis{
  const lower=name.toLowerCase();
  if(lower==='edit'||lower==='create'||lower==='write'){
   const path=args.path??args.file_path??args.filePath;
   return upstream(lower==='edit'?'Edit':'Write',{file_path:path},cwd);
  }
- if(['view','grep','glob','search','read'].includes(lower))return {mutability:'read'};
  if(['task','write_agent'].includes(lower))return {mutability:'delegate'};
- if(['powershell','pwsh','powershell_command'].includes(lower)){
-  const script=args.command??args.script??args.code;
-  if(typeof script!=='string'||!script.trim())return {mutability:'unknown'};
-  // This is intentionally a small allowlist, not a general PowerShell parser.
-  // Control tokens, expansion and redirection never qualify as static reads.
-  const trimmed=script.trim(),exactHead=/^git rev-parse HEAD$/i.test(trimmed);
-  const read=/^(Get-Content|Get-ChildItem|Get-Item|Select-String|Test-Path|git (status|diff|show|log|ls-files))(?:\s|$)/i;
-  if((exactHead||read.test(trimmed))&&!/[;|&><\u0060$\r\n]/.test(script))
-    return {mutability:'read'};
-  return {mutability:'unknown',analysisReason:'shell_syntax_unproven'};
- }
- if(lower==='bash')return upstream('Bash',{command:args.command??args.script},cwd);
  return upstream(name,args,cwd);
 }
 
-// Claude names its native read tools in PascalCase; review reads use the shared lowercase allowlist.
-function claudeReadName(name:string):string{
- return ({Read:'read',Glob:'glob',Grep:'grep',PowerShell:'powershell'} as Record<string,string>)[name]??name;
-}
-
 function claudeAnalysis(name:string,args:Record<string,unknown>,cwd:string,upstream:(name:string,args:any,cwd:string)=>Analysis):Analysis{
- if(['Read','Glob','Grep'].includes(name))return {mutability:'read'};
  if(name==='Edit'||name==='Write')return upstream(name,{file_path:args.file_path},cwd);
  if(name==='NotebookEdit')return upstream('Write',{file_path:args.notebook_path},cwd);
- if(name==='PowerShell')return copilotAnalysis('powershell',args,cwd,upstream);
- if(name==='Bash')return upstream('Bash',{command:args.command},cwd);
  if(name==='Agent')return {mutability:'delegate'};
  return upstream(name,args,cwd);
 }
@@ -170,11 +79,12 @@ function codebaseMemoryAnalysis(name:string,args:Record<string,unknown>,policy:M
  const prefix=`${CODEBASE_MEMORY_SERVER}-`,codexPrefix=`mcp__${CODEBASE_MEMORY_SERVER}__`;
  const tool=name.startsWith(prefix)?name.slice(prefix.length):name.startsWith(codexPrefix)?name.slice(codexPrefix.length):undefined;
  if(tool===undefined)return;
+ const mutability=tool==='index_repository'||tool==='delete_project'?'write':'unknown';
  const memory=policy.codebaseMemory;
  if(!memory||memory.server!==CODEBASE_MEMORY_SERVER||!memory.project||memory.project!==codebaseMemoryProjectId(memory.workspace)
   ||!samePath(memory.workspace,cwd)||!isAbsolute(memory.executable)
   ||!isAbsolute(memory.cache)||!isAbsolute(memory.runtime)||!Array.isArray(memory.providerArgs)||memory.providerArgs.length===0)
-  return {mutability:'unknown',analysisReason:'codebase_memory_binding_unproven'};
+  return {mutability,analysisReason:'codebase_memory_binding_unproven'};
  const bounded=(value:unknown,max:number,min=1)=>Number.isInteger(value)&&Number(value)>=min&&Number(value)<=max;
  const text=(value:unknown)=>nonblank(value)&&value.length<=1024;
  const relativePath=(value:unknown)=>typeof value==='string'&&value.length<=1024&&
@@ -197,11 +107,10 @@ function codebaseMemoryAnalysis(name:string,args:Record<string,unknown>,policy:M
    &&Object.entries(args).every(([key,value])=>key==='project'||Object.hasOwn(allowed,key)&&allowed[key]!(value));
   return valid?{mutability:'read'}:{mutability:'unknown',analysisReason:'codebase_memory_read_arguments_unbound'};
  }
- return {mutability:'unknown',analysisReason:'codebase_memory_tool_not_allowlisted'};
+ return {mutability,analysisReason:'codebase_memory_tool_not_allowlisted'};
 }
 
-export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input:Record<string,unknown>):
- {allowed:boolean;reason?:string;classification?:string}{
+export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input:Record<string,unknown>,policyPath?:string):HookDecision{
  if(policy.version!==1||!nonblank(policy.invocation)||!['change','review','answer'].includes(policy.mode)
   ||!nonblank(policy.cwd)||!policy.snapshot||!nonblank(policy.snapshot.directory)
   ||policy.allowedPaths!==null&&(!Array.isArray(policy.allowedPaths)||!policy.allowedPaths.every(nonblank)))
@@ -239,47 +148,104 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  // Validate the captured immutable source inventory on every new process. This
  // does not turn the guard into an OS sandbox or confer native provider permissions.
  try{instructionRoot(policy.snapshot);}catch{return denied('Captured factory guard source is unavailable or modified');}
- const require=createRequire(import.meta.url),root=join(policy.snapshot.directory,'vendor/stop-that-shit/src');
+ const cwd=policy.cwd,lower=name.toLowerCase(),toolArgs=args as Record<string,unknown>;
+ const observe=readGuardMode()==='observe';
+ const readDenial=(rule:string,reason:string,path?:string):HookDecision=>
+  ({allowed:observe,reason,classification:'READ_SCOPE',readDenial:{rule,path}});
+ const executeDenial=(reason:string,enforced=false):HookDecision=>
+  ({allowed:observe&&!enforced,reason,classification:'EXECUTE_SCOPE',
+   ...(!enforced?{readDenial:{rule:'EXECUTE_SCOPE'}}:{})});
+ let observation:ReadScopeError|undefined;
+ const onDenial=(error:ReadScopeError)=>{
+  if(!observation||error instanceof EarlierPackageWriteError)observation=error;
+ };
+ const allow=()=>observation instanceof ProjectCheckExecutionError?executeDenial(observation.message):
+  observation?readDenial(observation.rule,observation.message,observation.path):{allowed:true};
+ const isWrite=(script:string)=>{
+  const require=createRequire(import.meta.url),root=capturedGuardSource(policy.snapshot);
+  const {analyzeShell}=require(join(root,'adapters/codex-tool-classifier.cjs')) as {analyzeShell:(script:string)=>Analysis};
+  return analyzeShell(script).mutability==='write';
+ };
+ let shellWrite=false;
+ const recognizeProjectWrites=policy.mode==='change'&&!policy.codeOnlyReview&&
+  (policy.allowedPaths===null||policy.allowedPaths.includes('**'));
+ const canExecuteChecks=policy.mode==='change'&&!policy.codeOnlyReview;
+ const configuredChecks=(policy.checks??[]).flatMap(check=>configuredCheckCommand(check)??[]);
+ if(isNativeFileRead(lower)||isShellTool(lower)){
+  let projectCommand:string|undefined;
+  try{
+   const guard=policyPath?dirname(resolve(policyPath)):undefined;
+   const legacyInvocation=guard&&basename(guard)==='mvp-guard'&&basename(policyPath!)==='policy.json'?dirname(guard):undefined;
+   const scope=new ReadScope(cwd,policy.snapshot.directory,policy.readGrants,legacyInvocation);
+   if(input.cwd!==undefined&&(typeof input.cwd!=='string'||!isAbsolute(input.cwd)||scope.target(cwd,input.cwd,'workdir')!==scope.workspace))
+    throw new ReadScopeError(typeof input.cwd==='string'?input.cwd:undefined,'must use the invocation worktree as its native working directory');
+   const nativeCwd=typeof input.cwd==='string'?resolve(input.cwd):scope.assignedCwd;
+   if(isNativeFileRead(lower)){
+    checkNativeFileRead(scope,lower,toolArgs,nativeCwd);
+    return {allowed:true};
+   }
+   const shell=shellReadInput(scope,toolArgs,provider==='codex',nativeCwd);
+   if(shell.realCwd===scope.workspace&&(isEvidenceReadCommand(policy.evidenceReader,shell.command)||
+    isSerializedCheckCommand(policy.checks,shell.command)))return {allowed:true};
+   if(canExecuteChecks&&shell.realCwd===scope.workspace)projectCommand=shell.command;
+   const powershell=['powershell','pwsh','powershell_command'].includes(lower);
+   try{
+    shellWrite=checkShellRead(scope,shell.cwd,shell.command,powershell,policy.mode==='change',
+     policy.git,observe?{isWrite,onDenial}:undefined,{allowFixers:recognizeProjectWrites,
+      allowExecution:canExecuteChecks,configured:configuredChecks,isWrite})==='write';
+   }catch(error){
+    if(!recognizeProjectWrites||!(powershell||provider==='codex'))throw error;
+    const recognized=checkScopedPowerShell(scope,shell.cwd,shell.command,policy.git,observe?onDenial:undefined);
+    if(!recognized)throw error;
+    shellWrite=recognized==='write';
+   }
+   if(!shellWrite)return allow();
+  }catch(error){
+   const refusal=error instanceof ReadScopeError?error:new ReadScopeError(undefined,'a local path and arguments the guard can verify');
+   const enforced=isShellTool(lower)?['command','cmd','script','code'].flatMap(key=>
+    typeof toolArgs[key]==='string'?enforcedShellScope(toolArgs[key],isWrite,configuredChecks)??[]:[]):[];
+   const decision=enforced.includes('write')?{allowed:false,reason:refusal.message,classification:'WRITE_SCOPE'}:
+    enforced.includes('execute')?executeDenial(refusal.message,true):
+    refusal instanceof ProjectCheckExecutionError?executeDenial(refusal.message):
+    readDenial(refusal.rule,refusal.message,refusal.path);
+   const buildStep=!decision.allowed&&projectCommand?deniedNpmBuildStep(cwd,projectCommand,configuredChecks):undefined;
+   if(buildStep)return {...decision,buildStep,reason:refusal.message+'\n'+projectCheckStepHold('npm run '+buildStep).reason};
+   return decision;
+  }
+ }
+ const cbm=codebaseMemoryAnalysis(name,toolArgs,policy,cwd);
+ if(cbm){
+  if(cbm.mutability==='read')return {allowed:true};
+  const reason=cbm.analysisReason??'codebase_memory_tool_unbound';
+  return cbm.mutability==='write'?denied(reason):readDenial(reason,reason);
+ }
+ if(['mcp__herdr_factory__factory-read_instructions','mcp__herdr_factory__factory_read_instructions'].includes(name))
+  return {allowed:true};
+ if(policy.codeOnlyReview)return denied('Independent code review permits scoped source and evidence reads using Read, Grep, Glob, or an allow-listed shell reader');
+ if(name==='factory_read_startup_observe'&&Object.keys(toolArgs).length===0)return {allowed:true};
+ if(policy.mode==='change'&&nativeAgentControls[provider].has(name))return {allowed:true};
+
+ const require=createRequire(import.meta.url),root=capturedGuardSource(policy.snapshot);
  const {analyzeCodexTool}=require(join(root,'adapters/codex-tool-classifier.cjs')) as {analyzeCodexTool:(name:string,args:any,cwd:string)=>Analysis};
  const {decide}=require(join(root,'decision.cjs')) as {decide:(request:unknown)=>{outcome:string;reasonCode:string;explanation:string}};
  const {freshState}=require(join(root,'state-schema.cjs')) as {freshState:()=>Record<string,any>};
- // The invocation owns the workspace; tool arguments cannot rebind it.
- const cwd=policy.cwd;
- const cbm=codebaseMemoryAnalysis(name,args as Record<string,unknown>,policy,cwd);
- const cbmPrefix=`${CODEBASE_MEMORY_SERVER}-`,codexCbmPrefix=`mcp__${CODEBASE_MEMORY_SERVER}__`;
- const codebaseMemoryCall=name.startsWith(cbmPrefix)||name.startsWith(codexCbmPrefix);
- if(codebaseMemoryCall&&(!cbm||cbm.mutability!=='read'))return denied(cbm?.analysisReason??'codebase_memory_tool_unbound');
- if(policy.codeOnlyReview){
-  const allowed=reviewRead(provider==='claude'?claudeReadName(name):name,command,policy,cbm?.mutability==='read');
-  return allowed?{allowed:true}:denied('Independent code review permits source and evidence reads only: Read/Grep/Glob, or shell commands such as git diff --no-ext-diff --no-textconv, git log, git show --no-ext-diff --no-textconv, rg, grep, cat, head, tail, ls, wc or sed -n, alone or joined with ;, &&, || or |, without redirection or $()');
- }
- const analysis=cbm??(provider==='codex'?analyzeCodexTool(name,args,cwd):provider==='claude'?claudeAnalysis(name,args as Record<string,unknown>,cwd,analyzeCodexTool)
-  :copilotAnalysis(name,args as Record<string,unknown>,cwd,analyzeCodexTool));
+ const analysis=shellWrite?{...analyzeCodexTool('Bash',{command},cwd),mutability:'write' as const}:
+  provider==='codex'?analyzeCodexTool(name,args,cwd):provider==='claude'?claudeAnalysis(name,toolArgs,cwd,analyzeCodexTool)
+  :copilotAnalysis(name,toolArgs,cwd,analyzeCodexTool);
+ if(analysis.mutability==='unknown'||analysis.mutability==='read')
+  return denied('Tool '+JSON.stringify(name)+' has no proven scope under the invocation guard');
+ if(analysis.mutability==='write'&&!shellWrite&&!analysis.affectedPaths?.length)
+  return denied('Write tool must supply a supported file target in the assigned worktree');
  if(analysis.mutability==='write'&&analysis.affectedPaths?.length){
-  const p=win32.isAbsolute(cwd)?win32:posix;
-  const inside=(root:string,file:string)=>{
-   const relative=p.relative(p.resolve(root),p.resolve(cwd,file));
-   return relative!==''&&relative!=='..'&&!relative.startsWith('..'+p.sep)&&!p.isAbsolute(relative);
-  };
-  if(!analysis.affectedPaths.every(file=>inside(cwd,file)
-   ||policy.mode==='review'&&!!policy.artifactDirectory&&inside(policy.artifactDirectory,file)))
-   return denied('Write target is outside the assigned workspace and artifact directory');
+  if(!analysis.affectedPaths.every(file=>writeTargetInside(cwd,cwd,file)
+   ||policy.mode==='review'&&!!policy.artifactDirectory&&writeTargetInside(policy.artifactDirectory,cwd,file)))
+   return denied('Write target is outside the assigned workspace and artifact directory or names protected Git metadata');
  }
- // A check explicitly configured by the project is allowed to produce disposable
- // build output in verifier mode, but other shell execution remains unproven.
- const script=command;
- const checkAllowed=policy.mode==='review'&&typeof script==='string'&&policy.checks?.includes(script.trim())===true;
- if(checkAllowed)analysis.mutability='read';
- if(['powershell','pwsh','powershell_command','exec_command','shell_command'].includes(name.toLowerCase())&&isEvidenceReadCommand(policy.evidenceReader,script))analysis.mutability='read';
  // Result authors may create reports in their explicitly assigned artifact directory.
  // This is not source modification authority: every reported path must resolve inside it.
  if(policy.mode==='review'&&policy.artifactDirectory&&analysis.mutability==='write'&&analysis.affectedPaths?.length){
-  const p=win32.isAbsolute(policy.cwd)?win32:posix,root=p.resolve(policy.artifactDirectory);
-  const confined=analysis.affectedPaths.every(file=>{
-   const relative=p.relative(root,p.resolve(policy.cwd,file));
-   return relative!==''&&relative!=='..'&&!relative.startsWith('..'+p.sep)&&!p.isAbsolute(relative);
-  });
-  if(confined)analysis.mutability='read';
+  const artifact=policy.artifactDirectory;
+  if(analysis.affectedPaths.every(file=>writeTargetInside(artifact,cwd,file)))analysis.mutability='read';
  }
  const state=freshState();
  const contract={...state.contract,mode:policy.mode,level:'guard',source:'factory',
@@ -289,9 +255,7 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  const result=decide({contract,state,action:{...analysis,cwd,delegationCount:1}});
  if(['deny_and_explain','require_user_approval'].includes(result.outcome))
   return {allowed:false,reason:result.reasonCode+': '+result.explanation,classification:result.reasonCode};
- if(result.outcome==='report_and_defer'&&analysis.mutability==='unknown'&&policy.mode!=='change')
-  return denied('Unproven action is not permitted in read-only mode');
- return {allowed:true};
+ return allow();
 }
 
 export function mvpHookResponse(provider:HookProvider,result:{allowed:boolean;reason?:string}):Record<string,unknown>|undefined{

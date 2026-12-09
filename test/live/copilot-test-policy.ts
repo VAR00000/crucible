@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync,realpathSync} from 'node:fs';
 import {join,dirname,isAbsolute,resolve,win32} from 'node:path';
@@ -37,15 +38,15 @@ export function readCopilotTestPolicy(executable:string,proofFile:string):Copilo
  assert.equal(app,join(policyRoot,'appdata'));assert.equal(proof.executable,executable);
  assert.equal(proof.version,QUALIFIED_BACKEND_VERSIONS.copilot);assert.equal(proof.permissionProfile,'accepted-factory');
  assert.equal(proof.installed,true);assert.equal(proof.explicitPolicy,true);assert.equal(proof.terminalRemoved,true);assert.equal(proof.kernelJobAbsent,true);assert.deepEqual(proof.tasks,[]);
- assert.ok(proof.rootSelections?.length);for(const tuple of proof.rootSelections)assert.deepEqual(tuple,{model:'gpt-6-luna',reasoning:'low'});
+ assert.ok(proof.rootSelections?.length);for(const tuple of proof.rootSelections)assert.deepEqual(tuple,{model:testModel.modelId,reasoning:testModel.reasoningEffort});
  const agents=Object.values(proof.settings.subagents.agents) as Record<string,unknown>[];assert.ok(agents.length);
- for(const agent of agents)assert.ok(agent.model==='gpt-6-luna'&&agent.modelPolicy==='required'&&agent.effortLevel==='low');
+ for(const agent of agents)assert.ok(agent.model===testModel.modelId&&agent.modelPolicy==='required'&&agent.effortLevel===testModel.reasoningEffort);
  assert.ok(proof.eventTypes.every((type:string)=>!['assistant.message','assistant.turn_start','subagent.started'].includes(type)));
  const owner=json(join(policyRoot,'owner.json'));assert.notEqual(processIdentity(owner.pid),owner.identity);assert.equal(inspectWorkerJob(owner.job),-1);
  const installed=join(home,'installed-plugins/_direct/test-model-policy'),plugin=join(policyRoot,'test-model-policy');
  const files=[proofFile,join(plugin,'plugin.json'),join(plugin,'com.github.copilot/extensions/test-model-policy/extension.mjs'),
   join(installed,'plugin.json'),join(installed,'com.github.copilot/extensions/test-model-policy/extension.mjs'),
-  fileURLToPath(new URL('./model-policy.ts',import.meta.url)),fileURLToPath(new URL('./copilot-settings.ts',import.meta.url)),fileURLToPath(import.meta.url)]
+  fileURLToPath(new URL('../../src/test-model.ts',import.meta.url)),fileURLToPath(new URL('./model-policy.ts',import.meta.url)),fileURLToPath(new URL('./copilot-settings.ts',import.meta.url)),fileURLToPath(import.meta.url)]
   .map(path=>({path,sha256:publicPolicyDigest(path)}));
  const policy={executable,sha256:proof.executableHash,home,app,policyRoot,files,userSettings:json(join(policyRoot,'baseline.json')).userSettings};
  assertCopilotTestPolicy(policy);return policy;
@@ -65,7 +66,7 @@ export function assertCopilotRoleLaunchPolicy(invocation:Invocation,policy:Copil
  const prefix=['--no-auto-update','--plugin-dir',join(policy.policyRoot,'test-model-policy')];
  assertCopilotTestPolicy(policy);
  assert.equal(invocation.nativeCopilot,true);
- assert.deepEqual(invocation.backend,{cli:'copilot',model:'gpt-6-luna',reasoning:'low'});
+ assert.deepEqual(invocation.backend,{cli:'copilot',model:testModel.modelId,reasoning:testModel.reasoningEffort});
  assert.equal(canonical(invocation.executable),canonical(policy.executable));
  assert.ok(invocation.backendCommand);
  assert.equal(canonical(invocation.backendCommand.executable),canonical(policy.executable));

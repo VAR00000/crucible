@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {realpathSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -13,7 +14,7 @@ export function assertCopilotCodingInvocation(invocation:Invocation,policy:Pick<
  if(!invocation.nativeCopilot&&!invocation.backend&&!invocation.backendCommand&&!invocation.agent)return;
  assert.equal(invocation.nativeCopilot,true,'Model-backed coding tests require the configured native Copilot boundary');
  assertTestLaunch(invocation.args);
- assert.deepEqual(invocation.backend,{cli:'copilot',model:'gpt-6-luna',reasoning:'low'});
+ assert.deepEqual(invocation.backend,{cli:'copilot',model:testModel.modelId,reasoning:'low'});
  assert.deepEqual(invocation.backendCommand?.args,['--no-auto-update','--plugin-dir',join(policy.policyRoot,'test-model-policy')]);
  assert.deepEqual(invocation.args.slice(0,invocation.backendCommand.args.length),invocation.backendCommand.args,
   'Actual native arguments must load the captured test policy');

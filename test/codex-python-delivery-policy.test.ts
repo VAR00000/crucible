@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -17,10 +18,10 @@ test('Codex launch binding rejects changed selected and invoked executables or a
  const root=mkdtempSync(join(tmpdir(),'hf-codex-delivery-binding-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const executable=join(root,'codex.exe'),catalog=join(root,'catalog.json');
- writeFileSync(executable,'qualified codex bytes');writeFileSync(catalog,'qualified Luna Low catalog');
+ writeFileSync(executable,'qualified codex bytes');writeFileSync(catalog,'qualified test model at low effort catalog');
  const sha256=createHash('sha256').update('qualified codex bytes').digest('hex');
  const receipt={executable,version:'codex-cli 0.166.0',expectedSha256:sha256,observedSha256:sha256};
- const args=['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"','-c','model_catalog_json='+JSON.stringify(resolve(catalog))];
+ const args=['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"','-c','model_catalog_json='+JSON.stringify(resolve(catalog))];
  const binding=createCodexExecutionBinding(receipt,executable,args);
  const selected={executable,args:[...args]},invocation={executable,args:[...args],backend:{cli:'codex'},backendCommand:{executable,args:[...args]}};
  assert.equal(assertCodexExecutionBinding(binding,selected,invocation),true);

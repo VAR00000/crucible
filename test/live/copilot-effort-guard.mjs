@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Opt-in zero-inference qualification before a same-provider effort-continuation fixture.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
@@ -61,8 +62,8 @@ try{
   gates.push(gate);validate(gate);
   const prefix=['--no-auto-update','--plugin-dir',join(policy.policyRoot,'test-model-policy'),'--plugin-dir',plugin];
   const command={executable:gate.command.executable,args:[...gate.command.args,...prefix]};
-  const spec={id,directory,cwd:repo,executable:command.executable,args:[...command.args,'--model','gpt-6-luna','--reasoning-effort',effort,'--no-ask-user','--yolo'],
-   backend:{cli:'copilot',model:'gpt-6-luna',reasoning:effort},backendCommand:command,nativeCopilot:true,modelObservation:1,
+  const spec={id,directory,cwd:repo,executable:command.executable,args:[...command.args,'--model',testModel.modelId,'--reasoning-effort',effort,'--no-ask-user','--yolo'],
+   backend:{cli:'copilot',model:testModel.modelId,reasoning:effort},backendCommand:command,nativeCopilot:true,modelObservation:1,
    stdin:'Controlled no-inference qualification. No implementation, source changes or remote operation is authorized.',timeoutMs:0};
   active=spec;let handle;
   try{
@@ -79,7 +80,7 @@ try{
    const joined=join(root,'metadata-joined-'+id+'.json'),prompt=join(root,'metadata-prompt-'+id+'.json');
    await wait(()=>existsSync(joined)&&existsSync(gate.receipt)&&json(gate.receipt).session===id);
    const actual=json(joined);assert.equal(actual.session,id);assert.deepEqual({modelId:actual.choice.modelId,reasoningEffort:actual.choice.reasoningEffort},
-    {modelId:'gpt-6-luna',reasoningEffort:effort});
+    {modelId:testModel.modelId,reasoningEffort:effort});
    assert.equal(processIdentity(actual.pid),actual.identity);
    let blockingAcknowledgment;
    if(effort==='low'){

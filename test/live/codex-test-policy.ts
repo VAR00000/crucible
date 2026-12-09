@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 /** Test-only native model policy; never rewrites normal factory model preferences. */
 import type {CodexConnection} from '../../src/codex-connection.ts';
 import assert from 'node:assert/strict';
@@ -22,7 +23,7 @@ export async function probeNativeTestPolicy(cwd:string,command:CliCommand,catalo
 }
 
 export function nativeTestPolicyArgs(catalog:string,withoutDelegation=false):string[]{
- return ['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"',
+ return ['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c',`agents.default_subagent_reasoning_effort="${testModel.reasoningEffort}"`,
   '-c','model_catalog_json='+JSON.stringify(catalog),...(withoutDelegation?['-c','features.multi_agent=false']:[])];
 }
 
@@ -37,7 +38,7 @@ export function writeNativeTestPolicy(directory:string):{catalog:string;sha256:s
 export async function guardNativeTestLaunch<T>(invocation:Invocation,policy:{catalog:string;sha256:string},
  probe:(cwd:string,command:CliCommand,catalog:string)=>Promise<void>,launch:()=>Promise<T>):Promise<T>{
  const validate=()=>{
-  assert.deepEqual(invocation.backend,{cli:'codex',model:'gpt-6-luna',reasoning:'low'},'Test invocation must explicitly select Luna/Low');
+  assert.deepEqual(invocation.backend,{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort},'Test invocation must explicitly select test model/Low');
   assert.ok(invocation.backendCommand,'Test invocation must retain its native command');
   assert.deepEqual(invocation.backendCommand.args,nativeTestPolicyArgs(policy.catalog),'Test invocation must retain the guarded native command');
   assert.equal(createHash('sha256').update(readFileSync(policy.catalog)).digest('hex'),policy.sha256,'Native test catalog changed before launch');
@@ -58,14 +59,14 @@ export async function guardNativeTestInvocation<T>(invocation:Invocation,policy:
 }
 export function restrictTestCatalog(cache:unknown):{models:Record<string,unknown>[]} {
  if(!cache||typeof cache!=='object'||!('models' in cache)||!Array.isArray(cache.models))throw Error('Native test model cache is unavailable');
- const matches=cache.models.filter(model=>model?.slug==='gpt-6-luna');
- if(matches.length!==1)throw Error('Native test model cache must contain exactly one gpt-6-luna entry');
+ const matches=cache.models.filter(model=>model?.slug===testModel.modelId);
+ if(matches.length!==1)throw Error(`Native test model cache must contain exactly one ${testModel.modelId} entry`);
  const model=structuredClone(matches[0]) as Record<string,unknown>;
  const efforts=model.supported_reasoning_levels;
- if(!Array.isArray(efforts))throw Error('Native gpt-6-luna reasoning metadata is unavailable');
- const low=efforts.filter(effort=>effort?.effort==='low');
- if(low.length!==1)throw Error('Native gpt-6-luna must explicitly support low reasoning');
- model.supported_reasoning_levels=low;model.default_reasoning_level='low';
+ if(!Array.isArray(efforts))throw Error(`Native ${testModel.modelId} reasoning metadata is unavailable`);
+ const allowedEfforts=efforts.filter(effort=>effort?.effort===testModel.reasoningEffort);
+ if(allowedEfforts.length!==1)throw Error(`Native ${testModel.modelId} must explicitly support low reasoning`);
+ model.supported_reasoning_levels=allowedEfforts;model.default_reasoning_level=testModel.reasoningEffort;
  return {models:[model]};
 }
 
@@ -76,15 +77,15 @@ export async function verifyNativeTestPolicy(connection:Pick<CodexConnection,'re
  const canonical=(path:string)=>resolve(path.replace(/^\\\\\?\\/,''));
  assert.equal(canonical(config.model_catalog_json!),canonical(catalogPath),'Native test catalog selection changed');
  const agents=config.agents??{};
- assert.equal(agents.default_subagent_model,'gpt-6-luna','Native test child model default changed');
- assert.equal(agents.default_subagent_reasoning_effort,'low','Native test child reasoning default changed');
+ assert.equal(agents.default_subagent_model,testModel.modelId,'Native test child model default changed');
+ assert.equal(agents.default_subagent_reasoning_effort,testModel.reasoningEffort,'Native test child reasoning default changed');
  for(const [name,role] of Object.entries(agents)){
   if(role&&typeof role==='object'&&'config_file' in role&&role.config_file!=null)
    throw Error(`Custom native agent role ${name} requires separate test model-policy qualification; its file was preserved`);
  }
  const catalog=await connection.request<{data:{model:string;supportedReasoningEfforts:{reasoningEffort:string}[]}[];nextCursor?:string|null}>('model/list',{limit:100,includeHidden:true});
  assert.ok(!catalog.nextCursor,'Native test catalog must not contain additional pages');
- assert.equal(catalog.data.length,1,'Native test catalog must contain only Luna');
- assert.equal(catalog.data[0]?.model,'gpt-6-luna');
- assert.deepEqual(catalog.data[0]?.supportedReasoningEfforts.map(effort=>effort.reasoningEffort),['low'],'Native test reasoning catalog must contain only Low');
+ assert.equal(catalog.data.length,1,'Native test catalog must contain only the test model');
+ assert.equal(catalog.data[0]?.model,testModel.modelId);
+ assert.deepEqual(catalog.data[0]?.supportedReasoningEfforts.map(effort=>effort.reasoningEffort),[testModel.reasoningEffort],'Native test reasoning catalog must contain only Low');
 }

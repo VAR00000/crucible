@@ -1,12 +1,15 @@
-import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {readdirSync,readFileSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import type {Project} from './project.ts';
 import {listInvariants,type Invariant} from './invariant-verdict.ts';
 import {LESSONS_FILE,readLessons} from './lessons.ts';
+import {canonicalPath} from './path-identity.ts';
 import {factoryHome} from './state-home.ts';
 
 /** crucible.json `architecture`: `rules` names the project's house-rules file instead of .factory/architecture.md. */
 export interface ArchitectureSettings {rules?:string}
+export type ArchitectureRuleSnapshot=readonly (readonly [path:string,sha256:string])[];
 
 export function parseArchitectureSettings(value:unknown):ArchitectureSettings{
   const item=value as Record<string,unknown>;
@@ -24,15 +27,46 @@ export function architectureRules(project:Pick<Project,'repo'|'architecture'>,en
   return candidates.filter(path=>{try{return statSync(path).isFile();}catch{return false;}});
 }
 
+const ruleHash=(path:string)=>createHash('sha256').update(readFileSync(path)).digest('hex');
+
+export function captureArchitectureRules(project:Pick<Project,'repo'|'architecture'>):ArchitectureRuleSnapshot{
+  return architectureRules(project).map(file=>{
+    const path=canonicalPath(file);
+    return [path,ruleHash(path)];
+  });
+}
+
+export class ArchitectureRulesChanged extends Error {}
+
+export function assertArchitectureRules(project:Pick<Project,'repo'|'architecture'>,snapshot:ArchitectureRuleSnapshot):void{
+  const current=architectureRules(project).map(file=>({file,path:canonicalPath(file)}));
+  const changes:string[]=[];
+  for(const [path,hash] of snapshot){
+    const index=current.findIndex(rule=>rule.path===path);
+    if(index<0){changes.push(`removed ${path}`);continue;}
+    const {file}=current.splice(index,1)[0]!;
+    try{if(ruleHash(path)!==hash)changes.push(`changed ${file}`);}
+    catch{changes.push(`could not read ${file}`);}
+  }
+  for(const {file} of current)changes.push(`added ${file}`);
+  if(changes.length)throw new ArchitectureRulesChanged(`Architecture house rules differ from the start snapshot. ${changes.join(', ')}. `+
+    'Restore the approved files or ask the owner to review the changes and re-approve a new request.');
+}
+
 /** The line the Orchestrator receives so the architecture skill reads the house rules. */
-export function architectureRulesLine(project:Pick<Project,'repo'|'architecture'>,env:NodeJS.ProcessEnv=process.env):string{
-  const rules=architectureRules(project,env);
+export function architectureRulesLine(project:Pick<Project,'repo'|'architecture'>,env:NodeJS.ProcessEnv=process.env,
+  rules:readonly string[]=architectureRules(project,env)):string{
   return rules.length?`Architecture house rules (project first, they outrank your defaults): ${rules.join('; ')}.`:'Architecture house rules: none.';
 }
 
-const markdown=(directory:string)=>{
-  try{return statSync(directory).isDirectory()?readdirSync(directory).filter(name=>/\.md$/i.test(name)):[];}catch{return [];}
-};
+function readMarkdown(file:string):string|undefined{
+  try{return statSync(file).isFile()?readFileSync(file,'utf8'):undefined;}catch{return undefined;}
+}
+
+function hasDecisionRecords(directory:string):boolean{
+  try{return readdirSync(directory).some(name=>/\.md$/i.test(name)&&!!readMarkdown(join(directory,name))?.trim());}
+  catch{return false;}
+}
 
 const SECTION=/^#{2,3}\s+(?:\d+\.\s*)?Invariants\s*\n([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/m;
 /** The whole invariants section of ARCHITECTURE.md text. */
@@ -50,7 +84,8 @@ export function documentInvariants(document:string):{invariants:Invariant[];warn
   const section=match?.[1]?.trim();
   if(!match||!section)return {invariants:[]};
   // A `**N. Title.**` paragraph in the section reads as the item `N. **Title.**`.
-  const found:Invariant[]=listInvariants(section.replace(/^\*\*(\d+)\.\s+([^*]+?)\*\*/gm,'$1. **$2**'));
+  const found:Invariant[]=listInvariants(section.replace(/^\*\*(\d+)\.\s+([^*]+?)\*\*/gm,'$1. **$2**'),{numberedOnly:true});
+  if(!found.length)return {invariants:[]};
   const rest=text.slice(match.index+match[0].length),listedMax=Math.max(0,...found.map(item=>item.index));
   let current:Invariant|undefined;
   for(const line of rest.split('\n')){
@@ -98,10 +133,11 @@ export function invariantExcerpt(items:readonly Invariant[]):Invariant[]{
 export function recordedArchitecture(workspace:string|undefined):{document?:string;decisions?:string;invariants?:Invariant[];warnings?:string[]}|undefined{
   if(!workspace)return;
   const document=join(workspace,'ARCHITECTURE.md'),decisions=join(workspace,'docs','adr');
-  const {invariants,warning}=existsSync(document)?documentInvariants(readFileSync(document,'utf8')):{invariants:[],warning:undefined};
+  const text=readMarkdown(document);
+  const {invariants,warning}=text===undefined?{invariants:[],warning:undefined}:documentInvariants(text);
   const rules=invariantExcerpt(invariants);
-  const recorded={...(existsSync(document)?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warning?{warnings:[warning]}:{}),
-    ...(markdown(decisions).length?{decisions}:{})};
+  const recorded={...(text!==undefined?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warning?{warnings:[warning]}:{}),
+    ...(hasDecisionRecords(decisions)?{decisions}:{})};
   return Object.keys(recorded).length?recorded:undefined;
 }
 
@@ -118,7 +154,7 @@ export function projectSteeringNotice(repo:string):string|undefined{
   const missing=[
     ...(!architecture?['ARCHITECTURE.md with invariants']:!invariants?['invariants in ARCHITECTURE.md']:[]),
     ...['CONTEXT.md','GLOSSARY.md'].filter(name=>!file(name)),
-    ...(!markdown(join(repo,'docs','adr')).length?['docs/adr/']:[]),
+    ...(!hasDecisionRecords(join(repo,'docs','adr'))?['docs/adr/']:[]),
     ...(!readLessons(repo)?[LESSONS_FILE]:[]),
   ];
   if(!missing.length)return;

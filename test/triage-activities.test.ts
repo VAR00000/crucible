@@ -1,17 +1,25 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {applyBackendRebind,recordBackendRebind} from '../src/backend-rebind.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {GitDelivery} from '../src/git.ts';
-import {readBackendConfiguration,type BackendSelection} from '../src/backend-config.ts';
+import {captureInstructions} from '../src/engineering-skills.ts';
+import {readBackendConfiguration,resolveNarrowingRounds,type BackendSelection} from '../src/backend-config.ts';
+import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
+import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
 import type {TriageContext} from '../src/orchestrator-triage.ts';
 import {loadProject} from '../src/project.ts';
+import {readGoalTicketCheck,recordGoalTicketChecks} from '../src/temporal/goal-preparation.ts';
 // @ts-expect-error The activities are plain JavaScript.
-import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../experiments/temporal/triage-activities.mjs';
+import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
+
+process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const ctx:TriageContext={stop:'replan',reason:'Define imported reports',brief:{outcome:'Import reports',acceptance:['Require approval.']},
   ledger:'{"entries":[]}',verdicts:[],autonomy:'conservative',rulings:0,bounded:true};
@@ -29,6 +37,61 @@ function scratch(t:TestContext){
   return directory;
 }
 
+test('a ticket blob read stays bound to the target commit through the native guard',async t=>{
+  const root=scratch(t),repo=join(root,'repo'),git=new GitDelivery();
+  mkdirSync(repo);
+  const command=(...args:string[])=>git.command(repo,...args);
+  await command('init','-b','main');
+  writeFileSync(join(repo,'existing.txt'),'Committed evidence');
+  await command('add','existing.txt');
+  await command('-c','user.name=Proof','-c','user.email=proof@example.invalid','commit','-m','base');
+  const base=await command('rev-parse','HEAD');
+  const index=join(repo,'.git','index'),before={bytes:readFileSync(index),mtime:statSync(index).mtimeMs};
+  const checkout=await git.prepareDetachedWorktree(repo,join(root,'probe'),base,root,true);
+  assert.equal(await git.command(checkout.path,'rev-parse','HEAD'),base);
+  await assert.rejects(git.command(checkout.path,'symbolic-ref','-q','HEAD'));
+  assert.equal(existsSync(join(checkout.path,'existing.txt')),false);
+  const show=['--no-replace-objects','--no-lazy-fetch','show','--no-ext-diff','--no-textconv','--no-notes','--no-decorate','--no-mailmap'];
+  assert.equal(await git.command(checkout.path,...show,`${base}:existing.txt`),'Committed evidence');
+  const mvpGit={branch:'main',base,pinnedFiles:true as const};
+  const guard=prepareMvpHooks({id:'ticket-check',directory:join(root,'turn'),cwd:checkout.path,executable:process.execPath,args:[],
+    mvpMode:'answer',readOnlyTicketCheck:true,instructions:captureInstructions(root),mvpGit})!;
+  const policy=readMvpHookPolicy(guard.policy);
+  const read=(object:string)=>evaluateMvpHook(policy,'claude',{hook_event_name:'PreToolUse',tool_name:'Bash',
+    tool_input:{command:`git ${show.join(' ')} ${object}`}},guard.policy).allowed;
+  assert.equal(read(`${base}:existing.txt`),true);
+  assert.equal(read('HEAD:existing.txt'),false);
+  assert.equal(read(`${base}:../outside.txt`),false);
+  assert.equal(evaluateMvpHook(policy,'claude',{hook_event_name:'PreToolUse',tool_name:'Bash',
+    tool_input:{command:'git status --short'}},guard.policy).allowed,false,'A probe cannot refresh an index');
+  await git.removeDetachedWorktree(repo,checkout.path,checkout.owner,root);
+  assert.equal(existsSync(checkout.path),false);
+  assert.deepEqual({bytes:readFileSync(index),mtime:statSync(index).mtimeMs},before);
+});
+
+test('a ticket observation reports a failed save when its SQLite store is unavailable',async t=>{
+  const root=scratch(t),path=join(root,'goal.json'),state=join(root,'unavailable.sqlite');
+  mkdirSync(state);
+  const bytes=JSON.stringify({intake:{id:'fixture'},route:{state}});
+  writeFileSync(path,bytes);
+  const saved=await recordGoalTicketChecks({path,sha256:createHash('sha256').update(bytes).digest('hex')},'outcome',[
+    {phase:'planning',outcome:'unchecked',at:'2026-01-01T00:00:00Z',covered:[],remaining:['Export CSV']},
+  ]);
+  assert.equal(saved,false);
+});
+
+test('a ticket probe recognizes an explicit replacement in the captured tracker links',async t=>{
+  const root=scratch(t),target='a'.repeat(40),url='https://github.com/acme/widgets/issues/42';
+  const quote='Superseded by #42. Use the replacement instead.';
+  const ticket={url:'https://github.com/acme/widgets/issues/41',body:quote};
+  writeFileSync(join(root,'stdout.log'),JSON.stringify({ticketCheck:{target,superseded:{url,quote}}}));
+  const inspect=(links:{url:string;body:string}[])=>readGoalTicketCheck(root,root,target,['Export CSV'],'dispatch','2026-01-01T00:00:00Z',{ticket,links});
+  assert.equal((await inspect([])).outcome,'unchecked','An unbound tracker reference cannot replace a ticket');
+  const result=await inspect([{url,body:'The new CSV request'}]);
+  assert.equal(result.outcome,'superseded');
+  assert.deepEqual(result.replacement,{url,quote});
+});
+
 test('Copilot cannot attribute an interim clearance to the model that issued the final objection',async t=>{
   const root=scratch(t);
   const proposed={id:'p',directory:join(root,'proposal'),backend:claude};
@@ -43,7 +106,7 @@ test('Copilot cannot attribute an interim clearance to the model that issued the
   const end=(turnId:string)=>({type:'assistant.turn_end',data:{turnId}});
   const clear=JSON.stringify(review),objection='The proposal permits an input the owner explicitly forbids.';
   const interim=[message('interim',clear),usage('interim','claude-opus-5-5'),end('interim')];
-  const final=[message('answer',clear),usage('answer','gpt-6.2-sol'),end('answer')];
+  const final=[message('answer',clear),usage('answer',testModel.modelId),end('answer')];
   const judge=async(events:object[])=>{
     writeFileSync(join(reviewed.directory,'stdout.log'),events.map(event=>JSON.stringify(event)).join('\n'));
     return readRulingReview(reviewed.directory,ctx,false,{proposed,reviewed,ruling});
@@ -107,7 +170,7 @@ test('a duplicate key invalidates the proposer answer in either output format',a
 });
 
 for(const cli of ['codex','claude'] as const)test(`${cli} cannot clear an interim, ambiguous or mismatched verdict`,async t=>{
-  const root=scratch(t),model=cli==='codex'?'gpt-6.2-sol':'claude-opus-5-5';
+  const root=scratch(t),model=cli==='codex'?testModel.modelId:'claude-opus-5-5';
   const proposed={id:'p',directory:join(root,'proposal'),backend:cli==='codex'?claude:codex};
   const reviewed={id:'r',directory:join(root,'review'),backend:{cli}};
   for(const [spec,actual] of [[proposed,proposed.backend.model],[reviewed,model]] as const){
@@ -196,15 +259,19 @@ test('the project triage switch overrides the global switch in both directions',
     return prepared.context.autoApply;
   };
   assert.equal(await prepare(),false,'default with no configuration');
+  assert.equal(resolveNarrowingRounds(app),2);
   for(const autoApply of [false,true]){
-    writeFileSync(config,JSON.stringify({version:1,triage:{autoApply}}));
+    writeFileSync(config,JSON.stringify({version:1,triage:{autoApply,narrowingRounds:4}}));
     assert.equal(readBackendConfiguration(app),undefined,'triage alone leaves the built-in backend in force');
     assert.equal(await prepare(),autoApply);
     assert.equal(await prepare(!autoApply),!autoApply);
+    assert.equal(resolveNarrowingRounds(app),4);
+    assert.equal(resolveNarrowingRounds(app,{narrowingRounds:3}),3);
   }
   writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:'yes'}}));
   assert.throws(()=>readBackendConfiguration(app),/triage\.autoApply/);
   assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{autoApply:'yes'}})),/triage\.autoApply/);
+  assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{narrowingRounds:0}})),/triage\.narrowingRounds/);
 });
 
 test('a later Codex turn cannot establish independence from the launch model or session selection',async t=>{
@@ -212,7 +279,7 @@ test('a later Codex turn cannot establish independence from the launch model or 
   const proposed={id:'p',directory:join(root,'proposal'),backend:codex};
   const reviewed={id:'r',directory:join(root,'review'),backend:codex};
   const put=(directory:string,name:string,value:unknown)=>writeFileSync(join(directory,name+'.json'),JSON.stringify(value));
-  for(const [spec,model] of [[proposed,'gpt-6.2-astra'],[reviewed,'gpt-6.2-sol']] as const){
+  for(const [spec,model] of [[proposed,'gpt-6.2-astra'],[reviewed,testModel.modelId]] as const){
     mkdirSync(spec.directory);
     put(spec.directory,'native-session',{id:spec.id,session:spec.id,provider:'codex',model});
     put(spec.directory,'model-selection',{session:spec.id,modelId:model});
@@ -229,7 +296,7 @@ test('a later Codex turn cannot establish independence from the launch model or 
     put(spec.directory,'native-checkpoint',{id:spec.id,session:spec.id,provider:'codex',path});
     put(spec.directory,'native-receipts',{thread:spec.id,turn:'answer'});
     writeFileSync(path,[{type:'session_meta',payload:{id:spec.id}},
-      {type:'turn_context',payload:{turn_id:'older',model:'gpt-6.2-sol'}},
+      {type:'turn_context',payload:{turn_id:'older',model:testModel.modelId}},
       {type:'turn_context',payload:{turn_id:'answer',model}}].map(row=>JSON.stringify(row)).join('\n'));
   }
   const result=await judge();
@@ -253,5 +320,31 @@ test('the proposer and reviewer keep their own project roles through launch rebi
     const launch=applyBackendRebind(spec);
     assert.deepEqual(launch.backend,backend);
     assert.equal(launch.executable,selection.commands[backend.cli]!.executable);
+  }
+});
+
+test('triage and ruling review inherit the ticket checkout and retained evidence as read-only grants',async t=>{
+  const root=scratch(t),instructions=captureInstructions(root);
+  const repo=join(root,'project'),cwd=join(root,'checkout'),author=join(root,'author'),unrelated=join(root,'sibling');
+  for(const path of [repo,cwd,author,unrelated])mkdirSync(path);
+  for(const path of [repo,cwd,author,unrelated])writeFileSync(join(path,'evidence.txt'),'fixture');
+  const commands={codex:{executable:process.execPath,args:[]},claude:{executable:process.execPath,args:[]}};
+  const configuration={version:1 as const,roles:{orchestrator:codex,developer:codex,verifier:codex,triage:codex,rulingReview:claude}};
+  const team={project:{id:'fixture',repo,target:'main',checks:[]},outcome:ctx.brief.outcome,acceptance:ctx.brief.acceptance,backend:{configuration,commands}};
+  const owner={cwd,directory:author,instructions,mvpGit:{branch:'factory/fixture',base:'a'.repeat(40)}};
+  const request={team,owner,context:ctx};
+  const {invocation:proposal}=await prepareOrchestratorTriage({...request,id:'p',directory:join(root,'p'),bounded:true,
+    location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'}});
+  const {invocation:reviewer}=await prepareRulingReview({...request,id:'r',directory:join(root,'r'),ruling});
+  for(const spec of [proposal,reviewer]){
+    const guard=prepareMvpHooks(spec);
+    assert.ok(guard);
+    const policy=readMvpHookPolicy(guard.policy);
+    const call=(tool_name:string,tool_input:object)=>evaluateMvpHook(policy,spec.backend.cli,{hook_event_name:'PreToolUse',cwd,tool_name,tool_input});
+    assert.equal(policy.mode,'answer');
+    for(const directory of [repo,cwd,author])assert.equal(call('Read',{file_path:join(directory,'evidence.txt')}).allowed,true,directory);
+    assert.equal(call('Read',{file_path:join(instructions.directory,'roles','orchestrator.md')}).allowed,true);
+    assert.equal(call('Read',{file_path:join(unrelated,'evidence.txt')}).allowed,false);
+    assert.equal(call('Write',{file_path:'evidence.txt',content:'changed'}).allowed,false);
   }
 });

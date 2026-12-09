@@ -245,7 +245,7 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
       if(spec.affectedCheck&&/^affected-check-cli\.[jt]s$/.test(basename(entry))){
         const binding=spec.checkAdmission;
         // Let the launcher report an invalid selection as a project failure.
-        const commands=planAffectedCheck(cwd,args[scriptIndex+1]??'',binding?.base,binding?.candidate);
+        const {commands}=planAffectedCheck(cwd,args[scriptIndex+1]??'',binding?.base,binding?.candidate);
         for(const command of commands){
           const tool=executable(cwd,command.executable);
           if(tool)paths.add(tool);

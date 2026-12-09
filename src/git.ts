@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { basename, dirname, join, resolve, relative, isAbsolute, toNamespacedPath } from 'node:path';
@@ -11,6 +12,7 @@ import {insidePath,samePath} from './path-identity.ts';
 import {checkoutManifest,guardedWindowsWorktreeRemove,ownedDirectoryIdentity,withCheckoutRemovalLock,type CheckoutRemoval} from './remove-owned-directory.ts';
 import {HerdrAdapter} from './herdr.ts';
 import {installedGit} from './windows-long-paths.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
 
 const execute = promisify(execFile);
 const checkLock = (owner:string) => `herdr-factory-check-${owner}`;
@@ -42,6 +44,13 @@ export class TargetCollision extends Error {
     this.name='TargetCollision';this.paths=paths;
   }
 }
+export class TargetWorktreeDirty extends Error {
+  readonly paths:string[];
+  constructor(paths:string[]){
+    super('Target worktree is dirty');
+    this.paths=paths;
+  }
+}
 /** Tracked files changed but not committed: the Developer that owns the worktree commits or discards them. */
 export class UncommittedChangesError extends Error {
   readonly paths:string[];
@@ -52,10 +61,23 @@ export class UncommittedChangesError extends Error {
 }
 export class KeepWorktreeError extends Error {}
 export class GitDelivery {
+  private readonly alternateObjects?:string;
+  constructor(alternateObjects?:string) {this.alternateObjects=alternateObjects;}
+
+  private environment(settings:NodeJS.ProcessEnv={}) {
+    return projectGitEnvironment(process.env,this.alternateObjects
+      ?{...settings,GIT_ALTERNATE_OBJECT_DIRECTORIES:JSON.stringify(this.alternateObjects)}:settings);
+  }
+
   async command(cwd: string, ...args: string[]): Promise<string> {
-    const command=process.platform==='win32'?['-c','core.longpaths=true',...args]:args;
-    const {stdout}=await execute(installedGit(cwd), command, { cwd, windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    const stdout=await this.commandRaw(cwd,...args);
     return args.includes('-z')?stdout:stdout.trim();
+  }
+
+  async commandRaw(cwd: string, ...args: string[]): Promise<string> {
+    const command=process.platform==='win32'?['-c','core.longpaths=true',...args]:args;
+    const {stdout}=await execute(installedGit(cwd), command, { cwd, env:this.environment(), windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    return stdout;
   }
 
   async target(project: GitProject, { refOnly = false } = {}): Promise<string> {
@@ -67,11 +89,13 @@ export class GitDelivery {
   async changedPath(cwd:string,base:string|undefined,candidate:string|undefined,path:string,signal:AbortSignal){
     const commit=(id:string|undefined):id is string=>typeof id==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id);
     if(!commit(base)||!commit(candidate))return 'unavailable';
-    const args=['--no-replace-objects','diff','--no-ext-diff','--no-textconv','--name-status','-z','--find-renames','-l500',base,candidate,'--'];
+    // The sandboxed evidence reader can run as another Windows user. Trust its bound repository for this read.
+    const args=['-c',`safe.directory=${resolve(cwd).replaceAll('\\','/')}`,'--no-replace-objects',
+      'diff','--no-ext-diff','--no-textconv','--name-status','-z','--find-renames','-l500',base,candidate,'--'];
     if(process.platform==='win32')args.unshift('-c','core.longpaths=true');
     try{
       const {stdout,stderr}=await execute(installedGit(cwd),args,{cwd,signal,windowsHide:true,maxBuffer:1024*1024,
-        env:{...process.env,GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0'}});
+        env:projectGitEnvironment(process.env,{GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0'})});
       const fields=stdout.split('\0');
       for(let index=0; index<fields.length-1;){
         const state=fields[index++]!,original=fields[index++]!;
@@ -105,7 +129,7 @@ export class GitDelivery {
   }
 
   /** Reserve a fresh checkout beside the logical check path. Retry only cleanup already requested. */
-  async prepareDetachedWorktree(repo: string, logical: string, candidate: string, state=dirname(logical)): Promise<CheckCheckout> {
+  async prepareDetachedWorktree(repo: string, logical: string, candidate: string, state=dirname(logical), objectOnly=false): Promise<CheckCheckout> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(candidate)) throw Error('Invalid check candidate');
     logical=resolve(logical);
     if(!insidePath(state,logical))throw Error('Check checkout is outside this Factory state');
@@ -125,11 +149,11 @@ export class GitDelivery {
       rmdirSync(path);
       path=mkdtempSync(logical+'-');
     }
-    writeFileSync(path+'.active',JSON.stringify({repository,owner,identity:checkoutIdentity(path)}),{flag:'wx'});
+    writeFileSync(path+'.active',JSON.stringify({repository,owner,identity:checkoutIdentity(path),...(objectOnly?{objectOnly:true}:{})}),{flag:'wx'});
     try {
       const {checkoutRepo,checkoutPath} = this.worktreeAddPath(repo,path);
       await this.command(checkoutRepo,'-c',`core.hooksPath=${devNull}`,'worktree','add','--detach','--lock',
-        '--reason',checkLock(owner),'--',checkoutPath,candidate);
+        '--reason',checkLock(owner),...(objectOnly?['--no-checkout']:[]),'--',checkoutPath,candidate);
       return {path,owner};
     } catch (error) {
       await this.removeDetachedWorktree(repo,path,owner,state).catch(()=>{});
@@ -178,7 +202,7 @@ export class GitDelivery {
         return !insidePath(native,artifacts)||!adapter.workspaceWritersStopped(artifacts,path);
       }))throw new KeepWorktreeError('an invocation can still own the check checkout');
     };
-    const bytes=await this.removeOwnedWorktree(repo,path,state,identity,registration,remove,expectedLock,verifyNoWriters);
+    const bytes=await this.removeOwnedWorktree(repo,path,state,identity,registration,remove,expectedLock,verifyNoWriters,undefined,owner.objectOnly===true);
     if(bytes!=='busy')rmSync(retired,{force:true});
     return bytes;
   }
@@ -264,7 +288,7 @@ export class GitDelivery {
 
   private async removeOwnedWorktree(repo:string,path:string,state:string,identity:string|undefined,
     registration:()=>Promise<string[]|undefined>,removeDirectory:CheckoutRemoval,expectedLock?:string,verifyNoWriters?:()=>void,
-    assignment?:{mark:()=>void;retire?:WorktreeRetirement}):Promise<number|'busy'>{
+    assignment?:{mark:()=>void;retire?:WorktreeRetirement},objectOnly=false):Promise<number|'busy'>{
     const removeRegistration=async(record:string[])=>{
       const registeredPath=record[0]!.slice(9);
       if(expectedLock&&lockedWorktree(record)===expectedLock)await this.command(repo,'worktree','unlock','--',registeredPath);
@@ -290,8 +314,12 @@ export class GitDelivery {
         !backlink||!lstatSync(backlink,{throwIfNoEntry:false})?.isFile()||!samePath(resolve(admin,readFileSync(backlink,'utf8').trimEnd()),gitFile))
         throw new KeepWorktreeError('Worktree changed Git ownership');
       const manifest=capture?checkoutManifest(path):undefined;
-      const tracked=await this.assertTrackedFilesClean(path);
-      if(assignment)await this.assertAssignmentFiles(path,tracked,manifest);
+      if(objectOnly){
+        if(readdirSync(toNamespacedPath(path)).some(name=>name!=='.git'))throw new KeepWorktreeError('The object-only worktree contains unexpected files');
+      }else{
+        const tracked=await this.assertTrackedFilesClean(path);
+        if(assignment)await this.assertAssignmentFiles(path,tracked,manifest);
+      }
       return {record,manifest};
     };
     const {record,empty}=await check();
@@ -321,7 +349,7 @@ export class GitDelivery {
     const deleteCheckout=async()=>{
       verifyNoWriters?.();
       assignment?.mark();
-      if(process.platform==='win32'){
+      if(process.platform==='win32'&&!objectOnly){
         try{
           await this.removeCheckoutWithGit(repo,path,state,identity,registeredPath,!!expectedLock);
           throw new KeepWorktreeError('Guarded Git removal unexpectedly succeeded');
@@ -413,17 +441,63 @@ export class GitDelivery {
     return this.hasCommitAncestor(workspace.path, workspace.base, candidate);
   }
 
-  async hasCommitAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
+  async hasCommitAncestor(cwd: string, ancestor: string, descendant: string, {strict = false} = {}): Promise<boolean> {
     const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
     if (!commit.test(ancestor) || !commit.test(descendant) || ancestor.length !== descendant.length) return false;
     try {
       // Prove ancestry from commit objects without replacement refs, grafts or the commit-graph cache.
       await execute(installedGit(cwd), ['--no-lazy-fetch', '--no-replace-objects', '-c', 'core.commitGraph=false',
         'merge-base', '--is-ancestor', ancestor, descendant], {
-        cwd, windowsHide: true, timeout: 60000, env: { ...process.env, GIT_GRAFT_FILE: devNull },
+        cwd, windowsHide: true, timeout: 60000, env: this.environment({GIT_GRAFT_FILE:devNull}),
       });
       return true;
-    } catch { return false; }
+    } catch (error) {
+      if (strict && (error as {code?:number}).code !== 1) throw error;
+      return false;
+    }
+  }
+
+  /** Search local branch history for the commit itself or the same stable patch. */
+  async containsDelivery(project:GitProject,commit:string):Promise<boolean>{
+    if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))return false;
+    const {repo,target}=project;
+    const flags=['--no-lazy-fetch','--no-replace-objects'];
+    const refs=[...new Set([target,'main'])].map(branch=>'refs/heads/'+branch);
+    for(const ref of refs)await this.command(repo,...flags,'check-ref-format',ref);
+    const heads=(await this.command(repo,...flags,'for-each-ref','--format=%(objectname) %(refname)',...refs))
+      .split('\n').flatMap(line=>{
+        const [sha,ref]=line.split(' ');
+        return sha&&ref&&refs.includes(ref)?[sha]:[];
+      });
+    if(!heads.length)return false;
+    let type:string;
+    try {type=await this.command(repo,...flags,'cat-file','-t',commit);}
+    catch(error){if((error as {code?:number}).code===128)return false;throw error;}
+    if(type!=='commit')return false;
+    for(const head of heads)if(await this.hasCommitAncestor(repo,commit,head,{strict:true}))return true;
+    const format=['--format=commit %H','--no-color','--no-notes','--no-decorate','--no-ext-diff','--no-textconv',
+      '--no-renames','--binary','--full-index','--diff-merges=first-parent','-p'];
+    const options={cwd:repo,windowsHide:true,env:projectGitEnvironment(process.env,{GIT_GRAFT_FILE:devNull}),
+      signal:AbortSignal.timeout(60_000)};
+    const executable=installedGit(repo);
+    const read=async (range:string[],match:(patch:string)=>void)=>{
+      const log=spawn(executable,[...flags,'log',...format,...range,'--'],{...options,stdio:['ignore','pipe','ignore']});
+      const ids=spawn(executable,[...flags,'patch-id','--stable'],{...options,stdio:['pipe','pipe','ignore']});
+      ids.stdin.on('error',()=>{}); // The process exit below carries the failure.
+      log.stdout.pipe(ids.stdin);
+      const exits=Promise.all([once(log,'close'),once(ids,'close')]);
+      const lines=createInterface({input:ids.stdout});
+      const complete=exits.then(results=>{
+        if(results.some(([code])=>code!==0))throw Error('Could not compare local Git patches');
+      });
+      void complete.catch(()=>{});
+      for await(const line of lines)match(line.split(' ',1)[0]!);
+      await complete;
+    };
+    let expected:string|undefined,found=false;
+    await read(['-1',commit],patch=>{expected=patch;});
+    if(expected)await read(heads,patch=>{if(patch===expected)found=true;});
+    return found;
   }
 
   async isPristinePublicationTarget(project: GitProject, base: string): Promise<boolean> {
@@ -525,7 +599,7 @@ export class GitDelivery {
   private async refTransaction(path:string,message:string,action:(send:(commands:string,expected:string)=>Promise<void>)=>Promise<void>){
     const args = ['update-ref', '-m', message, '--stdin'];
     if (process.platform === 'win32') args.unshift('-c', 'core.longpaths=true');
-    const transaction = spawn(installedGit(path), args, { cwd: path, windowsHide: true });
+    const transaction = spawn(installedGit(path), args, { cwd: path, env:projectGitEnvironment(), windowsHide: true });
     const lines = createInterface({ input: transaction.stdout })[Symbol.asyncIterator]();
     let failure = '';
     transaction.stderr.setEncoding('utf8').on('data', (chunk: string) => { failure += chunk; });
@@ -596,9 +670,8 @@ export class GitDelivery {
       if (await this.command(path, 'symbolic-ref', '--quiet', 'HEAD') !== `refs/heads/${target}`) {
         throw Error('Target worktree switched branches before integration');
       }
-      if (await this.command(path, 'status', '--porcelain', '--untracked-files=no')) {
-        throw Error('Target worktree is dirty; waiting for user changes');
-      }
+      const dirty=await this.trackedChanges(path);
+      if(dirty.length)throw new TargetWorktreeDirty(dirty);
       const collisions = await this.targetCollisions(path, base, candidate);
       if (collisions.length) throw new TargetCollision(collisions);
       await this.command(path, 'read-tree', '-m', '-u', base, candidate);
@@ -618,16 +691,33 @@ export class GitDelivery {
     await this.command(path, 'hook', 'run', '--ignore-missing', 'post-merge', '--', '0').catch(() => {});
   }
 
+  private async trackedChanges(path:string):Promise<string[]>{
+    const status=await this.command(path,'status','--porcelain','-z','--untracked-files=no','--no-renames');
+    return status.split('\0').filter(Boolean).map(entry=>entry.slice(3));
+  }
+
+  private async checkedOutTarget(project:GitProject):Promise<string|undefined>{
+    const checkedOut=(await this.worktreeRecords(project.repo)).filter(record=>record.includes(`branch refs/heads/${project.target}`));
+    if(checkedOut.length>1)throw Error('Target checked out in multiple worktrees');
+    if(!checkedOut.length)return;
+    const path=checkedOut[0]!.find(field=>field.startsWith('worktree '))?.slice(9);
+    if(!path)throw Error('Could not identify the target worktree');
+    return path;
+  }
+
+  async targetChanges(project:GitProject):Promise<string[]>{
+    const path=await this.checkedOutTarget(project);
+    return path?this.trackedChanges(path):[];
+  }
+
   async publish(project: GitProject, candidate: string, base: string): Promise<void> {
     if (!/^[a-f0-9]{40,64}$/.test(candidate)) throw new Error('Invalid candidate commit identity');
     const actual = await this.target(project);
     if (actual === candidate) return;
     if (actual !== base) throw new Error('Target moved: owner must reconcile and reverify');
     await this.command(project.repo, 'merge-base', '--is-ancestor', base, candidate);
-    const checkedOut = (await this.worktreeRecords(project.repo)).filter(record => record.includes(`branch refs/heads/${project.target}`));
-    if (checkedOut.length > 1) throw new Error('Target checked out in multiple worktrees');
-    if (checkedOut.length === 1) {
-      const path = checkedOut[0]!.find(field => field.startsWith('worktree '))!.slice(9);
+    const path=await this.checkedOutTarget(project);
+    if (path) {
       await this.publishCheckedOut(path, project.target, candidate, base);
     } else {
       await this.command(project.repo, 'update-ref', `refs/heads/${project.target}`, candidate, base);

@@ -11,6 +11,7 @@ import {wakeCopilotReports,observeCopilotReport,reconcileCopilotReports,type Cop
 import {GlassboxReviewLedger,recoverGlassboxCompletions} from './glassbox-review.ts';
 import {join as pathJoin} from 'node:path';
 import {collectTemporalWorkflowReports,collectRunnerApprovalReports,finalReviewSummary,type TemporalReportReader} from './temporal-workflow-reports.ts';
+import {nativeForegroundMeter} from './native-foreground-cost.ts';
 
 type Log=(message:string,options:{level:'info'|'warning'})=>Promise<unknown>;
 interface NativeSession extends CopilotReportSession {
@@ -90,9 +91,15 @@ export async function relayWorkerReports(store:FactoryStore,id:string,seen:Map<s
   }
 }
 
-export async function observeFactory(connect:(config:{tools:NativeTool[];hooks:NativeHelperHooks;systemMessage:ReturnType<typeof nativeDelegationSystemMessage>})=>Promise<NativeSession>,filename:string):Promise<void>{
+type ForegroundHooks=Omit<NativeHelperHooks,'onAgentStop'>&{
+  onUserPromptSubmitted:(input:{cwd:string;prompt:string;agentId?:string},invocation:{sessionId:string})=>unknown;
+  onAgentStop:(input:{stopReason?:string;agentId?:string})=>unknown;
+};
+
+export async function observeFactory(connect:(config:{tools:NativeTool[];hooks:ForegroundHooks;systemMessage:ReturnType<typeof nativeDelegationSystemMessage>})=>Promise<NativeSession>,filename:string):Promise<void>{
   let session:Awaited<ReturnType<typeof connect>>|undefined;
   const factory=openNativeFactory(filename,()=>session?.rpc?.model),initial=factory.binding(),store=factory.store;
+  const meter=nativeForegroundMeter(factory,filename);
   const seen=new Map<string,string>();
   const pending:NativeDelegationEvent[]=[];
   let observationError:string|undefined;
@@ -109,7 +116,10 @@ export async function observeFactory(connect:(config:{tools:NativeTool[];hooks:N
     idle=false;
     let observedEvent=false;
     const connectedSession=factory.binding().session,instructions=factory.instructions(connectedSession);
-    unsubscribe?.();session=await connect({tools:factory.tools,hooks:factory.hooks,systemMessage:nativeDelegationSystemMessage(instructions,()=>factory.instructions(connectedSession))});
+    const hooks:ForegroundHooks={...factory.hooks,
+      onUserPromptSubmitted:(input,invocation)=>meter.submit({...input,sessionId:invocation.sessionId}),
+      onAgentStop:input=>meter.stop(input.stopReason??'end_turn',input.agentId)};
+    unsubscribe?.();session=await connect({tools:factory.tools,hooks,systemMessage:nativeDelegationSystemMessage(instructions,()=>factory.instructions(connectedSession))});
     const joinedSession=session.sessionId;
     unsubscribe=session.on?.(event=>{
       observedEvent=true;
@@ -170,7 +180,7 @@ export async function observeFactory(connect:(config:{tools:NativeTool[];hooks:N
         await wakeCopilotReports(store,intake.id,session!,()=>{
           const current=factory.context().intake;
           return idle&&!pending.length&&current.id===intake.id&&!current.native?.owner?.retiring;
-        },extra);
+        },extra,meter.report);
       }
       await setTimeout(1000);
     }

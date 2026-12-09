@@ -7,7 +7,8 @@ export type AgentCommand = (role: 'developer' | 'verifier', job: Job, project: P
   backendCommand?:import('./cli-runtime.ts').CliCommand;
   backendAdmitted?:true;
   mvpEvidenceReader?:import('./recovery-evidence.ts').RecoveryReaderBinding;
+  mvpReadSources?:import('./mvp-read-scope.ts').ReadSources;
 };
 /** Builds a background intake or coordination turn. */
 export type IntakeCommand = (intake: Intake, project: Project, job?: Job, jobs?: Job[], store?: Pick<FactoryStore,'intakes'>) =>
-  Pick<import('./herdr.ts').Invocation,'executable'|'args'|'stdin'|'nativeCopilot'|'backend'|'backendCommand'|'instructions'>;
+  Pick<import('./herdr.ts').Invocation,'executable'|'args'|'stdin'|'nativeCopilot'|'backend'|'backendCommand'|'backendAdmitted'|'instructions'|'mvpMode'|'mvpGit'|'mvpReadSources'|'planningArchitectureRules'>;

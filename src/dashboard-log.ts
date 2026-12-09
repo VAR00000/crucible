@@ -1,6 +1,7 @@
 import {appendFileSync,mkdirSync,renameSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {inspect} from 'node:util';
+import {reportOutput} from './report-output.ts';
 
 export function errorStack(error:unknown):string {
   try {return error instanceof Error ? error.stack??error.message : inspect(error,{customInspect:false});}
@@ -9,15 +10,15 @@ export function errorStack(error:unknown):string {
 
 /** Keep one previous log alongside the current one. Logging failures must never stop the dashboard. */
 export function dashboardLogger(state:string,maxBytes=256*1024) {
-  return jsonLineLogger(join(state,'dashboard'),'dashboard',maxBytes);
+  return jsonLineLogger(join(state,'dashboard'),'dashboard',maxBytes,reportOutput(state));
 }
 
-export function jsonLineLogger(directory:string,name:string,maxBytes=256*1024) {
+export function jsonLineLogger(directory:string,name:string,maxBytes=256*1024,output=reportOutput()) {
   const file = join(directory,name+'.log');
   return (event:string,fields:Record<string,string|number|boolean|null|undefined>={}) => {
     try {
       const at = new Date().toISOString();
-      let line = Buffer.from(JSON.stringify({at,event,...fields})+'\n');
+      let line = Buffer.from(output.json({at,event,...fields})+'\n');
       if (line.length>maxBytes) {
         const prefix = JSON.stringify({at,event,truncated:true,detail:''}).slice(0,-2);
         // An escaped character can occupy up to six bytes in JSON.

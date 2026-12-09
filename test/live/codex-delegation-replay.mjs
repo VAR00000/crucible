@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Opt-in replay of retained native events through real factory observation/storage/reporting; no inference.
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,mkdirSync} from 'node:fs';
@@ -15,7 +16,7 @@ const session=JSON.parse(readFileSync(join(source,'state/binding.json'),'utf8'))
 const state=mkdtempSync(resolve('.factory/codex-delegation-replay-')),repo=join(state,'repo');mkdirSync(repo);
 execFileSync('git',['init','-b','main'],{cwd:repo,windowsHide:true,stdio:'ignore'});
 const store=new FactoryStore(join(state,'factory.sqlite'));store.registerProject({id:'replay',repo,target:'main',checks:[]});
-const owner={pid:process.pid,identity:processIdentity(process.pid),token:randomUUID()},backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'};
+const owner={pid:process.pid,identity:processIdentity(process.pid),token:randomUUID()},backend={cli:'codex',model:testModel.modelId,reasoning:'low'};
 const intake=store.createNativeIntake('replay',{owner,session,backend}),binding=join(state,'binding.json');
 writeFileSync(binding,JSON.stringify({state,project:'replay',intake:intake.id,session,...owner,backend,bootstrap:'Replay only.'}));
 const factory=openNativeFactory(binding),observer=codexDelegationObserver(factory,session,{async request(){return {data:[],nextCursor:null};}});

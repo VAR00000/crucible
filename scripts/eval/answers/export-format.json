@@ -1,0 +1,7 @@
+[
+  {
+    "kind": "planning",
+    "match": "format",
+    "text": "Add exportEntries(ledger) in eval-ledger/ledger.mjs. Use compact JSON for the array returned by ledger.entries(), in insertion order, with exactly one trailing newline. An empty ledger returns [] followed by a newline. Add tests for both cases."
+  }
+]

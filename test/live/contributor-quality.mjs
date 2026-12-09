@@ -53,7 +53,7 @@ export async function auditContributorQuality(control,owner,contributors,store,g
       rejectedAt:event.recordedAt,startedAt:started.startedAt,incorporation});
   }
   assert.ok(rejected.length,'Observe a real combined-candidate duplication rejection before repair');
-  const contract=fileURLToPath(new URL('../../experiments/temporal/test/fixtures/normalization_contract.py',import.meta.url));
+  const contract=fileURLToPath(new URL('../fixtures/temporal/normalization_contract.py',import.meta.url));
   const output=execFileSync(project.quality.python,['-B',contract,control.repo],{windowsHide:true,encoding:'utf8'});
   assert.equal(await git.target(project),owner.deliveredCommit);
   await git.command(control.repo,'diff','--exit-code',owner.deliveredCommit,'--');

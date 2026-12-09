@@ -11,6 +11,16 @@ const row=(stop,effort=value('--effort'))=>appendFileSync(join(transcript,sessio
 const emit=event=>process.stdout.write(JSON.stringify({...event,session_id:session})+'\n');
 const init=()=>emit({type:'system',subtype:'init',cwd:process.cwd(),model,claude_code_version:'2.1.332',permissionMode:scenario==='prompting'?'default':value('--permission-mode')});
 init();
+if(scenario==='probe-budget'){
+ emit({type:'stream_event',parent_tool_use_id:null,event:{type:'message_start',message:{id:'probe',usage:{input_tokens:16,output_tokens:1}}}});
+ emit({type:'stream_event',parent_tool_use_id:null,event:{type:'message_delta',usage:{output_tokens:40}}});
+ await new Promise(resolve=>setTimeout(resolve,1500));
+ writeFileSync(process.env.FAKE_CLAUDE_ARGS+'.continued','The provider kept working past the budget');
+ const answer='{"candidate":"abc123","summary":"done"}';
+ emit({type:'assistant',parent_tool_use_id:null,message:{id:'probe',model,content:[{type:'text',text:answer}]}});row('end_turn');
+ emit({type:'result',subtype:'success',is_error:false,result:answer,num_turns:1});
+ process.exit(0);
+}
 if(scenario==='limit'&&!args.includes('--resume')){
  emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:'Reading the brief.'}]}});row('end_turn');
  emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:"You've hit your 5-hour limit · resets 3pm (Europe/Berlin)"}]}});
@@ -32,4 +42,5 @@ const answer=scenario==='failed'?'API error':scenario==='prose'&&!reminded?'All 
  :scenario==='invariants'?JSON.stringify({candidate:'abc123',pass:true,...(input.includes('"invariants" with one')?{invariants:[{index:1,status:'held',evidence:'cents only'}]}:{})})
  :'{"candidate":"abc123","summary":"done"}';
 emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:answer}]}});row('end_turn',scenario==='wrong-effort'?'high':undefined);
-emit({type:'result',subtype:scenario==='failed'?'error_during_execution':'success',is_error:scenario==='failed',result:answer,num_turns:2});
+emit({type:'result',subtype:scenario==='failed'?'error_during_execution':'success',is_error:scenario==='failed',result:answer,num_turns:2,
+ usage:{input_tokens:7,output_tokens:2,cache_read_input_tokens:0,cache_creation_input_tokens:1}});

@@ -1,8 +1,8 @@
 // Re-pin the bundled Matt Pocock skills to an upstream release (default: the latest release),
 // the single update step for the skill freshness notice.
 // Usage: npm run update:skills [-- <tag-or-commit>] [--root <factory-checkout>]
-// Review the resulting diff under vendor/matt-pocock, and compare the repository-owned adaptations
-// in roles/skills (implement, tdd, code-review) with their changed upstream originals, before committing.
+// Review the resulting diff under skills/third-party/matt-pocock, and compare the repository-owned adaptations
+// in skills/worker (implement, tdd, code-review) with their changed upstream originals, before committing.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
@@ -10,11 +10,12 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {latestReleaseVersion} from '../src/github-release.ts';
+import {pocockSkillsDirectory} from '../src/engineering-skills.ts';
 
 const args=process.argv.slice(2),rootFlag=args.indexOf('--root');
 const root=rootFlag>=0?args.splice(rootFlag,2)[1]:fileURLToPath(new URL('..',import.meta.url));
 const repository='https://github.com/mattpocock/skills';
-const vendor=join(root,'vendor','matt-pocock'),manifestPath=join(vendor,'bundle.json');
+const vendor=join(root,pocockSkillsDirectory),manifestPath=join(vendor,'bundle.json');
 const manifest=JSON.parse(readFileSync(manifestPath,'utf8'));
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true});
 const blobId=text=>{const bytes=Buffer.from(text.replaceAll('\r\n','\n'));return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');};
@@ -35,7 +36,7 @@ try{
   const marker=tree.find(entry=>entry.type==='blob'&&entry.path.startsWith(prefix)&&entry.path.endsWith(`/${name}/SKILL.md`)
    &&entry.path.slice(prefix.length).split('/').length===depth+1);
   if(!marker)throw Error(`Upstream ${ref} no longer has the selected skill ${name}; decide on a replacement before re-pinning`);
-  const directory=dirname(marker.path)+'/',target=join(vendor,'.github','skills',name);
+  const directory=dirname(marker.path)+'/',target=join(vendor,name);
   rmSync(target,{recursive:true,force:true});
   skills[name]=[];
   for(const entry of tree.filter(item=>item.type==='blob'&&item.path.startsWith(directory))){
@@ -50,6 +51,6 @@ try{
  const readmePath=join(vendor,'README.md'),readme=readFileSync(readmePath,'utf8').replaceAll(manifest.revision,commit);
  writeFileSync(readmePath,readme);
  writeFileSync(manifestPath,JSON.stringify({...manifest,revision:commit,license:license.sha,readme:blobId(readme),skills},null,2)+'\n');
- console.log(`Pinned the Matt Pocock skills to ${ref} (${commit}). Review git diff vendor/matt-pocock roles/skills before committing.`);
+ console.log(`Pinned the Matt Pocock skills to ${ref} (${commit}). Review git diff skills/third-party/matt-pocock skills/worker before committing.`);
  }
 }finally{rmSync(clone,{recursive:true,force:true});}

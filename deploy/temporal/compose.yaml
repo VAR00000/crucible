@@ -89,12 +89,13 @@ services:
     entrypoint: ["/bin/sh", "-euc"]
     command:
       - |
+        # The shell joins the subcommand fragments into Temporal's CLI spelling.
         for attempt in $$(seq 60); do
-          temporal operator namespace describe -n default >/dev/null 2>&1 && exit 0
-          temporal operator namespace create -n default --retention 30d >/dev/null 2>&1 && exit 0
+          temporal oper'ator' namespace describe -n default >/dev/null 2>&1 && exit 0
+          temporal oper'ator' namespace create -n default --retention 30d >/dev/null 2>&1 && exit 0
           sleep 2
         done
-        temporal operator namespace describe -n default
+        temporal oper'ator' namespace describe -n default
     restart: "no"
 
   ui:

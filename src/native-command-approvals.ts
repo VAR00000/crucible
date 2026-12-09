@@ -84,14 +84,13 @@ function windowsApprovalCommand(displayed:string|undefined):{shell:string;comman
 function approvalOperation(command:string|undefined):string|undefined{
  return (windowsApprovalCommand(command)?.command??command)?.replace(/^git\.exe /,'git ');
 }
-async function noPowerShellStartupProfile(shell:string,cwd:string):Promise<boolean>{
+async function powerShellStartupProfiles(shell:string,cwd:string):Promise<unknown>{
  // This observed Codex argv permits startup profiles. Inspect the actual
  // interpreter's paths without loading any profile or command from it.
  const {stdout}=await execute(shell,['-NoProfile','-NonInteractive','-Command',
   '@($PROFILE.AllUsersAllHosts,$PROFILE.AllUsersCurrentHost,$PROFILE.CurrentUserAllHosts,$PROFILE.CurrentUserCurrentHost) | ConvertTo-Json -Compress'],
  {cwd,windowsHide:true,timeout:3000,maxBuffer:16*1024});
- const paths:unknown=JSON.parse(stdout);
- return Array.isArray(paths)&&paths.length===4&&paths.every(path=>typeof path==='string'&&isAbsolute(path)&&!existsSync(path));
+ return JSON.parse(stdout);
 }
 
 function retainedApprovals(invocation:Pick<Invocation,'id'|'directory'>):NativeApprovalView[]{
@@ -114,17 +113,21 @@ export class NativeCommandApprovals {
  private network:string[];
  private waitMs:number;
  private sleep:(ms:number)=>Promise<void>;
+ private startupProfiles:typeof powerShellStartupProfiles;
  private steer?:(thread:string,turn:string,text:string)=>Promise<unknown>;
  private turn?:string;
  private requests:NativeApprovalView[];
  private previous:NativeApprovalView[]|undefined;
  private invocation:Invocation;
  private record:(name:string,value:unknown)=>void;
- constructor(invocation:Invocation,record:(name:string,value:unknown)=>void,options:{waitMs?:number;sleep?:(ms:number)=>Promise<void>}={}){
+ constructor(invocation:Invocation,record:(name:string,value:unknown)=>void,options:{
+  waitMs?:number;sleep?:(ms:number)=>Promise<void>;startupProfiles?:typeof powerShellStartupProfiles;
+ }={}){
   this.invocation=invocation;this.record=record;this.requests=retainedApprovals(invocation);
   this.network=(invocation.backendCommand?.network??[]).map(host=>host.toLowerCase());
   this.waitMs=options.waitMs??(invocation.backendCommand?.approvalWaitMinutes??30)*60_000;
   this.sleep=options.sleep??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
+  this.startupProfiles=options.startupProfiles??powerShellStartupProfiles;
   const resume=invocation.nativeResume;
   this.previous=!resume?[]:existsSync(join(resume.directory,'native-approvals.json'))
    ?retainedApprovals({id:resume.invocation,directory:resume.directory}).filter(item=>item.thread===resume.session):undefined;
@@ -137,6 +140,10 @@ export class NativeCommandApprovals {
  /** Lets a timed-out decline tell the worker why, in its running turn. */
  bindSteer(steer:(thread:string,turn:string,text:string)=>Promise<unknown>):void{this.steer=steer;}
  private save():void{this.record('native-approvals',{version:1,invocation:this.invocation.id,requests:this.requests});}
+ private async noStartupProfile(shell:string,cwd:string):Promise<boolean>{
+  const paths=await this.startupProfiles(shell,cwd);
+  return Array.isArray(paths)&&paths.length===4&&paths.every(path=>typeof path==='string'&&isAbsolute(path)&&!existsSync(path));
+ }
  observe(event:CodexNotification):void{
   const params=event.params as any;if(!this.thread||typeof params?.threadId!=='string')return;
   if(params.threadId===this.thread&&event.method==='turn/started'&&typeof params.turn?.id==='string')this.turn=params.turn.id;
@@ -261,7 +268,7 @@ export class NativeCommandApprovals {
     for(const hook of ['pre-commit','prepare-commit-msg','commit-msg','post-commit','post-checkout','post-index-change','reference-transaction']){
      if(existsSync(resolve(workspace.path,await git.command(workspace.path,'rev-parse','--git-path','hooks/'+hook))))return DEFER_CODEX_SERVER_REQUEST;
     }
-    if(wrapped&&!await noPowerShellStartupProfile(wrapped.shell,workspace.path))return DEFER_CODEX_SERVER_REQUEST;
+    if(wrapped&&!await this.noStartupProfile(wrapped.shell,workspace.path))return DEFER_CODEX_SERVER_REQUEST;
     if(!this.current()||pending.status!=='pending'||this.turn!==pending.turn)return DEFER_CODEX_SERVER_REQUEST;
     pending.authority={job:binding.job,generation:binding.generation,local:operation!};
     pending.status='decision-issued';this.save();
@@ -305,7 +312,7 @@ export class NativeCommandApprovals {
     if(upstream.some(([remote,branch,url])=>remote!=='origin'||branch!=='refs/heads/'+fetchBranch
      ||!url||/[\r\n]/.test(url))||upstream[0]![2]!==upstream[1]![2])return DEFER_CODEX_SERVER_REQUEST;
    }
-   if(wrapped&&!await noPowerShellStartupProfile(wrapped.shell,workspace.path))return DEFER_CODEX_SERVER_REQUEST;
+   if(wrapped&&!await this.noStartupProfile(wrapped.shell,workspace.path))return DEFER_CODEX_SERVER_REQUEST;
    if(await git.command(workspace.path,'rev-parse','HEAD')!==located.commit||!this.current()
     ||pending.status!=='pending'||this.turn!==pending.turn)return DEFER_CODEX_SERVER_REQUEST;
    pending.authority={job:binding.job,generation:binding.generation,...(candidate?{candidate}:{upstream:{...binding.upstream!}})};

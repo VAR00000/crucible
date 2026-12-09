@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Opt-in native backend metadata qualification. No assignment or model turn is requested.
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -11,7 +12,7 @@ import {FactoryStore} from '../../src/store.ts';
 const root=mkdtempSync(resolve('.factory/backend-run-startup-')),repo=join(root,'repo'),state=join(root,'state'),app=join(root,'appdata');
 for(const directory of [repo,state,join(app,'herdr-factory')])mkdirSync(directory,{recursive:true});
 const execute=promisify(execFile),hash=file=>existsSync(file)?createHash('sha256').update(readFileSync(file)).digest('hex'):'absent';
-const userConfig=join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml'),before=hash(userConfig),backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'};
+const userConfig=join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml'),before=hash(userConfig),backend={cli:'codex',model:testModel.modelId,reasoning:'low'};
 const config=join(app,'herdr-factory/config.json'),projectFile=join(root,'project.json');
 writeFileSync(config,JSON.stringify({version:1,default:backend}));
 writeFileSync(projectFile,JSON.stringify({id:'p',repo,target:'main',checks:[{name:'baseline',kind:'test',executable:process.execPath,args:['--version']}]}));

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync} from 'node:fs';
@@ -32,11 +33,12 @@ test('catalog collection runs only the version and auth status commands of the s
 
 test('Claude is accepted for every role and invalid Claude selections fail before any cutover',()=>{
  const claude:BackendCatalog={cli:'claude',version:'2.1.332',authenticated:true,models:CLAUDE_MODELS};
- const copilot:BackendCatalog={cli:'copilot',version:'1.0.105',authenticated:true,models:[{id:'gpt-6-luna',reasoning:['low'],enabled:true}]};
- const workers:BackendConfiguration={version:1,roles:{orchestrator:{cli:'copilot',model:'gpt-6-luna',reasoning:'low'},
+ const copilot:BackendCatalog={cli:'copilot',version:'1.0.105',authenticated:true,models:[{id:testModel.modelId,reasoning:['low'],enabled:true}]};
+ const workers:BackendConfiguration={version:1,roles:{orchestrator:{cli:'copilot',model:testModel.modelId,reasoning:'low'},
   developer:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'},verifier:{cli:'claude',model:'opus',reasoning:'max'}}};
  validateBackendStartup(workers,[copilot,claude],process.cwd());
- assert.throws(()=>validateBackendModels({...workers,roles:{...workers.roles,developer:{cli:'claude',model:'gpt-6-luna',reasoning:'low'}}},[copilot,claude]),/claude model gpt-6-luna is unavailable/);
+ assert.throws(()=>validateBackendModels({...workers,roles:{...workers.roles,developer:{cli:'claude',model:testModel.modelId,reasoning:'low'}}},[copilot,claude]),
+  error=>error instanceof Error&&error.message.includes(`claude model ${testModel.modelId} is unavailable`));
  assert.throws(()=>validateBackendModels({...workers,roles:{...workers.roles,developer:{cli:'claude',model:'opus',reasoning:'extreme'}}},[copilot,claude]),/does not support reasoning extreme/);
  assert.throws(()=>validateBackendModels({...workers,roles:{...workers.roles,developer:{cli:'claude',model:'opus',reasoning:'low'}}},[copilot,{...claude,authenticated:false,models:[]}]),/authentication is unavailable/);
  validateBackendModels({...workers,roles:{...workers.roles,orchestrator:{cli:'claude',model:'opus',reasoning:'low'}}},[copilot,claude]);

@@ -1,16 +1,45 @@
 import {createHash} from 'node:crypto';
 import type {DashboardView,GoalResult,GoalView} from './dashboard-model.ts';
+import {stallDefaults,type StallSettings} from './project.ts';
+import type {RemoteWriterInput} from './remote-writer.ts';
 
-export const watchKinds=['needs-owner','banner','goal-ended','idle','progress'] as const;
+export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','escalation'] as const;
+export type WakeKind=typeof wakeKinds[number];
+export const watchKinds=[...wakeKinds,'progress','scheduled','hold-resolved'] as const;
 export type WatchKind=typeof watchKinds[number];
-type EventDetails={kind:WatchKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown'};
-export type WatchEvent={id:string;time:string}&EventDetails;
+const remoteWriterKinds=['remote-writer-request','remote-writer-cancelled'] as const;
+export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
+type EventKind=WatchKind|typeof remoteWriterKinds[number];
+export type EventResolution={actor:string;at:string;decision:string};
+type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
+  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
+  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'>;remoteWriterSession?:string};
+export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
+
+export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';
+export const ownerNoticeKinds="('needs-owner','stalled')";
+export const matchesWatchKind=(kind:string,events:string)=>`(${kind} IN (${events}) OR ${kind}='stalled' AND 'needs-owner' IN (${events}))`;
+
+export interface StallEvidence {case:'ci'|'resource'|'activity'|'stranded';step:string;since:string;waitsFor:string}
+export interface StallSample extends Omit<StallEvidence,'since'|'waitsFor'> {
+  attempt:string;
+  outcome?:string;
+  since?:string;
+  waitsFor?:string;
+  provider?:'active'|'absent';
+  timeoutAt?:string;
+}
+export interface StallGoal {samples:StallSample[];thresholds?:StallSettings;unavailableOutcomes?:string[];strandedUnknown?:boolean}
 
 export interface WatchCandidate {
   key:string;
+  legacyKeys?:string[];
   event:EventDetails;
   stable?:true;
   hold?:string;
+  outcome?:string;
+  holdType?:'planning'|'final-review'|'ticket'|'worker';
+  recipient?:string;
   history?:true;
   occurredAt?:string;
 }
@@ -19,79 +48,172 @@ export interface WatchObservation {
   complete:boolean;
   active:string[];
   uncertain:string[];
+  uncertainOutcomes?:Record<string,string[]>;
   candidates:WatchCandidate[];
   goals?:Record<string,{project:string;ticket:string|null}>;
   missing?:string[];
   reconcile?:boolean;
+  stallGoals?:Record<string,Pick<StallGoal,'unavailableOutcomes'|'strandedUnknown'>>;
+  uncertainStalls?:string[];
 }
 
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
+  'worker-recovery':'The Factory worker cannot restart.','worker-down':'The Factory worker is down.'};
+export const isDashboardBannerSummary=(reason:string)=>Object.values(bannerReasons).includes(reason);
+export const workerApprovalWatchKey=(run:string,invocation:string,thread:string,requestId:string|number)=>
+  identity(run,'approval',invocation,thread,requestId);
+export const planningWatchHold=(goal:string,index:number,question:string)=>identity(goal,'planning',index,question.trim().slice(0,6000));
+export function failedPlanningNotice(goal:string,project:string,revision:number|undefined):WatchCandidate {
+  return {key:identity(goal,'planning-failed',revision),stable:true,
+    event:{kind:'needs-owner',goal,project,ticket:null,reason:'Planning failed. Review or discard the draft.'}};
+}
+export function planningQuestionNotice(goal:string,project:string,ticket:string|null,question:string|undefined,
+  index:number|undefined,fallbackTurn?:string):WatchCandidate {
+  return {key:identity(goal,'question',index??fallbackTurn,question),stable:true,holdType:'planning',
+    hold:index!==undefined&&question?planningWatchHold(goal,index,question):undefined,
+    event:{kind:'needs-owner',goal,project,ticket,reason:'An Orchestrator planning reply is needed.'}};
+}
 const ticketLabel=(label?:string)=>label&&/^(?:AB)?#\d+$/.test(label)?label:null;
-const goalTicket=(goal:GoalView)=>goal.tickets.length===1?goal.tickets[0]?.label:undefined;
+const goalTicket=(goal:GoalView)=>goal.tickets.length===1&&!goal.outcomes.some(outcome=>outcome.step==='Cancelled')?goal.tickets[0]?.label:undefined;
 
-function banner(line:string):WatchCandidate {
-  let key:string,reason:string;
-  if(line.startsWith('Temporal is not reachable')) [key,reason]=['temporal','Temporal is unreachable.'];
+function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation:WatchObservation) {
+  observation.stallGoals![goal.id]={unavailableOutcomes:confirmed.unavailableOutcomes,strandedUnknown:confirmed.strandedUnknown};
+  const {ciMinutes,resourceMinutes,activityMinutes}={...stallDefaults,...confirmed.thresholds};
+  const now=Date.parse(time);
+  for(const sample of confirmed.samples){
+    const {attempt,outcome,step,since,case:kind}=sample;
+    const key=identity(goal.id,'stalled',outcome,kind,attempt);
+    const age=(now-Date.parse(since??''))/60_000;
+    const timedOut=kind==='ci'&&now>Date.parse(sample.timeoutAt??'');
+    const waitsFor=timedOut?`The CI check exceeded its timeout. ${sample.waitsFor??''}`.trim():sample.waitsFor;
+    if(!since||!Number.isFinite(age)||!waitsFor||kind==='ci'&&age>ciMinutes&&!timedOut&&!sample.provider){
+      observation.uncertainStalls!.push(key);
+      continue;
+    }
+    const stalled=kind==='ci'?timedOut||sample.provider==='absent'&&age>ciMinutes:
+      kind==='resource'?age>resourceMinutes:kind==='activity'?age>activityMinutes:age>=0;
+    if(!stalled)continue;
+    const ticket=ticketLabel(outcome===undefined?goalTicket(goal):goal.outcomes.find(item=>item.key===outcome)?.ticket?.label);
+    const stall={case:kind,step,since,waitsFor};
+    const reason=`Stalled ${goal.project}${ticket?' '+ticket:''} · ${step} since ${since}. ${waitsFor}`;
+    observation.candidates.push({key,outcome,event:{kind:'stalled',project:goal.project,goal:goal.id,ticket,reason,stall}});
+  }
+}
+
+export function dashboardBanner(line:string):WatchCandidate {
+  const budget=/^Cost budget \[([\w/-]+)\] (.*? reached 80% of its limit\.)/.exec(line);
+  if(budget){
+    const warningKey='cost-budget:'+budget[1];
+    return {key:warningKey,stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:budget[2]!,warningKey}};
+  }
+  let condition:keyof typeof bannerReasons='generic';
+  if(line.startsWith('Temporal is not reachable')) condition='temporal';
   else if(line.startsWith('No Factory worker is running for this state. ')) {
     const advice=line.slice('No Factory worker is running for this state. '.length);
-    [key,reason]=advice.startsWith('Factory worker restarts are failing.')||advice.startsWith('Factory worker restart is waiting because worker.log could not record the attempt.')
-      ?['worker-recovery','The Factory worker cannot restart.']
-      :['worker-down','The Factory worker is down.'];
-  } else [key,reason]=[identity(line),'The dashboard raised a warning.'];
-  return {key:'banner:'+key,event:{kind:'banner',project:null,goal:null,ticket:null,reason}};
+    condition=advice.startsWith('Factory worker restarts are failing.')||advice.startsWith('Factory worker restart is waiting because worker.log could not record the attempt.')
+      ?'worker-recovery':'worker-down';
+  }
+  const warningKey='banner:'+(condition==='generic'?'':condition+':')+identity(line);
+  return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey}};
 }
 
 const goalReasons:Readonly<Record<GoalResult,string>>={
-  delivered:'Goal delivered.',blocked:'Goal blocked.',cancelled:'Goal cancelled.',terminated:'Goal terminated.',failed:'Goal failed.','timed-out':'Goal timed out.'
+  delivered:'Goal delivered.',completed:'Goal run completed.',superseded:'Goal superseded.',blocked:'Goal blocked.',cancelled:'Goal cancelled.',terminated:'Goal terminated.',failed:'Goal failed.','timed-out':'Goal timed out.'
 };
 
 /** Use the dashboard's state and identifiers. Questions, command lines, titles, and diagnostics never become wake text. */
-export function watchObservation(view?:DashboardView,problem?:string):WatchObservation {
+export function watchObservation(view?:DashboardView,problem?:string,stalls?:ReadonlyMap<string,StallGoal>):WatchObservation {
   const observation:WatchObservation={time:view?.at??new Date().toISOString(),complete:!!view,active:[],uncertain:[],candidates:[]};
   const {candidates,active,uncertain}=observation;
   if(problem) candidates.push({key:'poll-error',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'The dashboard could not refresh Factory state.'}});
   if(!view)return observation;
   observation.reconcile=!view.banners.some(line=>line.startsWith('Temporal is not reachable'));
   observation.missing=[];
+  if(stalls){
+    observation.stallGoals=Object.create(null);
+    observation.uncertainStalls=[];
+    for(const [id,sample] of stalls)if(!sample.samples.length)
+      observation.stallGoals![id]={unavailableOutcomes:sample.unavailableOutcomes,strandedUnknown:sample.strandedUnknown};
+  }
   observation.goals=Object.create(null) as NonNullable<WatchObservation['goals']>;
-  candidates.push(...view.banners.map(banner));
+  candidates.push(...view.banners.map(dashboardBanner));
   const goals=new Map([...view.history,...view.drafts,...view.needsYou,...view.running].map(goal=>[goal.id,goal]));
   const needs=new Set(view.needsYou.map(goal=>goal.id));
   for(const goal of goals.values()) {
     const goalEvent=(kind:WatchKind,reason:string,ticket=goalTicket(goal)):EventDetails=>({kind,project:goal.project,goal:goal.id,ticket:ticketLabel(ticket),reason});
-    const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,hold?:string)=>candidates.push({key,
-      event:goalEvent('needs-owner',reason,ticket),...(stable?{stable:true}:{}),...(hold?{hold}:{})});
+    const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,holdType:WatchCandidate['holdType'],hold?:string,outcome?:string,legacyKeys?:string[])=>candidates.push({key,
+      event:goalEvent('needs-owner',reason,ticket),...(stable?{stable:true}:{}),...(hold?{hold}:{}),holdType,outcome,...(legacyKeys?{legacyKeys}:{})});
     const run=goal.temporal??goal.id;
-    const planning=needs.has(goal.id)&&(goal.openPlanningQuestion||goal.state==='question');
+    const planning=(needs.has(goal.id)||goal.draft)&&(goal.openPlanningQuestion||goal.state==='question'&&goal.need?.kind!=='dependent-continuation');
     observation.goals[goal.id]={project:goal.project,ticket:ticketLabel(goalTicket(goal))};
     if(goal.historyMissing&&!goal.result)observation.missing.push(goal.id);
     else if(goal.active)active.push(goal.id);
     if(goal.state==='unknown'||goal.stale&&!goal.result)uncertain.push(goal.id);
-    if(planning) {
+    const staleOutcomes=goal.outcomes.filter(outcome=>outcome.stale).map(outcome=>outcome.key);
+    if(goal.active&&staleOutcomes.length)
+      (observation.uncertainOutcomes??=Object.create(null))[goal.id]=staleOutcomes;
+    const stallGoal=stalls?.get(goal.id);
+    if(stallGoal&&goal.active&&!goal.historyMissing&&goal.state!=='unknown'&&!goal.result)
+      observeStalls(goal,stallGoal,observation.time,observation);
+    if(planning&&goal.planningReadbackFailed)candidates.push(failedPlanningNotice(goal.id,goal.project,goal.revision));
+    else if(planning) {
       const question=goal.openPlanningQuestion??goal.question;
       const index=goal.conversation?.findLastIndex(message=>message.role==='assistant'&&!!question&&message.text.startsWith(question));
-      const turn=index!==undefined&&index>=0?index:goal.openPlanningQuestion?undefined:goal.since;
-      notice(identity(goal.id,'question',turn,question),'An Orchestrator planning reply is needed.',undefined,true);
+      candidates.push(planningQuestionNotice(goal.id,goal.project,ticketLabel(goalTicket(goal)),question,
+        index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since));
     }
     if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
-      notice(identity(run,'final-review',goal.aggregateHold.id),'The final review needs a re-check decision.',undefined,true,goal.aggregateHold.id);
-    if(!goal.stale&&needs.has(goal.id)&&goal.active)for(const outcome of goal.outcomes) {
+      notice(identity(run,'final-review',goal.aggregateHold.id),goal.aggregateHold.publication
+        ?'Joint publication needs a re-check decision.':'The final review needs a re-check decision.',undefined,true,'final-review',goal.aggregateHold.id);
+    if(!goal.stale)for(const outcome of goal.outcomes) {
+      if(outcome.stale||!outcome.cancelledPrerequisites?.length)continue;
+      candidates.push({key:identity(run,outcome.key,'cancelled-prerequisite'),outcome:outcome.key,stable:true,
+        ...(!goal.active?{history:true,occurredAt:goal.endedAt}:{}),event:goalEvent('needs-owner',
+          'A cancelled prerequisite prevented this ticket from starting.',outcome.ticket?.label)});
+    }
+    if(goal.active)for(const outcome of goal.outcomes) {
       const ticket=outcome.ticket?.label;
+      const attention=needs.has(goal.id);
+      if(attention&&outcome.state==='blocked'&&!outcome.needsOwner){
+        // A parent receipt can establish a block even when the child report is unavailable.
+        candidates.push({key:identity(run,outcome.key,'blocked'),
+          legacyKeys:outcome.temporal?[identity(outcome.temporal,outcome.key,'blocked')]:undefined,
+          event:goalEvent('needs-owner','A ticket is blocked.',ticket),stable:true,outcome:outcome.key});
+      }
+      const freshProgress=attention&&!goal.stale&&!outcome.stale;
       const approval=outcome.approval;
-      if(approval&&!approval.answered)notice(identity(run,'approval',approval.invocation,approval.thread,approval.requestId),'A worker needs approval.',ticket,true);
-      if(outcome.step.endsWith(' waiting at a terminal prompt'))
-        notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since);
-      if(outcome.needsOwner) {
-        const reason=outcome.needsOwner==='recheck'?'A ticket needs a re-check decision.':
-          outcome.needsOwner==='replan'?'A ticket needs a re-planning decision.':'A ticket needs an owner decision.';
-        notice(identity(outcome.temporal??run,outcome.key,'hold',outcome.hold??outcome.since),reason,ticket,!!(outcome.hold??outcome.since),outcome.hold);
+      if(freshProgress&&approval&&!approval.answered)notice(workerApprovalWatchKey(run,approval.invocation,approval.thread,approval.requestId),
+        'A worker needs approval.',ticket,true,'worker',undefined,outcome.key);
+      if(freshProgress&&outcome.step.endsWith(' waiting at a terminal prompt'))
+        notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since,'worker',undefined,outcome.key);
+      const kind=outcome.parentHold?.kind??(freshProgress?outcome.needsOwner:undefined);
+      if(kind) {
+        const reason=kind==='recheck'?'A ticket needs a re-check decision.':
+          kind==='replan'?'A ticket needs a re-planning decision.':'A ticket needs an owner decision.';
+        const hold=outcome.parentHold?.id??outcome.hold;
+        const previousKey=identity(outcome.temporal??run,outcome.key,'hold',hold??outcome.since);
+        // A ticket's hold keeps its identity across parent and child reads, including a child retry.
+        const key=hold?identity(run,outcome.key,'hold',hold):previousKey;
+        notice(key,reason,ticket,!!(hold??outcome.since),'ticket',hold,outcome.key,key===previousKey?undefined:[previousKey]);
       }
     }
-    for(const outcome of goal.outcomes)if(outcome.state==='delivered'&&outcome.step==='Delivered'&&outcome.ticket) {
+    if(!goal.stale&&needs.has(goal.id))for(const card of goal.needs??[]){
+      if(!card.attention||card.answered||card.outcome&&staleOutcomes.includes(card.outcome))continue;
+      const reason=card.kind==='external-wait'?'Work is waiting for your attention.':
+        card.kind==='dependent-continuation'?'Dependent tickets are ready to start.':undefined;
+      if(reason)notice(identity(run,card.kind,card.outcome,card.id),reason,card.ticket,true,undefined,undefined,card.outcome);
+    }
+    for(const outcome of goal.outcomes)if(!outcome.stale&&outcome.state==='delivered'&&outcome.step==='Delivered'&&outcome.ticket) {
       candidates.push({key:identity(run,'progress',outcome.key),event:goalEvent('progress','Ticket delivered.',outcome.ticket.label),
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
-    if(goal.result)candidates.push({key:identity(run,'end',goal.result),event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},
+    for(const outcome of goal.outcomes)if(!outcome.stale&&!goal.active&&goal.result!=='blocked'&&outcome.state==='blocked'&&outcome.ciFailed){
+      candidates.push({key:identity(run,'ci-failed',outcome.key),event:goalEvent('progress','Ticket stopped after a remote CI failure.',outcome.ticket?.label),
+        stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
+    }
+    if(goal.result)candidates.push({key:identity(run,'end'),legacyKeys:Object.keys(goalReasons).map(result=>identity(run,'end',result)),
+      event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},
       stable:true,history:true,occurredAt:goal.endedAt});
   }
   return observation;

@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Opt-in Windows public-chat startup proof. No human/model turn is submitted.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,realpathSync} from 'node:fs';
@@ -19,7 +20,7 @@ import {writeNativeTestPolicy,probeNativeTestPolicy} from './codex-test-policy.t
 import {writeGuardedPublicCodex,assertGuardedPublicCodex} from './codex-public-policy.ts';
 
 const guardedMode=process.argv.includes('--guarded'),modelCutover=process.argv.includes('--model-cutover');
-assert.ok(!guardedMode||!modelCutover,'The guarded public test permits only Luna/Low; High metadata qualification is a separate zero-turn mode');
+assert.ok(!guardedMode||!modelCutover,'The guarded public test permits only test model/Low; High metadata qualification is a separate zero-turn mode');
 const root=mkdtempSync(resolve('.factory/public-backend-startup-')),repo=join(root,'repo'),state=join(root,'state'),app=join(root,'appdata');
 const cli=resolve(process.argv.includes('--source')?'src/cli.ts':'dist/src/cli.js');assert.ok(existsSync(cli),'Build the factory before public startup qualification');
 for(const directory of [repo,state,join(app,'herdr-factory')])mkdirSync(directory,{recursive:true});
@@ -29,7 +30,7 @@ const git=async(...args)=>(await execute('git',args,{cwd:repo,windowsHide:true,t
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=file=>existsSync(file)?createHash('sha256').update(readFileSync(file)).digest('hex'):'absent';
 const canonical=path=>win32.toNamespacedPath(realpathSync.native(path)).toLowerCase();
 const userConfig=join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml'),userFactory=join(process.env.LOCALAPPDATA,'herdr-factory/config.json');
-const before={provider:hash(userConfig),factory:hash(userFactory)},binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'};
+const before={provider:hash(userConfig),factory:hash(userFactory)},binding={cli:'codex',model:testModel.modelId,reasoning:'low'};
 // The changed-effort variant is metadata-only, including its initial High setting.
 // It never submits human text; all actual inference remains prohibited.
 const initialBinding=modelCutover?{...binding,reasoning:'high'}:binding;
@@ -111,7 +112,7 @@ try{
  const settings=json(join(directory,'native-session.json'));
  assert.deepEqual(native.backend,initialBinding);assert.equal(ready.session,native.session);assert.equal(settings.model,initialBinding.model);assert.equal(settings.reasoning,initialBinding.reasoning);
  assert.equal(json(join(directory,'native-cli.json')).version,QUALIFIED_BACKEND_VERSIONS.codex);assert.equal(canonical(settings.cwd),canonical(repo));
- assert.ok(observesCodexFooter(json(join(directory,'native-ui-screen.json')),{modelId:initialBinding.model,modelName:'GPT-6-Luna',reasoning:initialBinding.reasoning,session:native.session}));
+ assert.ok(observesCodexFooter(json(join(directory,'native-ui-screen.json')),{modelId:initialBinding.model,modelName:testModel.modelId.toUpperCase(),reasoning:initialBinding.reasoning,session:native.session}));
  assert.equal(store.runnerIsAlive(),true);assert.equal(store.runnerOwner().protocol,RUNNER_PROTOCOL);
  for(const tuple of Object.values(store.selection().backend.configuration.roles))assert.deepEqual(tuple,initialBinding);
  assert.equal(store.selection().requested,undefined);assert.equal(store.nativeFrontends(project.id).length,1);
@@ -145,7 +146,7 @@ try{
   for(const tuple of Object.values(store.selection().backend.configuration.roles))assert.deepEqual(tuple,binding);
   const selected=json(join(directory,'native-session.json'));assert.equal(selected.model,binding.model);assert.equal(selected.reasoning,binding.reasoning);
   assert.equal(json(join(directory,'native-cli.json')).version,QUALIFIED_BACKEND_VERSIONS.codex);assert.equal(canonical(selected.cwd),canonical(repo));
-  assert.ok(observesCodexFooter(json(join(directory,'native-ui-screen.json')),{modelId:binding.model,modelName:'GPT-6-Luna',reasoning:binding.reasoning,session:native.session}));
+  assert.ok(observesCodexFooter(json(join(directory,'native-ui-screen.json')),{modelId:binding.model,modelName:testModel.modelId.toUpperCase(),reasoning:binding.reasoning,session:native.session}));
   assert.equal(inspectWorkerJob(previous.owner.job),-1);assert.notEqual(processIdentity(previous.owner.pid),previous.owner.identity);
   await until(async()=>inspectWorkerJob(firstLauncher.job)===-1&&(await hc('get','--json',firstLauncher.terminal)).state==='finished',15000);
   assert.notEqual(processIdentity(owner.pid),owner.identity);

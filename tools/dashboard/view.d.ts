@@ -1,10 +1,11 @@
 import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink} from '../../src/dashboard-model.ts';
+import type {ProjectTrackerQueue} from '../../src/dashboard-tracker.ts';
 
 export function duration(ms:number):string;
 export function checkSeconds(value?:number):string;
-export function checkResults(item:Pick<OutcomeView,'pipeline'>):{lines:string[];total?:string};
+export function checkResults(item:Pick<OutcomeView,'pipeline'|'mutation'>):{lines:string[];total?:string};
 export function workerOutput(item:Pick<OutcomeView,'state'|'workerOutput'>):{role?:string;text:string}[];
-export function ticketFindings(item:Pick<OutcomeView,'pipeline'|'findings'|'reason'>):{lines:string[];empty?:string};
+export function ticketFindings(item:Pick<OutcomeView,'pipeline'|'findings'|'reason'|'followUps'>):{lines:string[];empty?:string};
 export function since(value:string|undefined,now?:number,compact?:boolean):string;
 export function ago(value:string|undefined,now?:number):string;
 export function stepDuration(step:StepView,now?:number):string;
@@ -20,6 +21,7 @@ export function goalStatus(goal:Partial<GoalView>,card?:Pick<OwnerCase,'attentio
   DisplayStatus&{wholeGoalHold:boolean};
 export function outcomeStatus(outcome:Partial<OutcomeView>,card?:Pick<OwnerCase,'attention'|'answered'>):DisplayStatus;
 export function ticketLabel(outcome?:Partial<OutcomeView>):string;
+export function trackerLabelOf(outcome?:Partial<OutcomeView>):string|undefined;
 export function trackerLinks(goal:GoalView,outcome?:OutcomeView):(TicketLink&{text:string})[];
 export function stepIcon(state:string):string;
 export const goalWideActions:ReadonlySet<string>;
@@ -40,11 +42,15 @@ export function dashboardSnapshot(snapshot:DashboardView):DashboardView;
 export function withEarlier(goal:GoalView,history:GoalView[]):GoalView&{earlier:GoalView[]};
 export function splitProgress(goal:GoalView):string;
 export function projectTicketReason(entry:ProjectTicket,holds:Map<string,string[]>,names:Map<string,string>):string;
-export type LaneMarker = 'passed'|'failed'|'running'|'owner'|'unreached'|'neutral';
-export function pipelineLanes(item:Pick<OutcomeView,'step'|'pipeline'|'since'|'reason'|'needsOwner'|'approval'|'rulingSteps'>&{state:OutcomeView['state']|GoalView['state'];needsYou?:boolean},card?:OwnerCase):
-  {label:string;steps:(StepView&{marker:LaneMarker;current:boolean;connected:boolean;currentStatus?:string;reason?:string})[]}[];
-export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;updated?:string}
-export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'ticket'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
+export type LaneMarker = 'passed'|'failed'|'running'|'owner'|'stopped'|'unreached'|'neutral';
+export function pipelineLanes(item:Pick<OutcomeView,'step'|'pipeline'|'since'|'reason'|'needsOwner'|'approval'|'rulingSteps'|'decisions'>&{state:OutcomeView['state']|GoalView['state'];needsYou?:boolean},card?:OwnerCase):
+  {label:string;steps:(StepView&{marker:LaneMarker;current:boolean;connected:boolean;currentStatus?:string;reason?:string;decisions?:OutcomeView['decisions']})[]}[];
+export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;currentStep?:string;updated?:string;running?:boolean;startedAt?:string;ticketIdentity?:string}
+export function queueRow(goal:GoalView,outcome?:OutcomeView,live?:LiveRow):QueueRow&{goal:GoalView};
+export interface NowRow extends QueueRow {goal?:GoalView;bucket:ReturnType<typeof dashboardTickets>[number]['bucket'];chip:Pick<DisplayStatus,'label'|'tone'>}
+export function nowBoard(snapshot:DashboardView,blocks:ProjectBlock[],trackers?:Map<string,ProjectTrackerQueue|undefined>,now?:number):
+  {id:string;label:string;glyph:string;tone:string;rows:NowRow[];count:number}[];
+export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'running'|'ticket'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
 export function richText(text:string|undefined):{text:string;bold?:boolean}[];
 export function isLong(text:string|undefined):boolean;
 type Shown = Pick<DashboardView,'running'|'needsYou'|'history'>&{drafts?:GoalView[];recent?:GoalView[]};
@@ -59,21 +65,27 @@ export const PHASES:Record<string,{icon:string;word:string}>;
 export function graphNode(outcome:OutcomeView,goal:{outcomes:OutcomeView[]},runs?:Map<string,number>):{key:string;label:string;title:string;phase:string;
   icon:string;word:string;now:boolean;round:string;detail:string;runs:number};
 export function ticketRuns(view:Shown,goal:GoalView):Map<string,number>;
-export function phaseOf(outcome:Pick<OutcomeView,'phase'|'state'>):string;
+export function phaseOf(outcome:Pick<ProjectGraphOutcome,'phase'|'state'>):string;
 export function working(outcome:OutcomeView):boolean;
+export function dashboardTickets(view:Shown):{goal:GoalView;outcome:OutcomeView;bucket:'running'|'needs'|'queued'|'delivered'}[];
 export interface LiveRow {goal:GoalView;outcome?:OutcomeView;ownerCase?:OwnerCase;value:DisplayStatus;ticket:string;title:string;phase:string;role:string;doing:string;since?:string;tail?:GoalView['tail'];
   /** A contributor of a team ticket, shown under its lead. */ sub?:true;decided?:OutcomeView['decided']}
 export function liveRows(goal:GoalView):LiveRow[];
-export function figure(goal:GoalView,now?:number):string;
-export interface ProjectTicket {key:string;outcome:OutcomeView;goal:GoalView;runs:number;deps:string[];request:string;
+export function activitySummary(activity:NonNullable<GoalView['tail']>,currentRole?:string):string;
+export function figure(goal:GoalView,now?:number,ticketsShown?:boolean):string;
+type ProjectGraphOutcome = Omit<OutcomeView,'phase'>&{phase?:OutcomeView['phase']|'open'|'tracker-queued'};
+export interface ProjectTicket {key:string;outcome:ProjectGraphOutcome;goal?:GoalView;runs:number;deps:string[];request?:string;
   /** The prerequisites it still waits for, by their latest state. */
   waitsFor?:string[]}
-export function projectTickets(view:Shown,project:string):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
-export interface ProjectBlock {id:string;name:string;mark:string;line:string;canStart:boolean;orchestrator?:DashboardView['projects'][number]['orchestrator'];
+export function projectTickets(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
+export interface ProjectBlock {id:string;name:string;mark:string;line:string;details:string;canStart:boolean;warnings:string[];orchestrator?:DashboardView['projects'][number]['orchestrator'];
   running:GoalView[];attention:OwnerCase[];drafts:GoalView[];history:(GoalView&{earlier:GoalView[]})[];idle:boolean;archived:boolean;needsCount:number;nowCount:number}
 export function projectBlocks(view:Shown&Pick<DashboardView,'projects'>,now?:number,showArchived?:boolean):ProjectBlock[];
 export function archivedCount(view:Pick<DashboardView,'projects'>):number;
 export const GRAPH:{width:number;height:number;layerGap:number;gap:number;dummy:number;componentGap:number};
 export interface GraphItem {key:string;deps?:string[];order?:number;busy?:boolean}
-export function graphLayout<T extends GraphItem>(items:T[],size?:typeof GRAPH,direction?:'across'|'down'):{nodes:{key:string;x:number;y:number;w:number;h:number;item:T}[];
-  edges:{from:string;to:string;points:[number,number][];d:string;head:string}[];width:number;height:number};
+interface GraphLayout<T> {nodes:{key:string;x:number;y:number;w:number;h:number;item:T}[];
+  edges:{from:string;to:string;points:[number,number][];d:string;head:string;offsetX?:number}[];width:number;height:number}
+export function graphLayout<T extends GraphItem>(items:T[],size?:typeof GRAPH,direction?:'across'|'down'):GraphLayout<T>;
+export function projectGraphLayout<T extends GraphItem&{queued?:boolean}>(items:T[],portrait:boolean):GraphLayout<T>;
+export function machineLeaseRow(view:DashboardView|undefined):{label:string;since:string|undefined}[];

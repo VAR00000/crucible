@@ -14,6 +14,7 @@
       "node"
     ]
   },
+  "exclude": ["src/temporal"],
   "include": [
     "src/**/*.ts",
     "test/**/*.ts"

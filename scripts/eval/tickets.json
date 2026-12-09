@@ -1,0 +1,68 @@
+{
+  "checks": [
+    {"name": "ledger unit tests", "executable": "node", "args": ["--test", "eval-ledger/ledger.test.mjs"]}
+  ],
+  "tickets": [
+    {
+      "id": "category-filter", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Add filterByCategory(items, category) to eval-ledger/ledger.mjs and test it.",
+      "cases": ["Keep only exact, case-sensitive category matches in input order.", "Return an empty array when nothing matches. Leave the input array unchanged."]
+    },
+    {
+      "id": "date-range-boundary", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Fix the inclusive end-date bug in inDateRange in eval-ledger/ledger.mjs and add a regression test.",
+      "cases": ["Keep entries whose dates equal either bound, including a one-day range.", "Exclude entries outside the two bounds and keep input order."]
+    },
+    {
+      "id": "sort-preserves-input", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Fix sortByDate in eval-ledger/ledger.mjs so callers can reuse the original array. Add regression tests.",
+      "cases": ["Return a distinct array sorted by ascending date without mutating the input.", "Preserve input order for equal dates."]
+    },
+    {
+      "id": "simplify-category-totals", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Refactor totalsByCategory in eval-ledger/ledger.mjs to update each category through a single accumulation path.",
+      "cases": ["Preserve the Map return type and first-seen category order.", "Keep zero and negative contributions and sum repeated categories.", "Keep the public API and cover the preserved behavior with tests."]
+    },
+    {
+      "id": "export-format", "seed": "eval-ledger-v1", "flow": "intake", "timeoutSeconds": 900,
+      "expectedOwnerQuestions": 1, "answers": "answers/export-format.json",
+      "request": "Add an exportEntries(ledger) function in eval-ledger/ledger.mjs to export ledger entries for another tool. The format is undecided. Ask me which format before implementing it.",
+      "cases": ["Ask exactly one owner question about the format before delivery.", "Export the ledger entries as compact JSON in insertion order with exactly one trailing newline.", "An empty ledger exports [] followed by a newline. Cover both cases with tests."]
+    },
+    {
+      "id": "remove-entry", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Add Ledger.remove(id) to eval-ledger/ledger.mjs and test it.",
+      "cases": ["Return true when an existing ID is removed and false for an absent ID.", "After every removal, balance equals the sum of remaining entries and their order stays the same.", "Allow the removed ID to be added again without changing duplicate detection for other IDs."]
+    },
+    {
+      "id": "replace-amount", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Add Ledger.setAmount(id, cents) to eval-ledger/ledger.mjs and enforce atomic validation.",
+      "cases": ["Update an existing entry and return true for safe integers, including zero and negative amounts.", "Return false for an unknown ID with a valid amount. Reject invalid amounts before mutating any entry.", "Balance equals the sum of entries after both successful and rejected updates, and insertion order stays fixed."]
+    },
+    {
+      "id": "docs-quickstart", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Expand eval-ledger/README.md with a copyable Ledger quickstart.",
+      "cases": ["Show an import, adding one valid entry, and the expected balance in cents.", "Document duplicate-ID behavior and retain the test command.", "Change only eval-ledger/README.md."]
+    },
+    {
+      "id": "negative-display", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Fix formatTotal in eval-ledger/ledger.mjs so negative currency displays with the sign before the dollar symbol. Add regression tests.",
+      "cases": ["One hundred and five negative cents displays as -$1.05.", "Positive amounts and zero keep the existing dollar prefix and two decimals."]
+    },
+    {
+      "id": "entry-lookup", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Add Ledger.get(id) to eval-ledger/ledger.mjs and test it.",
+      "cases": ["Return undefined for an absent ID.", "Return a shallow copy for a present ID. Mutating the returned label or amount must leave entries and balance unchanged."]
+    },
+    {
+      "id": "normalize-whitespace", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Make normalizeLabel in eval-ledger/ledger.mjs collapse runs of whitespace within a label to one space. Add tests.",
+      "cases": ["Trim leading and trailing whitespace and collapse internal spaces, tabs and line breaks.", "Keep letter case and punctuation. Whitespace-only input returns an empty string."]
+    },
+    {
+      "id": "docs-data-contract", "seed": "eval-ledger-v1", "flow": "submit", "timeoutSeconds": 600,
+      "request": "Document the baseline Ledger data contract in eval-ledger/README.md.",
+      "cases": ["Explain the entry fields, integer cents, ISO calendar dates and insertion order.", "Explain that entries() returns shallow copies and that duplicate IDs are rejected.", "Keep source files and unit tests unchanged."]
+    }
+  ]
+}

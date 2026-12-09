@@ -4,8 +4,8 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 
 /** Bundled tools follow their publisher's latest release; each download is checked against that release's checksums.txt. */
-export async function sha256File(path:string,timeoutMs=30000):Promise<string>{
- const hash=createHash('sha256'),signal=AbortSignal.timeout(timeoutMs);
+export async function sha256File(path:string,timeout:number|AbortSignal=30000):Promise<string>{
+ const hash=createHash('sha256'),signal=typeof timeout==='number'?AbortSignal.timeout(timeout):timeout;
  for await(const chunk of createReadStream(path,{signal,highWaterMark:1024*1024}))hash.update(chunk as Buffer);
  return hash.digest('hex');
 }

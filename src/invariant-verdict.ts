@@ -11,14 +11,15 @@ export const ROLE_ASSIGNMENT='\n\nAssignment:\n';
 export const ROLE_EVIDENCE='\n\nBefore returning the role\'s JSON result';
 
 /** The numbered (or bulleted) items of an ARCHITECTURE.md invariants section; continuation lines stay with their item. */
-export function listInvariants(section:string):Invariant[]{
+export function listInvariants(section:string,{numberedOnly=false}={}):Invariant[]{
   const items:Invariant[]=[];
   for(const line of section.replaceAll('\r\n','\n').split('\n')){
     const numbered=/^\s{0,3}(\d+)[.)]\s+(.*)$/.exec(line),bullet=numbered?undefined:/^\s{0,3}[-*+]\s+(.*)$/.exec(line);
     if(numbered)items.push({index:Number(numbered[1]),rule:numbered[2]!.trim()});
-    else if(bullet)items.push({index:items.length+1,rule:bullet[1]!.trim()});
+    else if(bullet&&!numberedOnly)items.push({index:items.length+1,rule:bullet[1]!.trim()});
     else if(line.trim()&&items.length)items.at(-1)!.rule+=' '+line.trim();
   }
+  if(numberedOnly)return items;
   const distinct=new Set(items.map(item=>item.index)).size===items.length;
   if(items.length&&!distinct)items.forEach((item,position)=>{item.index=position+1;});
   return items.length?items:section.trim()?[{index:1,rule:section.trim()}]:[];
@@ -33,6 +34,13 @@ export function suppliedAssignment(input:string|undefined):Record<string,unknown
     const value:unknown=JSON.parse(input.slice(start+ROLE_ASSIGNMENT.length,end));
     return value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
   }catch{return;}
+}
+
+export function withAssignmentAcceptance(input:string,acceptance:string[]):string{
+  const task=suppliedAssignment(input);
+  if(!task)throw Error('The retained role input has no assignment');
+  const end=input.lastIndexOf(ROLE_EVIDENCE),start=input.lastIndexOf(ROLE_ASSIGNMENT,end)+ROLE_ASSIGNMENT.length;
+  return input.slice(0,start)+JSON.stringify({...task,acceptance},null,2)+input.slice(end);
 }
 
 /** The invariants supplied in an assignment's `architecture`, and the decisions its ticket explicitly changes. */
@@ -68,6 +76,31 @@ export function invariantsReminder(verdict:Record<string,unknown>|undefined,inpu
   if(!verdict||assignment?.role!=='verifier'||verdict.waiting)return;
   const {invariants}=suppliedInvariants(assignment);
   return invariants.length&&missingInvariants(invariants,verdict.invariants).length?INVARIANTS_REMINDER:undefined;
+}
+
+const CANDIDATE_MARKER='\n\nVerification candidate:\n';
+/** The acceptance a Verifier judges: the narrowed list beside its candidate when one was supplied, else the assignment's. */
+export function reviewedAcceptance(input:string|undefined,assignment=suppliedAssignment(input)):unknown{
+  const start=input?.lastIndexOf(CANDIDATE_MARKER)??-1;
+  if(input&&start>=0)try{
+    const {narrowedAcceptance}=JSON.parse(input.slice(start+CANDIDATE_MARKER.length)) as {narrowedAcceptance?:unknown};
+    if(narrowedAcceptance!==undefined)return narrowedAcceptance;
+  }catch{/* The assignment's acceptance applies. */}
+  return assignment?.acceptance;
+}
+
+/**
+ * The follow-up for a ticket verdict whose `criteria` do not match the current acceptance one to one: its met flags
+ * would be read against the wrong lines. Asked once, like a verdict that skips supplied invariants.
+ */
+export function criteriaReminder(verdict:Record<string,unknown>|undefined,input:string|undefined):string|undefined{
+  const assignment=suppliedAssignment(input);
+  if(!verdict||assignment?.role!=='verifier'||assignment.goalReview||verdict.waiting||typeof verdict.pass!=='boolean')return;
+  const acceptance=reviewedAcceptance(input,assignment);
+  if(!Array.isArray(acceptance)||!acceptance.length)return;
+  const reported=Array.isArray(verdict.criteria)?verdict.criteria.length:0;
+  if(reported===acceptance.length)return;
+  return `Your verdict reports ${reported} "criteria" ${reported===1?'entry':'entries'} for ${acceptance.length} current acceptance criteria. Reply again with only the complete JSON verdict, with exactly one {"met","note"} entry per criterion, in the order given.`;
 }
 
 /**

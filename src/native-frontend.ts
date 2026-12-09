@@ -2,7 +2,6 @@ import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join,basename,sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {setTimeout} from 'node:timers/promises';
 import type {FactoryStore,NativeFrontend} from './store.ts';
 import type {Project} from './project.ts';
@@ -21,6 +20,7 @@ import {nativeModelArgs} from './native-model.ts';
 import {attachWorkerJob} from './windows-job.ts';
 import {codebaseMemoryGuidance,codebaseMemoryProviderArgs,prepareCodebaseMemory} from './codebase-memory.ts';
 import {claudeForegroundLaunch,claudeForegroundResuming} from './claude-frontend.ts';
+import {finishNativeForegroundTurn} from './native-foreground-cost.ts';
 
 /** The stable parent of content-addressed instruction snapshots, when the snapshot lives under it. */
 export function stableInstructionDirectory(state:string,snapshot:string):string{
@@ -66,7 +66,7 @@ export async function nativeChat(store:FactoryStore,project:Project,state:string
   intake=store.reserveNativeIntake(project.id,native,intake,expected);
   captureNativeInput(store,intake.id,nativeBootstrap);
   const directory=join(state,'native',intake.id),plugin=join(directory,'plugin'),bindingPath=join(directory,'binding.json');
-  mkdirSync(join(plugin,'agents'),{recursive:true});mkdirSync(join(plugin,'hooks'),{recursive:true});
+  mkdirSync(join(plugin,'agents'),{recursive:true});
   if(startup){
     attachWorkerJob(owner.job!,owner.pid,owner.identity);owner.origin=intake.id;
     writeFileSync(join(directory,'frontend-owner.json'),JSON.stringify({job:owner.job,pid:owner.pid,identity:owner.identity}));
@@ -76,16 +76,14 @@ export async function nativeChat(store:FactoryStore,project:Project,state:string
   writeFileSync(bindingPath,JSON.stringify(binding));
   rmSync(join(directory,'mcp.json'),{force:true}); // Retire the previously generated factory transport on resume.
   const extension=import.meta.url.endsWith('.ts')?'ts':'js';
-  const bridge=fileURLToPath(new URL('./native-bridge.'+extension,import.meta.url));
   const notifications=join(directory,'notifications'),entry=join(notifications,'com.github.copilot/extensions/worker-reports');
   mkdirSync(entry,{recursive:true});
   writeFileSync(join(notifications,'plugin.json'),JSON.stringify({$schema:'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',name:'herdr-factory-reports',version:'0.1.0'}));
   const relay=new URL('./native-notifications.'+extension,import.meta.url).href;
   writeFileSync(join(entry,'extension.mjs'),`import {joinSession} from '@github/copilot-sdk/extension';\nimport {observeFactory} from ${JSON.stringify(relay)};\nawait observeFactory(joinSession,${JSON.stringify(bindingPath)});\n`);
-  writeFileSync(join(plugin,'plugin.json'),JSON.stringify({name:'herdr-factory-ui',version:'0.1.0',agents:'agents/',hooks:'hooks/hooks.json'}));
+  rmSync(join(plugin,'hooks','hooks.json'),{force:true});
+  writeFileSync(join(plugin,'plugin.json'),JSON.stringify({name:'herdr-factory-ui',version:'0.1.0',agents:'agents/'}));
   writeFileSync(join(plugin,'agents/orchestrator.agent.md'),'---\nname: orchestrator\ndescription: Crucible orchestrator\n---\n\n'+nativeAgentPrompt(suppliedInstructions));
-  const hook=(mode:string)=>({type:'command',exec:process.execPath,args:[bridge,mode,bindingPath],timeoutSec:15});
-  writeFileSync(join(plugin,'hooks/hooks.json'),JSON.stringify({version:1,hooks:{userPromptSubmitted:[hook('hook')],agentStop:[hook('stop')]}}));
   while(true){
     const active=store.list(project.id).filter(job=>['Working','Verifying','Integrating'].includes(job.phase)).length;
     const invocations=store.intakes(project.id).filter(item=>item.invocation).length;
@@ -124,6 +122,8 @@ export async function nativeChat(store:FactoryStore,project:Project,state:string
     if(code)process.exitCode=code;
   }finally{
     clearInterval(status);process.removeListener('SIGINT',ignoreInterrupt);
+    try{finishNativeForegroundTurn(bindingPath,owner.token);}
+    catch(error){process.stderr.write('Orchestrator: Could not record foreground usage. '+String(error)+'\n');}
     for(const item of store.intakes().filter(item=>item.native?.owner?.token===owner.token))store.updateIntake(item.id,item.revision,{native:{...item.native!,owner:startup?item.native!.owner:undefined,active:false}});
     reportFactoryPane('Orchestrator','idle',title);
   }

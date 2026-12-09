@@ -18,7 +18,7 @@ const root=mkdtempSync(join(tmpdir(),'hf-windows-notice-'));
  const record=JSON.parse(readFileSync(join(root,'native-notices',noticeKey,'display.json'),'utf8'));
  assert.equal(record.foregroundBefore,record.foregroundAfter,'The existing foreground stayed focused while the native notice displayed');
  assert.equal(record.iconDisposed,true);
- const manifest=JSON.parse(readFileSync(new URL('../../vendor/matt-pocock/bundle.json',import.meta.url),'utf8'));
+ const manifest=JSON.parse(readFileSync(new URL('../../skills/third-party/matt-pocock/bundle.json',import.meta.url),'utf8'));
  const tree=Object.entries(manifest.skills).flatMap(([skill,files])=>files.map(file=>({path:`skills/engineering/${skill}/${file.path}`,type:'blob',sha:file.blob})));
  let offline=true;
  const api={request:async path=>{

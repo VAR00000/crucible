@@ -1,4 +1,6 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -18,7 +20,7 @@ for(const stage of ['connect','read'])test(`retirement during native model ${sta
  const root=mkdtempSync(join(tmpdir(),'hf-retired-model-')),store=new FactoryStore(join(root,'factory.sqlite'));
  const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  const intake=store.createNativeIntake(project.id,{session,owner,backend}),file=join(root,'binding.json');
  writeFileSync(file,JSON.stringify({state:root,project:project.id,intake:intake.id,session,...owner,backend,
   codexServer:{pid:process.pid,identity:owner.identity,endpoint:'ws://127.0.0.1:1',token:'owned'},bootstrap:'Load context.'}));
@@ -53,7 +55,7 @@ test('startup retires old factory actions atomically while genuine late human in
   const pending=store.intake(intake.id);
   store.updateIntake(pending.id,pending.revision,{native:{...pending.native!,response:{input:pending.native!.input!.id,
    result:{message:'Old queued reply',notes:'Old reply',ready:false}}}});
-  const binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+  const binding={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
   const requested=store.requestSelection(project,{configuration:{version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},
    commands:{codex:{executable:process.execPath,args:[]}}},true);
   const retired=store.intake(intake.id);
@@ -112,7 +114,7 @@ test('the native Orchestrator can correct a plan twice and the third refusal end
  const factory=openNativeFactory(binding);
  try{
   const tool=factory.tools.find(t=>t.name==='factory-answer')!;
-  const valid={message:'Settled',notes:'Retain scope',ready:true,brief:{outcome:'Export',acceptance:['Works'],dependencies:[]}};
+  const valid={message:'Settled',notes:'Retain scope',ready:true,brief:{outcome:caseOutcome('Export','The CSV contains an invoice row.'),acceptance:['The CSV contains an invoice row.'],dependencies:[]}};
   const invalid=[
    {...valid,brief:{...valid.brief,acceptance:[]}},
    {...valid,brief:{...valid.brief,inputs:[{input:'Upload'}]}},

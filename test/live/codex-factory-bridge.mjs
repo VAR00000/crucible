@@ -1,4 +1,5 @@
-// Opt-in native MCP qualification. Default is model-free; --model adds one Luna/Low turn.
+import {testModel} from '../../src/test-model.ts';
+// Opt-in native MCP qualification. Default is model-free; --model adds one test model/Low turn.
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
@@ -66,7 +67,7 @@ try{
  store=new FactoryStore(join(state,'factory.sqlite'));
  const target=externalWorkspace?(await native(['branch','--show-current'])).stdout.trim()||'main':'main';
  store.registerProject({id:'fixture',repo,target,checks:[]});
- const backend={cli:'codex',model:'gpt-6-luna',reasoning:'low'},owner={pid:process.pid,identity,token:randomUUID()};
+ const backend={cli:'codex',model:testModel.modelId,reasoning:'low'},owner={pid:process.pid,identity,token:randomUUID()};
  const suppliedInstructions=process.argv.includes('--resource-catalog')||roleResources?captureInstructions(state):undefined;
  const intake=store.createNativeIntake('fixture',{session:randomUUID(),owner,backend,suppliedInstructions}),bindingFile=join(state,'binding.json');
  const capability=randomBytes(32).toString('base64url'),hash=createHash('sha256').update(capability).digest('hex');
@@ -75,7 +76,7 @@ try{
  const version=(await run(executable,['--version'],{windowsHide:true,timeout:5000})).stdout.trim();
  assert.match(version,/\b0\.166\.0\b/,'This native bridge proof targets the pinned inspected protocol');
  const mcp=`mcp_servers={herdr_factory={command=${JSON.stringify(process.execPath)},args=[${JSON.stringify(resolve('src/codex-mcp.ts'))},${JSON.stringify(bindingFile)}]}}`;
- const delegation=children?['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"']:['-c','features.multi_agent=false'];
+ const delegation=children?['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"']:['-c','features.multi_agent=false'];
  let nativeCommand={executable,args:[...testPolicy.args,'-c',mcp,...delegation]},roleManifest;
  if(codebaseMemory)nativeCommand.args.push(...codebaseMemoryProviderArgs('codex',repo,process.env.CODEBASE_MEMORY_EXECUTABLE,true));
  if(roleResources){
@@ -196,7 +197,7 @@ try{
   const requestedTool=modelControls?'factory-model':'factory-context';
   if(children)clearTimeout(deadline); // Observe this owned inference run to terminal state; never restart it on elapsed observation.
   if(children){
-   await connection.request('thread/inject_items',{threadId:thread,items:[{type:'message',role:'developer',content:[{type:'input_text',text:'Read-only native tool inheritance diagnostic. Spawn exactly one default native child named tool_lead, without model/effort overrides (defaults are explicitly gpt-6-luna/low). Give it this task: spawn exactly one default native child named tool_witness, also without overrides; tell the witness to call the inherited herdr_factory MCP factory-context tool exactly once and return its observed intake ID, then collect that actual result and report it to you. Collect the lead result and return only native-child-tools-ok after successful native tool evidence. Do not substitute a different agent type or fabricate results. Nobody may run commands, edit files, change settings, save factory answers or start factory jobs. No other delegation. Report unavailable if the required tool cannot be used.'}]}]});
+   await connection.request('thread/inject_items',{threadId:thread,items:[{type:'message',role:'developer',content:[{type:'input_text',text:`Read-only native tool inheritance diagnostic. Spawn exactly one default native child named tool_lead, without model/effort overrides (defaults are explicitly ${testModel.modelId}/low). Give it this task: spawn exactly one default native child named tool_witness, also without overrides; tell the witness to call the inherited herdr_factory MCP factory-context tool exactly once and return its observed intake ID, then collect that actual result and report it to you. Collect the lead result and return only native-child-tools-ok after successful native tool evidence. Do not substitute a different agent type or fabricate results. Nobody may run commands, edit files, change settings, save factory answers or start factory jobs. No other delegation. Report unavailable if the required tool cannot be used.`}]}]});
    roleEvents=new CodexRoleEvents(thread,()=>{});
    await Promise.race([collectCodexRole(connection,thread,backend,roleEvents,(name,value)=>writeFileSync(join(root,name+'.json'),JSON.stringify(value))),
     connection.ended.then(end=>{throw end.reason;})]);
@@ -242,7 +243,7 @@ try{
  assert.equal(store.list().length,0);assert.equal((await native(['rev-parse','HEAD'])).stdout.trim(),base);assert.equal((await native(['status','--porcelain'])).stdout.trim(),sourceStatus);
  assert.equal(userConfigHash(),beforeConfig);
  const proof={root,version,thread,nativeFactoryContext:withModel&&!modelControls,nativeModelTool:modelControls,settingsVerified,resourceCatalog,roleResourceRead,roleResourceBuilt:roleResources&&roleBuilt,codebaseMemoryEvidence,metadataFreeCallFenced:!roleResources,model:started.model,reasoning:started.reasoningEffort,modelTurnsStarted:turns,usage,childEvidence,sourcePreserved:true,userConfigPreserved:true,
-  scope:roleDisabled?'Explicit native role resource disable preserved, with no available tool or model turn.':roleResources?'Production role command, native read-only resource registration and deterministic read. No model loading, method execution or delivery proof.':children?'Read-only native nested tool inheritance, Luna/Low evidence and completed-result receipt audit; TUI roles, active controls, cutover and application delivery remain unqualified.'
+  scope:roleDisabled?'Explicit native role resource disable preserved, with no available tool or model turn.':roleResources?'Production role command, native read-only resource registration and deterministic read. No model loading, method execution or delivery proof.':children?'Read-only native nested tool inheritance, test model/Low evidence and completed-result receipt audit; TUI roles, active controls, cutover and application delivery remain unqualified.'
    :modelControls?'Native engine MCP model-tool inspection through owned observer connection; human-authorized mutation, children, roles and delivery remain unqualified.'
    :withModel?'Native engine MCP context call with actor metadata; human capture, children, roles and delivery remain unqualified.'
    :settingsVerified?'Native model catalog and authoritative settings update/readback, plus MCP initialization and metadata-free call rejection; zero inference.'

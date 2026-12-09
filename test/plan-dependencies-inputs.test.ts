@@ -77,7 +77,7 @@ test('a ticket may carry up to three team slices with disjoint files; overlappin
 });
 
 test('the plan\'s input forms and team slices reach the ticket\'s Developer and Verifier', async () => {
-  const { plannedContext } = await import('../experiments/temporal/root-assignment.ts');
+  const { plannedContext } = await import('../src/temporal/root-assignment.ts');
   const text = plannedContext({ inputs: [{ input: 'Feed pubDate', accepted: 'RFC 1123, four-digit year, numeric offset', otherwise: 'undated' }],
     team: [{ key: 'impl', files: ['src/feed.py'], acceptance: ['parses'] }, { key: 'tests', files: ['tests/test_feed.py'], acceptance: ['generated cases'] }] });
   assert.match(text, /Accepted input forms[\s\S]*- Feed pubDate: RFC 1123, four-digit year, numeric offset\. Otherwise: undated/);

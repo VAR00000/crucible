@@ -1,0 +1,423 @@
+import {createHash} from 'node:crypto';
+import {existsSync,mkdirSync,readFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {stateIdentity} from './state-home.ts';
+import type {TokenSample,UsageProvider} from './provider-usage.ts';
+
+type CostRole='orchestrator'|'developer'|'verifier'|'triage'|'rulingReview';
+interface Limit {tokens?:number;usd?:number}
+interface Price {input:number;output:number;cached:number;cacheCreation?:number}
+interface BudgetSettings {
+ goal?:Limit;
+ projectDay?:Limit;
+ machineDay?:Limit;
+ roleShares?:Partial<Record<CostRole,number>>;
+ prices?:Partial<Record<UsageProvider,Record<string,Price>>>;
+}
+export type CostPolicy=BudgetSettings;
+export interface CostScope {
+ state:string;
+ project:string;
+ repository:string;
+ goal:string;
+ ticket?:string;
+ role:CostRole;
+ repair?:number;
+}
+interface UsageRow extends CostScope {
+ day:string;
+ provider:UsageProvider|'unknown';
+ usage:TokenSample[]|'unknown';
+ model:string;
+ effort:string;
+}
+interface UsageStart {scope:CostScope;provider:UsageProvider;at:string}
+type ScopeKind='machine'|'project'|'goal'|'role';
+interface BudgetState {
+ scope:ScopeKind;
+ role?:CostRole;
+ limits:Limit;
+ spend:Spend;
+ remaining:Limit;
+ state:'open'|'warning'|'held';
+}
+interface Spend {
+ tokens:number;
+ input:number;
+ output:number;
+ cached:number;
+ cacheCreation:number;
+ unknown:number;
+ usd:number;
+ unknownCost:number;
+ usageStatus:'complete'|'unknown'|'partly unknown';
+ costStatus:'complete'|'unknown'|'partly unknown';
+}
+interface Notice {key:string;day:string;state:string;scope:ScopeKind;project:string;repository:string;goal:string;role?:CostRole}
+export interface CostWake {workflowId:string;runId:string;invocationId:string}
+interface Hold {id:string;scope:CostScope;day:string;reason:string;recheck:number;wake?:CostWake;budgets:ScopeKind[]}
+type Admission={admitted:boolean;reason?:string};
+const hash=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const utcDay=(at:string)=>at.slice(0,10);
+const now=()=>new Date().toISOString();
+const positive=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>0;
+const rate=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
+const roles=['orchestrator','developer','verifier','triage','rulingReview'];
+const providers=['codex','copilot','claude'];
+
+function object(value:unknown,field:string,keys?:readonly string[]):Record<string,unknown>{
+ if(!value||typeof value!=='object'||Array.isArray(value))throw Error(field+' must be an object');
+ const fields=value as Record<string,unknown>;
+ const invalid=keys&&Object.keys(fields).find(key=>!keys.includes(key));
+ if(invalid)throw Error(field+'.'+invalid+' is not supported');
+ return fields;
+}
+
+/** Amounts are tokens or USD. Prices are USD per million tokens, keyed by provider and reported model. */
+export function parseCostBudgets(value:unknown,where:'project'|'global'):BudgetSettings{
+ const settings=object(value,'costBudgets',where==='global'?['goal','projectDay','machineDay','roleShares','prices']:['goal','projectDay','roleShares']);
+ for(const key of ['goal','projectDay','machineDay'] as const){
+  if(settings[key]===undefined)continue;
+  const path='costBudgets.'+key,limit=object(settings[key],path,['tokens','usd']);
+  if(limit.tokens===undefined&&limit.usd===undefined)throw Error(path+' must specify tokens or usd');
+  if(limit.tokens!==undefined&&(!Number.isSafeInteger(limit.tokens)||!positive(limit.tokens)))
+   throw Error(path+'.tokens must be a positive integer');
+  if(limit.usd!==undefined&&!positive(limit.usd))throw Error(path+'.usd must be a positive number');
+ }
+ if(settings.roleShares!==undefined){
+  const shares=object(settings.roleShares,'costBudgets.roleShares',roles);
+  for(const [role,share] of Object.entries(shares)){
+   if(!positive(share)||(share as number)>1)throw Error('costBudgets.roleShares.'+role+' must be greater than 0 and at most 1');
+  }
+  if(Object.values(shares).reduce<number>((sum,share)=>sum+(share as number),0)>1+Number.EPSILON)
+   throw Error('costBudgets.roleShares must add up to at most 1');
+ }
+ if(settings.prices!==undefined){
+  const prices=object(settings.prices,'costBudgets.prices',providers);
+  for(const [provider,models] of Object.entries(prices)){
+   const path='costBudgets.prices.'+provider;
+   for(const [model,entry] of Object.entries(object(models,path))){
+    if(!model.trim())throw Error(path+' needs a model name');
+    const location=path+'.'+model,price=object(entry,location,['input','output','cached','cacheCreation']);
+    for(const key of ['input','output','cached','cacheCreation']){
+     if(key==='cacheCreation'&&price[key]===undefined)continue;
+     if(!rate(price[key]))throw Error(location+'.'+key+' must be a non-negative number');
+    }
+   }
+  }
+ }
+ return settings as BudgetSettings;
+}
+
+export function readBudgetFile(file:string|undefined,where:'project'|'global'){
+ if(!file)return {};
+ let text;
+ try{text=readFileSync(file,'utf8');}
+ catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return {};throw error;}
+ const value=JSON.parse(text)?.costBudgets;
+ return value===undefined?{}:parseCostBudgets(value,where);
+}
+
+export function readCostPolicy(projectFile?:string,globalFile?:string):CostPolicy{
+ const global=readBudgetFile(globalFile,'global'),project=readBudgetFile(projectFile,'project');
+ return mergeCostPolicy(global,project);
+}
+
+export function mergeCostPolicy(global:CostPolicy,project:CostPolicy):CostPolicy{
+ const policy={...global,...project};
+ if(Object.keys(policy.roleShares??{}).length&&!policy.goal)throw Error('costBudgets.roleShares requires a goal budget');
+ if([policy.goal,policy.projectDay,policy.machineDay].some(limit=>limit?.usd!==undefined)&&
+    !Object.values(policy.prices??{}).some(models=>Object.keys(models).length))
+  throw Error('A USD cost budget requires model prices in the global costBudgets.prices table');
+ return policy;
+}
+
+export function hasCostLimits(policy:CostPolicy):boolean{
+ return !!(policy.goal||policy.projectDay||policy.machineDay);
+}
+
+export function costLedgerFile(state:string,env:NodeJS.ProcessEnv=process.env):string{
+ const directory=env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(env.LOCALAPPDATA?join(env.LOCALAPPDATA,'Crucible-Leases'):state);
+ return join(directory,'agent-spend.sqlite');
+}
+
+export function normalizedCostState(state:string):string{
+ const identity=stateIdentity(state);
+ return process.platform==='win32'?identity.toLowerCase():identity;
+}
+
+function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
+ const total:Spend={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,usd:0,unknownCost:0,usageStatus:'complete',costStatus:'complete'};
+ let knownUsage=false,knownCost=false;
+ for(const row of rows){
+  let unknown=row.usage==='unknown',unknownCost=unknown;
+  for(const {input,output,cached,cacheCreation,model} of row.usage==='unknown'?[]:row.usage){
+   total.input+=input??0;total.output+=output??0;total.cached+=cached??0;total.cacheCreation+=cacheCreation??0;
+   // Codex input includes cached reads. The other providers report separate input and cache counters.
+   const inclusive=row.provider==='codex';
+   total.tokens+=(input??0)+(output??0)+(inclusive?0:(cached??0)+(cacheCreation??0));
+   const missingCreation=(row.provider==='claude'||row.provider==='copilot')&&cacheCreation===undefined;
+   knownUsage ||= [input,output,cached,cacheCreation].some(count=>count!==undefined);
+   unknown ||= input===undefined||output===undefined||cached===undefined||missingCreation;
+   const name=model??row.model,models=row.provider==='unknown'?undefined:prices?.[row.provider];
+   const price=name!=='unknown'&&models&&Object.hasOwn(models,name)?models[name]:undefined;
+   if(!price){unknownCost=true;continue;}
+   const paidInput=inclusive?(input!==undefined&&cached!==undefined&&input>=cached?input-cached:undefined):input;
+   const creationCost=cacheCreation===undefined?(missingCreation?undefined:0):
+    cacheCreation===0?0:price.cacheCreation===undefined?undefined:cacheCreation*price.cacheCreation;
+   const charges=[paidInput===undefined?undefined:paidInput*price.input,output===undefined?undefined:output*price.output,
+    cached===undefined?undefined:cached*price.cached,creationCost];
+   knownCost ||= charges.some((charge,index)=>charge!==undefined&&(index!==3||cacheCreation!==undefined));
+   unknownCost ||= charges.some(charge=>charge===undefined);
+   total.usd+=charges.reduce<number>((sum,charge)=>sum+(charge??0),0)/1_000_000;
+  }
+  total.unknown+=Number(unknown);
+  total.unknownCost+=Number(unknownCost);
+ }
+ if(total.unknown)total.usageStatus=knownUsage?'partly unknown':'unknown';
+ if(total.unknownCost)total.costStatus=knownCost?'partly unknown':'unknown';
+ return total;
+}
+
+function assess(scope:ScopeKind,limits:Limit,usage:Spend,role?:CostRole):BudgetState{
+ const remaining:Limit={};
+ let fraction=0;
+ for(const unit of ['tokens','usd'] as const){
+  const limit=limits[unit];
+  if(limit===undefined)continue;
+  const share=usage[unit]/limit;
+  remaining[unit]=share>=1-Number.EPSILON?0:limit-usage[unit];
+  fraction=Math.max(fraction,share);
+ }
+ return {scope,role,limits,spend:usage,remaining,state:fraction>=1-Number.EPSILON?'held':fraction>=0.8-Number.EPSILON?'warning':'open'};
+}
+
+function budgetLabel(budget:Pick<BudgetState,'scope'|'role'>,scope:CostScope):string{
+ switch(budget.scope){
+  case 'machine':return 'Machine daily budget';
+  case 'project':return 'Project '+scope.project+' daily budget';
+  case 'goal':return 'Goal '+scope.goal+' budget';
+  case 'role':return 'Goal '+scope.goal+' '+budget.role+' budget';
+ }
+}
+
+function holdReason(scope:CostScope,budgets:BudgetState[]):string{
+ const lines=budgets.map(budget=>{
+  const parts=[];
+  for(const unit of ['tokens','usd'] as const){
+   if(budget.limits[unit]===undefined)continue;
+   const format=(value:number)=>unit==='usd'?'USD '+Number(value.toPrecision(8)):value+' tokens';
+   const unknown=unit==='tokens'?budget.spend.unknown:budget.spend.unknownCost;
+   parts.push(format(budget.spend[unit])+' recorded, '+format(budget.remaining[unit]!)+' left'+
+    (unknown?' ('+(unit==='tokens'?budget.spend.usageStatus:budget.spend.costStatus)+' '+
+     (unit==='usd'?'cost':'usage')+' across '+unknown+' invocation'+(unknown===1?'':'s')+')':''));
+  }
+  return budgetLabel(budget,scope)+' reached its limit. '+parts.join('. ')+'.';
+ });
+ return lines.join(' ')+' Raise the budget and Re-check, or stop the goal.';
+}
+
+export class CostLedger {
+ private readonly db:DatabaseSync;
+ constructor(path:string,readOnly=false){
+  if(!readOnly)mkdirSync(dirname(path),{recursive:true});
+  this.db=new DatabaseSync(path,{readOnly,timeout:5000});
+  if(!readOnly)this.db.exec(`
+   CREATE TABLE IF NOT EXISTS cost_usage(id TEXT PRIMARY KEY, day TEXT NOT NULL, state TEXT NOT NULL, goal TEXT NOT NULL, document TEXT NOT NULL);
+   CREATE INDEX IF NOT EXISTS cost_usage_day ON cost_usage(day);
+   CREATE INDEX IF NOT EXISTS cost_usage_goal ON cost_usage(state,goal);
+   CREATE TABLE IF NOT EXISTS cost_notices(key TEXT PRIMARY KEY, day TEXT NOT NULL, document TEXT NOT NULL);
+   CREATE INDEX IF NOT EXISTS cost_notices_day ON cost_notices(day);
+   CREATE TABLE IF NOT EXISTS cost_holds(id TEXT PRIMARY KEY, state TEXT NOT NULL, goal TEXT NOT NULL, ticket TEXT, reason TEXT NOT NULL, scope TEXT NOT NULL, recheck INTEGER NOT NULL);
+   CREATE INDEX IF NOT EXISTS cost_holds_goal ON cost_holds(state,goal);
+  `);
+ }
+ close(){this.db.close();}
+ private transaction<T>(work:()=>T):T{
+  this.db.exec('BEGIN IMMEDIATE');
+  try{const result=work();this.db.exec('COMMIT');return result;}
+  catch(error){this.db.exec('ROLLBACK');throw error;}
+ }
+ private rows(sql:string,...args:string[]):UsageRow[]{
+  return this.db.prepare('SELECT document FROM cost_usage WHERE '+sql).all(...args).map(row=>JSON.parse(String(row.document)));
+ }
+ goalRows(state:string,goal:string){return this.rows('state=? AND goal=?',state,goal);}
+ dailyRows(at:string){return this.rows('day=?',utcDay(at));}
+ projectSpend(state:string,project:string,at:string,policy:CostPolicy){
+  const firstDay=(days:number)=>utcDay(new Date(Date.parse(at)-(days-1)*86_400_000).toISOString());
+  const projectScope="state=? AND json_extract(document,'$.project')=?";
+  const window='day BETWEEN ? AND ? AND '+projectScope;
+  const args=[firstDay(30),utcDay(at),state,project];
+  const rows=this.rows(window,...args);
+  const report=(entries:UsageRow[],visible=entries)=>({
+   total:spend(entries,policy.prices),
+   work:[...new Map(visible.map(({goal,ticket})=>[JSON.stringify([goal,ticket]),{goal,ticket}])).values()],
+  });
+  const machineDay=policy.machineDay?this.dailyRows(at):undefined;
+  // The machine total spans installations. Only this installation's tickets can be opened here.
+  const machineToday=machineDay&&{...report(machineDay,machineDay.filter(row=>row.state===state)),hasRecords:machineDay.length>0};
+  // Goal ceilings apply to the entire goal, including usage before the selected window.
+  const goalRows=policy.goal?this.rows(projectScope+' AND goal IN (SELECT goal FROM cost_usage WHERE '+window+')',state,project,...args):[];
+  return {
+   7:report(rows.filter(row=>row.day>=firstDay(7))),
+   30:report(rows),
+   today:report(rows.filter(row=>row.day===utcDay(at))),
+   machineToday,
+   goals:[...Map.groupBy(goalRows,row=>row.goal).values()].map(entries=>report(entries)),
+  };
+ }
+ private budgets(scope:CostScope,policy:CostPolicy,at:string):BudgetState[]{
+  return evaluateBudgets(scope,policy,policy.goal?this.goalRows(scope.state,scope.goal):[],
+   policy.machineDay||policy.projectDay?this.dailyRows(at):[],scope.role);
+ }
+ private warn(scope:CostScope,budgets:BudgetState[],at:string){
+  const day=utcDay(at);
+  for(const budget of budgets){
+   if(budget.state==='open')continue;
+   const subject=budget.scope==='machine'?[]:budget.scope==='project'?[scope.repository]:[scope.state,scope.goal,budget.role];
+   const key=hash(day,budget.scope,...subject);
+   const notice:Notice={key,day,state:scope.state,scope:budget.scope,role:budget.role,goal:scope.goal,
+    project:scope.project,repository:scope.repository};
+   this.db.prepare('INSERT OR IGNORE INTO cost_notices VALUES (?,?,?)').run(key,day,JSON.stringify(notice));
+  }
+ }
+ admit(id:string,scope:CostScope,provider:UsageRow['provider'],policy:CostPolicy,at=now(),enforce=true,wake?:CostWake,holdId=id):Admission{
+  return this.transaction(()=>{
+   const day=utcDay(at),holds=enforce?this.holds(scope.state,scope.goal):[];
+   const current=holds.find(hold=>hold.id===holdId);
+   if(current&&!current.recheck)return {admitted:false,reason:current.reason};
+   const pending=current?undefined:holds.find(hold=>!hold.recheck&&hold.budgets.some(budget=>
+    budget==='goal'||(budget==='role'?hold.scope.role===scope.role:hold.day===day)));
+   const budgets=this.budgets(scope,policy,at);
+   this.warn(scope,budgets,at);
+   const exhausted=budgets.filter(budget=>budget.state==='held');
+   if(enforce&&(exhausted.length||pending)){
+    const reason=exhausted.length?holdReason(scope,exhausted):pending!.reason;
+    const blocked=exhausted.length?exhausted.map(budget=>budget.scope):pending!.budgets;
+    this.db.prepare('INSERT OR REPLACE INTO cost_holds VALUES (?,?,?,?,?,?,0)')
+     .run(holdId,scope.state,scope.goal,scope.ticket??null,reason,JSON.stringify({scope,day,wake,budgets:blocked}));
+    return {admitted:false,reason};
+   }
+   this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(holdId);
+   const row:UsageRow={...scope,day,provider,usage:'unknown',model:'unknown',effort:'unknown'};
+   this.db.prepare('INSERT OR IGNORE INTO cost_usage VALUES (?,?,?,?,?)').run(id,day,scope.state,scope.goal,JSON.stringify(row));
+   return {admitted:true};
+  });
+ }
+ private usageRow(id:string,start?:UsageStart):UsageRow{
+  const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
+  if(retained)return JSON.parse(String(retained.document)) as UsageRow;
+  if(!start)throw Error('Usage has no admitted invocation');
+  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown'};
+ }
+ readmit(id:string,policy:CostPolicy,at=now(),start?:UsageStart):Admission&{id:string}{
+  const {day,provider,usage,model,effort,...scope}=this.usageRow(id,start);
+  const today=utcDay(at),usageId=day===today?id:hash(id,today);
+  return {...this.admit(usageId,scope,provider,policy,at,hasCostLimits(policy),undefined,id),id:usageId};
+ }
+ record(id:string,scope:CostScope,provider:UsageProvider,policy:CostPolicy,at:string,samples:TokenSample[],model?:string,effort?:string){
+  this.transaction(()=>{
+   const day=utcDay(at),row:UsageRow={...scope,day,provider,usage:samples.length?samples:'unknown',
+    model:model??'unknown',effort:effort??'unknown'};
+   this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
+    .run(id,day,scope.state,scope.goal,JSON.stringify(row));
+   this.warn(row,this.budgets(row,policy,at),at);
+  });
+ }
+ observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart){
+  return this.transaction(()=>{
+   const previous=this.usageRow(id,start);
+   if(provider&&provider!==previous.provider&&previous.usage!=='unknown')throw Error('Invocation usage changed provider');
+   const row:UsageRow={...previous,provider:provider??previous.provider,usage:samples.length?samples:'unknown',
+    model:model??'unknown',effort:effort??'unknown'};
+   this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
+    .run(id,row.day,row.state,row.goal,JSON.stringify(row));
+   this.warn(row,this.budgets(row,policy,row.day),row.day);
+   return row.day;
+  });
+ }
+ recheckHolds(state:string,goal:string,ticket?:string):Hold[]{
+  const query=ticket===undefined?'':' AND ticket=?';
+  return this.db.prepare('UPDATE cost_holds SET recheck=1 WHERE state=? AND goal=?'+query+' RETURNING id,scope,reason,recheck')
+   .all(state,goal,...(ticket===undefined?[]:[ticket])).map(readHold);
+ }
+ clear(id:string){this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(id);}
+ holds(state:string,goal?:string):Hold[]{
+  return this.db.prepare('SELECT id,scope,reason,recheck FROM cost_holds WHERE state=?'+(goal===undefined?'':' AND goal=?'))
+   .all(state,...(goal===undefined?[]:[goal])).map(readHold);
+ }
+ notices(state:string,at=now(),projects:readonly string[]=[]):Notice[]{
+  return this.db.prepare('SELECT document FROM cost_notices WHERE day=? ORDER BY rowid').all(utcDay(at))
+   .map(row=>JSON.parse(String(row.document)) as Notice)
+   .filter(notice=>notice.state===state||notice.scope==='machine'||notice.scope==='project'&&projects.includes(notice.repository));
+ }
+}
+
+function readHold(row:Record<string,unknown>):Hold{
+ return {id:String(row.id),reason:String(row.reason),recheck:Number(row.recheck),...JSON.parse(String(row.scope))};
+}
+
+export function readCostLedger<T>(state:string,read:(ledger:CostLedger)=>T):T|undefined{
+ const path=costLedgerFile(state);
+ if(!existsSync(path))return;
+ const ledger=new CostLedger(path,true);
+ try{return read(ledger);}finally{ledger.close();}
+}
+
+export function budgetStatus(ledger:CostLedger|undefined,state:string,items:{scope:CostScope;policy:CostPolicy;tickets?:{ticket:string;tracker?:string}[]}[],at=now(),global=items[0]?.policy??{}){
+ const daily=ledger?.dailyRows(at)??[],holds=ledger?.holds(state)??[];
+ const projects=new Map<string,{scope:CostScope;policy:CostPolicy}>();
+ for(const item of items)if(!projects.has(item.scope.project))projects.set(item.scope.project,item);
+ const goals=items.filter(item=>item.scope.goal).map(({scope,policy,tickets:knownTickets})=>{
+  const rows=ledger?.goalRows(state,scope.goal)??[],tracked=new Map(knownTickets?.map(item=>[item.ticket,item.tracker]));
+  for(const row of rows)if(row.ticket&&!tracked.has(row.ticket))tracked.set(row.ticket,undefined);
+  const tickets=[...tracked].map(([ticket,tracker])=>{
+   const entries=rows.filter(row=>row.ticket===ticket);
+   const repairs=[...new Set(entries.flatMap(row=>row.repair===undefined?[]:[row.repair]))].sort((a,b)=>a-b)
+    .map(round=>({round,spend:spend(entries.filter(row=>row.repair===round),policy.prices)}));
+   return {ticket,tracker,spend:spend(entries,policy.prices),repairs};
+  });
+  const budgets=evaluateBudgets(scope,policy,rows,daily);
+  return {goal:scope.goal,project:scope.project,spend:spend(rows,policy.prices),tickets,budgets,
+   holds:holds.filter(hold=>hold.scope.goal===scope.goal).map(({scope,reason,recheck})=>({ticket:scope.ticket,role:scope.role,reason,recheck:!!recheck}))};
+ });
+ const machine=spend(daily,global.prices);
+ return {day:utcDay(at),goals,projects:[...projects.values()].map(({scope,policy})=>{
+  const recorded=spend(daily.filter(row=>row.repository===scope.repository),policy.prices);
+  return {project:scope.project,spend:recorded,budgets:policy.projectDay?[assess('project',policy.projectDay,recorded)]:[]};
+ }),machine:{spend:machine,budget:global.machineDay?assess('machine',global.machineDay,machine):undefined}};
+}
+
+function evaluateBudgets(scope:CostScope,policy:CostPolicy,goal:UsageRow[],daily:UsageRow[],forRole?:CostRole){
+ const results:BudgetState[]=[];
+ if(policy.goal){
+  results.push(assess('goal',policy.goal,spend(goal,policy.prices)));
+  for(const [role,share] of Object.entries(policy.roleShares??{})){
+   if(forRole&&forRole!==role)continue;
+   const limits=Object.fromEntries(Object.entries(policy.goal).map(([unit,limit])=>[unit,limit*share]));
+   results.push(assess('role',limits,spend(goal.filter(row=>row.role===role),policy.prices),role as CostRole));
+  }
+ }
+ if(policy.projectDay)results.push(assess('project',policy.projectDay,spend(daily.filter(row=>row.repository===scope.repository),policy.prices)));
+ if(policy.machineDay)results.push(assess('machine',policy.machineDay,spend(daily,policy.prices)));
+ return results;
+}
+
+export function costBanners(ledger:CostLedger,state:string,at=now(),projects:readonly string[]=[]):string[]{
+ const notices=ledger.notices(state,at,projects),holds=ledger.holds(state);
+ const represented=new Set<Hold>();
+ const banners=notices.map(notice=>{
+  const label=budgetLabel(notice,{...notice,repository:'',role:notice.role??'orchestrator'});
+  const matching=holds.filter(hold=>hold.budgets.includes(notice.scope)&&(notice.scope==='machine'||
+   (notice.scope==='project'?hold.scope.repository===notice.repository:hold.scope.goal===notice.goal&&
+    (notice.scope!=='role'||hold.scope.role===notice.role))));
+  const reasons=new Set<string>();
+  for(const hold of matching){represented.add(hold);reasons.add('Goal '+hold.scope.goal+' is held. '+hold.reason);}
+  return 'Cost budget ['+notice.day+'/'+notice.key+'] '+label+' reached 80% of its limit.'+
+   (reasons.size?' '+[...reasons].join(' '):'');
+ });
+ // A hold can remain open after its warning day.
+ for(const reason of new Set(holds.filter(hold=>!represented.has(hold)).map(hold=>'Goal '+hold.scope.goal+' is held. '+hold.reason)))banners.push('Cost budget hold. '+reason);
+ return banners;
+}

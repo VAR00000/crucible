@@ -1,20 +1,189 @@
 import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {asyncLocalStorage,type Context} from '@temporalio/activity';
-import {captureGoalManifest,prepareAggregateGoalReview,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../experiments/temporal/goal-preparation.ts';
+import {defaultPayloadConverter} from '@temporalio/client';
+import {captureGoalManifest,prepareAggregateGoalReview,prepareGoalOutcome,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../src/temporal/goal-preparation.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {finalReviewReport} from '../src/final-review.ts';
 import {GitDelivery} from '../src/git.ts';
-import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs} from '../src/issues.ts';
+import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/issues.ts';
+import {suppliedAssignment} from '../src/invariant-verdict.ts';
 import {readInvocationInput} from '../src/invocation-input.ts';
 import {FactoryStore} from '../src/store.ts';
+import type {GoalReview} from '../src/goal-review.ts';
 
-test('final review captures live bound issue bodies and comments and distinguishes waits, missing verdicts and findings',async t=>{
+test('aggregate preparation reviews the retained scope after pending cancellation',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-reduced-final-review-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const repo=join(root,'repo');
+  mkdirSync(repo);
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  mkdirSync(join(repo,'.factory'));
+  const file=join(repo,'.factory','contract.yaml');
+  const contract=`api: []
+invariants:
+  - {id: INV-1, text: Keep the first result, kind: testable, test_tag: first, stage: build, ticket: T-1}
+  - {id: INV-2, text: Keep the last result, kind: testable, test_tag: last, stage: build, ticket: T-2}
+  - {id: INV-3, text: Omit the cancelled result, kind: testable, test_tag: cancelled, stage: build, ticket: T-3}
+ambiguities: []
+`;
+  writeFileSync(file,contract);
+  await git.command(repo,'add','.factory/contract.yaml');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial delivery');
+  const project={id:'fixture',repo,target:'main',checks:[]};
+  const base=await git.target(project);
+  const acceptance=['Keep the first result (INV-1)','Omit the cancelled result (INV-3)','Keep the last result (INV-2)'];
+  const brief={outcome:'Deliver the selected results',acceptance,dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const keys=['first','removed','last'];
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:keys.map((key,index)=>({
+    key,outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],dependencies:[],
+  }))});
+  const artifacts=join(root,'native',intake.id,'artifacts','temporal-'+ready.revision);
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,artifacts);
+  const results=join(artifacts,'test-results.json');
+  writeFileSync(results, JSON.stringify([{tags:['first'],status:'passed'},{tags:['last'],status:'not-run'}]));
+  writeFileSync(file,contract.replace('ambiguities:',`  - {id: INV-4, text: Preserve result order, kind: testable, test_tag: ordered, stage: build, ticket: T-4}\nambiguities:`));
+  await git.command(repo,'add','.factory/contract.yaml');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Record result ordering');
+  const candidate=await git.target(project);
+  const delivered=(key:string):AggregateOutcomeEvidence=>({
+    key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),candidate:key==='last'?candidate:base,briefRevision:1,
+    ...(key==='last'?{deliveredCommits:[candidate]}:{}),
+  });
+  const cancelled={key:'removed',status:'Cancelled' as const,reason:'the human cancelled it'};
+  const prep=(receipts:Parameters<typeof prepareAggregateGoalReview>[1])=>
+    prepareAggregateGoalReview(manifest,receipts,'reduced-review');
+  const retained=[delivered('first'),delivered('last')];
+  await assert.rejects(prep(retained),/every planned outcome/);
+  const review=await prep([...retained,cancelled]);
+  const scope=suppliedAssignment(review.invocation.stdin)?.goalReview as GoalReview|undefined;
+  assert.deepEqual(scope?.original.acceptance,[acceptance[0],acceptance[2]]);
+  assert.deepEqual(scope?.outcomes.map(({id,covers})=>({id,covers})),[
+    {id:'first',covers:[0]},{id:'last',covers:[1]},
+  ]);
+  assert.deepEqual(scope?.cancelled,[{outcome:'removed',reason:cancelled.reason}]);
+  assert.deepEqual(scope?.contractCoverage?.invariants?.map(({id,status})=>[id,status]),[
+    ['INV-1','proven'],['INV-2','pending'],['INV-4','missing'],
+  ]);
+  assert.match(review.invocation.stdin!,/pending coverage as informational goalEvidence/);
+  const verdict=async (prepared:typeof review)=>{
+    const directory=prepared.invocation.directory;
+    mkdirSync(directory);
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({
+      candidate,pass:true,findings:[],evidence:['Observed the selected outcomes'],goalEvidence:['The selected outcomes work together'],
+    }));
+    const result=await readAggregateGoalReview(manifest,prepared,directory);
+    assert.ok('pass' in result);
+    return finalReviewReport(result);
+  };
+  assert.deepEqual(await verdict(review),{
+    aggregate:false,aggregateFindings:['INV-4: No recorded test tagged ordered.'],
+    aggregateContractCoverage:'1 of 3 invariants proven; pending: INV-2; missing: INV-4',
+  });
+  writeFileSync(results,JSON.stringify([{tags:['first'],status:'passed'},{tags:['last','ordered'],status:'not-run'}]));
+  assert.deepEqual(await prep([...retained,cancelled]),review);
+  const retry=await prepareAggregateGoalReview(manifest,[...retained,cancelled],'review-with-pending');
+  assert.deepEqual(await verdict(retry),{aggregate:true,aggregateFindings:[],
+    aggregateContractCoverage:'1 of 3 invariants proven; pending: INV-2, INV-4; missing: none'});
+});
+
+test('final review finds removed checks and selects renamed or removed tagged tests without brief references',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-final-review-coverage-')),repo=join(root,'repo');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  mkdirSync(join(repo,'.factory'),{recursive:true});
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  const commit=async (message:string)=>{
+    await git.command(repo,'add','-A');
+    await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m',message);
+  };
+  const config=join(repo,'crucible.json');
+  const checks=[
+    {name:'INV-1',kind:'test' as const,executable:'fixture-check',args:['order']},
+    {name:'INV-2',kind:'test' as const,executable:'fixture-check',args:['header']},
+  ];
+  const configure=(current:typeof checks)=>writeFileSync(config,JSON.stringify({id:'fixture',repo:'.',target:'main',checks:current}));
+  configure(checks);
+  writeFileSync(join(repo,'.factory','contract.yaml'),`api: []
+invariants:
+  - {id: INV-1, text: Preserve order, kind: checkable, method: grep, stage: build, ticket: T-1}
+  - {id: INV-2, text: Preserve the header, kind: checkable, method: grep, stage: build, ticket: T-1}
+  - {id: INV-3, text: Test reading, kind: testable, test_tag: reads-ordered, stage: build, ticket: T-1}
+  - {id: INV-4, text: Test writing, kind: testable, test_tag: writes-ordered, stage: build, ticket: T-1}
+  - {id: INV-5, text: Test opening, kind: testable, test_tag: opens-ordered, stage: build, ticket: T-1}
+ambiguities: []
+`);
+  const tests=join(repo,'records.test.js');
+  const reading=(name:string)=>`test(
+  '${name}',
+  {tags: ['reads-ordered']},
+  readRecords,
+);
+`;
+  const fallback=reading('reads fallback records');
+  const writingTag='// writes-ordered\n';
+  writeFileSync(tests,reading('reads records')+fallback+writingTag+
+    "test('writes records', writeRecords);\n\ntest('opens-ordered', openRecords);\n");
+  await commit('Record delivery policy and tests');
+  const project={id:'fixture',repo,target:'main',configFile:config,checks};
+  const acceptance=['Establish the records baseline','Refresh the records'];
+  const brief={outcome:'Refresh records',acceptance,dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:[{
+    key:'baseline',outcome:caseOutcome('Establish the baseline',acceptance[0]!),
+    acceptance:[acceptance[0]!],covers:[0],dependencies:[],
+  },{
+    key:'records',outcome:caseOutcome(brief.outcome,acceptance[1]!),acceptance:[acceptance[1]!],covers:[1],dependencies:['baseline'],
+  }]});
+  const artifacts=join(root,'native',intake.id,'artifacts','temporal-'+ready.revision);
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,artifacts);
+  const run=join(artifacts,'old-check');
+  mkdirSync(run,{recursive:true});
+  writeFileSync(join(run,'invocation.json'),JSON.stringify({id:'old-check',checkName:'INV-1'}));
+  writeFileSync(join(run,'result.json'),JSON.stringify({id:'old-check',exitCode:0}));
+  writeFileSync(join(artifacts,'test-results.json'),JSON.stringify([{tags:['reads-ordered'],status:'not-run'}]));
+  configure([{...checks[1]!,args:['new-header']}]);
+  const base=await git.target(project);
+  writeFileSync(tests,reading('reads refreshed records')+fallback+writingTag+
+    "\ntest('opens-ordered', openRefreshedRecords);\n");
+  await commit('Update the check policy and records tests');
+  const candidate=await git.target(project);
+  const review=await prepareAggregateGoalReview(manifest,[
+    {key:'baseline',status:'Delivered',workflowId:'baseline',evidenceDirectory:artifacts,candidate:base,briefRevision:1},
+    {key:'records',status:'Delivered',workflowId:'records',evidenceDirectory:artifacts,candidate,briefRevision:1,
+      deliveredCommits:[candidate]},
+  ],'coverage-review');
+  const scope=suppliedAssignment(review.invocation.stdin)?.goalReview as GoalReview|undefined;
+  assert.deepEqual(scope?.contractCoverage?.invariants?.map(({id,status})=>[id,status]),[
+    ['INV-1','missing'],['INV-2','pending'],['INV-3','pending'],['INV-4','missing'],
+  ]);
+  mkdirSync(review.invocation.directory,{recursive:true});
+  writeFileSync(join(review.invocation.directory,'stdout.log'),JSON.stringify({
+    candidate,pass:true,findings:[],evidence:['Observed the outcome'],goalEvidence:['Observed the goal'],
+  }));
+  const result=await readAggregateGoalReview(manifest,review,review.invocation.directory);
+  assert.ok('pass' in result);
+  assert.deepEqual(finalReviewReport(result).aggregateFindings,[
+    'INV-1: No configured check named INV-1.','INV-4: No recorded test tagged writes-ordered.',
+  ]);
+});
+
+test('final review uses retained issue bodies and comments and distinguishes waits, missing verdicts and findings',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-final-review-')),repo=join(root,'repo');
   mkdirSync(repo);
   const store=new FactoryStore(join(root,'factory.sqlite'));
@@ -31,14 +200,25 @@ test('final review captures live bound issue bodies and comments and distinguish
   const git=new GitDelivery();
   await git.command(repo,'init','-b','main');
   await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial delivery');
-  const project={id:'fixture',repo,target:'main',checks:[],holds:{ownerTimeoutHours:1/60},tracker:{type:'github' as const,repo:'acme/widgets'}};
-  const goal={outcome:'Deliver the export and archive',acceptance:['Export data','Archive the result'],dependencies:[],ticket:{ref:'#14'}};
+  const project={id:'fixture',repo,target:'main',checks:[{name:'fixture check',kind:'test' as const,executable:process.execPath,args:['--version']}],
+    holds:{ownerTimeoutHours:1/60},tracker:{type:'github' as const,repo:'acme/widgets'}};
+  const acceptance=['Export data','Archive the result',...Array.from({length:58},(_,index)=>
+    `For export field ${index+1}, preserve its source value when it is present, emit an empty cell when it is absent, and keep the column header on an empty export. Verify the same behavior when the input contains duplicate rows, Unicode values, quoted delimiters or embedded newlines.`)];
+  const goal={outcome:'Deliver the export and archive',acceptance,dependencies:[],ticket:{ref:'#14'}};
+  const intakeDirectory=join(root,'reference-issue'),intakeFile=join(intakeDirectory,'issue.json');
+  const intakeUrl='https://github.com/acme/widgets/issues/15';
+  const intakeBytes=JSON.stringify({url:intakeUrl,number:15,title:'Reference',body:'Intake reference',comments:[]});
+  mkdirSync(intakeDirectory);
+  writeFileSync(intakeFile,intakeBytes);
   const intake=store.createIntake(project.id,goal.outcome,{project,brief:goal});
   assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
   assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
-  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:[
-    {key:'export',outcome:'Export the data',acceptance:[goal.acceptance[0]!],covers:[0],dependencies:[]},
-    {key:'archive',outcome:'Archive the result',acceptance:[goal.acceptance[1]!],covers:[1],dependencies:[]},
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),sources:[{
+    url:intakeUrl,message:0,status:'read',observedAt:new Date().toISOString(),invocation:'reference-issue',
+    directory:intakeDirectory,file:intakeFile,sha256:createHash('sha256').update(intakeBytes).digest('hex'),
+  }],plan:[
+    {key:'export',outcome:caseOutcome('Export the data',goal.acceptance[0]!),acceptance:[goal.acceptance[0]!],covers:acceptance.map((_,index)=>index).filter(index=>index!==1&&index!==59),dependencies:[]},
+    {key:'archive',outcome:caseOutcome('Archive the result',goal.acceptance[1]!),acceptance:[goal.acceptance[1]!],covers:[1,59],dependencies:[]},
   ]});
   const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'goal'));
   const candidate=await git.target(project);
@@ -63,6 +243,7 @@ class IssueFixture {
     var edition=File.ReadAllText(${JSON.stringify(edition)});
     if(edition=="fail") { Console.Error.WriteLine(${JSON.stringify(join(root,'private-diagnostic.txt'))}); return 1; }
     var body=edition=="large"?new String('x',400000):edition=="oversize"?new String('x',600000):edition+" body "+number;
+    if(edition=="first" && number==9) body+="\\n"+new String('x',500000);
     Console.Write(new JavaScriptSerializer {MaxJsonLength=2000000}.Serialize(new {url,number,title="Ticket "+number,body,
       comments=new[] {new {author=new {login="owner"},body=edition+" owner action "+number}}}));
     return 0;
@@ -90,19 +271,40 @@ class IssueFixture {
     }
   });
 
+  const archiveTicket={key:'archive',effect:'change' as const,dependencies:[]};
+  const archived=await prepareGoalOutcome(manifest,archiveTicket,'archive-work');
   const first=await prepareAggregateGoalReview(manifest,outcomes,'first',undefined,true,undefined,{});
   assert.equal(first.ownerResponseTimeoutMs,60_000);
-  const sources=first.invocation.temporalIssueSources!;
-  assert.equal(sources.length,3);
-  assert.deepEqual(sources.map(source=>source.status),['read','read','read']);
+  const sources=first.invocation.temporalIssueSources!.filter(source=>source.url!==intakeUrl);
+  assert.equal(sources.length,2);
+  assert.deepEqual(sources.map(source=>source.status),['read','read']);
   assertTemporalIssueSources(sources,'fixture launch');
   const snapshot=(source:typeof sources[number])=>JSON.parse(readFileSync(source.file!,'utf8'));
-  assert.deepEqual(sources.map(source=>snapshot(source).body),['first body 8','first body 9','first body 14']);
-  assert.deepEqual(sources.map(source=>snapshot(source).comments[0]),[8,9,14].map(number=>({author:{login:'owner'},body:`first owner action ${number}`})));
+  assert.deepEqual(sources.map(source=>snapshot(source).body.split('\n')[0]),['first body 9','first body 14']);
+  assert.deepEqual(sources.map(source=>snapshot(source).comments[0]),[9,14].map(number=>({author:{login:'owner'},body:`first owner action ${number}`})));
   assert.match(readInvocationInput(first.invocation)!,/ticketSource.file for the issue body, comments and their authors/);
   for(const source of sources)assert.ok(readInvocationInput(first.invocation)!.includes(JSON.stringify(source.file)));
+  await t.test('each role can read every issue file named in its input',()=>{
+    const [developer,,review]=archived;
+    for(const [role,expected] of [
+      [developer,[intakeFile,sources[0]!.file]],
+      [review.invocation,[intakeFile,sources[0]!.file]],
+      [first.invocation,[intakeFile,...sources.map(source=>source.file)]],
+    ] as const){
+      type NamedSource={file?:string};
+      const input=suppliedAssignment(readInvocationInput(role)) as {
+        sources?:NamedSource[];ticketSource?:NamedSource;
+        goalReview?:{outcomes:{ticketSource?:NamedSource}[];parentTicketSource?:NamedSource};
+      };
+      const named=[...input.sources??[],input.ticketSource,
+        ...input.goalReview?.outcomes.map(outcome=>outcome.ticketSource)??[],input.goalReview?.parentTicketSource]
+        .flatMap(source=>source?.file?[source.file]:[]);
+      assert.deepEqual(named,expected);
+      assert.deepEqual(role.mvpReadSources?.files,named);
+    }
+  });
   await t.test('the installed reader uses a neutral cwd and a scoped environment',()=>{
-    const launches=[8,9,14].flatMap(number=>readFileSync(log+number,'utf8').trim().split(/\r?\n/).map(line=>line.split('|')));
+    const launches=[9,14].flatMap(number=>readFileSync(log+number,'utf8').trim().split(/\r?\n/).map(line=>line.split('|')));
     for(const [cwd,disableLookup,secret] of launches){
       assert.notEqual(cwd?.toLowerCase(),repo.toLowerCase());
       assert.equal(disableLookup,'1');
@@ -110,7 +312,7 @@ class IssueFixture {
     }
   });
   await t.test('a retained intake command uses the same reader and preserves its issue receipt',async()=>{
-    const activities=await import(new URL('../experiments/temporal/activities.mjs',import.meta.url).href);
+    const activities=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
     const issue={url:sources[0]!.url,message:0},directory=join(root,'intake-source');
     let heartbeats=0;
     const context={info:{workflowType:'intakeTurnWorkflow'},cancellationSignal:new AbortController().signal,heartbeat:()=>{heartbeats++;}} as Context;
@@ -123,7 +325,7 @@ class IssueFixture {
     assert.ok(heartbeats>0);
     assert.equal(retained.status,'read');
     assertTemporalIssueSources([retained],'fixture intake');
-    assert.equal(snapshot(retained).body,'first body 8');
+    assert.equal(snapshot(retained).body,snapshot(sources[0]!).body);
     const forbidden=await captureGithubIssue(issue.url,'inside-project',join(root,'inside-project'),[repo,root]);
     assert.equal(forbidden.status,'unavailable');
   });
@@ -132,13 +334,13 @@ class IssueFixture {
   assert.deepEqual(await prepareAggregateGoalReview(manifest,outcomes,'first',undefined,true,undefined,{}),first);
   const refreshed=await prepareAggregateGoalReview(manifest,outcomes,'retry',undefined,true,undefined,{expectedTarget:first.target});
   assert.equal(refreshed.candidate,first.candidate);
-  assert.notEqual(refreshed.fingerprint,first.fingerprint);
-  assert.deepEqual(refreshed.invocation.temporalIssueSources!.map(source=>snapshot(source).body),['updated body 8','updated body 9','updated body 14']);
+  assert.equal(refreshed.fingerprint,first.fingerprint);
+  assert.deepEqual(refreshed.invocation.temporalIssueSources,first.invocation.temporalIssueSources);
 
   const directory=first.invocation.directory;
   mkdirSync(directory);
   const reply=(value:object)=>writeFileSync(join(directory,'stdout.log'),JSON.stringify(value));
-  const read=()=>readAggregateGoalReview(manifest,first,directory,'bounded');
+  const read=()=>readAggregateGoalReview(manifest,first,directory);
   const waiting={kind:'external',reason:'The staging service is down.',resumeCondition:'Staging responds again.',evidence:['Connection refused']};
   reply({waiting});
   const held=await read();
@@ -157,20 +359,22 @@ class IssueFixture {
   assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory});
 
   writeFileSync(edition,'fail');
-  const failed=await prepareAggregateGoalReview(manifest,outcomes,'failed',undefined,true,undefined,{});
-  const prompt=readInvocationInput(failed.invocation)!;
-  assert.match(prompt,/GitHub issue could not be read/);
-  assert.ok(!prompt.includes('private-diagnostic.txt'));
-  assert.ok(!prompt.includes(JSON.stringify(join(root,'goal','failed','ticket-0'))));
+  const failed=await captureGithubIssue(sources[0]!.url,'failed',join(root,'failed'),repo);
+  assert.equal(failed.status,'unavailable');
+  assert.equal(failed.error,'GitHub issue could not be read.');
 
   writeFileSync(edition,'oversize');
   const over=await captureGithubIssue(sources[0]!.url,'over',join(root,'oversize'),repo);
   assert.equal(over.status,'unavailable');
   assert.match(over.error!,/limit/i);
   writeFileSync(edition,'large');
-  const large=await prepareAggregateGoalReview(manifest,outcomes,'large',undefined,true,undefined,{});
-  assert.equal(large.invocation.temporalIssueSources?.length,2);
-  assert.match(readInvocationInput(large.invocation)!,/capture limit/i);
+  const budget=githubIssueBudget();
+  for(const name of ['large-first','large-second']){
+    assert.equal((await captureGithubIssue(sources[0]!.url,name,join(root,name),repo,budget)).status,'read');
+  }
+  const large=await captureGithubIssue(sources[0]!.url,'large-third',join(root,'large-third'),repo,budget);
+  assert.equal(large.status,'unavailable');
+  assert.match(large.error!,/capture limit/i);
 
   await t.test('a published final review uses the delivered commit after the target advances',async()=>{
     const advance=async (message:string)=>{
@@ -187,9 +391,87 @@ class IssueFixture {
     writeFileSync(join(prepared.invocation.directory,'stdout.log'),JSON.stringify({
       candidate:delivered,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],
     }));
-    const verdict=await readAggregateGoalReview(manifest,prepared,prepared.invocation.directory,'bounded');
+    const verdict=await readAggregateGoalReview(manifest,prepared,prepared.invocation.directory);
     assert.ok('pass' in verdict && verdict.pass);
     assert.equal(await git.target(project),next);
+  });
+
+  await t.test('both ticket assignments get their covered goal lines and share the issue capture with final review',async t=>{
+    const [developer,,review]=archived;
+    for(const role of [developer,review.invocation]){
+      const source=role.temporalIssueSources?.find(item=>item.url===sources[0]!.url);
+      assert.ok(source?.file);
+      assert.equal(Buffer.byteLength(snapshot(source).body),500_013);
+      const assignment=suppliedAssignment(readInvocationInput(role));
+      assert.deepEqual(assignment?.ticketSource,source);
+      assert.deepEqual(assignment?.goal,{intake:intake.id,key:'archive',outcome:goal.outcome,covers:[1,59],
+        acceptance:[1,59].map(index=>({index,text:acceptance[index]}))});
+    }
+    const payloadBytes=defaultPayloadConverter.toPayload(archived)?.data?.byteLength;
+    assert.ok(payloadBytes && payloadBytes<2*1024*1024,`Temporal assignment result payload: ${payloadBytes} bytes`);
+    t.diagnostic(`Temporal assignment result with both roles: ${payloadBytes} bytes of the 2 MiB limit`);
+    writeFileSync(edition,'after dispatch');
+    assert.deepEqual(await prepareGoalOutcome(manifest,archiveTicket,'archive-work'),archived);
+    const aggregate=await prepareAggregateGoalReview(manifest,outcomes,'after-dispatch',undefined,true,undefined,{});
+    const archive=aggregate.invocation.temporalIssueSources!.find(source=>source.url===sources[0]!.url);
+    assert.deepEqual(archive,sources[0]);
+    assert.equal(snapshot(archive!).body,snapshot(sources[0]!).body);
+  });
+
+  await t.test('final review requires the recorded dispatch digest for an otherwise valid capture',async()=>{
+    const source=sources[0]!,original=readFileSync(source.file!);
+    const checkUnavailable=async (identity:string)=>{
+      const review=await prepareAggregateGoalReview(manifest,outcomes,identity,undefined,true,undefined,{});
+      const input=readInvocationInput(review.invocation)!;
+      const evidence=suppliedAssignment(input)?.goalReview as {outcomes:{id:string;ticketSource:{status:string;error?:string}}[]};
+      const ticket=evidence.outcomes.find(item=>item.id==='archive')?.ticketSource;
+      assert.equal(ticket?.status,'unavailable');
+      assert.match(ticket?.error??'',/review using the retained brief and acceptance/i);
+      assert.ok(!input.includes(JSON.stringify(source.file)));
+      assert.ok(!review.invocation.mvpReadSources?.files?.includes(source.file!));
+    };
+    try {
+      writeFileSync(source.file!,JSON.stringify({...snapshot(source),body:'Edited after dispatch'}));
+      await checkUnavailable('edited-capture');
+    } finally {
+      const observedAt=new Date(source.observedAt);
+      writeFileSync(source.file!,original);
+      utimesSync(source.file!,observedAt,observedAt);
+    }
+    const digestPath=join(source.directory,'dispatch.sha256'),savedDigest=digestPath+'.saved';
+    const digest=readFileSync(digestPath,'utf8');
+    const [developer,,verifier]=archived;
+    for(const role of [developer,verifier.invocation]){
+      const dispatched=role.temporalIssueSources!.find(item=>item.url===source.url);
+      assert.equal(digest,dispatched?.sha256);
+    }
+    renameSync(digestPath,savedDigest);
+    try {
+      await checkUnavailable('missing-dispatch-digest');
+    } finally {
+      renameSync(savedDigest,digestPath);
+    }
+  });
+
+  await t.test('final review proceeds without a body when dispatch could not capture it',async()=>{
+    const exportUrl='https://github.com/acme/widgets/issues/8';
+    const checkMissing=(review:typeof first)=>{
+      const input=readInvocationInput(review.invocation)!;
+      const goalReview=suppliedAssignment(input)?.goalReview as {outcomes:{id:string;ticketSource:unknown}[]};
+      assert.deepEqual(goalReview.outcomes.find(item=>item.id==='export')?.ticketSource,{url:exportUrl,status:'unavailable',
+        error:'No verified dispatch-time ticket body is available. Review using the retained brief and acceptance.'});
+      assert.ok(!review.invocation.temporalIssueSources?.some(item=>item.url===exportUrl));
+    };
+    checkMissing(first);
+    writeFileSync(edition,'fail');
+    const [developer,,review]=await prepareGoalOutcome(manifest,{key:'export',effect:'change',dependencies:[]},'export-work');
+    const source=(role:typeof developer)=>suppliedAssignment(readInvocationInput(role))?.ticketSource as {url:string;status:string};
+    for(const role of [developer,review.invocation]) assert.equal(source(role).status,'unavailable');
+    writeFileSync(edition,'after dispatch');
+    const before=readFileSync(log+8,'utf8');
+    const aggregate=await prepareAggregateGoalReview(manifest,outcomes,'without-dispatch-body',undefined,true,undefined,{});
+    assert.equal(readFileSync(log+8,'utf8'),before);
+    checkMissing(aggregate);
   });
 
   const replacement=join(root,'replacement-gh.exe');
@@ -200,7 +482,7 @@ class IssueFixture {
     writeFileSync(executable,'Invalid Windows executable');
     const recovered=await captureGithubIssue(sources[0]!.url,'recovered',join(root,'recovered'),repo);
     assert.equal(recovered.status,'read');
-    assert.equal(snapshot(recovered).body,'rediscovered body 8');
+    assert.equal(snapshot(recovered).body,'rediscovered body 9');
   });
   await t.test('a cached executable that moved is rediscovered',async()=>{
     const moved=join(root,'moved-gh.exe');
@@ -209,7 +491,7 @@ class IssueFixture {
     process.env.GH_EXECUTABLE=moved;
     const recovered=await captureGithubIssue(sources[0]!.url,'moved',join(root,'moved'),repo);
     assert.equal(recovered.status,'read');
-    assert.equal(snapshot(recovered).body,'rediscovered body 8');
+    assert.equal(snapshot(recovered).body,'rediscovered body 9');
   });
 });
 

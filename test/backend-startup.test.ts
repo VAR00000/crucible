@@ -1,7 +1,9 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync,mkdirSync,writeFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -21,18 +23,31 @@ import {rememberProjectFile} from '../src/dashboard-actions.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 test('legacy startup rejects a mismatched live Runner before publishing selection or inspecting a provider',async()=>{
- const f=await fixture(),old=process.env.COPILOT_HOME;
+ const f=await fixture(),old=process.env.COPILOT_HOME,oldCli=process.env.TEMPORAL_CLI;
  try{
   const before=f.store.selection();process.env.COPILOT_HOME=join(f.state,'different-native-home');
-  await assert.rejects(prepareStartupBackend(f.store,f.project,f.state,undefined),/different native launch environment/);
+  const token='ghp_'+'a'.repeat(32);
+  process.env.TEMPORAL_CLI=join(f.state,token,'temporal.exe');
+  await assert.rejects(prepareStartupBackend(f.store,f.project,f.state,undefined),(error:Error)=>{
+   assert.match(error.message,/different native launch environment/);
+   assert.match(error.message,/COPILOT_HOME.*worker.*caller.*different-native-home/);
+   assert.match(error.message,/TEMPORAL_CLI.*worker.*caller.*credential redacted/);
+   assert.ok(!error.message.includes(token));
+   assert.ok(readFileSync(join(f.state,'worker.log'),'utf8').includes('different-native-home'));
+   return true;
+  });
   assert.deepEqual(f.store.selection(),before);assert.equal(f.store.runnerIsAlive(),true);
- }finally{if(old===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=old;f.close();}
+ }finally{
+  if(old===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=old;
+  if(oldCli===undefined)delete process.env.TEMPORAL_CLI;else process.env.TEMPORAL_CLI=oldCli;
+  f.close();
+ }
 });
 
 async function fixture(claimRunner=true){
  const state=mkdtempSync(join(tmpdir(),'hf-backend-startup-')),git=new GitDelivery();await git.command(state,'init','-b','main');
  const project={id:'p',repo:state,target:'main',checks:[]},store=new FactoryStore(join(state,'factory.sqlite'));store.registerProject(project);
- const release=claimRunner?store.claimRunner():()=>{},binding={cli:'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const release=claimRunner?store.claimRunner():()=>{},binding={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
  const configuration:BackendConfiguration={version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}};
  const qualified=async()=>({catalogs:[],executables:{codex:'qualified-codex.exe'}});
  return {state,git,project,store,configuration,qualified,close(){release();store.close();if(!claimRunner)rmSync(state,{recursive:true,force:true});}};
@@ -87,7 +102,7 @@ test('secondary assignment admission inherits the active launch instead of silen
 
 test('secondary admission preserves strict launch overrides and honors an explicit permission change',async()=>{
  const f=await fixture(false);try{
-  const args=['-c','model_catalog_json="guarded-luna.json"','--yolo'];
+  const args=['-c','model_catalog_json="guarded-model.json"','--yolo'];
   const backend={configuration:f.configuration,commands:{codex:{executable:'qualified-codex.exe',args}}};
   const selected=f.store.requestSelection(f.project,backend);f.store.completeSelection(selected.revision,f.project.id);
   const normal=await prepareStartupBackend(f.store,f.project,f.state,f.configuration,{inspect:f.qualified,inheritSelection:true,yolo:false});
@@ -99,7 +114,7 @@ test('secondary admission preserves strict launch overrides and honors an explic
 
 test('settled Temporal intake applies an explicit permission override to its next captured turn',async()=>{
  const f=await fixture(false);try{
-  const args=['-c','model_catalog_json="guarded-luna.json"','--yolo'];
+  const args=['-c','model_catalog_json="guarded-model.json"','--yolo'];
   const backend={configuration:f.configuration,commands:{codex:{executable:'qualified-codex.exe',args}}};
   const intake=f.store.createIntake(f.project.id,'First turn',{backend});
   const settled=f.store.updateIntake(intake.id,intake.revision,{pending:false});
@@ -178,7 +193,7 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
  const oldApp=process.env.LOCALAPPDATA;
  process.env.LOCALAPPDATA=app;
  t.after(()=>{if(oldApp===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=oldApp;f.close();});
- const {delegateTemporalIntake}=await import(new URL('../experiments/temporal/delegate-intake.mjs',import.meta.url).href);
+ const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
  const {loadProject}=await import('../src/project.ts');
  const config=join(f.project.repo,'.factory','project.json'),explicit=join(f.state,'custom.json');
  mkdirSync(join(f.project.repo,'.factory'));
@@ -194,7 +209,7 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
  const attempt='admission-fixture';
  assert.deepEqual(f.store.fenceDrainedRepository(project.repo,attempt),[]);
  assert.deepEqual(f.store.selectTemporalRoute(project.repo,attempt),[]);
- const brief={outcome:'Plan',acceptance:['It works'],dependencies:[]};
+ const brief={outcome:caseOutcome('Plan','It works'),acceptance:['It works'],dependencies:[]};
  const legacy=scenario.startsWith('legacy');
  let intake=f.store.createIntake(project.id,'Plan',legacy?undefined:{project,brief,backend:captured});
  if(legacy){
@@ -241,17 +256,21 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
   await assert.rejects(delegateTemporalIntake(f.store,f.state,intake.id,intake.revision,startup,client),/revision changed/i);
   const raced=f.store.intake(intake.id);
   assert.ok(raced.instructions);
-  assert.deepEqual(raced,{...intake,instructions:raced.instructions,revision:intake.revision+2,pending:true});
+  assert.equal(typeof raced.deliveryStartAt,'number');
+  assert.deepEqual(raced,{...intake,instructions:raced.instructions,revision:intake.revision+2,pending:true,
+    start:true,deliveryStartAt:raced.deliveryStartAt});
   assert.deepEqual(f.store.tickets(intake.id),[]);
   return;
  }
  if(scenario==='missing-file'){
   rmSync(explicit);
   await assert.rejects(delegateTemporalIntake(f.store,f.state,intake.id,intake.revision,startup,client),/Cannot read project configuration/);
-  // Only the approval's instruction pin is retained; the captured launch is not changed.
+  // Retain the approval and start time for recovery, without changing the captured launch.
   const retained=f.store.intake(intake.id);
   assert.ok(retained.instructions);
-  assert.deepEqual(retained,{...intake,instructions:retained.instructions,revision:intake.revision+1});
+  assert.equal(typeof retained.deliveryStartAt,'number');
+  assert.deepEqual(retained,{...intake,instructions:retained.instructions,revision:intake.revision+1,
+    start:true,deliveryStartAt:retained.deliveryStartAt});
   assert.deepEqual(f.store.tickets(intake.id),[]);
   return;
  }
@@ -264,7 +283,7 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
  assert.deepEqual(f.store.selection().backend,{...captured,configuration});
  if(scenario==='explicit'){
   await f.git.command(project.repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Base');
-  const {prepareGoalOutcome}=await import(new URL('../experiments/temporal/goal-preparation.ts',import.meta.url).href);
+  const {prepareGoalOutcome}=await import(new URL('../src/temporal/goal-preparation.ts',import.meta.url).href);
   const [developer]=await prepareGoalOutcome(manifest,{key:'outcome',effect:'change',dependencies:[]},'fixture-role');
   assert.deepEqual(developer.backend,updated);
   assert.deepEqual(developer.backendCommand,admitted.temporalBackend?.commands.codex);
@@ -281,7 +300,7 @@ test('two slow ticket bindings leave the first goal start a full RPC deadline',a
  const saved={LOCALAPPDATA:process.env.LOCALAPPDATA,GH_EXECUTABLE:process.env.GH_EXECUTABLE,FAKE_TRACKER_LOG:process.env.FAKE_TRACKER_LOG};
  Object.assign(process.env,{LOCALAPPDATA:join(f.state,'app'),GH_EXECUTABLE:env.GH_EXECUTABLE,FAKE_TRACKER_LOG:env.FAKE_TRACKER_LOG});
  t.after(()=>{for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}f.close();});
- const {delegateTemporalIntake}=await import(new URL('../experiments/temporal/delegate-intake.mjs',import.meta.url).href);
+ const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
  const config=join(f.state,'herdr-factory.json'),project={...f.project,configFile:config,tracker:{type:'github',repo:'acme/widgets'} as const};
  writeFileSync(config,'{}');
  f.store.registerProject(project);
@@ -289,8 +308,8 @@ test('two slow ticket bindings leave the first goal start a full RPC deadline',a
  assert.deepEqual(f.store.selectTemporalRoute(project.repo,'fixture'),[]);
  const intake=f.store.createIntake(project.id,'Plan',{project,brief:{outcome:'Plan',acceptance:['It works'],dependencies:[]}});
  const planned=f.store.updateIntake(intake.id,intake.revision,{plan:[
-  {key:'first',outcome:'First ticket',acceptance:['First part works'],covers:[0],dependencies:[]},
-  {key:'second',outcome:'Second ticket',acceptance:['Second part works'],covers:[0],dependencies:['first']},
+  {key:'first',outcome:caseOutcome('First ticket','First part works'),acceptance:['First part works'],covers:[0],dependencies:[]},
+  {key:'second',outcome:caseOutcome('Second ticket','Second part works'),acceptance:['Second part works'],covers:[0],dependencies:['first']},
  ]});
  let now=Date.now(),deadline=0,remaining=0;
  t.mock.method(Date,'now',()=>now);
@@ -367,7 +386,7 @@ test('admission qualifies a changed provider without borrowing another project\'
 });
 
 const triage={cli:'claude',model:'opus',reasoning:'high'} as const;
-const rulingReview={cli:'copilot',model:'gpt-6-luna',reasoning:'low'} as const;
+const rulingReview={cli:'copilot',model:testModel.modelId,reasoning:'low'} as const;
 
 test('startup qualifies commands for CLIs used only by the decision roles',async t=>{
  const f=await fixture(false);t.after(f.close);

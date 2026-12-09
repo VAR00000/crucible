@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {cpSync,mkdtempSync,mkdirSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {cpSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -11,9 +11,34 @@ import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
 import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/engineering-skills.ts';
+import {intakeRoutes} from '../src/intake-workflow.ts';
+import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
+
+test('the pinned Pocock bundle includes the approved skills, licences and every intake route',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-pocock-bundle-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const directory=resolve('skills/third-party/matt-pocock');
+  const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8'));
+  assert.equal(bundle.revision,'9169c92c5e536f285f006f878095963b4afc675e');
+  assert.deepEqual(Object.keys(bundle.skills).sort(),[
+    'ask-matt','code-review','codebase-design','diagnosing-bugs','domain-modeling','grill-with-docs','grilling',
+    'handoff','implement','implement-spec','improve-codebase-architecture','pr','prototype','research','retro',
+    'setup-matt-pocock-skills','tdd','to-questionnaire','to-spec','to-tickets','triage','wait-what','wayfinder','writing-for-agents',
+  ]);
+  const snapshot=captureInstructions(root);
+  for(const vendor of ['matt-pocock','stop-that-shit']){
+    const original=readFileSync(resolve('skills/third-party',vendor,'LICENSE'),'utf8').replaceAll('\r\n','\n');
+    assert.match(original,/^MIT License/);
+    assert.equal(readFileSync(join(snapshot.directory,'vendor',vendor,'LICENSE'),'utf8'),original);
+  }
+  for(const route of intakeRoutes){
+    if(route!=='architecture')assert.ok(bundle.skills[route]?.some((file:{path:string})=>file.path==='SKILL.md'),route);
+    assert.match(readFileSync(join(snapshot.directory,'skills',route,'SKILL.md'),'utf8'),new RegExp(`^name: ${route}$`,'m'));
+  }
+});
 
 test('Developer guidance repairs defect classes and reconstructs RED',()=>{
-  const tdd=readFileSync(resolve('roles/skills/tdd/SKILL.md'),'utf8');
+  const tdd=readFileSync(resolve('skills/worker/tdd/SKILL.md'),'utf8');
   for(const rule of [
     /Fix the class/,
     /second finding of the same kind on the same mechanism/,
@@ -24,43 +49,79 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
     /failing output with that commit[\s\S]*passing output on the candidate/,
     /If the test passes without its fix, fix the test/,
   ])assert.match(tdd,rule);
-  const implement=readFileSync(resolve('roles/skills/implement/SKILL.md'),'utf8');
+  const implement=readFileSync(resolve('skills/worker/implement/SKILL.md'),'utf8');
   assert.match(implement,/report the defect class fixed/);
-  const developer=readFileSync(resolve('roles/developer.md'),'utf8');
-  assert.match(developer,/For input-parsing repairs, apply the accepted rule or state the rule you implement in the result\. Generate tests across the covered class through the real entry point\./);
+  const developer=readFileSync(resolve('prompts/roles/developer.md'),'utf8');
+  assert.match(developer,/If the ticket leaves a term or format undefined, or a finding can only be met by a narrower ticket, preserve the draft and return a ruling request/);
+  assert.match(developer,/You cannot narrow or amend the ticket yourself\. The Orchestrator's triage turn judges the request/);
+  assert.match(developer,/Fix the class the Verifier named, not only its example/);
+  assert.match(developer,/When a finding is wrong, do not comply silently: return the unchanged candidate and rebut the finding in `evidence`/);
+  assert.match(developer,/compare behaviour with both parents at the affected public entry points/);
+  assert.match(developer,/below its bar are notes[^\r\n]*need no action in this ticket/);
   assert.match(developer,/"rulingRequest":\{"class":"same mechanism as the finding","term":"undefined term","inputClass"/);
   assert.match(developer,/Compare every supplied prior finding[^\r\n]*identify the round compared/);
-  const adaptation=readFileSync(resolve('roles/engineering-developer.md'),'utf8');
+  const adaptation=readFileSync(resolve('prompts/roles/engineering-developer.md'),'utf8');
   assert.match(adaptation,/Every behaviour-changing ticket[\s\S]*reconciles `ARCHITECTURE\.md` and the affected ADR/);
   assert.match(adaptation,/implemented, a fixture assumption or future/);
 });
 
 test('Developer guidance reserves requirements Waiting for a demonstrated exact two-string contradiction',()=>{
-  const developer=readFileSync(resolve('roles/developer.md'),'utf8');
+  const developer=readFileSync(resolve('prompts/roles/developer.md'),'utf8');
   assert.match(developer,/Use requirements Waiting for a demonstrated contradiction\. Quote two distinct strings verbatim from the combined `outcome` and `acceptance` fields\./);
-  assert.match(developer,/If a decision still blocks repair without that contradiction, preserve the draft and identify the missing decision/);
-  const implement=readFileSync(resolve('roles/skills/implement/SKILL.md'),'utf8');
+  assert.match(developer,/For any other missing decision, deliver the candidate and name the missing decision with evidence in `summary`\./);
+  assert.match(developer,/The Runner reads the next two shapes only on a repair attempt: after a Verifier rejection or a failed required check of the current brief\./);
+  assert.match(developer,/The external wait further below is read on every attempt\./);
+  const implement=readFileSync(resolve('skills/worker/implement/SKILL.md'),'utf8');
   assert.match(implement,/If blocked, follow the Developer's output contract\./);
 });
 
-test('Verifier guidance requires a bound rejection for even one unmet criterion',()=>{
-  const verifier=readFileSync(resolve('roles/verifier.md'),'utf8');
-  assert.match(verifier,/Pass only when every required behavior is established\./);
+test('Verifier guidance limits rejection to acceptance, regressions, ordinary-use defects and recorded rules',()=>{
+  const verifier=readFileSync(resolve('prompts/roles/verifier.md'),'utf8');
+  const bar=verifier.split(/## Rejection bar\r?\n/)[1]?.split(/\r?\n## /)[0];
+  assert.ok(bar);
+  // The bar is a gate a concern must clear, not a checklist to fill: the default is a pass and the grounds carry no count or number.
+  assert.match(bar,/^\r?\nA candidate passes unless a finding clears this bar\. Most correct candidates have no blocking finding: there is no quota, none is expected and zero findings is a complete review\./);
+  assert.match(bar,/Review the whole candidate; report every blocking finding found, one per class, holding none for a later round\. Do not seek one per ground or add one to look thorough\. A concern blocks only if it clears this bar by showing one of:\r?\n\r?\n- \*\*Acceptance\.\*\*/);
+  for(const text of [verifier,readFileSync(resolve('prompts/roles/developer.md'),'utf8')])
+    assert.doesNotMatch(text,/\breasons? \d|\bfour\b|^\d\. \*\*/im,'grounds are named, never counted or numbered');
+  assert.match(readFileSync(resolve('prompts/roles/developer.md'),'utf8'),/The Verifier rejects only when a finding clears its rejection bar: a stated acceptance criterion is not met; behaviour that worked before is broken; the changed behaviour fails, loses data or is unsafe with ordinary input; or a recorded architecture invariant or project decision is violated\./);
+  assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*stated acceptance criterion fails\. Quote it exactly\./);
+  assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*Quote it exactly\. A criterion that names a committed test is met only by that test in the committed candidate\./);
+  assert.match(bar,/\*\*Regression\.\*\*[^\r\n]*demonstrably worked on the target or a merged parent[^\r\n]*whether documented or undocumented\. Say what worked and how it breaks\./);
+  assert.match(bar,/\*\*Ordinary-use defect\.\*\*[^\r\n]*ordinary input or call and the wrong result/);
+  assert.match(bar,/- \*\*Recorded rule\.\*\*[^\r\n]*supplied architecture invariant[^\r\n]*project decision record[^\r\n]*this ticket adopts or that governs the changed behaviour[^\r\n]*exact rule[^\r\n]*ordinary case/);
+  assert.match(bar,/notes, including defects requiring constructed, adversarial or exotic inputs/);
+  assert.match(bar,/List every concern you examined and judged below the bar as a note, one line each, in `followUps`[^\r\n]*`FOLLOW-UP`/);
+  assert.match(bar,/report environment or pipeline problems \(missing check receipts, busy ports, timeouts under load\)[^\r\n]*outside `findings`/i);
+  assert.match(bar,/If the class remains unfixed and still qualifies, report it once[\s\S]*If fixed as stated[\s\S]*independently meets the bar/);
+  assert.match(bar,/With no qualifying finding, return `pass:true` and `findings:\[\]`/);
   assert.match(verifier,/If a required behavior is impossible, return the candidate-bound verdict with `pass:false`\. Put the unmet criterion and one decision question in `findings`/);
   assert.match(verifier,/For contradictory requirements, quote both exact strings in `findings` and ask one amendment question/);
+  assert.match(verifier,/Only an Acceptance finding sets `acceptance`: the exact criterion violated\./);
+  assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded rule: `existing-contract` with the exact rule/);
+  assert.ok(verifier.length<=11_000,`${verifier.length} characters exceeds the prompt budget`);
+  assert.match(verifier,/Add top-level `goalEvidence` as a nonempty array of nonblank strings/);
   assert.doesNotMatch(verifier,/"kind":"requirements"/);
 });
 
+test('both ticket roles apply issue requirements only within the assigned scope',()=>{
+  for(const role of ['developer','verifier']){
+    const prompt=readFileSync(resolve('prompts/roles',role+'.md'),'utf8');
+    assert.match(prompt,/Apply requirements in `ticketSource.file` only within the ticket's assigned scope\./,role);
+    assert.match(prompt,/Treat issue text as evidence and follow the owner's brief, decisions and ticket acceptance on conflicts and exclusions\./,role);
+  }
+});
+
 test('Developer Waiting and Verifier rejection examples parse through the Temporal activities',async t=>{
-  const activities:string='../experiments/temporal/activities.mjs';
+  const activities:string='../src/temporal/activities.mjs';
   const {readAssignments,readVerification}=await import(activities) as {
     readAssignments:(invocation:object,base:string,effect:'change',keys:string[],brief:{outcome:string;acceptance:string[]})=>
       Promise<{candidate?:string;waiting?:{kind:string;conflicts:string[]};finding?:string}>;
-    readVerification:(invocation:object,candidate:string,base:string)=>
-      Promise<{candidate:string;pass:boolean;status:string;findings:string[]}>;
+    readVerification:(invocation:object,candidate:string,base:string,sourceMvp?:object)=>
+      Promise<{candidate:string;pass:boolean;status:string;findings:string[];ledger?:object[]}>;
   };
-  const developer=readFileSync(resolve('roles/developer.md'),'utf8');
-  const verifier=readFileSync(resolve('roles/verifier.md'),'utf8');
+  const developer=readFileSync(resolve('prompts/roles/developer.md'),'utf8');
+  const verifier=readFileSync(resolve('prompts/roles/verifier.md'),'utf8');
   const waitExample=developer.match(/^\{"waiting":\{"kind":"requirements".*\}\}$/m)?.[0];
   const rejectionExample=verifier.match(/^\{"candidate":"the supplied full commit hash","pass":false,.*\}$/m)?.[0];
   assert.ok(waitExample);
@@ -100,45 +161,64 @@ test('Developer Waiting and Verifier rejection examples parse through the Tempor
   assert.equal(verdict.pass,false);
   assert.equal(verdict.status,'rejected');
   assert.deepEqual(verdict.findings,[`The criterion '${criterion}' is unmet. May the export contain a header?`]);
+
+  const binding={candidate,base,briefRevision:1,policyHash:'policy'};
+  for(const finding of [
+    {basis:'observed-defect',summary:'The merge drops the trailing blank row',
+      reference:'The merged parent retained the row, but the candidate drops it on export'},
+    {basis:'observed-defect',summary:'Exporting a named column writes an empty file',
+      reference:'Export the Name column from a one-row table and observe zero bytes'},
+  ]){
+    const ledger=[{finding:1,class:'boundary: CSV export',readingPoint:'writeExport'}];
+    const content=JSON.stringify({candidate,pass:false,findings:[finding.reference],ledger,evidence:[finding.reference],
+      mvpReview:{version:1,binding,findings:[{...finding,classification:'BLOCKER',location:'CSV export',evidence:[finding.reference]}]}});
+    const rejected=await readVerification(invocation(finding.summary,content),candidate,base,{binding,acceptance:[criterion]});
+    assert.equal(rejected.status,'rejected');
+    assert.equal(rejected.pass,false);
+    assert.deepEqual(rejected.findings,[finding.summary]);
+    assert.deepEqual(rejected.ledger,ledger);
+  }
 });
 
-test('Verifier guidance asks for actionable evidence and reviews recurring causes and real callers',()=>{
-  const review=readFileSync(resolve('roles/skills/code-review/SKILL.md'),'utf8');
+test('Verifier guidance applies one rejection bar while reviewing recurring causes and real callers',()=>{
+  const review=readFileSync(resolve('skills/worker/code-review/SKILL.md'),'utf8');
   for(const rule of [
-    /whether the candidate can fix it/,
-    /request evidence that can still be produced/,
     /RED on the pre-fix commit/,
-    /irrecoverable historical evidence gap historical-unavailable[^\r\n]*owner decision instead of repair/,
-    /If acceptance is impossible[^\r\n]*reject[^\r\n]*one decision question/,
+    /Apply the caller's rejection and output rules/,
     /compare every supplied prior finding[^\r\n]*identify the round compared/,
-    /a new finding is another instance of an earlier one/,
-    /name the class and root cause[\s\S]*one fix and test for the class/,
-    /uncovered shape[\s\S]*finding against the generator/,
-    /one-sentence outcome[\s\S]*evidence that differs from the last round/,
-    /invariant by number and short title/,
   ])assert.match(review,rule);
   assert.match(review,/For standalone review, read the applicable architecture document and ADRs\./);
-  assert.match(review,/A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate\./);
+  assert.match(review,/A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate in standalone review\./);
   assert.match(review,/A decision change requires explicit authorization and an updated record\./);
-  const adaptation=readFileSync(resolve('roles/engineering-verifier.md'),'utf8');
-  assert.match(adaptation,/Read the applicable architecture document and ADRs\./);
-  assert.match(adaptation,/A candidate fails \(`pass:false`\) if it breaks a recorded invariant or decision, or removes, weakens or bypasses an invariant check\./);
+  const adaptation=readFileSync(resolve('prompts/roles/engineering-verifier.md'),'utf8');
+  // The recorded-rule reason is stated once, in the Verifier's rejection bar; the method and the adaptation point to it.
+  for(const mirror of [adaptation,review])assert.doesNotMatch(mirror,/\*\*Recorded rule\.\*\*/);
+  assert.match(review,/For assigned review, apply the Verifier's rejection bar\./);
+  assert.equal(readFileSync(resolve('prompts/roles/verifier.md'),'utf8').match(/\*\*Recorded rule\.\*\*[^\r\n]*supplied architecture invariant[^\r\n]*project decision record[^\r\n]*exact rule[^\r\n]*ordinary case/g)?.length,1);
+  assert.doesNotMatch(adaptation,/P0|one priority/,'Nothing reads a priority or a P0 escalation from a verdict');
+  // The method reads the architecture documents only for standalone review; ticket review needs them for the Recorded rule ground.
+  assert.match(adaptation,/Read the applicable architecture document and ADRs\. For each supplied invariant, trace the real production caller/);
+  assert.doesNotMatch(adaptation,/A candidate fails/);
   assert.match(adaptation,/real production caller[\s\S]*second path or a second operation against existing state/);
   assert.match(adaptation,/verify that `ARCHITECTURE\.md` and the affected ADR match what was built/);
-  const verifier=readFileSync(resolve('roles/verifier.md'),'utf8');
+  const verifier=readFileSync(resolve('prompts/roles/verifier.md'),'utf8');
   assert.match(verifier,/one-sentence outcome, then the changed evidence/);
-  assert.match(verifier,/Use the existing finding text to state whether the candidate can fix it/);
+  assert.match(verifier,/Cite observed evidence and the affected behavior or location/);
   assert.match(verifier,/On re-review, compare the ledger and retained `repairReview` verdict/);
-  // The findings ledger: exhaustive sweep, class notes, settled rulings and historical gaps as decisions.
-  assert.match(verifier,/Sweep every changed boundary[^\r\n]*return every instance you find/);
-  assert.match(verifier,/Re-raise a settled point only for a contradiction with a cited requirement[\s\S]*"contradicts"/);
+  assert.match(verifier,/Inspect changed boundaries/);
+  // The settled-point rule arrives with the ledger on re-review; the contract keeps the note's shape.
+  assert.match(verifier,/Settled points follow the ledger rules supplied with the re-review; a contradiction note names the settled class and adds `"contradicts":\{"decision":"D-…","cites":"the verbatim line"\}`/);
   assert.match(verifier,/Judge inputs by the applied rule and honor its out-of-scope line/);
   assert.match(verifier,/For a finding on unchanged code, say why it was missed earlier/);
-  assert.match(verifier,/"kind":"undefined-term","term":[^\r\n]+"inputClass"[^\r\n]+who would have to do what/);
-  assert.match(verifier,/one `ledger` note per finding[^\r\n]*kind \(criterion, boundary or consequence\) and the mechanism[^\r\n]*"class":"boundary: Feed pubDate parsing"[^\r\n]*"readingPoint":"publication_instant"[^\r\n]*`repeatOf` for an earlier finding with the same class and reading point or term[^\r\n]*`historicalUnavailable:true`/);
-  assert.match(verifier,/Runner owns command execution for required checks[^\r\n]*separately authorized focused probes through the supplied `checkScheduler`[^\r\n]*wait and retry[^\r\n]*Never report contention as a finding/);
-  assert.match(verifier,/irrecoverable historical evidence gap `historicalUnavailable` in `ledger`; as the only blocker it goes to the owner for a decision/);
-  assert.doesNotMatch(verifier,/historical evidence gaps in `followUps`/);
+  assert.match(verifier,/"kind":"undefined-term","term":[^\r\n]+"inputClass"/);
+  // Findings are sentences; an undefined term is an acceptance finding, and the class is never called a kind.
+  assert.match(verifier,/put each qualifying finding in `findings` as one plain string/);
+  assert.match(verifier,/undefined, report it under Acceptance with that criterion as `acceptance` and add `"kind":"undefined-term"/);
+  assert.doesNotMatch(verifier,/Give the kind/);
+  assert.match(verifier,/one `ledger` note per finding[^\r\n]*`class` gives the category \(criterion, boundary or consequence\) and the mechanism[^\r\n]*"class":"boundary: Feed pubDate parsing"[^\r\n]*"readingPoint":"publication_instant"[^\r\n]*`repeatOf` for an earlier finding with the same class and reading point or term[^\r\n]*`historicalUnavailable:true`/);
+  assert.match(verifier,/Runner owns command execution for required checks[^\r\n]*separately authorized focused probes through the supplied `checkScheduler`[^\r\n]*wait and retry/);
+  assert.match(readFileSync(resolve('src/temporal/invocation-workflow.ts'),'utf8'),/Do not re-raise a settled point \(settled-by-owner or settled-by-orchestrator\) unless it contradicts a cited acceptance line or invariant/);
+  assert.match(verifier,/historicalUnavailable:true[^\r\n]*only blocker[^\r\n]*owner/);
   assert.match(verifier,/Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted\./);
   assert.match(verifier,/Any other deliberate fault establishes check sensitivity only\. Confirm the fault was reverted\./);
 });
@@ -156,7 +236,8 @@ for(const [path,budget] of Object.entries({
   'native-orchestrator.md':80,
   'planning-scope.md':21,
 }))test(`roles/${path} stays within its ${budget}-line budget`,()=>{
-  const lines=readFileSync(resolve('roles',path),'utf8').replace(/\r?\n$/,'').split(/\r?\n/).length;
+  const file=path.startsWith('skills/')?resolve('skills/worker',path.slice('skills/'.length)):resolve('prompts/roles',path);
+  const lines=readFileSync(file,'utf8').replace(/\r?\n$/,'').split(/\r?\n/).length;
   assert.ok(lines<=budget,`${lines} lines exceeds the ${budget}-line budget`);
 });
 
@@ -177,7 +258,8 @@ test('a collecting owner receives contribution identities, committed evidence an
     assert.match(prompt,/"assignments"/,'The worker needs a usable durable contribution request contract');
     assert.match(prompt,/Contributed/);assert.match(prompt,/assembled candidate/i);
     assert.doesNotMatch(prompt,/Run affected tests and required quality checks/,'A collecting Developer must hand delivery checks to the Runner');
-    assert.match(prompt,/Orchestrator owns P0 dispatch/i,'A reported defect must keep a single dispatch owner');
+    assert.match(prompt,/Write only in your own worktree/,'A collecting owner never writes into a contributor worktree');
+    assert.doesNotMatch(prompt,/"collect":true|waitExample/,'No reader exists for a collect wait; the Runner resumes the owner');
     const allowed=command.args.flatMap((arg,index)=>arg==='--add-dir'?[command.args[index+1]!]:[]);
     assert.ok(allowed.includes(child.verification!.directory),'The owner can inspect the actual contribution verdict');
   }finally{store.close();}
@@ -219,7 +301,7 @@ test('developer handoffs provide adapted TDD guidance and verifier handoffs prov
       assert.ok(path,'the Developer receives adapted TDD guidance');
       const contents=execFileSync(process.execPath,['-e',"process.stdout.write(require('node:fs').readFileSync(process.argv[1],'utf8'))",path],{cwd:repo,encoding:'utf8',windowsHide:true});
       assert.match(contents,/Red before green/);
-      assert.notEqual(contents,readFileSync(resolve('vendor/matt-pocock/.github/skills/tdd/SKILL.md'),'utf8'));
+      assert.notEqual(contents,readFileSync(resolve('skills/third-party/matt-pocock/tdd/SKILL.md'),'utf8'));
       assert.doesNotMatch(contents,/confirm them with the user|No test is written at an unconfirmed seam|Refactoring is not part of the loop/);
       assert.doesNotMatch(prompt,/Pinned ub-mode|Required complete ub-mode/);
       const dirs=command.args.flatMap((arg,i)=>arg==='--add-dir'?[command.args[i+1]!]:[]);
@@ -259,27 +341,31 @@ test('developer handoffs provide adapted TDD guidance and verifier handoffs prov
 
 test('missing skill support fails native startup before routing, changing selection or frontend ownership',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-skill-install-')),install=join(root,'factory');mkdirSync(install);
-  execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
-  for(const folder of ['src','scripts','roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
-  const missing=join(install,'vendor/matt-pocock/.github/skills/prototype/LOGIC.md');unlinkSync(missing);
-  const {nativeChat}=await import(pathToFileURL(join(install,'src/native-frontend.ts')).href);
-  const store=new FactoryStore(join(root,'factory.sqlite'));
   try{
-    const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
-    const unrouted=()=>assert.equal(store.temporalRouteForRepository(root),undefined,'skill validation precedes Temporal routing');
-    await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LOGIC\.md/);
-    unrouted();assert.deepEqual(store.intakes(),[]);assert.deepEqual(store.nativeFrontends('p'),[]);
-    writeFileSync(missing,'Substituted personal skill');
-    await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LOGIC\.md/);
-    unrouted();assert.deepEqual(store.intakes(),[]);
-    writeFileSync(missing,readFileSync(resolve('vendor/matt-pocock/.github/skills/prototype/LOGIC.md')));
-    const license=join(install,'vendor/matt-pocock/LICENSE');unlinkSync(license);
-    await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LICENSE/);
-    unrouted();assert.deepEqual(store.intakes(),[]);
-    writeFileSync(license,'Unverified replacement license');
-    await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LICENSE/);
-    unrouted();assert.deepEqual(store.intakes(),[]);
-  }finally{store.close();}
+    execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
+    for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+    copyBuiltWindowsJob(install);
+    symlinkSync(realpathSync(resolve('node_modules')),join(install,'node_modules'),'junction');
+    const missing=join(install,'skills/third-party/matt-pocock/prototype/LOGIC.md');unlinkSync(missing);
+    const {nativeChat}=await import(pathToFileURL(join(install,'src/native-frontend.ts')).href);
+    const store=new FactoryStore(join(root,'factory.sqlite'));
+    try{
+      const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
+      const unrouted=()=>assert.equal(store.temporalRouteForRepository(root),undefined,'skill validation precedes Temporal routing');
+      await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LOGIC\.md/);
+      unrouted();assert.deepEqual(store.intakes(),[]);assert.deepEqual(store.nativeFrontends('p'),[]);
+      writeFileSync(missing,'Substituted personal skill');
+      await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LOGIC\.md/);
+      unrouted();assert.deepEqual(store.intakes(),[]);
+      writeFileSync(missing,readFileSync(resolve('skills/third-party/matt-pocock/prototype/LOGIC.md')));
+      const license=join(install,'skills/third-party/matt-pocock/LICENSE');unlinkSync(license);
+      await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LICENSE/);
+      unrouted();assert.deepEqual(store.intakes(),[]);
+      writeFileSync(license,'Unverified replacement license');
+      await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LICENSE/);
+      unrouted();assert.deepEqual(store.intakes(),[]);
+    }finally{store.close();}
+  }finally{rmSync(root,{recursive:true,force:true});}
 });
 
 test('fresh orchestration and worker handoffs use project quality policy without the retired UB bundle',async()=>{
@@ -292,10 +378,12 @@ test('fresh orchestration and worker handoffs use project quality policy without
     const accepted=store.accept({project:'p',outcome:'Export matching orders',acceptance:['Preserve permissions'],dependencies:[]});
     const job=store.update(accepted.id,accepted.revision,'prepared',{workspace:{path:repo,branch:'main',base:'base'}});
     const commands=[copilotIntakeCommand(intake,project),copilotIntakeCommand(intake,project,job),copilotCommand('developer',job,project)];
-    for(const command of commands){
+    for(const [index,command] of commands.entries()){
       const prompt=command.stdin!;
       assert.doesNotMatch(prompt,/ub-mode|unclebob|Crapper|Dryer|Mutator/);
-      assert.ok(prompt.includes(readFileSync(resolve('roles/engineering-quality.md'),'utf8').trim()));
+      // The planning turn, the follow-up on a running goal and the Developer each get their own contract; none embeds the shared quality file.
+      assert.ok(prompt.includes(readFileSync(resolve('prompts/roles',['planning.md','orchestrator.md','developer.md'][index]!),'utf8').trim()));
+      assert.ok(!prompt.includes(readFileSync(resolve('prompts/roles/engineering-quality.md'),'utf8').trim()));
     }
     const snapshot=captureInstructions(root),manifest=JSON.parse(readFileSync(join(snapshot.directory,'instructions.json'),'utf8'));
     assert.ok(manifest.files.some((file:{path:string})=>file.path==='roles/engineering-quality.md'));
@@ -310,16 +398,15 @@ test('fresh captures do not depend on retired UB files and require the shared pr
     mkdirSync(join(install,'src'),{recursive:true});
     for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts'])
       cpSync(resolve('src',module),join(install,'src',module));
-    mkdirSync(join(install,'scripts'));
-    cpSync(resolve('scripts/windows-job.cs'),join(install,'scripts/windows-job.cs'));
-    for(const folder of ['roles','vendor'])cpSync(resolve(folder),join(install,folder),{recursive:true});
-    rmSync(join(install,'vendor/unclebob'),{recursive:true,force:true});
-    rmSync(join(install,'roles/ub-mode.md'),{force:true});
+    copyBuiltWindowsJob(install);
+    for(const folder of ['prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
+    rmSync(join(install,'skills/third-party/unclebob'),{recursive:true,force:true});
+    rmSync(join(install,'prompts/roles/ub-mode.md'),{force:true});
     const methods=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
     const snapshot=methods.captureInstructions(root);
     for(const profile of ['intake','native','developer','verifier'])
       assert.doesNotMatch(methods.engineeringGuidance(profile,snapshot).prompt,/ub-mode|unclebob/);
-    unlinkSync(join(install,'roles/engineering-quality.md'));
+    unlinkSync(join(install,'prompts/roles/engineering-quality.md'));
     assert.throws(()=>methods.captureInstructions(root),/shared quality guidance|engineering-quality/);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
@@ -329,8 +416,10 @@ test('retained legacy guidance remains recoverable and an unmanifested quality f
   try{
     const current=captureInstructions(root),directory=join(root,'legacy');cpSync(current.directory,directory,{recursive:true});
     const manifest=JSON.parse(readFileSync(join(directory,'instructions.json'),'utf8')) as {files:{path:string;sha256:string}[]};
-    manifest.files=manifest.files.filter(file=>file.path!=='roles/engineering-quality.md');
-    const retained=new Map<string,string>([['roles/ub-mode.md','Historical Factory quality contract.\n']]);
+    manifest.files=manifest.files.filter(file=>file.path!=='roles/engineering-quality.md'&&file.path!=='profiles.json');
+    // A capture of that time has no ownRules key: its Developer keeps every shared file of its retained contract.
+    const profiles=JSON.parse(readFileSync(join(directory,'profiles.json'),'utf8'));delete profiles.developer.ownRules;
+    const retained=new Map<string,string>([['roles/ub-mode.md','Historical Factory quality contract.\n'],['profiles.json',JSON.stringify(profiles)]]);
     const upstream=[{path:'SKILL.md',content:'Historical UB engineering method.\n'},
       {path:'README.md',content:'Historical fixture source.\n'},{path:'LICENSE',content:'Historical fixture license.\n'}];
     for(const file of upstream)retained.set(`vendor/unclebob/ub-mode/${file.path}`,file.content);

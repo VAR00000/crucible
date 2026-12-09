@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import {existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname,join,relative,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from '../src/superagent-install.ts';
+import {WatchQueue} from '../src/watch-queue.ts';
+const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
+
+const root=fileURLToPath(new URL('../',import.meta.url));
+const names=['crucible','crucible-setup','crucible-intake','crucible-holds','crucible-operate','crucible-cloud'];
+const namesWithWatcher=['crucible-superagent',...names];
+
+function assertAgentOwnedInstructions(directories:string[]){
+  const pending=directories.flatMap(directory=>readdirSync(directory,{recursive:true,withFileTypes:true})
+    .filter(entry=>entry.isFile()).map(entry=>join(entry.parentPath,entry.name)));
+  const seen=new Set<string>();
+  const action=String.raw`(?:run|execute|type|paste|edit|modify|update|commit|set|restore|use)`;
+  const owner=String.raw`(?:the (?:owner|human|person|user)|them)`;
+  const handoff=new RegExp([
+    String.raw`\b(?:ask|tell|have|instruct) ${owner} (?:to )?${action}\b`,
+    String.raw`\b${owner} (?:can|could|must|should|needs? to|has to|will) ${action}\b`,
+    String.raw`\b${owner} (?:runs?|executes?|edits?|commits?|delegates?)\b`,
+    String.raw`\byou (?:can|must|should|need to) ${action} \x60`,
+    String.raw`\b(?:give|send|show) ${owner}[^.]*(?:\x60crucible |\bgrant command\b)`,
+  ].join('|'),'gi');
+  const findings:string[]=[];
+  for(const file of pending){
+    if(seen.has(file))continue;
+    seen.add(file);
+    const source=readFileSync(file,'utf8');
+    for(const [match] of source.replace(/\s+/g,' ').matchAll(handoff))
+      findings.push(`${relative(dirname(directories[0]!),file)}: ${match}`);
+    for(const [,target] of source.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)){
+      if(/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(target!))continue;
+      const linked=resolve(dirname(file),target!);
+      if(statSync(linked).isFile())pending.push(linked);
+    }
+  }
+  assert.deepEqual(findings,[]);
+}
+
+test('install and refresh ship the short skills and every router target',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-skill-family-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const installed=installSuperagent(queue,state,root,{name:'listener',tool:'codex',...limits},env);
+  const skills=dirname(installed.skill);
+  const read=(name:string)=>readFileSync(join(skills,name,'SKILL.md'),'utf8');
+  assert.ok(installed.skills);
+  assert.deepEqual(installed.skills,namesWithWatcher.map(name=>join(skills,name)));
+  assertAgentOwnedInstructions(installed.skills);
+  for(const name of namesWithWatcher){
+    const text=read(name);
+    assert.match(text,new RegExp('^name: '+name+'$','m'));
+    assert.ok(text.trimEnd().split(/\r?\n/).length<=60,name);
+  }
+  const router=read('crucible'),targets=[...router.matchAll(/\]\((\.\.\/[^)]+\/SKILL\.md)\)/g)].map(match=>match[1]!);
+  assert.deepEqual([...new Set(targets)].sort(),names.slice(1).map(name=>'../'+name+'/SKILL.md').sort());
+  for(const target of targets)assert.ok(existsSync(resolve(skills,'crucible',target)),target);
+  assert.match(router,/read .*SKILL\.md.*before/i);
+  assert.match(router,/\|[^\n]*cloud execution[^\n]*\.\.\/crucible-cloud\/SKILL\.md/);
+  const cloud=read('crucible-cloud');
+  assert.match(cloud,/source repository/i);
+  assert.match(cloud,/source revision[^\n]*run branch/i);
+  assert.match(cloud,/outcome branch[^\n]*run branch/i);
+  assert.match(cloud,/brief[^\n]*prompt/i);
+  for(const command of [
+    'crucible remote-run started <request-id> --session <id> [--url <url>] --as <name>',
+    'crucible remote-run finished <request-id> --commit <sha> --as <name>',
+    'crucible remote-run failed <request-id> --reason <text> --as <name>',
+  ])assert.ok(cloud.includes(command),command);
+
+  const setup=read('crucible-setup');
+  assert.match(setup,/## Walkthrough/);
+  assert.deepEqual([...setup.matchAll(/^\d\. \*\*(.*?)\*\*/gm)].map(match=>match[1]),
+    ['Repository','Checks','Architecture and invariants','Tracker','Models','Budgets','Superagent connection','Remote writers']);
+  assert.match(setup,/run every command yourself/i);
+  assert.match(setup,/stage approval covers the commit/i);
+  assert.match(setup,/Crucible setup: <stage>/);
+  assert.match(setup,/first request/i);
+  assert.match(read('crucible-intake'),/intake\.workflow/);
+
+  const setupFile=join(skills,'crucible-setup','SKILL.md');
+  writeFileSync(setupFile,'Custom setup');
+  assert.throws(()=>installSuperagent(queue,state,root,{name:'second',tool:'codex',...limits},env),/--keep-skill/);
+  const refreshed=replaceSuperagentSkill(root,'codex',env);
+  assert.deepEqual(refreshed.skills,installed.skills);
+  assert.equal(refreshed.backups.length,1);
+  assert.equal(read('crucible-setup'),setup);
+  removeSuperagent(queue,state,'listener',env);
+  for(const name of namesWithWatcher)assert.equal(existsSync(join(skills,name)),false,name);
+});

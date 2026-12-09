@@ -1,4 +1,6 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
+import {caseOutcome,optionalCasePlanning} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -7,12 +9,65 @@ import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { Connection, WorkflowClient } from '@temporalio/client';
 import { configureStartupBackend } from '../src/backend-startup.ts';
 import { GitDelivery } from '../src/git.ts';
 import { captureNativeInput } from '../src/native-journal.ts';
 import { openNativeFactory } from '../src/native-tools.ts';
 import { processIdentity } from '../src/process-identity.ts';
 import { FactoryStore } from '../src/store.ts';
+import { routedAssignmentStatus } from '../src/temporal-assignment-status.ts';
+
+test('completed pending cancellation remains selectable and permits the next native intake',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-native-reduced-goal-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  let factory:ReturnType<typeof openNativeFactory>|undefined;
+  t.after(()=>{factory?.close();store.close();rmSync(root,{recursive:true,force:true});});
+  await new GitDelivery().command(root,'init','-b','main');
+  store.registerProject({id:'fixture',repo:root,target:'main',checks:[]});
+  assert.deepEqual(store.fenceDrainedRepository(root,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(root,'fixture'),[]);
+  const identity=processIdentity(process.pid)!;
+  const session=randomUUID(),owner={pid:process.pid,identity,token:randomUUID()};
+  const intake=store.createNativeIntake('fixture',{session,owner});
+  const admission={workflowId:'goal',runId:'goal-run',namespace:'default',taskQueue:'fixture',fingerprint:'fixture',
+    revision:intake.revision,workflowType:'goalWorkflow' as const};
+  store.updateIntake(intake.id,intake.revision,{temporalAdmission:admission});
+  const binding=join(root,'binding.json');
+  writeFileSync(binding,JSON.stringify({state:root,project:'fixture',intake:intake.id,session,...owner}));
+  factory=openNativeFactory(binding);
+  const execution={...admission,type:admission.workflowType,memo:{assignmentFingerprint:admission.fingerprint},status:{name:'COMPLETED'}};
+  const removed={key:'removed',status:'Cancelled',reason:'the human cancelled it'};
+  const kept={key:'kept',status:'Delivered',workflowId:'goal/outcome/kept'};
+  let result:unknown=[kept,removed];
+  t.mock.method(Connection.prototype,'ensureConnected',async()=>{});
+  t.mock.method(WorkflowClient.prototype,'getHandle',(id:string,runId:string)=>{
+    assert.deepEqual([id,runId],[admission.workflowId,admission.runId],'The cancellation has no child');
+    return {describe:async()=>execution,result:async()=>result};
+  });
+  const connection=Connection.lazy();
+  t.after(()=>connection.close());
+  const client=new WorkflowClient({connection,namespace:admission.namespace});
+  const select=()=>routedAssignmentStatus(client,store,intake.id,'removed');
+  await t.test('selected status reads both completed result forms',async()=>{
+    for(result of [[kept,removed],{outcomes:[kept,removed],aggregate:{pass:true}}]){
+      const status=await select();
+      assert.equal(status.status,'CANCELLED');
+      assert.equal(status.outcome,'removed');
+      assert.equal(status.runId,admission.runId);
+      assert.equal(status.control,undefined);
+    }
+  });
+  const newGoal=factory.tools.find(tool=>tool.name==='factory-new_goal')!;
+  captureNativeInput(store,intake.id,'Implement the follow-up.','follow-up',undefined,{human:true});
+  for(result of [[kept,removed,{key:'blocked',status:'Blocked'}],[kept,removed,{key:'another',status:'Delivered'}]]){
+    assert.match((await newGoal.handler({})).textResultForLlm,/Active assignments/);
+  }
+  result=[kept,removed];
+  const started=await newGoal.handler({});
+  assert.equal(started.resultType,'success',started.textResultForLlm);
+  assert.notEqual(JSON.parse(started.textResultForLlm).intake,intake.id);
+});
 
 test('native Temporal context withholds changed retained issue files', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hf-native-temporal-sources-'));
@@ -74,11 +129,11 @@ test('native context and delegate preserve an unacknowledged Temporal intake', a
     const identity = processIdentity(process.pid);
     assert.ok(identity);
     const owner = { pid: process.pid, token: randomUUID(), identity };
-    const backend = { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' } as const;
+    const backend = { cli: 'codex', model: testModel.modelId, reasoning: 'low' } as const;
     const intake = store.createNativeIntake('fixture', { session, owner, backend });
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
     const ready = store.updateIntake(intake.id, intake.revision, {
-      ready: true, brief: { outcome: 'Retain the request', acceptance: ['Request retained'], dependencies: [] },
+      ready: true, deliveryStartAt: Date.now(), brief: { outcome: 'Retain the request', acceptance: ['Request retained'], dependencies: [] },
     });
     const admission = store.recordTemporalAdmission(intake.id, {
       revision: ready.revision, namespace: 'default', taskQueue: 'fixture', fingerprint: 'fixture', workflowType: 'goalWorkflow',
@@ -93,7 +148,8 @@ test('native context and delegate preserve an unacknowledged Temporal intake', a
         assert.equal(result.resultType, 'success', result.textResultForLlm);
         const value = JSON.parse(result.textResultForLlm);
         assert.equal(value.delegated, true);
-        assert.deepEqual(value.status, { engine: 'temporal', workflowId: admission.workflowId, status: 'START_UNACKNOWLEDGED' });
+        assert.deepEqual(value.status, { engine: 'temporal', workflowId: admission.workflowId, status: 'START_NOT_ISSUED',
+          diagnostic: 'Delivery not started yet' });
       }
       assert.deepEqual(store.intake(intake.id), before);
       const context=factory.tools.find(tool=>tool.name==='factory-context')!;
@@ -252,7 +308,7 @@ test('a routed native answer retains discussion and a retryable settled goal whe
   const store = new FactoryStore(join(root, 'factory.sqlite'));
   try {
     await new GitDelivery().command(root, 'init', '-b', 'main');
-    store.registerProject({ id: 'fixture', repo: root, target: 'main', checks: [] });
+    store.registerProject({ ...optionalCasePlanning, id: 'fixture', repo: root, target: 'main', checks: [] });
     assert.deepEqual(store.fenceDrainedRepository(root, 'fixture'), []);
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
     const identity = processIdentity(process.pid);
@@ -330,7 +386,7 @@ test('configured native startup selects a drained Temporal route without launchi
     store.registerProject(project);
     assert.deepEqual(store.fenceDrainedRepository(root, 'fixture'), []);
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
-    const backend = { cli: 'codex', model: 'gpt-6-luna', reasoning: 'low' } as const;
+    const backend = { cli: 'codex', model: testModel.modelId, reasoning: 'low' } as const;
     const configuration = { version: 1, roles: { orchestrator: backend, developer: backend, verifier: backend } } as const;
     const inspect = async () => ({ catalogs: [], executables: { codex: 'unused-codex.exe' } });
     const before = store.selection();
@@ -400,7 +456,7 @@ test('CLI reads a retained Temporal start and fences legacy worker startup', asy
     const config = join(root, 'project.json');
     const brief = join(root, 'brief.json');
     writeFileSync(config, JSON.stringify({ ...project, checks: [{ name: 'fixture', kind: 'test', executable: 'unused', args: [] }] }));
-    writeFileSync(brief, JSON.stringify({ outcome: 'Read the fixture', acceptance: ['Record the finding'], effect: 'result' }));
+    writeFileSync(brief, JSON.stringify({ outcome: caseOutcome('Read the fixture','Record the finding'), acceptance: ['Record the finding'], effect: 'result' }));
     const originalAppData = process.env.LOCALAPPDATA;
     process.env.LOCALAPPDATA = root;
     const release = store.claimRunner();

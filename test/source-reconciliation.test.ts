@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-const activities:string='../experiments/temporal/activities.mjs';
+const activities:string='../src/temporal/activities.mjs';
 const {prepareSourceReconciliation}=await import(activities) as {prepareSourceReconciliation:(owner:object,project:object,base:string,identity:string)=>Promise<{cwd:string;executable:string;args:string[]}>};
 const git=(cwd:string,...args:string[])=>execFileSync('git',['-c','user.name=t','-c','user.email=t@example.invalid',...args],{cwd,encoding:'utf8',windowsHide:true}).trim();
 const env={...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@example.invalid',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@example.invalid'};

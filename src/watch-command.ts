@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {processIdentity} from './process-identity.ts';
+import {runSuperagentLauncher,type SuperagentCredentials,type SuperagentHook} from './superagent-launcher.ts';
 import {attachWorkerJob} from './windows-job.ts';
 import type {WatchWake} from './watch-queue.ts';
 
@@ -12,8 +13,20 @@ function finish(code:number) {
   process.exitCode=code;
   if(process.connected)process.disconnect?.();
 }
-process.once('message',({command,cwd}:Extract<WatchWake,{method:'command'}>)=>{
+process.once('message',(request:Extract<WatchWake,{method:'command'}>|SuperagentHook)=>{
   try {
+    if(request.method==='superagent'){
+      const identity=processIdentity(process.pid);
+      if(!identity||!process.send)throw Error('Missing superagent process identity.');
+      attachWorkerJob(request.id,process.pid,identity);
+      process.once('message',(credentials:SuperagentCredentials)=>{
+        void runSuperagentLauncher(request,credentials,session=>process.send?.({session}))
+          .then(result=>finish(result==='finished'?0:125),()=>finish(125));
+      });
+      process.send({ready:identity});
+      return;
+    }
+    const {command,cwd}=request;
     if(process.platform==='win32') {
       const identity=processIdentity(process.pid);
       if(!identity)throw Error('Missing watcher command process identity');

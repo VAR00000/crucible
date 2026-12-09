@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
 
 type Event={method?:string;params?:any;type?:string;payload?:any};
@@ -9,7 +10,7 @@ export function assertMetadataOnlyWorker(events:Event[],journal:Event[]){
  assert.ok(journal.some(event=>event.type==='turn_context'));
  for(const event of journal){
   if(event.type==='turn_context'){
-   assert.equal(event.payload.turn_id,'auto-compact-0');assert.equal(event.payload.model,'gpt-6-luna');assert.equal(event.payload.effort,'high');
+   assert.equal(event.payload.turn_id,'auto-compact-0');assert.equal(event.payload.model,testModel.modelId);assert.equal(event.payload.effort,'high');
   }else if(event.type==='response_item'){
    assert.ok(['message','additional_tools'].includes(event.payload.type));assert.ok(['developer','system','user'].includes(event.payload.role));
   }else if(event.type==='event_msg')assert.equal(event.payload.type,'thread_settings_applied');
@@ -27,7 +28,7 @@ export function assertLowWorkerExecution(events:Event[],journal:Event[],session:
  }
  const contexts=journal.flatMap((event,index)=>event.type==='turn_context'?[{...event,index}]:[]);
  for(const context of contexts){
-  assert.equal(context.payload.model,'gpt-6-luna');
+  assert.equal(context.payload.model,testModel.modelId);
   if(context.payload.turn_id==='auto-compact-0'){
    assert.ok(['high','low'].includes(context.payload.effort));
    if(context.payload.effort==='high')assert.ok(context.index<predecessorRecords,'New High metadata requires separate zero-turn evidence');

@@ -268,7 +268,7 @@ export function serveCodebaseMemory(options:Options):void {
   }
   if(typeof method!=='string')return;
   if(typeof id!=='string'&&typeof id!=='number'){
-   if(!unavailable&&!recovering)active?.send({method,params:message.params});
+   if(method.startsWith('notifications/')&&!unavailable&&!recovering)active?.send({method,params:message.params});
    return;
   }
   const respond=(result:unknown)=>send({id,result});
@@ -297,13 +297,15 @@ export function serveCodebaseMemory(options:Options):void {
    }
    if(method!=='tools/call'){respond(await run(method,message.params,controller.signal));return;}
    const {name}=params;
-   if(typeof name!=='string'||!tools.has(name)||object(params.arguments).project!==project){
-    respond(toolError('Codebase Memory requires an allowed read tool and the current worktree index.'));return;
+   if(typeof name!=='string'||!tools.has(name)){
+    const toolName=typeof name==='string'?name:'(missing or invalid name)';
+    respond(toolError(`Codebase Memory tool ${toolName} is not available here. Available: ${CODEBASE_MEMORY_TOOLS.join(', ')}.`));return;
    }
    if(unavailable){respond(unavailableResult());return;}
    const started=Date.now();
    let result:Json,reason:string|undefined;
-   try {result=object(await run(method,params,controller.signal));}
+   const bound={...params,arguments:{...object(params.arguments),project}};
+   try {result=object(await run(method,bound,controller.signal));}
    catch(error){
     reason=error instanceof RequestTimedOut?'timeout':controller.signal.aborted?'cancelled':'upstream-error';
     result=toolError(error instanceof RequestTimedOut?'Codebase Memory query timed out. Narrow the query or read current source.':

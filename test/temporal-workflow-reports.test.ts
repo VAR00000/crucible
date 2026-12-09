@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {appendFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -100,7 +101,7 @@ test('Temporal reporting defers paused or superseded progress and keeps distinct
 
 test('an idle Codex foreground displays a prior goal outage without turn admission and across reopen',async t=>{
  const f=fixture(),messages:string[]=[],binding=join(f.root,'binding.json');
- const backend={cli:'codex' as const,model:'gpt-6-luna',reasoning:'low' as const};
+ const backend={cli:'codex' as const,model:testModel.modelId,reasoning:'low' as const};
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:'owner'};
  const current=f.store.updateIntake(f.current.id,f.current.revision,{native:{...f.current.native!,backend,owner}});
  writeFileSync(binding,JSON.stringify({state:f.root,project:'p',intake:current.id,session:current.native!.session,backend,...owner}));
@@ -147,7 +148,7 @@ test('an idle Codex foreground retries unwritten lifecycle notices after reopeni
 
 test('a turn-ready Codex foreground admits a blocked prior outcome once across reopen',async t=>{
  const f=fixture(true),displayed:string[]=[],batches:string[][]=[],binding=join(f.root,'binding.json');
- const backend={cli:'codex' as const,model:'gpt-6-luna',reasoning:'low' as const};
+ const backend={cli:'codex' as const,model:testModel.modelId,reasoning:'low' as const};
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:'owner'};
  const current=f.store.updateIntake(f.current.id,f.current.revision,{native:{...f.current.native!,backend,owner}});
  writeFileSync(binding,JSON.stringify({state:f.root,project:'p',intake:current.id,session:current.native!.session,backend,...owner}));

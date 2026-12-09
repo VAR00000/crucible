@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -18,9 +19,9 @@ function fixture(backendConfiguration?:BackendConfiguration){
   const backend=backendConfiguration?.roles.orchestrator;
   const intake=store.createNativeIntake('p',{session,owner,backend}),binding=join(root,'binding.json');
   writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,backend,backendConfiguration,bootstrap:'Load context.'}));
-  let selected={modelId:'gpt-6-luna',reasoningEffort:'none'};
+  let selected={modelId:testModel.modelId,reasoningEffort:'none'};
   const api={getCurrent:async()=>({...selected}),list:async()=>({list:[
-    {id:'gpt-6-luna',capabilities:{supports:{reasoning_effort:['none','medium','max']}}},
+    {id:testModel.modelId,capabilities:{supports:{reasoning_effort:['none','medium','max']}}},
     {id:'gpt-6.1-sol',capabilities:{supports:{reasoning_effort:['low','medium','high']}}},
   ]}),switchTo:async(selection:any)=>{selected={...selection};return {...selected};}};
   const factory=openNativeFactory(binding,()=>api);
@@ -35,23 +36,23 @@ function fixture(backendConfiguration?:BackendConfiguration){
 test('global backend tuples stay authoritative while conversation model changes remain temporary',async()=>{
  for(const cli of ['codex','copilot'] as const){
   const configuration:BackendConfiguration={version:1,roles:{
-   orchestrator:{cli,model:'gpt-6-luna',reasoning:'medium'},
+   orchestrator:{cli,model:testModel.modelId,reasoning:'medium'},
    developer:{cli:'codex',model:'gpt-6.1-sol',reasoning:'high'},
-   verifier:{cli:'copilot',model:'gpt-6-luna',reasoning:'max'}
+   verifier:{cli:'copilot',model:testModel.modelId,reasoning:'max'}
   }};
   const f=fixture(configuration);try{
    f.store.setModelPreference('p','orchestrator',{modelId:'legacy-project-model',reasoningEffort:'invalid'});
    const before=f.store.project('p'),turn=f.store.intake(f.intake.id).native!.input!.id;
    const info=JSON.parse((await f.call({})).textResultForLlm);
    assert.deepEqual(info.roles.developer,{cli:'codex',modelId:'gpt-6.1-sol',reasoningEffort:'high'});
-   assert.deepEqual(info.roles.orchestrator,{cli,modelId:'gpt-6-luna',reasoningEffort:'medium'});
+   assert.deepEqual(info.roles.orchestrator,{cli,modelId:testModel.modelId,reasoningEffort:'medium'});
    for(const args of [{scope:'developer',model:'gpt-6.1-sol',reasoning:'medium'},{scope:'orchestrator',reset:true}]){
     const response=await f.call({turn,...args});assert.equal(response.resultType,'failure');
     assert.match(response.textResultForLlm,/global.*config/i);
    }
    assert.equal((await f.call({turn,model:'gpt-6.1-sol',reasoning:'medium'})).resultType,'success');
    const response=await f.call({turn,reset:true});assert.equal(response.resultType,'success',response.textResultForLlm);
-   assert.deepEqual(f.selected(),{modelId:'gpt-6-luna',reasoningEffort:'medium'});
+   assert.deepEqual(f.selected(),{modelId:testModel.modelId,reasoningEffort:'medium'});
    assert.deepEqual(f.store.project('p'),before,'Global mode must not rewrite legacy preferences');
   }finally{f.close();}
  }
@@ -73,7 +74,7 @@ test('a captured request can change the current model and reasoning together wit
 
 test('requested role choices persist across startup and affect subsequent launches without restarting work',async()=>{
   const f=fixture(),model=process.env.HERDR_FACTORY_MODEL,reasoning=process.env.HERDR_FACTORY_REASONING_EFFORT;
-  process.env.HERDR_FACTORY_MODEL='gpt-6-luna';process.env.HERDR_FACTORY_REASONING_EFFORT='none';
+  process.env.HERDR_FACTORY_MODEL=testModel.modelId;process.env.HERDR_FACTORY_REASONING_EFFORT='none';
   try{
     f.factory.capture({sessionId:f.store.intake(f.intake.id).native!.session,cwd:f.project.repo,prompt:'Use Sol with high reasoning for developers and background coordination.'});
     const turn=f.store.intake(f.intake.id).native!.input!.id;
@@ -88,10 +89,10 @@ test('requested role choices persist across startup and affect subsequent launch
       const project=reopened.project('p'),selection=(args:string[])=>[args[args.indexOf('--model')+1],args[args.indexOf('--reasoning-effort')+1]];
       assert.deepEqual(selection(copilotCommand('developer',job,project).args),['gpt-6.1-sol','high']);
       assert.deepEqual(selection(copilotIntakeCommand(reopened.intake(f.intake.id),project).args),['gpt-6.1-sol','medium']);
-      assert.deepEqual(selection(copilotCommand('verifier',job,project).args),['gpt-6-luna','none']);
-      assert.deepEqual(reopened.get(job.id),job);assert.deepEqual(f.selected(),{modelId:'gpt-6-luna',reasoningEffort:'none'});
+      assert.deepEqual(selection(copilotCommand('verifier',job,project).args),[testModel.modelId,'none']);
+      assert.deepEqual(reopened.get(job.id),job);assert.deepEqual(f.selected(),{modelId:testModel.modelId,reasoningEffort:'none'});
       assert.equal((await f.call({turn,scope:'developer',reset:true})).resultType,'success');
-      assert.deepEqual(selection(copilotCommand('developer',job,reopened.project('p')).args),['gpt-6-luna','none']);
+      assert.deepEqual(selection(copilotCommand('developer',job,reopened.project('p')).args),[testModel.modelId,'none']);
     }finally{reopened.close();}
   }finally{
     if(model===undefined)delete process.env.HERDR_FACTORY_MODEL;else process.env.HERDR_FACTORY_MODEL=model;
@@ -112,7 +113,7 @@ test('model inspection is read-only and stale or bootstrap requests cannot chang
       return listing();
     };
     assert.equal((await f.call({turn,scope:'session',model:'gpt-6.1-sol'})).resultType,'failure');
-    assert.deepEqual(f.selected(),{modelId:'gpt-6-luna',reasoningEffort:'none'});
+    assert.deepEqual(f.selected(),{modelId:testModel.modelId,reasoningEffort:'none'});
     const current=f.store.intake(f.intake.id);
     f.store.updateIntake(current.id,current.revision,{native:{...current.native!,input:{...current.native!.input!,kind:'bootstrap',completed:true}}});
     assert.equal((await f.call({turn:current.native!.input!.id,scope:'developer',reset:true})).resultType,'failure');
@@ -132,6 +133,6 @@ test('a runtime that declines a model change cannot produce a false success',asy
     f.api.switchTo=async()=>({...f.selected(),status:'declined'});
     const result=await f.call({turn:f.store.intake(f.intake.id).native!.input!.id,model:'gpt-6.1-sol',reasoning:'medium'});
     assert.equal(result.resultType,'failure');assert.match(result.textResultForLlm,/not appl|declin/i);
-    assert.deepEqual(f.selected(),{modelId:'gpt-6-luna',reasoningEffort:'none'});
+    assert.deepEqual(f.selected(),{modelId:testModel.modelId,reasoningEffort:'none'});
   }finally{f.close();}
 });

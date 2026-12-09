@@ -27,8 +27,8 @@ test('an unreadable Temporal fixture reports its configured path even through a 
   mkdirSync(dirname(tool),{recursive:true});
   writeFileSync(tool,'fixture');
   writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node test/run-tests.ts'},
-    herdrFactoryCheckInputs:[{path,environment:'TEMPORAL_CLI',testPathPrefix:'experiments/temporal/test/',delivery:true}]}));
-  const spec={cwd,executable:process.execPath,args:[npm,'test','--','experiments/temporal/test/fixture.test.mjs'],
+    herdrFactoryCheckInputs:[{path,environment:'TEMPORAL_CLI',testPathPrefix:'test/temporal/',delivery:true}]}));
+  const spec={cwd,executable:process.execPath,args:[npm,'test','--','test/temporal/fixture.test.mjs'],
     checkAdmission:{base:'a',candidate:'b'}};
   const execFileSync=childProcess.execFileSync;
   let npmConfigTimesOut=false;
@@ -121,7 +121,7 @@ test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCo
   const project = { id: 'fixture', repo, target: 'main', checks: [] };
   const workspace = await git.create(project, 'tools', join(root, 'work'));
   const { path: cwd, base } = workspace;
-  const testPath = 'experiments/temporal/test/tool.test.mjs';
+  const testPath = 'test/temporal/tool.test.mjs';
   const tool = join(cwd, '.factory', 'temporal-tools', 'cli', 'temporal.exe');
   const entered = join(root, 'suite-entered');
   const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
@@ -130,7 +130,7 @@ test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCo
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({
     scripts: { test: 'node ' + testPath },
     herdrFactoryCheckInputs: [{ path: '.factory/temporal-tools/cli/temporal.exe',
-      testPathPrefix: 'experiments/temporal/test/', environment: 'TEMPORAL_CLI', delivery: true }],
+      testPathPrefix: 'test/temporal/', environment: 'TEMPORAL_CLI', delivery: true }],
   }));
   writeFileSync(join(cwd, testPath), `import {execFileSync} from 'node:child_process';
     import {writeFileSync} from 'node:fs';

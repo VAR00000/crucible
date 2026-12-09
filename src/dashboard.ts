@@ -1,34 +1,48 @@
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
-import {createHash,randomUUID} from 'node:crypto';
-import {appendFileSync,existsSync,readdirSync,readFileSync} from 'node:fs';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {appendFileSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import {DashboardData} from './dashboard-data.ts';
+import {readProjectTrackerQueue} from './dashboard-tracker.ts';
+import {readDashboardProject} from './dashboard-project.ts';
 import type {DashboardView} from './dashboard-model.ts';
-import {codeIdentity,factoryRoot,recordDashboard} from './dashboard-launch.ts';
+import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
 import {performAction,type ActionRequest,type ActionResult} from './dashboard-actions.ts';
 import {dashboardLogger,errorStack} from './dashboard-log.ts';
 import {installationStateTask,readInstallation,samePath} from './installation-profile.ts';
 import {defaultStateDirectory} from './state-home.ts';
 import {WorkerSupervisor} from './worker-supervision.ts';
 import {watchObservation,type WatchObservation} from './watch-events.ts';
-import {watchBusy,WatchQueue} from './watch-queue.ts';
+import {readSuperagentSnapshot,watchBusy,WatchQueue} from './watch-queue.ts';
 import {WatchDelivery} from './watch-delivery.ts';
+import {dashboardSuperagentAction,withSuperagentDashboard} from './dashboard-superagent.ts';
+import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {readPackageVersion,recordStartedRelease} from './release.ts';
 import {dailyReleaseNotice} from './public-releases.ts';
-import {DashboardSessions,dashboardConfig,dashboardCredentials,fromLoopback,ownerCookie,ownerKey,ownerOrigin,parseDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
+import {DashboardSessions,dashboardRequestConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
+  fromLoopback,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
+import {NotificationInputError,OwnerNotifications} from './owner-notifications.ts';
+import {withStallNotices} from './dashboard-stall-view.ts';
 
 const assets = join(factoryRoot,'tools','dashboard');
 const files = new Map<string,[string,string]>([
   ['/',[join(assets,'index.html'),'text/html; charset=utf-8']],
   // The Projects page is the same page; the script draws it for this path.
   ['/projects',[join(assets,'index.html'),'text/html; charset=utf-8']],
+  ['/project',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/whats-new',[join(assets,'index.html'),'text/html; charset=utf-8']],
+  ['/superagent',[join(assets,'index.html'),'text/html; charset=utf-8']],
+  ['/superagent-view.js',[join(assets,'superagent-view.js'),'text/javascript; charset=utf-8']],
   ['/dashboard.js',[join(assets,'dashboard.js'),'text/javascript; charset=utf-8']],
+  ['/notifications.js',[join(assets,'notifications.js'),'text/javascript; charset=utf-8']],
+  ['/service-worker.js',[join(assets,'service-worker.js'),'text/javascript; charset=utf-8']],
   ['/boot.js',[join(assets,'boot.js'),'text/javascript; charset=utf-8']],
   ['/view.js',[join(assets,'view.js'),'text/javascript; charset=utf-8']],
   ['/dashboard.css',[join(assets,'dashboard.css'),'text/css; charset=utf-8']],
   ['/desktop.css',[join(assets,'desktop.css'),'text/css; charset=utf-8']],
   ['/desktop.js',[join(assets,'desktop.js'),'text/javascript; charset=utf-8']],
+  ['/project-view.js',[join(assets,'project-view.js'),'text/javascript; charset=utf-8']],
   ['/manifest.webmanifest',[join(assets,'manifest.webmanifest'),'application/manifest+json; charset=utf-8']],
   ...['favicon-16.png','favicon-32.png','apple-touch-icon.png','logo-64.png','logo-128.png','icon-192.png','icon-512.png']
     .map(name=>['/'+name,[join(assets,'icons',name),'image/png']] as [string,[string,string]]),
@@ -38,12 +52,15 @@ const files = new Map<string,[string,string]>([
     .map(name=>['/splash/'+name,[join(assets,'icons','splash',name),'image/png']] as [string,[string,string]]),
 ]);
 /** The page's one inline style block, allowed by its hash and nothing else. */
-const inlineStyles = (html:string) => [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map(match=>"'sha256-"+createHash('sha256').update(match[1]!).digest('base64')+"'");
 const option = (name:string) => {const index = process.argv.indexOf(name);return index>=0 ? process.argv[index+1] : undefined;};
 /** `--fixture <file>` serves a canned snapshot and records actions beside it, for browser tests and screenshots. */
 const fixture = option('--fixture');
 const state = resolve(option('--state') ?? defaultStateDirectory());
-const log = dashboardLogger(fixture?dirname(resolve(fixture)):state);
+/** HF_DASHBOARD_PREVIEW=1 serves a copy without sending actions to the Factory. */
+const preview = dashboardPreview();
+const output=reportOutput(state,{copiedState:preview});
+const log = preview ? (event:string,fields:object)=>console.error(reportOutput().json({event,...fields})) :
+  dashboardLogger(fixture?dirname(resolve(fixture)):state);
 let listenerUsable = false, stopReason:string|undefined;
 function processError(event:string,error:unknown) {
   log(event,{stack:errorStack(error)});
@@ -55,35 +72,47 @@ function processError(event:string,error:unknown) {
 process.on('uncaughtException',error=>processError('uncaughtException',error));
 process.on('unhandledRejection',error=>processError('unhandledRejection',error));
 process.once('exit',code=>log('stop',{reason:stopReason??(code===0?'event loop drained':'process exit'),code}));
-const port = Number(option('--port') ?? 8240);
+const port = Number(option('--port') ?? (preview?0:8240));
 if (!Number.isInteger(port)||port<0||port>65535) throw Error('Dashboard port must be between 0 and 65535');
 if (!fixture && !existsSync(join(state,'factory.sqlite'))) throw Error('Select an existing Factory state with --state');
 const temporalUi = new URL(process.env.HERDR_TEMPORAL_UI ?? 'http://localhost:8233');
 if (!['http:','https:'].includes(temporalUi.protocol)) throw Error('Temporal UI must use HTTP or HTTPS');
 const identity = codeIdentity();
 const credentialState=fixture?resolve(fixture):state;
-const keyDirectory=dashboardCredentials(credentialState,fixture?dirname(resolve(fixture)):undefined);
+const keyDirectory=preview?undefined:dashboardCredentials(credentialState,fixture?dirname(credentialState):undefined);
 const instance=option('--launch-id')??randomUUID();
 if(!/^[a-f0-9-]{36}$/.test(instance))throw Error('Invalid dashboard launch identity.');
-const sessions = new DashboardSessions(ownerKey(keyDirectory),instance,keyDirectory);
+const previewKey=preview?randomBytes(32).toString('base64url'):undefined;
+const sessions = new DashboardSessions(previewKey??ownerKey(keyDirectory!),instance,keyDirectory);
 const data = fixture ? undefined : new DashboardData(state,temporalUi.href,identity);
-/** HF_DASHBOARD_PREVIEW=1: a read-only preview (for example of a copied state). Actions are answered here and never reach the Factory;
- * HF_DASHBOARD_ORIGINS and HF_DASHBOARD_TAILSCALE_USERS (comma lists) add origins and tailnet logins for this instance only. */
-const preview = process.env.HF_DASHBOARD_PREVIEW==='1';
 const workerSupervisor = !fixture && !preview ? new WorkerSupervisor() : undefined;
-const list = (value:string|undefined) => (value??'').split(',').map(item=>item.trim()).filter(Boolean);
-const previewAccess = preview ? parseDashboardConfig({origins:list(process.env.HF_DASHBOARD_ORIGINS),tailscaleUsers:list(process.env.HF_DASHBOARD_TAILSCALE_USERS)}) : {origins:[],tailscaleUsers:[]};
+const previewAccess = preview ? previewDashboardConfig() : {origins:[],tailscaleUsers:[]};
+const previewOrigin=preview?option('--origin')?.replace(/\/$/,''):undefined;
+if(previewOrigin!==undefined&&!dashboardOrigins(process.env.LOCALAPPDATA).includes(previewOrigin))
+  throw Error('Choose an origin listed under dashboard.origins in config.json.');
 const previewSince = new Date().toISOString();
 // HF_DASHBOARD_ROUTE_STATE names the live state whose Temporal route the copy's repositories record; status is read, never changed.
 if (preview && data && process.env.HF_DASHBOARD_ROUTE_STATE) data.routeState = resolve(process.env.HF_DASHBOARD_ROUTE_STATE);
-let snapshot:unknown;
 let snapshotJson:string|undefined;
+let publishedProjects:DashboardView['projects']=[];
+let refreshedAt:string|undefined;
+let latestView:DashboardView|undefined;
 let body = '';
 let refreshing:Promise<void>|undefined;
+let refreshingWatcher=false;
+let refreshingDetails=false;
+const demandWindow=10_000;
+let demandedUntil=0;
+const hasDemand=()=>Date.now()<demandedUntil;
 let lastRestartAt:string|null = null;
 let watcher:{queue:WatchQueue;delivery:WatchDelivery}|undefined;
+let openStalls:ReturnType<WatchQueue['openStalls']>=[];
+let serialized:{view:DashboardView;inputs:unknown;core:string;superagent?:string}|undefined;
+let notifications:OwnerNotifications|undefined;
+const notificationPumps=new Set<Promise<void>>();
 let watcherStopping=false;
 let watcherOverflow=false;
+let detectorDue=false;
 let releasePending=!!workerSupervisor;
 const maxPendingObservations=32;
 const pendingObservations:WatchObservation[]=[];
@@ -92,14 +121,31 @@ function watcherWarning() {
   try {return watcher?.queue.hookWarning;}catch {return undefined;}
 }
 
+const notificationStore=()=>notifications??=new OwnerNotifications(keyDirectory!);
+function advanceNotifications(queue:WatchQueue){
+  if(watcherStopping||!keyDirectory)return;
+  const failed=()=>{log('notification-error',{detail:'Phone notification delivery could not advance.'});};
+  try{
+    if(!notifications&&!lstatSync(dashboardNotificationsFile(keyDirectory),{throwIfNoEntry:false}))return;
+    const store=notificationStore();
+    store.observe(queue);
+    if(!store.canDeliver)return;
+    const pump=store.deliver().then(({sent,failed,queued})=>{
+      if(queued&&(sent||failed))setImmediate(()=>advanceNotifications(queue));
+    },failed).finally(()=>{notificationPumps.delete(pump);});
+    notificationPumps.add(pump);
+  }catch{failed();}
+}
+
 function advanceWatch(view?:DashboardView,problem?:string) {
   if(!workerSupervisor||watcherStopping)return;
+  if(!view&&!problem)detectorDue=true;
   const failed=(error:unknown)=>{
     if(!watchBusy(error))log('watcher-error',{detail:'The durable watcher could not advance its queue.'});
   };
   try {
     if(view||problem){
-      const observation=watchObservation(view,problem);
+      const observation=watchObservation(view&&data?.sampledAt?{...view,at:data.sampledAt}:view,problem,data?.stallObservations);
       if(pendingObservations.length===maxPendingObservations){
         pendingObservations.shift();
         watcherOverflow=true;
@@ -107,14 +153,19 @@ function advanceWatch(view?:DashboardView,problem?:string) {
       pendingObservations.push(observation);
     }
     if(!watcher){const queue=new WatchQueue(state);watcher={queue,delivery:new WatchDelivery(queue)};}
-    watcher.queue.reportDetector();
+    if(detectorDue){
+      watcher.queue.reportDetector();
+      detectorDue=false;
+    }
     for(let count=0;pendingObservations.length&&count<16;count++) {
       watcher.queue.observe(pendingObservations[0]!);
       pendingObservations.shift();
     }
     if(!pendingObservations.length)watcherOverflow=false;
+    watcher.queue.tickSuperagent();
     watcher.queue.syncLog();
     void watcher.delivery.pump().catch(failed);
+    advanceNotifications(watcher.queue);
   } catch(error) {failed(error);}
 }
 
@@ -123,43 +174,73 @@ function stopWatch() {
   watcherStopping=true;
   const current=watcher;
   if(current)void current.delivery.stop().then(()=>current.queue.close()).catch(()=>log('watcher-error',{detail:'The watcher queue could not close.'}));
+  if(notifications)void Promise.all(notificationPumps).then(()=>notifications?.close()).catch(()=>log('notification-error',{detail:'The notification store could not close.'}));
 }
 
-async function availableRelease(view:DashboardView):Promise<string|undefined> {
+async function availableRelease(view:DashboardView):Promise<Pick<DashboardView,'releaseChannel'|'updateAvailable'>|undefined> {
   if (releasePending) return;
   try {
     const installation = readInstallation(factoryRoot);
     if (!installation && !view.release?.channel) return;
-    view.releaseChannel = view.release?.channel??installation?.channel??'stable';
+    const releaseChannel = view.release?.channel??installation?.channel??'stable';
     const notice = await dailyReleaseNotice(factoryRoot,view.release?.version??readPackageVersion(factoryRoot),
-      view.releaseChannel,{enabled:installation?.checkForUpdates!==false,wait:false});
-    return notice.status==='available' ? notice.version : undefined;
+      releaseChannel,{enabled:installation?.checkForUpdates!==false,wait:false});
+    return {releaseChannel,...(notice.status==='available'?{updateAvailable:notice.version}:{})};
   } catch { return; }
 }
 
-function update() {
-  advanceWatch();
-  refreshing ??= (async()=>{
+async function serialize(view:DashboardView){
+  if(fixture)return output.json({...view,at:view.at==='now'?new Date().toISOString():view.at});
+  const release=preview?undefined:await availableRelease(view);
+  let superagent:DashboardView['superagent'];
+  if(watcher||preview)try{
+    if(watcher)openStalls=watcher.queue.openStalls();
+    const ids=[...new Set([...view.running,...view.needsYou,...view.drafts,...view.history].map(goal=>goal.id))];
+    superagent=watcher?watcher.queue.superagents.snapshot(Date.now(),ids):
+      readSuperagentSnapshot(state,ids,Date.now(),{copiedState:true});
+  }catch(error){if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read superagent state.'});}
+  const {detectorHeartbeat,...agents}=superagent??{};
+  const ownerTokens=nativeOwnerTokens(state,preview);
+  const inputs=[release,watcherOverflow,openStalls,agents,!!superagent,ownerTokens];
+  if(serialized?.view!==view||!isDeepStrictEqual(serialized.inputs,inputs)){
+    let decorated={...view,...release};
+    if(preview)decorated={...decorated,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...decorated.banners]};
+    else if(watcherOverflow)decorated={...decorated,banners:[...decorated.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']};
+    if(superagent)decorated=withSuperagentDashboard(decorated,superagent);
+    const redact=reportOutput(state,{copiedState:preview,ownerTokens});
+    const {superagent:metadata,...core}=withStallNotices(decorated,openStalls);
+    serialized={view,inputs,core:redact.json(core),...(metadata?{superagent:redact.json(agents)}:{})};
+  }
+  if(!serialized.superagent)return serialized.core;
+  // The watcher heartbeat is live even when the dashboard and all other queue data are unchanged.
+  return serialized.core.slice(0,-1)+',"superagent":'+serialized.superagent.slice(0,-1)+
+    ',"detectorHeartbeat":'+JSON.stringify(detectorHeartbeat??null)+'}}';
+}
+
+function update(watchTick=true):Promise<void> {
+  if(watchTick)advanceWatch();
+  if(refreshing)return watchTick&&!refreshingWatcher?refreshing.then(()=>update()):refreshing;
+  const details=!!fixture||!watchTick||hasDemand();
+  refreshingWatcher=watchTick;
+  refreshingDetails=details;
+  refreshing = (async()=>{
     if(releasePending){
       try {releasePending=!recordStartedRelease(factoryRoot,state,line=>log('release-history',{message:line}));}
       catch(error) {releasePending=false;log('release-history',{stack:errorStack(error)});}
     }
     let problem:string|undefined;
-    let observed:DashboardView|undefined;
     try {
       const value = fixture
         ? JSON.parse(readFileSync(fixture,'utf8'))
-        : await data!.refresh(workerSupervisor,watcherWarning());
-      if (!fixture && !preview) {
-        const version = await availableRelease(value);
-        if (version) value.updateAvailable = version;
+        : await data!.refresh(workerSupervisor,watcherWarning(),{readOnly:preview,copiedState:preview,
+          watchStalls:watchTick&&!!workerSupervisor,mode:watchTick?(details?'both':'observe'):'publish'});
+      if(watchTick)advanceWatch(value);
+      if(details){
+        snapshotJson=await serialize(value);
+        publishedProjects=value.projects;
+        refreshedAt=new Date(Date.now()).toISOString();
       }
-      const view = fixture ? {...value,at:value.at==='now'?new Date().toISOString():value.at} :
-        preview ? {...value,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...value.banners]} :
-        watcherOverflow ? {...value,banners:[...value.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']} : value;
-      snapshotJson = JSON.stringify(view);
-      snapshot = value;
-      if(!fixture)observed=view;
+      latestView=value;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException|undefined)?.code;
       problem = fixture ? 'The fixture could not be read.' :
@@ -167,9 +248,11 @@ function update() {
         'The dashboard could not read Factory state; showing the last snapshot.';
       log('poll-error',{stack:errorStack(error)});
     }
-    const status = JSON.stringify({problem,servedAt:new Date().toISOString()});
-    body = snapshotJson ? '{"snapshot":'+snapshotJson+','+status.slice(1) : status;
-    advanceWatch(observed,problem);
+    if(details||problem){
+      const status = reportOutput().json({problem,servedAt:new Date().toISOString(),refreshedAt});
+      body = snapshotJson ? '{"snapshot":'+snapshotJson+','+status.slice(1) : status;
+    }
+    if(problem&&watchTick)advanceWatch(undefined,problem);
   })().catch(error=>{log('poll-error',{stack:errorStack(error)});}).finally(()=>{refreshing = undefined;});
   return refreshing;
 }
@@ -179,7 +262,7 @@ function sameOrigin(request:IncomingMessage,addressed:string) {
   const origin = request.headers.origin, site = request.headers['sec-fetch-site'];
   return origin===addressed && (site===undefined || site==='same-origin') && /^application\/json\b/.test(request.headers['content-type']??'');
 }
-async function readJson(request:IncomingMessage):Promise<ActionRequest|undefined> {
+async function readJson(request:IncomingMessage):Promise<Record<string,unknown>|undefined> {
   let size = 0;const chunks:Buffer[] = [];
   for await (const chunk of request) {size += (chunk as Buffer).length;if (size>64*1024) return;chunks.push(chunk as Buffer);}
   try {
@@ -198,15 +281,15 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   response.setHeader('Cache-Control','no-store');
   response.setHeader('X-Content-Type-Options','nosniff');
   response.setHeader('Referrer-Policy','no-referrer');
-  const policy = (styles:string[]=[]) => "default-src 'none'; script-src 'self'; style-src 'self'"+styles.map(item=>' '+item).join('')+"; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-  response.setHeader('Content-Security-Policy',policy());
+  response.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   const localOwnerOrigin=ownerOrigin(credentialState,listening),cookieName=ownerCookie(credentialState,listening);
-  const own=dashboardConfig(process.env.LOCALAPPDATA);
+  const own=dashboardRequestConfig(process.env.LOCALAPPDATA,request);
+  if(!own){failRequest(response);return;}
   const config={origins:[...own.origins,...previewAccess.origins],tailscaleUsers:[...own.tailscaleUsers,...previewAccess.tailscaleUsers]};
   const addressed = requestOrigin(request,listening,config.origins,localOwnerOrigin);
   if (!addressed) {response.writeHead(403).end();return;}
   if (request.headers['sec-fetch-site']==='cross-site' && request.url?.startsWith('/api/')) {response.writeHead(403).end();return;}
-  const json = (status:number,value:unknown) => response.writeHead(status,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(value));
+  const json = (status:number,value:unknown) => response.writeHead(status,{'Content-Type':'application/json; charset=utf-8'}).end(output.json(value));
   const url = new URL(request.url??'/','http://dashboard');
   const secure=addressed.startsWith('https:');
   // A tailnet user on the allow-list arrives through Tailscale Serve with its login: the owner, no link needed.
@@ -232,6 +315,28 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   const signedOut = {signedOut:true,problem:unlock,remote:!fromLoopback(request),tailscale:config.tailscaleUsers.length>0,
     tailscaleLogin:typeof request.headers['tailscale-user-login']==='string'};
   if (url.pathname.startsWith('/api/') && !owner && !fromLoopback(request) && url.pathname!=='/api/action') {json(401,signedOut);return;}
+  if(url.pathname==='/api/notifications'){
+    if(!owner){json(401,signedOut);return;}
+    if(preview||(!secure&&addressed!==localOwnerOrigin)){json(403,{problem:preview?'Notification settings are unavailable in preview.':'Open the signed-in dashboard over HTTPS to manage notifications.'});return;}
+    if(request.method!=='GET'&&request.method!=='POST'){response.writeHead(405,{Allow:'GET, POST'}).end();return;}
+    if(request.method==='POST'&&!sameOrigin(request,addressed)){response.writeHead(403).end();return;}
+    try{
+      const store=notificationStore();
+      let device:string|undefined;
+      if(request.method==='POST'){
+        const action=await readJson(request);
+        if(action?.kind==='subscribe')device=store.subscribe(action.subscription,action.label);
+        else if(action?.kind==='preferences')store.setKinds(action.id,action.kinds);
+        else if(action?.kind==='remove')store.remove(action.id);
+        else throw new NotificationInputError('Choose a notification settings action.');
+      }
+      json(200,{...store.settings(),...(device?{device}:{})});
+    }catch(error){
+      if(error instanceof NotificationInputError)json(400,{problem:error.message});
+      else json(503,{problem:'Notification settings are unavailable. Check Owner notifications in crucible doctor.'});
+    }
+    return;
+  }
   if (request.url==='/api/signout' && request.method==='POST') {
     if (!sameOrigin(request,addressed)) {response.writeHead(403).end();return;}
     const done = sessions.signOut(request,cookieName,addressed);
@@ -242,7 +347,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   if (request.url==='/api/action' && request.method==='POST') {
     if (!sameOrigin(request,addressed)) {response.writeHead(403).end();return;}
     if (!owner) {json(401,{ok:false,message:unlock,...signedOut});return;}
-    const action = await readJson(request);
+    const action = await readJson(request) as ActionRequest|undefined;
     if (!action) {json(400,{ok:false,message:'Malformed request.'});return;}
     const details = {kind:action.kind,intake:typeof action.intake==='string'?action.intake:undefined,
       outcome:typeof action.outcome==='string'?action.outcome:undefined};
@@ -253,9 +358,13 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       else if (fixture) {
         appendFileSync(fixture+'.actions.jsonl',JSON.stringify(action)+'\n');
         result = {ok:true,message:'Done (fixture).'};
-      } else result = await performAction(state,action,{active:runId=>data!.activeInvocations(runId),
+      } else if(action.kind.startsWith('superagent-')) result=dashboardSuperagentAction(state,action);
+      else result = await performAction(state,action,{active:runId=>data!.activeInvocations(runId),
+        report:runId=>data!.reports.get(runId)?.value,
         busy:project=>{
-          const view = snapshot as {running?:{project:string}[];needsYou?:{project:string}[]}|undefined;
+          let stalls=openStalls;
+          try{stalls=watcher?.queue.openStalls()??stalls;}catch{/* Use the last readable stall notices. */}
+          const view=latestView&&withStallNotices(latestView,stalls);
           return view?.running?.some(goal=>goal.project===project) ? 'it has work running.' : view?.needsYou?.some(goal=>goal.project===project) ? 'something waits for you there.' : undefined;
         },onError:error=>{stack=errorStack(error);}});
     } catch (error) {
@@ -265,25 +374,51 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     }
     log('action',{...details,...result,stack});
     json(result.ok?200:409,result);
-    void update();
+    if(hasDemand())void update(false);
     return;
   }
   if (request.method!=='GET' && request.method!=='HEAD') {response.writeHead(405,{Allow:'GET, HEAD, POST'}).end();return;}
+  if (url.pathname==='/api/project') {
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    const project=url.searchParams.get('project');
+    if(!project||!publishedProjects.some(item=>item.id===project)){json(404,{problem:'Project is unavailable.'});return;}
+    if(fixture){
+      json(200,JSON.parse(readFileSync(fixture,'utf8')).projectDetails?.[project]??{problem:'Project setup is unavailable.'});
+      return;
+    }
+    try{json(200,await readDashboardProject(state,project,{copiedState:preview}));}
+    catch{json(200,{problem:'Project setup is unavailable.'});}
+    return;
+  }
+  if (url.pathname==='/api/project-tracker') {
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    const project=url.searchParams.get('project');
+    const visible=publishedProjects.some(item=>item.id===project);
+    if(!project||!visible){json(404,{issues:[]});return;}
+    json(200,fixture?{issues:[]}:await readProjectTrackerQueue(state,project,process.env,preview));
+    return;
+  }
   if (request.url==='/api/health') {json(200,{state,identity,pid:process.pid,root:factoryRoot,port:listening,instance,lastRestartAt,...(fixture?{fixture}:{})});return;}
   if (request.url==='/api/dashboard') {
-    if (!snapshot && refreshing) await refreshing;
-    if (fixture) await update();
-    response.writeHead(snapshot?200:503,{'Content-Type':'application/json; charset=utf-8'});
+    const returning=!hasDemand();
+    demandedUntil=Date.now()+demandWindow;
+    if(fixture)await update(false);
+    else if(returning||!snapshotJson){
+      if(refreshing&&!refreshingDetails)await refreshing;
+      await update(false);
+    }
+    response.writeHead(snapshotJson?200:503,{'Content-Type':'application/json; charset=utf-8'});
     const text = body || JSON.stringify({problem:'Reading Factory state…'});
     // Who the page is signed in as: a session it can sign out of, a Tailscale login, or a plain loopback read.
     const signedIn = session ? 'session' : tailscale ? 'tailscale' : owner ? 'owner' : 'loopback';
-    response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'",'+text.slice(1));
+    response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'",'+(preview?'"notificationSettings":false,':'')+text.slice(1));
     return;
   }
   const file = files.get((request.url??'').replace(/\?.*$/,''));
   if (!file) {response.writeHead(404).end();return;}
   const content = readFileSync(file[0]!);
-  if (file[1]!.startsWith('text/html')) response.setHeader('Content-Security-Policy',policy(inlineStyles(content.toString('utf8'))));
   response.writeHead(200,{'Content-Type':file[1]!}).end(request.method==='HEAD'?undefined:content);
 }
 // No request, however malformed, can take the dashboard down.
@@ -301,17 +436,17 @@ for (const signal of ['SIGINT','SIGTERM'] as const) process.once(signal,()=>{
   stopWatch();
   server.close();
 });
-server.on('close',()=>{listenerUsable=false;clearInterval(poll);stopWatch();});
+server.on('close',()=>{listenerUsable=false;clearInterval(poll);stopWatch();data?.close();});
 server.on('error',error=>processError('listener-error',error));
 server.listen(port,'127.0.0.1',()=>{
   listenerUsable = true;
   listening = (server.address() as {port:number}).port;
   log('start',{build:identity,port:listening,pid:process.pid});
-  if (!fixture) {
+  if (!fixture && keyDirectory) {
     try {
-      lastRestartAt = recordDashboard(keyDirectory,listening,identity,instance);
+      lastRestartAt = recordDashboard(keyDirectory,listening,identity,instance,state);
       if (lastRestartAt) log('restart',{port:listening,pid:process.pid,lastRestartAt});
-      if (!preview && !process.env.NODE_TEST_CONTEXT && process.env.HERDR_FACTORY_DASHBOARD!=='off') {
+      if (!process.env.NODE_TEST_CONTEXT && process.env.HERDR_FACTORY_DASHBOARD!=='off') {
         void (async()=>{
           const profile=readInstallation(factoryRoot);
           if (profile?.answers.Q15!==true || samePath(profile.state,state) || installationStateTask(profile,state)) return;
@@ -322,8 +457,14 @@ server.listen(port,'127.0.0.1',()=>{
         })().catch(error=>log('autostart-error',{stack:errorStack(error)}));
       }
     } catch (error) {log('record-error',{stack:errorStack(error)});}
-    poll = setInterval(()=>void update(),3000).unref();
   }
+  if (!fixture) poll = setInterval(update,3000).unref();
   void update();
   console.log('Factory dashboard http://127.0.0.1:'+listening+(fixture?' (fixture '+fixture+')':' for '+state));
+  if(previewKey){
+    const origin=previewOrigin??(process.send?undefined:previewAccess.origins[0])??ownerOrigin(credentialState,listening);
+    const link=ownerLink(origin,previewKey,instance);
+    if(process.send)process.send({port:listening,instance,link} satisfies DashboardPreviewReady);
+    else console.log(link);
+  }
 });

@@ -2,10 +2,13 @@ import type {ModelChoice} from './native-model.ts';
 
 export type CopilotRole='orchestrator'|'developer'|'verifier';
 export type ModelPreferences=Partial<Record<CopilotRole,ModelChoice>>;
+export const workerModelDefaults={
+  developer:{model:'gpt-6.2-sol',reasoning:'medium'},
+  verifier:{model:'gpt-6.2-astra',reasoning:'medium'},
+} as const;
 const presets={
   orchestrator:{model:'gpt-6.1-sol',reasoning:'medium'},
-  developer:{model:'gpt-6-luna',reasoning:'max'},
-  verifier:{model:'gpt-6-luna',reasoning:'max'},
+  ...workerModelDefaults,
 } satisfies Record<CopilotRole,{model:string;reasoning:string}>;
 
 export function modelSelection(role:CopilotRole,preferences?:ModelPreferences):ModelChoice{

@@ -1,15 +1,18 @@
 import { ensureTemporalRoute } from './temporal-route.ts';
 import {delegateSelectedTemporalIntake,processTemporalConsoleTurn} from './temporal-delegation.ts';
 import { execFile, spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {randomUUID} from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {RUNNER_PROTOCOL,type FactoryStore,type Intake} from './store.ts';
 import type { Project } from './project.ts';
-import {writeNativeLaunch,nativeLaunchFingerprint} from './native-launch-environment.ts';
+import {writeNativeLaunch,nativeLaunchMismatch} from './native-launch-environment.ts';
+import {workerLogger} from './worker-log.ts';
 import {herdrApp} from './herdr-view.ts';
 import {canonicalPath,samePath} from './path-identity.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
@@ -20,8 +23,16 @@ interface CoreTerminal {address:string;pid?:number;state:string;exit_code?:numbe
 export function assertRunnerNativeEnvironment(store:FactoryStore,environment=process.env):void{
  if(!store.runnerIsAlive())return;
  const owner=store.runnerOwner()!;
- if((owner.protocol??0)>=RUNNER_PROTOCOL&&owner.nativeEnvironment!==nativeLaunchFingerprint(environment))
-  throw Error('The running factory uses a different native launch environment; preserve its work and restart with matching native settings');
+ if((owner.protocol??0)<RUNNER_PROTOCOL)return;
+ const mismatch=nativeLaunchMismatch(owner,environment);
+ if(mismatch)throw runnerNativeEnvironmentError(dirname(store.filename),mismatch);
+}
+
+export function runnerNativeEnvironmentError(state:string,mismatch:string):Error{
+ const detail='The running factory uses a different native launch environment. '+mismatch+
+  ' Preserve its work and restart with matching native settings.';
+ workerLogger(state)('launch-environment-mismatch',{detail});
+ return Error(detail);
 }
 
 function factoryCore(environment=process.env):string {
@@ -37,15 +48,25 @@ export async function launchFactoryProcess(state:string,entry:string,args:string
   foreground?:{name:string;context:string;cwd:string;environment:NodeJS.ProcessEnv},environment=process.env):Promise<string> {
   const core=factoryCore(environment);
   const prefix=foreground?'foreground':'runner';
-  const launcher=writeNativeLaunch(join(state,prefix+'-'+randomUUID()+'.mjs'),entry,args,foreground?.environment??environment);
+  const launchId=randomUUID();
+  const launcher=writeNativeLaunch(join(state,prefix+'-'+launchId+'.mjs'),entry,args,foreground?.environment??environment,!foreground);
   const name=foreground?.name??workerPaneName(state);
   const workerEntry=canonicalPath(entry);
   const labels=foreground?['--label','factory-foreground='+foreground.name,'--label','factory-foreground-context='+foreground.context]
     :['--label','factory-worker-entry='+workerEntry];
+  let command=launcher;
+  if(!foreground){
+    // Keep Core's launch to one script and the worker's own launcher available for activation inventory.
+    command=join(state,'worker-supervisor-'+launchId+'.mjs');
+    const supervisor=new URL('./temporal/worker-process.mjs',import.meta.url);
+    writeFileSync(command,`process.argv[2] = ${JSON.stringify(launcher)};
+await import(${JSON.stringify(supervisor.href)});
+`,{flag:'wx'});
+  }
   let stdout:string;
   try{
     ({stdout}=await execute(core,['run','--json','--bg','--no-parent','--cwd',foreground?.cwd??state,
-      '--name',name,'--label',`factory-state=${state}`,...labels,process.execPath,launcher],{env:environment,windowsHide:true,timeout:15000}));
+      '--name',name,'--label',`factory-state=${state}`,...labels,process.execPath,command],{env:environment,windowsHide:true,timeout:15000}));
   }catch(error){
     // Core admits only one live terminal under this name. Join the winner after binding its labels.
     const detail=await readCoreTerminal(name,environment).catch(()=>undefined);

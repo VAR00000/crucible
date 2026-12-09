@@ -1,4 +1,6 @@
 import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
+import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
@@ -22,7 +24,7 @@ function fixture(options:{parent?:{pid:number;identity:string;endpoint?:string;t
  execFileSync('git',['init','-b','main'],{cwd:repo,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(join(root,'factory.sqlite'));store.registerProject({id:'p',repo,target:'main',checks:[]});
  const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
- const backend={cli:options.legacyJournal?'copilot':'codex',model:'gpt-6-luna',reasoning:'low'} as const;
+ const backend={cli:options.legacyJournal?'copilot':'codex',model:testModel.modelId,reasoning:'low'} as const;
  const intake=store.createNativeIntake('p',{owner,session,backend}),binding=join(root,'binding.json');
  writeFileSync(binding,JSON.stringify({state:root,project:'p',intake:intake.id,session,...owner,backend,
   codexServer:options.parent??{pid:process.pid,identity:owner.identity},initializing:options.initializing,bootstrap:'Load context.'}));
@@ -276,7 +278,7 @@ test('Codex discovers the brief and both plan locations while Factory validates 
   assert.deepEqual(new Set(planSchema.items.required),new Set(['key','outcome','acceptance','dependencies','covers']));
 
   const brief={outcome:'Export invoices as CSV',acceptance:['Downloaded CSV contains invoice dates and totals'],dependencies:[]};
-  const item={key:'export',outcome:brief.outcome,acceptance:brief.acceptance,dependencies:[],covers:[0]};
+  const item={key:'export',outcome:caseOutcome(brief.outcome,brief.acceptance[0]!),acceptance:brief.acceptance,dependencies:[],covers:[0]};
   const args={turn:before.native!.input!.id,revision:before.revision,
    result:{ready:true,message:'The export requirements are settled.',notes:'Export invoice dates and totals.',discussionOnly:true,brief,plan:[item]}};
   const validate=fromJsonSchema(schema)['~standard'].validate;

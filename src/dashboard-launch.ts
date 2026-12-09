@@ -1,11 +1,12 @@
 import {execFileSync,spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
+import {once} from 'node:events';
+import {existsSync,lstatSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {checkCredentialPath,dashboardCredentials,dashboardRecordFile} from './dashboard-auth.ts';
+import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials} from './dashboard-auth.ts';
 import {herdrCoreExecutable} from './herdr-view.ts';
 import type {TemporalSettings} from './installation-profile.ts';
 import type {InstallerSystem} from './installer-system.ts';
@@ -33,6 +34,7 @@ export function codeIdentity(root=factoryRoot):string {
       }
     }
   };
+  // An installed 1.2.x or 1.3.0 launcher still hashes the compatibility shims after switching releases.
   for (const directory of ['src','tools/dashboard','experiments/temporal']) visit(join(root,directory));
   return hash.digest('hex').slice(0,16);
 }
@@ -42,7 +44,7 @@ const key = (path:string) => {
   try {full = realpathSync.native(full);} catch {/* A missing state compares by its resolved path. */}
   return process.platform==='win32' ? full.toLowerCase() : full;
 };
-interface ServerRecord {port:number;pid:number;processIdentity:string;identity:string;root:string;instance:string}
+interface ServerRecord {port:number;pid:number;processIdentity:string;identity:string;root:string;instance:string;state?:string}
 interface Listener {port:number;pid:number;address:string}
 export function dashboardListeners():Listener[] {
   const executable=join(process.env.SystemRoot??'C:/Windows','System32','netstat.exe');
@@ -58,17 +60,50 @@ export function dashboardListeners():Listener[] {
 
 export function readDashboardRecord(directory:string):ServerRecord|undefined {
   try {
-    const item=JSON.parse(readFileSync(dashboardRecordFile(directory),'utf8')) as ServerRecord;
+    const file=dashboardRecordFile(directory);
+    if(!lstatSync(file,{throwIfNoEntry:false})?.isFile())return;
+    const item=JSON.parse(readFileSync(file,'utf8')) as ServerRecord;
     return Number.isInteger(item.port)&&item.port>0&&item.port<=65535
-      &&Number.isSafeInteger(item.pid)&&item.pid>0&&/^\d+$/.test(item.processIdentity)&&typeof item.root==='string'
-      &&typeof item.identity==='string'&&typeof item.instance==='string'?item:undefined;
+      &&Number.isSafeInteger(item.pid)&&item.pid>0&&typeof item.processIdentity==='string'&&/^\d+$/.test(item.processIdentity)&&typeof item.root==='string'
+      &&typeof item.identity==='string'&&typeof item.instance==='string'
+      &&(item.state===undefined||typeof item.state==='string'&&isAbsolute(item.state))?item:undefined;
   } catch {return;}
+}
+
+function readStateDashboardRecord(directory:string,state:string):ServerRecord|undefined {
+  const record=readDashboardRecord(directory);
+  if(record?.state&&key(record.state)!==key(state))return;
+  return record;
+}
+
+/** Old listener records can be attributed only when their directory matches a known state. */
+export function inspectDashboardRuntimes(base:string,knownStates:string[]):string[] {
+  const findings:string[]=[];
+  if(!lstatSync(base,{throwIfNoEntry:false})?.isDirectory())return findings;
+  const known=new Map<string,string[]>();
+  for(const state of knownStates)for(const path of [dashboardCredentials(state,base),legacyDashboardCredentials(state,base)]){
+    const name=path.toLowerCase();
+    known.set(name,[...(known.get(name)??[]),state]);
+  }
+  for(const entry of readdirSync(base,{withFileTypes:true})){
+    if(!entry.isDirectory()||!/^(?:crucible|herdr-factory)-dashboard-[a-f0-9]{24}$/i.test(entry.name))continue;
+    const directory=join(base,entry.name);
+    if(!lstatSync(directory,{throwIfNoEntry:false})?.isDirectory())continue;
+    const record=readDashboardRecord(directory);
+    const aliases=known.get(directory.toLowerCase())??[];
+    const state=record?.state??aliases[0];
+    if(!record||!state||[state,...aliases].some(path=>lstatSync(path,{throwIfNoEntry:false})))continue;
+    findings.push(`${directory} (missing state ${state}, recorded port ${record.port}, PID ${record.pid}). `+
+      'Delete it by hand once nothing listens for that state.');
+  }
+  return findings;
 }
 
 export async function checkDashboard(state:string,{signal,ensure=ensureDashboard,activating=activationInProgress}:
   {signal?:AbortSignal;ensure?:typeof ensureDashboard;activating?:()=>boolean}={}) {
+  if(dashboardPreview())return;
   const directory = dashboardCredentials(state);
-  const record = readDashboardRecord(directory);
+  const record = readStateDashboardRecord(directory,state);
   if (!record || signal?.aborted) return;
   const timeout = AbortSignal.timeout(5000);
   try {
@@ -114,6 +149,29 @@ function launch(state:string,port:number,instance:string) {
   return {child,viaCore:!!core};
 }
 
+export interface DashboardPreviewReady {port:number;instance:string;link:string}
+
+/** A preview binds a fresh port and reports readiness over its own child process channel. */
+export async function startDashboardPreview(state:string,origin?:string) {
+  if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
+  const args=['--no-warnings',entry,'--state',state,'--port','0',...(origin?['--origin',origin]:[])];
+  const child=spawn(process.execPath,args,{cwd:factoryRoot,env:{...process.env,HF_DASHBOARD_PREVIEW:'1'},
+    detached:true,stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+  const exited=new AbortController();
+  child.once('exit',()=>exited.abort());
+  try{
+    const signal=AbortSignal.any([exited.signal,AbortSignal.timeout(8000)]);
+    const [ready]=await once(child,'message',{signal}) as [DashboardPreviewReady];
+    return {...ready,url:`http://127.0.0.1:${ready.port}/`,started:true};
+  }catch(error){
+    child.kill();
+    throw Error('The dashboard preview could not start.',{cause:error});
+  }finally{
+    if(child.connected)child.disconnect();
+    child.unref();
+  }
+}
+
 function configuredDashboardPort(state:string,env:NodeJS.ProcessEnv) {
   const port=Number(env.CRUCIBLE_DASHBOARD_PORT);
   const configuredState=env.CRUCIBLE_DASHBOARD_STATE;
@@ -126,10 +184,14 @@ type DashboardEnsureResult = {status:'running'|'started';state:string;url:string
 /** A scheduled check reuses any dashboard already serving the selected state. */
 export async function ensureServingDashboard(state:string, temporal:TemporalSettings,
   system:Pick<InstallerSystem,'env'|'health'|'temporal'>,{start=ensureDashboard,root=factoryRoot}={}):Promise<DashboardEnsureResult> {
+  if(dashboardPreview(system.env)){
+    const {url}=await startDashboardPreview(state);
+    return {status:'started',state,url};
+  }
   const port=configuredDashboardPort(state,system.env);
   const credentials=dashboardCredentials(state,system.env.LOCALAPPDATA);
   const serving=async()=>{
-    const record=readDashboardRecord(credentials);
+    const record=readStateDashboardRecord(credentials,state);
     if (!record) return;
     const health=await system.health(record.port);
     if (health && key(health.state)===key(state) && key(health.root)===key(record.root) &&
@@ -172,6 +234,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
   force?:boolean;expectedPort?:number;restart?:ServerRecord;startOnly?:boolean
 }={}):Promise<{url:string;port:number;instance:string;started:boolean}|undefined> {
   try {
+    if(dashboardPreview())return force?startDashboardPreview(state):undefined;
     if (!force && (process.env.HERDR_FACTORY_DASHBOARD==='off' || process.env.NODE_TEST_CONTEXT)) return;
     if (!force && activationInProgress()) return;
     if (!existsSync(join(state,'factory.sqlite'))) return;
@@ -188,7 +251,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     } finally {store.close();}
     const directory=dashboardCredentials(state),identity=codeIdentity();
     checkCredentialPath(directory,true);
-    const current=readDashboardRecord(directory);
+    const current=readStateDashboardRecord(directory,state);
     if (restart) {
       // A CLI invocation may already have replaced the dashboard while the health probe was in flight.
       if (!current || current.instance!==restart.instance) return;
@@ -218,7 +281,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     if(!force&&!restart)return result(port,instance,true);
     const deadline=Date.now()+8000;
     while(Date.now()<deadline){
-      const record=readDashboardRecord(directory);
+      const record=readStateDashboardRecord(directory,state);
       if(record?.port===port&&record.instance===instance&&record.identity===identity
         &&(viaCore||record.pid===child.pid)){
         const sockets=dashboardListeners();
@@ -233,12 +296,13 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
 }
 
 /** Called by the dashboard once it listens, so the state keeps its port. */
-export function recordDashboard(directory:string,port:number,identity:string,instance:string) {
+export function recordDashboard(directory:string,port:number,identity:string,instance:string,state:string) {
   const owner=processIdentity(process.pid);
   if(!owner)throw Error('The dashboard could not verify its process identity.');
-  const lastRestartAt = readDashboardRecord(directory) ? new Date().toISOString() : null;
+  const lastRestartAt = readStateDashboardRecord(directory,state) ? new Date().toISOString() : null;
   const file=dashboardRecordFile(directory),temp=file+'.'+instance+'.tmp';
-  writeFileSync(temp,JSON.stringify({port,pid:process.pid,processIdentity:owner,identity,root:factoryRoot,instance}),{flag:'wx',mode:0o600});
+  writeFileSync(temp,JSON.stringify({port,pid:process.pid,processIdentity:owner,identity,root:factoryRoot,instance,state:realpathSync.native(state)}),
+    {flag:'wx',mode:0o600});
   try{renameSync(temp,file);}finally{if(existsSync(temp))unlinkSync(temp);}
   return lastRestartAt;
 }

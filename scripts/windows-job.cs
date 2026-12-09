@@ -3,11 +3,16 @@ using System.ComponentModel;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
 using System.Text.RegularExpressions;
 using System.Security.Cryptography;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
@@ -25,15 +30,50 @@ public static class FactoryProcessJob {
                 HoldVerificationSlot(args, args[0] == "verification-slot-short");
                 return 0;
             }
+            if ((args.Length == 4 || args.Length == 7) && args[0] == "verification-slot-holders") {
+                ReadVerificationSlotHolders(args);
+                return 0;
+            }
             if (args.Length >= 4 && args[0] == "check") return RunCheck(args);
             if (args.Length == 2 && args[0] == "checkout-lock") { HoldCheckoutLock(args[1]); return 0; }
             if (args.Length == 5 && args[0] == "remove-directory" ||
                 args.Length == 8 && args[0] == "guarded-worktree-remove") return RunDirectoryOperation(args);
             if (args.Length == 5 && args[0] == "exclusive-check") { HoldExclusiveCheck(int.Parse(args[1]), long.Parse(args[2]), args[3], args[4]); return 0; }
             if (args.Length >= 7 && args[0] == "launch-contained") { LaunchContained(args); return 0; }
+            if (args.Length == 4 && args[0] == "observe-worker-exit") { ObserveWorkerExit(int.Parse(args[1]), long.Parse(args[2]), args[3]); return 0; }
             if (args.Length == 7 && args[0] == "watch-check") { WatchCheck(args[1], int.Parse(args[2]), long.Parse(args[3]), args[4], int.Parse(args[5]), long.Parse(args[6])); return 0; }
             if (args.Length == 3 && args[0] == "stop-owned") { Console.WriteLine(StopOwnedProcess(int.Parse(args[1]), long.Parse(args[2]))); return 0; }
+            if (args.Length == 4 && args[0] == "test-services") { ReadTestServices(args[1], args[2], long.Parse(args[3])); return 0; }
+            if (args.Length == 4 && args[0] == "test-job") {
+                var records = TestJob(args[1], int.Parse(args[2]), long.Parse(args[3]), null, 0, 0);
+                new DataContractJsonSerializer(typeof(List<TestServiceObservation>)).WriteObject(Console.OpenStandardOutput(), records);
+                return 0;
+            }
+            if (args.Length >= 8 && (args.Length - 6) % 2 == 0 && args[0] == "stop-test-job") {
+                var expected = new Dictionary<int, long>();
+                for (int i = 6; i < args.Length; i += 2) expected.Add(int.Parse(args[i]), long.Parse(args[i + 1]));
+                TestJob(args[1], int.Parse(args[2]), long.Parse(args[3]), expected, int.Parse(args[4]), long.Parse(args[5]));
+                Console.WriteLine("ok"); return 0;
+            }
             if (args.Length == 5 && args[0] == "member") { Console.WriteLine(Member(args[1], int.Parse(args[2]), long.Parse(args[3]), args[4])); return 0; }
+            if (args.Length == 4 && args[0] == "lease-caller") { Console.WriteLine(LeaseCaller(int.Parse(args[1]), int.Parse(args[2]), int.Parse(args[3]))); return 0; }
+            if (args.Length == 5 && args[0] == "lease-ancestry") {
+                Console.WriteLine(LeaseAncestry(int.Parse(args[1]), long.Parse(args[2]), int.Parse(args[3]), long.Parse(args[4]))); return 0;
+            }
+            if (args.Length == 3 && args[0] == "watch-acl" && (args[2] == "full" || args[2] == "queue")) {
+                ReadWatchAccess(args[1], args[2] == "full"); return 0;
+            }
+            if (args.Length == 2 && args[0] == "lease-acl") {
+                if (!IsAbsoluteDrivePath(args[1])) throw new ArgumentException("Expected an absolute machine lease database path.");
+                ReadQueueAccess(Path.GetDirectoryName(args[1]), args[1]); return 0;
+            }
+            if (args.Length == 2 && args[0] == "live-identity") {
+                var created = LiveCreationTime(int.Parse(args[1]));
+                Console.WriteLine(created == 0 ? "absent" : created.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                return 0;
+            }
+            if (args.Length == 4 && args[0] == "bind-superagent-wake") { BindSuperagentWake(args[1], int.Parse(args[2]), long.Parse(args[3])); return 0; }
+            if (args.Length == 2 && args[0] == "in-superagent-wake") { Console.WriteLine(SuperagentWakeMembership(int.Parse(args[1]))); return 0; }
             if (args.Length == 1 && args[0] == "scope") { Console.WriteLine(LocalJobScope()); return 0; }
             if (args.Length == 4 && args[0] == "attach") Attach(int.Parse(args[1]), long.Parse(args[2]), args[3]);
             else if (args.Length == 3 && args[0] == "inspect") Console.WriteLine(Inspect(args[1], bool.Parse(args[2])));
@@ -47,6 +87,273 @@ public static class FactoryProcessJob {
             return 0;
         } catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ProcessEntry {
+        public uint Size, Usage;
+        public int Pid;
+        public IntPtr DefaultHeap;
+        public uint Module, Threads;
+        public int ParentPid, Priority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool Process32First(IntPtr snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry entry);
+
+    static long LiveCreationTime(int pid) {
+        IntPtr process = OpenProcess(0x101000, false, pid); // Query limited information and synchronize.
+        if (process == IntPtr.Zero) return 0;
+        try {
+            long created, exited, kernel, user;
+            return WaitForSingleObject(process, 0) == 258 && GetProcessTimes(process, out created, out exited, out kernel, out user)
+                ? DateTime.FromFileTimeUtc(created).Ticks : 0;
+        } finally { CloseHandle(process); }
+    }
+
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, int size, out IntPtr read);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder image, ref int length);
+    [DllImport("ntdll.dll")]
+    static extern int NtQueryInformationProcess(IntPtr process, int infoClass, [Out] IntPtr[] info, int size, out int returned);
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+
+    static byte[] ReadProcessBytes(IntPtr process, long address, int size) {
+        if (address <= 0) return null;
+        var buffer = new byte[size];
+        IntPtr read;
+        return ReadProcessMemory(process, new IntPtr(address), buffer, size, out read) && read.ToInt64() == size ? buffer : null;
+    }
+
+    static long ProcessPointer(byte[] bytes, int offset, int width) {
+        return width == 8 ? BitConverter.ToInt64(bytes, offset) : BitConverter.ToUInt32(bytes, offset);
+    }
+
+    // Same PEB layout as the checkout current-directory inspector. Read the
+    // command line and environment pointer from the same process handle.
+    static byte[] TestProcessParameters(IntPtr process, out int width) {
+        width = IntPtr.Size;
+        int returned;
+        var basic = new IntPtr[6];
+        if (NtQueryInformationProcess(process, 0, basic, basic.Length * width, out returned) != 0) return null;
+        long peb = basic[1].ToInt64();
+        if (width == 8) {
+            var wow64 = new IntPtr[1];
+            if (NtQueryInformationProcess(process, 26, wow64, width, out returned) != 0) return null;
+            if (wow64[0] != IntPtr.Zero) { peb = wow64[0].ToInt64(); width = 4; }
+        }
+        var pointer = ReadProcessBytes(process, peb + (width == 8 ? 0x20 : 0x10), width);
+        return pointer == null ? null : ReadProcessBytes(process, ProcessPointer(pointer, 0, width), width == 8 ? 0x88 : 0x4c);
+    }
+
+    static string TestProcessCommandLine(IntPtr process, byte[] parameters, int width) {
+        int offset = width == 8 ? 0x70 : 0x40;
+        int size = BitConverter.ToUInt16(parameters, offset);
+        if (size == 0 || size % 2 != 0) return null;
+        var bytes = ReadProcessBytes(process, ProcessPointer(parameters, offset + width, width), size);
+        return bytes == null ? null : Encoding.Unicode.GetString(bytes);
+    }
+
+    static string[] TestProcessArguments(IntPtr process, byte[] parameters, int width) {
+        string commandLine = TestProcessCommandLine(process, parameters, width);
+        if (commandLine == null) return null;
+        int count;
+        var argv = CommandLineToArgvW(commandLine, out count);
+        if (argv == IntPtr.Zero) return null;
+        try {
+            var args = new string[count - 1];
+            for (int i = 1; i < count; i++) args[i - 1] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
+            return args;
+        } finally { LocalFree(argv); }
+    }
+
+    // Only the two ownership markers and the Core session name leave the
+    // environment lookup. Bound reads to readable pages and fail closed.
+    static bool TestServiceEnvironment(IntPtr process, long address, string temporary, string owner, out string session) {
+        session = null;
+        if (address <= 0 || address % 2 != 0) return false;
+        bool matchesTemporary = false, matchesOwner = false;
+        var entry = new StringBuilder();
+        const int limit = 128 * 1024;
+        for (int offset = 0; offset < limit;) {
+            int size = Math.Min(4096 - (int)((address + offset) % 4096), limit - offset);
+            var bytes = ReadProcessBytes(process, address + offset, size);
+            if (bytes == null) return false;
+            for (int i = 0; i < bytes.Length; i += 2) {
+                char character = BitConverter.ToChar(bytes, i);
+                if (character != '\0') { entry.Append(character); continue; }
+                if (entry.Length == 0) return matchesTemporary && matchesOwner;
+                string value = entry.ToString();
+                entry.Length = 0;
+                if (value.StartsWith("TEMP=", StringComparison.OrdinalIgnoreCase))
+                    matchesTemporary = String.Equals(value.Substring(5), temporary, StringComparison.OrdinalIgnoreCase);
+                else if (value.StartsWith("HERDR_FACTORY_CHECK_OWNER=", StringComparison.OrdinalIgnoreCase))
+                    matchesOwner = value.Substring(26) == owner;
+                else if (value.StartsWith("HC_SESSION=", StringComparison.OrdinalIgnoreCase))
+                    session = value.Substring(11);
+            }
+            offset += size;
+        }
+        return false;
+    }
+
+    [DataContract]
+    sealed class TestServiceObservation {
+        [DataMember] public int pid;
+        [DataMember] public string identity, name;
+        [DataMember(EmitDefaultValue=false)] public string session;
+        [DataMember(EmitDefaultValue=false)] public string[] args;
+    }
+
+    static bool TestServiceImage(string name) {
+        return name == "hc.exe" || name == "node.exe" || name == "temporal.exe";
+    }
+
+    static TestServiceObservation ReadTestService(int pid, string name, string temporary, string owner, long since) {
+        IntPtr process = OpenProcess(0x101410, false, pid); // Query information, read memory, synchronize.
+        if (process == IntPtr.Zero) return null;
+        try {
+            long created, exited, kernel, user;
+            if (WaitForSingleObject(process, 0) != 258 || !GetProcessTimes(process, out created, out exited, out kernel, out user)) return null;
+            long identity = DateTime.FromFileTimeUtc(created).Ticks;
+            if (identity < since) return null;
+            // Confirm the image from this handle in case the snapshot PID was reused.
+            int length = 32768;
+            var image = new StringBuilder(length);
+            if (!QueryFullProcessImageName(process, 0, image, ref length) ||
+                !String.Equals(Path.GetFileName(image.ToString()), name, StringComparison.OrdinalIgnoreCase)) return null;
+            int width;
+            var parameters = TestProcessParameters(process, out width);
+            if (parameters == null) return null;
+            string session;
+            if (!TestServiceEnvironment(process, ProcessPointer(parameters, width == 8 ? 0x80 : 0x48, width), temporary, owner, out session)) return null;
+            string[] args = name == "hc.exe" ? null : TestProcessArguments(process, parameters, width);
+            if (name == "node.exe" && args != null && !Array.Exists(args, arg => Regex.IsMatch(arg, @"(^|[/\\])src[/\\]dashboard\.(ts|js)$", RegexOptions.IgnoreCase))) return null;
+            if (name == "temporal.exe" && args != null && (args.Length < 2 || args[0] != "server" || args[1] != "start-dev")) return null;
+            return new TestServiceObservation { pid = pid, identity = identity.ToString(), name = name,
+                session = name == "hc.exe" ? session : null, args = args };
+        } finally { CloseHandle(process); }
+    }
+
+    static void ReadTestServices(string temporary, string owner, long since) {
+        var matches = new List<TestServiceObservation>();
+        IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf(typeof(ProcessEntry)) };
+            Check(Process32First(snapshot, ref entry));
+            do {
+                string name = entry.Name.ToLowerInvariant();
+                if (!TestServiceImage(name)) continue;
+                var match = ReadTestService(entry.Pid, name, temporary, owner, since);
+                if (match != null) matches.Add(match);
+            } while (Process32Next(snapshot, ref entry));
+        } finally { CloseHandle(snapshot); }
+        new DataContractJsonSerializer(typeof(List<TestServiceObservation>)).WriteObject(Console.OpenStandardOutput(), matches);
+    }
+
+    static Dictionary<int, int> ProcessParents() {
+        var parents = new Dictionary<int, int>();
+        IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf(typeof(ProcessEntry)) };
+            Check(Process32First(snapshot, ref entry));
+            do { parents[entry.Pid] = entry.ParentPid; } while (Process32Next(snapshot, ref entry));
+        } finally { CloseHandle(snapshot); }
+        return parents;
+    }
+
+    static bool HasLiveAncestor(Dictionary<int, int> parents, int target, long targetCreated, int ancestor, long ancestorCreated) {
+        if (targetCreated == 0 || ancestorCreated == 0) return false;
+        var seen = new HashSet<int>();
+        int parent;
+        long childCreated = targetCreated;
+        for (int child = target; child != ancestor; child = parent) {
+            if (!seen.Add(child) || !parents.TryGetValue(child, out parent) || parent <= 0) return false;
+            long parentCreated = parent == ancestor ? ancestorCreated : LiveCreationTime(parent);
+            // Windows retains the original parent PID, even after it has been reused.
+            if (parentCreated == 0 || parentCreated > childCreated) return false;
+            childCreated = parentCreated;
+        }
+        return true;
+    }
+
+    static string LeaseAncestry(int requester, long requesterCreated, int owner, long ownerCreated) {
+        var parents = ProcessParents();
+        if (LiveCreationTime(requester) != requesterCreated) return "unverified";
+        var seen = new HashSet<int>();
+        int pid = requester;
+        for (long created = requesterCreated; created >= ownerCreated;) {
+            if (pid == owner && created == ownerCreated) return "inside";
+            int parent;
+            if (!seen.Add(pid) || !parents.TryGetValue(pid, out parent)) return "unverified";
+            if (parent == 0) return "unrelated";
+            long parentCreated = LiveCreationTime(parent);
+            // A missing or reused parent may hide a still-live ancestor.
+            if (parentCreated == 0 || parentCreated > created) return "unverified";
+            pid = parent;
+            created = parentCreated;
+        }
+        return "unrelated";
+    }
+
+    static string LeaseCaller(int command, int caller, int target) {
+        var parents = ProcessParents();
+        int parent;
+        long callerCreated = LiveCreationTime(caller), commandCreated = LiveCreationTime(command);
+        if (!parents.TryGetValue(command, out parent) || parent != caller || callerCreated == 0 || callerCreated > commandCreated)
+            return "unrelated";
+        // PowerShell invokes the shim through cmd. A shell executing a build owns its own leases.
+        while (IsCrucibleCommandShim(caller, callerCreated)) {
+            if (!parents.TryGetValue(caller, out parent) || parent <= 0) return "unrelated";
+            long parentCreated = LiveCreationTime(parent);
+            if (parentCreated == 0 || parentCreated > callerCreated) return "unrelated";
+            caller = parent;
+            callerCreated = parentCreated;
+        }
+        if (target == 0) target = caller;
+        long targetCreated = LiveCreationTime(target);
+        if (!HasLiveAncestor(parents, target, targetCreated, caller, callerCreated)) return "unrelated";
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        return target.ToString(culture) + " " + targetCreated.ToString(culture);
+    }
+
+    static bool IsCrucibleCommandShim(int pid, long identity) {
+        IntPtr process = OpenProcess(0x101410, false, pid); // Query information, read memory, synchronize.
+        if (process == IntPtr.Zero) return false;
+        try {
+            if (CreationTicks(process) != identity) throw new InvalidOperationException("The lease caller changed");
+            int length = 32768, width;
+            var image = new StringBuilder(length);
+            Check(QueryFullProcessImageName(process, 0, image, ref length));
+            if (!String.Equals(Path.GetFileName(image.ToString()), "cmd.exe", StringComparison.OrdinalIgnoreCase)) return false;
+            var parameters = TestProcessParameters(process, out width);
+            string commandLine = parameters == null ? null : TestProcessCommandLine(process, parameters, width);
+            if (commandLine == null) throw new InvalidOperationException("The lease caller command line is unavailable");
+            const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            var shell = Regex.Match(commandLine, @"^(?:""[^""]+""|[^\s""]+)\s+(?:/(?:[adsqu]|[efv]:(?:on|off))\s+)*/c\s*(.+)$", options);
+            if (!shell.Success) return false;
+            string command = shell.Groups[1].Value.Trim();
+            // cmd /c can quote the whole command when it starts with a quoted path or call.
+            if (command.EndsWith("\"", StringComparison.Ordinal) && Regex.IsMatch(command, @"^""(?:""|call\s)", options))
+                command = command.Substring(1, command.Length - 2);
+            var script = Regex.Match(command, @"^(?:call\s+)?(?:""([^""]+)""|([^\s""]+))(?=\s|$)", options);
+            if (!script.Success) return false;
+            string path = script.Groups[1].Success ? script.Groups[1].Value : script.Groups[2].Value;
+            if (!String.Equals(Path.GetFileName(path), "crucible.cmd", StringComparison.OrdinalIgnoreCase)) return false;
+            bool quoted = false;
+            foreach (char character in command) {
+                if (character == '"') quoted = !quoted;
+                else if (!quoted && "&|()<>^".IndexOf(character) >= 0) return false;
+            }
+            return !quoted;
+        } finally { CloseHandle(process); }
+    }
+
     static void HoldCheckoutLock(string key) {
         using (var mutex = new Mutex(false, @"Local\herdr-factory-checkout-" + key)) {
             bool owned;
@@ -148,6 +455,130 @@ public static class FactoryProcessJob {
         Check(GetFileInformationByHandle(handle, out entry));
         return entry;
     }
+    [DataContract]
+    sealed class WatchAccessSnapshot {
+        [DataMember] public string User;
+        [DataMember] public bool Elevated;
+        [DataMember] public WatchPathAccess Watcher;
+        [DataMember] public List<WatchPathAccess> Ancestors = new List<WatchPathAccess>();
+        [DataMember] public List<WatchPathAccess> Files = new List<WatchPathAccess>();
+    }
+    [DataContract]
+    sealed class WatchPathAccess {
+        [DataMember] public string Path, Owner;
+        [DataMember] public uint Attributes, ReparseTag, Links;
+        [DataMember] public bool Protected;
+        [DataMember] public List<WatchAce> Aces;
+    }
+    [DataContract]
+    sealed class WatchAce {
+        [DataMember] public int Type, Flags, Qualifier, Mask;
+        [DataMember] public string Sid;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileAttributeTagInformation { public uint Attributes, ReparseTag; }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out FileAttributeTagInformation info, int length);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(SafeFileHandle handle, int type, uint securityInformation,
+        IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr memory);
+
+    static RawSecurityDescriptor ReadPathDescriptor(SafeFileHandle handle) {
+        const int FileObject = 1;
+        const uint OwnerAndDacl = 5;
+        IntPtr descriptor;
+        uint status = GetSecurityInfo(handle, FileObject, OwnerAndDacl,
+            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor);
+        if (status != 0) throw new Win32Exception((int)status);
+        try {
+            var bytes = new byte[GetSecurityDescriptorLength(descriptor)];
+            Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+            return new RawSecurityDescriptor(bytes, 0);
+        } finally { LocalFree(descriptor); }
+    }
+
+    static bool IsAbsoluteDrivePath(string path) {
+        return Regex.IsMatch(path, @"^[a-zA-Z]:\\(?:[^\\/:]+(?:\\[^\\/:]+)*)?\z") &&
+            !Array.Exists(path.Split('\\'), part => part == "." || part == "..");
+    }
+    static IEnumerable<string> DriveAncestors(string path) {
+        // String slicing preserves the exact component names returned by realpath.
+        for (; path != null; path = path.Length == 3 ? null : path.Substring(0, Math.Max(3, path.LastIndexOf('\\'))))
+            yield return path;
+    }
+    static void RequireExactPath(string path) {
+        if (Regex.IsMatch(path, @"[. ](?:[\\/]|$)"))
+            throw new IOException("Cannot verify '" + path + "' because a name ends in a dot or space.");
+    }
+
+    const uint ReadControl = 0x20000, ShareAll = 7;
+
+    static WatchPathAccess ReadWatchPath(string path, List<WatchPathAccess> files = null) {
+        RequireExactPath(path);
+        uint access = ReadControl | ReadAttributes | (files == null ? 0u : ListDirectory);
+        using (var handle = CreateFileW(@"\\?\" + path, access, ShareAll, IntPtr.Zero,
+                OpenExisting, OpenReparsePoint | BackupSemantics, IntPtr.Zero)) {
+            if (handle.IsInvalid) {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 2 || error == 3) return null;
+                throw new Win32Exception(error);
+            }
+            var file = ReadDirectoryEntry(handle);
+            var result = new WatchPathAccess { Path = path, Attributes = file.Attributes, Links = file.Links };
+            if ((file.Attributes & ReparseAttribute) != 0) {
+                const int FileAttributeTagInfo = 9;
+                FileAttributeTagInformation tag;
+                Check(GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out tag, Marshal.SizeOf(typeof(FileAttributeTagInformation))));
+                result.ReparseTag = tag.ReparseTag;
+            }
+            var raw = ReadPathDescriptor(handle);
+            result.Owner = raw.Owner == null ? null : raw.Owner.Value;
+            result.Protected = (raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0;
+            if (raw.DiscretionaryAcl != null) {
+                result.Aces = new List<WatchAce>();
+                foreach (GenericAce ace in raw.DiscretionaryAcl) {
+                    var rule = ace as QualifiedAce;
+                    result.Aces.Add(rule == null ? new WatchAce { Type = (int)ace.AceType, Flags = (int)ace.AceFlags, Qualifier = -1 }
+                        : new WatchAce { Type = (int)ace.AceType, Flags = (int)ace.AceFlags, Qualifier = (int)rule.AceQualifier,
+                            Mask = rule.AccessMask, Sid = rule.SecurityIdentifier.Value });
+                }
+            }
+            if (files != null && (file.Attributes & (DirectoryAttribute | ReparseAttribute)) == DirectoryAttribute) {
+                foreach (var child in DirectoryChildren(handle))
+                    files.Add(ReadWatchPath(path + "\\" + child.Name));
+            }
+            return result;
+        }
+    }
+
+    static void ReadWatchAccess(string state, bool full) {
+        if (!IsAbsoluteDrivePath(state))
+            throw new ArgumentException("The watcher state is not an absolute drive path.");
+        var directory = state.TrimEnd('\\') + "\\watcher";
+        ReadQueueAccess(directory, directory + "\\queue.sqlite", full ? state : null);
+    }
+
+    static void ReadQueueAccess(string directory, string database, string ancestorRoot = null) {
+        var result = new WatchAccessSnapshot();
+        using (var identity = WindowsIdentity.GetCurrent()) {
+            result.User = identity.User.Value;
+            result.Elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        if (ancestorRoot != null) {
+            foreach (var path in DriveAncestors(ancestorRoot))
+                result.Ancestors.Add(ReadWatchPath(path));
+        }
+        result.Watcher = ReadWatchPath(directory, ancestorRoot != null ? result.Files : null);
+        if (ancestorRoot == null && result.Watcher != null && (result.Watcher.Attributes & (DirectoryAttribute | ReparseAttribute)) == DirectoryAttribute) {
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) result.Files.Add(ReadWatchPath(database + suffix));
+        }
+        new DataContractJsonSerializer(typeof(WatchAccessSnapshot)).WriteObject(Console.OpenStandardOutput(), result);
+    }
+
     static void RequirePlainDirectory(FileInformation entry) {
         if ((entry.Attributes & (DirectoryAttribute | ReparseAttribute)) != DirectoryAttribute)
             throw new IOException("Cleanup directory changed ownership or is a reparse point");
@@ -172,11 +603,28 @@ public static class FactoryProcessJob {
         }
         return manifest;
     }
-    static void CheckCheckoutRegistration(string repo, string expected) {
-        var start = new ProcessStartInfo("git.exe", "-c core.longpaths=true worktree list --porcelain -z") {
-            WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = new UTF8Encoding(false, true)
+    static ProcessStartInfo ProjectGit(string repo, string command) {
+        var start = new ProcessStartInfo("git.exe", "-c core.longpaths=true " + command) {
+            WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
         };
+        RestrictProjectGitEnvironment(start);
+        return start;
+    }
+
+    static void RestrictProjectGitEnvironment(ProcessStartInfo start) {
+        var variables = start.EnvironmentVariables;
+        var prompt = variables["GIT_TERMINAL_PROMPT"];
+        var keys = new string[variables.Count];
+        variables.Keys.CopyTo(keys, 0);
+        foreach (var key in keys)
+            if (key.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)) variables.Remove(key);
+        if (prompt == "0") variables["GIT_TERMINAL_PROMPT"] = prompt;
+    }
+
+    static void CheckCheckoutRegistration(string repo, string expected) {
+        var start = ProjectGit(repo, "worktree list --porcelain -z");
+        start.RedirectStandardOutput = true;
+        start.StandardOutputEncoding = new UTF8Encoding(false, true);
         var pathField = expected.Substring(0, expected.IndexOf('\0'));
         using (var git = Process.Start(start)) {
             var output = git.StandardOutput.ReadToEndAsync();
@@ -241,10 +689,7 @@ public static class FactoryProcessJob {
         } finally { foreach (var parent in held) parent.Dispose(); }
     }
     static int RunGuardedGitRemoval(string repo, string checkout, bool locked) {
-        var start = new ProcessStartInfo("git.exe", "-c core.longpaths=true worktree remove --force " +
-            (locked ? "--force " : "") + "-- " + Quote(checkout)) {
-            WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
-        };
+        var start = ProjectGit(repo, "worktree remove --force " + (locked ? "--force " : "") + "-- " + Quote(checkout));
         // Hold the backlink even if the Node process exits while Git is running.
         using (var git = Process.Start(start)) {
             git.ErrorDataReceived += (sender, line) => { if (line.Data != null) Console.Error.WriteLine(line.Data); };
@@ -378,6 +823,44 @@ public static class FactoryProcessJob {
     static bool OwnsVerificationSlot(int pid, long identity, bool shortCheck) {
         return OwnedSlot(pid, identity, VerificationJob, shortCheck) >= 0
             || OwnedSlot(pid, identity, BridgedVerificationJob, shortCheck) >= 0;
+    }
+    // Read confirmed occupants without opening or acquiring admission mutexes.
+    static int[] SlotMembers(string name) {
+        IntPtr job = OpenJobObject(4, false, name);
+        if (job == IntPtr.Zero) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 2) return new int[0];
+            throw new Win32Exception(error);
+        }
+        try { return JobProcessIds(job); }
+        finally { CloseHandle(job); }
+    }
+    static void ReadVerificationSlotHolders(string[] args) {
+        int pid = int.Parse(args[1]); long identity = long.Parse(args[2]); bool shortCheck = bool.Parse(args[3]);
+        if (!SameProcess(pid, identity) || OwnsVerificationSlot(pid, identity, true) || OwnsVerificationSlot(pid, identity, false)) return;
+        var holders = new SortedSet<int>();
+        if (args.Length == 7) {
+            string owner = args[4]; int ownerPid = int.Parse(args[5]); long ownerIdentity = long.Parse(args[6]);
+            if (Member(owner, ownerPid, ownerIdentity, @"Local\herdr-factory-" + owner) != "owned") return;
+            int slot = OwnedSlot(ownerPid, ownerIdentity, VerificationJob, false);
+            bool ownerShort = slot < 0;
+            if (ownerShort) slot = OwnedSlot(ownerPid, ownerIdentity, VerificationJob, true);
+            if (slot >= 0) {
+                if (!ownerShort || shortCheck) holders.UnionWith(SlotMembers(SlotName(BridgedVerificationJob, ownerShort, slot)));
+                if (SameProcess(pid, identity) && !holders.Contains(pid)) foreach (int holder in holders) Console.WriteLine(holder);
+                return;
+            }
+            if (OwnsVerificationSlot(ownerPid, ownerIdentity, false) || OwnsVerificationSlot(ownerPid, ownerIdentity, true)) return;
+        }
+        int count = shortCheck ? 1 : LongSlots();
+        for (int slot = 0; slot < count; slot++) {
+            var members = SlotMembers(SlotName(VerificationJob, shortCheck, slot));
+            var bridged = SlotMembers(SlotName(BridgedVerificationJob, shortCheck, slot));
+            if (members.Length == 0 && bridged.Length == 0) return;
+            holders.UnionWith(members);
+            holders.UnionWith(bridged);
+        }
+        if (SameProcess(pid, identity) && !holders.Contains(pid)) foreach (int holder in holders) Console.WriteLine(holder);
     }
     static void RequireCompatibleSlot(bool shortCheck, bool ownerShort) {
         if (ownerShort && !shortCheck)
@@ -547,6 +1030,7 @@ public static class FactoryProcessJob {
                 if (File.Exists(record)) File.Replace(temporary, record, null); else File.Move(temporary, record);
                 var quoted = new StringBuilder(); for (int i = 4; i < args.Length; i++) { if (i > 4) quoted.Append(' '); quoted.Append(Quote(args[i])); }
                 var start = new ProcessStartInfo(executable, quoted.ToString()) { WorkingDirectory = cwd, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                RestrictProjectGitEnvironment(start);
                 start.EnvironmentVariables["HERDR_FACTORY_CHECK_OWNER"] = id + "|" + pid + "|" + identity;
                 using (var child = new Process { StartInfo = start }) {
                     child.Start();
@@ -568,6 +1052,8 @@ public static class FactoryProcessJob {
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process, uint code);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool K32GetProcessMemoryInfo(IntPtr process, out ProcessMemoryCounters memory, uint size);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool DuplicateHandle(IntPtr sourceProcess, IntPtr source, IntPtr targetProcess, out IntPtr target, uint access, bool inherit, uint options);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
@@ -587,6 +1073,31 @@ public static class FactoryProcessJob {
     }
     [StructLayout(LayoutKind.Sequential)] struct StartupInfoEx { public StartupInfo startup; public IntPtr attributes; }
     [StructLayout(LayoutKind.Sequential)] struct ProcessInformation { public IntPtr process, thread; public int pid, tid; }
+    [StructLayout(LayoutKind.Sequential)] struct ProcessMemoryCounters {
+        public uint size, faults;
+        public UIntPtr peakWorkingSet, workingSet, peakPagedPool, pagedPool, peakNonPagedPool, nonPagedPool, pageFile, peakPageFile;
+    }
+
+    static void ObserveWorkerExit(int pid, long identity, string receipt) {
+        using (var exit = new ProcessExit(pid, identity))
+        using (var writer = new StreamWriter(new FileStream(receipt, FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete))) {
+            var handle = exit.SafeWaitHandle.DangerousGetHandle();
+            writer.WriteLine(pid + "|" + identity);
+            writer.Flush();
+            Console.WriteLine("ready");
+            Console.Out.Flush();
+            exit.WaitOne();
+            uint code;
+            long created, ended, kernel, user;
+            ProcessMemoryCounters memory;
+            string exitCode = GetExitCodeProcess(handle, out code) ? code.ToString() : "";
+            string peak = K32GetProcessMemoryInfo(handle, out memory, (uint)Marshal.SizeOf(typeof(ProcessMemoryCounters)))
+                ? memory.peakWorkingSet.ToUInt64().ToString() : "";
+            string uptime = GetProcessTimes(handle, out created, out ended, out kernel, out user) && ended >= created
+                ? ((ended - created) / TimeSpan.TicksPerMillisecond).ToString() : "";
+            writer.WriteLine(exitCode + "|" + peak + "|" + uptime);
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)] struct BasicLimits {
         public long processTime, jobTime;
@@ -681,9 +1192,197 @@ public static class FactoryProcessJob {
         } finally { CloseHandle(process); }
     }
 
+
+    static int[] JobProcessIds(IntPtr job) {
+        for (int capacity = 32; capacity <= 4096; capacity *= 2) {
+            int size = 8 + capacity * IntPtr.Size;
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try {
+                if (!QueryInformationJobObject(job, 3, buffer, (uint)size, IntPtr.Zero)) {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 234) continue; // ERROR_MORE_DATA
+                    throw new Win32Exception(error);
+                }
+                int count = Marshal.ReadInt32(buffer, 4);
+                if (count < 0 || count > capacity || count != Marshal.ReadInt32(buffer))
+                    throw new InvalidOperationException("Incomplete job member list");
+                var ids = new int[count];
+                for (int i = 0; i < count; i++) ids[i] = checked((int)Marshal.ReadIntPtr(buffer, 8 + i * IntPtr.Size).ToInt64());
+                return ids;
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
+        throw new InvalidOperationException("Too many processes to verify job membership");
+    }
+
+    static long CreationTicks(IntPtr process) {
+        long created, exited, kernel, user;
+        Check(GetProcessTimes(process, out created, out exited, out kernel, out user));
+        return DateTime.FromFileTimeUtc(created).Ticks;
+    }
+
+    static bool TestOwnerGone(int pid, long identity) {
+        if (pid <= 0 || identity <= 0) throw new ArgumentException("Incomplete test job owner");
+        IntPtr process = OpenProcess(0x101000, false, pid);
+        if (process == IntPtr.Zero) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 87) return true;
+            throw new Win32Exception(error);
+        }
+        try {
+            if (CreationTicks(process) != identity) return true;
+            uint state = WaitForSingleObject(process, 0);
+            if (state == 0) return true;
+            if (state == 258) return false;
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        } finally { CloseHandle(process); }
+    }
+
+    static List<TestServiceObservation> TestJob(string id, int anchorPid, long anchorIdentity,
+            Dictionary<int, long> expected, int ownerPid, long ownerIdentity) {
+        Guid parsed;
+        if (!Guid.TryParseExact(id, "D", out parsed) || anchorPid <= 0 || anchorIdentity <= 0)
+            throw new ArgumentException("Incomplete test job binding");
+        var records = new List<TestServiceObservation>();
+        IntPtr job = OpenJobObject(4, false, "Local\\herdr-factory-" + id);
+        if (job == IntPtr.Zero) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 2) return records;
+            throw new Win32Exception(error);
+        }
+        var members = new Dictionary<int, IntPtr>();
+        try {
+            var ids = new HashSet<int>(JobProcessIds(job));
+            if (ids.Count == 0) return records;
+            if (!ids.Contains(anchorPid) || (expected != null && !ids.SetEquals(expected.Keys)))
+                throw new InvalidOperationException("Recorded test job membership changed");
+            foreach (int pid in ids) {
+                try {
+                    IntPtr process = OpenProcess(expected == null ? 0x101410u : 0x101001u, false, pid);
+                    Check(process != IntPtr.Zero);
+                    members.Add(pid, process);
+                    long identity = CreationTicks(process);
+                    if (identity <= 0 || (pid == anchorPid && identity != anchorIdentity) ||
+                        (expected != null && identity != expected[pid]))
+                        throw new InvalidOperationException("Recorded test job member creation time changed");
+                    bool contained;
+                    Check(IsProcessInJob(process, job, out contained));
+                    if (!contained || WaitForSingleObject(process, 0) != 258)
+                        throw new InvalidOperationException("Test job membership could not be verified");
+                    if (expected == null) records.Add(ReadTestJobProcess(process, pid, identity));
+                } catch (Exception error) {
+                    throw new InvalidOperationException("Test job member PID " + pid + ": " + error.Message);
+                }
+            }
+            if (expected != null && !TestOwnerGone(ownerPid, ownerIdentity)) throw new InvalidOperationException("Test job owner is still alive");
+            if (!ids.SetEquals(JobProcessIds(job))) throw new InvalidOperationException("Test job members changed during verification");
+            if (expected != null) {
+                // Stop only the exact, verified process handles. Leave the anchor until last.
+                foreach (var member in members) if (member.Key != anchorPid) StopTestMember(member.Value);
+                foreach (int pid in JobProcessIds(job)) if (pid != anchorPid && !members.ContainsKey(pid))
+                    throw new InvalidOperationException("An unverified process joined the test job");
+                StopTestMember(members[anchorPid]);
+            }
+            return records;
+        } finally {
+            foreach (var process in members.Values) CloseHandle(process);
+            CloseHandle(job);
+        }
+    }
+
+    static TestServiceObservation ReadTestJobProcess(IntPtr process, int pid, long identity) {
+        int length = 32768;
+        var image = new StringBuilder(length);
+        Check(QueryFullProcessImageName(process, 0, image, ref length));
+        string name = Path.GetFileName(image.ToString()).ToLowerInvariant();
+        string[] args = null;
+        if (name == "node.exe" || name == "temporal.exe") {
+            int width;
+            var parameters = TestProcessParameters(process, out width);
+            args = parameters == null ? null : TestProcessArguments(process, parameters, width);
+            if (args == null) throw new InvalidOperationException("Test job member command line is unreadable");
+        }
+        return new TestServiceObservation { pid = pid, identity = identity.ToString(), name = name, args = args };
+    }
+
+    static void StopTestMember(IntPtr process) {
+        if (!TerminateProcess(process, 1)) {
+            int error = Marshal.GetLastWin32Error();
+            if (WaitForSingleObject(process, 0) != 0) throw new Win32Exception(error);
+        }
+        if (WaitForSingleObject(process, 5000) != 0) throw new InvalidOperationException("Verified test job member did not stop");
+    }
+
     static string Member(string id, int pid, long identity, string memberJob) {
         if (!Regex.IsMatch(id, "^[a-zA-Z0-9-]+$") || memberJob != "Local\\herdr-factory-" + id) throw new ArgumentException("Invalid invocation job");
         return ReadMembership(pid, identity, memberJob);
+    }
+
+    static string WakeBinding(int pid) { return @"Local\crucible-superagent-wake-" + pid; }
+    static string WakeJob(Guid run) { return @"Local\herdr-factory-" + run.ToString("D"); }
+
+    // The wake root owns this kernel record. It vanishes on exit and works across state directories.
+    static void BindSuperagentWake(string id, int pid, long identity) {
+        Guid run = Guid.ParseExact(id, "D");
+        IntPtr process = OpenProcess(0x1040, false, pid); // query, duplicate handle
+        if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            long created, exited, kernel, user;
+            Check(GetProcessTimes(process, out created, out exited, out kernel, out user));
+            if (DateTime.FromFileTimeUtc(created).Ticks != identity || ReadMembership(pid, identity, WakeJob(run)) != "owned")
+                throw new InvalidOperationException("The superagent wake root changed");
+            using (var binding = MemoryMappedFile.CreateNew(WakeBinding(pid), 24))
+            using (var writer = new BinaryWriter(binding.CreateViewStream())) {
+                writer.Write(identity);
+                writer.Write(run.ToByteArray());
+                writer.Flush();
+                IntPtr owned;
+                Check(DuplicateHandle(GetCurrentProcess(), binding.SafeMemoryMappedFileHandle.DangerousGetHandle(), process, out owned, 0, false, 2));
+            }
+        } finally { CloseHandle(process); }
+    }
+
+    static string SuperagentWakeMembership(int pid) {
+        IntPtr process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            bool contained;
+            Check(IsProcessInJob(process, IntPtr.Zero, out contained));
+            if (!contained) return "no";
+            var parents = ProcessParents();
+            foreach (int root in parents.Keys) {
+                string membership = RecordedWakeMembership(process, root);
+                if (membership == "yes") return "yes";
+                // A damaged marker can only restrict a process with a live chain to its wake root.
+                if (membership == "unknown" && HasLiveAncestor(parents, pid, LiveCreationTime(pid), root, LiveCreationTime(root)))
+                    return "marked";
+            }
+            return "no";
+        } finally { CloseHandle(process); }
+    }
+
+    static string RecordedWakeMembership(IntPtr process, int root) {
+        try {
+            long identity;
+            Guid run;
+            using (var binding = MemoryMappedFile.OpenExisting(WakeBinding(root), MemoryMappedFileRights.Read))
+            using (var reader = new BinaryReader(binding.CreateViewStream(0, 24, MemoryMappedFileAccess.Read))) {
+                identity = reader.ReadInt64();
+                run = new Guid(reader.ReadBytes(16));
+            }
+            string jobName = WakeJob(run);
+            if (ReadMembership(root, identity, jobName) != "owned") return "unknown";
+            IntPtr job = OpenJobObject(4, false, jobName);
+            if (job == IntPtr.Zero) return "unknown";
+            try {
+                bool contained;
+                Check(IsProcessInJob(process, job, out contained));
+                return contained ? "yes" : "no";
+            } finally { CloseHandle(job); }
+        } catch (FileNotFoundException) { return "no"; }
+        catch (ArgumentException) { return "unknown"; }
+        catch (UnauthorizedAccessException) { return "unknown"; }
+        catch (IOException) { return "unknown"; }
+        catch (Win32Exception) { return "unknown"; }
     }
     static string ReadMembership(int pid, long identity, string memberJob) {
         IntPtr process = OpenProcess(0x101000, false, pid);

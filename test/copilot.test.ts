@@ -1,8 +1,70 @@
+import './require-harness.ts';
+import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { copilotCommand, copilotIntakeCommand } from '../src/copilot.ts';
 import { copilotSessionArgs } from '../src/copilot-session.ts';
+import { captureInstructions } from '../src/engineering-skills.ts';
+import { roleInvocationPolicy } from '../src/role-invocation-policy.ts';
+import { loadProject } from '../src/project.ts';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
+const suiteOwnership=/the Runner runs the configured CI suites after source review/i;
+
+for(const role of ['developer','verifier'] as const){
+ test(`${role} guidance reserves configured CI suites for the Runner after source review`,t=>{
+  const repo=mkdtempSync(join(tmpdir(),'hf-suite-guidance-')),projectFile=join(repo,'crucible.json');
+  t.after(()=>rmSync(repo,{recursive:true,force:true}));
+  const checks=[{name:'Type check',executable:'npm',args:['run','check']}];
+  const ci={kind:'ci',name:'Suites',provider:'github-actions',remote:'origin',branchPrefix:'crucible/ci',workflow:'ci.yml'};
+  const project=(checks:unknown[])=>loadProject(projectFile,JSON.stringify({id:'fixture',repo:'.',target:'main',checks}));
+  const job={id:'job',project:'fixture',phase:role==='developer'?'Working' as const:'Verifying' as const,
+   revision:1,generation:1,outcome:'Implement the ticket',acceptance:[],dependencies:[],
+   workspace:{path:repo,branch:'factory/job',base:'base'}};
+  const withCi=copilotCommand(role,job,project([...checks,ci])).stdin!;
+  assert.match(withCi,suiteOwnership);
+  assert.match(withCi,role==='developer'?/run only focused tests and relevant configured checks outside those suites locally/i
+   :/give the source verdict without running those suites locally or requiring local suite receipts/i);
+  const withoutCi=copilotCommand(role,job,project(checks)).stdin!;
+  assert.doesNotMatch(withoutCi,suiteOwnership);
+  assert.match(withoutCi,role==='developer'?/a configured project check only when your change affects what it covers/i
+   :/The Runner owns command execution for required checks/i);
+ });
+}
+
+test('Crucible agent instructions assign local focus and configured suite gates',()=>{
+ const guidance=readFileSync(new URL('../AGENTS.md',import.meta.url),'utf8');
+ assert.match(guidance,/Use `npm run test:changed` for focused development verification/);
+ assert.match(guidance,/`npm test -- test\/example\.test\.ts`/);
+ assert.doesNotMatch(guidance,/gates every change/);
+ assert.match(guidance,/The Runner executes the fast and complete suite gates through configured checks/);
+});
+
+test('Crucible manual maintenance guidance carries suite timing through merge and activation',()=>{
+ const guidance=readFileSync(new URL('../docs/ENGINEERING.md',import.meta.url),'utf8');
+ const policy=guidance.split(/^## Manual suite gates\r?$/m)[1]?.split(/^## /m)[0]??'';
+ assert.match(policy,/`npm run test:fast`.*gates every change/);
+ assert.match(policy,/complete `npm test`.*before merging to `main`.*workflow or runtime paths/);
+ assert.match(policy,/complete suite.*at least once before an activation that follows several merged changes/);
+ assert.match(policy,/docs-, dashboard- or prompt-only change.*activated on `test:fast` plus its own focused or browser tests/);
+});
+
+test('Developer receives the exact commands admitted by the check policy',()=>{
+ const repo=process.cwd(),project={id:'fixture',repo,target:'main',checks:[
+  {name:'focused',kind:'test' as const,executable:'npm',args:['test','--','file with spaces.test.js']},
+  {name:'suite',kind:'test' as const,tier:'full' as const,executable:'npm',args:['test']},
+ ]};
+ const job={id:'job',project:project.id,phase:'Working' as const,revision:1,generation:1,outcome:'Implement the ticket',
+  acceptance:[],dependencies:[],workspace:{path:repo,branch:'factory/job',base:'base'},
+  instructions:captureInstructions(mkdtempSync(join(tmpdir(),'hf-check-prompt-')))};
+ const prompt=copilotCommand('developer',job,project).stdin!;
+ const task=JSON.parse(prompt.split('\n\nAssignment:\n')[1]!.split('\n\nBefore returning')[0]!);
+ const commands=task.checks.map((check:{command:string})=>check.command);
+ assert.deepEqual(task.checkScheduler,commands);
+ assert.deepEqual(roleInvocationPolicy('developer',job,project).mvpChecks,commands);
+});
 
 test('verifier authority identifies candidate readiness before Runner delivery without granting implementation',()=>{
  const project={id:'fixture',repo:process.cwd(),target:'main',checks:[]};
@@ -39,14 +101,15 @@ test('role presets reach developer, verifier and both orchestrator launch paths'
     const job={id:'job',project:project.id,phase:'Working' as const,revision:1,generation:1,outcome:'Example',acceptance:['Example'],dependencies:[],workspace:{path:process.cwd(),branch:'factory/job',base:'base'}};
     const intake={id:'intake',project:project.id,revision:1,messages:[],notes:'',ready:false,pending:true};
     const selected=(args:string[])=>[args[args.indexOf('--model')+1],args[args.indexOf('--reasoning-effort')+1]];
-    assert.deepEqual(selected(copilotCommand('developer',job,project).args),['gpt-6-luna','max']);
-    assert.deepEqual(selected(copilotCommand('verifier',job,project).args),['gpt-6-luna','max']);
+    assert.deepEqual(selected(copilotCommand('developer',job,project).args),[testModel.modelId,'medium']);
+    assert.deepEqual(selected(copilotCommand('verifier',job,project).args),['gpt-6.2-astra','medium']);
     assert.deepEqual(selected(copilotIntakeCommand(intake,project).args),['gpt-6.1-sol','medium']);
     assert.deepEqual(selected(copilotIntakeCommand(intake,project,job).args),['gpt-6.1-sol','medium']);
     assert.deepEqual(selected(copilotSessionArgs(project.repo,'orchestrator')),['gpt-6.1-sol','medium']);
-    process.env.HERDR_FACTORY_MODEL='gpt-6-luna';process.env.HERDR_FACTORY_REASONING_EFFORT='none';
+    const configuredModel='configured-test-model';
+    process.env.HERDR_FACTORY_MODEL=configuredModel;process.env.HERDR_FACTORY_REASONING_EFFORT='none';
     for(const role of ['orchestrator','developer','verifier'] as const)
-      assert.deepEqual(selected(copilotSessionArgs(project.repo,role)),['gpt-6-luna','none'],'The low-cost test override wins over every role preset');
+      assert.deepEqual(selected(copilotSessionArgs(project.repo,role)),[configuredModel,'none'],'An explicit model override wins over every role preset');
   }finally{
     if(saved.model===undefined)delete process.env.HERDR_FACTORY_MODEL;else process.env.HERDR_FACTORY_MODEL=saved.model;
     if(saved.reasoning===undefined)delete process.env.HERDR_FACTORY_REASONING_EFFORT;else process.env.HERDR_FACTORY_REASONING_EFFORT=saved.reasoning;
@@ -55,7 +118,7 @@ test('role presets reach developer, verifier and both orchestrator launch paths'
 
 test('independent verification receives author transcripts and can use the configured test environment', () => {
   const previousModel=process.env.HERDR_FACTORY_MODEL,previousReasoning=process.env.HERDR_FACTORY_REASONING_EFFORT;
-  process.env.HERDR_FACTORY_MODEL='gpt-6-luna';process.env.HERDR_FACTORY_REASONING_EFFORT='none';
+  process.env.HERDR_FACTORY_MODEL=testModel.modelId;process.env.HERDR_FACTORY_REASONING_EFFORT='none';
   const interpreter = resolve('.tools/python-quality/Scripts/python.exe');
   const transcript = resolve('.factory/example/developer');
   const checkScript = resolve('.factory/configured-checks/check.py');
@@ -76,7 +139,7 @@ test('independent verification receives author transcripts and can use the confi
   assert.ok(!command.args.includes('-p'));
   if(previousModel===undefined)delete process.env.HERDR_FACTORY_MODEL;else process.env.HERDR_FACTORY_MODEL=previousModel;
   if(previousReasoning===undefined)delete process.env.HERDR_FACTORY_REASONING_EFFORT;else process.env.HERDR_FACTORY_REASONING_EFFORT=previousReasoning;
-  assert.equal(command.args[command.args.indexOf('--model')+1],'gpt-6-luna');
+  assert.equal(command.args[command.args.indexOf('--model')+1],testModel.modelId);
   assert.equal(command.args[command.args.indexOf('--reasoning-effort')+1],'none');
   assert.ok(!command.args.includes('--disable-builtin-mcps'),'The verifier inherits native integrations');
   assert.ok(prompt.includes('"executionAuthority"'),'The handoff distinguishes current delegation from historical intake holds');
@@ -98,4 +161,16 @@ test('every background role inherits commands, delegation and configured integra
     for(const flag of ['--available-tools','--disable-builtin-mcps','--disable-mcp-server'])
       assert.ok(!command.args.includes(flag),`Assignment capabilities must not be narrowed by ${flag}`);
   }
+});
+
+test('product source, scripts and prompts omit the retired model ID',()=>{
+  const retiredModel=['gpt-6','luna'].join('-');
+  function check(directory:URL){
+    for(const entry of readdirSync(directory,{withFileTypes:true})){
+      const path=new URL(entry.name+(entry.isDirectory()?'/':''),directory);
+      if(entry.isDirectory())check(path);
+      if(entry.isFile())assert.ok(!readFileSync(path,'utf8').toLowerCase().includes(retiredModel),path.pathname);
+    }
+  }
+  for(const directory of ['src','scripts','prompts'])check(new URL('../'+directory+'/',import.meta.url));
 });

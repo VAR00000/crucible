@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {RoutedCopilotPromptBinding} from './copilot-routed-prompt.ts';
@@ -26,7 +27,7 @@ export function copilotEffortPlugin(root:string,phase:EffortPhase,workspace:stri
    record('loaded-'+process.pid,{phase,pid:process.pid,moduleSha256:createHash('sha256').update(readFileSync(module)).digest('hex'),
     manifestSha256:createHash('sha256').update(readFileSync(manifest)).digest('hex')});}catch{}
   let ready;const connected=new Promise(resolve=>{ready=resolve;});
-  const blocked={decision:'block',reason:'Controlled effort qualification permits inference only at Luna/Low; metadata mode prohibits every prompt.'};
+  const blocked={decision:'block',reason:'Controlled effort qualification permits inference only at test model/Low; metadata mode prohibits every prompt.'};
   const sourcePause=routed?.sourcePause;
   const sourceTool='factory_pause_source';
   const session=await joinSession({hooks:{...(sourcePause?{onPreToolUse:async input=>{
@@ -69,7 +70,7 @@ export function copilotEffortPlugin(root:string,phase:EffortPhase,workspace:stri
    }
    try{
     const current=await connected,choice=await current.rpc.model.getCurrent();
-    const allowed=choice.modelId==='gpt-6-luna'&&choice.reasoningEffort==='low';
+    const allowed=choice.modelId==='${testModel.modelId}'&&choice.reasoningEffort==='${testModel.reasoningEffort}';
     record('prompt-'+current.sessionId,{phase,session:current.sessionId,choice,allowed,at:new Date().toISOString()});
     return allowed?{}:blocked;
    }catch{return blocked;}
@@ -78,7 +79,7 @@ export function copilotEffortPlugin(root:string,phase:EffortPhase,workspace:stri
     const current=await connected,choice=await current.rpc.model.getCurrent();
     const control=JSON.parse(readFileSync(sourcePause.control,'utf8'));
     const claimed=readFileSync(routed.grant+'.claimed','utf8'),claim=JSON.parse(claimed);
-    if(invocation.agentId||invocation.sessionId!==routed.session||current.sessionId!==routed.session||choice.modelId!=='gpt-6-luna'||choice.reasoningEffort!=='low'||
+    if(invocation.agentId||invocation.sessionId!==routed.session||current.sessionId!==routed.session||choice.modelId!=='${testModel.modelId}'||choice.reasoningEffort!=='${testModel.reasoningEffort}'||
       claim.session!==routed.session||control.sha256!==claim.sha256||!['draft','reopen'].includes(control.stage))
      throw Error('Source tool lacks the exact native prompt grant');
     const file=join(workspace,'README.md'),text=readFileSync(file,'utf8');
@@ -94,8 +95,8 @@ export function copilotEffortPlugin(root:string,phase:EffortPhase,workspace:stri
     'Read the controlled draft and return its contents to the assigned qualification. Call exactly once.',
    parameters:{type:'object',properties:{},additionalProperties:false},handler:async(_args,invocation)=>{
     const current=await connected,choice=await current.rpc.model.getCurrent();
-    if(phase==='metadata'||invocation.sessionId!==current.sessionId||choice.modelId!=='gpt-6-luna'||choice.reasoningEffort!=='low')
-     throw Error('Effort qualification tool cannot execute outside the owned Luna/Low session');
+    if(phase==='metadata'||invocation.sessionId!==current.sessionId||choice.modelId!=='${testModel.modelId}'||choice.reasoningEffort!=='${testModel.reasoningEffort}')
+     throw Error('Effort qualification tool cannot execute outside the owned test model/Low session');
     const observation={phase,session:current.sessionId,toolCallId:invocation.toolCallId,choice,
      draft:readFileSync(join(workspace,'draft.txt'),'utf8'),pid:process.pid,identity:await ownIdentity(),at:new Date().toISOString()};
     record('observed-'+current.sessionId,observation);

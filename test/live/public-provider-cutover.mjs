@@ -1,3 +1,4 @@
+import {testModel} from '../../src/test-model.ts';
 // Opt-in public Codex -> Copilot -> Codex startup qualification. Prepare without inference first.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,copyFileSync,realpathSync,appendFileSync} from 'node:fs';
@@ -24,7 +25,7 @@ import {observeTestResources} from './resource-observer.ts';
 
 const execute=promisify(execFile),json=file=>JSON.parse(readFileSync(file,'utf8'));
 const canonical=path=>win32.toNamespacedPath(realpathSync.native(path)).toLowerCase();
-const binding=cli=>({cli,model:'gpt-6-luna',reasoning:'low'}),resume=process.argv.indexOf('--resume');
+const binding=cli=>({cli,model:testModel.modelId,reasoning:'low'}),resume=process.argv.indexOf('--resume');
 let control;
 if(resume>=0){assert.ok(process.argv[resume+1]);control=json(join(resolve(process.argv[resume+1]),'control.json'));}
 else{
@@ -43,9 +44,9 @@ else{
  assert.equal(proof.version,QUALIFIED_BACKEND_VERSIONS.copilot);assert.equal(proof.permissionProfile,'accepted-factory');
  assert.equal(proof.installed,true);assert.equal(proof.terminalRemoved,true);assert.equal(proof.kernelJobAbsent,true);
  assert.deepEqual(proof.tasks,[]);assert.ok(proof.rootSelections?.length);
- for(const tuple of proof.rootSelections)assert.deepEqual(tuple,{model:'gpt-6-luna',reasoning:'low'});
+ for(const tuple of proof.rootSelections)assert.deepEqual(tuple,{model:testModel.modelId,reasoning:'low'});
  const agents=Object.values(proof.settings.subagents.agents);assert.ok(agents.length);
- for(const agent of agents)assert.ok(agent.model==='gpt-6-luna'&&agent.modelPolicy==='required'&&agent.effortLevel==='low');
+ for(const agent of agents)assert.ok(agent.model===testModel.modelId&&agent.modelPolicy==='required'&&agent.effortLevel==='low');
  assert.ok(proof.eventTypes.every(type=>!['assistant.message','assistant.turn_start','subagent.started'].includes(type)));
  const userSettings=json(join(policyRoot,'baseline.json')).userSettings;assertCopilotSettingsPreserved(userSettings);
  const installed=join(home,'installed-plugins/_direct/test-model-policy'),plugin=join(policyRoot,'test-model-policy');

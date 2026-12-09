@@ -1,11 +1,13 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
-import {setTimeout} from 'node:timers/promises';
+import {copyFileSync,cpSync,existsSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {execFile} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {promisify} from 'node:util';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {inspectCodexCatalog} from '../src/codex-catalog.ts';
 import {validateBackendStartup} from '../src/backend-preflight.ts';
 import {processIdentity} from '../src/process-identity.ts';
@@ -97,32 +99,24 @@ test('Codex catalog inspection completes the handshake and pagination without st
  ]);
 });
 
-test('failed native identity setup cannot launch an unmanaged Codex process',async()=>{
- const root=mkdtempSync(join(tmpdir(),'hf-codex-identity-')),script=join(root,'cli.mjs'),launcher=join(root,'launch.mjs');
- const pidFile=join(root,'native-pid.json'),brokenTemporary=join(root,'not-a-directory'),failureFile=join(root,'failure.txt');
- writeFileSync(brokenTemporary,'occupied');
+test('a missing Windows helper prevents the catalog worker from launching Codex',{timeout:30_000},async t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-codex-identity-')),script=join(root,'cli.mjs');
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const source=fileURLToPath(new URL('../',import.meta.url));
+ cpSync(join(source,'src'),join(root,'src'),{recursive:true});
+ copyFileSync(join(source,'package.json'),join(root,'package.json'));
+ symlinkSync(join(source,'node_modules'),join(root,'node_modules'),'junction');
+ const pidFile=join(root,'native-pid.json');
  writeFileSync(script,`
   import {writeFileSync} from 'node:fs';
-  if(process.argv.includes('--version')){console.log('codex-cli 0.167.0');process.exit(0);}
   writeFileSync(${JSON.stringify(pidFile)},JSON.stringify({pid:process.pid}));
-  process.stdin.resume();setInterval(()=>{},1000);
+  if(process.argv.includes('--version')){console.log('codex-cli 0.167.0');process.exit(0);}
  `);
- writeFileSync(launcher,`
-  import {inspectCodexCatalog} from ${JSON.stringify(new URL('../src/codex-catalog.ts',import.meta.url).href)};
-  import {writeFileSync} from 'node:fs';
-  try{await inspectCodexCatalog({executable:process.execPath,args:[${JSON.stringify(script)}]},500);process.exit(2);}
-  catch(error){writeFileSync(${JSON.stringify(failureFile)},String(error));await new Promise(resolve=>setTimeout(resolve,500));process.stdout.write('unavailable',()=>process.exit(0));}
- `);
- let owned:{pid:number;identity?:string}|undefined;
- try{
-  const output=execFileSync(process.execPath,[launcher],{encoding:'utf8',windowsHide:true,timeout:3000,
-   env:{...process.env,TEMP:brokenTemporary,TMP:brokenTemporary}});
-  assert.equal(output,'unavailable');
-  assert.match(readFileSync(failureFile,'utf8'),/EEXIST|ENOTDIR|containment setup/,'The probe must actually reach the injected native identity setup failure');
-  await setTimeout(250);
-  if(existsSync(pidFile)){const {pid}=JSON.parse(readFileSync(pidFile,'utf8'));owned={pid,identity:processIdentity(pid)};}
-  assert.equal(existsSync(pidFile),false,'Native CLI must not launch before verified probe containment');
- }finally{if(owned?.identity&&processIdentity(owned.pid)===owned.identity)process.kill(owned.pid);}
+ const worker=join(root,'src','backend-inspection-worker.ts');
+ const request={cli:'codex',command:{executable:process.execPath,args:[script]},timeoutMs:5000};
+ await assert.rejects(promisify(execFile)(process.execPath,[worker,randomUUID(),JSON.stringify(request)],
+  {cwd:root,windowsHide:true,signal:t.signal}),{code:1,stdout:JSON.stringify({error:{code:'unavailable'}})});
+ assert.equal(existsSync(pidFile),false,'Native CLI must not launch before verified probe containment');
 });
 
 test('a catalog timeout stops the owned probe and leaves no native process behind',async()=>{

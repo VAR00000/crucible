@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {GitDelivery,UncommittedChangesError} from '../src/git.ts';
-import {contributionIdentities,identified,type IdentifiedOutcome} from '../experiments/temporal/contribution-identity.ts';
+import {contributionIdentities,identified,type IdentifiedOutcome} from '../src/temporal/contribution-identity.ts';
 type Activities={reviewCandidate:(invocation:{cwd:string},base:string)=>Promise<unknown>;
  containedContributions:(owner:{cwd:string},contributions:(string|{directory:string;base:string})[],base:string)=>Promise<{contained:string|false;ownerUnavailable?:true}[]>};
-const activitiesModule='../experiments/temporal/activities.mjs';
+const activitiesModule='../src/temporal/activities.mjs';
 const {containedContributions,reviewCandidate}=await import(activitiesModule) as Activities;
 
 async function fixture(){

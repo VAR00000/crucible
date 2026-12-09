@@ -1,0 +1,26 @@
+---
+name: crucible-intake
+description: Choose an intake method for a first request, an idea, an architecture question or a bug.
+---
+
+# Intake
+
+Read the project's `intake.workflow` through setup status. Use an explicitly named route or opt-out. For a first eligible request, `suggest` gives one route and a one-line reason and waits for confirmation. `auto` chooses and runs one route, briefly explaining why. `skip` settles the request directly. Answer simple questions directly.
+
+| Need | Route |
+| --- | --- |
+| Unresolved product decisions | grilling |
+| Boundaries, consequential decisions or project invariants | architecture |
+| A design question that requires something runnable | prototype |
+| Settled scope for a substantial build | to-spec, then to-tickets if independently verifiable slices are needed |
+| A factual question that needs evidence | research |
+| A broken behavior or regression | diagnosing-bugs |
+| A module interface or test seam | codebase-design |
+
+Read the selected SKILL.md before recommending the route. Use the installation's `skills/third-party/matt-pocock/<route>/SKILL.md` for Matt Pocock's methods and `skills/worker/architecture/SKILL.md` for architecture. For setup-mode architecture, use the method to discuss and draft invariants and decisions in chat. Apply approved documents within the project's authorized scope. Keep this stage out of ticket dispatch.
+
+For a delivery request, hand the approved scope and route to the Orchestrator through the registered project's intake. Crucible supplies the captured methods. Use the [start grant and intake commands](../crucible-superagent/references/commands.md#start-a-request) and the [brief format](../crucible-superagent/references/intake-briefs.md).
+
+For existing tickets, read **Still needed?** before dispatch. Already satisfied requires independent evidence for every case and passing checks on the target commit. Send partly done work through ruling review and ask the owner about closing superseded tickets. [Ruling review](../crucible-superagent/references/triage.md)
+
+For dispatch, give each ticket a local fenced `crucible-cases` block with JSON `{"cases":[{"id":"unique","text":"observable acceptance"}]}`. Use captured decisions to answer the Orchestrator's question about an unclear ticket, or bring the decision to the owner. The owner can choose **Dispatch as is**.

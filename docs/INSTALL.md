@@ -7,8 +7,9 @@
    ```powershell
    npx "github:VAR00000/crucible#v1.1.0" setup
    ```
-2. Read each question, its explanation and its current default aloud. Relay the human's answer. The installer reads [the question list](install-questions.yaml) and shows what forms each answer accepts. If the installer detects an existing installation, ask the human to choose an update or a separate installation. The latter prints a full path to its separate command. Ask before changing an existing configuration, starting first-project work or copying the operator skill.
+2. Read each question, its explanation and its current default aloud. Relay the human's answer. The installer shows the accepted forms. If setup detects an existing installation, ask the human to choose an update or a separate installation. A separate installation prints its own command path. Q14 defaults to copying the skill for the selected tool and registering the local `superagent` identity. [Question list](install-questions.yaml)
 3. Expect the release, checkout, state, command and dashboard address at hand-over. Set `$CrucibleCommand`, `$CrucibleInstall` and `$CrucibleState` to the full paths printed by setup. Run `& $CrucibleCommand doctor --install $CrucibleInstall`. Expect exit 0 and PASS for required rows. Apply the printed fixes with the human and rerun. `doctor` reads the worker's ownership record and the dashboard's health endpoint. It verifies normalized Windows paths and reports the installed version, last worker exit, watcher registrations and detector health. Use `--fix` with permission to start a missing worker for a state that already has an intake route. Ask before `--deep`, which sends one small prompt per configured role.
+4. If the human wants you to be their superagent, follow the installed skill. Check **Superagent skill**, **Superagent listeners** and **Watcher detector** in doctor. Automatic waking uses a protected launcher chosen by the owner at install. Open the **Superagent** page to check the listener and its first reminder. [Superagent setup](../skills/superagent/crucible-superagent/references/watchers.md#install-and-start) · [Dashboard sign-in](REFERENCE.md#dashboard-sign-in)
 
 | Prerequisite | Check and fix |
 | --- | --- |
@@ -32,6 +33,8 @@ Q11: local
 ```
 
 `--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
+
+Use `--separate` for a builder that needs to work on a Crucible clone. Factory clones are refused by default. Set `selfTarget` to one absolute clone path in the builder's own state `config.json` to allow that clone. The builder's running checkout and its linked worktrees are always refused as projects.
 
 Setup offers to start the dashboard automatically on Windows. Set `Q15: false` in an answers file to disable it. On an existing installation, run `doctor --fix` using its command path to register the task. Use `doctor --json` for the dashboard listener and task status. See [dashboard autostart](REFERENCE.md#dashboard-autostart).
 
@@ -90,7 +93,7 @@ $Reply.messages | Select-Object -Last 1
 $Reply.next
 ```
 
-Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means a plan can be delegated, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. For a normal delivery request, write the approved change and its acceptance criteria in the request file. After the human approves any plan, pass the arguments shown in `next` to `& $CrucibleCommand`. Open `& $CrucibleCommand dashboard` and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human and submit their answer in **Needs you** and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
+Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means the plan is settled, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. When the human wants to start the draft, pass the arguments shown in `next` to `& $CrucibleCommand`. A normal implementation request starts once the brief is settled. Open `& $CrucibleCommand dashboard` and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human, submit their answer in **Needs you**, and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
 
 ## Update
 
@@ -102,7 +105,11 @@ Use the full command, checkout and state paths recorded during setup.
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState
 ```
 
-List the states first. Drain their goals and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
+The release check uses `GH_TOKEN` or `GITHUB_TOKEN` when set to avoid GitHub's anonymous rate limit.
+
+An update or activation requires every goal to finish or be cancelled, including goals with tickets held for the owner. Workflows start and finish under the same version.
+
+List the states first and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
 
 Use `--channel canary` to switch to the latest daily build. Use `--channel stable` to return to the last stable release. For an older stable release with no recorded schemas, update compares the databases with the backup made when leaving that release. If the schemas differ, update asks before restoring the backup. Restoring it discards database work done since the upgrade. To pin a published version, add its tag as the first argument after `update`.
 

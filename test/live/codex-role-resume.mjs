@@ -1,4 +1,5 @@
-// Opt-in: one actual Luna/Low turn in an already-owned, stopped native worker conversation. --large tests a changed middle requirement.
+import {testModel} from '../../src/test-model.ts';
+// Opt-in: one actual test model/Low turn in an already-owned, stopped native worker conversation. --large tests a changed middle requirement.
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -23,7 +24,7 @@ let handle,invocation,proof,failure;
 try{
  assert.equal(prior.childProbe??false,false,'Use the controlled standalone worker; do not consume another fixture’s child history');
  assert.equal(prior.roleResult.message,'codex-native-worker-ok');assert.equal(old.agent.role,'developer');
- assert.deepEqual(old.backend,{cli:'codex',model:'gpt-6-luna',reasoning:'low'});assert.equal(native.version,'0.166.0');assert.equal(native.session,prior.session);
+ assert.deepEqual(old.backend,{cli:'codex',model:testModel.modelId,reasoning:'low'});assert.equal(native.version,'0.166.0');assert.equal(native.session,prior.session);
  const predecessor=await execution.observe({id:old.id,directory:old.directory,address:'retained:'+old.id});assert.equal(predecessor.state,'completed');assert.equal(predecessor.exitCode,0);assert.equal(inspectWorkerJob(old.id),-1);
  for(const name of ['started','child','native-ui']){
   if(name==='native-ui'&&!existsSync(join(old.directory,'native-ui.json')))continue;
@@ -45,8 +46,8 @@ try{
   +`Current required result: return exactly ${JSON.stringify({message:marker})}.\n${large?padding:''}`
   +'Do not run commands, delegate, edit files, change settings or publish anything. Return the current required result above.';
  invocation={id:randomUUID(),directory,cwd:old.cwd,executable:findCliExecutable('codex'),
-  args:['-c','agents.default_subagent_model="gpt-6-luna"','-c','agents.default_subagent_reasoning_effort="low"'],timeoutMs:0,
-  backend:{cli:'codex',model:'gpt-6-luna',reasoning:'low'},nativeResume:resume,agent:{role:'developer',name:'Codex retained-role check'},
+  args:['-c',`agents.default_subagent_model="${testModel.modelId}"`,'-c','agents.default_subagent_reasoning_effort="low"'],timeoutMs:0,
+  backend:{cli:'codex',model:testModel.modelId,reasoning:'low'},nativeResume:resume,agent:{role:'developer',name:'Codex retained-role check'},
   stdin:assignment};
  writeFileSync(join(root,'source.json'),JSON.stringify({source,session:native.session,path:observedPath,invocation:old.id,marker}));
  handle=await execution.launch(invocation);writeFileSync(join(root,'handle.json'),JSON.stringify(handle));console.log(JSON.stringify({root,terminal:handle.address,id:handle.id}));
@@ -58,13 +59,13 @@ try{
  }
  assert.equal(observed.state,'completed');assert.equal(observed.exitCode,0,JSON.stringify(observed));assert.equal(roleResult(directory).message,marker);
  const current=json(join(directory,'native-session.json')),checkpoint=json(join(directory,'native-checkpoint.json')),ready=json(join(directory,'native-worker-ready.json'));
- assert.equal(current.session,native.session);assert.equal(checkpoint.session,native.session);assert.equal(ready.session,native.session);assert.equal(current.model,'gpt-6-luna');assert.equal(current.reasoning,'low');
+ assert.equal(current.session,native.session);assert.equal(checkpoint.session,native.session);assert.equal(ready.session,native.session);assert.equal(current.model,testModel.modelId);assert.equal(current.reasoning,'low');
  const events=rows(join(directory,'codex-events.jsonl')),starts=events.filter(event=>event.method==='turn/started');
  assert.equal(starts.length,1);assert.equal(starts[0].params.threadId,native.session);assert.notEqual(starts[0].params.turn.id,oldTurn.id);
  const final=events.findLast(event=>event.method==='turn/completed'&&event.params.threadId===native.session).params.turn;assert.equal(final.id,starts[0].params.turn.id);assert.equal(final.status,'completed');
  const retained=rows(checkpoint.path);assert.ok(retained.some(row=>row.type==='turn_context'&&row.payload.turn_id===oldTurn.id),'Original native turn must remain in the conversation');
  const oldFinal=retained.find(row=>row.type==='response_item'&&row.payload.type==='message'&&row.metadata?.client_authored===false&&row.metadata.retained_source?.id?.turn_id===oldTurn.id&&row.payload.phase==='final_answer');assert.ok(oldFinal);
- const context=retained.findLast(row=>row.type==='turn_context'&&row.payload.turn_id===final.id)?.payload;assert.equal(context?.model,'gpt-6-luna');assert.equal(context.effort,'low');
+ const context=retained.findLast(row=>row.type==='turn_context'&&row.payload.turn_id===final.id)?.payload;assert.equal(context?.model,testModel.modelId);assert.equal(context.effort,'low');
  const actualFinal=retained.findLast(row=>row.type==='response_item'&&row.payload.type==='message'&&row.payload.role==='assistant'&&row.metadata?.client_authored===false
   &&row.metadata.retained_source?.complete===true&&row.metadata.retained_source.id?.turn_id===final.id&&row.payload.phase==='final_answer');
  assert.equal(JSON.parse(actualFinal.payload.content.filter(part=>part.type==='output_text').map(part=>part.text).join('')).message,marker);
@@ -88,7 +89,7 @@ try{
  proof={root,source,session:current.session,oldInvocation:old.id,newInvocation:invocation.id,oldTurn:oldTurn.id,newTurn:final.id,marker,
   nativeTuiObserved:existsSync(join(directory,'native-ui-ready.json'))&&JSON.parse(readFileSync(join(directory,'native-ui-ready.json'),'utf8')).session===current.session,model:context.model,reasoning:context.effort,modelTurnsStarted:starts.length,usage,priorUsage:prior.usage,stopped,
   sourcePreserved:true,userConfigPreserved:true,originalTurnRetained:true,originalHistoryPrefixPreserved:true,instructions,assignmentTransport:instructions.transport,assignmentCharacters:invocation.stdin.length,largeChangedMiddle:large,
-  scope:'Actual contained native Codex role continuation with complete owned machine-context assignment, one fresh Luna/Low turn, current result, original history and cleanup. Other role, dirty-edit, cross-provider and delivery profiles remain separate qualification.'};
+  scope:'Actual contained native Codex role continuation with complete owned machine-context assignment, one fresh test model/Low turn, current result, original history and cleanup. Other role, dirty-edit, cross-provider and delivery profiles remain separate qualification.'};
 }catch(error){failure=error;}
 finally{
  let cleanupError;

@@ -84,12 +84,12 @@
   input: An absolute path to the authorized Git repository, or skip.
   change: Run crucible init in another project when ready.
 - id: Q14
-  ask: Should I copy the Crucible operator skill into Claude Code?
-  explain: The skill gives your assistant instructions for starting, following and steering Crucible work.
-  default: false
-  default_explain: Leave the operator skill in the Crucible program folder.
-  input: true to copy to your Claude Code skills folder or false to leave it in the checkout.
-  change: Copy skills/crucible-superagent from the checkout when needed.
+  ask: "Set up a superagent for {tool}: copy its skill and register its identity?"
+  explain: A superagent can draft requests for the owner to start, then follow and steer Crucible runs.
+  default: true
+  default_explain: Copy the skill for the selected agent tool and register a local identity named superagent.
+  input: true to set up the superagent or false to skip.
+  change: Use crucible superagent install or crucible superagent remove.
 - id: Q15
   ask: Should Windows start the Crucible dashboard automatically?
   explain: A task for this Windows account checks the dashboard at sign-in, at boot where permitted, and every five minutes.

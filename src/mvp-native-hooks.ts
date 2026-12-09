@@ -1,5 +1,5 @@
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {isAbsolute,join,resolve} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import type {Invocation} from './herdr.ts';
@@ -8,12 +8,13 @@ import type {MvpHookPolicy} from './mvp-hook.ts';
 import {windowsMvpCommand} from './mvp-command.ts';
 import {assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,codebaseMemoryCacheRoot,codebaseMemoryProjectId,
  codebaseMemoryRuntimeRoot,type CodebaseMemoryExpectation} from './codebase-memory.ts';
-import {resolve} from 'node:path';
 import {CODEBASE_MEMORY_SESSION_MATCHER,CODEBASE_MEMORY_SHELL_MATCHER} from './codebase-memory-hooks.ts';
+import {captureReadGrants} from './mvp-read-scope.ts';
 
-const fixed=(path:string,content:string)=>{
+const fixed=(path:string,content:string,previous?:string)=>{
  if(existsSync(path)){
-  if(readFileSync(path,'utf8')!==content)throw Error('Retained MVP guard policy changed; start a fresh invocation');
+  const retained=readFileSync(path,'utf8');
+  if(retained!==content&&retained!==previous)throw Error('Retained MVP guard policy changed; start a fresh invocation');
  }else writeFileSync(path,content,{flag:'wx'});
 };
 export type MvpHookEvent='PreToolUse'|'PostToolUse'|'SessionStart'|'SubagentStart';
@@ -29,12 +30,15 @@ export const CODE_REVIEW_CAPABILITY_UNAVAILABLE='CODE_REVIEW_CAPABILITY_UNAVAILA
 
 /** Generation is tied to the immutable invocation rather than user-owned project files. */
 export function prepareMvpHooks(invocation:Invocation):PreparedMvpHooks|undefined{
- const codeOnlyReview=invocation.agent?.role==='verifier'&&(invocation.nativeCopilot===true||invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude');
- if(codeOnlyReview&&!invocation.instructions)throw Object.assign(Error('Native code review requires captured instructions'),
+ const nativeRole=!!invocation.agent&&(invocation.nativeCopilot===true||invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude');
+ const answer=invocation.mvpMode==='answer';
+ const codeOnlyReview=invocation.readOnlyTicketCheck||nativeRole&&invocation.agent?.role==='verifier';
+ if((nativeRole||answer)&&!invocation.instructions)throw Object.assign(Error('Native role guard requires captured instructions'),
   {code:CODE_REVIEW_CAPABILITY_UNAVAILABLE});
- if(!invocation.instructions||!invocation.agent||(!codeOnlyReview&&!hasMvpReviewPolicy(invocation.instructions)))return;
- const mode=codeOnlyReview?'review':invocation.mvpMode;
- if(!mode||!['change','review'].includes(mode))
+ if(!invocation.instructions||!answer&&(!invocation.agent||!nativeRole&&!hasMvpReviewPolicy(invocation.instructions)))return;
+ const mode=codeOnlyReview?(invocation.readOnlyTicketCheck&&answer?'answer':'review')
+  :invocation.mvpMode??(nativeRole&&invocation.agent?.role==='developer'?'change':undefined);
+ if(!mode||!['change','review','answer'].includes(mode))
   throw Error('New MVP role invocation is missing its Runner-owned task mode');
  if(invocation.expectedCodebaseMemory){
   const status=invocation.codebaseMemoryStatus,providerArgs=invocation.codebaseMemoryLaunchArgs??[];
@@ -58,12 +62,17 @@ export function prepareMvpHooks(invocation:Invocation):PreparedMvpHooks|undefine
  const root=join(invocation.directory,'mvp-guard'),plugin=join(root,'copilot'),hooks=join(plugin,'hooks');
  mkdirSync(hooks,{recursive:true});
  const policy: MvpHookPolicy={version:1,invocation:invocation.id,mode,
+  role:invocation.decisionRole??invocation.agent?.role??'orchestrator',
   cwd:invocation.cwd,snapshot:invocation.instructions,allowedPaths:invocation.mvpAllowedPaths??null,
+  readGrants:captureReadGrants(invocation.cwd,invocation.directory,invocation.instructions.directory,
+   isAbsolute(invocation.executable)?invocation.executable:invocation.backendCommand?.executable??invocation.executable,invocation.mvpReadSources),
+  ...(invocation.mvpGit?{git:invocation.mvpGit}:{}),
   ...(codeOnlyReview?{codeOnlyReview:true}:{checks:invocation.mvpChecks??[]}),
   ...(invocation.mvpEvidenceReader?{evidenceReader:invocation.mvpEvidenceReader}:{}),...(!codeOnlyReview&&invocation.mvpArtifactDirectory?{artifactDirectory:invocation.mvpArtifactDirectory}:{}),
   ...(codebaseMemory?{codebaseMemory:{...codebaseMemory,server:CODEBASE_MEMORY_SERVER},
-   ...(invocation.agent.role==='developer'&&mode==='change'?{refreshCodebaseMemory:true as const}:{})}:{})};
- const policyPath=join(root,'policy.json');fixed(policyPath,JSON.stringify(policy));
+   ...(invocation.agent?.role==='developer'&&mode==='change'?{refreshCodebaseMemory:true as const}:{})}:{})};
+ const policyPath=join(root,'policy.json'),{role:_,...previousPolicy}=policy;
+ fixed(policyPath,JSON.stringify(policy),JSON.stringify(previousPolicy));
  const extension=import.meta.url.endsWith('.ts')?'ts':'js',script=fileURLToPath(new URL('./mvp-hook-cli.'+extension,import.meta.url));
  const copilot={type:'command',exec:process.execPath,args:[script,'copilot',policyPath],timeoutSec:15};
  const copilotHook=(event:MvpHookEvent)=>({...copilot,args:[...copilot.args,event]});

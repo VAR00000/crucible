@@ -1,11 +1,18 @@
 import {projectSteeringNotice} from './architecture.ts';
+import {captureDependants} from './dependent-tickets.ts';
+import {stateLocation} from './path-identity.ts';
 import type {IntakeWorkflow,Project} from './project.ts';
 import type {FactoryStore,Intake} from './store.ts';
+import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+import {retainedTicketReports} from './ticket-verdict.ts';
+import {deliveryState} from './delivery-start.ts';
 
 /** Route names a human can answer with; naming one opts out of the suggestion. */
 export const intakeRoutes=['grill-with-docs','grilling','to-spec','to-tickets','architecture','research','prototype','diagnosing-bugs',
-  'codebase-design','improve-codebase-architecture','writing-for-agents'];
+  'codebase-design','improve-codebase-architecture','writing-for-agents','wayfinder'];
 const optOut=/\b(?:skip|just do it|no route)\b/i;
+// Match explicit instructions at clause boundaries. Keep the forms in docs/REFERENCE.md in sync.
+const skipConfirmation=/(?:^|[.!?,;\n])\s*(?:then\s+)?(?:please\s+)?(?:(?:start(?: the work)?|proceed|go ahead) without (?:(?:any )?(?:further |more |additional )?questions|(?:asking for )?confirmation)|no need to (?:confirm|ask for confirmation)|no confirmation (?:is )?(?:needed|required|necessary))(?=\s*(?:[.!;\n]|$))/i;
 
 export interface RouteSuggestion {workflow:IntakeWorkflow;due:boolean;line:string}
 
@@ -14,12 +21,13 @@ export interface RouteSuggestion {workflow:IntakeWorkflow;due:boolean;line:strin
  * opts out nor names a route. `pending` is a captured human message not yet recorded in the intake.
  */
 export function routeSuggestion(intake:Pick<Intake,'messages'|'job'|'jobs'|'temporalAdmission'>,project:Pick<Project,'intake'>,pending?:string):RouteSuggestion{
-  const workflow=project.intake?.workflow??'suggest';
   const human=[...intake.messages.filter(message=>message.role==='user').map(message=>message.content),...(pending?[pending]:[])];
+  const undelegated=!intake.job&&!intake.jobs?.length&&!intake.temporalAdmission;
+  const workflow=undelegated&&skipConfirmation.test(human.at(-1)??'')?'skip':project.intake?.workflow??'suggest';
   const request=human[0]??'';
   const named=intakeRoutes.some(route=>new RegExp(`(?<![\\w-])${route}(?![\\w-])`,'i').test(request));
-  const due=workflow!=='skip'&&human.length===1&&!intake.job&&!intake.jobs?.length&&!intake.temporalAdmission&&!optOut.test(request)&&!named;
-  const line=!due?`intakeWorkflow: ${workflow}; no route suggestion on this turn${workflow==='skip'?'; the project skips routes, so settle the ticket without a suggestion or scope line':''}.`
+  const due=workflow!=='skip'&&human.length===1&&undelegated&&!optOut.test(request)&&!named;
+  const line=!due?`intakeWorkflow: ${workflow}; no route suggestion on this turn${workflow==='skip'?'; settle the ticket without a suggestion or scope line, asking only a question that blocks it':''}.`
     :workflow==='auto'?'intakeWorkflow: auto; if this is new work, run its most appropriate route now without asking which one.'
     :'intakeWorkflow: suggest; if this is new work beyond a question or a trivial stated fix, reply with the one-line route suggestion and wait with ready:false.';
   return {workflow,due,line};
@@ -54,10 +62,32 @@ export function openIntakeQuestion(intake:Pick<Intake,'temporalAdmission'|'messa
     /^\s*(?:#+\s+|\*\*)?(?:open questions|questions for you|what i need from you)\b/im.test(reply.content))return reply.content;
 }
 
+/** Recognize the ticket named by the dashboard's Run again request. */
+export function runAgainTicket(message:string):string|undefined{
+  return /^Deliver the existing ticket (\S+) again \(ticket ref \1\)\.(?: Its previous run stopped: [\s\S]*)?$/.exec(message)?.[1];
+}
+
+export function retryOrigin(store:FactoryStore,value:string,project:Project,message:string,observed?:TemporalReportSnapshot):NonNullable<Intake['retryFrom']>{
+  const [id,outcome]=/^([^/]+)\/(.+)$/.exec(value)?.slice(1)??[];
+  if(!id||!outcome)throw Error('Run again needs the original goal and ticket.');
+  const original=store.intake(id),selected=intakeProject(store,original);
+  const bindings=store.tickets(id),binding=bindings.find(ticket=>ticket.outcome===outcome);
+  if(!original.temporalAdmission?.runId||selected.id!==project.id||selected.repo!==project.repo||selected.target!==project.target||
+    !binding?.ticket||binding.ticket.url!==runAgainTicket(message)||binding.settlement?.outcome==='Delivered')
+    throw Error('Run again needs a stopped ticket from the same project and target.');
+  const state=stateLocation(store.filename),runId=original.temporalAdmission.runId;
+  const report=observed?.runId===runId?observed:retainedTicketReports(state)[runId]?.value;
+  const child=report?.runId===runId?report.progress?.find(item=>item.key===outcome):undefined;
+  const hold=child?.needs?.id?`${child.runId}/${child.needs.id}`:binding.answerableNotice;
+  return {intake:id,outcome,ticket:binding.ticket.url,hold,continuation:captureDependants(state,original,selected,binding,bindings,report)};
+}
+
 /** Both the dashboard and CLI retire the same intake at its observed revision. */
 export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discard'|'dismiss'):Promise<{ok:boolean;message:string}>{
+  intake=await recoverIntakeDeliveryStart(store,intake);
   if(kind==='discard'){
-    if(intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError)
+    const state=deliveryState(intake);
+    if(!(state.kind==='ended'&&state.failure)&&intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError&&!intake.continuedDependantsOf)
       return {ok:false,message:'Only an unanswered plan or a settled conversation can be discarded.'};
   }else if(!await finishedIntake(store,intake))return {ok:false,message:'Only finished work can be dismissed.'};
   store.updateIntake(intake.id,intake.revision,
@@ -65,9 +95,18 @@ export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discar
   return {ok:true,message:kind==='discard'?'Draft discarded.':'Dismissed.'};
 }
 
+export async function recoverIntakeDeliveryStart(store:FactoryStore,intake:Intake):Promise<Intake>{
+  const state=deliveryState(intake,store.projects().find(project=>project.id===intake.project));
+  if(state.kind!=='never-started'&&!(state.kind==='queued'&&state.stalled)&&!intake.temporalAdmission?.cancelStartRequested)return intake;
+  const {reconcileDeliveryStart}=await import('./temporal-assignment-status.ts');
+  await reconcileDeliveryStart(store,intake,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233');
+  return store.intake(intake.id);
+}
+
 async function finishedIntake(store:FactoryStore,intake:Intake):Promise<boolean>{
-  if(intake.temporalAdmission){
-    if(!intake.temporalAdmission.runId)return false;
+  const state=deliveryState(intake);
+  if(state.kind==='ended')return true;
+  if(state.kind==='running'){
     const {temporalIntakeFinished}=await import('./temporal-assignment-status.ts');
     return temporalIntakeFinished(store,intake);
   }

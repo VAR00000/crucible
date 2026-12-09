@@ -1,20 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto';
 export const RUNNER_PROTOCOL=81;
-export const TEMPORAL_WORKER_PROTOCOL=104;
+export const TEMPORAL_WORKER_PROTOCOL=106;
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import type { Workspace } from './git.ts';
 import type { Invocation, Handle, VerificationTiming } from './herdr.ts';
 import { processIdentity } from './process-identity.ts';
-import {nativeLaunchFingerprint} from './native-launch-environment.ts';
+import {nativeLaunchIdentity,type LaunchIdentity} from './native-launch-environment.ts';
 import {inspectWorkerJob} from './windows-job.ts';
 import {sameBackendSelection} from './backend-config.ts';
 import type { Project } from './project.ts';
 import type {CopilotRole} from './copilot-session.ts';
 import type {ModelChoice} from './native-model.ts';
 import type {BackendBinding} from './backend-config.ts';
-import type { IssueRequest, IssueSource } from './issues.ts';
+import type { IssueRequest, IssueSource, RetainedIssue } from './issues.ts';
 import { validatePlan,isInformationalReply } from './planning.ts';
+import {deliveryState} from './delivery-start.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import { goalReview, type GoalReview } from './goal-review.ts';
 import { RepositoryOwnership } from './repository-ownership.ts';
@@ -25,6 +27,12 @@ import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './native-goa
 import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts';
 import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import {activeRelease} from './release.ts';
+import {openReadOnlyDatabase} from './sqlite-read-only.ts';
+import {initializeFactorySchema} from './factory-schema.ts';
+import type {CiBranchCleanup,CiExportScope} from './ci-check.ts';
+
+export type TicketLanding = {goal:string;outcome:string;at:string;by:string}
+  & ({base:string;commit:string;branch:string}|{commit?:undefined});
 
 export interface Brief {
   effect?:'change'|'result';
@@ -126,16 +134,20 @@ export interface TemporalAdmission {
   workflowId: string;
   runId?: string;
   startIssued?: boolean;
+  cancelStartRequested?: true;
 }
 
 export interface Intake {
   release?: string;
   continuationOf?: string;
   continuationMessageIndex?: number;
+  retryFrom?: import('./dependent-tickets.ts').RetryFrom;
+  continuedDependantsOf?: string;
   automaticRecovery?: { intake:string; sourceFingerprint:string; workflowId:string; runId:string; outcome:string; revision:string; blocked?:string };
   temporalAdmission?: TemporalAdmission;
   temporalGoalManifest?: {revision:number;path:string;sha256:string;routeAttempt:string};
   temporalProject?: Project;
+  planningArchitectureRules?: import('./architecture.ts').ArchitectureRuleSnapshot;
   projectConfigFile?: string;
   temporalForeground?: string;
   /** The owner discarded this draft or dismissed this finished goal. */
@@ -151,7 +163,7 @@ export interface Intake {
   id: string;
   project: string;
   revision: number;
-  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean }[];
+  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean; superagentDecision?:string }[];
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[] };
@@ -163,11 +175,19 @@ export interface Intake {
   ready: boolean;
   /** The settled brief may start without a further human instruction. */
   start?: boolean;
+  deliveryStartAt?: number;
+  deliveryStartFailure?: string;
+  deliveryStartWasIssued?: true;
   snapshotAt?: string;
   invocation?: { spec: Invocation; handle?: Handle; jobRevision?: number; jobRevisions?: Record<string, number>; issue?: IssueRequest; slotJob?: string;
     intentRevisions?: Record<string,number>; notes?: string; input?: string };
   retryAfter?: number;
   lastError?: string;
+  /** Binds a readback failure to one owner event across worker and dashboard refreshes. */
+  planningReadbackFailureRevision?: number;
+  caseHold?: import('./case-dispatch.ts').CaseHold;
+  caseAnswers?: (import('./case-dispatch.ts').CaseAnswer|string)[];
+  caseOverrides?: import('./case-dispatch.ts').CaseOverride[];
   job?: string;
   delegatedRevision?: number;
   intentRevision?: number;
@@ -175,7 +195,14 @@ export interface Intake {
   coordination?: { job: string; reason: string; evidence: string[]; invocation: string; directory: string; intentRevisions?: Record<string,number> };
 }
 
+function nativePlanningBlocked(intake:Intake):boolean {
+  const native=intake.native;
+  return !!native&&(!!native.owner?.retiring||!intake.temporalTurnIssue&&!(intake.caseHold&&native.input?.completed));
+}
+
 export interface PlannedOutcome {
+  /** Factory-owned prerequisite for a goal admitted without configured checks. */
+  gateSetup?:true;
   effect?:Brief['effect'];
   key: string;
   outcome: string;
@@ -248,7 +275,8 @@ export interface Job extends Brief {
   /** The agreed documents the factory committed before the Developer started. */
   seededDocuments?: { commit: string; paths: string[] };
   goalReview?: GoalReview;
-  goal?: { intake: string; key: string; outcome: string; acceptance: string[]; covers: number[] };
+  goal?: { intake: string; key: string; outcome: string; acceptance: string[] | {index: number; text: string}[]; covers: number[] };
+  ticketSource?: RetainedIssue;
   id: string;
   phase: string;
   revision: number;
@@ -298,9 +326,9 @@ export interface TemporalWorkerBinding {
   identity: string;
 }
 
-export interface RunnerOwner {
-  pid:number; identity:string; protocol?:number; nativeEnvironment?:string; temporal?:TemporalWorkerBinding;
-  installation?:string; state?:string; terminal?:string; launchEnvironment?:Record<string,string|null>; stopped?:boolean;
+export interface RunnerOwner extends LaunchIdentity {
+  pid:number; identity:string; protocol?:number; temporal?:TemporalWorkerBinding;
+  installation?:string; terminal?:string; stopped?:boolean;
 }
 
 export class FactoryStore {
@@ -309,41 +337,20 @@ export class FactoryStore {
   readonly filename: string;
   private readonly state: string;
 
-  constructor(filename: string, {readOnly=false} = {}) {
+  constructor(filename: string, {readOnly=false,copiedState=false,readTimeout=0} = {}) {
     this.filename = filename;
     this.state = dirname(filename);
-    this.database = new DatabaseSync(filename,{readOnly});
+    readOnly ||= copiedState;
+    this.database = readOnly?openReadOnlyDatabase(filename,copiedState,readTimeout):new DatabaseSync(filename);
     this.repositories = new RepositoryOwnership(filename);
     if(readOnly)return;
-    this.database.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=FULL;
-      PRAGMA foreign_keys=ON;
-      PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS intakes (id TEXT PRIMARY KEY, document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS runner_lock (id INTEGER PRIMARY KEY CHECK(id = 1), owner TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY CHECK(id = 1), document TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS tickets (intake TEXT NOT NULL, outcome TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (intake, outcome));
-      INSERT OR IGNORE INTO selection VALUES (1, '{"revision":0}');
-      CREATE TABLE IF NOT EXISTS events (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-        job_id TEXT NOT NULL REFERENCES jobs(id),
-        type TEXT NOT NULL,
-        recorded_at TEXT NOT NULL
-      );
-    `);
-    const columns = this.database.prepare('PRAGMA table_info(events)').all();
-    if (!columns.some(column => column.name === 'details')) {
-      this.database.exec("ALTER TABLE events ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
-    }
+    initializeFactorySchema(this.database);
   }
 
   claimRunner(temporal?: TemporalWorkerBinding, installation?: string,
     lifecycle?: Pick<RunnerOwner,'state'|'terminal'|'launchEnvironment'>): () => void {
     const owner = { pid: process.pid, identity: processIdentity(process.pid), token: randomUUID(),
-      protocol: temporal ? TEMPORAL_WORKER_PROTOCOL : RUNNER_PROTOCOL, nativeEnvironment:nativeLaunchFingerprint(),
+      protocol: temporal ? TEMPORAL_WORKER_PROTOCOL : RUNNER_PROTOCOL, ...nativeLaunchIdentity(),
       ...(temporal ? { temporal } : {}), ...(installation ? { installation } : {}), ...lifecycle };
     this.database.exec('BEGIN IMMEDIATE');
     try {
@@ -479,7 +486,10 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend']; project?: Project; projectConfigFile?: string }): Intake {
+  createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
+    project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
+    planningArchitectureRules?: Intake['planningArchitectureRules'];
+    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> }): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
     if(explicit){
@@ -491,9 +501,12 @@ export class FactoryStore {
     const projectConfigFile=temporal?.projectConfigFile??explicit?.configFile;
     const intake: Intake = { id: randomUUID(), project, revision: 0, messages: [{ role: 'user', content: message }],
       notes: '', pending: !temporal?.brief, ready: !!temporal?.brief,
+      ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
+      ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
+      ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
-      ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}) } : {}) };
+      ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
     return this.insertIntake(intake);
   }
 
@@ -504,7 +517,28 @@ export class FactoryStore {
     return record;
   }
 
-  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend']):Intake {
+  /** Recheck the offer while claiming its tickets and inserting the delegated plan in the same transaction. */
+  claimDependentIntake(rerun:Intake,prepare:()=>import('./dependent-tickets.ts').DependentDraft|undefined):Intake|undefined{
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const draft=prepare();
+      if(!draft){this.database.exec('COMMIT');return;}
+      const {source,project,brief,plan,notes,sources,tickets}=draft;
+      validatePlan(plan,brief.acceptance);
+      const intake=this.createIntake(rerun.project,`Continue dependent tickets after ${rerun.id} delivered.`,{
+        project,brief,backend:rerun.temporalBackend,projectConfigFile:rerun.projectConfigFile,
+        continuation:{continuedDependantsOf:source,plan,notes,sources},
+      });
+      for(const binding of tickets){
+        const {settlement:_settlement,answerableNotice:_notice,ciEvidence:_ci,...ticket}=binding;
+        this.claimTicket({...ticket,intake:intake.id});
+      }
+      this.database.exec('COMMIT');
+      return intake;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
+  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagentDecision?:string):Intake {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const parent=this.intake(id);
@@ -522,7 +556,7 @@ export class FactoryStore {
       const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
       const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
         continuationMessageIndex:parent.messages.length,
-        messages:[...parent.messages,{role:'user',content:message}],pending:true,ready:false,
+        messages:[...parent.messages,{role:'user',content:message,...(superagentDecision?{superagentDecision}:{})}],pending:true,ready:false,
         notes:[parent.notes,`Planning continuation of ${id}. Work already assigned there: ${assigned.map(item=>item.outcome).concat(tickets).join(', ')}. Plan only the unanswered part of the request. Use the existing goal's controls for any change to assigned work.`].filter(Boolean).join('\n\n'),
         instructions:parent.instructions,temporalBackend:backend,temporalProject:project,
         projectConfigFile:parent.projectConfigFile??project.configFile};
@@ -638,8 +672,8 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  nativeFrontends(project: string): Intake[] {
-    return this.intakes(project).filter(item => item.native?.owner
+  nativeFrontends(project: string, intakes=this.intakes(project)): Intake[] {
+    return intakes.filter(item => item.project===project&&item.native?.owner
       && (processIdentity(item.native.owner.pid) === item.native.owner.identity
         || (item.native.owner.childPid!==undefined&&typeof item.native.owner.childIdentity==='string'&&processIdentity(item.native.owner.childPid)===item.native.owner.childIdentity)
         || (item.native.owner.job!==undefined&&inspectWorkerJob(item.native.owner.job)>0)));
@@ -689,19 +723,22 @@ export class FactoryStore {
 
   newNativeGoal(id: string, revision: number, options: {
     session?: string; clear?: boolean; temporal?: {workflowId:string;runId:string}; requestMessage?: number;
+    sessionPrompt?: {session:string;prompt:string};
   } = {}): Intake {
-    const {session,clear,temporal,requestMessage} = options;
+    const {clear,temporal,requestMessage,sessionPrompt} = options;
+    const session=sessionPrompt?.session??options.session;
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const current=this.intake(id);
-      if(current.revision!==revision||!current.native?.owner||!current.native.input)throw new Error('Native context changed');
+      const input:NativeInput|undefined=sessionPrompt
+        ?{id:randomUUID(),prompt:sessionPrompt.prompt,kind:'message',intentRevisions:{}}:current.native?.input;
+      if(current.revision!==revision||!current.native?.owner||!input)throw new Error('Native context changed');
       if(clear&&(!clearGoalRequested(current)||current.invocation||current.coordination||current.native.response||this.conversationAssignments(current)
         .some(job=>!clearablePhase(job.phase)||job.invocation||job.control)))throw Error('Clear needs a captured human request and verified stopped assignments');
       if(clear&&current.temporalAdmission&&(!temporal||!current.temporalAdmission.runId||
           temporal.workflowId!==current.temporalAdmission.workflowId||temporal.runId!==current.temporalAdmission.runId||
           !this.temporalRouteForIntake(id)))throw Error('Clear needs verified quiescence on the retained Temporal run');
       if(clear&&current.temporalTurnIssue&&current.temporalTurn)throw Error('Reconcile the retained Temporal source read before clearing');
-      const input=current.native.input;
       const ownClear=clear&&isClearGoalRequest(input.prompt);
       const completed=clear?(ownClear||input.completed):false;
       const messages:Intake['messages']=[];
@@ -714,7 +751,7 @@ export class FactoryStore {
       messages.push({role:'user',content:input.prompt});
       const created: Intake={id:randomUUID(),project:current.project,revision:0,notes:'',pending:clear?!completed:true,ready:false,
           ...(current.projectConfigFile?{projectConfigFile:current.projectConfigFile}:{}),
-          ...(clear?{cleared:{previous:current.id,input:current.native.input.id,historyThrough:1}}:{}),
+          ...(clear?{cleared:{previous:current.id,input:input.id,historyThrough:1}}:{}),
           messages,native:{session:session??current.native.session,previousGoal:current.id,owner:current.native.owner,active:true,backend:current.native.backend,
             backendCommand:current.native.backendCommand,
             codexTemporalReports:!session||session===current.native.session?current.native.codexTemporalReports:undefined,
@@ -729,7 +766,7 @@ export class FactoryStore {
       const report=current.native.workflowReports?.pending;
       const reports=report&&!['processed','aborted','superseded'].includes(report.status)
         ?{...current.native.workflowReports!,pending:{...report,status:'superseded' as const,error:'Foreground moved to another goal'}}:current.native.workflowReports;
-      const previous={...current,...(clear?{ready:false}:{}),revision:current.revision+1,pending:!!(current.coordination||current.invocation),native:{...current.native,workflowReports:reports,owner:undefined,response:undefined,input:{...current.native.input,completed:true}}};
+      const previous={...current,...(clear?{ready:false}:{}),revision:current.revision+1,pending:!!(current.coordination||current.invocation),native:{...current.native,workflowReports:reports,owner:undefined,response:undefined,input:current.native.input&&{...current.native.input,completed:true}}};
       this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify(previous),id);
       const record=this.insertIntake(created);
       this.database.exec('COMMIT');return record;
@@ -744,10 +781,47 @@ export class FactoryStore {
     } catch (error) { if (/no such table/.test(String(error))) return []; throw error; } // A read-only older store.
   }
 
+  /** One dashboard read of bindings in the same order as tickets(). */
+  dashboardTickets(): Map<string,import('./tickets.ts').TicketBinding[]> {
+    const groups=new Map<string,import('./tickets.ts').TicketBinding[]>();
+    try {
+      for(const row of this.database.prepare('SELECT intake, document FROM tickets ORDER BY rowid').iterate()){
+        const id=String(row.intake),binding=JSON.parse(String(row.document)) as import('./tickets.ts').TicketBinding;
+        const group=groups.get(id);
+        if(group)group.push(binding);
+        else groups.set(id,[binding]);
+      }
+    }catch(error){if(!/no such table/.test(String(error)))throw error;}
+    return groups;
+  }
+
+  ticketLandings(project:string):Map<string,TicketLanding>{
+    try {
+      return new Map(this.database.prepare('SELECT ticket,document FROM ticket_landings WHERE project=?').all(project)
+        .map(row=>[String(row.ticket),JSON.parse(String(row.document)) as TicketLanding]));
+    }catch(error){if(/no such table/.test(String(error)))return new Map();throw error;}
+  }
+
+  recordTicketLanding(project:string,ticket:string,record:TicketLanding):boolean{
+    return !!this.database.prepare(`INSERT INTO ticket_landings VALUES (?,?,?)
+      ON CONFLICT(project,ticket) DO UPDATE SET document=excluded.document
+      WHERE json_extract(ticket_landings.document,'$.commit') IS NULL OR
+        json_extract(excluded.document,'$.commit') IS NOT NULL AND (
+          json_extract(ticket_landings.document,'$.commit') IS NOT json_extract(excluded.document,'$.commit') OR
+          json_extract(ticket_landings.document,'$.base') IS NOT json_extract(excluded.document,'$.base')
+        )`).run(project,ticket,JSON.stringify(record)).changes;
+  }
+
   /** Inserts a binding only if the outcome has none yet; returns whether this caller owns it. */
   claimTicket(binding: import('./tickets.ts').TicketBinding): boolean {
     return Number(this.database.prepare('INSERT OR IGNORE INTO tickets VALUES (?, ?, ?)')
       .run(binding.intake, binding.outcome, JSON.stringify(binding)).changes) === 1;
+  }
+
+  reclaimTicket(binding:import('./tickets.ts').TicketBinding,owner:NonNullable<import('./tickets.ts').TicketBinding['owner']>):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.owner',json(?))
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.pending')=1 AND json_extract(document,'$.owner') IS json(?)`)
+      .run(JSON.stringify(owner),binding.intake,binding.outcome,binding.owner?JSON.stringify(binding.owner):null).changes===1;
   }
 
   /** Claim an owner-hold notice before calling the external tracker. */
@@ -757,16 +831,107 @@ export class FactoryStore {
       AND json_extract(document,'$.answerableNotice') IS NOT ?`).run(notice,intake,outcome,notice).changes===1;
   }
 
+  recordTicketCi(intake:string,outcome:string,identity:string,evidence:NonNullable<import('./tickets.ts').TicketBinding['ciEvidence']>[string]):boolean{
+    if(!/^[a-f0-9-]{36}$/.test(identity))throw Error('Invalid CI evidence identity');
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.ciEvidence',
+      json_set(coalesce(json_extract(document,'$.ciEvidence'),'{}'),?,json(?)))
+      WHERE intake=? AND outcome=? AND json_extract(document,?) IS NULL`).run('$.'+identity,JSON.stringify(evidence),
+      intake,outcome,'$.ciEvidence.'+identity).changes===1;
+  }
+
+  markTicketCiCommented(intake:string,outcome:string,identity:string):void{
+    if(!/^[a-f0-9-]{36}$/.test(identity))throw Error('Invalid CI evidence identity');
+    const path='$.ciEvidence.'+identity;
+    this.database.prepare(`UPDATE tickets SET document=json_set(document,?,json('true'))
+      WHERE intake=? AND outcome=? AND json_type(document,?)='object'`)
+      .run(path+'.commented',intake,outcome,path);
+  }
+
+  rememberCiBranch(cleanup:CiBranchCleanup):boolean{
+    const {identity,repo}=cleanup.request;
+    return this.database.prepare('INSERT OR IGNORE INTO ci_branch_cleanup VALUES (?,?,?)')
+      .run(identity,repo,JSON.stringify(cleanup)).changes===1;
+  }
+
+  pendingCiBranches(repo?:string):CiBranchCleanup[]{
+    try{
+      return this.database.prepare('SELECT document FROM ci_branch_cleanup WHERE (? IS NULL OR repo=?) ORDER BY rowid')
+        .all(repo??null,repo??null).map(row=>JSON.parse(String(row.document)) as CiBranchCleanup);
+    }catch(error){if(/no such table/.test(String(error)))return [];throw error;}
+  }
+
+  forgetCiBranch(identity:string):void{
+    this.database.prepare('DELETE FROM ci_branch_cleanup WHERE identity=?').run(identity);
+  }
+
+  rememberCiExportScope({repository,branchPrefix}:CiExportScope):void{
+    this.database.prepare('INSERT OR IGNORE INTO ci_export_scopes VALUES (?,?)').run(repository,branchPrefix);
+  }
+
+  ciExportScopes():CiExportScope[]{
+    try{
+      return this.database.prepare('SELECT repository, branch_prefix FROM ci_export_scopes ORDER BY rowid').all()
+        .map(row=>({repository:String(row.repository),branchPrefix:String(row.branch_prefix)}));
+    }catch(error){if(/no such table/.test(String(error)))return [];throw error;}
+  }
+
+  forgetCiExportScope({repository,branchPrefix}:CiExportScope):void{
+    this.database.prepare('DELETE FROM ci_export_scopes WHERE repository=? AND branch_prefix=?').run(repository,branchPrefix);
+  }
+
   /** Give a failed post back to the next caller without clearing a newer claim. */
   releaseTicketNotice(intake:string,outcome:string,notice:string):void{
     this.database.prepare(`UPDATE tickets SET document=json_remove(document,'$.answerableNotice')
       WHERE intake=? AND outcome=? AND json_extract(document,'$.answerableNotice')=?`).run(intake,outcome,notice);
   }
 
+  /** Publish the latest observations without overwriting notices or a concurrent settlement. */
+  recordTicketNeedChecks(intake:string,outcome:string,checks:import('./ticket-need.ts').TicketNeedCheck[]):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.needChecks',json(?))
+      WHERE intake=? AND outcome=? AND (json_extract(document,'$.settlement') IS NULL OR
+        (json_extract(document,'$.settlement.closeRetry') IS NOT NULL AND json_extract(document,'$.settlement.pending') IS NULL))`)
+      .run(JSON.stringify(checks),intake,outcome).changes===1;
+  }
+
+  recordTicketCheckSuggestions(intake:string,outcome:string,suggestions:string[]):void{
+    this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.checkSuggestions',json(
+      (SELECT json_group_array(value) FROM (
+        SELECT value FROM json_each(document,'$.checkSuggestions')
+        UNION SELECT value FROM json_each(?) ORDER BY value LIMIT 32))))
+      WHERE intake=? AND outcome=?`).run(JSON.stringify(suggestions),intake,outcome);
+  }
+
+  claimTicketSettlement(intake:string,outcome:string,settlement:import('./tickets.ts').TicketSettlement,previous?:import('./tickets.ts').TicketSettlement):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.settlement',json(?))
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement') IS json(?)`)
+      .run(JSON.stringify({...settlement,pending:true}),intake,outcome,previous?JSON.stringify(previous):null).changes===1;
+  }
+
+  finishTicketSettlement(intake:string,outcome:string,at:string,settlement?:import('./tickets.ts').TicketSettlement):void{
+    this.database.prepare(`UPDATE tickets SET document=${settlement?"json_set(document,'$.settlement',json(?))":"json_remove(document,'$.settlement')"}
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement.pending')=1 AND json_extract(document,'$.settlement.at')=?`)
+      .run(...(settlement?[JSON.stringify(settlement)]:[]),intake,outcome,at);
+  }
+
+  /** Record an external comment attempt before sending it. A timeout can leave the comment posted. */
+  claimBackfillComment(identity:string,canWrite:()=>boolean):'claimed'|'recorded'|'closed'{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      if(!canWrite()){this.database.exec('ROLLBACK');return 'closed';}
+      const claim=this.database.prepare('INSERT OR IGNORE INTO ticket_backfill_comments VALUES (?)').run(identity);
+      this.database.exec('COMMIT');
+      return claim.changes===1?'claimed':'recorded';
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
   /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */
   saveTicket(binding: import('./tickets.ts').TicketBinding, { unsettled = false } = {}): boolean {
-    return Number(this.database.prepare(`UPDATE tickets SET document = ? WHERE intake = ? AND outcome = ?${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
-      .run(JSON.stringify(binding), binding.intake, binding.outcome).changes) === 1;
+    const document=JSON.stringify(binding);
+    // An asynchronous settlement can hold a snapshot from before the CI comment posted.
+    return Number(this.database.prepare(`UPDATE tickets SET document=CASE WHEN json_type(document,'$.ciEvidence')='object'
+      THEN json_set(json(?),'$.ciEvidence',json_extract(document,'$.ciEvidence')) ELSE ? END
+      WHERE intake = ? AND outcome = ?${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
+      .run(document,document,binding.intake,binding.outcome).changes) === 1;
   }
 
   intake(id: string): Intake {
@@ -826,6 +991,29 @@ export class FactoryStore {
     finally { reservation?.close(); }
   }
 
+  private replaceIntakeRecord(intake:Intake,next:Intake):boolean {
+    const document=this.database.prepare('SELECT document FROM intakes WHERE id=?').get(intake.id)?.document;
+    if(typeof document!=='string'||!isDeepStrictEqual(JSON.parse(document),intake))return false;
+    // Admission and its start claim can change without advancing the intake revision.
+    return this.database.prepare('UPDATE intakes SET document=? WHERE id=? AND document=?')
+      .run(JSON.stringify(next),intake.id,document).changes>0;
+  }
+
+  markDeliveryStartCancellation(intake:Intake):boolean {
+    const state=deliveryState(intake);
+    if(state.kind!=='starting'&&state.kind!=='never-started')return false;
+    return this.replaceIntakeRecord(intake,{...intake,temporalAdmission:{...state.admission,cancelStartRequested:true}});
+  }
+
+  settleUnstartedDelivery(intake:Intake,attempt:string,reason:string):boolean {
+    const route=this.temporalRouteForIntake(intake.id),state=deliveryState(intake);
+    if(route?.attempt!==attempt||state.kind==='running'||state.kind==='ended'||state.kind==='idle')return false;
+    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,
+      deliveryStartAt:undefined,deliveryStartFailure:reason,
+      deliveryStartWasIssued:state.kind==='queued'?undefined:true,
+      temporalAdmission:undefined,temporalGoalManifest:undefined});
+  }
+
   /** Native observation changes activity only; concurrent human/control data stays authoritative. */
   observeCodexActivity(id:string,session:string,ownerToken:string,active:boolean):Intake {
     this.database.exec('BEGIN IMMEDIATE');
@@ -839,16 +1027,19 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project }): Intake {
+  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagentDecision?:string }): Intake {
     const current = this.intake(id);
     if (temporal && current.revision !== temporal.revision) throw new Error('Stale intake revision');
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
-    return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message }],
+    if (current.caseHold?.exhausted) throw new Error(current.caseHold.question);
+    return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
+      ...(temporal?.superagentDecision?{superagentDecision:temporal.superagentDecision}:{}) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
+      start:false,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
   }
@@ -1211,7 +1402,11 @@ export class FactoryStore {
     for (const id of jobs.keys()) visit(id);
   }
 
-  registerProject(project: Project): void {
+  registerProject(project: Project,{ifAbsent=false}={}): void {
+    if(ifAbsent){
+      this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project.id,JSON.stringify(project));
+      return;
+    }
     const row = this.database.prepare('SELECT document FROM projects WHERE id = ?').get(project.id);
     if (row) {
       const previous = JSON.parse(String(row.document)) as Project;
@@ -1352,7 +1547,7 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  recordTemporalAdmission(id: string, request: Omit<TemporalAdmission, 'workflowId'|'runId'|'startIssued'|'routeAttempt'>, runId?: string): TemporalAdmission {
+  recordTemporalAdmission(id: string, request: Omit<TemporalAdmission, 'workflowId'|'runId'|'startIssued'|'routeAttempt'|'cancelStartRequested'>, runId?: string, cancelledStart=false): TemporalAdmission {
     this.database.exec('BEGIN IMMEDIATE');
     let reservation:DatabaseSync|undefined;
     try {
@@ -1372,7 +1567,7 @@ export class FactoryStore {
       }
       const blocked = runId || intake.revision !== request.revision || intake.invocation || intake.job || intake.jobs?.length;
       if (!retained && (blocked || (planning
-        ? !intake.pending || (intake.native && (!intake.temporalTurnIssue || intake.native.owner?.retiring)) || intake.temporalAdmission || intake.messages.at(-1)?.role !== 'user'
+        ? !intake.pending || nativePlanningBlocked(intake) || intake.temporalAdmission || intake.messages.at(-1)?.role !== 'user'
         : !intake.ready || !intake.brief || intake.pending || intake.native?.discussionOnly || intake.native?.codexGoalPaused))) {
         throw new Error(planning ? 'Temporal planning needs a current unassigned human turn' : 'Temporal admission needs a current settled and unassigned intake');
       }
@@ -1381,7 +1576,8 @@ export class FactoryStore {
       if(!retained)reservation=this.repositories.reserveTemporalAdmission(repo,route);
       if (retained && runId) this.repositories.acknowledgeTemporalStart(repo, route, intake.id, retained, runId, request.address);
       const admission = { ...(retained ?? { ...request, routeAttempt: route.attempt, workflowId: `${prefix}-${id}-${request.revision}`, startIssued: false }),
-        ...(runId ? { runId, ...(!retained?.address&&request.address?{address:request.address}:{}) } : {}) };
+        ...(runId ? { runId, ...(!retained?.address&&request.address?{address:request.address}:{}) } : {}),
+        ...(cancelledStart?{cancelStartRequested:undefined}:{}) };
       const release=intake.release??(!retained?activeRelease(this.state)?.id:undefined);
       this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify({ ...intake, release, [field]: admission }), id);
       this.database.exec('COMMIT');
@@ -1404,7 +1600,7 @@ export class FactoryStore {
       if (!route || admission?.workflowId !== workflowId ||
           (admission.routeAttempt !== undefined && admission.routeAttempt !== route.attempt) ||
           admission.startIssued !== false || admission.runId || intake.revision !== admission.revision ||
-          (planning ? !intake.pending || (intake.native && (!intake.temporalTurnIssue || intake.native.owner?.retiring)) || intake.temporalAdmission
+          (planning ? !intake.pending || nativePlanningBlocked(intake) || intake.temporalAdmission
             : intake.pending || intake.native?.discussionOnly || intake.native?.codexGoalPaused)) {
         this.database.exec('COMMIT');
         return false;
@@ -1413,7 +1609,9 @@ export class FactoryStore {
       reservation=this.repositories.reserveTemporalAdmission(repo,route);
       this.repositories.recordTemporalStart(reservation, route, intake.id, admission);
       this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(
-        JSON.stringify({ ...intake, [field]: { ...admission, startIssued: true } }), id,
+        JSON.stringify({ ...intake,
+          ...(admission.workflowType==='goalWorkflow'?{deliveryStartAt:Date.now()}:{}),
+          [field]: { ...admission, startIssued: true } }), id,
       );
       // Once the intake claim is visible, the repository must already refuse unused rollback.
       reservation.exec('COMMIT');
