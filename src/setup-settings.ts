@@ -1,0 +1,70 @@
+import {randomUUID} from 'node:crypto';
+import {lstatSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {basename,dirname,join} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+import {parseConfigurationJson} from './configuration-file-error.ts';
+import {registeredProjects} from './dashboard-project.ts';
+import {loadProject,PROJECT_FILE} from './project.ts';
+import {selectProject} from './project-selection.ts';
+import {samePath} from './path-identity.ts';
+
+const declineStages=['remote','checks','architecture','decisions','tracker','models','budgets','registration','chat','remoteWriters'];
+
+function budgetLimit(value:string){
+  if(/^usd:\d+(?:\.\d+)?$/.test(value))return {usd:Number(value.slice(4))};
+  if(/^\d+$/.test(value))return {tokens:Number(value)};
+  throw Error('Provide the limit as a token count or usd:amount.');
+}
+
+export function writeSetupSettings(state:string,selector:string|undefined,command:string,args:string[],
+  options:ReadonlyMap<string,string>,checkCommand:string[]=[]){
+  const {repo,file}=selectProject(state,registeredProjects(state),selector);
+  if(!file||basename(file)!==PROJECT_FILE||!samePath(dirname(file),repo)||!lstatSync(file).isFile())
+    throw Error('Initialize the repository with its own crucible.json before saving setup settings.');
+  const before=readFileSync(file,'utf8');
+  loadProject(file,before,state,{allowEmptyChecks:command==='setup checks add'});
+  const config=parseConfigurationJson(file,before);
+  const decline=new Set<string>(config.setup?.declined??[]);
+  switch(command){
+    case 'setup checks add': {
+      const name=args[0]!,[executable,...checkArgs]=checkCommand;
+      if(!name.trim()||!executable?.trim())throw Error('Provide a check name and executable.');
+      const check={name,executable,args:checkArgs};
+      const existing=config.checks.find((entry:{name:string})=>entry.name===name);
+      if(existing&&!isDeepStrictEqual(existing,check))throw Error('A different check already uses that name.');
+      if(!existing)config.checks.push(check);
+      delete config.bootstrap;
+      decline.delete('checks');
+      break;
+    }
+    case 'setup budget': {
+      const goal=options.get('goal'),day=options.get('day');
+      config.costBudgets={...config.costBudgets,...(goal?{goal:budgetLimit(goal)}:{}),...(day?{projectDay:budgetLimit(day)}:{})};
+      decline.delete('budgets');
+      break;
+    }
+    case 'setup decline': {
+      const stage=args[0]!;
+      if(!declineStages.includes(stage))throw Error('Choose a setup stage from '+declineStages.join(', ')+'.');
+      decline.add(stage);
+      break;
+    }
+    case 'setup tracker none':
+      config.tracker={type:'none'};
+      decline.delete('tracker');
+      break;
+    default: throw Error('Unknown project setup command.');
+  }
+  if(decline.size||config.setup?.declined!==undefined)config.setup={...config.setup,declined:[...decline]};
+  const after=JSON.stringify(config,null,2)+'\n';
+  loadProject(file,after,state);
+  if(before!==after){
+    const pending=join(dirname(file),'.'+PROJECT_FILE+'.'+randomUUID()+'.tmp');
+    try{
+      writeFileSync(pending,after,{flag:'wx',mode:lstatSync(file).mode});
+      if(readFileSync(file,'utf8')!==before)throw Error('Project settings changed during setup. Read setup status and retry.');
+      renameSync(pending,file);
+    }finally{rmSync(pending,{force:true});}
+  }
+  return file;
+}

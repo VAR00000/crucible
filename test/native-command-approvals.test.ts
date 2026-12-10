@@ -103,7 +103,7 @@ test('one scoped native approval advances only its owned worktree and retains th
  }finally{f.close();}
 });
 
-test('the exact Windows PowerShell envelope preserves a one-time scoped Git approval',async()=>{
+test('the exact Windows PowerShell envelope preserves a one-time scoped Git approval',{skip:process.platform!=='win32'&&'Codex wraps approval commands in Windows PowerShell only on Windows'},async()=>{
  const f=await fixture();
  const shell=join(process.env.WINDIR!,'System32','WindowsPowerShell','v1.0','powershell.exe');
  const request={kind:'command',environmentId:'local',command:JSON.stringify(shell)+" -Command '"+f.command+"'",
@@ -120,7 +120,7 @@ test('the exact Windows PowerShell envelope preserves a one-time scoped Git appr
 });
 
 for(const mode of ['compound display','different action','extra argument','other executable','remote environment','startup profile'] as const)
-test('PowerShell approval rejects '+mode,async()=>{
+test('PowerShell approval rejects '+mode,{skip:process.platform!=='win32'&&'Codex wraps approval commands in Windows PowerShell only on Windows'},async()=>{
  const f=await fixture();
  const shell=join(process.env.WINDIR!,'System32','WindowsPowerShell','v1.0','powershell.exe');
  const request={kind:'command',environmentId:'local',command:JSON.stringify(shell)+" -Command '"+f.command+"'",
@@ -220,15 +220,18 @@ test('staging and committing in the assignment worktree is routine; hooks, shell
   const handler=f.handler(),ask=(id:string,command:string,cwd=f.workspace.path)=>handler.handle(f.request(id,{command,cwd,itemId:id}));
   assert.deepEqual(await ask('add','git add -- bin/ledger.js test/cli.test.js'),{decision:'accept'});
   assert.deepEqual(await ask('commit','git commit -m "Add --sum option"'),{decision:'accept'});
-  const shell=join(process.env.WINDIR??'C:\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),inner='git commit -m "Wrapped commit"';
-  assert.deepEqual(await handler.handle(f.request('wrapped',{itemId:'wrapped',kind:'command',environmentId:'local',command:JSON.stringify(shell)+" -Command '"+inner+"'",
-   commandActions:[{type:'unknown',command:inner}],proposedExecpolicyAmendment:['git','commit']})),{decision:'accept'},'a proposed policy amendment is never adopted, so it does not block');
-  const doubled="git commit -m 'Reject conflicting modes' -m 'Second paragraph.'";
-  assert.deepEqual(await handler.handle(f.request('doubled',{itemId:'doubled',kind:'command',environmentId:'local',command:JSON.stringify(shell)+' -Command "'+doubled+'"',
-   commandActions:[{type:'unknown',command:doubled}]})),{decision:'accept'},'Codex also wraps the script in double quotes');
-  const expanded='git commit -m $(Get-Date)';
-  assert.equal(await handler.handle(f.request('expanded',{itemId:'expanded',kind:'command',environmentId:'local',command:JSON.stringify(shell)+' -Command "'+expanded+'"',
-   commandActions:[{type:'unknown',command:expanded}]})),DEFER_CODEX_SERVER_REQUEST,'double quotes would expand $()');
+  // Codex wraps commands in Windows PowerShell only on Windows.
+  if(process.platform==='win32'){
+    const shell=join(process.env.WINDIR??'C:\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),inner='git commit -m "Wrapped commit"';
+    assert.deepEqual(await handler.handle(f.request('wrapped',{itemId:'wrapped',kind:'command',environmentId:'local',command:JSON.stringify(shell)+" -Command '"+inner+"'",
+     commandActions:[{type:'unknown',command:inner}],proposedExecpolicyAmendment:['git','commit']})),{decision:'accept'},'a proposed policy amendment is never adopted, so it does not block');
+    const doubled="git commit -m 'Reject conflicting modes' -m 'Second paragraph.'";
+    assert.deepEqual(await handler.handle(f.request('doubled',{itemId:'doubled',kind:'command',environmentId:'local',command:JSON.stringify(shell)+' -Command "'+doubled+'"',
+     commandActions:[{type:'unknown',command:doubled}]})),{decision:'accept'},'Codex also wraps the script in double quotes');
+    const expanded='git commit -m $(Get-Date)';
+    assert.equal(await handler.handle(f.request('expanded',{itemId:'expanded',kind:'command',environmentId:'local',command:JSON.stringify(shell)+' -Command "'+expanded+'"',
+     commandActions:[{type:'unknown',command:expanded}]})),DEFER_CODEX_SERVER_REQUEST,'double quotes would expand $()');
+  }
   assert.equal(await ask('chain','git add -A; Remove-Item x'),DEFER_CODEX_SERVER_REQUEST);
   assert.equal(await ask('config','git -c core.hooksPath=x commit -m y'),DEFER_CODEX_SERVER_REQUEST);
   assert.equal(await ask('hard','git reset --hard HEAD~1'),DEFER_CODEX_SERVER_REQUEST);
