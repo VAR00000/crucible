@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {after,before,test,type TestContext} from 'node:test';
 import {execFile,execFileSync,spawn,type ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer,request as httpRequest,type IncomingHttpHeaders} from 'node:http';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
@@ -196,15 +196,20 @@ test('the owner key fails closed when its file is invalid, and each state and po
   } finally {rmSync(state,{recursive:true,force:true});}
 });
 
-test('Windows rejects a key with an ACL granting another principal read access',()=>{
+/** Let everyone read a credential file: an ACL grant on Windows, mode bits elsewhere. */
+const shareWithEveryone=(file:string)=>process.platform==='win32'
+  ?execFileSync(join(process.env.SystemRoot!,'System32','icacls.exe'),[file,'/grant','*S-1-1-0:(R)'],{windowsHide:true}):chmodSync(file,0o644);
+
+test('a key readable by another principal is rejected',()=>{
   const credentials=dashboardCredentials(join(directory,'acl-state'),directory);
   ownerKey(credentials);
-  const file=join(credentials,'owner-key');
-  execFileSync(join(process.env.SystemRoot!,'System32','icacls.exe'),[file,'/grant','*S-1-1-0:(R)'],{windowsHide:true});
-  assert.throws(()=>ownerKey(credentials),{message:'The dashboard credential directory and files must be accessible only to your Windows account.'});
+  shareWithEveryone(join(credentials,'owner-key'));
+  assert.throws(()=>ownerKey(credentials),{message:process.platform==='win32'
+    ?'The dashboard credential directory and files must be accessible only to your Windows account.'
+    :'The dashboard credential directory and files must be accessible only to your account.'});
 });
 
-test('Windows dashboard credential checks work with a foreign PSModulePath',t=>{
+test('Windows dashboard credential checks work with a foreign PSModulePath',{skip:process.platform!=='win32'&&'Only Windows checks credentials through PowerShell'},t=>{
   const credentials=dashboardCredentials(join(directory,'pwsh-state'),directory);
   const foreign=useForeignPowerShellModules(t,directory);
   checkDashboardCredentials(credentials);
@@ -222,12 +227,12 @@ test('dashboard preflight refuses an invalid key or shared session file without 
   assert.equal(readFileSync(file,'utf8'),'incomplete');
   writeFileSync(file,key);
   writeFileSync(sessions,'{}');
-  execFileSync(join(process.env.SystemRoot!,'System32','icacls.exe'),[sessions,'/grant','*S-1-1-0:(R)'],{windowsHide:true});
-  assert.throws(()=>checkDashboardCredentials(credentials),/accessible only to your Windows account/);
+  shareWithEveryone(sessions);
+  assert.throws(()=>checkDashboardCredentials(credentials),/accessible only to your (?:Windows )?account/);
   assert.equal(readFileSync(sessions,'utf8'),'{}');
 });
 
-test('Windows dashboard reports why its permission check could not run',()=>{
+test('Windows dashboard reports why its permission check could not run',{skip:process.platform!=='win32'&&'Only Windows checks credentials through PowerShell'},()=>{
   assert.throws(()=>checkCredentialPath(join(directory,'missing-owner-key')),error=>{
     assert.ok(error instanceof Error);
     assert.match(error.message,/permission check could not run: .*missing-owner-key/i);

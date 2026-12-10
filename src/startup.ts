@@ -10,6 +10,7 @@ import type {FactoryStore,Intake} from './store.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {liveCoreTerminal} from './chat.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
+import {bundledNpmCli} from './npm-cli.ts';
 
 const installation=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 
@@ -79,7 +80,7 @@ function nodeChecks(manifest: { scripts: Record<string,string>; herdrFactoryCros
   const shortChecks=manifest.herdrFactoryShortChecks;
   if(shortChecks!==undefined&&(!Array.isArray(shortChecks)||shortChecks.some(name=>!names.includes(name))))
     throw Error('herdrFactoryShortChecks must list detected npm check scripts');
-  const npm=portable?undefined:[process.env.npm_execpath,join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js')].find(path=>path&&path.endsWith('npm-cli.js')&&existsSync(path));
+  const npm=portable?undefined:[process.env.npm_execpath,bundledNpmCli()].find(path=>path&&path.endsWith('npm-cli.js')&&existsSync(path));
   if(!npm&&!portable)throw Error('Cannot locate npm CLI; configure explicit project commands');
   return names.map(name=>{
     const crossBaseInputs=manifest.herdrFactoryCrossBaseInputs?.[name];
