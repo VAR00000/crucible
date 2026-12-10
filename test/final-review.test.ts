@@ -183,6 +183,98 @@ ambiguities: []
   ]);
 });
 
+test('final review selects pytest tests whose invariant marker stays when they are renamed or removed',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-final-review-pytest-')),repo=join(root,'repo');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  mkdirSync(join(repo,'.factory'),{recursive:true});
+  mkdirSync(join(repo,'tests'));
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  const commit=async (message:string)=>{
+    await git.command(repo,'add','-A');
+    await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m',message);
+  };
+  const config=join(repo,'crucible.json');
+  const checks=[{name:'pytest',kind:'test' as const,executable:'python',args:['-m','pytest']}];
+  writeFileSync(config,JSON.stringify({id:'fixture',repo:'.',target:'main',checks}));
+  const invariants=['reads_ordered','writes_ordered','opens_ordered','closes_ordered','skips_ordered','seeks_ordered'];
+  writeFileSync(join(repo,'.factory','contract.yaml'),`api: []
+invariants:
+${invariants.map((tag,index)=>`  - {id: INV-${index+1}, text: Test ${tag}, kind: testable, test_tag: ${tag}, stage: build, ticket: T-1}`).join('\n')}
+ambiguities: []
+`);
+  const tests=join(repo,'tests','test_records.py');
+  const source=(reads:string,writes:string,opens:string)=>`import pytest
+
+
+@pytest.mark.reads_ordered
+def ${reads}():
+    assert read_records() == "(not a decorator)"
+${writes}
+class TestRecords:
+    @pytest.mark.opens_ordered
+    # The parametrized cases share the marker.
+    @pytest.mark.parametrize(
+        "mode", ["r)", "rb"],
+    )
+    @pytest.mark.timeout(5)
+    async def ${opens}(self, mode):
+        assert open_records(mode)
+
+    @pytest.mark.closes_ordered
+    def test_closes(self):
+        assert close_records()
+
+
+# skips_ordered is mentioned only in a comment.
+def test_skips():
+    @pytest.mark.seeks_ordered
+    def helper():
+        pass
+    assert skip_records()
+`;
+  const writing=`
+
+@pytest.mark.writes_ordered(reason="the writer keeps order")
+def test_writes():
+    assert write_records()
+
+`;
+  writeFileSync(tests,source('test_reads',writing,'test_opens'));
+  await commit('Record pytest invariants');
+  const project={id:'fixture',repo,target:'main',configFile:config,checks};
+  const acceptance=['Establish the records baseline','Refresh the records'];
+  const brief={outcome:'Refresh records',acceptance,dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:[{
+    key:'baseline',outcome:caseOutcome('Establish the baseline',acceptance[0]!),
+    acceptance:[acceptance[0]!],covers:[0],dependencies:[],
+  },{
+    key:'records',outcome:caseOutcome(brief.outcome,acceptance[1]!),acceptance:[acceptance[1]!],covers:[1],dependencies:['baseline'],
+  }]});
+  const artifacts=join(root,'native',intake.id,'artifacts','temporal-'+ready.revision);
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,artifacts);
+  mkdirSync(artifacts,{recursive:true});
+  writeFileSync(join(artifacts,'test-results.json'),JSON.stringify([]));
+  const base=await git.target(project);
+  // Rename the plain test and the stacked-decorator method, remove the parametrized-marker test,
+  // and remove a marked helper pytest does not collect and a test tagged only in a comment.
+  writeFileSync(tests,source('test_reads_new','\n','test_opens_new')
+    .replace(/# skips_ordered[\s\S]*$/,'def test_skips():\n    assert skip_records()\n'));
+  await commit('Rename and remove pytest tests');
+  const candidate=await git.target(project);
+  const review=await prepareAggregateGoalReview(manifest,[
+    {key:'baseline',status:'Delivered',workflowId:'baseline',evidenceDirectory:artifacts,candidate:base,briefRevision:1},
+    {key:'records',status:'Delivered',workflowId:'records',evidenceDirectory:artifacts,candidate,briefRevision:1,
+      deliveredCommits:[candidate]},
+  ],'pytest-coverage-review');
+  const scope=suppliedAssignment(review.invocation.stdin)?.goalReview as GoalReview|undefined;
+  assert.deepEqual(scope?.contractCoverage?.invariants?.map(({id})=>id),['INV-1','INV-2','INV-3']);
+});
+
 test('final review uses retained issue bodies and comments and distinguishes waits, missing verdicts and findings',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-final-review-')),repo=join(root,'repo');
   mkdirSync(repo);

@@ -15,8 +15,6 @@ For changed behavior, the Developer uses the adapted `implement` and `tdd` metho
 
 The Verifier applies the adapted `code-review` method, assessing standards and scope in the same review. The project can configure several independent first passes. The runtime combines findings and returns required repairs to the Developer. For a team, the assembled candidate gets its own review and required evidence. See [skill routing](skills.md#developer-and-verifier-routing).
 
-For version comparisons, use the [seeded Crucible A/B eval](../scripts/eval/README.md).
-
 ## Architecture and invariants
 
 An invariant is a numbered project rule that must keep holding as the code changes. It can cover a public contract, a state transition or a guarantee shared by several modules. Record it under `## Invariants` in the root `ARCHITECTURE.md`. The architecture skill asks for a real caller, a breaking example and the check and tier that would catch it, or a reason to rely on review. ADRs in `docs/adr/` explain consequential decisions. The architecture method also reads house rules from `architecture.rules` or `.factory/architecture.md`, then the owner's global architecture rules when present. [Architecture skill](../skills/worker/architecture/SKILL.md) · [Architecture reader](../src/architecture.ts)
@@ -73,6 +71,8 @@ When maintaining Crucible by hand, `npm run test:fast` gates every change. It ru
 Run the complete `npm test` before merging to `main` when the change touches workflow or runtime paths (`deploy/temporal/`, `src/` other than `src/dashboard*.ts`, `scripts/`, `package.json`). Run the complete suite at least once before an activation that follows several merged changes. A docs-, dashboard- or prompt-only change (`docs/`, `prompts/roles/`, `tools/dashboard/`, `src/dashboard*.ts`, Markdown) may be activated on `test:fast` plus its own focused or browser tests.
 
 The suites run files in bounded parallel pools. Files that hold a machine-wide resource run alone. Run one test command at a time. Require passing `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit`.
+
+The harness also runs on Linux (Node 24.12 or later), for focused tests and `npm run test:changed` in cloud sessions. There it contains the run in the worker's process group instead of a Job Object and fails the run if a test process outlives the worker. Tests of Windows containment and the scratch reaper skip there. Code that calls the native Windows helper (`windows-job.exe`) still fails on Linux, so a Linux result does not replace the Windows suite or public CI.
 
 ## Continuous integration
 
