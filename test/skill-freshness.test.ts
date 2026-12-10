@@ -457,7 +457,7 @@ test('failure to publish the check owner is coordination unavailable and preserv
  finally{rmSync(root,{recursive:true,force:true});}
 });
 
-test('SQLite writer releases when marker removal fails and a later writer can proceed',async()=>{
+test('SQLite writer releases when marker removal fails and a later writer can proceed',{skip:process.platform!=='win32'&&'Only Windows sharing locks can make the marker removal fail'},async()=>{
  const root=mkdtempSync(join(tmpdir(),'skill-freshness-finish-cleanup-')),install=join(root,'install'),base=join(install,'skills/third-party/matt-pocock'),state=join(root,'state'),marker=join(state,'freshness-check.json'),ready=join(root,'locked'),gate=join(root,'release'),log=join(root,'holder.log'),receipt=join(root,'holder.json'),job=randomUUID();
  mkdirSync(join(base,'alpha'),{recursive:true});const content='alpha skill\n',license='MIT License\n',attribution='source attribution\n';writeFileSync(join(base,'alpha/SKILL.md'),content);writeFileSync(join(base,'LICENSE'),license);writeFileSync(join(base,'README.md'),attribution);
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));
