@@ -17,6 +17,7 @@ import {GitDelivery} from '../src/git.ts';
 import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
 import {nativeCompletion} from '../src/native-worker-completion.ts';
 import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
 test('worker pane titles preserve complete Unicode characters at the display limit', () => {
   const outcome = 'a'.repeat(62) + '🚀 deployment';
@@ -364,7 +365,9 @@ test('wrapper exit during exact membership observation preserves completed recon
  }finally{await f.cleanup();}
 });
 
-test('an exited exact worker with a still-held process handle is historical when its job is gone',async()=>{
+// Only Windows keeps an exited process object alive through another process's handle.
+test('an exited exact worker with a still-held process handle is historical when its job is gone',
+ {skip:process.platform!=='win32'&&'Only Windows process handles keep an exited process object'},async()=>{
  const f=await ownedStartupFixture();f.publish();
  const ready=join(f.directory,'held-process-ready'),release=join(f.directory,'release-held-process');
  const source=join(f.directory,'hold-process.cs'),exe=join(f.directory,'hold-process.exe');
@@ -515,13 +518,13 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
       const child=spawn(i.executable,i.args,{cwd:i.cwd,stdio:'inherit',windowsHide:true});
       writeFileSync(i.directory+'/child.json',JSON.stringify({...started,childPid:child.pid,childIdentity:processIdentity(child.pid)}));
       child.on('close',code=>process.exitCode=code??1);`);
-    const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+    const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
     const terminal=JSON.parse((await promisify(execFile)(core,['run','--json','--bg','--no-parent','--cwd',repo,'--label',`factory-invocation=${id}`,process.execPath,legacy],{windowsHide:true})).stdout);
     handle={id,directory:invocation.directory,address:terminal.address};
   }else handle=await adapter.launch(invocation);
   if(mode==='display'){
     const source=join(directory,'display.cs'),proxy=join(directory,'display.exe'),failed=join(directory,'display-failed');
-    const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+    const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
     writeFileSync(source,`using System; using System.Diagnostics; using System.IO; class Display { static int Main(string[] args) {
       if(args[0]=="get" && File.Exists(${JSON.stringify(join(handle.directory,'tree-stop-error.json'))}) && !File.Exists(${JSON.stringify(failed)})) { File.WriteAllText(${JSON.stringify(failed)},"failed"); Console.Error.WriteLine("Temporary display lookup unavailable"); return 1; }
       var info=new ProcessStartInfo(${JSON.stringify(core)},string.Join(" ",args)); info.UseShellExecute=false; info.RedirectStandardOutput=true; info.RedirectStandardError=true; info.CreateNoWindow=true;
@@ -610,7 +613,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
 
 test('a real worker terminal reports its role and activity to Herdr without a separate watch process',{skip: herdrCoreSkip},async()=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-visible-worker-')),adapter=new HerdrAdapter();
-  const id=crypto.randomUUID(),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+  const id=crypto.randomUUID(),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
   const handle=await adapter.launch({id,directory,cwd:directory,executable:process.execPath,
     args:['-e','console.log("worker is executing here");setInterval(()=>{},1000)'],
     agent:{role:'developer',name:'Developer · Fix Dataverse reads',task:'Fix Dataverse reads: preserve retries\nand Unicode → results.'}} as any);
@@ -817,7 +820,7 @@ test('removed Herdr display records do not lose completion evidence or replay th
     await setTimeout(50); observed = await adapter.observe(handle);
   }
   assert.equal(observed.state, 'completed');
-  await promisify(execFile)(process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!, 'Programs/herdr-core/hc.exe'), ['rm', '--json', handle.address], { windowsHide: true });
+  await promisify(execFile)(process.env.HERDR_CORE_PATH??defaultHerdrCorePath(), ['rm', '--json', handle.address], { windowsHide: true });
   const replacement = new HerdrAdapter();
   assert.deepEqual(await replacement.observe(handle), { state: 'completed', exitCode: 0 });
   const retained = await replacement.launch(invocation);
