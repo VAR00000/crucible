@@ -7,6 +7,7 @@ import {closeSync,existsSync,fstatSync,lstatSync,openSync,readFileSync,unlinkSyn
 import {availableParallelism} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {linuxProcessIdentity} from './linux-process-identity.ts';
 
 export const windowsSystem='S-1-5-18',windowsAdministrators='S-1-5-32-544',windowsCreatorOwner='S-1-3-0';
 export const windowsTrustedInstaller='S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
@@ -483,6 +484,7 @@ export function workerJobMembership(id:string,pid:number,identity:string):'owned
 }
 export function readProcessIdentity(pid:number,remainingMs?:()=>number):string|undefined{
   if(!Number.isSafeInteger(pid)||pid<=0)throw new Error('Invalid process identity');
+  if(process.platform==='linux')return linuxProcessIdentity(pid);
   const result=invoke(['identity',String(pid)],{remainingMs});
   if(result==='absent')return;
   if(!/^\d+$/.test(result))throw new Error('Could not establish process identity');
@@ -491,6 +493,7 @@ export function readProcessIdentity(pid:number,remainingMs?:()=>number):string|u
 
 export function readLiveProcessIdentity(pid:number):string|undefined {
   if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid process identity');
+  if(process.platform==='linux')return linuxProcessIdentity(pid);
   const result=invoke(['live-identity',String(pid)]);
   if(result==='absent')return;
   if(!/^\d+$/.test(result))throw Error('Could not establish live process identity');
