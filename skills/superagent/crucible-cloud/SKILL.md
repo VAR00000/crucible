@@ -11,9 +11,15 @@ For availability questions, run `crucible setup status [project] --json` and rep
 
 If chat delivery fails, run `crucible remote-run list --as <name>`. Each pending request includes its ID, repository, run branch, and writer brief.
 
+The chat message carries the request ID, project, ticket, run branch and repository, but not the writer brief. Print the brief with:
+
+```text
+crucible remote-run brief <request-id> --as <name>
+```
+
 Writer sessions run under the owner's account and appear in the owner's session list, but they are not conversations with the owner. The owner talks to you; you talk to the writers. Never ask the owner to answer a writer session.
 
-1. Use your Claude cloud session tools to create a session. Set the source repository to the requested repository, the source revision to the run branch, and the outcome branch to the same run branch. Use the complete writer brief as the prompt. Title it `Crucible writer: <project> <ticket>` and tag it `crucible-writer`, so the owner can tell it apart from their chats.
+1. Use your Claude cloud session tools to create a session. Set the source repository to the requested repository, the source revision to the run branch, and the outcome branch to the same run branch. Use the complete output of `crucible remote-run brief` as the prompt. Title it `Crucible writer: <project> <ticket>` and tag it `crucible-writer`, so the owner can tell it apart from their chats.
 2. Report the session ID as soon as the session starts. Use the request event ID for `<request-id>` and your registered superagent name for `<name>`.
    ```text
    crucible remote-run started <request-id> --session <id> [--url <url>] --as <name>
