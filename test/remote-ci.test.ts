@@ -607,7 +607,7 @@ test('a rejected export sweeps unrecorded branches under its configured prefix',
 function recordReceivedUpdates(bare:string){
   const log=join(bare,'received-updates');
   writeFileSync(log,'');
-  writeFileSync(join(bare,'hooks','post-receive'),'#!/bin/sh\ncat >> received-updates\n');
+  writeFileSync(join(bare,'hooks','post-receive'),'#!/bin/sh\ncat >> received-updates\n',{mode:0o755});
   return ()=>readFileSync(log,'utf8');
 }
 

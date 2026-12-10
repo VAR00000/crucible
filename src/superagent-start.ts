@@ -49,7 +49,6 @@ async function captureStartPolicy(store:FactoryStore,state:string,registered:Pro
   const admission=readProjectAdmission(process.env.LOCALAPPDATA!,file,state),project=admission.project;
   if(project.id!==registered.id||!samePath(project.repo,registered.repo)||project.target!==registered.target)
     throw Error(`The project file must match the registered project ${registered.id}, its repository and target.`);
-  if(project.bootstrap)throw Error('Configure the project checks before granting start. Bootstrap checks come from the delivery candidate.');
   const tracker=projectTracker(project);
   if(tracker.type==='github'&&!tracker.repo)throw Error('Set tracker.repo or a GitHub origin to bind the ticket destination.');
   const captured:ProjectAdmission={...admission,project:{...project,repo:registered.repo,tracker,
@@ -127,6 +126,20 @@ export async function captureSuperagentStart(store:FactoryStore,state:string,act
   }finally{queue.close();}
 }
 
+/** A retry runs with the permissions frozen at admission, so it needs the same approved checks and permissions. */
+export function retrySuperagentStart(state:string,captured:Awaited<ReturnType<typeof captureSuperagentStart>>,intake:Intake){
+  const {actor,grant}=captured,admitted=intake.superagent;
+  const queue=new WatchQueue(state,{busyMs:750});
+  try{
+    if(admitted?.name!==actor.name||admitted.credential!==actor.credential)throw new SuperagentStartRefused('The start grant opens a fresh intake.');
+    if(admitted.checksHash!==grant.checksHash||admitted.permissionsHash!==grant.permissionsHash)
+      queue.superagents.refuse(actor.name,'intake',`The checks or worker permissions changed since intake ${intake.id} was admitted. `+
+        'Start a fresh request with the approved configuration.',intake.id);
+    queue.superagents.record({superagent:actor.name,action:'intake',goal:intake.id,reason:`Project ${intake.project}`,
+      decision:`Checks ${grant.checksHash}\nWorker permissions ${grant.permissionsHash}`,result:'retried'});
+  }finally{queue.close();}
+}
+
 export function retainSuperagentStart(store:FactoryStore,state:string,captured:Awaited<ReturnType<typeof captureSuperagentStart>>,
   message:string,brief?:NonNullable<Intake['brief']>):Intake{
   const {actor,project,grant,instructions,backend,rules}=captured;
@@ -136,7 +149,8 @@ export function retainSuperagentStart(store:FactoryStore,state:string,captured:A
     assertStartGrant(queue,state,actor,grant);
     if(!store.temporalRouteForRepository(project.repo))throw Error('The Temporal repository route changed during admission');
     const intake=store.createIntake(project.id,message,{project,brief,instructions,backend:{...backend,frozenPermissions:true},
-      planningArchitectureRules:rules});
+      planningArchitectureRules:rules,...(actor.credential?{superagent:{name:actor.name,credential:actor.credential,
+        checksHash:grant.checksHash,permissionsHash:grant.permissionsHash}}:{})});
     queue.superagents.record({superagent:actor.name,action:brief?'submit':'intake',goal:intake.id,reason:`Project ${project.id}`,
       decision:`Checks ${grant.checksHash}\nWorker permissions ${grant.permissionsHash}`,result:'admitted'});
     return intake;
