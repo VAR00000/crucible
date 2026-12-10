@@ -15,6 +15,7 @@ import { inspectWorkerJob, longVerificationSlots, stopOwnedProcess } from '../sr
 import { GitDelivery } from '../src/git.ts';
 import { HerdrAdapter, type Handle } from '../src/herdr.ts';
 import { buildScopedVerificationJob } from './verification-slot-fixture.ts';
+import { copyWindowsJobImports } from './windows-job-fixture.ts';
 
 test('long verification slots scale with logical processors unless explicitly configured', () => {
   assert.equal(longVerificationSlots({}, 4), 1);
@@ -28,8 +29,8 @@ test('long verification slots scale with logical processors unless explicitly co
     assert.throws(() => longVerificationSlots({ HERDR_FACTORY_VERIFICATION_SLOTS: invalid }, 16), /HERDR_FACTORY_VERIFICATION_SLOTS/);
 });
 
-test('the Windows verification slot spans worktrees and survives a queued cancellation or owner exit', {
-  skip: herdrCoreSkip || process.platform !== 'win32',
+test('the verification slot spans worktrees and survives a queued cancellation or owner exit', {
+  skip: herdrCoreSkip,
   timeout: 75_000,
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-verification-slot-'));
@@ -37,6 +38,7 @@ test('the Windows verification slot spans worktrees and survives a queued cancel
   const fixtureModule = join(root,'src','windows-job.ts');
   mkdirSync(join(root,'src'));
   writeFileSync(fixtureModule,readFileSync(new URL(module)));
+  copyWindowsJobImports(join(root,'src'));
   // The Runner may already own the production slot. Exercise the same Job
   // Object and mutex implementation under names owned only by this fixture.
   buildScopedVerificationJob(fileURLToPath(new URL('../scripts/windows-job.cs',import.meta.url)),root,randomUUID());
@@ -231,7 +233,8 @@ test('the Windows verification slot spans worktrees and survives a queued cancel
   assert.ok(inspectWorkerJob(bridgeJob!)<=0,'A replacement suite must wait for check processes launched through Core');
   assert.deepEqual(await second.closed,[0,null]);
   assert.deepEqual(await checking.closed,[0,null]);
-  assert.deepEqual(await closed,[1,null]);
+  // The observer stops the superseded worker: Windows terminates it with exit code 1, Linux with SIGKILL.
+  assert.deepEqual(await closed,process.platform==='win32'?[1,null]:[null,'SIGKILL']);
   assert.equal(JSON.parse(await awaitFile('stale','result.json')).failureCode,'OBSOLETE_CHECK_INPUT');
   assert.equal(existsSync(join(stalePath,'child.json')),false);
   const receipt=JSON.parse(await awaitFile('checking','result.json'));
@@ -271,13 +274,14 @@ test('the Windows verification slot spans worktrees and survives a queued cancel
 });
 
 test('configured long verification slots admit that many independent holders and keep nesting in the holder slot', {
-  skip: process.platform !== 'win32',
+  skip: process.platform !== 'win32' && process.platform !== 'linux',
   timeout: 60_000,
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-verification-slots-'));
   mkdirSync(join(root, 'src'));
   const fixtureModule = join(root, 'src', 'windows-job.ts');
   writeFileSync(fixtureModule, readFileSync(new URL('../src/windows-job.ts', import.meta.url)));
+  copyWindowsJobImports(join(root, 'src'));
   buildScopedVerificationJob(fileURLToPath(new URL('../scripts/windows-job.cs', import.meta.url)), root, randomUUID());
   const script = join(root, 'holder.mjs');
   writeFileSync(script, `

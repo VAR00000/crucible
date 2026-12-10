@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -67,6 +68,7 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(cloud,/outcome branch[^\n]*run branch/i);
   assert.match(cloud,/brief[^\n]*prompt/i);
   for(const command of [
+    'crucible remote-run brief <request-id> --as <name>',
     'crucible remote-run started <request-id> --session <id> [--url <url>] --as <name>',
     'crucible remote-run finished <request-id> --commit <sha> --as <name>',
     'crucible remote-run failed <request-id> --reason <text> --as <name>',
@@ -80,7 +82,17 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(setup,/stage approval covers the commit/i);
   assert.match(setup,/Crucible setup: <stage>/);
   assert.match(setup,/first request/i);
+  assert.match(setup,/--dry-run --json/);
+  assert.match(setup,/containsCode: false.*bootstrap/);
+  assert.match(setup,/budgets\.recommendation/);
+  assert.match(setup,/--grant start/);
+  assert.match(setup,/unused.*offer to remove/);
+  assert.match(setup,/only the state directory named by setup status/);
   assert.match(read('crucible-intake'),/intake\.workflow/);
+  assert.match(read('crucible-intake'),/always.*--as <identity>/i);
+  const defects=readFileSync(join(skills,'crucible-superagent','references','crucible-bugs.md'),'utf8');
+  assert.ok(defects.includes('https://github.com/VAR00000/crucible/issues'));
+  assert.match(defects,/owner explicitly asks[^.]*`gh issue create --repo VAR00000\/crucible`[^.]*neutral draft/i);
 
   const setupFile=join(skills,'crucible-setup','SKILL.md');
   writeFileSync(setupFile,'Custom setup');
@@ -91,4 +103,46 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.equal(read('crucible-setup'),setup);
   removeSuperagent(queue,state,'listener',env);
   for(const name of namesWithWatcher)assert.equal(existsSync(join(skills,name)),false,name);
+});
+
+test('Claude installs the routing rules without replacing personal memory',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-claude-rules-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home,CLAUDE_CONFIG_DIR:home};
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const memory=join(home,'CLAUDE.md');
+  writeFileSync(memory,'Personal instructions\n');
+  const installed=installSuperagent(queue,state,root,{name:'listener',tool:'claude',...limits},env);
+  const rules=readFileSync(memory,'utf8');
+  assert.match(rules,/^Personal instructions/m);
+  assert.match(rules,/never edit product code or tests/i);
+  assert.match(rules,/intake/i);
+  const router=readFileSync(join(dirname(installed.skill),'crucible','SKILL.md'),'utf8');
+  const setup=readFileSync(join(dirname(installed.skill),'crucible-setup','SKILL.md'),'utf8');
+  for(const skill of [router,setup]){
+    const description=skill.split('\n').find(line=>line.startsWith('description:'))!;
+    for(const trigger of ['start a new project','build me','add … to …','fix …'])assert.ok(description.includes(trigger),trigger);
+  }
+  assert.match(router,/# Crucible\s+The superagent never edits product code or tests/);
+  assert.match(router,/no command lines, flags or JSON keys/i);
+  assert.match(setup,/ListAgents.*This session is/);
+  assert.match(setup,/readyWithDefaults/);
+  assert.match(setup,/setup checks add/);
+  removeSuperagent(queue,state,'listener',env);
+  assert.equal(readFileSync(memory,'utf8'),'Personal instructions\n');
+});
+
+test('reinstalling the same scoped identity refreshes the skill and preserves its credential',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-skill-refresh-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const input={name:'superagent',tool:'codex' as const,project:'sample',...limits};
+  const first=installSuperagent(queue,state,root,input,env);
+  const token=readFileSync(first.tokenFile,'utf8');
+  queue.connectSuperagentChat({name:input.name},'fixture-chat');
+  const refreshed=installSuperagent(queue,state,root,input,env);
+  assert.equal(refreshed.tokenFile,first.tokenFile);
+  assert.equal(readFileSync(refreshed.tokenFile,'utf8'),token);
+  assert.equal(queue.superagents.registrations()[0]?.chat?.session,'fixture-chat');
+  assert.throws(()=>installSuperagent(queue,state,root,{...input,project:'other'},env),/different tool or scope/);
 });

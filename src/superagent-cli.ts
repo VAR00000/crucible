@@ -2,12 +2,12 @@ import {existsSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
 import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused} from './superagent-actions.ts';
 import {superagentBrief} from './superagent-brief.ts';
-import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from './superagent-install.ts';
+import {installSuperagent,readSuperagentToken,removeSuperagent,replaceSuperagentSkill} from './superagent-install.ts';
 import {findCliExecutable} from './cli-runtime.ts';
 import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
 import {reportOutput} from './report-output.ts';
 import {grantProjectStart} from './superagent-start.ts';
-import {containsSuperagentToken,superagentDefaults,superagentPermissions,type Decision,type SuperagentActor,
+import {containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from './store.ts';
 import {planningWatchHold,type WatchKind} from './watch-events.ts';
@@ -20,20 +20,27 @@ const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
   status:'status','setup status':'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
   cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
   submit:'start',intake:'start',land:'answer',
-  'remote-run list':'watch','remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
+  'remote-run list':'watch','remote-run brief':'watch','remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
   'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
   'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
   'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
 };
 
 export async function authorizeSuperagent(state:string,command:string,name:string,token:string|undefined,run:string|undefined,fields:Fields,
-  operands:string[],input:string[]){
+  operands:string[],input:string[],ownerConnect=false){
   if(!existsSync(join(state,'watcher','queue.sqlite')))
-    throw Error('Superagent authentication failed. Select the state where the superagent is installed.');
+    throw superagentNotInstalled(name);
   const queue=new WatchQueue(state,{busyMs:750});
   try{
-    const actor=queue.superagents.authenticate(name,token,run),grant=Object.hasOwn(grants,command)?grants[command]:undefined;
-    await queue.requirePrivateSuperagentQueue();
+    const stored=ownerConnect&&command==='superagent connect'&&token===undefined;
+    if(stored){
+      if(!queue.superagents.isSuperagent(name))throw superagentNotInstalled(name);
+      await queue.requirePrivateSuperagentQueue();
+      const {credential,token_hash}=queue.superagents.credential(name);
+      token=readSuperagentToken(state,credential,token_hash,process.env);
+    }
+    const actor=queue.superagents.authenticate(state,name,token,run),grant=Object.hasOwn(grants,command)?grants[command]:undefined;
+    if(!stored)await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
     const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent recheck','watch ack','notify escalate'].includes(command)
@@ -196,7 +203,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           pickupMs:seconds(fields,'pickup-seconds',superagentDefaults.pickupMs),handlingMs:seconds(fields,'handling-seconds',superagentDefaults.handlingMs),
           listeningMs:seconds(fields,'listening-seconds',superagentDefaults.listeningMs),leaseMs:seconds(fields,'lease-seconds',superagentDefaults.leaseMs),
           dailyCheck:fields.has('daily-check'),keepSkill:fields.has('keep-skill'),launcher,wakeLimits:wakeLimitOptions(fields)});
-        print(result,`Installed ${name} (${tool}) with watcher ${name}.\n`+
+        print(result,`${result.adopted?'Refreshed':'Installed'} ${name} (${result.tool}) with watcher ${name}.\n`+
           (result.skills?.map(path=>`Skill ${path}\n`).join('')??'Skill installation skipped.\n')+`Token file ${result.tokenFile}\n`+
           (launcher?'Automatic waking is enabled. See the Superagent page for its session and limits.':
             `Load CRUCIBLE_SUPERAGENT_TOKEN from that file and use --as ${name}.`)+
@@ -205,14 +212,27 @@ export async function superagentCommand(command:string,state:string,root:string,
       }
       case 'connect': {
         const session=superagentText(fields.get('session'),'The session name',context?.token,256);
-        const result=queue.connectSuperagentChat(actor!,session);
-        print(result,`Connected ${result.name} to Claude Code session ${result.session}.`);
+        // Claude exposes the stable ID to its shell tools; otherwise the session listing supplies it.
+        // Claude Code renames sessions, so delivery resolves the ID to the current name before each send.
+        const sourceId=process.env.CLAUDE_CODE_SESSION_ID;
+        const ownId=sourceId?superagentText(sourceId,'The chat session ID',context?.token,256):undefined;
+        const {claudeChatSender,claudeChatSessions}=await import('./superagent-chat.ts');
+        const {chatSendBudgetMs,findClaudeSession}=await import('./claude-sessions.ts');
+        const send=claudeChatSender(process.env);
+        const sessions=await claudeChatSessions(process.env)(AbortSignal.timeout(15_000)).catch(()=>undefined);
+        const found=sessions&&findClaudeSession(sessions,session);
+        const result=await queue.verifySuperagentChat(actor!,found?.name??session,
+          name=>send(name,'Crucible: connection test',AbortSignal.timeout(chatSendBudgetMs)),ownId??found?.id);
+        print(result,`Connected ${result.name} to Claude Code session ${result.session}`+
+          (result.sessionId?` (session ID ${result.sessionId}).`:'.'));
         break;
       }
       case 'list': {
         if(actor)superagents.record({superagent:actor.name,action:'list',result:'ok'});
-        const list=superagents.registrations().flatMap(({superagent})=>superagent&&(!actor||superagent.name===actor.name)?[superagent]:[]);
+        const list=superagents.registrations().flatMap(({superagent})=>superagent&&(!actor||superagent.name===actor.name)?[superagent]:[])
+          .map(item=>({...item,tokenFile:actor?undefined:superagentTokenFile(state,superagents.credential(item.name).credential)}));
         print(list,list.map(item=>`${item.name} (${item.tool}) ${item.listening?'listening':'not listening'}`+
+          (item.tokenFile?`, token file ${item.tokenFile}`:'')+
           (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')).join('\n')||'No superagents installed.');
         break;
       }
