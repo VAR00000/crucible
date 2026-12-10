@@ -22,7 +22,17 @@ before(() => {
     writeFileSync(join(fakeBin, 'gh'), `#!/bin/sh
 printf '%s\\n' "$@" >> "$FAKE_GH_LOG"
 if [ "$1" = api ]; then
-  if [ -f "$FAKE_GH_LOG.protected" ]; then printf 'true\\n'; else printf 'false\\n'; fi
+  case "$2" in
+    */git/ref/tags/*)
+      tag=\${2##*/git/ref/tags/}
+      if [ -f "$FAKE_GH_LOG.tag-late" ]; then rm "$FAKE_GH_LOG.tag-late"; echo 'HTTP 404: Not Found' >&2; exit 1; fi
+      if ! git --git-dir "$FAKE_GH_REMOTE" rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+        echo 'HTTP 404: Not Found' >&2; exit 1
+      fi
+      printf 'refs/tags/%s\\n' "$tag" ;;
+    *)
+      if [ -f "$FAKE_GH_LOG.protected" ]; then printf 'true\\n'; else printf 'false\\n'; fi ;;
+  esac
 elif [ "$1" = run ] && [ "$2" = list ]; then
   branch=
   while [ "$1" != --commit ]; do
@@ -54,16 +64,16 @@ elif [ "$1" = release ] && [ "$2" = create ]; then
   if [ -f "$FAKE_GH_LOG.release-failed" ]; then exit 1; fi
   git --git-dir "$FAKE_GH_REMOTE" rev-parse --verify "refs/tags/$3^{tag}"
 elif [ "$2" = checks ]; then
-  if [ -f "$FAKE_GH_LOG.failed" ]; then exit 1; fi
-  for option in "$@"; do
-    if [ "$option" = --watch ] && [ -f "$FAKE_GH_LOG.retarget" ]; then
-      printf 'main' > "$FAKE_GH_LOG.base"
-    fi
-    if [ "$option" = --json ]; then
-      cat "$FAKE_GH_LOG.checks"
-      exit
-    fi
-  done
+  case " $* " in
+    *" --watch "*)
+      if [ -f "$FAKE_GH_LOG.retarget" ]; then printf 'main' > "$FAKE_GH_LOG.base"; fi
+      if [ -f "$FAKE_GH_LOG.failed" ]; then exit 1; fi ;;
+    *)
+      if [ -f "$FAKE_GH_LOG.checks-late" ]; then
+        rm "$FAKE_GH_LOG.checks-late"; echo "no checks reported on the 'release' branch" >&2; exit 1
+      fi
+      cat "$FAKE_GH_LOG.checks" ;;
+  esac
 elif [ "$2" = create ]; then
   while [ "$1" != --base ]; do shift; done
   printf '%s\\n' "$2" > "$FAKE_GH_LOG.base"
@@ -108,6 +118,19 @@ class FakeGh {
     var log = Environment.GetEnvironmentVariable("FAKE_GH_LOG");
     File.AppendAllLines(log, args);
     if (args[0] == "api") {
+      var tagAt = args[1].IndexOf("/git/ref/tags/");
+      if (tagAt >= 0) {
+        var tagName = args[1].Substring(tagAt + "/git/ref/tags/".Length);
+        if (File.Exists(log + ".tag-late")) {
+          File.Delete(log + ".tag-late");
+          Console.Error.WriteLine("HTTP 404: Not Found");
+          return 1;
+        }
+        try { Git("rev-parse --verify --quiet refs/tags/" + tagName); }
+        catch (Exception) { Console.Error.WriteLine("HTTP 404: Not Found"); return 1; }
+        Console.WriteLine("refs/tags/" + tagName);
+        return 0;
+      }
       Console.WriteLine(File.Exists(log + ".protected") ? "true" : "false");
       return 0;
     }
@@ -148,9 +171,16 @@ class FakeGh {
       return 0;
     }
     if (args[0] == "pr" && args[1] == "checks") {
-      if (File.Exists(log + ".failed")) return 1;
-      if (Array.IndexOf(args, "--watch") >= 0 && File.Exists(log + ".retarget")) File.WriteAllText(log + ".base", "main");
-      if (Array.IndexOf(args, "--json") >= 0) Console.WriteLine(File.ReadAllText(log + ".checks"));
+      if (Array.IndexOf(args, "--watch") >= 0) {
+        if (File.Exists(log + ".retarget")) File.WriteAllText(log + ".base", "main");
+        return File.Exists(log + ".failed") ? 1 : 0;
+      }
+      if (File.Exists(log + ".checks-late")) {
+        File.Delete(log + ".checks-late");
+        Console.Error.WriteLine("no checks reported on the 'release' branch");
+        return 1;
+      }
+      Console.WriteLine(File.ReadAllText(log + ".checks"));
       return 0;
     }
     if (args[0] == "pr" && args[1] == "view") {
@@ -187,7 +217,8 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
     commit, at, agents:{developer:'fixture'}, durationMs:10,
     status:crucibleFaults?'failed':'delivered', crucibleFaults,
   })+'\n');
-  const checks = (names:string[]) => writeFileSync(log+'.checks',JSON.stringify(names.map(name=>({name,bucket:'pass'}))));
+  const checks = (names:(string|{name:string,bucket:string})[]) => writeFileSync(log+'.checks',
+    JSON.stringify(names.map(check=>typeof check === 'string' ? {name:check,bucket:'pass'} : check)));
   checks(['ci']);
   const ci = (branch: string, commit: string, status = 'completed', conclusion = 'success', watched = false) => {
     writeFileSync(log+'.ci.'+branch+'.'+commit+(watched ? '.watched' : ''), JSON.stringify([{

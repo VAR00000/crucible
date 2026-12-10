@@ -1,7 +1,7 @@
 import {copyFileSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {buildFixtureWindowsJob} from './windows-job-fixture.ts';
+import {buildFixtureWindowsJob,copyWindowsJobImports} from './windows-job-fixture.ts';
 
 export function buildScopedVerificationJob(input:string,root:string,scope:string){
  const source=readFileSync(input,'utf8');
@@ -17,6 +17,7 @@ export function verificationSlotPreload(root:string,temporary:string,scope:strin
  mkdirSync(src,{recursive:true});
  const original=join(root,'src','windows-job.ts'),scoped=join(src,'windows-job.ts');
  copyFileSync(original,scoped);
+ copyWindowsJobImports(src);
  buildScopedVerificationJob(join(root,'scripts','windows-job.cs'),fixture,scope);
  const preload=join(fixture,'verification-scope.mjs');
  writeFileSync(preload,`import {registerHooks} from 'node:module';

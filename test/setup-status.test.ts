@@ -2,7 +2,9 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {execFileSync,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -14,6 +16,7 @@ import {superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {readDashboardProject} from '../src/dashboard-project.ts';
 import {testModel} from '../src/test-model.ts';
+import {cliDouble,fixtureGit} from './superagent-fixture.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 const cli=fileURLToPath(new URL('../scripts/crucible.mjs',import.meta.url));
@@ -50,11 +53,20 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(existsSync(state),false);
   assert.equal(existsSync(join(repo,'.git')),false);
   assert.equal(JSON.parse(result.stdout).repository.state,'empty');
+  assert.deepEqual(JSON.parse(result.stdout).dashboard,{projectPath:null,url:null,
+    reason:'Register the project to open its dashboard page.'});
   assert.match(run().stdout,/Repository.*missing/i);
 
   git('init','-b','main');
   assert.equal((await read(repo)).repository.state,'plain git');
   writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+  assert.equal((await read(repo)).readyWithDefaults,false);
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'## Invariants\n\n1. Keep records ordered.\n');
+  const inferred=await read(repo);
+  assert.equal(inferred.readyWithDefaults,true);
+  assert.equal(inferred.state,state);
+  assert.ok(inferred.checks.candidates.some(check=>check.name==='npm run test'));
+
   const file=join(repo,'crucible.json');
   const config={id:'sample',repo:'.',target:'main',checks:[],intake:{workflow:'auto'},
     backend:{default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort}},
@@ -121,7 +133,10 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   try{
     const credential=randomUUID();
     queue.installSuperagent({name:'listener',project:'sample',tool:'claude',credential,tokenHash:'fixture',...superagentDefaults});
-    queue.connectSuperagentChat({name:'listener',credential},'opaque-session');
+    const actor={name:'listener',credential};
+    queue.connectSuperagentChat(actor,'opaque-session');
+    assert.equal((await read('sample')).superagent.chat.status,'missing');
+    queue.connectSuperagentChat(actor,'opaque-session',Date.parse('2026-12-08T12:00:00Z'));
   }finally{queue.close();}
   const ready=await read('sample');
   assert.deepEqual(ready.repository.uncommitted,[]);
@@ -133,10 +148,17 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(ready.budgets.status,'done');
   assert.equal(ready.superagent.registration.status,'done');
   assert.equal(ready.superagent.chat.status,'done');
+  assert.equal(ready.superagent.chat.lastDelivery,'2026-12-08T12:00:00.000Z');
   assert.equal(ready.remoteWriters.status,'declined');
   assert.equal(ready.remoteWriters.available,false);
   assert.equal(ready.intakeWorkflow,'auto');
   assert.equal(ready.dashboard.projectPath,'/project?project=sample');
+  const withDashboard=cliDouble(state,{'./dashboard-launch.ts':`
+    export async function ensureDashboard(){return {started:true,url:'http://127.0.0.1:23456/'};}
+  `},undefined)(['setup','status','sample','--json']);
+  assert.equal(withDashboard.status,0,withDashboard.stderr);
+  assert.equal(JSON.parse(withDashboard.stdout).dashboard.url,'http://127.0.0.1:23456/project?project=sample');
+  assert.equal(JSON.parse(withDashboard.stdout).dashboard.reason,null);
   assert.ok(ready.readiness.some(finding=>finding.kind==='architecture'&&finding.status==='done'));
   assert.doesNotMatch(JSON.stringify(ready),/opaque-/);
   const dashboard=await readDashboardProject(state,'sample',{localAppData});
@@ -155,6 +177,33 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(invalid.remoteWriters.available,false);
   assert.match(invalid.problem??'',/crucible\.json cannot be loaded/);
   assert.equal(invalid.checks.status,'done');
+});
+
+test('setup status explains an occupied dashboard port without linking to the other listener',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-dashboard-')),state=join(root,'state');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const {repo}=fixtureGit(root),file=join(repo,'crucible.json');
+  writeFileSync(file,JSON.stringify({id:'sample',repo,target:'main',checks:[],bootstrap:true,tracker:{type:'none'}}));
+  mkdirSync(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{store.registerProject(loadProject(file));}finally{store.close();}
+  const listener=createServer().listen(0,'127.0.0.1');
+  t.after(()=>listener.close());
+  await once(listener,'listening');
+  const {port}=listener.address() as {port:number};
+  const run=(dashboard:string)=>spawnSync(process.execPath,[cli,'setup','status','sample','--json','--state',state],{
+    cwd:repo,encoding:'utf8',windowsHide:true,timeout:15_000,env:{...process.env,LOCALAPPDATA:root,
+      CRUCIBLE_CONFIG:join(root,'global.json'),CRUCIBLE_DASHBOARD_PORT:String(port),CRUCIBLE_DASHBOARD_STATE:state,
+      HERDR_FACTORY_DASHBOARD:dashboard,NODE_TEST_CONTEXT:undefined,HF_DASHBOARD_PREVIEW:'0'},
+  });
+  const occupied=run('on');
+  assert.equal(occupied.status,0,occupied.stderr);
+  const status=JSON.parse(occupied.stdout);
+  assert.deepEqual(status.dashboard,{projectPath:'/project?project=sample',url:null,
+    reason:`Dashboard port ${port} is already occupied.`});
+  const disabled=run('off');
+  assert.equal(disabled.status,0,disabled.stderr);
+  assert.match(JSON.parse(disabled.stdout).dashboard.reason,/startup is disabled/i);
 });
 
 test('setup status requires a connected chat and a confirmed private origin for remote writers',async t=>{
@@ -199,7 +248,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
   assert.deepEqual(calls(),[]);
   const actor={name:'remote-listener',credential:randomUUID()};
   queue.installSuperagent({...superagentDefaults,...actor,project:'remote-fixture',goal,tool:'claude',tokenHash:'fixture'});
-  queue.connectSuperagentChat(actor,'fixture-chat');
+  queue.connectSuperagentChat(actor,'fixture-chat',Date.now());
   assert.equal((await status()).superagent.chat.status,'done');
   assert.equal((await read()).available,false);
   assert.match((await read()).reason,/origin push URL/i);
@@ -220,7 +269,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
   assert.match(deliveryFailure.superagent.chat.reason,/Chat send timed out or stopped/);
   assert.match(formatSetupStatus(deliveryFailure),/Chat send timed out or stopped/);
   queue.reportRemoteWriter(request.id,{state:'failed',reason:'Fixture complete'},actor);
-  queue.connectSuperagentChat(actor,'replacement-chat');
+  queue.connectSuperagentChat(actor,'replacement-chat',Date.now());
   process.env.FAKE_TRACKER_FAIL='Fixture tracker unavailable';
   const unavailable=await read();
   assert.equal(unavailable.available,false);
@@ -310,4 +359,33 @@ test('setup status keeps readable sections when individual settings are invalid'
   const unreadableChat=await read();
   assert.deepEqual(unreadableChat.superagent.registration,valid.superagent.registration);
   assert.match(unreadableChat.superagent.chat.reason,/could not be read/i);
+});
+
+test('setup commands validate and write portable project settings',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-write-')),repo=join(root,'converted'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  writeFileSync(file,JSON.stringify({id:'converted',repo:'.',target:'main',checks:[],bootstrap:true,
+    setup:{declined:['checks','tracker']}}));
+  const run=cliDouble(root,{},undefined);
+  const apply=(...args:string[])=>{
+    const cut=args.indexOf('--'),end=cut<0?args.length:cut;
+    const result=run(['setup',...args.slice(0,end),'--project',repo,...args.slice(end)]);
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(readFileSync(file,'utf8'));
+  };
+  assert.deepEqual(apply('checks','add','Unit','--','npm','run','test','--','example with spaces').checks,
+    [{name:'Unit',executable:'npm',args:['run','test','--','example with spaces']}]);
+  assert.equal(apply('checks','add','Smoke','--','npm','test').bootstrap,undefined);
+  assert.deepEqual(apply('budget','--goal','1000','--day','usd:2.5').costBudgets,{goal:{tokens:1000},projectDay:{usd:2.5}});
+  assert.deepEqual(apply('decline','decisions').setup.declined,['tracker','decisions']);
+  const local=apply('tracker','none');
+  assert.deepEqual(local.tracker,{type:'none'});
+  assert.deepEqual(local.setup.declined,['decisions']);
+  assert.doesNotThrow(()=>loadProject(file));
+  const before=readFileSync(file,'utf8');
+  assert.notEqual(run(['setup','budget','--day','0','--project',repo]).status,0);
+  assert.notEqual(run(['setup','decline','unrecognized','--project',repo]).status,0);
+  assert.equal(readFileSync(file,'utf8'),before);
 });
