@@ -157,10 +157,9 @@ test('reap preserves dashboard state and Temporal data that resolve outside scra
  assert.equal(existsSync(run.root),true);
  const notes:string[]=[];
  await inspectTestLeftovers([base],note=>notes.push(note));
- for(const output of [notes.join('\n'),warnings.mock.calls.flatMap(call=>call.arguments).join('\n')]){
-  assert.match(output,/Dashboard state resolves outside scratch/);
-  assert.match(output,/Temporal data resolves outside scratch/);
- }
+ assert.match(notes.join('\n'),/Dashboard state resolves outside scratch/);
+ assert.match(notes.join('\n'),/Temporal data resolves outside scratch/);
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/reparse point/);
 });
 
 test('a protected listener keeps a verified test job running',async t=>{
@@ -278,7 +277,7 @@ test('scratch removal preserves junction targets and caps retained failure repor
  await finishSuiteScratch(base,active.id,false);
 });
 
-test('ownerless scratch older than a day with no live worker is reaped; younger or owned scratch stays',async t=>{
+test('scratch without an owner receipt is preserved regardless of age',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-scratch-abandoned-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const base=join(root,'runs');
  const leftover=join(base,randomUUID()),young=join(base,randomUUID());
@@ -288,8 +287,8 @@ test('ownerless scratch older than a day with no live worker is reaped; younger 
  await reapStoppedSuites(base,Date.now());
  assert.equal(existsSync(leftover),true,'a fresh ownerless directory may still be starting');
  await reapStoppedSuites(base,later);
- assert.equal(existsSync(leftover),false,'an abandoned ownerless directory is removed');
- assert.equal(existsSync(young),false);
+ assert.equal(existsSync(leftover),true,'age cannot establish ownership');
+ assert.equal(existsSync(young),true);
  assert.equal(existsSync(active.root),true,'a live controller keeps its scratch');
  writeFileSync(join(active.root,'start'),active.id+'|2147483647|'+active.identity);
  await finishSuiteScratch(base,active.id,false);
@@ -325,7 +324,7 @@ test('next launch reclaims a killed controller only after its owned descendants 
  const ready=Date.now()+10000;while(!existsSync(join(directory,'check-owner.json'))&&Date.now()<ready)await delay(20);
  assert.ok(existsSync(join(directory,'check-owner.json')),'External invocation has actual check-owner containment');
  assert.ok(identity);stopOwnedProcess(wrapper.pid!,identity);await exited;
- await reapStoppedSuites(dirname(runRoot));
+ await reapStoppedSuites(dirname(runRoot),Date.now()+2*86400_000);
  assert.ok(inspectWorkerJob(runId!)<=0,'Kernel containment must be empty before deletion');
  assert.ok(inspectWorkerJob(externalId)<=0,'Core-style external containment must also be empty');
  assert.equal(existsSync(runRoot),false,'Interrupted scratch is reclaimed');

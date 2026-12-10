@@ -7,8 +7,9 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {attachWorkerJob,workerJobMembership} from '../src/windows-job.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {testScratchRegistries} from '../src/test-leftovers.ts';
-import {createSuiteScratch,finishSuiteScratch,reapStoppedSuites,reportBytes} from './suite-scratch.ts';
+import {worktreeTestScratch} from '../src/test-leftovers.ts';
+import {assertScratchRegistryPath,formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/test-scratch.ts';
+import {createSuiteScratch,finishSuiteScratch,reportBytes} from './suite-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
 import {isTemporalScenario,parseSuiteShard,runFullSuite,suiteFiles} from './full-suite.ts';
@@ -42,11 +43,12 @@ for(let n=0;n<args.length;n++){
 const atRoot=realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase();
 const full=!files.length&&!filtered&&atRoot;
 if(shard&&(!full||affected))throw Error('--shard requires a suite run from the repository root without file or test-name arguments');
-const registries=testScratchRegistries(),base=registries[0]!;
-const reap=async()=>{for(const registry of registries)await reapStoppedSuites(registry);};
+const registries=scratchRegistries(root);
+const base=process.env.CRUCIBLE_TEST_SCRATCH_WORKTREE==='1'?worktreeTestScratch(root):registries[0]!;
+const reap=()=>pruneTestScratch(registries);
 if(options[0]==='--reap'){
  if(options.length!==1)throw Error('Use --reap without test arguments');
- await reap();
+ console.log(formatScratchCleanup(await reap()));
 }else{
  const manifests=['package.json','package-lock.json'].map(name=>join(root,name));
  const before=manifests.map(file=>readFileSync(file));
@@ -56,7 +58,8 @@ if(options[0]==='--reap'){
   if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
   process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
    if(suiteLease&&process.env.HERDR_FACTORY_TEST_SUITE_LEASE&&process.connected)process.send?.(testLeaseAdmitted);
-   await reap();
+   const reclaimed=await reap();
+   if(reclaimed.removed.length)console.log(formatScratchCleanup(reclaimed));
    if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,
     shard,suiteLease,retryFailed:retryFailed||undefined});
    const focusedFiles=files.length?files.map(file=>relative(root,resolve(file)).replaceAll('\\','/')):suiteFiles(root,true);
@@ -75,10 +78,12 @@ if(options[0]==='--reap'){
 }
 
 async function runFocused():Promise<number>{
+await assertScratchRegistryPath(base);
 const run=createSuiteScratch(base),gate=join(run.root,'start');
 // Factory commands under test never start a dashboard for their scratch state.
 const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,
  SWC_NATIVE_BINDING_CACHE:join(run.temporary,'swc-cache'),HERDR_FACTORY_DASHBOARD:'off',
+ CRUCIBLE_TEST_SCRATCH_WORKTREE:'0',
  CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(run.temporary,'machine-leases'),
  HC_SESSION:`factory-test-${run.id}`,HC_SETTLE_MS:'0',XDG_STATE_HOME:join(run.temporary,'core-state'),
  XDG_CONFIG_HOME:join(run.temporary,'core-config')};

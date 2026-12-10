@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- The chat superagent routes build and fix requests through Crucible, including in fresh Claude Code chats.
+- New project instructions identify the Crucible workers responsible for implementation and verification.
+- Setup discovers the current Claude Code chat automatically and reports when the last verified message arrived.
+- Setup saves and validates checks, spending limits, local ticket settings and declined stages.
+- Chat uses plain-language updates and links to the project or ticket so you can follow progress.
+- Setup status opens a path to the Project page by starting the dashboard when needed.
+- Repositories with inferred checks and recorded invariants can finish setup in one confirmation.
+- Owners can connect an installed superagent to chat without loading a token into the shell.
+- Reinstalling a superagent with the same tool and scope refreshes its skills and keeps its identity.
+- Setup status names the state directory and flags superagents without a connected chat so owners can remove unused identities.
+- Project setup grants its superagent permission to start work and shows that grant in setup status.
+- Intake refuses owner authority from a connected superagent chat that omits its scoped identity, including chats connected without a Claude Code session ID.
+- Setup keeps bootstrap for empty repositories so the first ticket can declare checks alongside the code.
+- Setup runs each newly saved local check once, reports its failing exit code, and does not mark a check done before it has run.
+- Setup is not complete until the connected superagent may start work for the project.
+- Codex and Copilot dollar limits use bundled Sol and Astra prices unless you configure different rates.
+- Project setup recommends per-goal and per-day dollar limits and shows their token equivalents.
+- Initialization can preview the files it will commit and the worker permission setting before writing.
+- Superagent authentication errors identify an unset token, a mismatched token, or a missing registration in the selected state and show the token file path for an installed registration.
+- The owner's `crucible superagent list` shows each registration's token file path alongside its listening state.
+- The superagent defect guide points to Crucible's public issue tracker and explains how to file a neutral report when the owner asks.
 - The superagent titles cloud writer sessions "Crucible writer: …" and archives them when their work is reported, so they do not stay in your session list.
 - The guarded Codex launcher lets Verifiers start with native delegation disabled.
 - Eval submit tickets send their acceptance cases in the format required by intake.
@@ -16,6 +37,9 @@
 - Commands that hide writes behind Git output options or shell redirection still follow write scope in observe mode.
 - Eval reports show observed-only guard denials separately from blocked tool calls.
 - Publish multiple canaries on the same day and ship stable releases as soon as the candidate passes CI and smoke testing.
+- The test harness clears old scratch after confirming the run and its services have stopped.
+- Doctor shows test scratch size and warns when the state or Temp volume is low on space.
+- Use `crucible cleanup --scratch` or the harness `--reap` command to clear eligible scratch and see how much it freed.
 - Answering a planning question no longer fails with "Stale intake revision" when the worker saves the same reply at the same moment.
 - You can submit work from another shell when its PATH finds the same tools.
 - When launch settings prevent work from starting, the refusal and worker log show the differing settings with credentials redacted.
