@@ -31,18 +31,26 @@ export function ifPresent<T>(operation:()=>T):T|undefined {
 }
 
 /** Native Windows can place different logon sessions under Temp or Temp\<number>. */
-export function testScratchRegistries(temporary=tmpdir(),local=process.env.LOCALAPPDATA):string[] {
+export const worktreeTestScratch=(workspace:string)=>join(workspace,'.factory','test-scratch');
+
+export function testScratchRegistries(temporary=tmpdir(),local=process.env.LOCALAPPDATA,workspace?:string):string[] {
   const selected=testScratchRegistry(temporary);
-  if(!local)return [selected];
-  const standard=join(local,'Temp'),part=relative(standard,temporary);
-  if(part&&!/^\d+$/.test(part))return [selected];
-  const stat=ifPresent(()=>lstatSync(standard));
-  if(!stat?.isDirectory()||stat.isSymbolicLink())return [selected];
-  const roots=[standard];
-  for(const entry of ifPresent(()=>readdirSync(standard,{withFileTypes:true}))??[]){
-    if(entry.isDirectory()&&!entry.isSymbolicLink()&&/^\d+$/.test(entry.name))roots.push(join(standard,entry.name));
+  const registries=[selected];
+  if(local){
+    const standard=join(local,'Temp'),part=relative(standard,temporary);
+    if(!part||/^\d+$/.test(part)){
+      const stat=ifPresent(()=>lstatSync(standard));
+      if(stat?.isDirectory()&&!stat.isSymbolicLink()){
+        registries.push(testScratchRegistry(standard));
+        for(const entry of ifPresent(()=>readdirSync(standard,{withFileTypes:true}))??[]){
+          if(entry.isDirectory()&&!entry.isSymbolicLink()&&/^\d+$/.test(entry.name))
+            registries.push(testScratchRegistry(join(standard,entry.name)));
+        }
+      }
+    }
   }
-  return [selected,...roots.map(testScratchRegistry).filter(root=>root.toLowerCase()!==selected.toLowerCase())];
+  if(workspace)registries.push(worktreeTestScratch(workspace));
+  return [...new Map(registries.map(path=>[resolve(path).toLowerCase(),path])).values()];
 }
 
 export function checkedTestRunRoot(base:string,id:string):string {
@@ -190,7 +198,7 @@ function temporalPorts(args:string[],root:string):number[] {
   return [option(options,'--port',true),option(options,'--ui-port',true)].map(Number);
 }
 
-/** The harness and doctor use the same evidence. Only the harness can act on verified jobs. */
+/** The harness and doctor use the same evidence. */
 export async function inspectTestRun(root:string,run:TestRun){
   const issues:string[]=[],jobs:TestJobEvidence[]=[],services:TestService[]=[];
   const {gate,member}=readTestRunGate(root,run);
