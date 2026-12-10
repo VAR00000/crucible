@@ -132,7 +132,7 @@ test('the shared intake guidance carries the route table once and reaches the na
   assert.match(guidance,/The `intakeWorkflow` line under "This turn" selects the case/);
   assert.equal(routeSuggestion({messages:[user('Add CSV export'),assistant('Scope: CSV export. Reply proceed, or correct it.'),user('what is the status?')]},{}).due,false);
   assert.match(guidance,/never a ticket per method step/);
-  assert.match(guidance,/A first message that only asks a question gets an answer\. A trivial fix whose exact change is stated starts directly\./);
+  assert.match(guidance,/A first message that only asks a question gets an answer\. A closed request starts directly: a trivial fix whose exact change is stated, or a small feature naming what to add and where/);
   assert.match(guidance,/never blocks local work/);
   for(const role of ['orchestrator','native-orchestrator'])
     assert.doesNotMatch(readFileSync(resolve(`prompts/roles/${role}.md`),'utf8'),/grill-with-docs/,`${role} defers to the shared intake guidance instead of repeating it`);

@@ -1,6 +1,7 @@
 import {withoutCaseBlocks} from './closed-cases.ts';
 import {posix} from 'node:path';
 import {factoryObligation,factoryObligationFinding} from './factory-obligation.ts';
+import {validPrototype} from './prototype-delivery.ts';
 import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSpec } from './store.ts';
 
 /** A current status answer has no execution or goal-setting effects. */
@@ -45,8 +46,8 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   // Every assignment is a change assignment that may end with an empty diff; a legacy effect is ignored.
   const ticket=validTicket(returnedBrief?.ticket);
   const documents=validDocuments(returnedBrief?.documents),changesDecision=validChangesDecision(returnedBrief?.changesDecision);
-  const briefInputs=validInputs(returnedBrief?.inputs);
-  const brief=returnedBrief?{outcome:returnedBrief.outcome,acceptance:returnedBrief.acceptance,dependencies:returnedBrief.dependencies,...(ticket?{ticket}:{}),...(documents?{documents}:{}),...(changesDecision?{changesDecision}:{}),...(briefInputs?{inputs:briefInputs}:{})}:undefined;
+  const briefInputs=validInputs(returnedBrief?.inputs),prototype=validPrototype(returnedBrief?.prototype,returnedBrief);
+  const brief=returnedBrief?{outcome:returnedBrief.outcome,acceptance:returnedBrief.acceptance,dependencies:returnedBrief.dependencies,...(ticket?{ticket}:{}),...(documents?{documents}:{}),...(changesDecision?{changesDecision}:{}),...(prototype?{prototype}:{}),...(briefInputs?{inputs:briefInputs}:{})}:undefined;
   const caseQuestion=version===3&&typeof result.caseQuestion==='string'&&!ready?result.caseQuestion:undefined;
   if((ready||caseQuestion)&&(!brief||typeof brief.outcome!=='string'||!brief.outcome.trim()
     ||!Array.isArray(brief.acceptance)||!brief.acceptance.length||brief.acceptance.some(item=>typeof item!=='string'||!item.trim())
@@ -59,7 +60,7 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
     validatePlan(keyed,brief?.acceptance??[]);
     for(const item of keyed){
       if(Object.hasOwn(item,'gateSetup'))throw Error('Crucible assigns the project check setup ticket.');
-      validTicket(item.ticket);validDocuments(item.documents);validChangesDecision(item.changesDecision);
+      validTicket(item.ticket);validDocuments(item.documents);validChangesDecision(item.changesDecision);validPrototype(item.prototype,item);
       if(version===2)validTeam(item.team);
     }
   }

@@ -396,7 +396,7 @@ test('fresh captures do not depend on retired UB files and require the shared pr
   const root=mkdtempSync(join(tmpdir(),'hf-pocock-install-')),install=join(root,'install');
   try{
     mkdirSync(join(install,'src'),{recursive:true});
-    for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts'])
+    for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts','project-git-environment.ts','windows-long-paths.ts','helper-executable.ts'])
       cpSync(resolve('src',module),join(install,'src',module));
     copyBuiltWindowsJob(install);
     for(const folder of ['prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});

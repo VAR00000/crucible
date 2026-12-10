@@ -4429,7 +4429,8 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
       assert.match(staleness(readTime(failure),currentTime+35_000),/has not refreshed/);
     });
   }finally{
-    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    // Windows terminates the fixture outright. Elsewhere SIGTERM would let the IPC listener keep it alive.
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await exited;
   }
 });
@@ -4603,7 +4604,8 @@ test('a locked watcher drops its oldest dashboard observations and reports one o
     assert.deepEqual(retained,times.slice(-32),'Watcher must commit the newest 32 buffered observations in order.');
     assert.equal(overflowCount(await banners('after the watcher drained')),0,'Dashboard must clear the overflow banner after draining.');
   } finally {
-    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    // Windows terminates the fixture outright. Elsewhere SIGTERM would let the IPC listener keep it alive.
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await exited;
   }
 });
@@ -4638,7 +4640,8 @@ test('the dashboard shows the Windows long-path warning even with no goals',asyn
   assert.match((await data.refresh()).banners.join('\n'),/git config --global core\.longpaths true/);
 });
 
-test('dashboard startup invokes absolute Windows helper executables',t=>{
+test('dashboard startup invokes absolute Windows helper executables',
+  {skip:process.platform!=='win32'&&'The long-path registry and Git for Windows checks run only on Windows'},t=>{
   const folder=mkdtempSync(join(tmpdir(),'hf-dashboard-helpers-'));
   const git=join(folder,'Git','cmd','git.exe');
   mkdirSync(dirname(git),{recursive:true});
@@ -5174,7 +5177,8 @@ test('scheduled dashboard checks wait for the namespace and leave the serving da
     starts++;
     instance='fixture';
     ownerKey(credentials);
-    writeFileSync(record,JSON.stringify({port,pid:process.pid,processIdentity:processIdentity(process.pid),root:checkout,identity:'fixture-code',instance}));
+    // Credential files must be private; off Windows no directory ACL makes them so.
+    writeFileSync(record,JSON.stringify({port,pid:process.pid,processIdentity:processIdentity(process.pid),root:checkout,identity:'fixture-code',instance}),{mode:0o600});
     return {started:true,port,instance,url:`http://127.0.0.1:${port}/`};
   }});
   instance='unrecorded';
@@ -7081,7 +7085,7 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
     assert.equal(Math.max(...activeAtStart),4);
   }finally{
     if(child.connected)child.send('shutdown',()=>{});
-    const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();},5000);
+    const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');},5000);
     try{await exited;}finally{clearTimeout(kill);}
   }
 });
@@ -7246,11 +7250,18 @@ test('the project page keeps setup warnings visible until the owner records the 
   const invalidGlobal=await details();
   assert.equal(JSON.stringify(invalidGlobal).includes(opaqueKey),false);
   assert.equal(invalidGlobal.problem,'global.json cannot be loaded: Error');
-  rmSync(globalConfig);
+  // Crucible's own validation text is shown; a system error shows no path.
+  writeFileSync(globalConfig,JSON.stringify({version:2}));
+  assert.equal((await details()).problem,'global.json cannot be loaded: version must be 1');
+  rmSync(globalConfig);mkdirSync(globalConfig);
+  const unreadableGlobal=await details();
+  assert.equal(unreadableGlobal.problem,'global.json cannot be loaded: Error');
+  assert.equal(JSON.stringify(unreadableGlobal).includes(globalConfig),false);
+  rmSync(globalConfig,{recursive:true});
   writeFileSync(file,JSON.stringify({...current,checks:undefined}));
   writeFileSync(join(repo,'records_test.rb'),'# Fixture tests\n');
   const broken=await details();
-  assert.equal(broken.problem,'crucible.json cannot be loaded: Error');
+  assert.equal(broken.problem,'crucible.json cannot be loaded: Declare at least one command under `checks` in the project config (crucible.json).');
   assert.deepEqual(broken.readiness.map(item=>item.kind),['architecture','decisions','checks','tracker']);
   assert.match(broken.readiness.find(item=>item.kind==='checks')!.line,/Tests exist, but no check commands are configured/);
   writeFileSync(file,'{"id":"records","token":opaque-json-value}');
@@ -7668,6 +7679,106 @@ test('706 the superagent brief waits for the selected running goal phase',async 
   assert.equal(brief.goal?.step,'Developer working');
 });
 
+/** A goal admitted to Temporal run `runId`, a superagent event for it, and the report reader replaced by `reader` (module source). */
+async function unreadGoalBrief(t:TestContext,reader:string,options:{temporalDown?:boolean;address?:string}={}){
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-brief-unknown-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const intake=store.createIntake('p','Running work',{brief:{outcome:'Work',acceptance:['fixture'],dependencies:[]}});
+  const runId=randomUUID();
+  store.updateIntake(intake.id,intake.revision,{temporalAdmission:{runId,revision:0,namespace:'default',taskQueue:'fixture',
+    fingerprint:'fixture',workflowId:'goal',...(options.address?{address:options.address}:{})}});
+  queue.observe({time:at(0),complete:true,active:[intake.id],uncertain:[],candidates:[{key:'progress',
+    event:{kind:'progress',goal:intake.id,project:'p',ticket:null,reason:'Fixture progress'}}]});
+  const id=queue.superagents.snapshot().events.find(row=>row.event.kind==='progress')!.event.id;
+  t.mock.method(DashboardData.prototype,'observeTemporal',async function(this:DashboardData){
+    this.health=options.temporalDown?{unavailable:true}:{value:{runs:new Set([runId])}};
+  });
+  const fixture='data:text/javascript,'+encodeURIComponent(reader.replaceAll('RUN_ID',runId));
+  const hooks=registerHooks({resolve(specifier,scope,next){
+    if(scope.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+      return {url:fixture,shortCircuit:true};
+    return next(specifier,scope);
+  }});
+  t.after(()=>hooks.deregister());
+  const {superagentBrief}=await import('../src/superagent-brief.ts');
+  const brief=await superagentBrief(state,queue.superagents,id);
+  // The dashboard reads the same goal through a normal refresh and must agree with the brief.
+  const data=new DashboardData(state,'http://localhost:8233','',()=>undefined);
+  t.after(()=>data.close());
+  const view=await data.refresh();
+  const dashboard=[...view.running,...view.needsYou,...view.drafts,...view.recent,...view.history].find(goal=>goal.id===intake.id);
+  return {brief,dashboard,runId};
+}
+
+for(const [name,reader,options,expected] of [
+  ['the read fails',`export async function inspectTemporalGoalReports(){throw new Error('deadline exceeded\\n    at stack frame');}`,{},
+    (run:string)=>`Reading workflow run ${run} failed: deadline exceeded`],
+  ['the run is not found',`export async function inspectTemporalGoalReports(){throw new Error('workflow execution not found');}`,{},
+    (run:string)=>`Workflow run ${run} was not found in Temporal.`],
+  ['Temporal answers with another run',`export async function inspectTemporalGoalReports(){return {runId:'other',status:'RUNNING',receipts:[],progress:[]};}`,{},
+    (run:string)=>`Workflow run ${run} was not found; Temporal answered with run other.`],
+  ['the Temporal endpoint is unreachable',`export async function inspectTemporalGoalReports(){throw new Error('must not read');}`,
+    {temporalDown:true,address:'temporal.fixture:7299'},()=>'Temporal at temporal.fixture:7299 is unreachable.'],
+  ['the report reader cannot load',`throw new Error('reader broke\\nmore');`,{},()=>'The workflow reader could not load: reader broke'],
+] as const)test(`694 the superagent brief names why a goal is unknown when ${name}`,async t=>{
+  const {brief,dashboard,runId}=await unreadGoalBrief(t,reader,options);
+  assert.equal(brief.goal?.state,'unknown');
+  assert.notEqual(brief.goal?.step,'Starting');
+  assert.equal(brief.goal?.step,'Status unavailable');
+  assert.equal(brief.goal?.reason,expected(runId));
+  assert.equal(dashboard?.state,brief.goal?.state);
+  assert.equal(dashboard?.step,brief.goal?.step);
+  assert.equal(dashboard?.reason,brief.goal?.reason);
+});
+
+test('694 the dashboard names a run whose report has not been read yet instead of showing Starting',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-unread-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const intake=store.createIntake('p','Running work',{brief:{outcome:'Work',acceptance:['fixture'],dependencies:[]}});
+  const runId=randomUUID();
+  store.updateIntake(intake.id,intake.revision,{temporalAdmission:{runId,revision:0,namespace:'default',taskQueue:'fixture',
+    fingerprint:'fixture',workflowId:'goal'}});
+  t.mock.method(DashboardData.prototype,'observeTemporal',async function(this:DashboardData){
+    this.health={value:{runs:new Set([runId])}};
+  });
+  const fixture='data:text/javascript,'+encodeURIComponent('export function inspectTemporalGoalReports(){return new Promise(()=>{});}');
+  const hooks=registerHooks({resolve(specifier,scope,next){
+    if(scope.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+      return {url:fixture,shortCircuit:true};
+    return next(specifier,scope);
+  }});
+  t.after(()=>hooks.deregister());
+  const timeout=globalThis.setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms:number)=>timeout(fn,ms===4000?0:ms));
+  const data=new DashboardData(state,'http://localhost:8233','',()=>undefined);
+  t.after(()=>data.close());
+  const view=await data.refresh();
+  const goal=[...view.running,...view.needsYou,...view.drafts,...view.recent,...view.history].find(item=>item.id===intake.id);
+  assert.equal(goal?.state,'unknown');
+  assert.equal(goal?.step,'Status unavailable');
+  assert.equal(goal?.reason,`The workflow for run ${runId} has not been read yet.`);
+});
+
+test('694 an admitted goal with a run but no report is unknown with a reason, not Starting',()=>{
+  const facts:GoalFacts={id:'g',project:'p',projectName:'p',title:'Goal',target:'main',pending:false,noWork:false,admitted:true,turns:[],tickets:[],outcomes:[],
+    temporal:'http://ui/run',unavailableReason:'The workflow for run r1 has not been read yet.'};
+  const view=goalView(facts);
+  assert.equal(view.state,'unknown');
+  assert.equal(view.step,'Status unavailable');
+  assert.equal(view.reason,'The workflow for run r1 has not been read yet.');
+  const unread=goalView({...facts,unavailableReason:undefined,unavailable:true});
+  assert.equal(unread.step,'Status unavailable');
+  assert.equal(unread.reason,'The workflow status could not be read.');
+  assert.equal(goalView({...facts,unavailableReason:undefined}).step,'Starting');
+});
+
 test('cost budget banners produce one watcher event per scope and UTC day',t=>{
   const at=Date.UTC(2026,11,8),view=structuredClone(fixtureStates(at).running!);
   const state=mkdtempSync(join(tmpdir(),'crucible-cost-watcher-'));
@@ -7785,6 +7896,18 @@ test('a failed gate re-check shows the pending narrowing in Needs you',()=>{
   assert.equal(need?.id,'H2');
   assert.match(need?.summary??'',/Narrowing option: defer/);
   assert.deepEqual(view.outcomes[0]?.holdFindings,[finding]);
+});
+
+test('a prototype brief keeps its flag on the feature ticket, never on the check setup ticket',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-gate-prototype-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const project={id:'fixture',repo,target:'main',checks:[],bootstrap:true as const};
+  const draft=store.createIntake(project.id,'Try a streaming export',{project,brief:{outcome:caseOutcome('Try a streaming export','The decision is recorded'),
+    acceptance:['The decision is recorded'],dependencies:[],prototype:true}});
+  const intake=addGateSetup(store,draft,project);
+  assert.deepEqual(store.intake(intake.id).plan?.map(item=>[item.key,item.prototype??false]),[['gate-setup',false],['outcome',true]]);
 });
 
 test('the setup ticket comes first and dashboard details retain missing mutation and check suggestions',async t=>{
