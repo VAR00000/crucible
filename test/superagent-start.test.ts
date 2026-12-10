@@ -99,6 +99,17 @@ test('a project start grant binds the qualified native permission settings for e
   assert.equal(f.store.intakes()[0]?.temporalBackend?.commands.codex?.codexPermissions?.fingerprint,codexPermissionFingerprint(workspace));
 });
 
+test('setup can grant a fresh intake on an approved bootstrap project',t=>{
+  const f=startFixture(t,{checks:[],bootstrap:true});
+  assert.equal(f.grant().project,f.original.id);
+  const status=f.run(['setup','status',f.original.id,'--json']);
+  assert.equal(status.status,0,status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout).superagent.agents[0].grants,[{project:f.original.id,permission:'start'}]);
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(f.store.intakes()[0]?.temporalProject?.bootstrap,true);
+});
+
 test('superagent start uses the registered project file and refuses caller copies',t=>{
   const f=startFixture(t),copy=join(f.repo,'copy.json');
   writeFileSync(copy,JSON.stringify(f.original));
