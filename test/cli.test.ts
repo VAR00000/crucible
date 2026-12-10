@@ -173,7 +173,7 @@ const operands: Record<string, string[]> = {
   update: ['v1.2.1'],
 };
 
-test('a non-wake Windows job permits owner commands when the native helper is unavailable', t => {
+test('a non-wake Windows job permits owner commands when the native helper is unavailable', {skip: process.platform !== 'win32' && 'Only the Windows job helper is a build output that can be missing'}, t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'hf-cli-job-'));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
   const source = fileURLToPath(new URL('../', import.meta.url));
@@ -361,6 +361,9 @@ test('CLI preflights help and malformed arguments for every command in its usage
       await run([...args, '--', 'unexpected-operand'], 'error', usage);
   });
   await t.test('option boundaries and missing arguments', async () => {
+    assert.match(await run(['cleanup','--scratch','--help'],'help','Usage: crucible cleanup'),/--scratch/);
+    await run(['cleanup','--scratch','project.json'],'error','Usage: crucible cleanup');
+    await run(['cleanup','--scratch=true'],'error','Usage: crucible cleanup');
     await run(['--state', '--help', 'dashboard'], 'help', 'Usage: crucible dashboard');
     await run(['dashboard', '--no-open', '-h'], 'help', 'Usage: crucible dashboard');
     await run(['watch', '-h', 'register', '--'], 'help', 'Usage: crucible watch register');

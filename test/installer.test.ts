@@ -12,7 +12,8 @@ import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {test, type TestContext} from 'node:test';
+import {test as nodeTest,type TestContext} from 'node:test';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 import {Connection} from '@temporalio/client';
 import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials} from '../src/dashboard-auth.ts';
 import {dashboardTask} from '../src/dashboard-task.ts';
@@ -38,6 +39,9 @@ import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
 import {requireHookFixtureRoot, watchAcl, watchHookState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
+// The installer is a Windows operation. Off Windows every test here reports that reason as its skip.
+const windowsOperation=process.platform!=='win32'&&'The installer is a Windows operation; Linux supports development only';
+const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
 
 const installedVersion = '4.5.6';
 const superagentSkill = 'crucible-superagent';
@@ -1171,6 +1175,33 @@ test('doctor reports unverified scratch evidence alongside the observed services
   assert.match(check.detail,/Temporal dev server \(PID 44\)/);
 });
 
+test('doctor reports test scratch and warns about low space on the state and Temp volumes',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0);
+  const temporary=join(f.base,'Temp','2'),scratch=join(temporary,'herdr-factory-tests');
+  mkdirSync(scratch,{recursive:true});
+  writeFileSync(join(scratch,'payload'),'scratch bytes');
+  f.system.env={...f.env,TEMP:temporary,CRUCIBLE_TEST_SCRATCH_WORKTREE:'0'};
+  f.system.freeDisk=path=>{
+    if(path===f.state)return 4_000_000_000n;
+    assert.equal(path,temporary);
+    return 6_000_000_000n;
+  };
+  const report=async()=>{
+    assert.equal(await f.run(['doctor','--offline','--json']),0);
+    return Object.fromEntries(JSON.parse(f.output.at(-1)!).checks.map((check:{name:string})=>[check.name,check]));
+  };
+  const defaults=await report();
+  assert.match(defaults['Test scratch'].detail,/13 bytes.*crucible cleanup --scratch/);
+  assert.equal(defaults['State volume'].status,'WARN');
+  assert.match(defaults['State volume'].detail,/4.00 GB free.*Below 5.00 GB.*crucible cleanup --scratch/);
+  assert.equal(defaults['Temp volume'].status,'INFO');
+  assert.match(defaults['Temp volume'].detail,/6.00 GB free/);
+  f.system.env.CRUCIBLE_DISK_WARNING_GB='7';
+  assert.equal((await report())['Temp volume'].status,'WARN');
+  assert.equal(readFileSync(join(scratch,'payload'),'utf8'),'scratch bytes');
+});
+
 test('doctor reads the release, exit log and watcher detector without writing state', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
@@ -2301,7 +2332,7 @@ test('ordinary npm installs and manifest-only staging do not run the Git-source 
     prepare, build: 'node -e "process.exit(42)"',
   }}));
   writeFileSync(join(f.root, 'package-lock.json'), JSON.stringify({name, version, lockfileVersion: 3, packages: {'': {name, version}}}));
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const install = (command: string) => spawnSync(process.execPath, [npm, command, '--offline', '--no-audit', '--no-fund', '--omit=dev'], {
     cwd: f.root, env: {...process.env, npm_config_cache: join(f.base, 'npm-cache'), _PACOTE_NO_PREPARE_: ''}, encoding: 'utf8', windowsHide: true,
   });
@@ -2343,7 +2374,7 @@ test('npm builds a Git-source package pinned by an annotated version tag', t => 
   writeFileSync(join(f.root, 'src', 'cli.ts'), '// newer revision\n');
   git('add', '.');
   git('-c', 'user.name=Installer Fixture', '-c', 'user.email=installer@example.invalid', 'commit', '-m', 'Advance main');
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const consumer = join(f.base, 'consumer');
   mkdirSync(consumer);
   // Model the harness scratch directory living below another npm package.

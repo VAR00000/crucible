@@ -249,8 +249,24 @@ class IssueFixture {
     return 0;
   }
 }`);
-  execFileSync(join(process.env.WINDIR!,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
+  if(process.platform==='win32')execFileSync(join(process.env.WINDIR!,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
     ['/nologo','/r:System.Web.Extensions.dll','/out:'+executable,script],{windowsHide:true});
+  else{
+    // The same fixture as a Node script behind an executable shell wrapper.
+    const fake=join(root,'issue-fixture.mjs');
+    writeFileSync(fake,`import {appendFileSync,readFileSync} from 'node:fs';
+const args=process.argv.slice(2);
+if(args.length!==5||args[0]!=='issue'||args[1]!=='view'||args[3]!=='--json'||!args[4].includes('body,comments'))process.exit(2);
+const url=args[2],number=Number.parseInt(url.slice(url.lastIndexOf('/')+1),10);
+appendFileSync(${JSON.stringify(log)}+number,[process.cwd(),process.env.NoDefaultCurrentDirectoryInExePath??'',process.env.CRUCIBLE_ISSUE_TEST_SECRET??''].join('|')+'\\n');
+const edition=readFileSync(${JSON.stringify(edition)},'utf8');
+if(edition==='fail'){console.error(${JSON.stringify(join(root,'private-diagnostic.txt'))});process.exit(1);}
+let body=edition==='large'?'x'.repeat(400000):edition==='oversize'?'x'.repeat(600000):edition+' body '+number;
+if(edition==='first'&&number===9)body+='\\n'+'x'.repeat(500000);
+process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comments:[{author:{login:'owner'},body:edition+' owner action '+number}]}));
+`);
+    writeFileSync(executable,`#!/bin/sh\nexec '${process.execPath}' '${fake}' "$@"\n`,{mode:0o755});
+  }
   process.env.GH_EXECUTABLE=executable;
   process.env.CRUCIBLE_ISSUE_TEST_SECRET='sentinel';
   writeFileSync(edition,'first');

@@ -112,6 +112,10 @@ function* githubCliCandidates() {
     yield configured;
     return;
   }
+  if(process.platform!=='win32'){
+    yield* pathExecutables('gh',process.env.PATH);
+    return;
+  }
   yield* pathExecutables('gh.exe',process.env.PATH);
   yield* pathExecutables('gh.exe',persistedWindowsPath());
 }
@@ -174,9 +178,11 @@ export async function captureGithubIssue(url:string,invocation:string,directory:
       if(address.protocol!=='https:'||address.username||address.password||address.search||address.hash||
         !/^\/[^/]+\/[^/]+\/issues\/[1-9]\d*$/.test(address.pathname))return unavailable();
       const projects=typeof project==='string'?[project]:project;
-      const windows=process.env.SystemRoot??process.env.WINDIR;
+      // Run gh from a neutral system directory outside every project and tool install: System32 on Windows, /proc on
+      // Linux (never a repository, and no executable lives below it).
+      const windows=process.platform==='win32'?process.env.SystemRoot??process.env.WINDIR:'/proc';
       if(!windows||!isAbsolute(windows))return unavailable();
-      const cwd=join(windows,'System32');
+      const cwd=process.platform==='win32'?join(windows,'System32'):windows;
       if(!outsideProjects(cwd,projects))return unavailable();
       while(activeReads.size>=2&&Date.now()<budget.deadline){
         const timer=new AbortController();
@@ -203,7 +209,8 @@ export async function captureGithubIssue(url:string,invocation:string,directory:
           return {
             stdout:Buffer.isBuffer(stdout)?stdout:Buffer.alloc(0),
             failure:code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'?(maxBuffer<maxIssueBytes?captureLimit:issueLimit):issueUnavailable,
-            startFailed:!started&&!signal?.aborted,
+            // Linux reports an executable that cannot be loaded as a started child exiting with 127.
+            startFailed:(!started||process.platform!=='win32'&&(code as unknown)===127)&&!signal?.aborted,
           };
         }
       };

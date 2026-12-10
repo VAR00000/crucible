@@ -31,18 +31,26 @@ export function ifPresent<T>(operation:()=>T):T|undefined {
 }
 
 /** Native Windows can place different logon sessions under Temp or Temp\<number>. */
-export function testScratchRegistries(temporary=tmpdir(),local=process.env.LOCALAPPDATA):string[] {
+export const worktreeTestScratch=(workspace:string)=>join(workspace,'.factory','test-scratch');
+
+export function testScratchRegistries(temporary=tmpdir(),local=process.env.LOCALAPPDATA,workspace?:string):string[] {
   const selected=testScratchRegistry(temporary);
-  if(!local)return [selected];
-  const standard=join(local,'Temp'),part=relative(standard,temporary);
-  if(part&&!/^\d+$/.test(part))return [selected];
-  const stat=ifPresent(()=>lstatSync(standard));
-  if(!stat?.isDirectory()||stat.isSymbolicLink())return [selected];
-  const roots=[standard];
-  for(const entry of ifPresent(()=>readdirSync(standard,{withFileTypes:true}))??[]){
-    if(entry.isDirectory()&&!entry.isSymbolicLink()&&/^\d+$/.test(entry.name))roots.push(join(standard,entry.name));
+  const registries=[selected];
+  if(local){
+    const standard=join(local,'Temp'),part=relative(standard,temporary);
+    if(!part||/^\d+$/.test(part)){
+      const stat=ifPresent(()=>lstatSync(standard));
+      if(stat?.isDirectory()&&!stat.isSymbolicLink()){
+        registries.push(testScratchRegistry(standard));
+        for(const entry of ifPresent(()=>readdirSync(standard,{withFileTypes:true}))??[]){
+          if(entry.isDirectory()&&!entry.isSymbolicLink()&&/^\d+$/.test(entry.name))
+            registries.push(testScratchRegistry(join(standard,entry.name)));
+        }
+      }
+    }
   }
-  return [selected,...roots.map(testScratchRegistry).filter(root=>root.toLowerCase()!==selected.toLowerCase())];
+  if(workspace)registries.push(worktreeTestScratch(workspace));
+  return [...new Map(registries.map(path=>[resolve(path).toLowerCase(),path])).values()];
 }
 
 export function checkedTestRunRoot(base:string,id:string):string {
@@ -119,7 +127,7 @@ function inspectJob(id:string,anchor:WorkerProcessIdentity,owner:WorkerProcessId
 }
 
 function containedPath(root:string,path:string,description:string):string {
-  if(!/^(?:[a-z]:[/\\]|[/\\]{2})/i.test(path))throw Error(description+' has no verified absolute path');
+  if(process.platform==='win32'?!/^(?:[a-z]:[/\\]|[/\\]{2})/i.test(path):!isAbsolute(path))throw Error(description+' has no verified absolute path');
   let real:string;
   try{real=realpathSync.native(path);}
   catch(error){throw Error(description+' path cannot be resolved',{cause:error});}
@@ -190,7 +198,7 @@ function temporalPorts(args:string[],root:string):number[] {
   return [option(options,'--port',true),option(options,'--ui-port',true)].map(Number);
 }
 
-/** The harness and doctor use the same evidence. Only the harness can act on verified jobs. */
+/** The harness and doctor use the same evidence. */
 export async function inspectTestRun(root:string,run:TestRun){
   const issues:string[]=[],jobs:TestJobEvidence[]=[],services:TestService[]=[];
   const {gate,member}=readTestRunGate(root,run);
@@ -232,7 +240,9 @@ export async function inspectTestRun(root:string,run:TestRun){
   for(const [identity,process] of candidates){
     inspect(()=>{
       if(!validProcess(process))throw Error('Incomplete test service process identity');
-      const {pid,identity:created,name,session,args}=process;
+      const {pid,identity:created,session,args}=process;
+      // Windows reports image names (node.exe); Linux reports the command name (node).
+      const name=process.name.toLowerCase().replace(/\.exe$/,'')+'.exe';
       const ports=listeners.filter(item=>item.pid===pid).map(item=>item.port);
       if(ports.includes(DEFAULT_PORT))issues.push('PID '+pid+' is listening on protected port '+DEFAULT_PORT);
       if((name==='node.exe'||name==='temporal.exe')&&!args)throw Error('Test process '+pid+' command line is unreadable');
@@ -265,7 +275,7 @@ export async function inspectTestRun(root:string,run:TestRun){
 /** Doctor can inspect the same ownership evidence without changing the registry. */
 export async function inspectTestLeftovers(registries=testScratchRegistries(),report:ReportEvidence=()=>{}):Promise<TestService[]> {
   const leftovers:TestService[]=[];
-  if(process.platform!=='win32')return leftovers;
+  if(process.platform!=='win32'&&process.platform!=='linux')return leftovers;
   for(const base of registries){
     try{
       for(const {id,root} of testRunRoots(base,report)){
