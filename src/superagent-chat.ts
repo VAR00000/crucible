@@ -8,10 +8,11 @@ export type ChatSender=(session:string,text:string,signal:AbortSignal)=>Promise<
 
 export function chatMessage(claim:ChatClaim) {
   if('replacement' in claim)return `Crucible: This chat was replaced for superagent ${claim.name} (event ${claim.eventId}).`;
-  const {kind,project,goal,ticket,reason,id,relatedEvent,note,resolution}=claim.event;
+  const {kind,project,goal,ticket,reason,id,relatedEvent,note,resolution,warningKey,detail}=claim.event;
   const lines=[
     `Crucible: ${kind} (event ${id})`,
     `Project: ${project??'none'}`,`Goal: ${goal??'none'}`,`Ticket: ${ticket??'none'}`,`Reason: ${reason}`,
+    ...kind==='banner'&&detail?[`Warning: ${detail}`]:[],...kind==='banner'&&warningKey?[`Warning key: ${warningKey}`]:[],
   ];
   if(kind==='remote-writer-request'&&claim.event.remoteWriter){
     const {runBranch,repositoryUrl,brief}=claim.event.remoteWriter;

@@ -10,7 +10,8 @@
 - Drain goals and close Orchestrators before activation. See [activation and migration](docs/REFERENCE.md#activation-and-migration) for custom states and `--force`.
 - Prioritize simplicity and reliable execution on other repositories. Fix execution behavior rather than rebuilding the Factory.
 - Keep the accepted Orchestrator, Architect, DevLead and Developer delegation model, with one accountable Developer per atomic assignment and independent verification. Do not introduce extra permanent roles, approval rounds, repeated intake, preparation-only phases or tracking subsystems.
-- Native Windows is the execution target. Support the accepted Copilot/Codex/Claude adapter and Temporal architecture without claiming unverified provider parity.
+- Native Windows is the production platform: install, activation, operations and deployment run only there. Linux is supported for developing and testing Crucible itself, never for operations. Support the accepted Copilot/Codex/Claude adapter and Temporal architecture without claiming unverified provider parity.
+- Never remove or degrade a Windows code path for Linux. Put Linux behavior beside the Windows path, selected by platform. Every change must pass the full Windows CI before it merges to `main`; a Linux result never replaces it.
 - Managed target repositories remain local-only unless publication is authorized by their own contract or the human.
 
 ## Development and verification
@@ -20,7 +21,7 @@
 - Use `npm run test:changed` for focused development verification. Preview it with `npm run test:changed -- --dry-run`. If the selection is broad or misses the changed behavior, name focused files through the harness (`npm test -- test/example.test.ts`). Run one test command at a time.
 - The Runner executes the fast and complete suite gates through configured checks, using hosted CI where configured. `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit` must pass. For manual pre-merge or activation verification, see [manual suite gates](docs/ENGINEERING.md#manual-suite-gates).
 - Skip tests that lack a required SDK, CLI or sign-in and report the reason. Fix a test file that takes more than a few minutes without extending its timeout.
-- Run GitHub Actions only in the public repository (`VAR00000/crucible`). Require passing public CI before promotion and local verification before activation.
+- Run GitHub Actions only in the public repository (`VAR00000/crucible`). Require passing public Windows CI before merging to `main` and before promotion, and local verification before activation.
 - For target projects, follow the [local verification contract](docs/REFERENCE.md#local-verification): the Runner alone executes required delivery checks, scoped to the captured project contract. Only observed target/check evidence permits Delivered.
 - A project's configured `checks` are its only quality policy, in any language. Infer them only where obvious (for example npm scripts, `cargo test`, `go test`); otherwise ask for explicit commands. Measurements such as coverage are ordinary checks. A missing tool fails or waits; it never silently passes.
 

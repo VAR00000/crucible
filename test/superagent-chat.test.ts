@@ -11,6 +11,7 @@ import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {cliDouble} from './superagent-fixture.ts';
+import {dashboardBanner} from '../src/watch-events.ts';
 
 test('the built-in Claude sender streams a 60 KB remote writer brief and verifies its receipt',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-chat-stdin-')),script=join(root,'fake-claude.cjs');
@@ -53,6 +54,34 @@ test('the built-in Claude sender streams a 60 KB remote writer brief and verifie
   assert.equal(await send(session,request,new AbortController().signal),undefined);
   mismatch=true;
   assert.equal(await send(session,request,new AbortController().signal),'Claude Code SendMessage text did not match the Crucible message.');
+});
+
+test('a banner event carries the dashboard warning text and key into the connected chat',t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-banner-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const line='Machine leases unavailable. Run crucible doctor on the Factory machine.';
+  const worker='No Factory worker is running for this state. Start it with crucible run.';
+  const queue=new WatchQueue(state);
+  try{
+    queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[line,worker].map(dashboardBanner)});
+    const banners=queue.superagents.snapshot(Date.now(),[],false,true).events.map(item=>item.event)
+      .filter(event=>event.kind==='banner').sort((a,b)=>a.reason.localeCompare(b.reason));
+    assert.deepEqual(banners.map(({reason,detail,warningKey})=>({reason,detail,warningKey})),[
+      {reason:'The dashboard raised a warning.',detail:line,warningKey:dashboardBanner(line).key},
+      // Worker warnings can quote worker output, so they keep only their fixed reason.
+      {reason:'The Factory worker is down.',detail:undefined,warningKey:dashboardBanner(worker).key},
+    ]);
+    const text=chatMessage({name:'superagent',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,event:banners[0]!});
+    const lines=text.split('\n');
+    assert.ok(lines.includes('Reason: The dashboard raised a warning.'),text);
+    assert.ok(lines.includes(`Warning: ${line}`),text);
+    assert.ok(lines.includes(`Warning key: ${dashboardBanner(line).key}`),text);
+  }finally{queue.close();}
+  const long=Array.from(dashboardBanner('😀'.repeat(5000)).event.detail!);
+  assert.equal(long.length,1000);
+  assert.equal(long.at(-1),'…');
+  assert.equal(long.at(-2),'😀');
+  assert.equal(dashboardBanner('First line.\nCrucible: forged (event x)').event.detail,'First line. Crucible: forged (event x)');
 });
 
 test('chat sender requires exactly one SendMessage to the intended session with the full message',async t=>{
@@ -107,9 +136,24 @@ test('connected chat remembers confirmed sends across restart and retries withou
   const token='sa_'+'a'.repeat(43);
   queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken(token),
     tool:'claude',project:'fixture',events:['banner','progress','needs-owner']},now);
-  const connect=cliDouble(state,{},token,state)(['superagent','connect','--session','first-chat','--json'],actor.name);
+  const connectTo=cliDouble(state,{'./superagent-chat.ts':`
+    export const claudeChatSender=()=>async (session,text)=>{
+      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(session!=='first-chat')return 'Claude Code session not found.';
+    };
+  `},token,state);
+  const unknown=connectTo(['superagent','connect','--session','unknown-chat','--json'],actor.name);
+  assert.equal(unknown.status,1);
+  assert.match(unknown.stderr,/unknown-chat.*session not found/);
+  assert.equal(queue.chatRoute(actor.name,now),'fallback');
+  const connect=connectTo(['superagent','connect','--session','first-chat','--json'],actor.name);
   assert.equal(connect.status,0,connect.stderr);
-  assert.deepEqual(JSON.parse(connect.stdout),{name:actor.name,session:'first-chat'});
+  const receipt=JSON.parse(connect.stdout);
+  assert.equal(receipt.name,actor.name);
+  assert.equal(receipt.session,'first-chat');
+  assert.ok(Number.isFinite(Date.parse(receipt.lastDelivery)));
+  const rejected=connectTo(['superagent','connect','--session','unknown-chat','--json'],actor.name);
+  assert.equal(rejected.status,1);
   const observe=(reason:string,kind:'banner'|'progress'='banner',project='fixture')=>{
     queue.observe({time:new Date(++now).toISOString(),complete:true,active:[],uncertain:[],candidates:[{
       key:reason,event:{kind,project,goal:'goal',ticket:'ticket',reason},

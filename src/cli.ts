@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './local-app-data.ts';
 import {invocationSpendReport} from './invocation-cost.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync, readFileSync,writeFileSync } from 'node:fs';
@@ -36,12 +37,13 @@ import {applyInstallationEnvironment, distributionRoot, readInstallation, regist
   type Installation} from './installation-profile.ts';
 
 import {watchCommand,type WatchCommand} from './watch-cli.ts';
-import {drainOwnerWakes,readRemoteWriterRequests,WatchQueue} from './watch-queue.ts';
+import {drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,WatchQueue} from './watch-queue.ts';
 import type {RemoteWriterReport} from './remote-writer.ts';
 import {leaseKinds,type LeaseKind} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import type {LeaseCommand} from './lease-cli.ts';
 import type {SuperagentInvocation} from './superagent-cli.ts';
+import {SuperagentTokenPathError} from './superagent-queue.ts';
 import {assertSuperagentStartText,captureSuperagentStart,retainSuperagentStart,SuperagentStartRefused} from './superagent-start.ts';
 import {inSuperagentWake} from './windows-job.ts';
 import {redactCredentials,reportOutput} from './report-output.ts';
@@ -63,8 +65,8 @@ const jsonUsage=' [--json]';
 const commands: Record<string, CommandSyntax> = {
   chat: {usage: ' [project.json] [intake-id] [--plain | --native]'+permissionUsage,
     operands: [0,2], options: ['plain','native','internal-foreground',...permissions]},
-  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--json]'+permissionUsage,
-    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','json',...permissions]},
+  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--dry-run] [--json]'+permissionUsage,
+    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','dry-run','json',...permissions]},
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report',...permissions]},
   send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
@@ -84,7 +86,7 @@ const commands: Record<string, CommandSyntax> = {
   'contract check': {usage: ' [project] [--json]', operands: [0,1], options: ['json']},
   open: {usage: ' <intake-id>', operands: [1,1]},
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
-  cleanup: {usage: ' [project.json]', operands: [0,1]},
+  cleanup: {usage: ' [--scratch | <project.json>]', options: ['scratch'], operands: [0,1]},
   release: {usage: ' [project.json]', operands: [0,1]},
   'promote-lesson': {usage: ' [project.json] <line-or-text>', operands: [1,2]},
   run: {usage: ' --intake <intake-id> [--event <id> --reason <text>]'+superagentUsage, options: ['intake','event','reason'], requires: 'intake'},
@@ -140,7 +142,11 @@ const commands: Record<string, CommandSyntax> = {
     operands:[1,1],requires:'name',options:['name','cron','at','note','json']},
   'schedule list': {usage:superagentUsage+jsonUsage,options:['json']},
   'schedule remove': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
-  'setup status': {usage:' [<project>]'+jsonUsage,operands:[0,1],options:['json']},
+  'setup checks add': {usage:' <name> [--project <project>] -- <command> [args...]',operands:[1,1],options:['project']},
+  'setup budget': {usage:' [--goal <tokens|usd:amount>] [--day <tokens|usd:amount>] [--project <project>]',options:['goal','day','project']},
+  'setup decline': {usage:' <stage> [--project <project>]',operands:[1,1],options:['project']},
+  'setup tracker none': {usage:' [--project <project>]',options:['project']},
+  'setup status': {usage:' [<project>] [--verify-checks]'+jsonUsage,operands:[0,1],options:['json','verify-checks']},
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
     options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
   doctor: {usage: ' [--install <checkout>] [--offline | [--deep] [--fix]] [--json]', options: ['install','offline','deep','fix','json'], installer: true},
@@ -151,7 +157,7 @@ const commands: Record<string, CommandSyntax> = {
   'skill-freshness-check': {usage: '', internal: true},
 };
 const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
-  'name','project','goal','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
+  'name','project','goal','day','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
   'as','session','url','commit','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
   'launcher','launcher-cwd',...wakeLimitOptions]);
@@ -164,13 +170,17 @@ function showUsage(command?: string, error?: string): never {
   const lines = Object.entries(commands).flatMap(([name,spec]) => {
     if (command ? name!==command&&!name.startsWith(command+' ') : spec.internal) return [];
     const state = command&&!spec.installer&&!name.startsWith('lease ') ? ' [--state <directory>]' : '';
-    return ['crucible '+name+spec.usage+state];
+    const syntax=name==='setup checks add'?spec.usage.replace(' -- ',state+' -- '):spec.usage+state;
+    return ['crucible '+name+syntax];
   });
   const usage = lines.length&&command ? 'Usage: '+lines.join('\n       ') :
     ['Usage: crucible [command] [--state <directory>]','crucible --help',...lines].join('\n');
   const direct = command==='watch'||command==='watch register'
     ? '\nFor a direct command, put --command <executable> -- <arg> [args...] last.' :
-    command==='superagent install'?'\nPass fixed launcher arguments after -- at the end of the command.':'';
+    command==='superagent install'?'\nReinstall with the same tool and scope to refresh the identity’s skills. Pass fixed launcher arguments after --.':
+    command==='superagent connect'?'\nIn the owner context, connect reads the selected identity’s stored token when the environment token is unset.':
+    command==='setup status'?'\nUse --verify-checks in the owner context after saving approved local checks.':
+    command==='intake'?'\nIn a superagent chat, use --as <name> to dispatch with the identity’s project grant.':'';
   writeFileSync(error?2:1, (error ? error+'\n' : '')+usage+direct+'\n');
   process.exit(error?1:0);
 }
@@ -201,11 +211,13 @@ function parseCommandLine(input: string[]) {
     writeFileSync(2,'Machine leases are off. Set CRUCIBLE_MACHINE_LEASES=1 to enable them.\n');
     process.exit(1);
   }
-  const child = base+' '+words[0];
+  const setupAction='setup '+words.slice(0,2).join(' ');
+  const actionWords=base==='setup'&&Object.hasOwn(commands,setupAction)?2:1;
+  const child = base+' '+words.slice(0,actionWords).join(' ');
   const grouped=['watch','project','contract','notify','lease','superagent','schedule','remote-run'].includes(base??'');
   const subcommand = (grouped||base==='setup')&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
-  if (subcommand) words.shift();
+  if (subcommand) words.splice(0,actionWords);
   const command = name??'chat';
   const spec = (subcommand||!command.includes(' '))&&Object.hasOwn(commands,command) ? commands[command] : undefined;
   const known = spec||grouped ? name : undefined;
@@ -236,6 +248,7 @@ function parseCommandLine(input: string[]) {
   }
   if (spec.requires&&!options.has(spec.requires)) fail('--'+spec.requires+' is required.');
   if (name==='superagent connect'&&!options.has('session')) fail('--session is required.');
+  if (name==='setup status'&&options.has('verify-checks')&&options.has('as')) fail('--verify-checks requires the owner context.');
   if (name==='remote-run started'&&!options.has('session')) fail('--session is required.');
   if (name==='remote-run failed'&&!options.has('reason')) fail('--reason is required.');
   if (name==='schedule add'&&!options.has('cron')&&!options.has('at')) fail('Choose --cron or --at.');
@@ -247,7 +260,10 @@ function parseCommandLine(input: string[]) {
   const watcher = name?.startsWith('watch ') ? name.slice(6) as WatchCommand : undefined;
   const lease = name?.startsWith('lease ') ? name.slice(6) as LeaseCommand : undefined;
   const forwarding = watcher==='register'&&options.has('command')||lease==='run'||
-    name==='superagent install'&&options.has('launcher');
+    name==='superagent install'&&options.has('launcher')||name==='setup checks add';
+  if(name==='setup checks add'&&!tail?.[0])fail('Use -- followed by a check command.');
+  if(name==='setup budget'&&!options.has('goal')&&!options.has('day'))fail('Provide --goal or --day.');
+  if(name?.startsWith('setup ')&&name!=='setup checks add'&&tail)fail('Only setup checks add accepts a command after --.');
   if(lease==='run'&&!tail?.[0])fail('Use -- followed by a command.');
   if(lease&&lease!=='run'&&tail)fail('Only lease run accepts a command after --.');
   if(options.has('kind')&&!leaseKinds.includes(options.get('kind') as LeaseKind))fail('Choose suite, scenario, browser, agent or build for --kind.');
@@ -264,6 +280,8 @@ function parseCommandLine(input: string[]) {
   const limit = name==='status'&&!options.has('intake') ? 0 : max;
   if (operands.length<min||operands.length>limit||operands.includes(''))
     fail('Unexpected or missing positional arguments.');
+  if(name==='cleanup'&&options.has('scratch')&&operands.length)
+    fail('Use --scratch without a project file.');
   if(name==='land'&&options.has('in-progress')===(operands.length===2))
     fail('Provide a commit range or use --in-progress.');
   if(lease==='release'){
@@ -311,16 +329,22 @@ const input = process.argv.slice(2);
 const {args,options,spec,command:commandName,watcher,lease,commandArgs,foregroundLaunch,flags} = parseCommandLine(input);
 const startupCommand = args[0]!;
 const asSuperagent=options.get('as'),superagentToken=process.env.CRUCIBLE_SUPERAGENT_TOKEN,superagentRun=process.env.CRUCIBLE_SUPERAGENT_RUN;
-if(!asSuperagent){
+const missingIntakeIdentity='Intake without --as would act as owner. Use --as <name> for the scoped superagent identity or ask the owner to run this command.';
+let ownerConnect=false;
+if(!asSuperagent||commandName==='superagent connect'&&superagentToken===undefined){
   const marker=superagentToken!==undefined||superagentRun!==undefined||process.env.CRUCIBLE_SUPERAGENT_NAME!==undefined||
     process.env.CRUCIBLE_SUPERAGENT_SESSION!==undefined;
   let protectedWake=marker;
-  try{protectedWake||=inSuperagentWake(process.pid);}
+  try{
+    protectedWake||=inSuperagentWake(process.pid);
+    ownerConnect=commandName==='superagent connect'&&!protectedWake;
+  }
   catch(error){
     if(commandName!=='doctor')console.error(`Could not check superagent wake membership. ${(error as Error).message} Run crucible doctor for details.`);
   }
-  if(protectedWake){
-    console.error('Use --as <name> in a superagent session or ask the owner to run this command.');
+  if(!asSuperagent&&protectedWake){
+    console.error(startupCommand==='intake'?missingIntakeIdentity:
+      'Use --as <name> in a superagent session or ask the owner to run this command.');
     process.exit(1);
   }
 }
@@ -342,6 +366,16 @@ if(lease&&!asSuperagent){
   try{code=await leaseCommand(lease,options,operand,commandArgs);}
   catch(error){writeFileSync(2,(error as Error).message+'\n');}
   process.exit(code);
+}
+if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
+  try{
+    const {formatScratchCleanup,pruneTestScratch,scratchRegistries}=await import('./test-scratch.ts');
+    writeFileSync(1,formatScratchCleanup(await pruneTestScratch(scratchRegistries(process.cwd())))+'\n');
+    process.exit(0);
+  }catch(error){
+    writeFileSync(2,(error as Error).message+'\n');
+    process.exit(1);
+  }
 }
 const stateOption = options.get('state');
 const explicitState = stateOption ?? stateOverride();
@@ -368,6 +402,16 @@ try{
   state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? (humanStart
     ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA??'.')));
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
+if(startupCommand==='intake'&&!asSuperagent){
+  // Claude Code marks its shell tools with CLAUDECODE; older versions omit the session ID.
+  const sessionId=process.env.CLAUDE_CODE_SESSION_ID||undefined;
+  if(sessionId||process.env.CLAUDECODE){
+    try{
+      if(explicitState===undefined)state=await repositoryState(process.cwd(),state);
+      if(isConnectedSuperagentChat(state,sessionId))throw Error(missingIntakeIdentity);
+    }catch(error){console.error(redactCredentials((error as Error).message));process.exit(1);}
+  }
+}
 const jsonOutput = options.has('json');
 const output=()=>reportOutput(state);
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
@@ -391,7 +435,7 @@ if(asSuperagent||watcherCommand){
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
       const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
-      superagentContext=await authorizeSuperagent(state,commandName,asSuperagent,superagentToken,superagentRun,options,args.slice(2),input);
+      superagentContext=await authorizeSuperagent(state,commandName,asSuperagent,superagentToken,superagentRun,options,args.slice(2),input,ownerConnect);
       if(commandName==='notify escalate'){
         const queued=queueSuperagentEscalation(state,args[2]!,superagentContext,options.get('reason'));
         const {notifyCommand}=await import('./notify-command.ts');
@@ -433,7 +477,8 @@ if(asSuperagent||watcherCommand){
     }
   }catch(error){
     const message=error instanceof Error?error.message:String(error);
-    console.error(output().text(superagentToken?message.replaceAll(superagentToken,'[credential redacted]'):message));
+    const secret=error instanceof SuperagentTokenPathError?undefined:superagentToken;
+    console.error(output().text(secret?message.replaceAll(secret,'[credential redacted]'):message));
     process.exit(await ownerWakeExit(1));
   }
 }
@@ -446,13 +491,40 @@ if(commandName==='setup status'){
     const selector=args[2]??scope;
     if(explicitState===undefined&&!superagentContext)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
-    const status=await readSetupStatus(state,selector,{identity:superagentContext?.actor.name,registeredOnly:!!superagentContext});
+    const status=await readSetupStatus(state,selector,{identity:superagentContext?.actor.name,registeredOnly:!!superagentContext,
+      verifyChecks:options.has('verify-checks'),sessionId:process.env.CLAUDE_CODE_SESSION_ID||undefined});
+    if(jsonOutput&&status.repository.registered&&status.dashboard.projectPath){
+      const {ensureDashboard}=await import('./dashboard-launch.ts');
+      try{
+        const dashboard=await ensureDashboard(state,{startOnly:true});
+        if(dashboard){
+          status.dashboard.url=new URL(status.dashboard.projectPath,dashboard.url).href;
+          status.dashboard.reason=null;
+        }
+      }catch(error){
+        if(error instanceof Error)status.dashboard.reason=error.message.split(/\r?\n/,1)[0]||status.dashboard.reason;
+      }
+    }
     writeFileSync(1,(jsonOutput?output().json(status):output().text(formatSetupStatus(status)))+'\n');
     process.exit(0);
   }catch(error){
     writeFileSync(2,redactCredentials((error as Error).message)+'\n');
     process.exit(1);
   }
+}
+if(commandName.startsWith('setup ')){
+  try{
+    const selector=options.get('project');
+    if(explicitState===undefined)state=await repositoryState(selector&&existsSync(selector)
+      ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
+    const {writeSetupSettings}=await import('./setup-settings.ts');
+    const file=writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs);
+    writeFileSync(1,output().text('Saved project setup in '+file)+'\n');
+  }catch(error){
+    writeFileSync(2,output().text((error as Error).message)+'\n');
+    process.exitCode=1;
+  }
+  process.exit();
 }
 if(startupCommand==='dashboard'&&options.has('ensure')){
   try {
@@ -754,6 +826,7 @@ try {
       `Warning: ${JSON.stringify(uncommitted.path)} differs from the committed version on ${project.target}. Commit it to align the project file with the delivery branch.`));
     if(!start)(await import('./dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
     const previous = args[3] ? store.intake(args[3]) : undefined;
+    if(start&&previous)(await import('./superagent-start.ts')).retrySuperagentStart(state,start,previous);
     const retried = options.get('retry-from');
     if(previous&&retried)throw Error('Run again starts a fresh intake.');
     const reportFile=options.get('retry-report');
