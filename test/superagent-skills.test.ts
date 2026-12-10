@@ -81,6 +81,9 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(setup,/Crucible setup: <stage>/);
   assert.match(setup,/first request/i);
   assert.match(read('crucible-intake'),/intake\.workflow/);
+  const defects=readFileSync(join(skills,'crucible-superagent','references','crucible-bugs.md'),'utf8');
+  assert.ok(defects.includes('https://github.com/VAR00000/crucible/issues'));
+  assert.match(defects,/owner explicitly asks[^.]*`gh issue create --repo VAR00000\/crucible`[^.]*neutral draft/i);
 
   const setupFile=join(skills,'crucible-setup','SKILL.md');
   writeFileSync(setupFile,'Custom setup');

@@ -17,7 +17,7 @@ export function fixture(t:TestContext,root=tmpdir()){
   return {state,queue,superagents:queue.superagents};
 }
 
-export function cliDouble(state:string,modules:Record<string,string>,token:string,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
+export function cliDouble(state:string,modules:Record<string,string>,token:string|undefined,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
   const preload=join(state,'cli-double.mjs'),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
   const run=randomUUID();
