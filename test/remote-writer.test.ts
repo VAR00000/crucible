@@ -380,7 +380,13 @@ test('a remote writer request reaches the connected chat once and accepts only m
   });
 
   const token='sa_'+'a'.repeat(43),otherToken='sa_'+'b'.repeat(43);
-  const cli=cliDouble(state,{},token,state),other=cliDouble(state,{},otherToken,state);
+  const modules={'./superagent-chat.ts':`
+    export const claudeChatSender=()=>async (session,text)=>{
+      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(!['connected-chat','unrelated-chat'].includes(session))return 'Claude Code session not found.';
+    };
+  `};
+  const cli=cliDouble(state,modules,token,state),other=cliDouble(state,modules,otherToken,state);
   queue.installSuperagent({...superagentDefaults,name:'writer-chat',credential:'fixture',tokenHash:hashSuperagentToken(token),tool:'claude'});
   queue.installSuperagent({...superagentDefaults,name:'other-chat',credential:'fixture',tokenHash:hashSuperagentToken(otherToken),tool:'claude'});
   const run=(args:string[],name?:string)=>cli(args,name);

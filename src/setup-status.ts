@@ -3,17 +3,18 @@ import {join} from 'node:path';
 import {DEFAULT_CHECK_BUDGET,parseCheckBudget} from './check-budget.ts';
 import {parseConfigurationJson} from './configuration-file-error.ts';
 import {projectContractStatus} from './contract-cli.ts';
-import {readDashboardRecord} from './dashboard-launch.ts';
+import {recommendCostBudgets} from './cost-budget.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
 import {selectProject} from './project-selection.ts';
 import {parseProjectChecks} from './project.ts';
 import {localProjectGit,uncommittedProjectFile} from './project-setup-findings.ts';
+import {setupCheckResults} from './setup-checks.ts';
 import {FactoryStore} from './store.ts';
 import {invocationTimeouts} from './timeouts.ts';
 import {assertPrivateRemoteWriterOrigin} from './tracker.ts';
 import {readSuperagentSetup} from './watch-queue.ts';
 
-type SetupState='done'|'missing'|'declined';
+type SetupState='done'|'missing'|'declined'|'failing';
 const item=(status:SetupState,reason:string)=>({status,reason});
 type SetupConfiguration=NonNullable<Awaited<ReturnType<typeof readProjectSetup>>['config']>;
 
@@ -26,8 +27,12 @@ function effectiveChecks(config:SetupConfiguration|undefined){
   }catch{/* An invalid configuration supplies no effective check policy. */}
 }
 
-export async function readSetupStatus(state:string,selector?:string,{localAppData,identity,registeredOnly=false}:{
-  localAppData?:string;identity?:string;registeredOnly?:boolean;
+/**
+ * Reads the project's setup. `sessionId` names the asking Claude Code chat; a chat stage connected to another session is
+ * not done for it, because holds and events would never reach the chat the owner is using.
+ */
+export async function readSetupStatus(state:string,selector?:string,{localAppData,identity,registeredOnly=false,verifyChecks=false,sessionId}:{
+  localAppData?:string;identity?:string;registeredOnly?:boolean;verifyChecks?:boolean;sessionId?:string;
 }={}){
   let projects;
   try{projects=registeredProjects(state);}catch{/* Repository inspection is available without the project registry. */}
@@ -65,10 +70,27 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   }catch{/* Project-wide registrations are still readable if goals are unavailable. */}
   let superagentSetup;
   try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
-  const {registrations,chats,chatFailures}=superagentSetup??{};
-  const agents=registrations?.map(({name,tool,paused})=>({name,tool,paused,chat:chats?chats.get(name)??'missing':'unknown',
-    chatFailure:chatFailures?.get(name)}));
+  const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{};
+  const agents=registrations?.map(({name,tool,paused,grants})=>{
+    const chatSession=chatSessions?.get(name);
+    // A connection stored without its session ID cannot be ruled out, so it counts as this chat.
+    const elsewhere=!!(sessionId&&chatSession?.sessionId&&chatSession.sessionId!==sessionId);
+    // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
+    return {name,tool,paused,grants,chat:chats?chats.get(name)??'unused':'unknown',
+      ...(sessionId&&chatSession?{chatHere:!elsewhere}:{}),chatFailure:chatFailures?.get(name)};
+  });
   const connected=agents?.some(agent=>agent.chat==='connected');
+  const connectedHere=agents?.filter(agent=>agent.chat==='connected'&&agent.chatHere!==false)??[];
+  const connectedElsewhere=connectedHere.length?undefined:agents?.find(agent=>agent.chat==='connected');
+  // Setup is complete only when the chat's identity can start requests without another approval.
+  const granted=agents?.some(agent=>agent.grants.length>0);
+  const connectedGranted=connectedHere.some(agent=>agent.grants.length>0);
+  const noStartGrant=`Grant start with crucible superagent permissions <identity> --grant start --project ${id??'<project>'}.`;
+  const deliveries=agents?.flatMap(({name})=>{
+    const time=chatDeliveries?.get(name);
+    return time===undefined?[]:[time];
+  })??[];
+  const lastDelivery=deliveries.length?new Date(Math.max(...deliveries)).toISOString():null;
   const chatFailure=agents?.find(agent=>agent.chatFailure)?.chatFailure;
   let remoteWriterStatus:ReturnType<typeof item>;
   if(!details.remoteWriters?.enabled)remoteWriterStatus=pending('remoteWriters','Remote writers are disabled for this project.');
@@ -86,22 +108,38 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     }
   }
   const dashboardPath=id?'/project?'+new URLSearchParams({project:id}):undefined;
-  const dashboard=readDashboardRecord(join(state,'dashboard'));
   const repositoryStatus=!projects?item('missing','The project registry could not be read.'):
     !git?item('missing','Git repository information is unavailable.'):
     details.identity&&registered?item('done','The Git project is registered.'):
     item('missing',details.identity?'Project configuration is present. Register the project to open its dashboard page.':
       file?'The project identity could not be read.':'Git is present. Project configuration is missing.');
-  const checksStatus=pendingCommit(configurationUnavailable?item('missing','Configured check commands are unavailable.'):
-    checksProblem?unreadable('Checks',checksProblem):checks.length?item('done','Required check commands are configured.'):
+  const checkPolicy=checksProblem?undefined:effectiveChecks(config);
+  const verification=file&&checkPolicy?setupCheckResults(state,path,file,checkPolicy.checks,checkPolicy.timeout,verifyChecks&&!identity):undefined;
+  const results=verification?.results.length?verification.results:undefined;
+  const unverified=verification?.unverified??[];
+  const failing=results?.filter(result=>result.exitCode!==0);
+  const checksBase=failing?.length?item('failing',failing.map(({name,exitCode,error})=>
+    `${name} ${exitCode===null?'could not complete ('+(error??'unknown reason')+')':'exited with code '+exitCode}.`).join(' ')):
+    pendingCommit(configurationUnavailable?item('missing','Configured check commands are unavailable.'):
+    checksProblem?unreadable('Checks',checksProblem):
+    checks.length?item('done','Required check commands are configured and have passed once.'):
+    containsCode===false&&config?.bootstrap===true?item('done','Bootstrap is configured. The first ticket declares the checks.'):
     pending('checks',candidates.length?'Check candidates were inferred from repository files.':'No check commands are configured.'),
-    'checks',!!uncommitted&&!isDeepStrictEqual(effectiveChecks(config),effectiveChecks(committed)));
+    'checks',!!uncommitted&&!isDeepStrictEqual(checkPolicy,effectiveChecks(committed)));
+  // A saved check is not done before it has run once.
+  const checksStatus=checksBase.status==='done'&&checks.length&&unverified.length?
+    item('missing',`${unverified.join(', ')} ${unverified.length===1?'has':'have'} not run yet. `+
+      'Run crucible setup status --verify-checks in the owner context to run each new check once.'):checksBase;
+  const budgetRecommendation=budgetsProblem?undefined:recommendCostBudgets(roles,details.prices);
   remoteWriterStatus=stage(remoteWriterStatus,'remoteWriters','remoteWriters');
   let contractCoverage;
   try{contractCoverage=projectContractStatus(state,selection);}
   catch{contractCoverage={summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};}
+  const readyWithDefaults=!!(git&&target&&!uncommitted&&!problem&&!checksProblem&&!trackerProblem&&!modelsProblem&&
+    !roleProblems.length&&!permissionsProblem&&!budgetsProblem&&(!details.remoteWriters?.enabled||remoteWriterStatus.status==='done')&&
+    (checks.length||candidates.length)&&readiness.some(finding=>finding.kind==='architecture'&&finding.ready));
   return {
-    project:id??null,
+    project:id??null,state,readyWithDefaults,
     repository:{...stage(repositoryStatus,'repository','id','repo','target'),
       state:containsCode===undefined?'unknown':containsCode?'existing code':git&&!file&&!registered?'plain git':'empty',
       path,configFile:file??null,git,registered:!!registered,containsCode:containsCode??null,target:target??null,
@@ -110,7 +148,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         remotes.length?item('done','Git has a configured remote.'):pending('remote','Git has no configured remote.'),'remote'),
         origin:remotes?.includes('origin')??false},
       tracker:{...trackerStatus,type:configurationUnavailable||trackerProblem?null:tracker.type}},
-    checks:{...checksStatus,configured:checks,candidates},
+    checks:{...checksStatus,configured:checks,candidates,recommendation:containsCode===false?'bootstrap' as const:undefined,results,unverified},
     contractCoverage,
     readiness:[...readiness.filter(({kind})=>!(kind==='tracker'&&(trackerProblem||configurationUnavailable)||
       kind==='checks'&&(checksProblem||configurationUnavailable))).map(({kind,line,ready})=>{
@@ -130,18 +168,25 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       effective:permissions??null},
     budgets:{...stage(budgetsProblem?unreadable('Budgets',budgetsProblem):
       Object.keys(budgets).length?item('done','Spending limits are configured.'):
-      pending('budgets',budgetsAvailable?'No spending limits are configured.':'Spending limits are unavailable.'),'budgets','costBudgets'),limits:budgets},
-    superagent:{registration:stage(agents?.length?item('done','A superagent is registered for this project.'):
+      pending('budgets',budgetsAvailable?'No spending limits are configured.':'Spending limits are unavailable.'),'budgets','costBudgets'),
+      limits:budgets,recommendation:budgetRecommendation},
+    superagent:{registration:stage(granted?item('done','A superagent is registered and may start work for this project.'):
+      agents?.length?item('missing',noStartGrant):
       pending('registration',registrations?'No superagent is registered for this project.':'The superagent registry could not be read.'),'registration'),
-      chat:stage(connected?item('done','A registered superagent has a chat connection.'):
+      chat:{...stage(connectedElsewhere?item('missing',`Holds and events for ${connectedElsewhere.name} go to another Claude Code chat, `+
+          `not this one. To receive them here, run crucible superagent connect --session "<this session name>" --as ${connectedElsewhere.name}.`):
+        connectedHere.length&&!connectedGranted?item('missing','The connected superagent chat cannot start work yet. '+noStartGrant):
+        connectedHere.length?item('done','A registered superagent has a verified chat connection'+
+          (connectedHere.some(agent=>agent.chatHere)?' to this chat.':'.')):
         registrations&&!chats?item('missing','Superagent chat connections could not be read.'):
         chatFailure?item('missing','Chat delivery failed. '+chatFailure):
         pending('chat',
-          registrations?'No registered superagent has a chat connection.':'Chat connection status is unavailable.'),'chat'),
+          registrations?'No registered superagent has a verified chat connection.':'Chat connection status is unavailable.'),'chat'),lastDelivery},
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
     intakeWorkflow:details.intakeWorkflow,
-    dashboard:{projectPath:dashboardPath??null,url:dashboardPath&&dashboard?new URL(dashboardPath,'http://127.0.0.1:'+dashboard.port).href:null},
+    dashboard:{projectPath:dashboardPath??null,url:null as string|null,reason:(registered&&dashboardPath
+      ?'The dashboard address could not be verified.':'Register the project to open its dashboard page.') as string|null},
     ...(problem?{problem}:{}),
   };
 }
@@ -151,11 +196,13 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
   const detail='detail' in contractCoverage?contractCoverage.detail:undefined;
   const line=(label:string,value:{status:SetupState;reason:string})=>label+' ['+value.status+'] '+value.reason;
   return [
+    'State '+status.state,
     line('Repository ('+repository.state+')',repository),
     '  '+repository.path+(repository.target?' · '+repository.target:''),
     ...(repository.uncommitted.length?['  Uncommitted project files · '+repository.uncommitted.join(', ')]:[]),line('Remote',repository.remote),
     line('Tracker'+(repository.tracker.type?' ('+repository.tracker.type+')':''),repository.tracker),
     line('Checks',checks),
+    ...(checks.recommendation?['  Recommended check policy · '+checks.recommendation]:[]),
     ...checks.configured.map(check=>'  '+check.stage+' · '+check.name+('executable' in check?' · '+check.executable:'')),
     ...checks.candidates.map(check=>'  Candidate · '+check.stage+' · '+[check.executable,...check.args].join(' ')),
     'Contract coverage · '+contractCoverage.summary,...(detail?['  '+detail]:[]),
@@ -164,9 +211,13 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...models.findings.map(({role,reason})=>line('  '+role,item('missing','Settings could not be read. '+reason))),
     line('Permissions',permissions),...(permissions.effective?['  '+JSON.stringify(permissions.effective)]:[]),
     line('Budgets',budgets),...(Object.keys(budgets.limits).length?['  '+JSON.stringify(budgets.limits)]:[]),
+    ...(budgets.recommendation?['  Recommended limits · '+JSON.stringify(budgets.recommendation)]:[]),
     line('Superagent registration',superagent.registration),line('Superagent chat',superagent.chat),
-    ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+(agent.paused?' · paused':'')+
-      (agent.chatFailure?' · '+agent.chatFailure:'')),
+    ...(superagent.chat.lastDelivery?['  Last successful delivery '+superagent.chat.lastDelivery]:[]),
+    ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+
+      (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.paused?' · paused':'')+
+      (agent.chatFailure?' · '+agent.chatFailure:'')+
+      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project).join('')),
     line('Remote writers',remoteWriters),'Intake workflow '+status.intakeWorkflow,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');
