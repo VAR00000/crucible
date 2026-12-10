@@ -79,7 +79,7 @@ function agentsGuide(checks: CheckEntry[],existingCode:boolean): string {
     ? checks.map(check => `- ${check.name}: \`${formatCheck(check)}\``)
     : [existingCode?'- Declare this project’s commands under `checks` in crucible.json.':
       '- Declared under `checks` in crucible.json once the project has its first code.'];
-  return ['# Agent instructions', '', 'Run these checks from the repository root; all must pass before a change is done:', ...commands, '',
+  return ['For Crucible workers (Developer, Verifier). A chat superagent does not implement; it hands requests to Crucible.', '', 'Run these checks from the repository root; all must pass before a change is done:', ...commands, '',
     'Add or update tests for every behaviour change, and observe a failing test before the fix.',
     'Keep the check commands in crucible.json in step with how the project is really built and tested.', ''].join('\n');
 }

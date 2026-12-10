@@ -126,7 +126,7 @@ export class WatchDelivery {
     try {failure=await this.sendChat(claim.session,chatMessage(claim),signal);}
     catch {failure='Chat send command could not start.';}
     const retryAt=this.now()+this.retryMs*2**Math.min(claim.attempt-1,4);
-    await this.settle(()=>this.queue.settleChatSend(claim,failure,retryAt));
+    await this.settle(()=>this.queue.settleChatSend(claim,failure,retryAt,this.now()));
   }
 
   private async deliver(name:string,auto:boolean) {
