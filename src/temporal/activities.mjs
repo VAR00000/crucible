@@ -59,6 +59,8 @@ import {effectiveProvider,recordBackendRebind} from '../backend-rebind.ts';
 import {suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {claimVerifierTransport,inspectCandidate,verifierDispatchCancelled,verifierDispatchRecorded,verifierRevisionMatches,verifierRevisionReason,
   verifierStartupCancelled,verifierStopReason,verifierStopRecorded} from '../verifier-transport-dispatch.ts';
+// Windows paths compare case-insensitively; other filesystems keep the case Git reports.
+const foldCase=path=>process.platform==='win32'?path.toLowerCase():path;
 export {preparePolicy};
 export {resolveRemoteCi,pushRemoteCi,runRemoteCiExport,inspectRemoteCi,removeRemoteCi,recordRemoteCi} from './ci-activities.mjs';
 export async function prepareCheckWorkspace(project,path,candidate){
@@ -492,7 +494,7 @@ export async function stopPublication(owner,review,candidate){
   const context=Context.current(),heartbeat=globalThis.setInterval(()=>context.heartbeat({stoppingPublication:owner.id}),1000);
   try{
   context.heartbeat({stoppingPublication:owner.id});
-  const directory=realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const directory=foldCase(realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   const database=join(directory,'herdr-factory-owner.sqlite');
   const publication=publicationInvocation(owner,review.project,candidate,review.base,database,review.publicationRetry);
   const lock=existsSync(database)?new DatabaseSync(database,{readOnly:true}):undefined;
@@ -523,7 +525,7 @@ export async function reconcileAmendedPublication(owner,review){
   const heartbeat=globalThis.setInterval(()=>context.heartbeat({reconcilingPublication:owner.id}),1000);
   try{
     context.cancellationSignal.throwIfAborted();
-    const directory=realpathSync.native(await git.command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const directory=foldCase(realpathSync.native(await git.command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
     const database=join(directory,'herdr-factory-owner.sqlite'),path=join(owner.directory,'publication-amendment-reconciliation.json');
     if(!existsSync(database)){publicationOwnership(null,review.temporalRoute);return {base:review.base};}
     lock=new DatabaseSync(database);lock.exec('PRAGMA busy_timeout=1000');
@@ -667,7 +669,7 @@ async function sealIntegrationPublication(lock,git,project,directory,workflowId,
 export async function settleIntegrationPublication({manifest,identity,group,members}){
   const {project,route,intake,directory:goalDirectory}=readGoal(manifest),git=new GitDelivery();
   const directory=group.settlementDirectory??join(goalDirectory,identity,'developer');
-  const common=realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const common=foldCase(realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   using lock=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
   lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
   const retained=JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
@@ -730,7 +732,7 @@ async function publicationCommits(git,project,base,candidate){
 
 export async function recordGoalPublicationOutcome(manifest,outcome){
   const {project,route,directory,intake}=readGoal(manifest),execution=Context.current().info.workflowExecution;
-  const common=realpathSync.native(await new GitDelivery().command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const common=foldCase(realpathSync.native(await new GitDelivery().command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   const database=join(common,'herdr-factory-owner.sqlite');
   if(!existsSync(database))return;
   using lock=new DatabaseSync(database);
@@ -754,7 +756,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(outcome.failure||outcome.failureCode)throw Error('Delivery requires a successful author invocation');
     const {project,base,integrationGroup:group}=review,candidate=outcome.verification?.candidate,git=new GitDelivery();
     if(!project||!policy?.policyHash||!candidate||outcome.verification?.pass!==true)throw Error('Delivery needs a configured project and independent candidate evidence');
-    const common=async cwd=>realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const common=async cwd=>foldCase(realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')));
     const directory=await common(project.repo);
     if(await common(owner.cwd)!==directory||await common(verifier.cwd)!==directory)throw Error('Delivery evidence belongs to another repository');
     const database=join(directory,'herdr-factory-owner.sqlite');
@@ -1010,7 +1012,7 @@ export async function prepareSourceReconciliation(owner,project,base,identity,co
   if(!/^[a-f0-9]{40,64}$/.test(base))throw Error('Invalid reconciliation base');
   const git=new GitDelivery();
   const common=cwd=>git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir');
-  if(realpathSync.native(await common(owner.cwd)).toLowerCase()!==realpathSync.native(await common(project.repo)).toLowerCase())
+  if(foldCase(realpathSync.native(await common(owner.cwd)))!==foldCase(realpathSync.native(await common(project.repo))))
     throw Error('Reconciliation belongs to another repository');
   return {id:identity,directory:join(owner.directory,'reconcile-'+identity),cwd:owner.cwd,executable:process.execPath,timeoutMs:300000,
     args:['-e',`const {execFileSync,spawnSync}=require('node:child_process');
@@ -1091,7 +1093,7 @@ export async function currentBackendSelection(invocation){
     if(selection.requested||!selection.backend||!selection.active)return;
     const repo=store.projects().find(item=>item.id===selection.active)?.repo;
     if(!repo)return;
-    const git=new GitDelivery(),common=async cwd=>realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const git=new GitDelivery(),common=async cwd=>foldCase(realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')));
     try{if(await common(invocation.cwd)!==await common(repo))return;}catch{return;}
     return selection.backend;
   }finally{store.close();}

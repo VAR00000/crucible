@@ -10,7 +10,8 @@
 - Drain goals and close Orchestrators before activation. See [activation and migration](docs/REFERENCE.md#activation-and-migration) for custom states and `--force`.
 - Prioritize simplicity and reliable execution on other repositories. Fix execution behavior rather than rebuilding the Factory.
 - Keep the accepted Orchestrator, Architect, DevLead and Developer delegation model, with one accountable Developer per atomic assignment and independent verification. Do not introduce extra permanent roles, approval rounds, repeated intake, preparation-only phases or tracking subsystems.
-- Native Windows is the execution target. Support the accepted Copilot/Codex/Claude adapter and Temporal architecture without claiming unverified provider parity.
+- Native Windows is the production platform: install, activation, operations and deployment run only there. Linux is supported for developing and testing Crucible itself, never for operations. Support the accepted Copilot/Codex/Claude adapter and Temporal architecture without claiming unverified provider parity.
+- Never remove or degrade a Windows code path for Linux. Put Linux behavior beside the Windows path, selected by platform. Every change must pass the full Windows CI before it merges to `main`; a Linux result never replaces it.
 - Managed target repositories remain local-only unless publication is authorized by their own contract or the human.
 
 ## Development and verification

@@ -23,6 +23,7 @@ import { delegateTemporalIntake } from '../../src/temporal/delegate-intake.mjs';
 import { prepareRootAssignment } from '../../src/temporal/root-assignment.ts';
 import { prepareAssignments } from '../../src/temporal/assignments.mjs';
 import { evaluateMvpHook } from '../../src/mvp-hook.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -266,7 +267,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
       const environment = { ...process.env, HC_SESSION: `workspace-proof-${randomUUID()}`, HC_SETTLE_MS: '0',
         XDG_STATE_HOME: join(directory, 'core-state'), XDG_CONFIG_HOME: join(directory, 'core-config') };
       for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) delete environment[key];
-      const core = process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
+      const core = process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath();
       const adapter = new HerdrAdapter(core, environment);
       const invocation = { id: randomUUID(), cwd: goalAuthor.cwd, directory: join(directory, 'native-cwd'),
         executable: process.execPath, args: ['-e', "console.log(require('node:fs').realpathSync.native(process.cwd()))"], timeoutMs: 60_000 };
