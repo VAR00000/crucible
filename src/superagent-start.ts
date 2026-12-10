@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {join,relative} from 'node:path';
 import {captureArchitectureRules,type ArchitectureRuleSnapshot} from './architecture.ts';
 import {readProjectAdmission,repositoryProjectFile,triageBindings,type BackendSelection} from './backend-config.ts';
+import {inspectBackendModels} from './backend-model-inspection.ts';
 import {resolveAdmissionBackend} from './backend-startup.ts';
 import {containsDashboardOwnerKey} from './dashboard-auth.ts';
 import {captureInstructions} from './engineering-skills.ts';
@@ -38,24 +39,33 @@ function snapshot({project,permissions}:ProjectAdmission,backend:BackendSelectio
   const {yolo,network,approvalWaitMinutes}=permissions;
   const {configuration,commands}=backend;
   const roles=configuration?{...configuration.roles,...triageBindings(configuration)}:undefined;
+  // The grant binds the worker policy, not where the CLI is installed: granting runs no inference and needs no sign-in.
+  const policies=Object.fromEntries(Object.entries(commands).map(([cli,{executable:_executable,...policy}])=>[cli,policy]));
   return {project:id,repo:canonicalPath(repo),target,
     checksHash:contentHash({checks,bootstrap,cleanChecks:cleanChecks!==false,timeout:check,checkBudget}),
-    permissionsHash:contentHash({configFile:canonicalPath(configFile!),policy,roleTimeouts,rules,yolo,network,approvalWaitMinutes,roles,commands})};
+    permissionsHash:contentHash({configFile:canonicalPath(configFile!),policy,roleTimeouts,rules,yolo,network,approvalWaitMinutes,roles,commands:policies})};
 }
 
 const registeredFile=(project:Project)=>project.configFile??repositoryProjectFile(project.repo);
 
-async function captureStartPolicy(store:FactoryStore,state:string,registered:Project,file:string){
+/** Granting probes only Codex, whose native permission fingerprint the grant binds; other providers are checked when work starts. */
+const grantInspection:typeof inspectBackendModels=async(configuration,...rest)=>{
+  const clis=Object.values(configuration.roles).map(binding=>binding.cli);
+  return clis.includes('codex')?inspectBackendModels(configuration,...rest)
+    :{catalogs:[],executables:Object.fromEntries(clis.map(cli=>[cli,cli]))};
+};
+
+async function captureStartPolicy(store:FactoryStore,state:string,registered:Project,file:string,granting=false){
   const admission=readProjectAdmission(process.env.LOCALAPPDATA!,file,state),project=admission.project;
   if(project.id!==registered.id||!samePath(project.repo,registered.repo)||project.target!==registered.target)
     throw Error(`The project file must match the registered project ${registered.id}, its repository and target.`);
-  if(project.bootstrap)throw Error('Configure the project checks before granting start. Bootstrap checks come from the delivery candidate.');
   const tracker=projectTracker(project);
   if(tracker.type==='github'&&!tracker.repo)throw Error('Set tracker.repo or a GitHub origin to bind the ticket destination.');
   const captured:ProjectAdmission={...admission,project:{...project,repo:registered.repo,tracker,
     triage:{...project.triage,autoApply:admission.triageAutoApply}}};
   const instructions=captureInstructions(state);
-  const backend=await resolveAdmissionBackend(store,captured.project,{},file,instructions,undefined,{admission:captured});
+  const backend=await resolveAdmissionBackend(store,captured.project,{},file,instructions,undefined,
+    {admission:captured,...(granting?{inspect:grantInspection}:{})});
   if(Object.values(backend.configuration?.roles??{}).some(binding=>binding.cli==='codex')){
     const native=backend.commands.codex?.codexPermissions;
     if(!native||!samePath(native.cwd,captured.project.repo)||!/^[a-f0-9]{64}$/.test(native.fingerprint))
@@ -70,7 +80,7 @@ export async function grantProjectStart(state:string,id:string):Promise<ProjectS
   try{
     const registered=store.project(id),file=registeredFile(registered);
     if(!file)throw Error(`Project ${id} needs a project file with configured checks before granting start.`);
-    return (await captureStartPolicy(store,state,registered,file)).grant;
+    return (await captureStartPolicy(store,state,registered,file,true)).grant;
   }finally{store.close();}
 }
 

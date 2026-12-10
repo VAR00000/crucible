@@ -99,6 +99,35 @@ test('a project start grant binds the qualified native permission settings for e
   assert.equal(f.store.intakes()[0]?.temporalBackend?.commands.codex?.codexPermissions?.fingerprint,codexPermissionFingerprint(workspace));
 });
 
+test('granting start needs no signed-in provider and survives a moved CLI',t=>{
+  const claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'} as const;
+  const roles={orchestrator:claude,developer:claude,verifier:claude};
+  const f=startFixture(t,{backend:{roles},permissions:{yolo:false}}),project=loadProject(f.config);
+  // No qualified selection exists and any provider probe fails, as with a signed-out Claude CLI.
+  const original=f.grant();
+  assert.equal(original.project,f.original.id);
+  const select=(executable:string,args:string[]=[])=>{
+    const selected=f.store.requestSelection(project,{configuration:{version:1,roles},commands:{claude:{executable,args}}});
+    f.store.completeSelection(selected.revision,project.id);
+  };
+  select(process.execPath);
+  const result=f.run(f.submit,f.name);
+  assert.equal(result.status,0,result.stderr);
+  select(join(f.state,'elsewhere','claude'),['--allowedTools','WebFetch']);
+  f.refuse(f.submit,/worker permissions changed/i);
+});
+
+test('setup can grant a fresh intake on an approved bootstrap project',t=>{
+  const f=startFixture(t,{checks:[],bootstrap:true});
+  assert.equal(f.grant().project,f.original.id);
+  const status=f.run(['setup','status',f.original.id,'--json']);
+  assert.equal(status.status,0,status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout).superagent.agents[0].grants,[{project:f.original.id,permission:'start'}]);
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(f.store.intakes()[0]?.temporalProject?.bootstrap,true);
+});
+
 test('superagent start uses the registered project file and refuses caller copies',t=>{
   const f=startFixture(t),copy=join(f.repo,'copy.json');
   writeFileSync(copy,JSON.stringify(f.original));
