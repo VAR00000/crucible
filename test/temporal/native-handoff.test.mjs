@@ -83,7 +83,7 @@ test('an idle native foreground sees the prior goal advance through verification
         async prepareGoalOutcome(...args) {
           const [{ backend, backendCommand, nativeCopilot, nativeResume, ...author }, children, review] = await activities.prepareGoalOutcome(...args);
           const script = "const fs=require('node:fs'), cp=require('node:child_process');const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();";
-          if(author.agent.task==='Keep the separate scheduler goal open'){
+          if(author.agent.task.startsWith('Keep the separate scheduler goal open\n')){
             return [{...author,executable:process.execPath,args:['-e',script+`
               fs.writeFileSync(${JSON.stringify(heldStarted)},'started');
               const gate=${JSON.stringify(heldGate)}, timer=setInterval(()=>{
@@ -116,11 +116,11 @@ test('an idle native foreground sees the prior goal advance through verification
               evidence:['Read both files'],goalEvidence:['Both approved documents are present in the assembled candidate']}));`] } };
         },
         async executeInvocation(invocation){
-          if(invocation.agent?.task==='Keep the separate scheduler goal open'){
+          if(invocation.agent?.task?.startsWith('Keep the separate scheduler goal open\n')){
             heldInvocations.push(invocation.id);
           }
           if(invocation.agent?.role==='verifier')verifying.resolve();
-          if(invocation.agent?.task==='Extend the verified guide'&&invocation.agent.role==='developer'){
+          if(invocation.agent?.task?.startsWith('Extend the verified guide\n')&&invocation.agent.role==='developer'){
             dependentInvocations.push(invocation.id);
             if(dependentInvocations.length===1)mark('dependentActivity');
             dependentStarted.resolve(invocation.id);
