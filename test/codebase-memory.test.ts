@@ -11,7 +11,7 @@ import {test,type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {loadProject} from '../src/project.ts';
-import {acquireCodebaseMemoryIndexLease,assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,downloadPinnedArchive,nativeMcpStartupStatus,installedCodebaseMemory,windowsTar,observeCodebaseMemoryProject,prepareCodebaseMemory,updateCodebaseMemory,refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,retireCodebaseMemoryProject,codebaseMemoryCacheRoot,codebaseMemoryIndexLeasePath,codebaseMemoryRuntimeRoot} from '../src/codebase-memory.ts';
+import {acquireCodebaseMemoryIndexLease,assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,downloadPinnedArchive,nativeMcpStartupStatus,installedCodebaseMemory,windowsTar,codebaseMemoryBinary,observeCodebaseMemoryProject,prepareCodebaseMemory,updateCodebaseMemory,refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,retireCodebaseMemoryProject,codebaseMemoryCacheRoot,codebaseMemoryIndexLeasePath,codebaseMemoryRuntimeRoot} from '../src/codebase-memory.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {codebaseMemoryProviderArgs} from '../src/codebase-memory.ts';
 import {isCodebaseMemoryCommitTool,refreshCodebaseMemoryForHead,upstreamCodebaseMemoryContext} from '../src/codebase-memory-hooks.ts';
@@ -61,7 +61,7 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
  const launch=async()=>{
   try{
    await promisify(execFile)(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{cwd:workspace,timeout:40000,windowsHide:true,
-    env:{...process.env,LOCALAPPDATA:local,COPILOT_HOME:home,CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime'),
+    env:{...process.env,LOCALAPPDATA:local,XDG_DATA_HOME:local,COPILOT_HOME:home,CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime'),
      HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000',CRUCIBLE_MACHINE_LEASES:'1'}});
   }catch(cause){
    const receipt=join(directory,'result.json');
@@ -474,9 +474,11 @@ test('direct project listing uses the same Factory cache and runtime roots as th
 test('a missing install resolves the latest release, verifies it against the published checksums and records the version',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-cbm-release-')),local=join(root,'local'),staging=join(root,'staging');t.after(()=>rmSync(root,{recursive:true,force:true}));
  // node.exe stands in for the release binary: it reports its own version on --version.
- const version=process.versions.node,asset=process.arch==='arm64'?'codebase-memory-mcp-windows-arm64.zip':'codebase-memory-mcp-windows-amd64.zip';
- mkdirSync(staging,{recursive:true});writeFileSync(join(staging,'codebase-memory-mcp.exe'),readFileSync(process.execPath));
- execFileSync(windowsTar(),['-a','-cf',join(root,asset),'-C',staging,'codebase-memory-mcp.exe'],{windowsHide:true});
+ const windows=process.platform==='win32',binary=codebaseMemoryBinary(),arch=process.arch==='arm64'?'arm64':'amd64';
+ const version=process.versions.node,asset=windows?`codebase-memory-mcp-windows-${arch}.zip`:`codebase-memory-mcp-linux-${arch}.tar.gz`;
+ mkdirSync(staging,{recursive:true});writeFileSync(join(staging,binary),readFileSync(process.execPath),{mode:0o755});
+ if(windows)execFileSync(windowsTar(),['-a','-cf',join(root,asset),'-C',staging,binary],{windowsHide:true});
+ else execFileSync('tar',['-czf',join(root,asset),'-C',staging,binary]);
  const archive=readFileSync(join(root,asset));let checksum=createHash('sha256').update(archive).digest('hex');
  const server=createServer((request,response)=>{
   if(request.url==='/latest'){response.writeHead(302,{location:`/tag/v${version}`});response.end();return;}
@@ -493,7 +495,7 @@ test('a missing install resolves the latest release, verifies it against the pub
  checksum=createHash('sha256').update(archive).digest('hex');
  const ready=await prepareCodebaseMemory(workspace,true,{localAppData:local,releases});
  assert.equal(ready.status,'ready');assert.equal(ready.version,version);
- assert.equal(resolve(ready.executable!),resolve(local,'Programs','codebase-memory-mcp',version,'codebase-memory-mcp.exe'));
+ assert.equal(resolve(ready.executable!),resolve(local,'Programs','codebase-memory-mcp',version,binary));
  assert.equal((await installedCodebaseMemory(local))?.version,version);
  assert.deepEqual(await updateCodebaseMemory(local,{releases}),{status:'current',version});
 });
