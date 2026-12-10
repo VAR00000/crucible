@@ -744,7 +744,7 @@ test('doctor fix records autostart for a linked installation that predates insta
   rmSync(file);
   f.tasks.clear();
   mkdirSync(join(f.root, '.git'));
-  mkdirSync(join(f.root, 'src'));
+  mkdirSync(join(f.root, 'src'), {recursive: true});
   writeFileSync(join(f.root, 'src', 'cli.ts'), '');
   f.output.length = 0;
   assert.equal(await f.run(['doctor', '--fix', '--json']), 0, f.output.join('\n'));
@@ -1169,6 +1169,33 @@ test('doctor reports unverified scratch evidence alongside the observed services
   assert.equal(check?.status,'WARN');
   assert.match(check.detail,/owner\.json is unreadable/);
   assert.match(check.detail,/Temporal dev server \(PID 44\)/);
+});
+
+test('doctor reports test scratch and warns about low space on the state and Temp volumes',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0);
+  const temporary=join(f.base,'Temp','2'),scratch=join(temporary,'herdr-factory-tests');
+  mkdirSync(scratch,{recursive:true});
+  writeFileSync(join(scratch,'payload'),'scratch bytes');
+  f.system.env={...f.env,TEMP:temporary,CRUCIBLE_TEST_SCRATCH_WORKTREE:'0'};
+  f.system.freeDisk=path=>{
+    if(path===f.state)return 4_000_000_000n;
+    assert.equal(path,temporary);
+    return 6_000_000_000n;
+  };
+  const report=async()=>{
+    assert.equal(await f.run(['doctor','--offline','--json']),0);
+    return Object.fromEntries(JSON.parse(f.output.at(-1)!).checks.map((check:{name:string})=>[check.name,check]));
+  };
+  const defaults=await report();
+  assert.match(defaults['Test scratch'].detail,/13 bytes.*crucible cleanup --scratch/);
+  assert.equal(defaults['State volume'].status,'WARN');
+  assert.match(defaults['State volume'].detail,/4.00 GB free.*Below 5.00 GB.*crucible cleanup --scratch/);
+  assert.equal(defaults['Temp volume'].status,'INFO');
+  assert.match(defaults['Temp volume'].detail,/6.00 GB free/);
+  f.system.env.CRUCIBLE_DISK_WARNING_GB='7';
+  assert.equal((await report())['Temp volume'].status,'WARN');
+  assert.equal(readFileSync(join(scratch,'payload'),'utf8'),'scratch bytes');
 });
 
 test('doctor reads the release, exit log and watcher detector without writing state', async t => {

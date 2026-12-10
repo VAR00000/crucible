@@ -1,3 +1,4 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -81,6 +82,9 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(setup,/Crucible setup: <stage>/);
   assert.match(setup,/first request/i);
   assert.match(read('crucible-intake'),/intake\.workflow/);
+  const defects=readFileSync(join(skills,'crucible-superagent','references','crucible-bugs.md'),'utf8');
+  assert.ok(defects.includes('https://github.com/VAR00000/crucible/issues'));
+  assert.match(defects,/owner explicitly asks[^.]*`gh issue create --repo VAR00000\/crucible`[^.]*neutral draft/i);
 
   const setupFile=join(skills,'crucible-setup','SKILL.md');
   writeFileSync(setupFile,'Custom setup');
@@ -91,4 +95,31 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.equal(read('crucible-setup'),setup);
   removeSuperagent(queue,state,'listener',env);
   for(const name of namesWithWatcher)assert.equal(existsSync(join(skills,name)),false,name);
+});
+
+test('Claude installs the routing rules without replacing personal memory',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-claude-rules-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home,CLAUDE_CONFIG_DIR:home};
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const memory=join(home,'CLAUDE.md');
+  writeFileSync(memory,'Personal instructions\n');
+  const installed=installSuperagent(queue,state,root,{name:'listener',tool:'claude',...limits},env);
+  const rules=readFileSync(memory,'utf8');
+  assert.match(rules,/^Personal instructions/m);
+  assert.match(rules,/never edit product code or tests/i);
+  assert.match(rules,/intake/i);
+  const router=readFileSync(join(dirname(installed.skill),'crucible','SKILL.md'),'utf8');
+  const setup=readFileSync(join(dirname(installed.skill),'crucible-setup','SKILL.md'),'utf8');
+  for(const skill of [router,setup]){
+    const description=skill.split('\n').find(line=>line.startsWith('description:'))!;
+    for(const trigger of ['start a new project','build me','add … to …','fix …'])assert.ok(description.includes(trigger),trigger);
+  }
+  assert.match(router,/# Crucible\s+The superagent never edits product code or tests/);
+  assert.match(router,/no command lines, flags or JSON keys/i);
+  assert.match(setup,/ListAgents.*This session is/);
+  assert.match(setup,/readyWithDefaults/);
+  assert.match(setup,/setup checks add/);
+  removeSuperagent(queue,state,'listener',env);
+  assert.equal(readFileSync(memory,'utf8'),'Personal instructions\n');
 });

@@ -11,6 +11,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {WatchQueue} from '../src/watch-queue.ts';
+import {installSuperagent} from '../src/superagent-install.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {loadProject} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -33,6 +34,72 @@ function install(queue:WatchQueue,name:string,opts:{project?:string}={}) {
 }
 
 const fixtureRepository=(state:string)=>fixtureGit(state).repo;
+
+test('superagent authentication identifies missing and mismatched tokens and missing registrations',t=>{
+  const {state,queue}=fixture(t),root=fileURLToPath(new URL('../',import.meta.url));
+  const {tokenFile}=installSuperagent(queue,state,root,{name:'lookout',tool:'codex',keepSkill:true,...limits},{LOCALAPPDATA:state});
+  const token=readFileSync(tokenFile,'utf8').trim(),wrong='sa_'+randomBytes(32).toString('base64url');
+  const copiedTokenFile=join(state,'copied token.txt');
+  writeFileSync(copiedTokenFile,token);
+  writeFileSync(join(state,wrong),token);
+  const args=['superagent','list'];
+  const refused=(result:ReturnType<ReturnType<typeof cliDouble>>,message:string)=>{
+    assert.equal(result.status,1,result.stderr);
+    assert.ok(result.stderr.includes(message),result.stderr);
+    assert.ok(!result.stderr.includes(token)&&!result.stdout.includes(token));
+    assert.ok(!result.stderr.includes(wrong)&&!result.stdout.includes(wrong));
+  };
+  for(const [input,message] of [
+    [undefined,'CRUCIBLE_SUPERAGENT_TOKEN is not set'],
+    ['','CRUCIBLE_SUPERAGENT_TOKEN is set but does not match'],
+    [wrong,'CRUCIBLE_SUPERAGENT_TOKEN is set but does not match'],
+  ] as const){
+    const result=cliDouble(state,{},input)(args,'lookout');
+    refused(result,message);
+    assert.ok(result.stderr.includes('lookout')&&result.stderr.includes(tokenFile),result.stderr);
+  }
+  for(const path of [copiedTokenFile,tokenFile]){
+    refused(cliDouble(state,{},path)(args,'lookout'),
+      `CRUCIBLE_SUPERAGENT_TOKEN contains a file path (${path}). Set it to that file's contents.`);
+  }
+  rmSync(tokenFile);
+  refused(cliDouble(state,{},tokenFile)(args,'lookout'),
+    `CRUCIBLE_SUPERAGENT_TOKEN contains a file path (${tokenFile}). Set it to that file's contents.`);
+  refused(cliDouble(state,{},undefined)(args,'absent'),'Superagent "absent" is not installed in the selected state');
+  const empty=join(state,'empty');
+  mkdirSync(empty);
+  refused(cliDouble(empty,{},wrong)(args,'lookout'),'Superagent "lookout" is not installed in the selected state');
+});
+
+test('superagent owner listing shows each registration token file beside its listening state',t=>{
+  const {state,queue}=fixture(t),root=fileURLToPath(new URL('../',import.meta.url));
+  const [lookout,backup]=(['lookout','backup'] as const).map(name=>
+    installSuperagent(queue,state,root,{name,tool:'codex',keepSkill:true,...limits,listeningMs:60_000},{LOCALAPPDATA:state}));
+  queue.superagents.heartbeat({name:'lookout'});
+  const run=cliDouble(state,{},undefined),args=['superagent','list'];
+  const listing=run(args);
+  assert.equal(listing.status,0,listing.stderr);
+  const lines=listing.stdout.trim().split(/\r?\n/);
+  assert.ok(lines.some(line=>line.startsWith('lookout (codex) listening')&&line.includes(lookout!.tokenFile)),listing.stdout);
+  assert.ok(lines.some(line=>line.startsWith('backup (codex) not listening')&&line.includes(backup!.tokenFile)),listing.stdout);
+  const json=run([...args,'--json']);
+  assert.equal(json.status,0,json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout).map(({name,listening,tokenFile}:{name:string;listening:boolean;tokenFile:string})=>
+    ({name,listening,tokenFile})),[
+    {name:'backup',listening:false,tokenFile:backup!.tokenFile},
+    {name:'lookout',listening:true,tokenFile:lookout!.tokenFile},
+  ]);
+  for(const entry of [lookout!,backup!]){
+    const token=readFileSync(entry.tokenFile,'utf8').trim();
+    assert.ok(!listing.stdout.includes(token)&&!json.stdout.includes(token));
+  }
+  const asLookout=cliDouble(state,{},readFileSync(lookout!.tokenFile,'utf8').trim(),state)([...args,'--json'],'lookout');
+  assert.equal(asLookout.status,0,asLookout.stderr);
+  const scoped=JSON.parse(asLookout.stdout);
+  assert.equal(scoped.length,1);
+  assert.equal(scoped[0].name,'lookout');
+  assert.equal(scoped[0].tokenFile,undefined);
+});
 
 test('bare legacy start grants confer no authority and delegation still requires the owner',t=>{
   const {state,queue}=fixture(t),repo=fixtureRepository(state);
