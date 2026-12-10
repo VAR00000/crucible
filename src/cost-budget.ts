@@ -65,6 +65,30 @@ const positive=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&
 const rate=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
 const roles=['orchestrator','developer','verifier','triage','rulingReview'];
 const providers=['codex','copilot','claude'];
+// OpenAI Standard short-context rates in USD per million tokens.
+// https://developers.openai.com/api/docs/pricing
+const sol={input:2,output:10,cached:0.1,cacheCreation:2.5};
+const openAIPrices:Record<string,Price>={
+ 'gpt-6.1-sol':sol,
+ 'gpt-6.2-sol':sol,
+ 'gpt-6.2-astra':{input:8,output:40,cached:0.4,cacheCreation:10},
+};
+
+function modelPrice(prices:CostPolicy['prices'],provider:UsageProvider|'unknown',model:string){
+ const models=provider==='unknown'?undefined:prices?.[provider];
+ if(models&&Object.hasOwn(models,model))return models[model];
+ if((provider==='codex'||provider==='copilot')&&Object.hasOwn(openAIPrices,model))return openAIPrices[model];
+}
+
+export function recommendCostBudgets(roles:readonly {backend:UsageProvider;model:string}[],prices:CostPolicy['prices']){
+ const rates=roles.map(({backend,model})=>modelPrice(prices,backend,model));
+ if(!rates.length||rates.some(price=>!price))return;
+ // Show a conservative token equivalent using the highest rate among configured roles.
+ const perMillion=Math.max(...rates.flatMap(price=>Object.values(price!)));
+ if(!perMillion)return;
+ const limit=(usd:number)=>({usd,tokens:Math.max(1,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(usd*1_000_000/perMillion)))});
+ return {goal:limit(3),projectDay:limit(10)};
+}
 
 function object(value:unknown,field:string,keys?:readonly string[]):Record<string,unknown>{
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error(field+' must be an object');
@@ -127,9 +151,6 @@ export function readCostPolicy(projectFile?:string,globalFile?:string):CostPolic
 export function mergeCostPolicy(global:CostPolicy,project:CostPolicy):CostPolicy{
  const policy={...global,...project};
  if(Object.keys(policy.roleShares??{}).length&&!policy.goal)throw Error('costBudgets.roleShares requires a goal budget');
- if([policy.goal,policy.projectDay,policy.machineDay].some(limit=>limit?.usd!==undefined)&&
-    !Object.values(policy.prices??{}).some(models=>Object.keys(models).length))
-  throw Error('A USD cost budget requires model prices in the global costBudgets.prices table');
  return policy;
 }
 
@@ -160,8 +181,8 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
    const missingCreation=(row.provider==='claude'||row.provider==='copilot')&&cacheCreation===undefined;
    knownUsage ||= [input,output,cached,cacheCreation].some(count=>count!==undefined);
    unknown ||= input===undefined||output===undefined||cached===undefined||missingCreation;
-   const name=model??row.model,models=row.provider==='unknown'?undefined:prices?.[row.provider];
-   const price=name!=='unknown'&&models&&Object.hasOwn(models,name)?models[name]:undefined;
+   const name=model??row.model;
+   const price=name!=='unknown'?modelPrice(prices,row.provider,name):undefined;
    if(!price){unknownCost=true;continue;}
    const paidInput=inclusive?(input!==undefined&&cached!==undefined&&input>=cached?input-cached:undefined):input;
    const creationCost=cacheCreation===undefined?(missingCreation?undefined:0):

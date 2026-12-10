@@ -15,6 +15,7 @@ import { failedCheckInputs, checkInputFiles } from '../src/check-environment.ts'
 import { hasPassingCheckReceipt } from '../src/check-receipt.ts';
 import { temporalFixtureCli } from '../src/temporal-fixture-path.ts';
 import { lockFixtureFile } from './fixture-file-lock.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 
 test('an unreadable Temporal fixture reports its configured path even through a Windows alias', async t => {
   if(process.platform!=='win32')return t.skip('Requires Windows file locking');
@@ -22,7 +23,7 @@ test('an unreadable Temporal fixture reports its configured path even through a 
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   mkdirSync(actual);
   symlinkSync(actual,cwd,'junction');
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=bundledNpmCli();
   const path='.factory/temporal-tools/cli/temporal.exe',tool=join(cwd,path);
   mkdirSync(dirname(tool),{recursive:true});
   writeFileSync(tool,'fixture');
@@ -65,7 +66,7 @@ test('worktree setup reports a project tool before authoring and sees its restor
   const root=mkdtempSync(join(tmpdir(),'hf-declared-tool-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   mkdirSync(repo);
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=bundledNpmCli();
   const check={executable:process.execPath,args:[npm,'test','--','test/parser.ts']};
   const project={repo,target:'main',checks:[check]};
   writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{test:'node test.js'},
@@ -88,7 +89,7 @@ test('worktree setup reports a project tool before authoring and sees its restor
 test('generic delivery only waits for explicitly declared delivery tools, including with lifecycle hooks',async t=>{
   const repo=mkdtempSync(join(tmpdir(),'hf-delivery-scope-'));
   t.after(()=>rmSync(repo,{recursive:true,force:true}));
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=bundledNpmCli();
   const tool=join(repo,'parser.exe');
   const spec={cwd:repo,executable:process.execPath,args:[npm,'run','test:delivery'],checkAdmission:{base:'a'.repeat(40),candidate:'b'.repeat(40)}};
   function manifest(hooks:boolean,delivery:boolean){
@@ -124,7 +125,7 @@ test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCo
   const testPath = 'test/temporal/tool.test.mjs';
   const tool = join(cwd, '.factory', 'temporal-tools', 'cli', 'temporal.exe');
   const entered = join(root, 'suite-entered');
-  const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = bundledNpmCli();
   mkdirSync(dirname(join(cwd, testPath)), { recursive: true });
   writeFileSync(join(cwd, '.gitignore'), '.factory/\n.tools/\nnode_modules/\n.npmrc\ntemporal.cmd\n');
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({

@@ -5,21 +5,25 @@ description: Choose an intake method for a first request, an idea, an architectu
 
 # Intake
 
-Read the project's `intake.workflow` through setup status. Use an explicitly named route or opt-out. For a first eligible request, `suggest` gives one route and a one-line reason and waits for confirmation. `auto` chooses and runs one route, briefly explaining why. `skip` settles the request directly. Answer simple questions directly.
+Follow the [Crucible router](../crucible/SKILL.md) rules for owner replies. Read the project's `intake.workflow` through setup status. Use an explicitly named route or opt-out. For a first eligible request, `suggest` gives one route and a one-line reason and waits for confirmation. `auto` chooses and runs one route, briefly explaining why. `skip` settles the request directly. Answer simple questions directly.
 
 | Need | Route |
 | --- | --- |
 | Unresolved product decisions | grilling |
+| Unresolved product decisions in a repository with a glossary (`CONTEXT.md`) or ADRs (`docs/adr/`) | grill-with-docs |
 | Boundaries, consequential decisions or project invariants | architecture |
 | A design question that requires something runnable | prototype |
 | Settled scope for a substantial build | to-spec, then to-tickets if independently verifiable slices are needed |
 | A factual question that needs evidence | research |
 | A broken behavior or regression | diagnosing-bugs |
 | A module interface or test seam | codebase-design |
+| A question about how existing code is structured | improve-codebase-architecture |
 
-Read the selected SKILL.md before recommending the route. Use the installation's `skills/third-party/matt-pocock/<route>/SKILL.md` for Matt Pocock's methods and `skills/worker/architecture/SKILL.md` for architecture. For setup-mode architecture, use the method to discuss and draft invariants and decisions in chat. Apply approved documents within the project's authorized scope. Keep this stage out of ticket dispatch.
+Prefer grill-with-docs over grilling whenever the repository has a glossary or ADRs: read them before the first question, use their terms, and record new terms and decisions for them. A structure question takes its route, not a direct answer: survey the code, give supported options, and end with a scoped refactor brief that names the behaviour to preserve. For research, link each primary source (its URL) beside the claim it supports.
 
-For a delivery request, hand the approved scope and route to the Orchestrator through the registered project's intake. Crucible supplies the captured methods. Use the [start grant and intake commands](../crucible-superagent/references/commands.md#start-a-request) and the [brief format](../crucible-superagent/references/intake-briefs.md).
+Read the selected SKILL.md before recommending the route. Setup status gives the installation's `skills` directory: read `<skills>/third-party/matt-pocock/<route>/SKILL.md` for Matt Pocock's methods and `<skills>/worker/architecture/SKILL.md` for architecture. Do not search the disk for them. For setup-mode architecture, use the method to discuss and draft invariants and decisions in chat. Apply approved documents within the project's authorized scope. Keep this stage out of ticket dispatch.
+
+For a delivery request, hand the approved scope and route to the Orchestrator through the registered project's intake, and always submit with `--as <identity>`. Submit approved work in the same turn, and never keep it only in the chat, where it is lost with the session. Concurrent goals run in isolated worktrees, and Crucible reconciles a candidate whose base moved. When the work builds on a running goal, name that goal and the shared files in the brief. Reserve the owner context for setup writes. Answer an Orchestrator planning question through its hold with `crucible superagent answer` as the [holds skill](../crucible-holds/SKILL.md) describes, never by continuing the intake with `crucible intake <project.json> <message.txt> <intake-id>`. When Crucible refuses a continuation and names a hold, answer that hold. Crucible supplies the captured methods. Give the Project or ticket page link when reporting progress. Use the [start grant and intake commands](../crucible-superagent/references/commands.md#start-a-request) and the [brief format](../crucible-superagent/references/intake-briefs.md).
 
 For existing tickets, read **Still needed?** before dispatch. Already satisfied requires independent evidence for every case and passing checks on the target commit. Send partly done work through ruling review and ask the owner about closing superseded tickets. [Ruling review](../crucible-superagent/references/triage.md)
 

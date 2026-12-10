@@ -39,9 +39,11 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-and-c
       return source === undefined ? next(id, context) : {shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source)};
     }});
     child.execFileSync = (command, args) => {
-      if (command === 'mock-tar') return writeFileSync(join(args[3], 'temporal.exe'), 'fixture executable');
+      // Windows extracts with its own bsdtar; Linux uses tar on PATH and ships the CLI without an extension.
+      const cli = process.platform === 'win32' ? 'temporal.exe' : 'temporal';
+      if (command === (process.platform === 'win32' ? 'mock-tar' : 'tar')) return writeFileSync(join(args[3], cli), 'fixture executable');
       assert.deepEqual(args, ['--version']);
-      assert.equal(command.endsWith('temporal.exe'), true);
+      assert.equal(command.endsWith(cli), true);
       return 'temporal version 1.10.0';
     };
     const remove = fs.rm;
