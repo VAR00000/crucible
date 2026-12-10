@@ -4,13 +4,14 @@ import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {WatchQueue} from '../src/watch-queue.ts';
+import {installSuperagent} from '../src/superagent-install.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {loadProject} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -33,6 +34,72 @@ function install(queue:WatchQueue,name:string,opts:{project?:string}={}) {
 }
 
 const fixtureRepository=(state:string)=>fixtureGit(state).repo;
+
+test('superagent authentication identifies missing and mismatched tokens and missing registrations',t=>{
+  const {state,queue}=fixture(t),root=fileURLToPath(new URL('../',import.meta.url));
+  const {tokenFile}=installSuperagent(queue,state,root,{name:'lookout',tool:'codex',keepSkill:true,...limits},{LOCALAPPDATA:state});
+  const token=readFileSync(tokenFile,'utf8').trim(),wrong='sa_'+randomBytes(32).toString('base64url');
+  const copiedTokenFile=join(state,'copied token.txt');
+  writeFileSync(copiedTokenFile,token);
+  writeFileSync(join(state,wrong),token);
+  const args=['superagent','list'];
+  const refused=(result:ReturnType<ReturnType<typeof cliDouble>>,message:string)=>{
+    assert.equal(result.status,1,result.stderr);
+    assert.ok(result.stderr.includes(message),result.stderr);
+    assert.ok(!result.stderr.includes(token)&&!result.stdout.includes(token));
+    assert.ok(!result.stderr.includes(wrong)&&!result.stdout.includes(wrong));
+  };
+  for(const [input,message] of [
+    [undefined,'CRUCIBLE_SUPERAGENT_TOKEN is not set'],
+    ['','CRUCIBLE_SUPERAGENT_TOKEN is set but does not match'],
+    [wrong,'CRUCIBLE_SUPERAGENT_TOKEN is set but does not match'],
+  ] as const){
+    const result=cliDouble(state,{},input)(args,'lookout');
+    refused(result,message);
+    assert.ok(result.stderr.includes('lookout')&&result.stderr.includes(tokenFile),result.stderr);
+  }
+  for(const path of [copiedTokenFile,tokenFile]){
+    refused(cliDouble(state,{},path)(args,'lookout'),
+      `CRUCIBLE_SUPERAGENT_TOKEN contains a file path (${path}). Set it to that file's contents.`);
+  }
+  rmSync(tokenFile);
+  refused(cliDouble(state,{},tokenFile)(args,'lookout'),
+    `CRUCIBLE_SUPERAGENT_TOKEN contains a file path (${tokenFile}). Set it to that file's contents.`);
+  refused(cliDouble(state,{},undefined)(args,'absent'),'Superagent "absent" is not installed in the selected state');
+  const empty=join(state,'empty');
+  mkdirSync(empty);
+  refused(cliDouble(empty,{},wrong)(args,'lookout'),'Superagent "lookout" is not installed in the selected state');
+});
+
+test('superagent owner listing shows each registration token file beside its listening state',t=>{
+  const {state,queue}=fixture(t),root=fileURLToPath(new URL('../',import.meta.url));
+  const [lookout,backup]=(['lookout','backup'] as const).map(name=>
+    installSuperagent(queue,state,root,{name,tool:'codex',keepSkill:true,...limits,listeningMs:60_000},{LOCALAPPDATA:state}));
+  queue.superagents.heartbeat({name:'lookout'});
+  const run=cliDouble(state,{},undefined),args=['superagent','list'];
+  const listing=run(args);
+  assert.equal(listing.status,0,listing.stderr);
+  const lines=listing.stdout.trim().split(/\r?\n/);
+  assert.ok(lines.some(line=>line.startsWith('lookout (codex) listening')&&line.includes(lookout!.tokenFile)),listing.stdout);
+  assert.ok(lines.some(line=>line.startsWith('backup (codex) not listening')&&line.includes(backup!.tokenFile)),listing.stdout);
+  const json=run([...args,'--json']);
+  assert.equal(json.status,0,json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout).map(({name,listening,tokenFile}:{name:string;listening:boolean;tokenFile:string})=>
+    ({name,listening,tokenFile})),[
+    {name:'backup',listening:false,tokenFile:backup!.tokenFile},
+    {name:'lookout',listening:true,tokenFile:lookout!.tokenFile},
+  ]);
+  for(const entry of [lookout!,backup!]){
+    const token=readFileSync(entry.tokenFile,'utf8').trim();
+    assert.ok(!listing.stdout.includes(token)&&!json.stdout.includes(token));
+  }
+  const asLookout=cliDouble(state,{},readFileSync(lookout!.tokenFile,'utf8').trim(),state)([...args,'--json'],'lookout');
+  assert.equal(asLookout.status,0,asLookout.stderr);
+  const scoped=JSON.parse(asLookout.stdout);
+  assert.equal(scoped.length,1);
+  assert.equal(scoped[0].name,'lookout');
+  assert.equal(scoped[0].tokenFile,undefined);
+});
 
 test('bare legacy start grants confer no authority and delegation still requires the owner',t=>{
   const {state,queue}=fixture(t),repo=fixtureRepository(state);
@@ -62,6 +129,76 @@ test('bare legacy start grants confer no authority and delegation still requires
   const reader=new FactoryStore(file,{readOnly:true});
   try {assert.deepEqual(reader.intakes(),[]);}
   finally {reader.close();}
+});
+
+test('owner can connect using the stored credential and marked chats cannot dispatch as owner',t=>{
+  const {state,queue}=fixture(t),root=fileURLToPath(new URL('../',import.meta.url));
+  const {tokenFile}=installSuperagent(queue,state,root,{name:'superagent',tool:'claude',keepSkill:true,...limits},{LOCALAPPDATA:state});
+  const token=readFileSync(tokenFile,'utf8').trim();
+  const sessionId=randomUUID();
+  // The connection test message goes through a fixture chat command that confirms delivery to the named session.
+  const sender=join(state,'chat-sender.mjs'),config=join(state,'chat-config.json');
+  writeFileSync(sender,`const [to,message]=process.argv.slice(2),line=value=>process.stdout.write(JSON.stringify(value)+'\\n');
+line({type:'assistant',message:{content:[{type:'tool_use',name:'SendMessage',id:'send-1',input:{to,message}}]}});
+line({type:'user',message:{content:[{type:'tool_result',tool_use_id:'send-1',content:'Delivered to inbox.'}]}});
+line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
+  writeFileSync(config,JSON.stringify({version:1,superagentChatCommand:{executable:process.execPath,args:[sender]}}));
+  const chatEnv={CRUCIBLE_CONFIG:config,CLAUDECODE:undefined};
+  const run=cliDouble(state,{},undefined,state,{...chatEnv,CLAUDE_CODE_SESSION_ID:sessionId});
+  const connected=run(['superagent','connect','--session','owner-chat','--json'],'superagent');
+  assert.equal(connected.status,0,connected.stderr);
+  assert.deepEqual({...JSON.parse(connected.stdout),lastDelivery:undefined},{name:'superagent',session:'owner-chat',sessionId,lastDelivery:undefined});
+  assert.ok(!connected.stdout.includes(token));
+  const protectedConnect=cliDouble(state,{},undefined,state,{CRUCIBLE_SUPERAGENT_NAME:'other'})(
+    ['superagent','connect','--session','replacement'],'superagent');
+  assert.equal(protectedConnect.status,1,protectedConnect.stderr);
+  assert.match(protectedConnect.stderr,/token is not set/i);
+  const intake=(marker:Record<string,string|undefined>)=>cliDouble(state,{},undefined,state,
+    {...chatEnv,CLAUDE_CODE_SESSION_ID:undefined,...marker})(['intake','unused.json','unused.txt']);
+  for(const marker of [{CRUCIBLE_SUPERAGENT_NAME:'superagent'},{CLAUDE_CODE_SESSION_ID:sessionId}]){
+    const refused=intake(marker);
+    assert.equal(refused.status,1,refused.stderr);
+    assert.match(refused.stderr,/would act as owner/);
+  }
+  // Another Claude Code chat may act as owner while the connected chat's session ID is known.
+  assert.doesNotMatch(intake({CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()}).stderr,/would act as owner/);
+  // Goal control, hold answers and permission changes are owner-only too. A "yes" typed in the connected chat cannot
+  // lift that: the same chat with its credentials unset is refused, and the refusal is logged (#767).
+  const owner=(args:string[],marker:Record<string,string|undefined>)=>cliDouble(state,{},undefined,state,
+    {...chatEnv,CLAUDE_CODE_SESSION_ID:undefined,...marker})(args);
+  const decision=join(state,'ruling.json');
+  writeFileSync(decision,JSON.stringify({decision:'A stub counts as the failing run.',reason:'The owner ruled in the chat.'}));
+  for(const args of [['amend','--intake','goal','0',randomUUID(),decision,'capture'],['pause','--intake','goal','0',randomUUID()],
+    ['resume','--intake','goal','0',randomUUID()],['cancel','--intake','goal'],['narrow','--intake','goal','capture'],['delegate','goal','0'],
+    ['superagent','answer','event',decision],['superagent','permissions','superagent','--grant','amend'],['superagent','remove','superagent']]){
+    const refused=owner(args,{CLAUDE_CODE_SESSION_ID:sessionId});
+    assert.equal(refused.status,1,args.join(' '));
+    assert.match(refused.stderr,/without --as would act as owner, and a connected superagent chat cannot act as owner/,args.join(' '));
+    // Another Claude Code chat still acts as owner. Permission changes are checked separately below so they keep the fixture.
+    if(args[0]!=='superagent'||args[1]==='answer')
+      assert.doesNotMatch(owner(args,{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()}).stderr,/would act as owner/,args.join(' '));
+  }
+  assert.ok(queue.superagents.isSuperagent('superagent'));
+  assert.ok(!queue.superagents.get('superagent').permissions.includes('amend'));
+  const granted=owner(['superagent','permissions','superagent','--grant','amend'],{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()});
+  assert.equal(granted.status,0,granted.stderr);
+  assert.ok(queue.superagents.get('superagent').permissions.includes('amend'));
+  const refusals=queue.superagents.snapshot().log.filter(entry=>entry.superagent==='owner'&&entry.reason==='Refused in a connected superagent chat');
+  for(const action of ['intake','amend','pause','resume','cancel','narrow','delegate','superagent answer','superagent permissions','superagent remove'])
+    assert.ok(refusals.some(entry=>entry.action===action),action);
+  // A chat connected without its session ID cannot be told apart, so every Claude Code process is refused.
+  // That holds for a new chat name and for reconnecting the same chat, which must drop the earlier ID.
+  for(const session of ['owner-chat','unidentified-chat']){
+    const unidentified=cliDouble(state,{},undefined,state,{...chatEnv,CLAUDE_CODE_SESSION_ID:undefined})(
+      ['superagent','connect','--session',session,'--json'],'superagent');
+    assert.equal(unidentified.status,0,unidentified.stderr);
+    for(const marker of [{CLAUDECODE:'1'},{CLAUDE_CODE_SESSION_ID:randomUUID()}]){
+      const refused=intake(marker);
+      assert.equal(refused.status,1,refused.stderr);
+      assert.match(refused.stderr,/would act as owner/,session);
+    }
+  }
+  assert.doesNotMatch(intake({}).stderr,/would act as owner/);
 });
 
 test('a project start grant fences branch switches before admission and pins the policy passed to Temporal',t=>{
@@ -138,7 +275,14 @@ test('a project start grant fences branch switches before admission and pins the
   const other=join(repo,'other.json');
   writeFileSync(other,JSON.stringify({...original,id:'other'}));
   refuse(['submit',other,brief],/registered project file/i);
-  refuse(['intake',config,request,'existing'],/fresh intake/i);
+  refuse(['intake',config,request,'existing'],/fresh intake.*Ask the owner/i);
+  // A continuation with an open hold names that hold, so the superagent answers it instead of asking the owner.
+  const heldEvent=hold(queue,Date.now(),'continuation-hold','existing',project.id);
+  refuse(['intake',config,request,'existing'],/fresh intake.*Ask the owner/i,name); // without the answer grant
+  queue.superagents.permissions(name,['answer'],[]);
+  refuse(['intake',config,request,'existing'],
+    new RegExp(`fresh intake\\. Answer the hold instead: A ticket needs an owner decision\\. Run crucible superagent answer ${heldEvent} <decision\\.json> --as ${name}`));
+  queue.superagents.permissions(name,[],['answer']);
 
   git('switch','drift');
   for(const args of [submit,intake])
@@ -204,7 +348,9 @@ test('a superagent can explicitly escalate a claimed hold through the durable qu
   assert.equal(run(args).status,0,'the owner can still send a manual escalation');
 });
 
-test('superagent queue refusal names a foreign-owned ancestor and explains how to fix it',async t=>{
+// The fixture hands the directory to another Windows principal, which needs Windows ACLs.
+test('superagent queue refusal names a foreign-owned ancestor and explains how to fix it',
+  {skip:process.platform!=='win32'&&'Assigning a directory to another owner needs Windows ACLs'},async t=>{
   const parent=watchState(t,requireHookFixtureRoot()),state=join(parent,'state');
   mkdirSync(state);
   const queue=new WatchQueue(state);
@@ -260,7 +406,7 @@ test('every superagent JSON report redacts planted credentials while keeping eve
   store.close();
   queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,pickupMs:600_000,leaseMs:120_000,
     events:['needs-owner','scheduled','progress']});
-  queue.superagents.permissions('lookout',['schedule','cancel','pause','resume'],[]);
+  queue.superagents.permissions('lookout',['schedule','cancel','pause','resume','amend'],[]);
   const event=hold(queue,now,'token-hold',goal.id);
   const schedule='fixture';
   queue.superagents.addSchedule({name:schedule,registration:'lookout',at:new Date(now+1000).toISOString(),note:message},now);
@@ -383,8 +529,14 @@ test('superagent CLI protects and revokes identity, denies missing grants, and n
   const token=readFileSync(installed.tokenFile,'utf8').trim(),superagent={token,run:randomUUID()};
   assert.equal(typeof installed.skill,'string');
   assert.ok(existsSync(join(installed.skill,'SKILL.md')));
-  const acl=readWatchAcl(installed.tokenFile);
-  assert.deepEqual([...new Set(acl.rules.map(rule=>rule.sid))],[acl.user]);
+  if(process.platform==='win32'){
+    const acl=readWatchAcl(installed.tokenFile);
+    assert.deepEqual([...new Set(acl.rules.map(rule=>rule.sid))],[acl.user]);
+  }else{
+    const stat=statSync(installed.tokenFile);
+    assert.equal(stat.uid,process.getuid!());
+    assert.equal(stat.mode&0o077,0,'only the owner can read the token');
+  }
   const refused=run(['cancel','--intake','goal','--as','lookout'],superagent);
   assert.equal(refused.status,1);
   assert.match(refused.stderr,/permission.*cancel/i);
@@ -414,6 +566,16 @@ test('superagent CLI protects and revokes identity, denies missing grants, and n
   assert.equal(run(['superagent','answer',event,file,'--as','lookout'],superagent).status,1);
   const claim=run(['superagent','claim',event,'--as','lookout','--json'],superagent);
   assert.equal(claim.status,0,claim.stderr);
+  // A free-text ruling amends the held ticket, so it needs the owner's scoped amend grant (#767).
+  const brief=()=>JSON.parse(run(['superagent','brief',event,'--as','lookout','--json'],superagent).stdout);
+  assert.match(brief().ruling,/crucible superagent permissions "lookout" --grant amend/);
+  const ungranted=run(['superagent','answer',event,file,'--as','lookout','--json'],superagent);
+  assert.equal(ungranted.status,1);
+  assert.match(ungranted.stderr,/Missing permission 'amend'.*--grant amend/s);
+  assert.ok(JSON.parse(run(['superagent','log','--json']).stdout).some((entry:{superagent:string;action:string;result:string;event?:string})=>
+    entry.superagent==='lookout'&&entry.action==='superagent answer'&&entry.result==='refused'&&entry.event===event));
+  assert.equal(run(['superagent','permissions','lookout','--grant','amend']).status,0);
+  assert.match(brief().ruling,/\{"decision":"<the person's ruling>"/);
   const handled=run(['superagent','answer',event,file,'--as','lookout','--json'],superagent);
   assert.equal(handled.status,0,handled.stderr);
   const replay=run(['superagent','answer',event,file,'--as','lookout','--json'],superagent);

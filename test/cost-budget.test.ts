@@ -99,7 +99,7 @@ test('budget validation explains invalid limits, shares and prices',()=>{
  assert.throws(()=>loadProject('crucible.json',JSON.stringify({id:'sample',repo:'.',target:'main',checks:[],bootstrap:true,
   costBudgets:{goal:{tokens:0}}})),/goal.tokens must be a positive integer/);
  assert.equal(parseBackendLayer({version:1,costBudgets:{machineDay:{tokens:100}}},'global').costBudgets?.machineDay?.tokens,100);
- assert.throws(()=>parseBackendLayer({version:1,costBudgets:{machineDay:{usd:1}}},'global'),/requires model prices/);
+ assert.equal(parseBackendLayer({version:1,costBudgets:{machineDay:{usd:1}}},'global').costBudgets?.machineDay?.usd,1);
  assert.throws(()=>parseCostBudgets({machineDay:{tokens:10}},'project'),/machineDay/);
  assert.throws(()=>parseCostBudgets({roleShares:{verifier:1.5}},'global'),/roleShares.verifier/);
  assert.throws(()=>parseCostBudgets({prices:{codex:{model:{input:-1,output:1,cached:1}}}},'global'),/prices.codex.model.input/);

@@ -144,7 +144,8 @@ test('codebase memory provider arguments bind the MCP server to the requesting w
  assert.ok(otherCodex.includes('mcp_servers.herdr_factory_codebase_memory_mcp.env.CBM_CACHE_DIR='+JSON.stringify(cache)));
  assert.ok(otherCodex.includes('mcp_servers.herdr_factory_codebase_memory_mcp.env.CBM_RUNTIME_DIR='+JSON.stringify(codebaseMemoryRuntimeRoot(environment))));
  assert.deepEqual(codebaseMemoryProviderArgs('codex',root,executable,false,environment),[]);
- assert.equal(codebaseMemoryCacheRoot({...environment,CBM_CACHE_DIR:'C:\\shared\\code graph'}),'C:\\shared\\code graph');
+ const sharedCache=process.platform==='win32'?'C:\\shared\\code graph':'/srv/shared/code graph';
+ assert.equal(codebaseMemoryCacheRoot({...environment,CBM_CACHE_DIR:sharedCache}),sharedCache);
 });
 
 test('Claude worker roles keep the exact brief and directory scope with Claude model, effort and guarded bypass',()=>{

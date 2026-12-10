@@ -49,7 +49,6 @@ async function captureStartPolicy(store:FactoryStore,state:string,registered:Pro
   const admission=readProjectAdmission(process.env.LOCALAPPDATA!,file,state),project=admission.project;
   if(project.id!==registered.id||!samePath(project.repo,registered.repo)||project.target!==registered.target)
     throw Error(`The project file must match the registered project ${registered.id}, its repository and target.`);
-  if(project.bootstrap)throw Error('Configure the project checks before granting start. Bootstrap checks come from the delivery candidate.');
   const tracker=projectTracker(project);
   if(tracker.type==='github'&&!tracker.repo)throw Error('Set tracker.repo or a GitHub origin to bind the ticket destination.');
   const captured:ProjectAdmission={...admission,project:{...project,repo:registered.repo,tracker,
