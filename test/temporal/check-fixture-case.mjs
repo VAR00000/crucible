@@ -17,6 +17,7 @@ import { factoryWorkflows, privateCheckRuntime, sharedTemporalService } from './
 import { FactoryStore } from '../../src/store.ts';
 import { relayCodexReports } from '../../src/codex-reports.ts';
 import { observeTemporalCheckStarts } from '../../src/temporal-workflow-reports.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const startTemporal = sharedTemporalService();
 
@@ -142,7 +143,7 @@ test(scenario==='deadline'
   if (queued) {
     // Hold every long verification slot that Core-launched checks see: Herdr Core's own environment can set
     // HERDR_FACTORY_VERIFICATION_SLOTS, and the default depends on the processor count.
-    const probe = await new Promise((resolve, reject) => execFile(process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe'),
+    const probe = await new Promise((resolve, reject) => execFile(process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath(),
       ['exec', process.execPath, '--input-type=module', '-e',
         `import {longVerificationSlots} from ${JSON.stringify(pathToFileURL(join(root, 'runtime', 'src', 'windows-job.ts')).href)};console.log(longVerificationSlots());`],
       { windowsHide: true, timeout: 30_000 }, (error, stdout) => error ? reject(error) : resolve(stdout)));

@@ -41,13 +41,15 @@ elif [ "$1" = run ] && [ "$2" = list ]; then
   fi
   if [ -f "$file" ]; then
     cat "$file"
+  elif [ -z "$branch" ]; then
+    printf '[]\\n'
   elif [ "$FAKE_GH_AUTO_CI" = true ] && [ ! -f "$FAKE_GH_LOG.missing-ci" ]; then
     printf '[{"databaseId":620,"event":"push","headBranch":"%s","headSha":"%s","status":"completed","conclusion":"success","url":"https://example.test/public/actions/runs/620"}]\\n' "$branch" "$sha"
   else
     printf '[]\\n'
   fi
 elif [ "$1" = run ] && [ "$2" = watch ]; then
-  for file in "$FAKE_GH_LOG".ci.*.watched; do mv "$file" "\${file%.watched}" || exit; done
+  for file in "$FAKE_GH_LOG".ci.*.watched; do [ -f "$file" ] || continue; cp "$file" "\${file%.watched}" || exit; done
 elif [ "$1" = release ] && [ "$2" = view ]; then
   printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "$3"
 elif [ "$1" = release ] && [ "$2" = create ]; then

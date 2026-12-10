@@ -15,8 +15,6 @@ For changed behavior, the Developer uses the adapted `implement` and `tdd` metho
 
 The Verifier applies the adapted `code-review` method, assessing standards and scope in the same review. The project can configure several independent first passes. The runtime combines findings and returns required repairs to the Developer. For a team, the assembled candidate gets its own review and required evidence. See [skill routing](skills.md#developer-and-verifier-routing).
 
-For version comparisons, use the [seeded Crucible A/B eval](../scripts/eval/README.md).
-
 ## Architecture and invariants
 
 An invariant is a numbered project rule that must keep holding as the code changes. It can cover a public contract, a state transition or a guarantee shared by several modules. Record it under `## Invariants` in the root `ARCHITECTURE.md`. The architecture skill asks for a real caller, a breaking example and the check and tier that would catch it, or a reason to rely on review. ADRs in `docs/adr/` explain consequential decisions. The architecture method also reads house rules from `architecture.rules` or `.factory/architecture.md`, then the owner's global architecture rules when present. [Architecture skill](../skills/worker/architecture/SKILL.md) · [Architecture reader](../src/architecture.ts)
@@ -73,6 +71,16 @@ When maintaining Crucible by hand, `npm run test:fast` gates every change. It ru
 Run the complete `npm test` before merging to `main` when the change touches workflow or runtime paths (`deploy/temporal/`, `src/` other than `src/dashboard*.ts`, `scripts/`, `package.json`). Run the complete suite at least once before an activation that follows several merged changes. A docs-, dashboard- or prompt-only change (`docs/`, `prompts/roles/`, `tools/dashboard/`, `src/dashboard*.ts`, Markdown) may be activated on `test:fast` plus its own focused or browser tests.
 
 The suites run files in bounded parallel pools. Files that hold a machine-wide resource run alone. Run one test command at a time. Require passing `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit`.
+
+### Linux development
+
+Crucible builds, tests and runs locally on Linux (x64 or arm64) for development. Production operations, the installer, activation and superagent waking stay on native Windows, and their tests skip on Linux with that reason.
+
+Prerequisites: Node 24.12 or later, Git 2.44 or later (Crucible passes `--no-lazy-fetch`), a C compiler (`cc`, for test fixtures), `tar`, Herdr Core at `~/.local/bin/herdr-core` (`curl -fsSL https://releases.herdr.dev/core/install.sh | sh`) and the Playwright browsers (`npx playwright install`). Run `npm run update -- temporal-cli` once to fetch the Linux Temporal CLI. Tests that need a missing tool skip and name it. In a fresh container, such as a Claude Code cloud session, `sh scripts/cloud-dev-setup.sh` installs all of these into `~/.cache/crucible`, runs `npm ci` and prints the `PATH` to use. On Git older than 2.44 it adds a shim that drops `--no-lazy-fetch`, so the one test of that flag fails there.
+
+On Linux, `src/linux-job.ts` and `src/linux-job-cli.ts` stand in for the native Windows helper (`windows-job.exe`). A job is a registry file plus a detached keeper that follows the root's process tree through `/proc` and kills every member when the root exits. Process identity is the boot time plus the `/proc` start time. Named locks are files that record their holder's identity. Per-user data (global config, the default state home, Codebase Memory) lives under `$XDG_DATA_HOME`, or `~/.local/share`, which the entry points expose as `LOCALAPPDATA`.
+
+A Linux suite result does not replace the Windows suite or public CI.
 
 ## Continuous integration
 
