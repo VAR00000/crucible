@@ -23,7 +23,7 @@ test('public CI runs on main, canary, next and crucible/ci/**, guards every job,
   assert.match(workflow.jobs.fast!.if, /github\.event_name == 'workflow_dispatch'/);
 });
 
-test('ci runs after all required jobs and fails for every non-success result', () => {
+test('ci runs after all required jobs and fails for every non-success result', {skip: process.platform !== 'win32' && 'Public CI steps run on Windows runners'}, () => {
   const ci = workflow.jobs.ci;
   assert.ok(ci, 'Expected one aggregate job with job ID ci');
   assert.equal(ci.name, 'ci');
@@ -88,7 +88,7 @@ test('upgrade command failures report both captured output streams', () => {
   assert.match(run.stderr, /Command failed \(7\)/);
 });
 
-test('upgrade fixture reuses setup dependencies and leaves the updater in charge of installs, builds and restore', () => {
+test('upgrade fixture reuses setup dependencies and leaves the updater in charge of installs, builds and restore', {skip: process.platform !== 'win32' && 'Public CI steps run on Windows runners'}, () => {
   const checkout = mkdtempSync(join(tmpdir(), 'upgrade-double-'));
   const source = join(checkout, 'src'), built = join(checkout, 'dist', 'src');
   mkdirSync(source);

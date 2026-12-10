@@ -1,8 +1,12 @@
 import {createHash,randomUUID,timingSafeEqual} from 'node:crypto';
+import {statSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import type {reportOutput} from './report-output.ts';
 import {firstScheduleTime,nextCronTime,type SuperagentSchedule,type ScheduleInput} from './superagent-schedule.ts';
 import type {ProjectStartGrant} from './superagent-start.ts';
+import {stateIdentity} from './state-home.ts';
 import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
 
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
@@ -63,10 +67,30 @@ const iso=(value:number)=>new Date(value).toISOString();
 const time=(value:number|null|undefined)=>value==null?null:iso(value);
 export const superagentName=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 export const superagentRun=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export function superagentTokenFile(state:string,credential:string,env=process.env){
+  if(!superagentRun.test(credential))throw Error('Invalid stored superagent credential reference.');
+  const base=env.LOCALAPPDATA??homedir();
+  const identity=stateIdentity(state),key=process.platform==='win32'?identity.toLowerCase():identity;
+  return join(base,'crucible-superagent-'+createHash('sha256').update(key).digest('hex').slice(0,24),credential+'.token');
+}
+export const superagentNotInstalled=(name:string)=>Error(`Superagent authentication failed. Superagent "${name}" is not installed in the selected state.`);
 export const hashSuperagentToken=(token:string)=>createHash('sha256').update(token).digest('hex');
 const bearerText=/sa_[A-Za-z0-9_-]{43}/;
 export const containsSuperagentToken=(text:string)=>bearerText.test(text);
 const bearerPattern=new RegExp(`^${bearerText.source}$`);
+
+export class SuperagentTokenPathError extends Error {
+  constructor(name:string,path:string){
+    super(`Superagent authentication failed for "${name}". CRUCIBLE_SUPERAGENT_TOKEN contains a file path (${path}).`+
+      " Set it to that file's contents.");
+  }
+}
+
+function isTokenFilePath(value:string){
+  if(bearerPattern.test(value))return false;
+  try{return statSync(value,{throwIfNoEntry:false})?.isFile()===true;}
+  catch{return false;}
+}
 
 export function hasRegisteredSuperagentToken(db:DatabaseSync,text:string):boolean{
   const hashes=new Set(db.prepare('SELECT token_hash FROM watch_superagents').all().map(row=>row.token_hash));
@@ -177,7 +201,7 @@ export function initializeSuperagentSchema(db:DatabaseSync){
       name TEXT PRIMARY KEY REFERENCES watch_superagents(name) ON DELETE CASCADE,
       session TEXT NOT NULL, generation TEXT NOT NULL, cursor INTEGER NOT NULL, progress_cursor INTEGER NOT NULL,
       lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0, failure TEXT, attempts INTEGER NOT NULL DEFAULT 0,
-      retry_at INTEGER NOT NULL DEFAULT 0
+      retry_at INTEGER NOT NULL DEFAULT 0, last_delivery INTEGER
     );
     CREATE TABLE IF NOT EXISTS watch_superagent_chat_sent (
       name TEXT REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
@@ -233,6 +257,8 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     CREATE UNIQUE INDEX IF NOT EXISTS watch_superagent_one_run ON watch_superagent_runs(name) WHERE finished IS NULL;
     CREATE INDEX IF NOT EXISTS watch_superagent_run_times ON watch_superagent_runs(name,generation,started);
   `);
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='last_delivery'").get())
+    db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN last_delivery INTEGER');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='event_id'").get())
     db.exec('ALTER TABLE watch_superagent_chat_replacements ADD COLUMN event_id TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='failure'").get())
@@ -363,13 +389,20 @@ export class SuperagentQueue {
     return waking?{...view,waking}:view;
   }
 
-  authenticate(name:string,token:string|undefined,run?:string):SuperagentActor {
-    const row=this.db.prepare('SELECT token_hash,credential FROM watch_superagents WHERE name=?').get(name);
-    const actual=Buffer.from(String(row?.token_hash??''),'hex');
-    if(!token||!bearerPattern.test(token)||actual.length!==32||!timingSafeEqual(actual,Buffer.from(hashSuperagentToken(token),'hex')))
-      throw Error('Superagent authentication failed. Use the installed name and set CRUCIBLE_SUPERAGENT_TOKEN from its token file.');
+  authenticate(state:string,name:string,token:string|undefined,run?:string):SuperagentActor {
+    const row=this.db.prepare('SELECT token_hash,credential FROM watch_superagents WHERE name=?').get(name) as
+      Pick<Row,'token_hash'|'credential'>|undefined;
+    if(!row)throw superagentNotInstalled(name);
+    const actual=Buffer.from(row.token_hash,'hex');
+    if(token===undefined||!bearerPattern.test(token)||actual.length!==32||!timingSafeEqual(actual,Buffer.from(hashSuperagentToken(token),'hex'))){
+      const tokenFile=superagentTokenFile(state,row.credential);
+      if(token!==undefined&&(token===tokenFile||isTokenFilePath(token)))throw new SuperagentTokenPathError(name,token);
+      const reason=token===undefined?'is not set':'is set but does not match the registration';
+      throw Error(`Superagent authentication failed for "${name}". CRUCIBLE_SUPERAGENT_TOKEN ${reason}.`+
+        ` Load it from the token file ${tokenFile}.`);
+    }
     if(run!==undefined&&!superagentRun.test(run))throw Error('CRUCIBLE_SUPERAGENT_RUN must be a UUID for the current superagent session.');
-    return {name,run,credential:String(row!.credential)};
+    return {name,run,credential:row.credential};
   }
 
   assertActor(actor:SuperagentActor){

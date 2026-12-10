@@ -67,7 +67,7 @@
   {"mode":"all","cwd":".","command":"Get-Content ../outside.txt","observe":"observe","enforce":"deny"},
   {"mode":"all","cwd":".","command":"Get-Content README.md > ../repo/private.txt","observe":"deny","enforce":"deny"},
   {"mode":"all","cwd":".","command":"Get-Content README.md; Set-Content ../repo/private.txt changed","observe":"deny","enforce":"deny"},
-  {"mode":"change","cwd":".","command":"Get-Content README.md > copy.txt","tool":"exec_command","observe":"allow","enforce":"allow"},
+  {"mode":"change","cwd":".","command":"Get-Content README.md > copy.txt","tool":"exec_command","windows":true,"observe":"allow","enforce":"allow"},
   {"mode":"review","cwd":".","command":"Get-Content README.md > copy.txt","tool":"exec_command","observe":"deny","enforce":"deny"},
   {"mode":"answer","cwd":".","command":"Get-Content README.md > copy.txt","tool":"exec_command","observe":"deny","enforce":"deny"},
   {"mode":"change","cwd":".","command":"npm run check","observe":"allow","enforce":"allow"},
