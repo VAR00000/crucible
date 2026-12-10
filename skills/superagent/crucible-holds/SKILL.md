@@ -5,6 +5,8 @@ description: Claim and handle a Crucible watcher event or hold within its grants
 
 # Crucible holds
 
+Follow the [Crucible router](../crucible/SKILL.md) rules for owner replies when reporting a hold or progress.
+
 ## When Crucible wakes you
 
 Start with the event ID in the prompt or the `Crucible:` peer message. The message gives the event kind, project, goal, ticket, reason, and claim and answer commands. For launcher wakes, Crucible sets the state, name, private credential and run UUID in your environment. Use `--as $env:CRUCIBLE_SUPERAGENT_NAME` on your Crucible commands. Keep the token in the environment. Keep it out of tool output, decisions, notes and files.
