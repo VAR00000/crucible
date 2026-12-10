@@ -17,7 +17,7 @@ export function fixture(t:TestContext,root=tmpdir()){
   return {state,queue,superagents:queue.superagents};
 }
 
-export function cliDouble(state:string,modules:Record<string,string>,token:string,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
+export function cliDouble(state:string,modules:Record<string,string>,token:string|undefined,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
   const preload=join(state,'cli-double.mjs'),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
   const run=randomUUID();
@@ -35,10 +35,13 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
         return {url:urls[specifier],shortCircuit:true};
       return next(specifier,context);
     }});`);
-  return (args:string[],name?:string)=>spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,
-    '--state',state,...(name?['--as',name]:[])],{cwd:state,encoding:'utf8',windowsHide:true,timeout:15_000,
-    env:{...process.env,...env,LOCALAPPDATA:state,USERPROFILE:state,CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:name?run:undefined,
-      HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'}});
+  return (args:string[],name?:string)=>{
+    const delimiter=args.indexOf('--'),end=delimiter<0?args.length:delimiter;
+    return spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args.slice(0,end),
+      '--state',state,...(name?['--as',name]:[]),...args.slice(end)],{cwd:state,encoding:'utf8',windowsHide:true,timeout:15_000,
+      env:{...process.env,...env,LOCALAPPDATA:state,USERPROFILE:state,CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:name?run:undefined,
+        HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'}});
+  };
 }
 
 export function fixtureGit(state:string){

@@ -132,6 +132,10 @@ const operands: Record<string, string[]> = {
   config: ['project.json'],
   'contract check': ['project.json'],
   'setup status': ['project.json'],
+  'setup checks add': ['Unit'],
+  'setup budget': ['--goal', '1000', '--day', 'usd:2'],
+  'setup decline': ['budgets'],
+  'setup tracker none': [],
   cleanup: ['project.json'],
   release: ['project.json'],
   'promote-lesson': ['project.json', '1'],
@@ -164,6 +168,7 @@ const operands: Record<string, string[]> = {
   'superagent limits': ['fixture','--runs-per-day','4'],
   'superagent reset-session': ['fixture'],
   'remote-run list': ['--as','fixture'],
+  'remote-run brief': ['request','--as','fixture'],
   'remote-run started': ['request','--session','cloud-session','--as','fixture'],
   'remote-run finished': ['request','--as','fixture'],
   'remote-run failed': ['request','--reason','checked','--as','fixture'],
@@ -339,28 +344,34 @@ test('CLI preflights help and malformed arguments for every command in its usage
   for (const command of ['install','refresh-skill','connect','list','remove','permissions','log','brief','note','heartbeat','claim'])
     assert.match(usage, new RegExp(`^crucible superagent ${command}\\b`, 'm'));
   const commands = [...new Set(usage.split('\n').filter(line => line.startsWith('crucible '))
-    .flatMap(line => [...line.matchAll(/\bcrucible ([\w-]+)(?: ([a-z][a-z|-]*)(?= |$))?/g)])
-    .flatMap(([, command, action]) => action ? action.split('|').map(word => command + ' ' + word) : [command!])
+    .flatMap(line => line.match(/^crucible ([\w-]+(?: [a-z][\w-]*)*)/)?.[1]??[])
     .filter(command => !['--help', 'help', '-h'].includes(command)))];
   assert.ok(commands.includes('dashboard') && commands.includes('watch ack') && commands.includes('--version'));
   assert.ok(commands.includes('contract check') && commands.includes('setup status'));
-  for (const action of ['list','started','finished','failed','cancel-request']) assert.ok(commands.includes('remote-run '+action));
+  for(const name of ['setup checks add','setup budget','setup decline','setup tracker none'])assert.ok(commands.includes(name));
+  await run(['setup','checks','add','Unit'],'error','Usage: crucible setup checks add');
+  await run(['setup','checks','add','Unit','extra','--','node'],'error','Usage: crucible setup checks add');
+  for (const action of ['list','brief','started','finished','failed','cancel-request']) assert.ok(commands.includes('remote-run '+action));
   t.diagnostic('Command forms covered: ' + commands.length);
   for (const name of commands) await t.test(name, async () => {
     const command = name.split(' '), args = [...command, ...(operands[name] ?? [])];
     const usage = 'Usage: crucible ' + name;
+    const tail=name==='setup checks add'?['--','node','--test']:[];
     await run([...args, '--help', '--', '--other'], 'help', usage);
     await run(['-h', ...command, '--unknown-option'], 'help', usage);
-    await run([...args, '--unknown-option'], 'error', usage);
+    await run([...args, '--unknown-option',...tail], 'error', usage);
     const valueFlag = ['setup', 'doctor', 'update', 'uninstall'].includes(name) ? '--install' : '--state';
-    await run([...args, valueFlag], 'error', usage);
-    await run([...args, 'unexpected-operand'], 'error', usage);
+    await run([...args, valueFlag,...tail], 'error', usage);
+    await run([...args, 'unexpected-operand',...tail], 'error', usage);
     if (name === 'watch' || name.startsWith('watch ')) await run([...args, '--'], 'error', usage);
     if (name === 'watch register') await run([...args, '--command', process.execPath, '--'], 'error', usage);
     if (['watch list', 'watch unregister', 'watch wait'].includes(name))
       await run([...args, '--', 'unexpected-operand'], 'error', usage);
   });
   await t.test('option boundaries and missing arguments', async () => {
+    assert.match(await run(['cleanup','--scratch','--help'],'help','Usage: crucible cleanup'),/--scratch/);
+    await run(['cleanup','--scratch','project.json'],'error','Usage: crucible cleanup');
+    await run(['cleanup','--scratch=true'],'error','Usage: crucible cleanup');
     await run(['--state', '--help', 'dashboard'], 'help', 'Usage: crucible dashboard');
     await run(['dashboard', '--no-open', '-h'], 'help', 'Usage: crucible dashboard');
     await run(['watch', '-h', 'register', '--'], 'help', 'Usage: crucible watch register');

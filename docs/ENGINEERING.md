@@ -15,8 +15,6 @@ For changed behavior, the Developer uses the adapted `implement` and `tdd` metho
 
 The Verifier applies the adapted `code-review` method, assessing standards and scope in the same review. The project can configure several independent first passes. The runtime combines findings and returns required repairs to the Developer. For a team, the assembled candidate gets its own review and required evidence. See [skill routing](skills.md#developer-and-verifier-routing).
 
-For version comparisons, use the [seeded Crucible A/B eval](../scripts/eval/README.md).
-
 ## Architecture and invariants
 
 An invariant is a numbered project rule that must keep holding as the code changes. It can cover a public contract, a state transition or a guarantee shared by several modules. Record it under `## Invariants` in the root `ARCHITECTURE.md`. The architecture skill asks for a real caller, a breaking example and the check and tier that would catch it, or a reason to rely on review. ADRs in `docs/adr/` explain consequential decisions. The architecture method also reads house rules from `architecture.rules` or `.factory/architecture.md`, then the owner's global architecture rules when present. [Architecture skill](../skills/worker/architecture/SKILL.md) · [Architecture reader](../src/architecture.ts)
@@ -74,6 +72,8 @@ Run the complete `npm test` before merging to `main` when the change touches wor
 
 The suites run files in bounded parallel pools. Files that hold a machine-wide resource run alone. Run one test command at a time. Require passing `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit`.
 
+The harness also runs on Linux (Node 24.12 or later), for focused tests and `npm run test:changed` in cloud sessions. There it contains the run in the worker's process group instead of a Job Object and fails the run if a test process outlives the worker. Tests of Windows containment and the scratch reaper skip there. Code that calls the native Windows helper (`windows-job.exe`) still fails on Linux, so a Linux result does not replace the Windows suite or public CI.
+
 ## Continuous integration
 
 Use `npm run test:changed -- --dry-run` to preview the affected test files or see which paths require the complete suite. The output records the merge base with `main` and the candidate `HEAD`, and flags local changes when present. Explicit paths use the current worktree with `HEAD` as both revisions. Keep the output with focused verification evidence.
@@ -120,7 +120,7 @@ Use this flow for stable and for canaries whose revision has not been staged.
 3. Wait for the PR's `ci` check, obtain the owner's approval on `main`, and squash-merge the PR. Then wait for the `CI` push run on the merged commit on `canary` or `main` to succeed.
 4. Run the publication command for the same revision and channel with `--tag` to create the tag and release. `--tag --json` reports the public commit, tag and CI run. A missing or non-green push run blocks tagging. The publisher identifies the commit and any matching run so you can resolve it and retry `--tag`.
 
-`--merge` can submit the merge once the PR gates pass. If the push run still needs to finish, resume with `--tag` once it succeeds.
+`--merge` waits up to two minutes for GitHub to report the PR's checks, watches all of them, and submits the merge once every check passes or is skipped and `ci` passed. If the push run still needs to finish, resume with `--tag` once it succeeds. After pushing a tag, the publisher waits up to two minutes for GitHub to report it before creating the release. A failure after any push prints the exact command that resumes from that point.
 
 Each run reports the tag it published and the current stable and canary tags on origin.
 
@@ -131,7 +131,7 @@ On the selected revision, run `npm run test:fast` and `npm run check` and compar
 1. Right after activating an authorized candidate, preview the export with `npm run publish-public -- <revision> --public <clone> --stage --dry-run`. Review it for private information, then rerun without `--dry-run` to push to public `next` and print the public commit. Add `--first-publication` if the base has no `PUBLISHED` history. Staging records the source revision and staging date in `PUBLISHED`. Staging the same revision again returns the existing commit.
 2. Run the release smoke from the clean source revision. When the smoke and hosted CI pass, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI, fast-forwards `canary`, and creates the prerelease using that same public commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
 
-The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canaries use the next sequence automatically, starting at `.2`. Canary releases are excluded from Latest. The optional `--canary-sequence "<one-line reason>"` and `--urgent-canary "<one-line reason>"` flags add context to the release notes.
+The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canaries use the next sequence automatically, starting at `.2`. A same-day sequence never sorts below an existing canary of the version, so a canary tagged on a later UTC day sets the date. A canary must be newer than the latest stable release: after a stable, bump the patch version and add its `CHANGELOG.md` section. Canary releases are excluded from Latest. The optional `--canary-sequence "<one-line reason>"` and `--urgent-canary "<one-line reason>"` flags add context to the release notes.
 
 ### Stable promotion
 
@@ -155,7 +155,7 @@ Run the smoke before publishing from the root of a clean candidate checkout on W
    & .\.factory\temporal-tools\cli\temporal.exe server start-dev --ip 127.0.0.1 --port 7234 --ui-port 8234
    ```
 
-3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. Use `gpt-6.2-sol` with Codex or Copilot and `claude-haiku-5-5` with Claude for smoke and live acceptance. Set reasoning effort to `low` for every role and descendant.
+3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. Use `gpt-6.2-sol` with Codex or Copilot and `claude-haiku-5-5` with Claude for smoke and live acceptance. Set reasoning effort to `low` for every role and descendant. When a test model changes, update `src/test-model.ts`, the documents that name it, including this example, and your saved smoke profile before the next smoke. The smoke names any role whose model or effort differs and the profile file to fix.
 
    ```json
    {
