@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,spawn,type ExecException,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
 import {once} from 'node:events';
-import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,readdirSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -137,23 +137,34 @@ test('first use creates an owner-only lease directory and table', async()=>{
   const table=new MachineLeases(join(directory,'leases.sqlite'));
   const lease=await table.acquire({kind:'build',waitMs:0});
   try{
-    const acl=readWatchAcl(directory);
-    assert.equal(acl.protected,true);
-    assert.ok(acl.rules.every(rule=>!rule.inherited));
-    assert.equal(acl.owner,acl.user);
-    assert.deepEqual(acl.rules.map(rule=>rule.sid),[acl.user]);
-    assert.deepEqual(readWatchAcl(table.path).rules.map(rule=>rule.sid),[acl.user]);
+    if(process.platform==='win32'){
+      const acl=readWatchAcl(directory);
+      assert.equal(acl.protected,true);
+      assert.ok(acl.rules.every(rule=>!rule.inherited));
+      assert.equal(acl.owner,acl.user);
+      assert.deepEqual(acl.rules.map(rule=>rule.sid),[acl.user]);
+      assert.deepEqual(readWatchAcl(table.path).rules.map(rule=>rule.sid),[acl.user]);
+    }else{
+      // The directory is owner-only; the table inside it must not be writable by others.
+      for(const [path,forbidden] of [[directory,0o077],[table.path,0o022]] as const){
+        const stat=statSync(path);
+        assert.equal(stat.uid,process.getuid!(),path);
+        assert.equal(stat.mode&forbidden,0,path);
+      }
+    }
   }finally{table.release(lease.id,lease);}
 });
 
-for(const target of ['directory','table'] as const)test(`the lease store refuses a ${target} readable by another Windows principal`,async()=>{
+for(const target of ['directory','table'] as const)test(`the lease store refuses a ${target} readable by another principal`,async()=>{
   const directory=join(mkdtempSync(join(tmpdir(),'hf-lease-acl-refuse-')),'shared');
   const table=new MachineLeases(join(directory,'leases.sqlite'));
   const lease=await table.acquire({kind:'build',waitMs:0});
   table.release(lease.id,lease);
   watchAcl(target==='directory'?directory:table.path,{reset:'private',grant:'Read'});
-  assert.throws(()=>table.list(),/access/i);
-  await assert.rejects(table.acquire({kind:'build',waitMs:0}),/access/i);
+  // Windows reports the foreign ACL entry; elsewhere the group or other permission bits.
+  const refused=process.platform==='win32'?/access/i:/unsafe owner, file type or permissions/;
+  assert.throws(()=>table.list(),refused);
+  await assert.rejects(table.acquire({kind:'build',waitMs:0}),refused);
 });
 
 test('an existing private lease store uses the native ACL reader',async t=>{
@@ -406,7 +417,7 @@ test('the account owner can override a stale process-bound lease by ID',async()=
   }finally{table.release(holder.id,holder);}
 });
 
-test('cmd /c call crucible.cmd binds a reservation to the invoking process',async()=>{
+test('cmd /c call crucible.cmd binds a reservation to the invoking process',{skip:process.platform!=='win32'&&'The crucible.cmd shim, cmd.exe and Windows PowerShell exist only on Windows'},async()=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-lease-cmd-call-'));
   const env={...process.env,PATH:directory,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared')};
   const table=new MachineLeases(machineLeasePath(env));
@@ -426,7 +437,7 @@ test('cmd /c call crucible.cmd binds a reservation to the invoking process',asyn
   }
 });
 
-test('PowerShell owns a reservation acquired and released through the crucible.cmd shim',async()=>{
+test('PowerShell owns a reservation acquired and released through the crucible.cmd shim',{skip:process.platform!=='win32'&&'The crucible.cmd shim, cmd.exe and Windows PowerShell exist only on Windows'},async()=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-lease-shim-'));
   const shim=join(directory,'crucible.cmd'),script=join(directory,'caller.ps1');
   const receipt=join(directory,'receipt.json'),finish=join(directory,'finish');
@@ -461,7 +472,7 @@ exit $LASTEXITCODE
   }
 });
 
-test('a batch build owns its reservation after its launcher exits',async t=>{
+test('a batch build owns its reservation after its launcher exits',{skip:process.platform!=='win32'&&'The crucible.cmd shim, cmd.exe and Windows PowerShell exist only on Windows'},async t=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-lease-batch-'));
   const shim=join(directory,'crucible.cmd'),batch=join(directory,'build with spaces.cmd'),waiter=join(directory,'wait.mjs');
   const script=join(directory,'launcher.ps1'),pidFile=join(directory,'pid');
@@ -609,11 +620,12 @@ test('lease run reports a SQLite release failure and preserves the command exit 
   });
 });
 
-test('a real holder expires after exit and a Windows command shim sees the inherited lease', async () => {
+test('a real holder expires after exit and a command shim sees the inherited lease', async () => {
   const directory = mkdtempSync(join(tmpdir(),'hf-lease-process-'));
   const env = {...process.env,CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared')};
-  const shim = join(directory,'fixture.cmd');
-  writeFileSync(shim,'@echo off\r\nif not "%~1"=="two words" exit /b 8\r\nif not defined CRUCIBLE_LEASE_ID exit /b 9\r\necho inherited\r\n');
+  const windows = process.platform==='win32', shim = join(directory,windows?'fixture.cmd':'fixture.sh');
+  if(windows)writeFileSync(shim,'@echo off\r\nif not "%~1"=="two words" exit /b 8\r\nif not defined CRUCIBLE_LEASE_ID exit /b 9\r\necho inherited\r\n');
+  else writeFileSync(shim,'#!/bin/sh\n[ "$1" = "two words" ] || exit 8\n[ -n "$CRUCIBLE_LEASE_ID" ] || exit 9\necho inherited\n',{mode:0o755});
   assert.match((await cli(env,'run','--kind','scenario','--',shim,'two words')).stdout,/inherited/);
   const child = spawn(process.execPath,['--no-warnings','--input-type=module','-e',
     `import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
