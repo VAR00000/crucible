@@ -4,7 +4,7 @@
 
 1. Get the owner's choice of state directory, agent tool, and project or goal scope. After confirmation, set up the identity using the owner-authorized chat tools. Setup's Q14 creates a wait registration across all projects or adopts the existing `superagent` registration with its saved scope. For a new scoped identity, skip Q14 and use the install command with the owner's project ID. For a goal-only scope, replace `--project '<project id>'` with `--goal '<goal id>'`. Keep both flags if the owner chose both. Omit scope flags only with the owner's choice to listen across all projects.
 
-   For the owner's connected Claude Code chat, use `crucible superagent install lookout --tool claude --project '<project id>' --state '<state directory>'`. Load the credentials in step 4, then connect from the named chat as directed in [installation operations](../../crucible-operate/SKILL.md).
+   For the owner's connected Claude Code chat, reuse `superagent` when setup installed it for this chat. If absent, use `crucible superagent install superagent --tool claude --project '<project id>' --state '<state directory>'`. Connect from the named chat as directed in [installation operations](../../crucible-operate/SKILL.md).
 
    For a launcher that starts a standing session, use
 
@@ -20,17 +20,17 @@
 
 3. For automatic waking, let Crucible start the session. From the owner-authorized context, add a one-time reminder for the scoped registration using the example below without its `--as` flag. Watch the page for the first wake result and standing session ID. Crucible resumes that session on later events and starts a fresh one only when the prior session is unavailable. The owner can reset it on the page. Return when you have processed the available events so Crucible can wake you again.
 
-4. For a connected chat or manual listener, use `crucible superagent install lookout --tool <tool> --project '<project id>' --state '<state directory>'` if setup did not give you an identity with the chosen scope. Apply the same scope flags as above. Keep the token file path from install available privately. Load it in PowerShell, choose a run UUID, and use both values in the environment of authenticated commands. Keep the owner-authorized setup context separate from the scoped watcher context.
+4. For scoped commands from a connected chat or manual listener, get the chosen identity's `tokenFile` from the owner listing in step 2. Load it in PowerShell, choose a run UUID, and use both values in the environment of authenticated commands. Keep the owner-authorized setup context separate from the scoped watcher context.
 
    ```powershell
    $env:CRUCIBLE_STATE = '<state directory>'
    $env:CRUCIBLE_SUPERAGENT_NAME = 'lookout'
-   $env:CRUCIBLE_SUPERAGENT_TOKEN = (Get-Content -Raw -LiteralPath '<token file from install>').Trim()
+   $env:CRUCIBLE_SUPERAGENT_TOKEN = (Get-Content -Raw -LiteralPath '<tokenFile for the selected identity>').Trim()
    $env:CRUCIBLE_SUPERAGENT_RUN = [guid]::NewGuid().ToString()
    crucible superagent heartbeat --as $env:CRUCIBLE_SUPERAGENT_NAME --json
    ```
 
-   Use the name from install and check for `listening: true`. If using manual listening, run `crucible watch wait --name $env:CRUCIBLE_SUPERAGENT_NAME --as $env:CRUCIBLE_SUPERAGENT_NAME --timeout 120`. Keep one wait at a time and repeat it after an empty timeout. If the harness starts a new shell for each command, load the token from the file and reuse the session's UUID in that shell. A separate listening session gets its own UUID. Automatic waking needs no harness background command.
+   Use the selected identity's name and check for `listening: true`. If using manual listening, run `crucible watch wait --name $env:CRUCIBLE_SUPERAGENT_NAME --as $env:CRUCIBLE_SUPERAGENT_NAME --timeout 120`. Keep one wait at a time and repeat it after an empty timeout. If the harness starts a new shell for each command, load the token from the file and reuse the session's UUID in that shell. A separate listening session gets its own UUID. Automatic waking needs no harness background command.
 
 ## Handle each kind
 

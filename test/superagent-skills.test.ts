@@ -1,9 +1,11 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname,join,relative,resolve} from 'node:path';
+import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {readSetupStatus} from '../src/setup-status.ts';
 import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from '../src/superagent-install.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
@@ -80,7 +82,17 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(setup,/stage approval covers the commit/i);
   assert.match(setup,/Crucible setup: <stage>/);
   assert.match(setup,/first request/i);
+  assert.match(setup,/--dry-run --json/);
+  assert.match(setup,/containsCode: false.*bootstrap/);
+  assert.match(setup,/budgets\.recommendation/);
+  assert.match(setup,/--grant start/);
+  assert.match(setup,/unused.*offer to remove/);
+  assert.match(setup,/only the state directory named by setup status/);
   assert.match(read('crucible-intake'),/intake\.workflow/);
+  assert.match(read('crucible-intake'),/always.*--as <identity>/i);
+  const defects=readFileSync(join(skills,'crucible-superagent','references','crucible-bugs.md'),'utf8');
+  assert.ok(defects.includes('https://github.com/VAR00000/crucible/issues'));
+  assert.match(defects,/owner explicitly asks[^.]*`gh issue create --repo VAR00000\/crucible`[^.]*neutral draft/i);
 
   const setupFile=join(skills,'crucible-setup','SKILL.md');
   writeFileSync(setupFile,'Custom setup');
@@ -91,4 +103,70 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.equal(read('crucible-setup'),setup);
   removeSuperagent(queue,state,'listener',env);
   for(const name of namesWithWatcher)assert.equal(existsSync(join(skills,name)),false,name);
+});
+
+test('the installed intake skill resolves every route method from the skills path in setup status',async t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-skill-methods-')),state=join(home,'state'),empty=join(home,'empty');
+  const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  mkdirSync(empty);
+  t.mock.method(process,'cwd',()=>empty);
+  const installed=installSuperagent(queue,state,root,{name:'listener',tool:'claude',...limits},env);
+  const intake=readFileSync(join(dirname(installed.skill),'crucible-intake','SKILL.md'),'utf8');
+  const {skills}=await readSetupStatus(state,undefined,{localAppData:home});
+  assert.ok(isAbsolute(skills));
+  assert.match(intake,/setup status[^.]*`skills`/i);
+  const templates=[...intake.matchAll(/`<skills>\/([^`]+)`/g)].map(match=>match[1]!);
+  const method=templates.find(template=>template.includes('<route>'));
+  assert.ok(method,'The intake skill names the route method path.');
+  const routes=[...intake.matchAll(/^\|[^|\n]+\| ([a-z-]+(?:, then [a-z-]+)?)/gm)].flatMap(match=>match[1]!.split(', then '))
+    .filter(route=>/^[a-z][a-z-]*$/.test(route));
+  assert.ok(routes.includes('grilling')&&routes.includes('architecture'),routes.join(', '));
+  for(const route of routes){
+    const path:string|undefined=route==='architecture'?templates.find(template=>template.includes('/architecture/')):method.replace('<route>',route);
+    assert.ok(path,route);
+    assert.ok(statSync(join(skills,...path.split('/'))).isFile(),route);
+  }
+});
+
+test('Claude installs the routing rules without replacing personal memory',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-claude-rules-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home,CLAUDE_CONFIG_DIR:home};
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const memory=join(home,'CLAUDE.md');
+  writeFileSync(memory,'Personal instructions\n');
+  const installed=installSuperagent(queue,state,root,{name:'listener',tool:'claude',...limits},env);
+  const rules=readFileSync(memory,'utf8');
+  assert.match(rules,/^Personal instructions/m);
+  assert.match(rules,/never edit product code or tests/i);
+  assert.match(rules,/intake/i);
+  const router=readFileSync(join(dirname(installed.skill),'crucible','SKILL.md'),'utf8');
+  const setup=readFileSync(join(dirname(installed.skill),'crucible-setup','SKILL.md'),'utf8');
+  for(const skill of [router,setup]){
+    const description=skill.split('\n').find(line=>line.startsWith('description:'))!;
+    for(const trigger of ['start a new project','build me','add … to …','fix …'])assert.ok(description.includes(trigger),trigger);
+  }
+  assert.match(router,/# Crucible\s+The superagent never edits product code or tests/);
+  assert.match(router,/no command lines, flags or JSON keys/i);
+  assert.match(setup,/ListAgents.*This session is/);
+  assert.match(setup,/readyWithDefaults/);
+  assert.match(setup,/setup checks add/);
+  removeSuperagent(queue,state,'listener',env);
+  assert.equal(readFileSync(memory,'utf8'),'Personal instructions\n');
+});
+
+test('reinstalling the same scoped identity refreshes the skill and preserves its credential',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-skill-refresh-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const input={name:'superagent',tool:'codex' as const,project:'sample',...limits};
+  const first=installSuperagent(queue,state,root,input,env);
+  const token=readFileSync(first.tokenFile,'utf8');
+  queue.connectSuperagentChat({name:input.name},'fixture-chat');
+  const refreshed=installSuperagent(queue,state,root,input,env);
+  assert.equal(refreshed.tokenFile,first.tokenFile);
+  assert.equal(readFileSync(refreshed.tokenFile,'utf8'),token);
+  assert.equal(queue.superagents.registrations()[0]?.chat?.session,'fixture-chat');
+  assert.throws(()=>installSuperagent(queue,state,root,{...input,project:'other'},env),/different tool or scope/);
 });
