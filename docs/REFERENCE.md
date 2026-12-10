@@ -179,7 +179,7 @@ Use one `--check "<name>=<command line>"` per explicit check. Without those flag
 
 ## Repair rounds, re-checks and the findings ledger
 
-`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the shared candidate gate and Verifier rejection limit (N, default 5).
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the shared candidate gate and Verifier rejection limit (N, default 5). A failing required check always gets at least one Developer repair. If the ladder reaches the owner without a triage, the Orchestrator triages the check stop once (a missing tool as a setup problem) before the owner gets Re-check.
 
 | Rung | When it applies |
 |---|---|
@@ -435,7 +435,7 @@ Superagent intake and submission refuse text containing the token of any registe
 
 #### Connect the owner's Claude Code chat
 
-Name the running Claude Code session. In that chat's environment, load the installed superagent credential and select the watcher state as above. Run `crucible superagent connect --session "<session name>" --as <superagent>`. Each identity has one connected chat. Connecting a different session sends a replacement notice to the previous chat.
+Name the running Claude Code session and select the watcher state. Run `crucible superagent connect --session "<session name>" --as <superagent>` from the owner context to use the installed credential, or from the scoped context with its session credential. Each identity has one connected chat. Connecting a different session sends a replacement notice to the previous chat. Holds and events reach only that chat. When both chats' session IDs are known, `crucible setup status` run from another Claude Code chat reports the chat stage as missing and explains how to reconnect.
 
 Crucible sends the registration's events into the connected chat as peer messages. Each starts with `Crucible:` and includes `event <id>`, the event kind, project, goal, ticket, reason, and the `superagent claim` and `superagent answer` commands. Replacement notices also carry an ID. Delivery is at-least-once. If the worker exits after sending and before recording confirmation in the watcher queue, it can send the same message again. The chat can recognize duplicates by their event IDs. A hold resolved by another listener before delivery is skipped. Claim the event by its existing pick-up deadline to avoid an owner phone escalation.
 
@@ -552,7 +552,7 @@ Set `costBudgets` in the global `config.json` or the project's `crucible.json`. 
 - `goal` limits total spend for a goal, including its planning and repair turns.
 - `projectDay` limits spend for the project each UTC day. `machineDay` limits all projects on the machine each UTC day and belongs in the global file.
 - Each limit accepts `tokens`, `usd`, or both. `roleShares` assigns a fraction of the goal limit to each listed role. For example, `"roleShares": {"verifier": 0.4}` caps Verifier spend at 40% of the goal limit.
-- To use `usd`, add global `costBudgets.prices` entries by provider and reported model. Each entry gives `input`, `output` and `cached` rates in USD per million tokens, with `cacheCreation` for providers that bill cache writes separately. Crucible includes no prices.
+- Dollar limits use the bundled OpenAI Standard short-context rates for GPT-6.1 Sol, GPT-6.2 Sol and GPT-6.2 Astra in Codex and Copilot. Global `costBudgets.prices` entries add models or override these estimates by provider and reported model. Each entry gives `input`, `output` and `cached` rates in USD per million tokens, with `cacheCreation` for separately reported cache writes. Setup status estimates token equivalents at the highest configured rate. [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
 
 For example, `"costBudgets": {"goal": {"tokens": 200000}, "projectDay": {"tokens": 800000}}` sets token limits for a project. `crucible status --json` shows recorded spend and counts invocations with unknown usage or cost. Daily totals use the UTC day each turn starts, including follow-ups. Running turns can finish after a limit is reached. Raise the applicable limit and run `crucible recheck --intake <intake-id>` to release the held work, or cancel the goal. Reopen a foreground Codex session after adding its first spending limit so it starts with admission enabled.
 

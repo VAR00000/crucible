@@ -36,7 +36,15 @@ export function assertRetainedContributionInvocation(expected,actual){
   // A mismatch is permanent: retrying the same comparison can never succeed.
   if(!isDeepStrictEqual(actualIdentity,identity))throw ApplicationFailure.nonRetryable('Resume invocation identity does not match retained execution','RetainedInvocationMismatch');
   const sameArtifact=isDeepStrictEqual(stdinArtifact,actualArtifact);
-  const valid=sameArtifact?(actualStdin===stdin||isContributionInput(stdin,actualStdin))
+  const valid=sameArtifact?(actualStdin===stdin||isContributionInput(stdin,actualStdin)||withTicketLedger(stdin,actualStdin))
     :actualArtifact&&actualStdin===undefined&&isContributionInput(readInvocationInput(expected),readInvocationInput(actual));
   if(!valid)throw ApplicationFailure.nonRetryable('Resume original instructions differ from the retained invocation','RetainedInvocationMismatch');
+}
+
+const ticketLedgerHeader='\n\nFindings ledger of this ticket (rulings and the latest findings; settled entries are decided):\n';
+
+// A ticket attempt launches with the current findings ledger appended to its retained instructions.
+function withTicketLedger(original,actual){
+  if(typeof actual!=='string'||!actual.startsWith((original??'')+ticketLedgerHeader))return false;
+  try{return Array.isArray(JSON.parse(actual.slice((original??'').length+ticketLedgerHeader.length))?.entries);}catch{return false;}
 }
