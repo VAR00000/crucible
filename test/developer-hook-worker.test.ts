@@ -15,6 +15,7 @@ import {readInvocationResult,type Invocation} from '../src/herdr.ts';
 import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
 import {roleResult} from '../src/role-result.ts';
 import {invocationProof,type InvocationOutcome} from '../src/temporal/invocation-workflow.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -40,9 +41,11 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'build denial'|'de
  await git.command(repo,'add','README.md');await git.command(repo,'commit','-m','base');
  if(mode==='signing prerequisite'){
   await git.command(repo,'config','--local','commit.gpgSign','true');
+  // A user's global config may sign with SSH or X.509; pin OpenPGP so gpg.program decides.
+  await git.command(repo,'config','--local','gpg.format','openpgp');
   await git.command(repo,'config','--local','gpg.program',join(root,'unavailable-gpg.exe'));
  }
- const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+ const npm=bundledNpmCli();
  const project={id:'fixture',repo,target:'main',checks:buildStep?[{name:'Tests',kind:'test' as const,executable:process.execPath,args:[npm,'test']}]:[]};
  const workspace=await git.create(project,id,join(root,'worktree'));
  const instructions=captureInstructions(root),script=join(root,'developer.cjs');
@@ -61,13 +64,15 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'build denial'|'de
   event('user.message',{content:option('-i')});
   const [hook]=JSON.parse(readFileSync(join(option('--plugin-dir'),'hooks','hooks.json'),'utf8')).hooks.preToolUse;
   const allow=command=>{
-   const {stdout:output}=executeFixtureSync(hook.exec,hook.args,{input:JSON.stringify({cwd,toolName:'powershell',
+   // Copilot's shell tool is PowerShell on Windows and bash elsewhere.
+   const {stdout:output}=executeFixtureSync(hook.exec,hook.args,{input:JSON.stringify({cwd,toolName:process.platform==='win32'?'powershell':'bash',
     toolArgs:JSON.stringify({command})})});
    return output.trim()?JSON.parse(output).permissionDecisionReason:undefined;
   };
   const shell=command=>{
    const denial=allow(command);
    if(denial)throw Error(command+' denied: '+denial);
+   if(process.platform!=='win32')return executeFixtureSync('sh',['-c',command]).stdout.trim();
    const encoded=Buffer.from(command,'utf16le').toString('base64');
    return executeFixtureSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',encoded]).stdout.trim();
   };
