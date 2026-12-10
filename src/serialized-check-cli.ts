@@ -6,7 +6,7 @@ import {commandLaunch,windowsExecutablePath} from './windows-command.ts';
 import {observeSharedCheck} from './shared-check.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 
-if(process.platform!=='win32')throw Error('Serialized project checks require native Windows containment');
+if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Serialized project checks require native Windows or Linux containment');
 const supplied=process.argv.slice(2);
 const resource=/^--(exclusive|shared|observe)=([a-f0-9]{64})$/.exec(supplied[0]??'');
 if(resource)supplied.shift();

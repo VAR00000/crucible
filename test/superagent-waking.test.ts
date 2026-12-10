@@ -4,7 +4,7 @@ import {launchFixtureSync} from './fixture-process.ts';
 import {existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,watch,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test,type TestContext} from 'node:test';
+import {test as nodeTest,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {processIdentity} from '../src/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -12,6 +12,9 @@ import {WatchDelivery} from '../src/watch-delivery.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {bindSuperagentWake,stopOwnedProcess} from '../src/windows-job.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
+// Automatic superagent waking is a Windows operation. Off Windows every test here reports that reason as its skip.
+const windowsOperation=process.platform!=='win32'&&'Automatic superagent waking is a Windows operation; Linux supports development only';
+const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const launcherSource=String.raw`

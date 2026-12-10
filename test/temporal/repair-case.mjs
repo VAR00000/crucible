@@ -20,6 +20,7 @@ import {HerdrAdapter} from '../../src/herdr.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
 import * as factoryActivities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows,privateCheckRuntime} from './service.mjs';
+import {bundledNpmCli} from '../../src/npm-cli.ts';
 
 const startTemporal=sharedTemporalService();
 
@@ -58,7 +59,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
     ?(await privateCheckRuntime(root,fileURLToPath(new URL('../../',import.meta.url)))).activities
     :factoryActivities;
   const tooling=join(root,'recovered-tooling'),originalPath=process.env.PATH;
-  const tool='factory-fixture-check',npmCli=process.env.npm_execpath??join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const tool='factory-fixture-check',npmCli=process.env.npm_execpath??bundledNpmCli();
   const launcherDirectory=quotedLauncher?'tool dir':explicitLauncher?'tools':'node_modules/.bin';
   const executable=join(root,'node.exe');
   if(environmentRepair)t.after(()=>{process.env.PATH=originalPath;});

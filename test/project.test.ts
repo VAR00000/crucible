@@ -13,6 +13,7 @@ import { checkInputFiles, failedCheckInputs } from '../src/check-environment.ts'
 import { serializedCheck } from '../src/serialized-check.ts';
 import { checkQueueInvocation } from '../src/check-stages.ts';
 import { busyCheckOutput } from '../src/shared-check.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 
 test('project stall thresholds accept partial overrides and reject invalid settings', () => {
   const config = join(tmpdir(), 'crucible-stall-config-fixture', 'crucible.json');
@@ -53,7 +54,7 @@ test('named project checks share a machine key and only built-in output patterns
 test('the affected delivery check fingerprints the exact declared Temporal executable', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-delivery-input-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const tool = join(cwd, 'temporal.exe');
   const manifest = { herdrFactoryCheckInputs: [{ testPathPrefix: 'test/temporal/', path: 'default.exe',
     environment: 'FACTORY_TEST_TEMPORAL_CLI', delivery: true }] };
@@ -95,7 +96,7 @@ test('receipt reuse follows the Temporal executable launched through the npm lif
     scripts: { 'test:delivery': 'node check.mjs' },
     herdrFactoryCheckInputs: [{ testPathPrefix: 'test/temporal/', path: 'default.exe', environment: 'TEMPORAL_CLI', delivery: true }],
   }));
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const spec = { id: 'delivery', directory: cwd, cwd, executable: process.execPath, args: [npm, 'run', 'test:delivery'],
     checkAdmission: { base: 'base', candidate: 'candidate' } };
   const output = execFileSync(spec.executable, spec.args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -116,7 +117,7 @@ test('affected delivery receipt follows the Node executable launched by npm', { 
   copyFileSync(process.execPath, node);
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:delivery': 'node check.cjs' } }));
   writeFileSync(join(cwd, 'check.cjs'), 'console.log(process.execPath);');
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const spec = { id: 'delivery', directory: cwd, cwd, executable: process.execPath, args: [npm, 'run', 'test:delivery'],
     checkAdmission: { base: 'base', candidate: 'candidate' } };
   const output = execFileSync(spec.executable, spec.args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -137,7 +138,7 @@ test('an npmrc lifecycle shell cannot authorize receipt reuse', { skip: process.
   writeFileSync(join(cwd, '.npmrc'), `script-shell=${JSON.stringify(shell)}\n`);
   copyFileSync(join(process.env.WINDIR!, 'System32', 'cmd.exe'), shell);
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:delivery': 'node --version' } }));
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const spec = { id: 'delivery', directory: cwd, cwd, executable: process.execPath, args: [npm, 'run', 'test:delivery'],
     checkAdmission: { base: 'base', candidate: 'candidate' } };
   assert.ok(execFileSync(spec.executable, spec.args, { cwd, encoding: 'utf8', windowsHide: true }).includes(process.version));
@@ -166,7 +167,7 @@ test('combined and explicit quality receipts follow the Python actually launched
   });
   writeFileSync(join(cwd, 'test', 'test_quality.py'),
     'import sys\nimport unittest\nclass Probe(unittest.TestCase):\n    def test_executable(self):\n        print(sys.executable)\n');
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   writeFileSync(join(cwd, 'test/delivery.ts'), `
     import { execFileSync } from 'node:child_process';
     console.log(execFileSync(process.execPath, [process.env.npm_execpath, 'run', 'test:quality'], { encoding: 'utf8', windowsHide: true }));
@@ -192,7 +193,7 @@ test('combined and explicit quality receipts follow the Python actually launched
 test('an opaque Node preload cannot authorize reuse of a Temporal delivery check', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-preloaded-delivery-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const parent = join(cwd, 'parent.exe'), selected = join(cwd, 'selected.exe'), preload = join(cwd, 'tools.cjs');
   const previous = process.env.TEMPORAL_CLI;
   process.env.TEMPORAL_CLI = parent;
@@ -266,7 +267,7 @@ for (const mode of ['absolute','relative','serialized relative','relative after 
 
 test('affected delivery receipts notice restored declared Temporal tool prerequisites',t=>{
   const cwd=mkdtempSync(join(tmpdir(),'hf-affected-input-'));t.after(()=>rmSync(cwd,{recursive:true,force:true}));
-  const npm=process.env.npm_execpath??join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
+  const npm=process.env.npm_execpath??bundledNpmCli();
   writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{'test:delivery':'node --version'},
     herdrFactoryCheckInputs:[{testPathPrefix:'test/temporal/',path:'.factory/temporal-tools/cli/temporal.exe'}]}));
   const spec={id:'check',cwd,directory:cwd,executable:process.execPath,args:[npm,'run','test:delivery'],checkAdmission:{base:'base',candidate:'candidate'}};
