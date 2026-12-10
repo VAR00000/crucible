@@ -5,8 +5,7 @@ import {dirname,join,relative,resolve} from 'node:path';
 import {CLI_BACKENDS} from './backend-config.ts';
 import {checkCredentialPath} from './dashboard-auth.ts';
 import {canonicalPath} from './path-identity.ts';
-import {containsSuperagentToken,hashSuperagentToken,superagentName,superagentRun,type SuperagentInstall,type SuperagentTool} from './superagent-queue.ts';
-import {stateIdentity} from './state-home.ts';
+import {containsSuperagentToken,hashSuperagentToken,superagentName,superagentRun,superagentTokenFile,type SuperagentInstall,type SuperagentTool} from './superagent-queue.ts';
 import type {WatchKind} from './watch-events.ts';
 import type {WatchQueue} from './watch-queue.ts';
 
@@ -32,15 +31,8 @@ function outsideRepository(path:string){
   }
 }
 
-function tokenFile(state:string,credential:string,env:NodeJS.ProcessEnv){
-  if(!superagentRun.test(credential))throw Error('Invalid stored superagent credential reference.');
-  const base=env.LOCALAPPDATA??homedir();
-  const identity=stateIdentity(state),key=process.platform==='win32'?identity.toLowerCase():identity;
-  return join(base,'crucible-superagent-'+createHash('sha256').update(key).digest('hex').slice(0,24),credential+'.token');
-}
-
 export function readSuperagentToken(state:string,credential:string,hash:string,env:NodeJS.ProcessEnv){
-  const file=tokenFile(state,credential,env);
+  const file=superagentTokenFile(state,credential,env);
   outsideRepository(file);
   checkCredentialPath(file);
   const token=readFileSync(file,'utf8').trim();
@@ -263,7 +255,7 @@ function refreshSuperagentSkill(queue:WatchQueue,state:string,root:string,name:s
   for(const copy of copies)if(!existsSync(join(copy.skill,referencePrefix+credential)))
     writeFileSync(join(copy.skill,referencePrefix+credential),'',{flag:'wx'});
   queue.superagents.bindSkill(name,credential,skill,digest);
-  return {...queue.superagents.get(name),registration:name,tokenFile:tokenFile(state,credential,env),skill,skills:copies.map(copy=>copy.skill),backup,backups,adopted:true};
+  return {...queue.superagents.get(name),registration:name,tokenFile:superagentTokenFile(state,credential,env),skill,skills:copies.map(copy=>copy.skill),backup,backups,adopted:true};
 }
 
 type InstalledSuperagent=Omit<ReturnType<WatchQueue['installSuperagent']>,'adopted'>&{
@@ -280,7 +272,7 @@ export function installSuperagent(queue:WatchQueue,state:string,root:string,inpu
   const existing=queue.list().some(item=>item.name===input.name);
   if(existing&&!adopt)throw Error('A watcher with that name is already registered.');
   if(existing&&queue.superagents.isSuperagent(input.name))return refreshSuperagentSkill(queue,state,root,input.name,env);
-  const credential=randomUUID(),token='sa_'+randomBytes(32).toString('base64url'),file=tokenFile(state,credential,env);
+  const credential=randomUUID(),token='sa_'+randomBytes(32).toString('base64url'),file=superagentTokenFile(state,credential,env);
   outsideRepository(file);
   const directory=dirname(file);
   checkCredentialPath(directory,true);
@@ -305,7 +297,7 @@ export function installSuperagent(queue:WatchQueue,state:string,root:string,inpu
 
 export function removeSuperagent(queue:WatchQueue,state:string,name:string,env=process.env){
   const removed=queue.removeSuperagent(name);
-  const file=tokenFile(state,removed.credential,env);
+  const file=superagentTokenFile(state,removed.credential,env);
   outsideRepository(file);
   if(lstatSync(file,{throwIfNoEntry:false})){
     checkCredentialPath(file);

@@ -27,7 +27,8 @@ import {checkReleaseLocations,legacyCheckoutStates,releaseDatabasePaths,type Rel
 import type {ReleaseChannel, ReleaseSelection} from './release-version.ts';
 import {stateOverride} from './state-home.ts';
 import {FactoryStore, TEMPORAL_WORKER_PROTOCOL} from './store.ts';
-import {inspectTestLeftovers,testScratchRegistries,type TestService} from './test-leftovers.ts';
+import {inspectTestLeftovers,type TestService} from './test-leftovers.ts';
+import {scratchRegistries} from './test-scratch.ts';
 import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from './windows-job.ts';
 import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
@@ -616,7 +617,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     },
     worker: inspectWorker,
     processes: checkout => inspectWindowsProcesses(undefined, checkout),
-    testLeftovers: report => inspectTestLeftovers(testScratchRegistries(env.TEMP||env.TMP,env.LOCALAPPDATA),report),
+    testLeftovers: report => inspectTestLeftovers(scratchRegistries(process.cwd(),env),report),
     checkoutUsers(profile) {
       const {users, uninspected} = checkoutProcesses(profile.root, system.processes(true));
       if (uninspected && !reportedIncompleteInspection) {

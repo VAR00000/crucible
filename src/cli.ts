@@ -42,6 +42,7 @@ import {leaseKinds,type LeaseKind} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import type {LeaseCommand} from './lease-cli.ts';
 import type {SuperagentInvocation} from './superagent-cli.ts';
+import {SuperagentTokenPathError} from './superagent-queue.ts';
 import {assertSuperagentStartText,captureSuperagentStart,retainSuperagentStart,SuperagentStartRefused} from './superagent-start.ts';
 import {inSuperagentWake} from './windows-job.ts';
 import {redactCredentials,reportOutput} from './report-output.ts';
@@ -84,7 +85,7 @@ const commands: Record<string, CommandSyntax> = {
   'contract check': {usage: ' [project] [--json]', operands: [0,1], options: ['json']},
   open: {usage: ' <intake-id>', operands: [1,1]},
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
-  cleanup: {usage: ' [project.json]', operands: [0,1]},
+  cleanup: {usage: ' [--scratch | <project.json>]', options: ['scratch'], operands: [0,1]},
   release: {usage: ' [project.json]', operands: [0,1]},
   'promote-lesson': {usage: ' [project.json] <line-or-text>', operands: [1,2]},
   run: {usage: ' --intake <intake-id> [--event <id> --reason <text>]'+superagentUsage, options: ['intake','event','reason'], requires: 'intake'},
@@ -264,6 +265,8 @@ function parseCommandLine(input: string[]) {
   const limit = name==='status'&&!options.has('intake') ? 0 : max;
   if (operands.length<min||operands.length>limit||operands.includes(''))
     fail('Unexpected or missing positional arguments.');
+  if(name==='cleanup'&&options.has('scratch')&&operands.length)
+    fail('Use --scratch without a project file.');
   if(name==='land'&&options.has('in-progress')===(operands.length===2))
     fail('Provide a commit range or use --in-progress.');
   if(lease==='release'){
@@ -342,6 +345,16 @@ if(lease&&!asSuperagent){
   try{code=await leaseCommand(lease,options,operand,commandArgs);}
   catch(error){writeFileSync(2,(error as Error).message+'\n');}
   process.exit(code);
+}
+if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
+  try{
+    const {formatScratchCleanup,pruneTestScratch,scratchRegistries}=await import('./test-scratch.ts');
+    writeFileSync(1,formatScratchCleanup(await pruneTestScratch(scratchRegistries(process.cwd())))+'\n');
+    process.exit(0);
+  }catch(error){
+    writeFileSync(2,(error as Error).message+'\n');
+    process.exit(1);
+  }
 }
 const stateOption = options.get('state');
 const explicitState = stateOption ?? stateOverride();
@@ -433,7 +446,8 @@ if(asSuperagent||watcherCommand){
     }
   }catch(error){
     const message=error instanceof Error?error.message:String(error);
-    console.error(output().text(superagentToken?message.replaceAll(superagentToken,'[credential redacted]'):message));
+    const secret=error instanceof SuperagentTokenPathError?undefined:superagentToken;
+    console.error(output().text(secret?message.replaceAll(secret,'[credential redacted]'):message));
     process.exit(await ownerWakeExit(1));
   }
 }
