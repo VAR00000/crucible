@@ -361,6 +361,9 @@ test('CLI preflights help and malformed arguments for every command in its usage
       await run([...args, '--', 'unexpected-operand'], 'error', usage);
   });
   await t.test('option boundaries and missing arguments', async () => {
+    assert.match(await run(['cleanup','--scratch','--help'],'help','Usage: crucible cleanup'),/--scratch/);
+    await run(['cleanup','--scratch','project.json'],'error','Usage: crucible cleanup');
+    await run(['cleanup','--scratch=true'],'error','Usage: crucible cleanup');
     await run(['--state', '--help', 'dashboard'], 'help', 'Usage: crucible dashboard');
     await run(['dashboard', '--no-open', '-h'], 'help', 'Usage: crucible dashboard');
     await run(['watch', '-h', 'register', '--'], 'help', 'Usage: crucible watch register');
