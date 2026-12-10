@@ -76,7 +76,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   if (intake.plan && !planned) throw new Error('Root assignment requires its retained plan key');
   const {effect: _effect, ...change} = brief;
   const assignment = planned ? { ...change, outcome: planned.outcome, acceptance: bootstrapAcceptance(project, planned.acceptance),
-      changesDecision: planned.changesDecision }
+      changesDecision: planned.changesDecision, prototype: planned.prototype }
     : { ...change, acceptance: bootstrapAcceptance(project, change.acceptance) };
   const git = new GitDelivery();
   const legacy = join(root.directory, 'work');

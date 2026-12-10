@@ -9,6 +9,7 @@ import {captureInstructions,engineeringGuidance} from '../src/engineering-skills
 import {GitDelivery} from '../src/git.ts';
 import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
 import {CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
+import {captureReadGrants} from '../src/mvp-read-scope.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -194,6 +195,23 @@ test('result reports can be written in the assigned artifact directory, not sour
  assert.equal(escaped.allowed,false);
  const source=evaluateMvpHook(review,'copilot',{toolName:'edit',toolArgs:{path:'src/app.ts'}});
  assert.equal(source.allowed,false);
+});
+
+test('a prototype Developer writes and reads throwaway code only in its artifact directory',()=>{
+ const scratch=mkdtempSync(join(tmpdir(),'hf-prototype-scratch-'));
+ writeFileSync(join(scratch,'bench.js'),'fixture');
+ const change={...policy('change'),artifactDirectory:scratch,
+  readGrants:captureReadGrants(state,state,snapshot.directory,process.execPath,{directories:[scratch]})};
+ for(const toolName of ['create','edit'])
+  assert.equal(evaluateMvpHook(change,'copilot',{toolName,toolArgs:{path:join(scratch,'bench.js')}}).allowed,true,toolName);
+ assert.equal(evaluateMvpHook(change,'claude',{hook_event_name:'PreToolUse',tool_name:'Write',
+  tool_input:{file_path:join(scratch,'proto','stream.js'),content:'x'}}).allowed,true);
+ assert.equal(evaluateMvpHook(change,'claude',{hook_event_name:'PreToolUse',tool_name:'Read',
+  tool_input:{file_path:join(scratch,'bench.js')}}).allowed,true);
+ assert.equal(evaluateMvpHook(change,'copilot',{toolName:'create',toolArgs:{path:join(scratch,'..','elsewhere.js')}}).allowed,false);
+ // Without the grant, a change-mode Developer still cannot write outside its worktree.
+ assert.equal(evaluateMvpHook(policy('change'),'copilot',{toolName:'create',toolArgs:{path:join(scratch,'bench.js')}}).allowed,false);
+ assert.equal(evaluateMvpHook(change,'copilot',{toolName:'edit',toolArgs:{path:'src/app.ts'}}).allowed,true);
 });
 
 test('authorized editing tools share the owned workspace boundary',()=>{
