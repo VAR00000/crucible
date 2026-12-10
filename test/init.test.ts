@@ -50,6 +50,7 @@ test('init turns a missing directory into a committed bootstrap repository and i
   assert.equal(project.bootstrap,true);
   assert.deepEqual(project.checks,[]);
   const agents=readFileSync(join(repo,'AGENTS.md'),'utf8').trim().split('\n');
+  assert.equal(agents[0],'For Crucible workers (Developer, Verifier). A chat superagent does not implement; it hands requests to Crucible.');
   assert.ok(agents.length>=5&&agents.length<=10,agents.join('\n'));
   assert.equal(git(repo,'status','--porcelain'),'');
 
