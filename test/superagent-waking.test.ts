@@ -572,7 +572,7 @@ test('every skill install or watcher registration example preserves the selected
   for(const [index,[command,example]] of examples.entries()){
     const name='skill-example-'+index;
     const args=Array.from(example.matchAll(/'([^']*)'|"([^"]*)"|(<[^>]+>|\S+)/g),match=>
-      (match[1]??match[2]??match[3]!).replace(/^<?(?:lookout|name)>?$/,name)
+      (match[1]??match[2]??match[3]!).replace(/^<?(?:lookout|name|superagent)>?$/,name)
         .replace(/^<tool>$|^codex\|claude\|copilot$/,'codex')
         .replace(/^<?project id>?$/,project)
         .replace(/^<?(?:state directory|working directory)>?$/,f.state));
