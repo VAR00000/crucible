@@ -3,6 +3,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {processIdentity} from '../src/process-identity.ts';
 import {workerJobMembership} from '../src/windows-job.ts';
+import {processGroupMembers} from './posix-containment.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 
 // The controller attaches this waiting process to its Job Object before release.
@@ -22,7 +23,9 @@ const tupleValid=parts.length===3&&/^[a-zA-Z0-9-]{1,64}$/.test(id??'')&&/^\d{1,1
 const ownerPid=Number(pid),observedIdentity=processIdentity(process.pid),pidMatches=tupleValid&&ownerPid===process.pid,identityMatches=tupleValid&&observedIdentity===identity;
 let membership='not-checked-invalid-binding';
 if(tupleValid&&Number.isSafeInteger(ownerPid)&&ownerPid>0){
- try{membership=workerJobMembership(id!,ownerPid,identity!);}
+ // On Linux the controller started this worker as the leader of its own process group.
+ try{membership=process.platform==='win32'?workerJobMembership(id!,ownerPid,identity!)
+  :processGroupMembers(ownerPid).includes(ownerPid)?'owned':'unowned';}
  catch(error){membership=`error:${String(error).replace(/[^a-zA-Z0-9 _.:/-]/g,'?').slice(0,96)}`;}
 }
 const gateHandshake=process.env.HERDR_FACTORY_TEST_GATE_HANDSHAKE;

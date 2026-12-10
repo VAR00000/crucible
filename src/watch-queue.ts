@@ -25,7 +25,7 @@ type ReadClaim={name:string;progress:boolean;first:number;seq:number;lease:strin
 type Writer=(event:WatchEvent)=>void;
 export type WatchClaim={name:string;seq:number;event:WatchEvent;lease:string;wake:Hook;attempt:number};
 type ChatConnection={name:string;session:string;generation:string;cursor:number;progress_cursor:number;
-  lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number};
+  lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number;last_delivery:number|null};
 export type ChatClaim={name:string;session:string;generation:string;lease:string;attempt:number}&
   ({seq:number;event:WatchEvent}|{replacement:number;eventId:string});
 export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|null;stdoutBytes?:number;stderrBytes?:number;stdout?:string;stderr?:string};
@@ -99,15 +99,19 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
         .all({$project:project??null,$goals:JSON.stringify(goals),$identity:identity??null})
         .map(row=>({name:String(row.name),tool:String(row.tool),paused:!!row.paused}));
     }catch{/* Chat data can still be read from its own table. */}
-    let chats,chatFailures;
+    let chats,chatFailures,chatDeliveries;
     try{
       const exists=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get();
-      const rows=exists?db.prepare('SELECT name,failure FROM watch_superagent_chats').all():[];
-      chats=new Map(rows.map(row=>[String(row.name),row.failure===null?'connected' as const:'unreachable' as const]));
+      const migrated=exists&&db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='last_delivery'").get();
+      const rows=exists?db.prepare('SELECT name,failure,'+
+        (migrated?'last_delivery':'NULL AS last_delivery')+' FROM watch_superagent_chats').all():[];
+      chats=new Map(rows.map(row=>[String(row.name),row.failure!==null?'unreachable' as const:
+        row.last_delivery===null?'unverified' as const:'connected' as const]));
       chatFailures=new Map(rows.flatMap(row=>typeof row.failure==='string'?[[String(row.name),row.failure] as const]:[]));
+      chatDeliveries=new Map(rows.flatMap(row=>typeof row.last_delivery==='number'?[[String(row.name),row.last_delivery] as const]:[]));
     }catch{/* Registration data stays available if the chat table is unreadable. */}
-    return {registrations,chats,chatFailures};
-  })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>(),chatFailures:new Map<string,string>()};
+    return {registrations,chats,chatFailures,chatDeliveries};
+  })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>(),chatFailures:new Map<string,string>(),chatDeliveries:new Map<string,number>()};
 }
 
 export function readRemoteWriterRequests(state:string,scope:Partial<Pick<RemoteWriterInput,'project'|'goal'|'superagent'|'ticket'|'attempt'>>={},
@@ -1279,23 +1283,46 @@ export class WatchQueue {
     });
   }
 
-  connectSuperagentChat(actor:SuperagentActor,session:string){
+  async verifySuperagentChat(actor:SuperagentActor,session:string,send:(session:string)=>Promise<string|undefined>){
+    this.assertChatConnection(actor,session);
+    const generation=this.chatConnection(actor.name)?.generation;
+    const failure=await send(session);
+    if(failure!==undefined)throw Error(`Could not connect to Claude Code session "${session}". ${failure}`);
+    const lastDelivery=Date.now();
+    return this.change(()=>{
+      if(generation!==this.chatConnection(actor.name)?.generation)
+        throw Error('The active chat changed while verifying this connection. Retry the connection.');
+      return {...this.recordChatConnection(actor,session,lastDelivery),lastDelivery:new Date(lastDelivery).toISOString()};
+    });
+  }
+
+  private assertChatConnection(actor:SuperagentActor,session:string){
     if(!session.trim()||session.trim()!==session||/[\x00-\x1f\x7f]/.test(session)||Buffer.byteLength(session)>256)
       throw Error('Use a Claude Code session name of up to 256 bytes on one line.');
-    return this.change(()=>{
-      const {name}=actor;
-      this.superagents.assertActor(actor);
-      this.superagents.require(name,'watch','connect chat');
-      const current=this.chatConnection(name);
-      if(current?.session===session)return {name,session};
-      const registration=this.row(name)!;
-      this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,generation,cursor,progress_cursor) VALUES (?,?,?,?,?)
-        ON CONFLICT(name) DO UPDATE SET session=excluded.session,generation=excluded.generation,
-          failure=NULL,attempts=0,retry_at=0`).run(name,session,randomUUID(),registration.cursor,registration.progress_cursor);
-      if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,event_id) VALUES (?,?,?)')
-        .run(name,current.session,current.generation);
+    this.superagents.assertActor(actor);
+    this.superagents.require(actor.name,'watch','connect chat');
+  }
+
+  connectSuperagentChat(actor:SuperagentActor,session:string,lastDelivery?:number){
+    return this.change(()=>this.recordChatConnection(actor,session,lastDelivery));
+  }
+
+  private recordChatConnection(actor:SuperagentActor,session:string,lastDelivery?:number){
+    this.assertChatConnection(actor,session);
+    const {name}=actor;
+    const current=this.chatConnection(name);
+    if(current?.session===session){
+      if(lastDelivery!==undefined)this.db.prepare(`UPDATE watch_superagent_chats SET last_delivery=?,failure=NULL,
+        attempts=0,retry_at=0 WHERE name=?`).run(lastDelivery,name);
       return {name,session};
-    });
+    }
+    const registration=this.row(name)!;
+    this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,generation,cursor,progress_cursor,last_delivery) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(name) DO UPDATE SET session=excluded.session,generation=excluded.generation,last_delivery=excluded.last_delivery,
+        failure=NULL,attempts=0,retry_at=0`).run(name,session,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
+    if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,event_id) VALUES (?,?,?)')
+      .run(name,current.session,current.generation);
+    return {name,session};
   }
 
   requestRemoteWriter(input:RemoteWriterInput,now=Date.now()):RemoteWriterRequest {
@@ -1389,7 +1416,7 @@ export class WatchQueue {
     });
   }
 
-  settleChatSend(claim:ChatClaim,failure:string|undefined,retryAt:number){
+  settleChatSend(claim:ChatClaim,failure:string|undefined,retryAt:number,now=Date.now()){
     this.change(()=>{
       const chat=this.chatConnection(claim.name);
       if(!chat||chat.lease!==claim.lease)return;
@@ -1405,8 +1432,8 @@ export class WatchQueue {
           const cursor=claim.event.kind==='progress'?'progress_cursor':'cursor';
           this.db.prepare(`UPDATE watch_superagent_chats SET ${cursor}=max(${cursor},?) WHERE name=?`).run(claim.seq,claim.name);
         }
-        if(chat.generation===claim.generation)this.db.prepare(`UPDATE watch_superagent_chats SET failure=?,attempts=?,retry_at=?
-          WHERE name=?`).run(reason,failure?claim.attempt:0,failure?retryAt:0,claim.name);
+        if(chat.generation===claim.generation)this.db.prepare(`UPDATE watch_superagent_chats SET failure=?,attempts=?,retry_at=?,
+          last_delivery=coalesce(?,last_delivery) WHERE name=?`).run(reason,failure?claim.attempt:0,failure?retryAt:0,failure?null:now,claim.name);
       }
       this.db.prepare('UPDATE watch_superagent_chats SET lease=NULL,lease_until=0 WHERE name=?').run(claim.name);
     });

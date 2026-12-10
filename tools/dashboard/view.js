@@ -293,7 +293,7 @@ export function outcomeCase(goal, outcome, cases=ownerCases(goal)) {
 export function ticketStatusItem(goal, outcome) {
   if (outcome) return outcome;
   const single = list(goal.outcomes).length===1 ? goal.outcomes[0] : undefined;
-  return single && !goal.draft && !['question','stopped'].includes(goal.state) &&
+  return single && !goal.draft && !['question','stopped','unknown'].includes(goal.state) &&
     (goal.state!=='waiting'||single.state==='waiting') ? single : goal;
 }
 

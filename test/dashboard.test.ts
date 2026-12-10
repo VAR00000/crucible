@@ -7668,6 +7668,75 @@ test('706 the superagent brief waits for the selected running goal phase',async 
   assert.equal(brief.goal?.step,'Developer working');
 });
 
+/** A goal admitted to Temporal run `runId`, a superagent event for it, and the report reader replaced by `reader` (module source). */
+async function unreadGoalBrief(t:TestContext,reader:string,options:{temporalDown?:boolean;address?:string}={}){
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-brief-unknown-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const intake=store.createIntake('p','Running work',{brief:{outcome:'Work',acceptance:['fixture'],dependencies:[]}});
+  const runId=randomUUID();
+  store.updateIntake(intake.id,intake.revision,{temporalAdmission:{runId,revision:0,namespace:'default',taskQueue:'fixture',
+    fingerprint:'fixture',workflowId:'goal',...(options.address?{address:options.address}:{})}});
+  queue.observe({time:at(0),complete:true,active:[intake.id],uncertain:[],candidates:[{key:'progress',
+    event:{kind:'progress',goal:intake.id,project:'p',ticket:null,reason:'Fixture progress'}}]});
+  const id=queue.superagents.snapshot().events.find(row=>row.event.kind==='progress')!.event.id;
+  t.mock.method(DashboardData.prototype,'observeTemporal',async function(this:DashboardData){
+    this.health=options.temporalDown?{unavailable:true}:{value:{runs:new Set([runId])}};
+  });
+  const fixture='data:text/javascript,'+encodeURIComponent(reader.replaceAll('RUN_ID',runId));
+  const hooks=registerHooks({resolve(specifier,scope,next){
+    if(scope.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+      return {url:fixture,shortCircuit:true};
+    return next(specifier,scope);
+  }});
+  t.after(()=>hooks.deregister());
+  const {superagentBrief}=await import('../src/superagent-brief.ts');
+  const brief=await superagentBrief(state,queue.superagents,id);
+  // The dashboard reads the same goal through a normal refresh and must agree with the brief.
+  const data=new DashboardData(state,'http://localhost:8233','',()=>undefined);
+  t.after(()=>data.close());
+  const view=await data.refresh();
+  const dashboard=[...view.running,...view.needsYou,...view.drafts,...view.recent,...view.history].find(goal=>goal.id===intake.id);
+  return {brief,dashboard,runId};
+}
+
+for(const [name,reader,options,expected] of [
+  ['the read fails',`export async function inspectTemporalGoalReports(){throw new Error('deadline exceeded\\n    at stack frame');}`,{},
+    (run:string)=>`Reading workflow run ${run} failed: deadline exceeded`],
+  ['the run is not found',`export async function inspectTemporalGoalReports(){throw new Error('workflow execution not found');}`,{},
+    (run:string)=>`Workflow run ${run} was not found in Temporal.`],
+  ['Temporal answers with another run',`export async function inspectTemporalGoalReports(){return {runId:'other',status:'RUNNING',receipts:[],progress:[]};}`,{},
+    (run:string)=>`Workflow run ${run} was not found; Temporal answered with run other.`],
+  ['the Temporal endpoint is unreachable',`export async function inspectTemporalGoalReports(){throw new Error('must not read');}`,
+    {temporalDown:true,address:'temporal.fixture:7299'},()=>'Temporal at temporal.fixture:7299 is unreachable.'],
+  ['the report reader cannot load',`throw new Error('reader broke\\nmore');`,{},()=>'The workflow reader could not load: reader broke'],
+] as const)test(`694 the superagent brief names why a goal is unknown when ${name}`,async t=>{
+  const {brief,dashboard,runId}=await unreadGoalBrief(t,reader,options);
+  assert.equal(brief.goal?.state,'unknown');
+  assert.notEqual(brief.goal?.step,'Starting');
+  assert.equal(brief.goal?.step,'Status unavailable');
+  assert.equal(brief.goal?.reason,expected(runId));
+  assert.equal(dashboard?.state,brief.goal?.state);
+  assert.equal(dashboard?.step,brief.goal?.step);
+  assert.equal(dashboard?.reason,brief.goal?.reason);
+});
+
+test('694 an admitted goal with a run but no report is unknown with a reason, not Starting',()=>{
+  const facts:GoalFacts={id:'g',project:'p',projectName:'p',title:'Goal',target:'main',pending:false,noWork:false,admitted:true,turns:[],tickets:[],outcomes:[],
+    temporal:'http://ui/run',unavailableReason:'The workflow for run r1 has not been read yet.'};
+  const view=goalView(facts);
+  assert.equal(view.state,'unknown');
+  assert.equal(view.step,'Status unavailable');
+  assert.equal(view.reason,'The workflow for run r1 has not been read yet.');
+  const unread=goalView({...facts,unavailableReason:undefined,unavailable:true});
+  assert.equal(unread.step,'Status unavailable');
+  assert.equal(unread.reason,'The workflow status could not be read.');
+  assert.equal(goalView({...facts,unavailableReason:undefined}).step,'Starting');
+});
+
 test('cost budget banners produce one watcher event per scope and UTC day',t=>{
   const at=Date.UTC(2026,11,8),view=structuredClone(fixtureStates(at).running!);
   const state=mkdtempSync(join(tmpdir(),'crucible-cost-watcher-'));

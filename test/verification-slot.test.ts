@@ -15,6 +15,7 @@ import { inspectWorkerJob, longVerificationSlots, stopOwnedProcess } from '../sr
 import { GitDelivery } from '../src/git.ts';
 import { HerdrAdapter, type Handle } from '../src/herdr.ts';
 import { buildScopedVerificationJob } from './verification-slot-fixture.ts';
+import { copyWindowsJobImports } from './windows-job-fixture.ts';
 
 test('long verification slots scale with logical processors unless explicitly configured', () => {
   assert.equal(longVerificationSlots({}, 4), 1);
@@ -37,6 +38,7 @@ test('the Windows verification slot spans worktrees and survives a queued cancel
   const fixtureModule = join(root,'src','windows-job.ts');
   mkdirSync(join(root,'src'));
   writeFileSync(fixtureModule,readFileSync(new URL(module)));
+  copyWindowsJobImports(join(root,'src'));
   // The Runner may already own the production slot. Exercise the same Job
   // Object and mutex implementation under names owned only by this fixture.
   buildScopedVerificationJob(fileURLToPath(new URL('../scripts/windows-job.cs',import.meta.url)),root,randomUUID());
@@ -278,6 +280,7 @@ test('configured long verification slots admit that many independent holders and
   mkdirSync(join(root, 'src'));
   const fixtureModule = join(root, 'src', 'windows-job.ts');
   writeFileSync(fixtureModule, readFileSync(new URL('../src/windows-job.ts', import.meta.url)));
+  copyWindowsJobImports(join(root, 'src'));
   buildScopedVerificationJob(fileURLToPath(new URL('../scripts/windows-job.cs', import.meta.url)), root, randomUUID());
   const script = join(root, 'holder.mjs');
   writeFileSync(script, `

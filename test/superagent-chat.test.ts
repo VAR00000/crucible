@@ -107,9 +107,24 @@ test('connected chat remembers confirmed sends across restart and retries withou
   const token='sa_'+'a'.repeat(43);
   queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken(token),
     tool:'claude',project:'fixture',events:['banner','progress','needs-owner']},now);
-  const connect=cliDouble(state,{},token,state)(['superagent','connect','--session','first-chat','--json'],actor.name);
+  const connectTo=cliDouble(state,{'./superagent-chat.ts':`
+    export const claudeChatSender=()=>async (session,text)=>{
+      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(session!=='first-chat')return 'Claude Code session not found.';
+    };
+  `},token,state);
+  const unknown=connectTo(['superagent','connect','--session','unknown-chat','--json'],actor.name);
+  assert.equal(unknown.status,1);
+  assert.match(unknown.stderr,/unknown-chat.*session not found/);
+  assert.equal(queue.chatRoute(actor.name,now),'fallback');
+  const connect=connectTo(['superagent','connect','--session','first-chat','--json'],actor.name);
   assert.equal(connect.status,0,connect.stderr);
-  assert.deepEqual(JSON.parse(connect.stdout),{name:actor.name,session:'first-chat'});
+  const receipt=JSON.parse(connect.stdout);
+  assert.equal(receipt.name,actor.name);
+  assert.equal(receipt.session,'first-chat');
+  assert.ok(Number.isFinite(Date.parse(receipt.lastDelivery)));
+  const rejected=connectTo(['superagent','connect','--session','unknown-chat','--json'],actor.name);
+  assert.equal(rejected.status,1);
   const observe=(reason:string,kind:'banner'|'progress'='banner',project='fixture')=>{
     queue.observe({time:new Date(++now).toISOString(),complete:true,active:[],uncertain:[],candidates:[{
       key:reason,event:{kind,project,goal:'goal',ticket:'ticket',reason},
