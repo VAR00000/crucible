@@ -5,7 +5,7 @@ import {basename,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {machineLeasesEnabled} from '../src/machine-lease-settings.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
-import {reapStoppedSuites} from './suite-scratch.ts';
+import {formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/test-scratch.ts';
 import {testLeaseAdmitted,testLeaseKind,type TestLeaseBinding} from './test-lease.ts';
 import {describeFlake,writeFlakeReport,type Flake} from './flake-report.ts';
 import {temporalFixtureCli} from '../src/temporal-fixture-path.ts';
@@ -201,7 +201,9 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
   const code=await new Promise<number>(resolve=>child.once('close',value=>resolve(value??1)));
   privateStarts += [...output.matchAll(/^(?:# )?Temporal dev server start: /gm)].length;
   clearTimeout(timer);running.delete(child);
-  if(timedOut||interrupted)await reapStoppedSuites(base).catch(error=>{output+=`\nScratch reap failed: ${error}`;});
+  if(timedOut||interrupted)await pruneTestScratch(scratchRegistries(root)).then(result=>{
+   if(result.removed.length)output+='\n'+formatScratchCleanup(result);
+  }).catch(error=>{output+=`\nScratch reap failed: ${error}`;});
   // A stopped file prints no summary; then count its finished top-level results.
   const summary=/^# tests \d+$/m.test(output),lines=(pattern:RegExp)=>output.split(/\r?\n/).filter(line=>pattern.test(line)).length;
   const finished:Record<string,number>={tests:lines(/^(?:not )?ok \d+ /),pass:lines(/^ok \d+ (?!.*# SKIP)/),fail:lines(/^not ok \d+ /),skipped:lines(/^ok \d+ .*# SKIP/)};
@@ -304,5 +306,10 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
   console.log(`Test reports: ${logs}`);
  }
  if(failed.length)console.log(`Failing file output: ${report}`);
+ // linux-port-ci diagnostics only: hosted CI keeps no report files we can read.
+ if(failed.length&&process.env.GITHUB_ACTIONS==='true'){
+  try{console.log(readFileSync(report,'utf8').split(/\r?\n/).filter(line=>!/^# (?!Subtest)/.test(line)).join('\n').slice(-150_000));}
+  catch(error){console.log('Could not read the failing file output: '+String(error));}
+ }
  return failed.length||interrupted?1:0;
 }

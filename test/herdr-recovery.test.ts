@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { HerdrAdapter } from '../src/herdr.ts';
 import { processIdentity } from '../src/process-identity.ts';
 import { readWorkerJobScope } from '../src/windows-job.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
 const execute = promisify(execFile);
 test('a replacement observer reattaches the same live writer after an isolated Core crash', {skip: herdrCoreSkip}, async (t) => {
@@ -18,7 +19,7 @@ test('a replacement observer reattaches the same live writer after an isolated C
   const environment = { ...process.env, HC_SESSION: `factory-test-${crypto.randomUUID()}`,
     XDG_STATE_HOME: join(directory, 'state'), XDG_CONFIG_HOME: join(directory, 'config'), HC_SETTLE_MS: '0' };
   for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) delete (environment as NodeJS.ProcessEnv)[key];
-  const core = process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA!, 'Programs/herdr-core/hc.exe');
+  const core = process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath();
   const hc = async (...args: string[]) => JSON.parse((await execute(core, args, { env: environment, windowsHide: true, timeout: 15000 })).stdout);
   const adapter = new HerdrAdapter(core, environment);
   const invocation = { id: crypto.randomUUID(), directory, cwd: directory, executable: process.execPath,

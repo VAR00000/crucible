@@ -4429,7 +4429,8 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
       assert.match(staleness(readTime(failure),currentTime+35_000),/has not refreshed/);
     });
   }finally{
-    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    // Windows terminates the fixture outright. Elsewhere SIGTERM would let the IPC listener keep it alive.
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await exited;
   }
 });
@@ -4603,7 +4604,8 @@ test('a locked watcher drops its oldest dashboard observations and reports one o
     assert.deepEqual(retained,times.slice(-32),'Watcher must commit the newest 32 buffered observations in order.');
     assert.equal(overflowCount(await banners('after the watcher drained')),0,'Dashboard must clear the overflow banner after draining.');
   } finally {
-    if(child.exitCode===null&&child.signalCode===null)child.kill();
+    // Windows terminates the fixture outright. Elsewhere SIGTERM would let the IPC listener keep it alive.
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await exited;
   }
 });
@@ -4638,7 +4640,8 @@ test('the dashboard shows the Windows long-path warning even with no goals',asyn
   assert.match((await data.refresh()).banners.join('\n'),/git config --global core\.longpaths true/);
 });
 
-test('dashboard startup invokes absolute Windows helper executables',t=>{
+test('dashboard startup invokes absolute Windows helper executables',
+  {skip:process.platform!=='win32'&&'The long-path registry and Git for Windows checks run only on Windows'},t=>{
   const folder=mkdtempSync(join(tmpdir(),'hf-dashboard-helpers-'));
   const git=join(folder,'Git','cmd','git.exe');
   mkdirSync(dirname(git),{recursive:true});
@@ -5174,7 +5177,8 @@ test('scheduled dashboard checks wait for the namespace and leave the serving da
     starts++;
     instance='fixture';
     ownerKey(credentials);
-    writeFileSync(record,JSON.stringify({port,pid:process.pid,processIdentity:processIdentity(process.pid),root:checkout,identity:'fixture-code',instance}));
+    // Credential files must be private; off Windows no directory ACL makes them so.
+    writeFileSync(record,JSON.stringify({port,pid:process.pid,processIdentity:processIdentity(process.pid),root:checkout,identity:'fixture-code',instance}),{mode:0o600});
     return {started:true,port,instance,url:`http://127.0.0.1:${port}/`};
   }});
   instance='unrecorded';
@@ -7081,7 +7085,7 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
     assert.equal(Math.max(...activeAtStart),4);
   }finally{
     if(child.connected)child.send('shutdown',()=>{});
-    const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();},5000);
+    const kill=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');},5000);
     try{await exited;}finally{clearTimeout(kill);}
   }
 });

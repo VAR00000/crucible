@@ -4,6 +4,8 @@ import {pathToFileURL} from 'node:url';
 import {buildFixtureWindowsJob} from './windows-job-fixture.ts';
 
 export function buildScopedVerificationJob(input:string,root:string,scope:string){
+ // The Linux helper in root/src reads its private slot names from root/.verification-scope.
+ if(process.platform==='linux'){writeFileSync(join(root,'.verification-scope'),scope);return;}
  const source=readFileSync(input,'utf8');
  const scripts=join(root,'scripts');
  mkdirSync(scripts,{recursive:true});
@@ -15,6 +17,23 @@ export function buildScopedVerificationJob(input:string,root:string,scope:string
 export function verificationSlotPreload(root:string,temporary:string,scope:string):string{
  const fixture=join(temporary,'verification'),src=join(fixture,'src');
  mkdirSync(src,{recursive:true});
+ if(process.platform==='linux'){
+  // Descendants inherit the scope; the Linux helper appends it to every slot name.
+  const preload=join(fixture,'verification-scope.mjs');
+  writeFileSync(preload,`process.env.CRUCIBLE_VERIFICATION_SCOPE=${JSON.stringify(scope)};
+import {tmpdir} from 'node:os';
+import {isAbsolute,relative} from 'node:path';
+const temporary=${JSON.stringify(temporary)};
+const inside=path=>{
+ if(!path||!isAbsolute(path))return false;
+ const child=relative(temporary,path);
+ return child!=='..'&&!child.startsWith('../')&&!isAbsolute(child);
+};
+if((inside(process.argv[1])||inside(process.cwd()))&&!inside(tmpdir()))
+ process.env.TEMP=process.env.TMP=process.env.TMPDIR=temporary;
+`);
+  return `--import=${pathToFileURL(preload).href}`;
+ }
  const original=join(root,'src','windows-job.ts'),scoped=join(src,'windows-job.ts');
  copyFileSync(original,scoped);
  buildScopedVerificationJob(join(root,'scripts','windows-job.cs'),fixture,scope);

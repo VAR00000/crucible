@@ -1,3 +1,4 @@
+import './local-app-data.ts';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';

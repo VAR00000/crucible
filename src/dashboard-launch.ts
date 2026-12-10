@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials} from './dashboard-auth.ts';
 import {herdrCoreExecutable} from './herdr-view.ts';
+import {linuxListeners} from './linux-listeners.ts';
 import type {TemporalSettings} from './installation-profile.ts';
 import type {InstallerSystem} from './installer-system.ts';
 import {processIdentity} from './process-identity.ts';
@@ -47,6 +48,7 @@ const key = (path:string) => {
 interface ServerRecord {port:number;pid:number;processIdentity:string;identity:string;root:string;instance:string;state?:string}
 interface Listener {port:number;pid:number;address:string}
 export function dashboardListeners():Listener[] {
+  if(process.platform==='linux')return linuxListeners();
   const executable=join(process.env.SystemRoot??'C:/Windows','System32','netstat.exe');
   if(!isAbsolute(executable))throw Error('The Windows netstat executable path must be absolute.');
   const output=execFileSync(executable,['-ano'],

@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {executeFixtureSync,launchFixtureSync} from './fixture-process.ts';
 import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/engineering-skills.ts';
@@ -20,6 +20,9 @@ import {isGuardCommand} from '../src/guard-command-corpus.ts';
 import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
+// Codex runs shell commands through PowerShell only on Windows, and the guard parses PowerShell with Windows PowerShell.
+// Off Windows the guard refuses these forms, so tests that expect them admitted are Windows-only.
+const powershellOnly={skip:process.platform!=='win32'&&'The guard recognizes PowerShell edit forms only on Windows'};
 
 const directory=mkdtempSync(join(tmpdir(),'hf-hook-cli-')),snapshot=captureInstructions(directory),policy=join(directory,'policy.json');
 const invocation:MvpHookPolicy={version:1,invocation:'cli-test',mode:'review',cwd:directory,snapshot,allowedPaths:null};
@@ -70,7 +73,9 @@ test('the guard corpus declares decisions in observe and enforce mode across nat
  const scheduled=serializedCheckShell(fixture.cwd,{executable:'cargo',args:['test','--locked']});
  type Decision='allow'|'observe'|'deny';
  const corpus=JSON.parse(readFileSync(new URL('./fixtures/guard-commands.json',import.meta.url),'utf8')) as
-  {mode:MvpHookPolicy['mode']|'all';command:string;cwd:string;tool?:string;pinned?:true;observe:Decision;enforce:Decision}[];
+  {mode:MvpHookPolicy['mode']|'all';command:string;cwd:string;tool?:string;pinned?:true;windows?:true;observe:Decision;enforce:Decision}[];
+ // A windows row holds a PowerShell form that Codex runs only on Windows.
+ if(process.platform!=='win32')corpus.splice(0,corpus.length,...corpus.filter(row=>!row.windows));
  const privateCorpus=process.env.CRUCIBLE_GUARD_CORPUS;
  if(privateCorpus){
   const rows:unknown[]=JSON.parse(readFileSync(privateCorpus,'utf8'));
@@ -222,7 +227,7 @@ function writeLocalCheckFixtures(cwd:string){
  writeFileSync(join(cwd,'node_modules','.bin','prettier.cmd'),'fixture');
 }
 
-test('Developer shell recognition covers scoped check, Git, edit, patch and redirection forms',()=>{
+test('Developer shell recognition covers scoped check, Git, edit, patch and redirection forms',powershellOnly,()=>{
  const fixture=developerWorktree(),{cwd,policy,git}=fixture,change=readMvpHookPolicy(policy);
  const evaluate=(cmd:string)=>evaluateMvpHook(change,'codex',
   {cwd,hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:cmd}},policy);
@@ -310,7 +315,7 @@ test('Developer shell recognition preserves outside, state and ambiguous refusal
  assert.match(observeCall(verifier,'Bash',{command:unboundProbe}),/deny/);
 });
 
-test('every recognized PowerShell command checks outside redirections in an edit chain',()=>{
+test('every recognized PowerShell command checks outside redirections in an edit chain',powershellOnly,()=>{
  const {cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
  writeLocalCheckFixtures(cwd);
  const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
@@ -350,7 +355,7 @@ test('PowerShell instance methods require a proven text receiver for Replace',()
  }
 });
 
-test('relative .NET write destinations are observed by default and refused in enforce mode',()=>{
+test('relative .NET write destinations are observed by default and refused in enforce mode',powershellOnly,()=>{
  const fixture=developerWorktree();
  const commands=[
   "[IO.File]::WriteAllText('README.md','sample')",
@@ -373,7 +378,7 @@ test('relative .NET write destinations are observed by default and refused in en
  }),/deny/);
 });
 
-test('Developer admits scoped PowerShell text edits and executes a static write',()=>{
+test('Developer admits scoped PowerShell text edits and executes a static write',powershellOnly,()=>{
  const fixture=developerWorktree(),{cwd,root}=fixture,readme=join(cwd,'README.md');
  const initial='fixture\r\nstart\r\nkeep\r\nstart\r\ncandidate\r\nend\r\n';
  writeFileSync(readme,initial);
@@ -394,7 +399,7 @@ test('Developer admits scoped PowerShell text edits and executes a static write'
  assert.equal(readFileSync(readme,'utf8'),initial.replace('fixture','sample').replace('candidate','samplecandidate'));
 });
 
-test('Developer npm test observes earlier package file edits and refuses them in enforce mode',()=>{
+test('Developer npm test observes earlier package file edits and refuses them in enforce mode',powershellOnly,()=>{
  const fixture=developerWorktree(),{cwd,git}=fixture;
  mkdirSync(join(cwd,'nested'));
  writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
@@ -501,7 +506,8 @@ test('Developer test runners use the assigned package and newly guarded writes f
   process.env.PATH=repo;
   assert.equal(evaluate('vitest run','.'),false);
   process.env.PATH=join(cwd,'node_modules','.bin');
-  assert.equal(evaluate('vitest run','.'),true);
+  // A bare vitest resolves to its Windows command shim; off Windows the guard refuses it.
+  assert.equal(evaluate('vitest run','.'),process.platform==='win32');
  }finally{
   if(path===undefined)delete process.env.PATH;
   else process.env.PATH=path;
@@ -580,7 +586,8 @@ test('Git for Windows installation diff settings allow all ordinary Developer di
  }
 });
 
-test('worktree attributes cannot activate an installation diff helper',()=>{
+// Git for Windows ships the astextplain driver in its installation config; the guard's Git ignores GIT_CONFIG_SYSTEM.
+test('worktree attributes cannot activate an installation diff helper',{skip:process.platform!=='win32'&&'Only Git for Windows ships an installation diff driver'},()=>{
  const {root,cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
  const system=process.env.GIT_CONFIG_SYSTEM;
  process.env.GIT_CONFIG_SYSTEM=join(root,'installation.gitconfig');
@@ -613,7 +620,10 @@ for(const level of ['local','worktree'] as const)test(`Git safety checks cover $
  }
 });
 
-for(const level of ['local','worktree'] as const)test(`a commit refuses active hooks from ${level} Git configuration`,()=>{
+// Hooks defined in Git configuration need a Git that has `git hook list`.
+const configHooks=spawnSync('git',['hook','list','pre-commit'],{encoding:'utf8'}).status!==129;
+for(const level of ['local','worktree'] as const)test(`a commit refuses active hooks from ${level} Git configuration`,
+ {skip:!configHooks&&'This Git has no hooks defined in configuration (git hook list)'},()=>{
  const {repo,cwd,policy,git}=developerWorktree(),change=readMvpHookPolicy(policy);
  git(repo,'config','--local','extensions.worktreeConfig','true');
  git(cwd,'config',`--${level}`,'hook.fixture-lint.command','exit 0');
