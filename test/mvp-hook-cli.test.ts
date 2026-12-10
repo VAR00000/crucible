@@ -63,7 +63,7 @@ test('the guard corpus declares decisions in observe and enforce mode across nat
  const fixture=developerWorktree();
  t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
  t.after(()=>{process.env.CRUCIBLE_READ_GUARD='enforce';});
- writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test',check:'node --version'}}));
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test',check:'node --version','test:changed':'node --test'}}));
  fixture.git(fixture.repo,'commit','--allow-empty','-m','Later target');
  const later=fixture.git(fixture.repo,'rev-parse','HEAD');
  const rawCheck='cargo test --locked';
@@ -299,9 +299,10 @@ test('Developer shell recognition preserves outside, state and ambiguous refusal
   const result=evaluate(cmd);
   assert.equal(result.allowed,false,cmd);
  }
+ // A redirection to a null device writes nothing, so an outside read with one is observed like any other read.
+ assert.equal(observeCall(fixture,'Bash',{command:'Get-Content ../repo/private.txt 2>$null'}),'');
  for(const cmd of [
   "Get-Content README.md > ../repo/out.txt",
-  'Get-Content ../repo/private.txt 2>$null',
   `git -C '${repo}' commit -m "outside"`,
   `$path = '${join(state,'report.json')}'; 'fixture' | Set-Content -LiteralPath $path`,
   unboundProbe,
@@ -434,6 +435,43 @@ test('Developer npm test admits existing pretest and posttest scripts',()=>{
   scripts:{test:'node --test',pretest:'echo before',posttest:'echo after'},
  }));
  assert.equal(observeCall(fixture,'exec_command',{command:'npm test'}),'');
+});
+
+test('a quoted test name alternation reaches npm only without a cmd.exe shim',t=>{
+ const fixture=developerWorktree();
+ t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+ const change=readMvpHookPolicy(fixture.policy);
+ const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
+  {cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command}},fixture.policy).allowed;
+ const commands=["npm test -- README.md --test-name-pattern 'a|b'","npm test -- README.md '--test-name-pattern=a|b'"];
+ if(process.platform!=='win32'){
+  for(const command of commands)assert.equal(evaluate(command),true,command);
+  return;
+ }
+ // PowerShell runs npm.ps1 and Bash runs npm, which start Node directly; npm.cmd alone would pass the | to cmd.exe.
+ const path=process.env.PATH;
+ t.after(()=>{process.env.PATH=path;});
+ for(const [shims,allowed] of [[['npm','npm.cmd','npm.ps1'],true],[['npm.cmd'],false],[['npm','npm.cmd'],false]] as const){
+  const bin=mkdtempSync(join(fixture.root,'npm-'));
+  for(const shim of shims)writeFileSync(join(bin,shim),'fixture');
+  process.env.PATH=bin+';'+path;
+  for(const command of commands)assert.equal(evaluate(command),allowed,shims.join(',')+': '+command);
+ }
+});
+
+test('a chain may read the worktree file that its earlier redirection creates',t=>{
+ const fixture=developerWorktree();
+ t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+ const change=readMvpHookPolicy(fixture.policy);
+ const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
+  {cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command}},fixture.policy).allowed;
+ assert.equal(evaluate('npm test -- README.md > red.log 2>&1; Get-Content red.log -Tail 20'),true);
+ assert.equal(evaluate('npm test -- README.md > red.log 2>&1; tail -n 20 red.log'),true);
+ // Only the redirection target becomes readable before it exists.
+ assert.equal(evaluate('npm test -- README.md > red.log; Get-Content other.log -Tail 20'),false);
+ assert.equal(evaluate('Get-Content red.log -Tail 20; npm test -- README.md > red.log'),false);
 });
 
 test('a project check does not require unrestricted source writes',t=>{
